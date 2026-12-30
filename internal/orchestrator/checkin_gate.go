@@ -13,15 +13,18 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmangoal"
 )
 
 // CheckinActs are the writes a check-in turn runs under the owner's trust in
 // each (spec 2026-12-29-watchman-manager §2.2): on sessions and targets handed
 // to Watchman only (goalScope, goalStart), and on the board under the goal
-// only (tools.checkGoalCreate, checkGoalUpdate).
+// only (tools.checkGoalCreate, checkGoalUpdate), and which of the goal's tasks
+// deliver a criterion.
 var CheckinActs = []string{
 	"message_session", "watchman_agent_line", "restart_session", "stop_session", "start_project_session",
 	"answer_ask", "close_session", "watchman_channel_post", createTargetsTool, updateTargetTool,
+	criterionTasksTool,
 }
 
 // The board writes (tools.NewCreateTargets, NewUpdateTarget).
@@ -35,6 +38,8 @@ const (
 var CheckinCards = []string{goalSetTool, "watchman_instruction_set"}
 
 const goalSetTool = "watchman_goal_set"
+
+const criterionTasksTool = "watchman_criterion_tasks"
 
 // CardOnly reports whether this turn's call of tool waits for the owner's
 // Approve whatever his trust in it (tools.Binding.CardOnly): a check-in's
@@ -74,15 +79,36 @@ func CheckinGate(a Access, d *db.DB, conversationID int64, turnID string) func(t
 // CheckinAdmit is a check-in turn's Binding.AdmitTx: CheckinGate's limits read
 // again in the transaction that inserts the write's row (id), so of two calls
 // at once, in one process or two, only one takes the last place, or acts on
-// the subject. A limit on what the turn wrote before belongs here.
+// the subject. A limit on what the turn wrote before belongs here. So does the
+// one card per criterion and revision (watchmangoal.MarkRewriteCardTx).
 func CheckinAdmit(conversationID int64, turnID string) func(tx *sql.Tx, id int64, tool string, args json.RawMessage) error {
 	return func(tx *sql.Tx, id int64, tool string, args json.RawMessage) error {
 		rows, err := db.AgentActionsOfTurnTx(context.Background(), tx, conversationID, turnID)
 		if err != nil {
 			return err //nolint:wrapcheck // names the turn
 		}
-		return checkinLimits(rows, id, tool, args)
+		if err := checkinLimits(rows, id, tool, args); err != nil {
+			return err
+		}
+		return admitRewriteCard(tx, id, tool, args)
 	}
+}
+
+// admitRewriteCard holds a goal rewrite's row (id) to one card per criterion
+// and revision (watchmangoal.MarkRewriteCardTx). A start turn's rewrite is no
+// card.
+func admitRewriteCard(tx *sql.Tx, id int64, tool string, args json.RawMessage) error {
+	if tool != goalSetTool {
+		return nil
+	}
+	var card bool
+	if err := tx.QueryRow(`SELECT status = 'pending' FROM agent_actions WHERE id = ?`, id).Scan(&card); err != nil {
+		return fmt.Errorf("reading the goal's card: %w", err)
+	}
+	if !card {
+		return nil
+	}
+	return watchmangoal.MarkRewriteCardTx(context.Background(), tx, id, args) //nolint:wrapcheck // names the goal
 }
 
 // checkinLimits holds a write to the turn's rows: ErrCheckinBudget once it has
@@ -111,6 +137,7 @@ func CheckinSubject(tool string, args json.RawMessage) string {
 		TargetID  int64  `json:"target_id"`
 		AskID     int64  `json:"ask_id"`
 		Channel   string `json:"channel"`
+		Criterion int    `json:"criterion"`
 	}
 	_ = json.Unmarshal(args, &a)
 	switch tool {
@@ -129,6 +156,8 @@ func CheckinSubject(tool string, args json.RawMessage) string {
 			}
 		}
 		return "channel:" + name
+	case criterionTasksTool:
+		return fmt.Sprintf("criterion:%d", a.Criterion)
 	case createTargetsTool, goalSetTool, "watchman_instruction_set":
 		return "goal"
 	}

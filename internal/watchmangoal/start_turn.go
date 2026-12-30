@@ -14,7 +14,7 @@ import (
 
 // The start turn (spec 2026-12-29-watchman-manager §3.2, D20): a goal's first
 // check-in, which learns from the session what done means and which tasks are
-// left. Its columns, their writers and who wins a race are described in
+// left, and links each criterion to its tasks. Its columns, their writers and who wins a race are described in
 // internal/db/watchman_start_turn.go.
 
 // StartTurnRules is the start turn's extra prompt block, after the check-in's
@@ -26,10 +26,13 @@ const StartTurnRules = startTurnIntro + "Do this once, in this order:\n" +
 	"in one call; do not copy a task that is on the board already.\n" +
 	"2. When what done means there differs from the goal or its criteria, write the new goal and the whole list of criteria with " +
 	goalSetName + ". In this turn, and only here, it acts at once, one time, in place of the card the rules above name; " +
-	"when its result says it filed a card, the card waits for the owner. Each criterion must be something a commit, a test, " +
-	"a file, a review or a task can show. Keep what the owner asked for: the session's words may make it exact, never smaller. " +
+	"when its result says it filed a card, the card waits for the owner. Each criterion names one deliverable and can be shown by a commit, a test, " +
+	"a file, a review or a task. Keep what the owner asked for: the session's words may make it exact, never smaller. " +
 	"A goal that already says it stays as it is.\n" +
-	"3. In the reply say what changed: the old and the new goal, the criteria added, reworded and dropped, the groups moved or asked for, and the tasks you created. " +
+	"3. For each criterion name the tasks that deliver it with " + criterionTasksName + ", one call per criterion, with the revision of the goal " +
+	"as it is after step 2. A criterion whose tasks list is right already needs no call; create a task only for work that is still missing. " +
+	"A criterion with nothing left to do keeps an empty list.\n" +
+	"4. In the reply say what changed: the old and the new goal, the criteria added, reworded and dropped, the groups moved or asked for, and the tasks you created. " +
 	"This part may take more than 8 lines. The owner restores the old goal by asking for it in this chat. " +
 	"When you changed nothing, say so in one line."
 

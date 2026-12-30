@@ -73,7 +73,12 @@ func TestProgressJSONGolden(t *testing.T) {
 		},
 		Timeline:      []TimelineEvent{{At: at, Kind: "status", Text: "Cache: Code → Review", Ref: "target:6"}},
 		RootSessionID: 9, RootNow: "Run tests",
-		Elsewhere: []ElsewhereTarget{{TargetID: 40, Title: "Export pipeline", OpenLeaves: 5, Clean: true}},
+		Criteria: []CriterionProgress{
+			{ID: 11, Tasks: 3, Merged: 3, WaitsFor: []int64{}, JudgedAfterMerge: true},
+			{ID: 13, Tasks: 2, Merged: 1, WaitsFor: []int64{6}, Uncheckable: true},
+		},
+		HeldByRewrite: true,
+		Elsewhere:     []ElsewhereTarget{{TargetID: 40, Title: "Export pipeline", OpenLeaves: 5, Clean: true}},
 	}
 	got, err := json.Marshal(p)
 	require.NoError(t, err)

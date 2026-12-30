@@ -42,6 +42,11 @@ func TestWatchmanProgressJSON_CarriesPart5Fields(t *testing.T) {
 	_, err = d.Exec(`UPDATE session_messages SET created_at = '2026-12-10T08:50:00Z' WHERE id = ?`, id)
 	require.NoError(t, err)
 
+	var criterion int64
+	require.NoError(t, d.QueryRow(`SELECT id FROM watchman_criteria WHERE target_id = ?`, root).Scan(&criterion))
+	_, err = d.Exec(`INSERT INTO watchman_criterion_tasks (criterion_id, target_id) VALUES (?, ?)`, criterion, task)
+	require.NoError(t, err)
+
 	elsewhere := plainTarget(t, wb)
 	_, err = d.Exec(`INSERT INTO terminal_session_targets (session_id, target_id, first_at, last_at, status_at)
 		VALUES (?, ?, '2026-12-10T08:00:00Z', '2026-12-10T08:00:00Z', '2026-12-10T08:00:00Z')`, agent, elsewhere)
@@ -51,8 +56,10 @@ func TestWatchmanProgressJSON_CarriesPart5Fields(t *testing.T) {
 	require.NoError(t, err, out)
 	var r struct {
 		Progress struct {
-			Items     []map[string]json.RawMessage `json:"items"`
-			Elsewhere []map[string]any             `json:"elsewhere"`
+			Criteria      json.RawMessage              `json:"criteria"`
+			HeldByRewrite *bool                        `json:"held_by_rewrite"`
+			Items         []map[string]json.RawMessage `json:"items"`
+			Elsewhere     []map[string]any             `json:"elsewhere"`
 		} `json:"progress"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &r))
@@ -69,6 +76,13 @@ func TestWatchmanProgressJSON_CarriesPart5Fields(t *testing.T) {
 	for _, key := range []string{"now_since", "stalled", "long_call"} {
 		assert.NotContains(t, r.Progress.Items[0], key)
 	}
+
+	want, err = json.Marshal([]map[string]any{{"id": criterion, "tasks": 1, "merged": 0, "waits_for": []int64{task},
+		"uncheckable": false, "judged_after_merge": false}})
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), string(r.Progress.Criteria))
+	require.NotNil(t, r.Progress.HeldByRewrite)
+	assert.False(t, *r.Progress.HeldByRewrite)
 
 	t.Run("a stalled session and a long call", progressCarriesTheLongCall)
 }

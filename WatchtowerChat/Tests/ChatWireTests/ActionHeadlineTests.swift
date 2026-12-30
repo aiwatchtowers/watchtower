@@ -87,6 +87,18 @@ final class ActionHeadlineTests: XCTestCase {
         XCTAssertEqual(ActionSummaryLines.summaryLines(for: decision), ["Keep task 8"])
     }
 
+    /// A criterion's tasks show as Go's `inboxfeed.watchmanLines` shows them.
+    func testWatchmanCriterionTasksShowTheTasks() {
+        XCTAssertEqual(ActionToolCatalog.title(for: "watchman_criterion_tasks"), "Set a criterion's tasks")
+        func lines(_ ids: String) -> [String] {
+            ActionSummaryLines.summaryLines(for: ChatAgentAction(
+                id: 5, tool: "watchman_criterion_tasks",
+                argsJSON: #"{"criterion":2,"revision":3,"target_ids":\#(ids),"reason":"r"}"#))
+        }
+        XCTAssertEqual(lines("[14,15]"), ["Criterion 2 waits for:", "#14, #15"])
+        XCTAssertEqual(lines("[]"), ["Criterion 2 waits for no task"])
+    }
+
     func testSettledAndFailure() {
         for status in ["applied", "rejected", "failed"] {
             XCTAssertTrue(ActionHeadline.isSettled(ChatAgentAction(id: 1, tool: "create_target", status: status)), status)

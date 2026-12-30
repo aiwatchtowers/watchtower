@@ -240,6 +240,13 @@ public enum ActionToolCatalog {
             destination: "Watchman",
             alwaysAsks: false
         ),
+        // The tasks one criterion of the goal waits for (spec 2026-12-29-watchman-manager §5.6).
+        "watchman_criterion_tasks": ReactionToolInfo(
+            title: "Set a criterion's tasks",
+            summary: "Says which tasks deliver one of the goal's criteria",
+            destination: "Watchman",
+            alwaysAsks: false
+        ),
         // The stored connector-call name keeps its own copy, found by name
         // (the Mac's stored rows) and by class alike (spec 2026-10-16 D5).
         ConnectorCallProposal.tool: ReactionToolInfo(

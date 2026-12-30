@@ -89,8 +89,10 @@ type checkinSlotRows struct {
 // last report was made on is CheckinQuiet: no turn, no chat, message or digest
 // written (spec 2026-12-29-watchman-manager-design.md §2.3, D12; reading the
 // digest may store a PR line in checkin_pr_seen); the goal's start turn is
-// never quiet. Before that every slot moves on a goal whose start turn found no
-// tasks (watchmangoal.NoTasksStep). Before the spawn one write
+// never quiet, nor are the first ones after the judge found a criterion that
+// nothing can settle, while no new text for it was proposed
+// (watchmangoal.RewriteCardMissing). Before that every slot moves on a goal
+// whose start turn found no tasks (watchmangoal.NoTasksStep). Before the spawn one write
 // transaction checks that c still holds its slot, under the hand-over it
 // was claimed for, and that the goal is not reached
 // (db.CheckWatchmanCheckinHoldTx: else CheckinGone, or the lost lease as the
@@ -117,6 +119,13 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 			h.logf("watchman check-in of goal %d: %v; it runs", c.TargetID, err)
 		}
 		same = err == nil && !starting
+	}
+	if same {
+		missing, err := watchmangoal.RewriteCardMissing(ctx, d, c.TargetID)
+		if err != nil {
+			h.logf("watchman check-in of goal %d: whether a criterion waits for a new text is not known, so it runs: %v", c.TargetID, err)
+		}
+		same = err == nil && !missing
 	}
 	s, end, err := openCheckinSlot(ctx, d, c, same)
 	if err != nil {

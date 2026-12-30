@@ -93,9 +93,9 @@ func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 		cards[tool.Name] = true
 	}
 	require.Equal(t, map[string]bool{"watchman_goal_set": true, "watchman_instruction_set": true, "watchman_agent_line": true,
-		"watchman_decision_record": true}, cards)
+		"watchman_decision_record": true, "watchman_criterion_tasks": true}, cards)
 	row := []string{
-		"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line", "watchman_decision_record",
+		"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line", "watchman_decision_record", "watchman_criterion_tasks",
 		"get_agent_session", "message_session", "stop_session", "restart_session", "start_project_session",
 		"answer_ask", "close_session",
 		"workbench_info", "workbench_board", "list_targets", "get_target", "list_comments", "list_asks", "get_ask",

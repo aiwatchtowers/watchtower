@@ -60,11 +60,14 @@ const checkinToolRules = "This turn is the timer's, not the owner's: nobody aske
 	"  A status the owner set stands, on the task and on the tasks above it: a call that would change it is refused, report it.\n" +
 	"  One target outside the goal may move: a group in tasks_elsewhere goes under it, with parent_id = the goal's target and no other field, at once or on a card. " +
 	"Do that before you add tasks: until the group moved or the owner declined its card, new tasks may be refused.\n" +
+	"- " + criterionTasksName + ": which tasks deliver a criterion, for one with no tasks or a wrong list.\n" +
 	"- " + goalSetName + " and " + instructionSetName + " file a card the owner approves or rejects, whatever the owner's trust. " +
-	"The goal takes its new text, the whole list of criteria and the revision from the data (0 without a goal).\n" +
+	"The goal takes its new text, the whole list of criteria and the revision from the data (0 without a goal). " +
+	"A criterion marked uncheckable needs a new text: propose one that names a single deliverable a commit, a test, a file, a review or a task can show, " +
+	"unless the data says that a rewrite was proposed.\n" +
 	"Another tool may file a card too: its result says so. A check-in makes at most 10 changes, cards included.\n" +
 	"In the reply report every action as done, queued, refused or waiting for a card, from the tool's result, never from what you meant to do. " +
-	"Make one call per tool and subject in a check-in (a session, a target, an ask, a channel); new tasks, the goal and " +
+	"Make one call per tool and subject in a check-in (a session, a target, an ask, a channel, a criterion); new tasks, the goal and " +
 	"the instruction go in one call each. When a run of this check-in broke off, its earlier calls of this slot are refused as already done: " +
 	"report their stored results. A refusal that says a call did not run means it is not done: say so. " +
 	"A refusal that says the call was interrupted, has an unknown result or is still executing means nobody knows yet whether it was done: " +

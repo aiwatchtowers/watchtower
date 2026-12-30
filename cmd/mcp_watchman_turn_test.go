@@ -212,7 +212,7 @@ func TestWatchmanTurn_StalePhoneReadsOnly(t *testing.T) {
 	}
 }
 
-// watchmanOwnCalls are the goal chat's three own tools with the grant a
+// watchmanOwnCalls are the goal chat's four own tools with the grant a
 // phone turn needs for each (ask #2543: they act at once, gated like the
 // session tools).
 var watchmanOwnCalls = []struct {
@@ -221,6 +221,7 @@ var watchmanOwnCalls = []struct {
 	{"watchman_goal_set", `{"text":"x"}`, "permissions"},
 	{"watchman_instruction_set", `{"text":"x"}`, "permissions"},
 	{"watchman_agent_line", `{"text":"x"}`, "typing"},
+	{"watchman_criterion_tasks", `{"criterion":1}`, "typing"},
 }
 
 // TestWatchmanTurn_UnattendedOnlyForACheckin: the binding says nobody is at
@@ -258,7 +259,7 @@ func TestWatchmanTurn_UnattendedOnlyForACheckin(t *testing.T) {
 }
 
 // TestWatchmanTurn_NoGateRefusesAll: a turn with no origin, one with no turn
-// row, and a binding with no gate at all only read — the three own tools
+// row, and a binding with no gate at all only read — the four own tools
 // included, which no longer pass on any turn (ask #2543).
 func TestWatchmanTurn_NoGateRefusesAll(t *testing.T) {
 	gates := map[string]func(*testing.T) func(string, json.RawMessage) error{
@@ -697,6 +698,69 @@ func TestCheckin_CreateTargetsRerunCreatesOnce(t *testing.T) {
 	require.ErrorContains(t, err, `"target_id":`+strconv.Itoa(created))
 	assert.Equal(t, 2, fx.count(t, `SELECT COUNT(*) FROM targets WHERE text LIKE '%the export'`))
 	assert.Equal(t, 1, fx.count(t, `SELECT COUNT(*) FROM agent_actions WHERE tool = 'create_targets'`))
+}
+
+// TestCheckin_CriterionTasksOncePerCriterion: a rerun of a check-in's slot
+// with other tasks for the same criterion is refused with the stored result;
+// another criterion passes; each call counts in the check-in's budget.
+func TestCheckin_CriterionTasksOncePerCriterion(t *testing.T) {
+	fx := newCheckinCmdFx(t)
+	fx.session(t, true)
+	ctx := context.Background()
+	goal, err := watchmangoal.Set(ctx, fx.d, watchmangoal.SetRequest{TargetID: fx.target, Goal: "Ship the export",
+		Criteria: []string{"The file opens", "Tests pass"}, By: "owner_ui"})
+	require.NoError(t, err)
+	task := func(text string) int64 {
+		t.Helper()
+		res, err := fx.d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id, parent_id) VALUES (?, '2026-12-10', '2026-12-10', ?, ?)`,
+			text, fx.wb, fx.target)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	first, second := task("Write the export"), task("Test the export")
+	link := func(b tools.Binding, criterion int, ids ...int64) (tools.Receipt, error) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"criterion": criterion, "revision": goal.Revision, "target_ids": ids, "reason": "they deliver it"})
+		require.NoError(t, err)
+		return fx.reg.Propose(ctx, "watchman_criterion_tasks", raw, b)
+	}
+	links := func() int { return fx.count(t, `SELECT COUNT(*) FROM watchman_criterion_tasks`) }
+	stored := func(id int64) int {
+		return fx.count(t, `SELECT COUNT(*) FROM watchman_criterion_tasks WHERE target_id = ?`, id)
+	}
+
+	const slot = "checkin-1-20261229T090000Z"
+	rc, err := link(fx.turn(t, slot, orchestrator.OriginWatchman), 1, first)
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+
+	rerun := fx.rerun(t, slot)
+	_, err = link(rerun, 1, second)
+	require.ErrorContains(t, err, "already done in this check-in")
+	require.ErrorContains(t, err, `"target_ids":[`+strconv.FormatInt(first, 10)+`]`)
+	assert.Equal(t, []int{1, 1}, []int{links(), stored(first)}, "the first list stands")
+
+	rc, err = link(rerun, 2, second)
+	require.NoError(t, err, "another criterion")
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, 2, links())
+
+	// Two of the budget are used: the rest, then no more.
+	for range orchestrator.CheckinBudget - 2 {
+		_, err := fx.d.InsertAgentAction(db.AgentAction{Tool: "message_session", Surface: tools.SurfaceWatchman,
+			ConversationID: rerun.ConversationID, TurnID: slot, ArgsJSON: `{}`, Status: "applied"})
+		require.NoError(t, err)
+	}
+	_, err = link(rerun, 2, first)
+	require.ErrorContains(t, err, orchestrator.ErrCheckinBudget.Error())
+
+	// The owner's turn sets it again.
+	rc, err = link(fx.turn(t, "t2", orchestrator.OriginMac), 1, second)
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, []int{2, 0}, []int{links(), stored(first)})
 }
 
 // TestCheckin_BoundsReachTheBinding: the MCP child of a check-in's turn gets

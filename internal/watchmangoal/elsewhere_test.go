@@ -40,7 +40,7 @@ func holds(t *testing.T, d *db.DB, goal int64) int64 {
 	return id
 }
 
-func targetIDs(groups []ElsewhereTarget) (ids []int64) {
+func groupIDs(groups []ElsewhereTarget) (ids []int64) {
 	for _, g := range groups {
 		ids = append(ids, g.TargetID)
 	}
@@ -79,14 +79,14 @@ func TestProgress_ElsewhereNamesTheBoundTarget(t *testing.T) {
 	other := newTarget(t, d, wb, 0)
 	helper := newSubSession(t, d, wb, s, 0)
 	bind(t, d, helper, other)
-	assert.Equal(t, []int64{group, other}, targetIDs(named(t, d, goal)))
+	assert.Equal(t, []int64{group, other}, groupIDs(named(t, d, goal)))
 	exec(t, d, `UPDATE terminal_sessions SET delete_requested_at = '2026-12-10T08:00:00Z' WHERE id = ?`, helper)
-	assert.Equal(t, []int64{group}, targetIDs(named(t, d, goal)))
+	assert.Equal(t, []int64{group}, groupIDs(named(t, d, goal)))
 
 	// A comment on a target is no work on it.
 	bind(t, d, s, other)
 	exec(t, d, `UPDATE terminal_session_targets SET status_at = NULL WHERE target_id = ?`, other)
-	assert.Equal(t, []int64{group}, targetIDs(named(t, d, goal)))
+	assert.Equal(t, []int64{group}, groupIDs(named(t, d, goal)))
 
 	// Nothing open is left: nothing to name.
 	exec(t, d, `UPDATE targets SET status = 'done' WHERE parent_id = ?`, group)
@@ -130,7 +130,7 @@ func TestProgress_ElsewhereIsTheNearestGroup(t *testing.T) {
 
 	loose := newTarget(t, d, wb, 0)
 	bind(t, d, s, loose)
-	assert.Equal(t, []int64{top, loose}, targetIDs(named(t, d, goal)), "most open tasks first")
+	assert.Equal(t, []int64{top, loose}, groupIDs(named(t, d, goal)), "most open tasks first")
 
 	// A dismissed sub-target makes no group of its parent.
 	exec(t, d, `UPDATE targets SET status = 'dismissed' WHERE id = ?`, newTarget(t, d, wb, loose))
@@ -160,7 +160,7 @@ func TestProgress_ElsewhereNotCleanWithAForeignSessionOrGoal(t *testing.T) {
 			require.Equal(t, group, holds(t, d, goal))
 			foreign(t, d, wb, group, tasks[2])
 			got := named(t, d, goal)
-			require.Equal(t, []int64{group}, targetIDs(got), "still named")
+			require.Equal(t, []int64{group}, groupIDs(got), "still named")
 			assert.False(t, got[0].Clean)
 			assert.Zero(t, holds(t, d, goal), "Watchman cannot move it by itself")
 		})
@@ -221,7 +221,7 @@ func TestElsewhere_UnsettledFollowsTheMovesRow(t *testing.T) {
 			assert.Equal(t, c.clean, holds(t, d, goal) == group)
 			newSession(t, d, wb, "codex", tasks[2])
 			assert.Equal(t, c.other, holds(t, d, goal) == group)
-			assert.Equal(t, []int64{group}, targetIDs(named(t, d, goal)), "named whatever the owner answered")
+			assert.Equal(t, []int64{group}, groupIDs(named(t, d, goal)), "named whatever the owner answered")
 		})
 	}
 }
@@ -235,7 +235,7 @@ func TestElsewhere_ACardHoldsOutsideTheNamed(t *testing.T) {
 	exec(t, d, `UPDATE targets SET parent_id = ? WHERE id = ?`, outer, group)
 	moveRow(t, d, goal, group, "pending")
 	bind(t, d, s, outer)
-	require.Equal(t, []int64{outer}, targetIDs(named(t, d, goal)))
+	require.Equal(t, []int64{outer}, groupIDs(named(t, d, goal)))
 	assert.Equal(t, group, holds(t, d, goal), "inside another group")
 
 	exec(t, d, `DELETE FROM terminal_session_targets WHERE target_id = ?`, outer)
@@ -246,7 +246,7 @@ func TestElsewhere_ACardHoldsOutsideTheNamed(t *testing.T) {
 		}
 		bind(t, d, s, large)
 	}
-	require.NotContains(t, targetIDs(named(t, d, goal)), group)
+	require.NotContains(t, groupIDs(named(t, d, goal)), group)
 	assert.Equal(t, group, holds(t, d, goal), "the fourth")
 	exec(t, d, `UPDATE agent_actions SET status = 'rejected'`)
 	assert.Zero(t, holds(t, d, goal))
@@ -261,7 +261,7 @@ func TestElsewhere_ACardHoldsItsGroupAfterASplit(t *testing.T) {
 	moveRow(t, d, goal, group, "pending")
 	part := newTarget(t, d, wb, tasks[0])
 	bind(t, d, s, part)
-	require.Equal(t, []int64{tasks[0]}, targetIDs(named(t, d, goal)))
+	require.Equal(t, []int64{tasks[0]}, groupIDs(named(t, d, goal)))
 	assert.Equal(t, group, holds(t, d, goal))
 	exec(t, d, `UPDATE targets SET status = 'dismissed' WHERE id = ?`, tasks[0])
 	assert.Zero(t, holds(t, d, goal), "no work is left inside")

@@ -2631,7 +2631,7 @@ CREATE TABLE IF NOT EXISTS watchman_criteria (
     verdict   TEXT NOT NULL DEFAULT 'open' CHECK (verdict IN ('open','met','not_met')),
     why       TEXT NOT NULL DEFAULT '',
     evidence  TEXT NOT NULL DEFAULT '[]',      -- JSON [{kind: commit|test|file|review|target, ref, label}]
-    judged_at TEXT,
+    judged_at TEXT, uncheckable INTEGER NOT NULL DEFAULT 0, rewrite_card_rev INTEGER NOT NULL DEFAULT 0,
     UNIQUE (target_id, pos)
 );
 CREATE TABLE IF NOT EXISTS watchman_takebacks (
@@ -3081,7 +3081,7 @@ CREATE TABLE IF NOT EXISTS "watchman_goals" (
     start_done_at   TEXT NOT NULL DEFAULT '',
     start_wrote_at  TEXT NOT NULL DEFAULT '',
     start_tasks_state TEXT NOT NULL DEFAULT '' CHECK (start_tasks_state IN ('','reminded','closed'))
-, merge_cap TEXT NOT NULL DEFAULT '' CHECK (merge_cap IN ('', 'umbrella', 'off')));
+, plan_finished INTEGER NOT NULL DEFAULT 0, merge_cap TEXT NOT NULL DEFAULT '' CHECK (merge_cap IN ('', 'umbrella', 'off')));
 CREATE TABLE IF NOT EXISTS "watchman_criterion_events" (
     id           INTEGER PRIMARY KEY,
     target_id    INTEGER NOT NULL,
@@ -3096,6 +3096,11 @@ CREATE TABLE IF NOT EXISTS watchman_long_calls (
     session_id      INTEGER PRIMARY KEY REFERENCES terminal_sessions(id) ON DELETE CASCADE,
     call_started_at TEXT NOT NULL,
     card_at         TEXT
+);
+CREATE TABLE IF NOT EXISTS watchman_criterion_tasks (
+    criterion_id INTEGER NOT NULL REFERENCES watchman_criteria(id) ON DELETE CASCADE,
+    target_id    INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+    PRIMARY KEY (criterion_id, target_id)
 );
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3699,6 +3704,7 @@ CREATE INDEX IF NOT EXISTS idx_ai_local_sent_at ON ai_local_sent(at);
 CREATE INDEX IF NOT EXISTS idx_watchman_channel_cursors_workbench ON watchman_channel_cursors(workbench_id);
 CREATE INDEX IF NOT EXISTS idx_channel_posts_watchman_goal ON channel_posts(watchman_goal_id);
 CREATE INDEX IF NOT EXISTS watchman_criterion_events_target ON watchman_criterion_events(target_id, at);
+CREATE INDEX IF NOT EXISTS idx_watchman_criterion_tasks_target ON watchman_criterion_tasks(target_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);

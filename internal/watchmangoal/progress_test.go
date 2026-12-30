@@ -86,7 +86,7 @@ func TestProgress_StagesFromStatusHistory(t *testing.T) {
 		{TargetID: merged, Title: "merged", Stage: "merged", SinceChange: 24 * time.Hour,
 			Rounds: []Round{{Start: utc("2026-12-09T08:00:00Z"), End: utc("2026-12-09T09:00:00Z")}}},
 	}, p.Items, "leaves only: a parent's status is derived and never enters review")
-	p.Items, p.Timeline = nil, nil
+	p.Items, p.Timeline, p.Criteria = nil, nil, nil
 	assert.Equal(t, Progress{TargetID: root, Met: 1, Total: 2, Merged: 1, Tasks: 4, Running: 2, RoundsToday: 1,
 		RootSessionID: lead, Elsewhere: []ElsewhereTarget{}}, p, "the lead on the root is no task")
 }
@@ -261,14 +261,14 @@ func TestProgress_Empty(t *testing.T) {
 	loose := newSession(t, d, wb, "claude", 0)
 	newItem(t, d, wb, loose, "ask", "answered", "", "sqlite", "2026-12-10T08:00:00Z")
 	p := progress(t, d, wb, loose, testNow)
-	assert.Equal(t, Progress{Running: 1, Decisions: 1, Items: []TaskProgress{}, Elsewhere: []ElsewhereTarget{}, RootSessionID: loose,
+	assert.Equal(t, Progress{Running: 1, Decisions: 1, Items: []TaskProgress{}, Criteria: []CriterionProgress{}, Elsewhere: []ElsewhereTarget{}, RootSessionID: loose,
 		Timeline: []TimelineEvent{{utc("2026-12-10T08:00:00Z"), "watchman", "Which cache? → sqlite", "item:1"}}}, p, "no target")
 
 	root := newTarget(t, d, wb, 0)
 	lead := newSession(t, d, wb, "claude", root)
 	p = progress(t, d, wb, lead, testNow)
 	assert.Equal(t, Progress{TargetID: root, Running: 1, Items: []TaskProgress{}, Timeline: []TimelineEvent{}, RootSessionID: lead,
-		Elsewhere: []ElsewhereTarget{}}, p, "no sub-targets, no goal")
+		Criteria: []CriterionProgress{}, Elsewhere: []ElsewhereTarget{}}, p, "no sub-targets, no goal")
 	raw, err := json.Marshal(p)
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "null", "empty lists are []")

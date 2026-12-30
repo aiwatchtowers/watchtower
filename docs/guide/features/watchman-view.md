@@ -17,9 +17,9 @@ level: next
 kind: feature
 since: 0.33.0
 -->
-Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …"). A tool you unchecked under **Watchman** in **Run without approval in:** (Settings → Profile → Assistant tools), or that was already set that way, still waits for **Approve**. It can move tasks its sessions do under another target to the goal; on its own, it asks with a card. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, **+** or paste; files alone are fine.
+Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts at once, with no card, and the chat shows what it did and what it replaced ("Was: …"). A tool you unchecked under **Watchman** in **Run without approval in:** (Settings → Profile → Assistant tools), or that was already set that way, still waits for **Approve**. It can move tasks its sessions do under another target to the goal; on its own, it asks with a card. Attach a screenshot, PDF or text file as in any chat: the paperclip, drag and drop, **+** or paste; files alone are fine.
 
-The chat works like any chat: quote part of an answer into your next message, **Edit** a message of yours, **Regenerate** an answer, and flip between versions with the arrows. On the phone, press and hold a message for the same actions (once your Mac is updated); the phone shows the last 60 messages and says "Earlier messages are on your tower" above them; edit an older one on the Mac.
+The chat works like any chat: quote part of an answer in your message, **Edit** a message of yours, **Regenerate** an answer, and flip between versions with the arrows. On the phone, press and hold a message for the same actions (once your Mac is updated); the phone shows the last 60 messages and says "Earlier messages are on your tower" above them; edit an older one on the Mac.
 
 The pill under the message field (on the phone: a tap on the title) picks who answers: **Auto** (the provider in Settings) or one provider: **Claude**, **Codex**, **OpenCode**, **Antigravity** or **GitHub Copilot**. On the Mac the pick is saved at once and applies from the next message, also one from the phone; if it can't be saved, the old pick stays and a line says why. On the phone it goes with your next message.
 
@@ -47,7 +47,7 @@ Each decision Watchman makes shows in the chat as one line with **OK** and **Cor
 
 ### The side panel
 - **Goal**, with its target's link. Under it are two bars, and a press on either opens Progress. The first has one step per criterion: green met, red not met, grey open. The second has all tasks, coloured by stage, with the counts below: merged, in review, coding, needs you, waiting and planned.
-- **Done when**, with **Edit**: each criterion as met, not met or open. Click one for why, its evidence and its history.
+- **Done when**, with **Edit**: each criterion as met, not met or open. Click one for why, evidence and history. If one can't be checked, Watchman offers a clearer text.
 - **In work**, with **Report**: the tasks that move now, those that need you first. A blocked task shows [what to do](watchman-blocked.md#unblock-a-task). Click a task, here or in the lists below, for what its agent does now, its review rounds and **Diff ›**.
 - **Next**: the first three planned tasks; "15 more ›" shows the rest.
 - **22 merged**: **Show ›** lists the finished tasks.

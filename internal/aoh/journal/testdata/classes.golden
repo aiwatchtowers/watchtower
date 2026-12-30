@@ -260,6 +260,7 @@ watchman_channel_cursors	Never
 watchman_cleared_goals	Never
 watchman_criteria	Never
 watchman_criterion_events	Never
+watchman_criterion_tasks	Never
 watchman_cursors	Never
 watchman_extra_limits	Never
 watchman_fts	Never

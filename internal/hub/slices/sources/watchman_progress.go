@@ -44,9 +44,23 @@ type watchmanProgress struct {
 	Corrections int             `json:"corrections"`
 	Items       []watchmanTask  `json:"items"`
 	Timeline    []watchmanEvent `json:"timeline"`
+	// Criteria is one per criterion of the goal, in its order.
+	Criteria []watchmanCriterionProgress `json:"criteria"`
+	// HeldByRewrite: only a criterion that needs a new text holds the goal.
+	HeldByRewrite bool `json:"held_by_rewrite,omitempty"`
 	// Elsewhere are the groups of tasks the goal's sessions work on under
 	// another target; none of the counts has them.
 	Elsewhere []watchmanElsewhere `json:"elsewhere"`
+}
+
+// watchmanCriterionProgress is watchmangoal.CriterionProgress.
+type watchmanCriterionProgress struct {
+	ID               int64   `json:"id"`
+	Tasks            int     `json:"tasks"` // 0 = none named
+	Merged           int     `json:"merged"`
+	WaitsFor         []int64 `json:"waits_for"` // its tasks not merged
+	Uncheckable      bool    `json:"uncheckable,omitempty"`
+	JudgedAfterMerge bool    `json:"judged_after_merge,omitempty"`
 }
 
 type watchmanElsewhere struct {
@@ -232,7 +246,13 @@ func (r watchmanSessionPayload) progressKey() watchmangoal.ProgressKey {
 func phoneProgress(p watchmangoal.Progress, now time.Time) *watchmanProgress {
 	out := &watchmanProgress{TargetID: p.TargetID, Met: p.Met, Total: p.Total, Merged: p.Merged, Tasks: p.Tasks, Running: p.Running,
 		RoundsToday: p.RoundsToday, Decisions: p.Decisions, Corrections: p.Corrections,
-		Items: []watchmanTask{}, Timeline: make([]watchmanEvent, 0, len(p.Timeline)), Elsewhere: make([]watchmanElsewhere, 0, len(p.Elsewhere))}
+		Items: []watchmanTask{}, Timeline: make([]watchmanEvent, 0, len(p.Timeline)),
+		Criteria: make([]watchmanCriterionProgress, 0, len(p.Criteria)), HeldByRewrite: p.HeldByRewrite,
+		Elsewhere: make([]watchmanElsewhere, 0, len(p.Elsewhere))}
+	for _, c := range p.Criteria {
+		out.Criteria = append(out.Criteria, watchmanCriterionProgress{ID: c.ID, Tasks: c.Tasks, Merged: c.Merged,
+			WaitsFor: append([]int64{}, c.WaitsFor...), Uncheckable: c.Uncheckable, JudgedAfterMerge: c.JudgedAfterMerge})
+	}
 	for _, e := range p.Elsewhere {
 		title, _ := clipText(e.Title, watchmanEvidenceLimit)
 		out.Elsewhere = append(out.Elsewhere, watchmanElsewhere{TargetID: e.TargetID, Title: title, OpenLeaves: e.OpenLeaves, Clean: e.Clean})

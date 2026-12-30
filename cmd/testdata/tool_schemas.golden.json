@@ -3453,6 +3453,36 @@
     ],
     "type": "object"
   },
+  "watchman_criterion_tasks": {
+    "additionalProperties": false,
+    "properties": {
+      "criterion": {
+        "type": "integer"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "revision": {
+        "type": "integer"
+      },
+      "target_ids": {
+        "items": {
+          "type": "integer"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      }
+    },
+    "required": [
+      "criterion",
+      "revision",
+      "target_ids",
+      "reason"
+    ],
+    "type": "object"
+  },
   "watchman_decision_record": {
     "additionalProperties": false,
     "properties": {

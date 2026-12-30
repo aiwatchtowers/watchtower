@@ -105,6 +105,13 @@ type Progress struct {
 	// RootNow is what that session's agent does at the moment, "" unless it
 	// works.
 	RootNow string `json:"root_now"`
+	// Criteria is one entry per criterion, in the goal's order.
+	Criteria []CriterionProgress `json:"criteria"`
+	// HeldByRewrite: the judge's last run found the plan finished (by the
+	// merge mode: with auto-merge off a reviewed PR is enough), no run is due,
+	// and every criterion is met but the ones nothing can settle, so only a
+	// new text for them lets the goal be reached.
+	HeldByRewrite bool `json:"held_by_rewrite"`
 	// Elsewhere are the tasks its sessions work on under another target.
 	Elsewhere []ElsewhereTarget `json:"elsewhere"`
 }
@@ -233,7 +240,10 @@ type snapshot struct {
 	workbench, session, root int64
 	working                  map[int64]bool
 	refs                     map[int64]taskRef // by task, from tasks
-	now, dayStart, dayEnd    time.Time
+	// done is when each merged task was merged, zero when unknown; from tasks
+	// and history.
+	done                  map[int64]time.Time
+	now, dayStart, dayEnd time.Time
 }
 
 // loadSnapshot reads the progress without Now, and the live sessions whose
@@ -260,9 +270,10 @@ func loadSnapshot(ctx context.Context, d *db.DB, now time.Time, resolve func(*sq
 // target, where root is 0. The timeline is the whole day's, newest first.
 func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int64, now time.Time) (p Progress, working map[int64]bool, err error) {
 	dayStart, dayEnd := today(now)
-	s := snapshot{tx: tx, workbench: workbench, session: session, root: root, working: map[int64]bool{}, refs: map[int64]taskRef{}, now: now,
+	s := snapshot{tx: tx, workbench: workbench, session: session, root: root, working: map[int64]bool{}, refs: map[int64]taskRef{}, done: map[int64]time.Time{}, now: now,
 		dayStart: dayStart, dayEnd: dayEnd}
-	p = Progress{TargetID: root, Items: []TaskProgress{}, Timeline: []TimelineEvent{}, Elsewhere: []ElsewhereTarget{}}
+	p = Progress{TargetID: root, Items: []TaskProgress{}, Timeline: []TimelineEvent{}, Criteria: []CriterionProgress{},
+		Elsewhere: []ElsewhereTarget{}}
 	for _, read := range []struct {
 		what string
 		run  func(context.Context, *Progress) error
@@ -338,6 +349,7 @@ func (s snapshot) tasks(ctx context.Context, p *Progress) error {
 		}
 		if it.Stage == "merged" {
 			p.Merged++
+			s.done[it.TargetID] = time.Time{}
 		}
 		p.Items = append(p.Items, it)
 	}
@@ -381,6 +393,9 @@ func (s snapshot) history(ctx context.Context, p *Progress) error {
 		it := byID[id]
 		if it.Blocked && stages[to] != "" {
 			it.Stage = stages[to]
+		}
+		if _, done := s.done[id]; done && to == "done" {
+			s.done[id] = at
 		}
 		it.SinceChange = max(0, s.now.Sub(at))
 		if n := len(it.Rounds); n > 0 && it.Rounds[n-1].End.IsZero() {
@@ -487,10 +502,9 @@ func (s snapshot) stalls(ctx context.Context, p *Progress) error {
 	return nil
 }
 
-// criteria adds the goal's counters and today's criterion events.
+// criteria adds the goal's counters, its criteria and today's criterion events.
 func (s snapshot) criteria(ctx context.Context, p *Progress) error {
-	if err := s.tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(verdict = 'met'), 0) FROM watchman_criteria WHERE target_id = ?`,
-		s.root).Scan(&p.Total, &p.Met); err != nil {
+	if err := s.criterionProgress(ctx, p); err != nil {
 		return err
 	}
 	// The events outlive a criterion the owner removed.

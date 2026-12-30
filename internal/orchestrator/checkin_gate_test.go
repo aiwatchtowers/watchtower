@@ -473,13 +473,14 @@ func TestCheckinAdmit_OnePerSubject(t *testing.T) {
 // TestCheckinSubject: every write a check-in may make has a subject, so none
 // is left outside the rule.
 func TestCheckinSubject(t *testing.T) {
-	args := json.RawMessage(`{"session_id":7,"target_id":9,"ask_id":4,"channel":" target:05 ","text":"x"}`)
+	args := json.RawMessage(`{"session_id":7,"target_id":9,"ask_id":4,"channel":" target:05 ","text":"x","criterion":2}`)
 	want := map[string]string{
 		"message_session": "session:7", "watchman_agent_line": "session:7", "restart_session": "session:7",
 		"stop_session": "session:7", "close_session": "session:7",
 		"start_project_session": "target:9", "update_target": "target:9",
 		"answer_ask": "ask:4", "watchman_channel_post": "channel:target:5",
 		"create_targets": "goal", "watchman_goal_set": "goal", "watchman_instruction_set": "goal",
+		"watchman_criterion_tasks": "criterion:2",
 	}
 	got := map[string]string{}
 	for _, tool := range append(append([]string{}, CheckinActs...), CheckinCards...) {

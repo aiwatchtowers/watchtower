@@ -285,7 +285,7 @@ func TestWatchmanGoal_GetSetJSON(t *testing.T) {
 	assert.Equal(t, []string{"criteria", "goal", "judge_due_at", "judge_failures", "judge_runs", "judged_at", "reached_at", "revision",
 		"target_id", "updated_at", "updated_by"}, mapKeys(keys.Goal))
 	require.Len(t, raw.Goal.Criteria, 2)
-	assert.Equal(t, []string{"evidence", "id", "judged_at", "pos", "text", "verdict", "why"}, mapKeys(raw.Goal.Criteria[0]))
+	assert.Equal(t, []string{"evidence", "id", "judged_at", "pos", "text", "uncheckable", "verdict", "why"}, mapKeys(raw.Goal.Criteria[0]))
 	assert.JSONEq(t, `[]`, string(raw.Goal.Criteria[0]["evidence"]))
 
 	got, out, err := goalCLI(t, "get", "--target", id, "--json")

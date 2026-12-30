@@ -34,8 +34,8 @@ type chatEnv struct {
 func newChatEnv(t *testing.T) *chatEnv {
 	t.Helper()
 	e := newActingChatEnv(t)
-	exec(t, e.d, `UPDATE tool_trust SET trust = 'ask' WHERE surface = ? AND tool IN (?, ?, ?, ?)`,
-		ChatSurface, goalSetName, instructionSetName, agentLineName, decisionRecordName)
+	exec(t, e.d, `UPDATE tool_trust SET trust = 'ask' WHERE surface = ? AND tool IN (?, ?, ?, ?, ?)`,
+		ChatSurface, goalSetName, instructionSetName, agentLineName, decisionRecordName, criterionTasksName)
 	return e
 }
 
@@ -630,7 +630,7 @@ func TestWatchmanChatActions_RefusedProposals(t *testing.T) {
 	assert.Zero(t, count(t, e.d, `SELECT COUNT(*) FROM agent_actions`))
 }
 
-// TestWatchmanChat_NoArmDisarmTool: exactly four tools, each one a write
+// TestWatchmanChat_NoArmDisarmTool: exactly five tools, each one a write
 // that never runs twice, on this chat's surface alone. Since ask #2543 none
 // is AlwaysAsk: trust decides whether it files a card.
 func TestWatchmanChat_NoArmDisarmTool(t *testing.T) {
@@ -641,7 +641,8 @@ func TestWatchmanChat_NoArmDisarmTool(t *testing.T) {
 		assert.True(t, tool.NoRetry, tool.Name)
 		assert.Equal(t, []string{ChatSurface}, tool.Surfaces)
 	}
-	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line", "watchman_decision_record"}, names)
+	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line", "watchman_decision_record",
+		"watchman_criterion_tasks"}, names)
 }
 
 // A goal within its limits can be longer than an approval card off the Mac

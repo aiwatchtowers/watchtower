@@ -29,6 +29,7 @@ const (
 	instructionSetName = "watchman_instruction_set"
 	agentLineName      = "watchman_agent_line"
 	decisionRecordName = "watchman_decision_record"
+	criterionTasksName = "watchman_criterion_tasks"
 )
 
 // maxLineRunes caps a line to a session's agent.
@@ -112,8 +113,9 @@ type decisionRecordInput struct {
 // (orchestrator.Access.CardOnly), save the goal in the start turn, which is
 // rewritten once (mayRewrite), and a line is Watchman's
 // (ChatDeps.SendCheckinLine); a decision is refused there, as only the owner's
-// turn holds the owner's words. Each finishes
-// inside its Execute (a goal, instruction or decision write commits in its own
+// turn holds the owner's words. A criterion's tasks are set in any of the
+// turns. Each finishes
+// inside its Execute (a goal, instruction, decision or task list commits in its own
 // transaction, a line is one queued row), under deps.ApplyLock. NoRetry: a
 // failed row is never run again, so a line is queued once at most and a
 // later attempt is a new call made from the data as it is then. None hands
@@ -127,9 +129,10 @@ type decisionRecordInput struct {
 // one conditional update, so the owner's own rule wins every race it is
 // narrower in (db.NarrowWatchmanMergeCapTx); a line is its own session_messages row, queued after the
 // rows before it; a decision is one session_decisions row that nobody changes,
-// and the first of two calls with the same decision writes it.
+// and the first of two calls with the same decision writes it; the tasks of a
+// criterion are the last write at the goal's revision (criterion_tasks.go).
 func ChatTools(deps ChatDeps) []*tools.Tool {
-	all := []*tools.Tool{goalSetTool(deps), instructionSetTool(), agentLineTool(deps), decisionRecordTool()}
+	all := []*tools.Tool{goalSetTool(deps), instructionSetTool(), agentLineTool(deps), decisionRecordTool(), criterionTasksTool()}
 	for _, t := range all {
 		t.ApplyLock = deps.ApplyLock
 	}

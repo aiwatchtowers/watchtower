@@ -895,20 +895,23 @@ func ResultLine(tool, surface, resultJSON string) string {
 	return ClipBytes(r.Line, maxResultValueBytes)
 }
 
-// ResultPrevious is what a goal chat watchman_goal_set or
-// watchman_instruction_set replaced, as the card's "Was:" row shows it
-// (cardResult's previous); "" for any other surface or tool.
+// previousTools are the goal chat's writes whose result carries previous
+// (ActionSummaryLines.watchmanWrites is the Swift twin).
+var previousTools = map[string]bool{"watchman_goal_set": true, "watchman_instruction_set": true, "watchman_criterion_tasks": true}
+
+// ResultPrevious is what one of previousTools replaced, as the card's "Was:" row
+// shows it (cardResult's previous); "" for any other surface or tool.
 func ResultPrevious(tool, surface, resultJSON string) string {
-	if surface != tools.SurfaceWatchman || (tool != "watchman_goal_set" && tool != "watchman_instruction_set") {
+	if surface != tools.SurfaceWatchman || !previousTools[tool] {
 		return ""
 	}
 	return cardResult(resultJSON)["previous"]
 }
 
 // cardResult is resultJSON cut down to cardResultKeys, each value as text
-// clipped to maxResultValueBytes, a cut previous ending "…" (a longer url is dropped, never cut; a
-// goal's previous object is rendered as text first, previousText); nil when
-// none is present or resultJSON is not an object.
+// clipped to maxResultValueBytes, a cut previous ending "…" (a longer url is
+// dropped, never cut; a goal's previous object and a criterion's previous tasks
+// are rendered as text first, previousText and previousTasks); nil when none is present or resultJSON is not an object.
 func cardResult(resultJSON string) map[string]string {
 	if resultJSON == "" {
 		return nil
@@ -934,6 +937,11 @@ func cardResult(resultJSON string) map[string]string {
 				continue
 			}
 			v = previousText(x) // text, so the clip below never cuts JSON in half
+		case []any:
+			if k != "previous" {
+				continue
+			}
+			v = previousTasks(x)
 		default:
 			continue
 		}
@@ -971,6 +979,18 @@ func previousText(goal map[string]any) string {
 		return text
 	}
 	return text + " — done when: " + strings.Join(criteria, "; ")
+}
+
+// previousTasks is the task list a criterion had, "#1, #2";
+// ActionSummaryLines.previousText renders the Mac's stored list the same way.
+func previousTasks(ids []any) string {
+	var tasks []string
+	for _, id := range ids {
+		if n, ok := id.(json.Number); ok {
+			tasks = append(tasks, "#"+n.String())
+		}
+	}
+	return strings.Join(tasks, ", ")
 }
 
 // clipMarked is s within limit bytes, ending "…" when it was cut, so a cut
