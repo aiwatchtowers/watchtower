@@ -1,6 +1,6 @@
 # The Inbox setup on the Mac (quiet start, Task 7)
 
-Builds screens 1, 2, 9, 10, 11 and 13 of the [quiet start spec](2026-12-27-quiet-start-design.md), §1.5 and §1.7. Those screens and their words stay as approved. This file adds what they leave open and changes three points of §1.5, named below. The new states are drawn in [this task's mockup](../../design/mockups/inbox-setup-mac/index.html), A–H.
+Builds screens 1, 2, 9, 10, 11 and 13 of the [quiet start spec](2026-12-27-quiet-start-design.md), §1.5 and §1.7. Those screens and their words stay as approved. This file adds what they leave open and changes three points of §1.5, named below. The new states are drawn in [this task's mockup](../../design/mockups/inbox-setup-mac/index.html), A–J.
 
 ## Why
 
@@ -23,19 +23,21 @@ Ours, for the owner to check here:
 |---|---|---|
 | C100 | The unsaved words and marks are kept in Watchtower's own database, in the table that keeps unsent chat messages, not in the app's preferences as the plan said | The words name colleagues. The database is encrypted, the preferences file is not. No migration. The price: with Watchtower's background process down, what was typed since the last successful save is lost if the app quits too |
 | C101 | The check screen survives leaving the tab, but not a quit: then screen 1 opens with the words | The words can make the list again; an old list could be out of date |
-| C102 | In Tune a **‹** goes one step back: from the words to the rules, from the rules to Tune's chat. Going back to the chat drops the unsaved list and ends a running call; the words stay. Closing Tune with ✕ drops nothing | Without it the owner who only looked at the words would have to call the AI again to get the list back |
+| C102 | In Tune a **‹** goes one step back: from the words to the rules, from the rules to Tune's chat. Going back to the chat drops a list that is ready and not saved; the words stay. While the AI works, ‹ and ✕ only leave the screen: the work goes on (D101), and Edit comes back to it | Without it the owner who only looked at the words would have to call the AI again to get the list back |
 | C103 | With every rule removed the check screen says "No rules. The Inbox shows everything as it is." and Looks Right still works | An empty card looks broken |
 | C104 | If the setup itself can't be read, its place shows the reason and **Try Again**. No field, no buttons that could not save | Typing into a screen that cannot save is worse than waiting |
 | C105 | **Just show what waits for me** keeps the typed words for later, and Tune shows them | They are not lost, and nothing is made of them |
 | C107 | When the kept words can't be written, a line under the field says "Not saved yet: " with the reason, until a write succeeds. The words stay on the screen, and the write is tried again every 5 seconds and at the next change | The owner should know before quitting, not after |
+| C108 | When the words changed after the list was made, the check screen says "Your words changed after this list was made. Edit My Words and Set Up Inbox to use them." Looks Right still works and saves both | Otherwise the saved words and the saved rules would differ without a word. It happens after ‹ in Tune, and when a chat adds words while the AI works |
+| C109 | More than 20 rules: "Up to 20 rules. Remove 2 to go on" stands above the buttons and Looks Right is off until enough are removed. Kept rules count too | The approved rule of §1.1. Keeping rules (D102) makes it likelier, and nothing is dropped silently |
 | C106 | A press on a row, a folder or an approval while the usual Inbox is open keeps it open. The setup returns with **Set Up**, or the next time the tab is opened | The owner is in the middle of something |
 
 ## What the owner sees
 
 **Which screen (A).** While the state is `new`:
 
-- The Inbox tab opened from the menu on the left: the setup, across the whole tab.
-- Anything that names a card, a list or a folder: the usual Inbox, with this line on top:
+- The Inbox opened by itself (the menu on the left, its shortcut, the app's start, a link to the Inbox without a card): the setup, across the whole tab.
+- **Every other way in** opens the usual Inbox: Home, a notification, a step of an automation, the brief, a chat's link to a card, the menu bar. This line is on top:
 
 ```
 The Inbox is not set up yet. Say what matters to you.        [Set Up]
@@ -58,9 +60,9 @@ Everything else stays as it is.
 
 Then the rules, the lines that are not rules, **Looks Right** and **Edit My Words**, as on screen 2.
 
-**In Tune (E, G).** The row says "2 on top, 1 folded", "No rules", "Not set up yet" or "Couldn't read the setup", with **Edit**, **Set Up** or **Try Again**. Edit opens the check screen in Tune's place with a ‹. There is no "Just show what waits for me" there. After Looks Right Tune's chat is back and the row shows the new numbers.
+**In Tune (E, G).** The row says "2 on top, 1 folded", "No rules", "Not set up yet" or "Couldn't read the setup", with **Edit**, **Set Up** or **Try Again**. Edit opens the check screen in Tune's place with a ‹. There is no "Just show what waits for me" there. After Looks Right Tune's chat is back and the row shows the new numbers. When the words changed after the list was made, the check screen says so (I).
 
-**Learned Rules** gets its Inbox section as on screen 11. When it can't be read, the section says why with Try Again, and Mutes and Boosts work as before.
+**Learned Rules** gets its Inbox section as on screen 11. When it can't be read (J), the section says why with Try Again, and Mutes and Boosts work as before.
 
 ## How a new draft meets the saved rules (D102)
 
@@ -81,7 +83,10 @@ New words can say the opposite of a kept rule: "fold Colleague B" beside "On top
 | Quit during the call | the command is ended with everything it started; next time screen 1 with the words | `testQuitDuringTheCallKeepsTheWords` |
 | Looks Right gets no answer | "Try Again"; pressed again, the same save is not made twice | `testRetrySendsTheSameRequest` |
 | The answer was lost but the save was made, and then the owner changed the list | "The rules changed meanwhile. Look again." with the saved list | `testChangedListAfterALostAnswer` |
-| The rules changed elsewhere (another Mac, a disconnected account, Learned Rules) | the same line, the current list, the words behind Edit My Words | `testStaleSaveReloadsAndKeepsWords` |
+| The rules changed elsewhere (another Mac, a disconnected account, Learned Rules), and there are saved rules, or the setup is opened from Tune | the same line, the current list, the words behind Edit My Words | `testStaleSaveReloadsAndKeepsWords` |
+| The same in the first setup, with no saved rules | screen 1 with that line under the field and the words in it, as approved; never an empty list | `testStaleFirstSaveOpensTheWords` |
+| The kept words can't be read, or can't be understood (F) | the reason and Try Again, no field: an empty field would write over them at the first letter. "There are none" is told apart from "could not be read" | `testUnreadableKeptWordsAreNotOverwritten` |
+| More than 20 rules, kept ones included | C109 | `testKeptRulesCountTowardsTheLimit` |
 | The setup was finished elsewhere while the words are typed | the usual Inbox; the words wait in Tune | `testSetUpElsewhereKeepsTheWords` |
 | The kept words can't be written (H) | "Not saved yet: " with the reason under the field; typing goes on, and the line leaves after a write that worked | `testDraftWriteFailureIsShownAndRetried` |
 | A trash press in Learned Rules fails | the reason over the list, the rule stays | `testLearnedRulesRemoveFailureKeepsTheRule` |
@@ -104,20 +109,32 @@ One row of `chat_queued_drafts`, key `inbox_setup.draft`: the words and the mark
 ## For the builder
 
 - **One model.** `AppState` owns one `InboxSetupViewModel` for the first setup and for Tune, made when the database opens, so leaving the tab changes nothing (D101). Another workspace gets another one. No new stored code goes into `AppState.swift` beyond what an extension cannot hold; at its limit of 2,100 lines, room is made by moving code out.
-- **Which screen** is decided in one place, `ActionStripViewModel`: a flag set by `open(folder:select:)`, `openFromHome` and `openBriefMessage`, cleared by **Set Up** and by leaving the Inbox. `Views/Home` is not changed.
+- **Which screen** is decided in one place, and the setup is the exception, not the rule: it shows only after an explicit "opened by itself" mark, which the menu, its shortcut, the start of the app and a bare link set, and **Set Up** too. Any other change to the Inbox tab, today's or a later one, shows the usual Inbox. Several ways in do not pass through the Inbox's own open methods (a notification about an agent's question, **Open in Inbox** of an automation's step), so a list of special routes would miss some. The mark ends when the Inbox leaves the screen. `testOnlyAPlainOpenShowsTheSetup` walks through every way in. `Views/Home` is not changed.
 - **The draft's process** is `CodeCLIProcess` with origin `owner`: it has its own process group and ends with it. The words go in on standard input only.
 - **The save's key** for `TowerSending.act` holds a digest of what is sent: the client reuses a request id for one key, and an id sent again with another list would be answered with the first save's result.
 - **The kept words** go through `chat.draft.save` and `chat.draft.clear`, half a second after the last change and at once before a call. A successful Looks Right or Skip clears them. When there are none, Tune shows the saved words.
 - **The line about the clearing** is `InboxFreshStartNotice.line`. The time it was closed for is kept in the preferences for each database; it is a number, not text.
+- **The kept words are read** by a call that can fail. `DatabaseDraftMirror.restore` answers nil for a failure too, so it is not used.
 - **`changed`** is told by its code, never by its words.
 - Files, tests and order of work are in the plan, Task 7, which is changed to match once this is approved.
 
 ## What other tasks get
 
-- **T8:** `receive(words:)` puts the words on a new line after those in the field, ends a running call and opens the words: on the first setup while the state is `new`, in Tune otherwise. It calls no AI and saves nothing.
+- **T8:** `receive(words:)` puts the words on a new line after those in the field, and opens the setup: on the first setup while the state is `new`, in Tune otherwise. A running call goes on (D101); its list then says that the words changed (C108). It calls no AI and saves nothing.
 - **T10:** the line about the clearing in both states, and its `closedAt`. The clearing must not touch the kept words (the row `inbox_setup.draft`).
 - **T19:** its line belongs in the usual list only when the state is not `new`.
 - **T20a:** `features/inbox.md` and `features/inbox-tune.md` need the setup, D100–D103 and the two known limits below.
+
+## Contracts of the inventory
+
+None changes. The ones this work stands beside:
+
+- **APPROVAL-01**: an open approval is always in sight; the line above every setup screen is its place there.
+- **CHAT-01** (the owner's text is never lost) is about chats. The same promise is made here for the words, with the one exception in C100, which the owner is asked to accept.
+- **CHAT-04**: the words reach the command on standard input, never in its arguments.
+- **BGAI-02**: Set Up Inbox is the owner's own press, so it works without background AI.
+- **INBOX-05**: Learned Rules keeps its sections and their effect; the Inbox section is added.
+- **INBOX-10**: the line of D103 says no more than it promises.
 
 ## Known limits
 

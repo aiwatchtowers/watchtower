@@ -127,7 +127,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 
 <section class="shot"><h2>F. The setup can't be read</h2>
 <p class="desc">Without its current state nothing could be saved, so there is no field. Try Again reads it once more.</p>
-<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="bar"><b>Inbox</b></div><div class="setup"><div class="scol"><h3>What matters to you at work?</h3><div class="err">Watchtower's background service isn't running</div><div class="acts"><span class="b2">Try Again</span></div></div></div></div></div></div></section>
+<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="bar"><b>Inbox</b></div><div class="setup"><div class="scol"><h3>What matters to you at work?</h3><div class="err">Watchtower sent an answer this app can't read.</div><div class="acts"><span class="b2">Try Again</span></div></div></div></div></div></div></section>
 
 <section class="shot"><h2>G. The row in Tune, its other states</h2>
 <p class="desc">“2 on top, 1 folded” with Edit is on screen 10.</p>
@@ -136,6 +136,16 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <section class="shot"><h2>H. The words are not saved yet</h2>
 <p class="desc">The words stay in the field, and the app keeps trying. The line leaves after a write that worked.</p>
 <div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="bar"><b>Inbox</b></div><div class="setup"><div class="scol"><h3>What matters to you at work?</h3><div class="field"><span>Anything from Colleague A. Tickets assigned to me.</span><div class="foot">Type or dictate, in any language</div></div><div class="err">Not saved yet: Watchtower's background service isn't running</div><div class="acts"><span class="b1">Set Up Inbox</span><span class="b3">Just show what waits for me</span></div></div></div></div></div></div></section>
+
+<section class="shot"><h2>I. Above the buttons of the check screen</h2>
+<p class="desc">The words changed after the list was made: Looks Right still works.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="bar"><b>Inbox</b></div><div class="setup"><div class="scol"><h3>This is how I understood you</h3><div class="mut">On top comes first. Folded is kept under one line, without notifications. Everything else stays as it is.</div><div class="card"><div class="row"><b>On top</b><span class="g">Messages to you from Colleague A</span><span class="b3">Remove</span></div></div><div class="err">Your words changed after this list was made. Edit My Words and Set Up Inbox to use them.</div><div class="acts"><span class="b1">Looks Right</span><span class="b2">Edit My Words</span></div></div></div></div></div></div>
+<p class="desc" style="margin-top:14px">More than 20 rules, kept ones included: Looks Right is off until two are removed. The list scrolls.</p>
+<div class="card" style="max-width:620px"><div class="row"><b>On top</b><span class="g">Messages to you from Colleague A</span><span class="b3">Remove</span></div><div class="mut">… 21 more</div><div class="err" style="margin:10px 0">Up to 20 rules. Remove 2 to go on</div><div class="acts"><span class="b1" style="opacity:.4">Looks Right</span><span class="b2">Edit My Words</span></div></div></section>
+
+<section class="shot"><h2>J. Learned Rules when the Inbox rules can't be read</h2>
+<p class="desc">Only the new section is affected. Mutes and Boosts are as before.</p>
+<div class="card" style="max-width:620px"><b>Learned Rules</b><div class="gh">Inbox</div><div class="row"><span class="err" style="flex:1">Watchtower sent an answer this app can't read.</span><span class="b2">Try Again</span></div><div class="gh">Mutes (1)</div><div class="row"><span class="g">channel:random</span><span>-0.8</span></div><div class="gh">Boosts (1)</div><div class="row"><span class="g">sender:colleague-a</span><span>+0.6</span></div></div></section>
 </div>
 <script>
 document.querySelectorAll('.side').forEach(function(s){
