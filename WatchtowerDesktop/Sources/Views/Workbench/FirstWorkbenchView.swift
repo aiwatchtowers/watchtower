@@ -50,7 +50,7 @@ struct FirstWorkbenchView: View {
             ForEach([vm.errorMessage, modules?.errors[.workbench]].compactMap { $0 }, id: \.self) { reason in
                 Text(reason)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Tone.error)
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
                     .frame(maxWidth: PaneWidth.narrowPage)
@@ -58,5 +58,31 @@ struct FirstWorkbenchView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding()
+        .onDisappear { vm.explanationDisappeared() }
+    }
+}
+
+/// The workbench list's header, in the chat history's shape ("Chats" + New
+/// Chat): its folder button leads to the explanation while there is no workbench.
+struct WorkbenchListHeader: View {
+    let vm: WorkbenchesViewModel
+    let openPanel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Workbenches").font(.headline)
+            Spacer(minLength: 4)
+            if vm.isCreating { ProgressView().controlSize(.small) }
+            Button { vm.addWorkbench(from: .openFolder, openPanel: openPanel) } label: {
+                Image(systemName: "folder.badge.plus")
+            }
+            .buttonStyle(.borderless)
+            // The page, already on screen, has the button.
+            .disabled(vm.isCreating || vm.pageShowsError)
+            .help("Open Folder…")
+            .accessibilityLabel("Open Folder…")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 }

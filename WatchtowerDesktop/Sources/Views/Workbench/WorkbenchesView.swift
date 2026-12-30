@@ -39,10 +39,12 @@ struct WorkbenchesView: View {
     /// before the list was read.
     @ViewBuilder
     static func emptyState(
-        vm: WorkbenchesViewModel, modules: ModuleStateStore?, chooseFolder: @escaping () -> Void
+        vm: WorkbenchesViewModel, modules: ModuleStateStore?, openPanel: @escaping () -> Void
     ) -> some View {
         if vm.explainsFirstWorkbench {
-            FirstWorkbenchView(vm: vm, modules: modules, chooseFolder: chooseFolder)
+            FirstWorkbenchView(vm: vm, modules: modules) {
+                vm.addWorkbench(from: .chooseFolderButton, openPanel: openPanel)
+            }
         } else if vm.listWasRead {
             VStack(spacing: 8) {
                 Image(systemName: "folder.badge.gearshape").font(.largeTitle).foregroundStyle(.secondary)
@@ -51,7 +53,7 @@ struct WorkbenchesView: View {
             }
         } else if let error = vm.errorMessage {
             VStack(spacing: Spacing.medium) {
-                Text(error).foregroundStyle(.red).multilineTextAlignment(.center)
+                Text(error).foregroundStyle(Tone.error).multilineTextAlignment(.center)
                 Button("Try Again") { Task { await vm.reload() } }.buttonStyle(.kitSecondary)
             }
             .padding()
@@ -125,7 +127,6 @@ struct WorkbenchesView: View {
             consumeRoute()
             Task { await vm.tabAppeared() }
         }
-        .onDisappear { vm.tabDisappeared() }
         .onChange(of: appState.pendingWorkbenchRoute) { _, _ in consumeRoute() }
         .sensitiveLocationAlert($sensitiveLocation, onConfirm: startPending) { pendingFolder = nil }
         .benchMergeDialogs(vm: vm)
@@ -144,7 +145,8 @@ struct WorkbenchesView: View {
     }
 
     private var switcherActions: WorkbenchSwitcherActions {
-        WorkbenchSwitcherActions(openFolder: { addWorkbench(from: .openFolder) }, showAll: vm.showAllWorkbenches, putOnBench: putOnBench)
+        WorkbenchSwitcherActions(openFolder: { vm.addWorkbench(from: .openFolder, openPanel: chooseFolder) },
+                                 showAll: vm.showAllWorkbenches, putOnBench: putOnBench)
     }
 
     private var sessionActions: SessionRowActions {
@@ -190,7 +192,7 @@ struct WorkbenchesView: View {
 
     private var workbenchList: some View {
         VStack(spacing: 0) {
-            workbenchListHeader
+            WorkbenchListHeader(vm: vm, openPanel: chooseFolder)
             List(selection: listSelection) {
                 Section {
                     ForEach(vm.summaries) { summary in
@@ -210,29 +212,10 @@ struct WorkbenchesView: View {
             if let watchman = vm.watchman { WatchmanTakeBackBar(center: watchman) }
             SessionDeleteToast(vm: vm)
             WorkbenchDeleteNotice(vm: vm)
-            if let error = vm.errorMessage, !pageShowsError {
+            if let error = vm.errorMessage, !vm.pageShowsError {
                 Text(error).font(.caption).foregroundStyle(.red).padding(8)
             }
         }
-    }
-
-    /// The chat history's header shape ("Chats" + New Chat).
-    private var workbenchListHeader: some View {
-        HStack(spacing: 6) {
-            Text("Workbenches").font(.headline)
-            Spacer(minLength: 4)
-            if vm.isCreating { ProgressView().controlSize(.small) }
-            Button { addWorkbench(from: .openFolder) } label: {
-                Image(systemName: "folder.badge.plus")
-            }
-            .buttonStyle(.borderless)
-            // The explanation, already on screen, has the button.
-            .disabled(vm.isCreating || pageShowsError)
-            .help("Open Folder…")
-            .accessibilityLabel("Open Folder…")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
     }
 
     private var listSelection: Binding<WorkbenchesPanelItem?> {
@@ -273,16 +256,8 @@ struct WorkbenchesView: View {
     }
 
     private var emptyState: some View {
-        Self.emptyState(vm: vm, modules: appState.modules) { addWorkbench(from: .chooseFolderButton) }
+        Self.emptyState(vm: vm, modules: appState.modules, openPanel: chooseFolder)
     }
-
-    /// The one way from a button to the panel of a new workbench.
-    private func addWorkbench(from entry: WorkbenchesViewModel.WorkbenchEntry) {
-        if vm.addWorkbench(from: entry) == .openPanel { chooseFolder() }
-    }
-
-    /// The page says why itself, so the list does not repeat it.
-    private var pageShowsError: Bool { vm.summaries.isEmpty && vm.selectedStandalone == nil }
 
     /// Open Folder… (board #778), the one way to a workbench: any folder —
     /// the panel's New Folder makes a new one — becomes the workbench, or

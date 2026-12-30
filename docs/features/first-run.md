@@ -298,12 +298,12 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   is the one owner of each tab's empty-state text: icon (the tab's sidebar
   symbol), title, "what lands here", whose readiness shows and the primary
   action. Keyed by `SidebarDestination.rawValue` because `SidebarDestination`
-  lives in the Desktop target (plan correction 5); Workbench's key is
-  `"projects"`, its persisted raw value (R1). `{hour}` is filled from
+  lives in the Desktop target (plan correction 5). `{hour}` is filled from
   `briefing.hour` (the day plan has no hour of its own since C2, 2026-10-22:
   it is made with the brief by the Morning brief built-in). Exempt tabs, which keep their own states:
-  `usage`, `mcpServer`, `chat`, `home` and `connections` (a card per service,
-  never empty); `search` and `boards` left with their tabs (#899).
+  `usage`, `mcpServer`, `chat`, `home`, `notifications`, `connections` (a card
+  per service, never empty) and Workbench (`"projects"`, its persisted raw
+  value, R1), whose page is `FirstWorkbenchView`; `search` and `boards` left with their tabs (#899).
   `EmptyStateCopyCoverageTests` sweeps `SidebarDestination.allCases`: every tab
   has copy XOR is exempt, and the icon matches the sidebar's.
 - **C1, the one Inbox (2026-10-22, board #861):** the `briefings`, `dayPlan`,

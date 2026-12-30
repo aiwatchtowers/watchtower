@@ -59,7 +59,7 @@ package enum EmptyStateAction: Equatable, Sendable {
 /// tab modules of `ModuleTable` take their one sentence from here.
 package enum EmptyStateCopyTable {
     /// Keyed by `SidebarDestination.rawValue` (SidebarDestination lives in the
-    /// Desktop target; Workbench's persisted raw value is "projects"), plus
+    /// Desktop target), plus
     /// the Inbox legacy lists' own keys (`InboxLegacyList.emptyCopyKey`) and the
     /// Inbox folders' (`InboxFolderListContent.emptyCopyKey`); `folderTitle`
     /// fills an owner folder's `{folder}`.

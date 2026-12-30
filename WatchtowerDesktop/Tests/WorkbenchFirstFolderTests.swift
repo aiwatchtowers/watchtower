@@ -30,9 +30,9 @@ final class WorkbenchFirstFolderTests: XCTestCase {
     }
 
     private func tab(
-        _ vm: WorkbenchesViewModel, modules: ModuleStateStore? = nil, chooseFolder: @escaping () -> Void = {}
+        _ vm: WorkbenchesViewModel, modules: ModuleStateStore? = nil, openPanel: @escaping () -> Void = {}
     ) -> some View {
-        WorkbenchesView.emptyState(vm: vm, modules: modules, chooseFolder: chooseFolder)
+        WorkbenchesView.emptyState(vm: vm, modules: modules, openPanel: openPanel)
     }
 
     private func modules(on pool: DatabasePool) async throws -> ModuleStateStore {
@@ -74,14 +74,33 @@ final class WorkbenchFirstFolderTests: XCTestCase {
             text: "Pick a folder to start a workbench. Claude Code sets it up from there."))
     }
 
-    /// A terminal without a workbench covers the explanation; the folder
-    /// button brings it back.
-    func testTheFolderButtonBringsTheExplanationBackFromATerminal() async throws {
+    /// The list's folder button: off beside the explanation, back to it from
+    /// a terminal that covers it, the panel only once there is a workbench.
+    func testTheFolderButtonOfTheListNeverOpensTheFirstPanel() async throws {
+        let terminal = try await pool.write {
+            try TerminalSessionQueries.create($0, .init(projectID: nil, kind: .shell, title: "zsh", folderPath: "/tmp")).id
+        }
         let vm = makeVM()
         await vm.reload()
-        vm.selectedStandaloneID = 7
-        XCTAssertEqual(vm.addWorkbench(from: .openFolder), .explain)
-        XCTAssertNil(vm.selectedStandaloneID)
+        var opened = 0
+        func button() throws -> InspectableView<ViewType.Button> {
+            try WorkbenchListHeader(vm: vm) { opened += 1 }.inspect().find(ViewType.Button.self)
+        }
+        XCTAssertTrue(vm.pageShowsError)
+        XCTAssertTrue(try button().isDisabled())
+
+        vm.selectedStandaloneID = terminal
+        XCTAssertNotNil(vm.selectedStandalone)
+        XCTAssertFalse(vm.pageShowsError, "the list says why, the page is a terminal")
+        try button().tap()
+        XCTAssertEqual(opened, 0)
+        XCTAssertNil(vm.selectedStandaloneID, "the explanation is on screen again")
+
+        _ = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        await vm.reload()
+        XCTAssertFalse(vm.pageShowsError)
+        try button().tap()
+        XCTAssertEqual(opened, 1)
     }
 
     // MARK: - The explanation
@@ -98,13 +117,16 @@ final class WorkbenchFirstFolderTests: XCTestCase {
         XCTAssertEqual(opened, 1)
     }
 
-    /// Cancel writes nothing, so the tab stays as it was and nothing ran.
+    /// The panel opened and gave no folder: the tab stays as it was, nothing ran.
     func testCancelReturnsToTheExplanation() async throws {
         let runner = FakeCLIRunner()
         let vm = makeVM(runner)
         await vm.reload()
-        XCTAssertEqual(vm.addWorkbench(from: .chooseFolderButton), .openPanel)
-        XCTAssertTrue(vm.explainsFirstWorkbench)
+        var opened = 0
+        try tab(vm) { opened += 1 }.inspect().find(button: "Choose Folder…").tap()
+        XCTAssertEqual(opened, 1)
+        XCTAssertNoThrow(try tab(vm).inspect().find(text: Copy.title))
+        XCTAssertNoThrow(try tab(vm).inspect().find(button: "Choose Folder…"))
         XCTAssertNil(vm.errorMessage)
         XCTAssertTrue(runner.invocations.isEmpty, "\(runner.invocations)")
     }
@@ -130,6 +152,23 @@ final class WorkbenchFirstFolderTests: XCTestCase {
         try tab(vm).inspect().find(button: "Try Again").tap()
         await untilObserved { vm.explainsFirstWorkbench }
         XCTAssertNil(vm.errorMessage, "the reason goes with the failure")
+    }
+
+    /// A later read that failed says so until the next good one; a create's
+    /// own reason survives the reads.
+    func testOnlyTheReadsOwnReasonGoesWithTheNextGoodRead() async throws {
+        let vm = makeVM()
+        await vm.reload()
+        try await pool.write { try $0.execute(sql: "ALTER TABLE projects RENAME TO projects_hidden") }
+        await vm.reload()
+        XCTAssertNotNil(vm.errorMessage)
+        try await pool.write { try $0.execute(sql: "ALTER TABLE projects_hidden RENAME TO projects") }
+        await vm.reload()
+        XCTAssertNil(vm.errorMessage)
+
+        vm.errorMessage = "Could not create the workbench: no such folder"
+        await vm.reload()
+        XCTAssertEqual(vm.errorMessage, "Could not create the workbench: no such folder")
     }
 
     func testFailedCreationStaysOnTheExplanationWithTheReason() async throws {
@@ -209,7 +248,18 @@ final class WorkbenchFirstFolderTests: XCTestCase {
         XCTAssertNil(vm.selectedStandaloneID)
         XCTAssertNoThrow(try tab(vm).inspect().find(text: Copy.watchmanLine))
 
-        vm.tabDisappeared()
+        let host = NSHostingView(rootView: AnyView(tab(vm)))
+        host.frame = NSRect(x: 0, y: 0, width: 600, height: 500)
+        // Never ordered in.
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(vm.explainsForWatchman)
+        host.rootView = AnyView(EmptyView())
+        host.layoutSubtreeIfNeeded()
+        await untilObserved { !vm.explainsForWatchman }
         XCTAssertThrowsError(try tab(vm).inspect().find(text: Copy.watchmanLine))
     }
 }

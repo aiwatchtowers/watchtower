@@ -19,6 +19,15 @@ extension WorkbenchesViewModel {
     /// There is no workbench, and that was read, not assumed.
     var explainsFirstWorkbench: Bool { listWasRead && summaries.isEmpty }
 
+    /// The page of an empty or unread list says why itself, and has the
+    /// button: the list beside it repeats neither.
+    var pageShowsError: Bool { summaries.isEmpty && selectedStandalone == nil }
+
+    /// The one way from a button to a new workbench's panel.
+    func addWorkbench(from entry: WorkbenchEntry, openPanel: () -> Void) {
+        if addWorkbench(from: entry) == .openPanel { openPanel() }
+    }
+
     /// What the press does. For `.explain` the explanation is already on screen.
     func addWorkbench(from entry: WorkbenchEntry) -> WorkbenchStep {
         guard summaries.isEmpty, entry != .chooseFolderButton else { return .openPanel }
@@ -34,8 +43,8 @@ extension WorkbenchesViewModel {
         if forWatchman { explainsForWatchman = true }
     }
 
-    /// The Watchman line answers one press of its Try, so it goes with the tab.
-    func tabDisappeared() {
+    /// The Watchman line answers one press of its Try, so it goes with the page.
+    func explanationDisappeared() {
         explainsForWatchman = false
     }
 }
