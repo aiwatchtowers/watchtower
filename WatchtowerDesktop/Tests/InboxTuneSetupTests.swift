@@ -348,6 +348,40 @@ final class InboxTuneSetupTests: XCTestCase {
         }
     }
 
+    /// The Inbox was opened by itself before its feed came, and the owner has
+    /// opened something meanwhile: the feed's "new" does not take it away.
+    func testALateFeedClosesNothingTheOwnerOpened() async throws {
+        let ways: [(name: String, go: (NSWindow, ActionStripViewModel, Box) throws -> Void)] = [
+            ("nothing", { _, _, _ in }),
+            ("Tune", { window, _, _ in try self.press("Tune", in: window) }),
+            // Learned Rules opens the same way.
+            ("a pane", { _, _, box in box.sheets += 1 }),
+            ("a card", { _, vm, _ in _ = vm.selectListEntryNow(nil, byOwner: true) }),
+            ("a filter", { _, vm, _ in vm.setListFilter(.needsApproval) })
+        ]
+        for way in ways {
+            let sample = Sample(state: "new", rules: [])
+            await sample.model.load()
+            let (app, vm) = try await inbox(sample, state: nil)
+            app.pickedDestination = .inbox
+            let box = Box()
+            let window = window(Tab(app: app, vm: vm, box: box))
+            defer { window.close() }
+            settle(window)
+            try way.go(window, vm, box)
+            settle(window)
+
+            try await follow(vm, state: "new")
+            settle(window)
+            XCTAssertEqual(app.inboxSetup.showsSetup(vm.towerFeed), way.name == "nothing", way.name)
+            if way.name == "Tune" { XCTAssertNotNil(find("Set Up, What matters to you", in: window), "Tune is still open") }
+
+            app.pickedDestination = .inbox
+            settle(window)
+            XCTAssertTrue(app.inboxSetup.showsSetup(vm.towerFeed), "\(way.name): the menu again")
+        }
+    }
+
     // MARK: - A phrase still being composed
 
     /// Edit, the line's Set Up and another chat's words take the chat's field
@@ -503,17 +537,22 @@ final class InboxTuneSetupTests: XCTestCase {
         return (app, vm, sample)
     }
 
-    /// The app's Inbox with `sample` as its setup and a feed that says `state`.
-    private func inbox(_ sample: Sample, state: String) async throws -> (AppState, ActionStripViewModel) {
+    /// The app's Inbox with `sample` as its setup and a feed that says `state`;
+    /// nil: no feed yet.
+    private func inbox(_ sample: Sample, state: String?) async throws -> (AppState, ActionStripViewModel) {
         let app = AppState.isolated()
         app.initActionStrip(dbPool: pool, cliRunner: FakeCLIRunner(),
                             defaults: try XCTUnwrap(UserDefaults(suiteName: Self.suite)))
         app.inboxSetup.attach(sample.model)
         let vm = try XCTUnwrap(app.actionStripViewModel)
+        if let state { try await follow(vm, state: state) }
+        return (app, vm)
+    }
+
+    private func follow(_ vm: ActionStripViewModel, state: String) async throws {
         var feed = InboxListFeeds.feed(folders: [InboxListFeeds.root], cards: [])
         feed.setup = FeedSetup(state: state, freshStart: "none", freshStartAt: 0, freshStartError: "", waiting: 0)
         await vm.follow(try FeedCaseTransport.serving(feed, pool: pool))
-        return (app, vm)
     }
 
     private func shownRules(_ tune: Tune) throws -> [String] {

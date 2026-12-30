@@ -301,7 +301,8 @@ struct ActionStripActionsView: View {
     var showsSetup = false
     /// **Set Up** in the "not set up yet" line.
     var onSetUp: () -> Void = {}
-    /// Leaves the setup for the usual Inbox.
+    /// The usual Inbox from here on: leaves the setup, and a feed that says
+    /// "new" only later does not bring it.
     var onShowInbox: () -> Void = {}
     /// Counts the requests to open the setup in Tune; each is taken once.
     var tuneRequests = 0
@@ -354,13 +355,14 @@ struct ActionStripActionsView: View {
             aux = nil
             ideasRow = nil
             tuneOpen = false
+            // Home's card can land under a setup the owner has asked for since.
+            if !showsSetup { onShowInbox() }
         }
         .onChange(of: cheatSheetRequests) { _, _ in
-            if showsSetup { onShowInbox() }
             openAux(.reactionCommands)
         }
         .onChange(of: tuneOpen) { _, isOpen in
-            if !isOpen { tuneSetupOpen = false }
+            if isOpen { onShowInbox() } else { tuneSetupOpen = false }
         }
         .onChange(of: tuneRequests, initial: true) { _, _ in openTuneOnWords() }
         .task(id: setupRead) { if setupRead != nil { await setup?.load() } }
@@ -997,6 +999,7 @@ struct ActionStripActionsView: View {
 
     /// The menu's and the "?" card's pane opens in the reading pane in place of the selected card.
     private func openAux(_ pane: InboxAuxPane) {
+        onShowInbox()
         aux = pane
         // It shows in the card pane, which Tune would cover.
         tuneOpen = false

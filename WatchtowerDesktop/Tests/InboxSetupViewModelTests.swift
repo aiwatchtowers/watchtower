@@ -734,6 +734,31 @@ final class InboxSetupViewModelTests: XCTestCase {
         }
     }
 
+    /// A rule was removed in Learned Rules since the draft failed. A list made
+    /// before that could not be saved, so Edit shows the rules as they are now.
+    func testEditAfterAFailureShowsTheCurrentRules() async {
+        for (isUnsaved, left) in [(false, [Self.savedWords]), (true, [Self.savedWords]), (false, [])] {
+            let rig = Rig(state: "rules", words: "old", rules: [Self.savedWords, Self.savedGuess])
+            await rig.model.load()
+            await rig.model.openEdit()
+            if isUnsaved { rig.model.remove(Self.savedWords) }
+            rig.model.editWords()
+            rig.model.words = "less of #release"
+            rig.draft.answer = .failure(InboxSetupDraftError.noAnswer)
+            await setUp(rig)
+            await rig.model.openEdit()
+            XCTAssertNotNil(rig.model.draftError, "nothing has changed: the failure stays")
+
+            rig.tower.changeElsewhere(rules: left, words: "old")
+            await rig.model.load()
+            await rig.model.openEdit()
+            XCTAssertEqual(rig.model.rules, left)
+            XCTAssertEqual(rig.model.screen, left.isEmpty ? .words : .check)
+            XCTAssertNil(rig.model.draftError)
+            XCTAssertEqual(rig.model.words, "less of #release")
+        }
+    }
+
     func testStartOverDoesNotReplaceTheSavedRulesUnseen() async {
         let rig = Rig(state: "rules", words: "saved words", rules: [Self.savedWords])
         rig.store.row = .damaged

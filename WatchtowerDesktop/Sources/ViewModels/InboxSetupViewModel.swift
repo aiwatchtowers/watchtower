@@ -401,11 +401,18 @@ final class InboxSetupViewModel {
     }
 
     /// Tune's Edit: what is still going on (a call, its failure, a list not
-    /// saved), else the setup as it is now. A failure gives way to rules saved
-    /// elsewhere since, which the owner has not seen.
+    /// saved), else the setup as it is now. A failure gives way to rules changed
+    /// elsewhere since, and a list made before that, which could not be saved
+    /// any more, goes with it.
     func openEdit() async {
         guard !isStopped, !isSaving, screen != .drafting else { return }
-        if draftError != nil, screen == .words, list != nil || savedRules.isEmpty { return }
+        if draftError != nil, screen == .words {
+            if let list, list.revision != revision {
+                self.list = nil
+            } else if list != nil || savedRules.isEmpty {
+                return
+            }
+        }
         keepingNews { clearLines() }
         draftError = nil
         if list?.isUnsaved == true {
