@@ -65,6 +65,32 @@ func (w *world) bind(t *testing.T, id, target int64) {
 	require.NoError(t, err)
 }
 
+// armedSubtree arms a root target for Watchman with parallel_sessions limit
+// ("" leaves it unset) and gives it one stopped session per title, each on a
+// leaf of its own and each with a message from an outside session queued.
+func (w *world) armedSubtree(t *testing.T, limit string, titles ...string) (ids, msgs []int64) {
+	t.Helper()
+	root := w.target(t, 0)
+	_, err := w.d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, ?, 'cli')`,
+		root, w.now.Format(time.RFC3339))
+	require.NoError(t, err)
+	if limit != "" {
+		_, err = w.d.Exec(`INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, 'parallel_sessions', ?, ?)`,
+			w.wb, limit, w.now.Format(time.RFC3339))
+		require.NoError(t, err)
+	}
+	from := w.session(t, "Lead", "waiting", 0)
+	for _, title := range titles {
+		id := w.session(t, title, "waiting", 0)
+		w.bind(t, id, w.target(t, root))
+		ids = append(ids, id)
+	}
+	for i, id := range ids {
+		msgs = append(msgs, w.queue(t, sessionmsg.KindMessage, from, id, titles[i]))
+	}
+	return ids, msgs
+}
+
 // notice queues the deliverer's notice (a failure row, notice = 1) to id.
 func (w *world) notice(t *testing.T, from, to int64, text string) int64 {
 	t.Helper()
@@ -429,24 +455,35 @@ func TestWake_RowQueuedTwoDaysIsDeliveredWhenItsReceiverWakes(t *testing.T) {
 	assert.Equal(t, row{state: "failed", reason: "expired"}, w.row(t, late))
 }
 
-// Item 3: one tick wakes one session of an armed Watchman subtree; the
-// woken one counts as live for the rest of the tick.
+// Item 3: one tick wakes one session of an armed Watchman subtree whose
+// parallel_sessions is 1; the woken one counts as live for the rest of the
+// tick. At N it wakes N, and the N+1st waits.
 func TestWake_OneTickWakesOneSessionOfAnArmedSubtree(t *testing.T) {
 	w := newWorld(t)
-	root := w.target(t, 0)
-	leafA, leafB := w.target(t, root), w.target(t, root)
-	_, err := w.d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, ?, 'cli')`,
-		root, w.now.Format(time.RFC3339))
-	require.NoError(t, err)
-	from := w.session(t, "Lead", "waiting", 0)
-	a, b := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
-	w.bind(t, a, leafA)
-	w.bind(t, b, leafB)
-	w.queue(t, sessionmsg.KindMessage, from, a, "one")
-	w.queue(t, sessionmsg.KindMessage, from, b, "two")
-
+	ids, _ := w.armedSubtree(t, "1", "A", "B")
 	w.del.Tick(t.Context())
-	assert.Equal(t, []int64{a}, w.port.resumes())
+	assert.Equal(t, ids[:1], w.port.resumes())
+
+	for _, tc := range []struct {
+		name, limit string
+		wakes       int
+	}{{"limit 1", "1", 1}, {"limit 2", "2", 2}, {"limit 3", "3", 3}, {"unset reads 3", "", 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			ids, msgs := w.armedSubtree(t, tc.limit, "A", "B", "C", "D")
+			w.del.Tick(t.Context())
+			assert.Equal(t, ids[:tc.wakes], w.port.resumes())
+			noun := " sessions"
+			if tc.wakes == 1 {
+				noun = " session"
+			}
+			for i, id := range ids[tc.wakes:] {
+				assert.Empty(t, w.wakeStates(t, id), "held: no wake row")
+				assert.Equal(t, row{state: "queued", reason: db.SessionMessageWaitingPrefix +
+					"its Watchman target already runs " + strconv.Itoa(tc.wakes) + noun}, w.row(t, msgs[tc.wakes+i]))
+			}
+		})
+	}
 }
 
 // Item 5: a wake row left open (its settle never written) is settled, and
@@ -685,7 +722,8 @@ func TestWake_ReplacedConversationIsNotChargedAndStaysQueued(t *testing.T) {
 
 // Round 3, item 3: a session the guarded wake finds running (a live run
 // listed under its reopen lock, or a launch that lost the row) counts live
-// for the rest of the tick: no other session of its armed subtree is woken.
+// for the rest of the tick: at parallel_sessions 1 no other session of its
+// armed subtree is woken, at 2 one more is and the next is held.
 func TestWake_SessionFoundRunningHoldsItsArmedSubtree(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -698,23 +736,24 @@ func TestWake_SessionFoundRunningHoldsItsArmedSubtree(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
-			root := w.target(t, 0)
-			leafA, leafB := w.target(t, root), w.target(t, root)
-			_, err := w.d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, ?, 'cli')`,
-				root, w.now.Format(time.RFC3339))
-			require.NoError(t, err)
-			from := w.session(t, "Lead", "waiting", 0)
-			a, b := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
-			w.bind(t, a, leafA)
-			w.bind(t, b, leafB)
-			w.queue(t, sessionmsg.KindMessage, from, a, "one")
-			w.queue(t, sessionmsg.KindMessage, from, b, "two")
+			ids, _ := w.armedSubtree(t, "1", "A", "B")
+			a, b := ids[0], ids[1]
 			tc.set(w, a)
 
 			w.del.Tick(t.Context())
 			assert.Empty(t, w.port.resumes(), "B is not woken beside the running A")
 			assert.Empty(t, w.wakeStates(t, a), "A's wake is no wake")
 			assert.Empty(t, w.wakeStates(t, b))
+		})
+		t.Run(tc.name+", limit 2", func(t *testing.T) {
+			w := newWorld(t)
+			ids, _ := w.armedSubtree(t, "2", "A", "B", "C")
+			tc.set(w, ids[0])
+
+			w.del.Tick(t.Context())
+			assert.Equal(t, ids[1:2], w.port.resumes(), "B takes the second place, C is held")
+			assert.Empty(t, w.wakeStates(t, ids[0]), "A's wake is no wake")
+			assert.Empty(t, w.wakeStates(t, ids[2]))
 		})
 	}
 }
