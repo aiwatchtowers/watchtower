@@ -1,6 +1,6 @@
 # Set up Watchtower
 
-Setup is up to three screens, **Goals**, **Connect** and **Background AI**, and it asks for nothing you must have. You can skip every source, connect later in Settings, and run setup again at any time.
+Setup is up to three screens, **Goals**, **Connect** and **Background AI**. You can skip every source, connect later, and run setup again at any time.
 
 ## Install Watchtower
 
@@ -18,7 +18,7 @@ The app updates itself either way, so `brew upgrade` leaves it alone. `brew unin
 
 ## What the Goals step decides
 
-Each goal turns on a fixed set of features; the goals are not permissions. None is ticked on your first setup: tick what you want, or nothing, and press **Continue**. What you leave out stays off and waits under [**Not set up**](../features/home.md#not-set-up) on Home, where **Try** starts it. If you quit here, your choice is kept.
+Each goal turns on a fixed set of features; the goals are not permissions. None is ticked on your first setup: tick what you want, or nothing, and press **Continue**. What you leave out stays off. Most of it waits under [**Not set up**](../features/home.md#not-set-up) on Home; Next Step Suggestions is in **Settings → Features**, Reaction Commands in Automations → **Built in**. If you quit here, your choice is kept.
 
 | Goal | Turns on | Connect step offers |
 |---|---|---|
@@ -35,7 +35,7 @@ The **Assistant language** row sets the language of Catch Up, briefings, tracks 
 
 ## Pick your AI agent
 
-AI features run through the Claude Code, Codex, OpenCode, Antigravity or GitHub Copilot command-line tool on your Mac. The **AI agent** section on the first screen shows each one's state: **Ready · signed in**, **Not installed**, **Installed · not signed in** or **Check failed**. Pick the one you want; once you pick one, later checks never change your pick. A tool your organization turns off shows **Turned off by your organization** and is dimmed. **Continue** unlocks when the picked one is ready, and only then is your choice saved. You can change it later in **Settings → System → AI**.
+AI features run through the Claude Code, Codex, OpenCode, Antigravity or GitHub Copilot command-line tool on your Mac. The **AI agent** section on the first screen shows each one's state: **Ready · signed in**, **Not installed**, **Installed · not signed in** or **Check failed**. Pick the one you want; once you pick one, later checks never change your pick. A tool your organization forbids is dimmed. **Continue** unlocks when the picked one is ready, and only then is your choice saved. You can change it later in **Settings → System → AI**; with Ollama / Local set there, this step tests that instead.
 
 If the tool is not installed, the panel shows an install command with a copy button (no Node.js needed) and the sign-in command. Press **Check again**, or just come back to the window.
 
@@ -67,11 +67,11 @@ The screen is skipped when you already answered, or when your organization decid
 
 Setup finishes on its last screen: when you answer Background AI, or press **Continue** on Connect when Background AI is skipped. Watchtower starts its background sync once and opens **Home**, whichever goals you picked. The first sync reads the last 3 days of Slack (setup sets **Initial History Days** to 3 unless you had set it) and 7 days of mail; the rest of the first month arrives afterwards (see [History backfill](../concepts/history-backfill.md)). While it runs, Catch Up says "Syncing Slack for the last N days — usually 3–5 min", with progress.
 
-Most tabs are empty at first. Each says what will land there and when; one you haven't set up says what it does, with **Try** and **Remove**. [Why a tab is empty](../concepts/features-on-and-off.md#why-a-tab-is-empty-and-what-its-status-line-means) decodes the status lines.
+Most tabs are empty at first. Each says what will land there and when; one you haven't set up says what it does and how to start it. [Why a tab is empty](../concepts/features-on-and-off.md#why-a-tab-is-empty-and-what-its-status-line-means) decodes the status lines.
 
 ## Running setup again
 
-**Settings → Profile → Run Setup Again** goes through the same screens (Background AI only if you never answered it), starting from the goals your current features add up to (it shows "Features customized" if you switched features by hand) and your current language. **Cancel**, top right, leaves without changing anything more. Your data and settings stay, and you return to the tab you were on.
+**Settings → Profile → Run Setup Again** goes through the same screens (Background AI only if you never answered it), starting from the goals your current features add up to (it shows "Features customized" if you switched features by hand) and your current language. **Cancel**, top right, leaves without changing anything more. Your data and settings stay.
 
 ## Related
 

@@ -16,7 +16,7 @@ The menu lists Home, Inbox, Targets, Workbench, Automations and Meetings, then t
 
 Chats and the TOOLS (Connections, with a badge for services that need you, Usage, MCP Server, Notifications) sit at the bottom. FOCUS starts open, INSIGHTS folded; your folds are remembered.
 
-The tab of a [module you have never used](#modules-you-havent-set-up) is there too, even while it is off: it says what the module does, with **Try** and **Remove**. Once you have used a module, turning its feature off takes its tab out of the menu.
+The tab of a [module you haven't set up](#modules-you-havent-set-up) is there too, even while it is off, and says what the module does. Once you have used a module, turning its feature off takes its tab out of the menu.
 
 ### What the badges count
 <!-- learn: none -->
@@ -34,12 +34,12 @@ kind: tip
 since: next
 -->
 
-A module is a part of Watchtower you start separately: Workbench, Watchman, Meetings, Catch Up, Digests, People, Memory, Statistics, Tracks, Morning brief, Idea finder and Track my threads. Until it has made something for you it can be "not set up": its switch is off, or it lacks a source, a folder or background AI. [Home](home.md#not-set-up) and the module's own tab then say what it does, with two buttons.
+A module is a part of Watchtower you start separately: Workbench, Watchman, Meetings, Catch Up, Digests, People, Memory, Statistics, Tracks, Morning brief, Idea finder and Track my threads. Until it has made something for you it can be "not set up": its switch is off, or it lacks a source, a folder or background AI. [Home](home.md#not-set-up) and the module's own tab then say what it does, with two buttons. In the Workbench tab, **Choose Folder…** stands in place of **Try**. Once nothing is missing, the tab shows its usual status line until the first result.
 
 - **Try** takes the first missing step: it turns the switch on, or opens the source in **Connections**, the Jira boards, the background AI screen, or an explanation. If more is missing, **Try** stays for the next step.
-- **Remove** turns the module's switch off and takes it off Home and out of the menu. If other features read from it, it asks first: **Remove only …** or **Remove … and turn off N dependents**. Nothing it holds is deleted.
+- **Remove** turns the module's switch off, if it has one, and takes it off Home and out of the menu. If other features read from it, it asks first: **Remove only …** or **Remove … and turn off N dependents**. Removing Digests also warns you when mentions in Jira comments would stop reaching your Inbox. Nothing it holds is deleted.
 
-A removed module waits in **Settings → Features** under **Removed modules**; one with a tab is also under **HIDDEN · N**. **Bring Back** returns it switched off, with **Try**. Turning its switch on yourself, or its first result, brings it back too.
+A removed module waits in **Settings → Features** under **Removed modules**; one with a tab is also under **HIDDEN · N**. **Bring Back** returns it as you left it: a switch that **Remove** turned off stays off until you press **Try**. Turning its switch on yourself, or its first result, brings it back too.
 
 - **Used once, set up for good.** After its first result a module has no **Remove**; turn it off with its switch.
 - **Tracks and Track my threads share one switch.** It goes off when you have removed both, and turning it on brings them back only if both were removed.

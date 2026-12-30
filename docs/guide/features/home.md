@@ -153,7 +153,7 @@ A zero shows 0; a number whose source is off is left out, one that couldn't be r
 ### Links
 <!-- learn: none -->
 
-The line under the blocks has **Briefing**, **Day plan**, **Catch-Up** and **Digests**, each while its tab (for the first two, the Inbox) is in the menu. Hover one for its status: "ready 08:05", "2 of 5 done", or "new recap" until **I'm caught up**. **Briefing** opens today's **Morning brief** in the [Inbox](inbox.md), **Day plan** its plan.
+The line under the blocks has **Briefing**, **Day plan**, **Catch-Up** and **Digests**, each while its feature is on and its source connected; a removed module has none. Hover one for its status: "ready 08:05", "2 of 5 done", or "new recap" until **I'm caught up**. **Briefing** opens today's **Morning brief** in the [Inbox](inbox.md), **Day plan** its plan.
 
 ### Data scheduled for deletion
 
@@ -172,7 +172,7 @@ When every feature is ready or retrying on its own, the zone shrinks to "Everyth
 ## Using it
 
 - Click **×** in the Getting ready header to hide it for good.
-- If the tab you were on is turned off or loses its source, you land on Home.
+- If the tab you were on leaves the menu, you land on Home.
 
 ## When it's empty or wrong
 

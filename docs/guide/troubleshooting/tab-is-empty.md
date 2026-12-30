@@ -4,7 +4,7 @@ A tab, or a list in the Inbox, shows "No briefings yet", "No tracks yet" or a si
 
 ## What you see
 
-An icon, a title, one sentence on what will land there, a **status line** and at most one button. The status line names the first thing missing. A tab you have never used shows **Try** and **Remove** instead. What each line means is in [Turning features on and off](../concepts/features-on-and-off.md#why-a-tab-is-empty-and-what-its-status-line-means).
+An icon, a title, one sentence on what will land there, a **status line** and at most one button. The status line names the first thing missing. A tab that isn't set up yet shows **Try** and **Remove** instead. What each line means is in [Turning features on and off](../concepts/features-on-and-off.md#why-a-tab-is-empty-and-what-its-status-line-means).
 
 ## Why
 
@@ -19,7 +19,7 @@ A tab shows what a background job wrote. It stays empty until its feature is on,
 | Inbox root, Messages | Attention detection | Any source, and Watchtower knows who you are |
 | Memory | Memory (off by default) | Any source |
 | Meetings | none | A calendar, or a recording |
-| Statistics | none | Slack (the tab also shows with only mail connected, but stays empty) |
+| Statistics | none | Slack |
 
 Targets, Workbench, Automations, Needs approval and your own Inbox folders have no status line: they stay empty until you add something.
 

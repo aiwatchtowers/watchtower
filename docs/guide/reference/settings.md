@@ -36,7 +36,7 @@ This tab only has **Open Connections**: your accounts live in the **Connections*
 
 - The list turns each feature on or off, asking first if others depend on the one turned off. **Save** restarts the background sync once. See [Features on and off](../concepts/features-on-and-off.md).
 - **Briefing, Day Plan, Tracks, Ideas and Reaction commands** have no switch here: "These now live in Automations → Built in", and **Open Automations** leads there. See [Built-in automations](../features/automations-built-in.md).
-- **Removed modules** — shown only while there are any: each module you removed, with **Bring Back**. It comes back switched off. See [Modules you haven't set up](../features/menu.md#modules-you-havent-set-up).
+- **Removed modules** — shown only while there are any: each module you removed, with **Bring Back**. A switch that **Remove** turned off stays off until you press **Try**. See [Modules you haven't set up](../features/menu.md#modules-you-havent-set-up).
 - Tuning sections appear only while their feature is on:
   - **Digest**: **Min Messages**.
 - **Notifications** — one row, "Notifications moved to the sidebar", with **Open**: every notification setting is now in **Notifications** in the sidebar (TOOLS). See [Notifications](../features/notifications.md).

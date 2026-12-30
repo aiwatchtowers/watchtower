@@ -52,13 +52,13 @@ A module is a part of the app the owner sets up, removes and brings back. `Modul
 - The dialog (`ModuleRemovalQuestion`) names the dependants of all own switches, without the always-on features, and the loss of Jira comment mentions when Stream Digests goes off with Jira connected. With nothing to say there is no dialog. If more would be affected by the time of the answer, nothing changes: "What this turns off has changed. Press Remove again."
 - Of Tracks and Track my threads the first one removed only gets the mark; the second also turns the switch off.
 - Workbench is refused while its tab lists a terminal ("Delete the terminals in this tab first. They have no other place.").
-- **Bring Back** clears the mark only, so the module returns switched off, with Try.
+- **Bring Back** clears the mark only: a switch that Remove turned off stays off, so the module usually returns with Try.
 - A removed module also returns when its switch is found on (`bringBackTurnedOn`; of a shared switch only when both modules were removed) and with its first output. So Try on People, Tracks or Track my threads may bring a removed Digests back; the row says so before the press ("Try also brings back Digests.").
 
 ### Where it shows
 
 - **Home:** the "Not set up" card ([first-run.md](first-run.md), "The Not set up card").
-- **The tab:** `TabEmptyState` draws `ModuleNotSetUpView` in full size; a tab that already holds something (Memory's first pages, short People cards, a recording or a decision in Digests) keeps it, with `TabModuleRow` above.
+- **The tab:** `TabEmptyState` draws `ModuleNotSetUpView` in full size; a tab that already holds something (Memory's first pages, short People cards, a recording or a decision in Digests) keeps it, with `TabModuleRow` above. Workbench draws `FirstWorkbenchView` instead (Choose Folder…, Remove).
 - **The menu:** `SidebarDestination.isVisible` asks `AppState.moduleTabs` first. Not set up, closed or getting ready: shown. Removed: hidden. Set up or unknown: the feature and source rules of [onboarding-v2.md](onboarding-v2.md). Two removed tabs may stay: Workbench while something needs it (a workbench, a terminal, Watchman's explanation), Digests while it holds a decision. Links, the welcome tour, the icons and the way back to Home use the same function.
 - **HIDDEN · N:** one list under the sections (`HiddenItems.merged`) for removed tabs and tabs hidden by hand, each once. Closed at first; absent in the icon rail.
 - **Settings → Features → Removed modules:** every removed module, with or without a tab.

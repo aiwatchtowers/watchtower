@@ -106,7 +106,7 @@ Before today's brief exists, today's card says "No briefings yet" and "Generated
 - **Didn't work yet — retries automatically.** The last attempt failed, with the reason in the line. After three failures it waits until tomorrow.
 - **No briefing today though the hour passed.** The sync may not have run (the Mac was off or the daemon isn't running), or there was nothing to summarise. See [Day Plan](day-plan.md) for the same gate.
 - **Make it now.** Press **Make today's brief and plan** on today's card, or **Make today's brief** when the card has only a plan or Day Plan is off. A refusal shows in red on the card.
-- **A meeting you run has no line.** It was made on a shared calendar, so the calendar is its organizer, not you.
+- **A meeting you run has no line.** Only your next one gets a line, and only if you invited somebody. A shared calendar's meeting has the calendar as organizer, not you.
 - **A ticket's line has no button.** The ticket has no web page to open.
 - **A ticket in the lines isn't yours.** The brief judged that it needs your attention; tickets added only because they are due are always yours.
 
