@@ -4638,9 +4638,28 @@ CREATE TABLE IF NOT EXISTS orchestrator_turns (
     -- phone's send time; a phone turn older than ten minutes reads only).
     origin            TEXT NOT NULL DEFAULT '',
     grants            TEXT NOT NULL DEFAULT '',
-    sent_at           TEXT NOT NULL DEFAULT ''
+    sent_at           TEXT NOT NULL DEFAULT '',
+    pick_dropped      INTEGER NOT NULL DEFAULT 0 CHECK (pick_dropped IN (0, 1)) -- 1 = the stored model pick was not offered; the turn ran on Auto
 );
 CREATE INDEX IF NOT EXISTS idx_orchestrator_turns_created ON orchestrator_turns(created_at);
+
+-- The messages of a Watchman goal chat the Mac took from a phone and has not
+-- started yet (00288). turn_id is hub-<client_key>; the message's own turn
+-- deletes the row in the transaction that writes the owner's message.
+CREATE TABLE IF NOT EXISTS chat_taken_turns (
+    turn_id         TEXT PRIMARY KEY,
+    conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+    device          TEXT NOT NULL,              -- the phone that sent it
+    text            TEXT NOT NULL,
+    attachment_ids  TEXT NOT NULL DEFAULT '[]', -- JSON array of chat_message_attachments ids
+    provider        TEXT,                       -- the pick it was sent with; NULL = Auto
+    model           TEXT,
+    sent_at         TEXT NOT NULL,              -- the phone's send time
+    taken_at        TEXT NOT NULL,              -- fixed-width UTC, so it compares as text
+    attempts        INTEGER NOT NULL DEFAULT 0, -- failed starts
+    error           TEXT NOT NULL DEFAULT ''    -- '' while it waits; else why it will not run
+);
+CREATE INDEX IF NOT EXISTS idx_chat_taken_turns_conversation ON chat_taken_turns(conversation_id);
 
 -- Who answered an ask from the project's Watchman chat (00226): written in
 -- the answer's own compare-and-set transaction, so a row means the chat's

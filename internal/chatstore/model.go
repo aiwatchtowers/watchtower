@@ -86,3 +86,16 @@ func ReadModelPick(ctx context.Context, d *db.DB, conv int64) (ModelPick, error)
 	}
 	return ModelPick{Provider: provider.String, Model: model.String}, nil
 }
+
+// TakenModelPick is the pick a taken message was sent with (t's own copy, not
+// the chat's), under ReadModelPick's rule: Auto, or a provider still offered,
+// or Dropped.
+func TakenModelPick(t db.TakenTurn) ModelPick {
+	switch {
+	case t.Provider == "":
+		return ModelPick{}
+	case !OffersPick(t.Provider):
+		return ModelPick{Dropped: t.Provider}
+	}
+	return ModelPick{Provider: t.Provider, Model: t.Model}
+}

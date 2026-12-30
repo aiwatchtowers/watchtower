@@ -175,6 +175,25 @@ func WatchmanGoalArmed(ctx context.Context, q Querier, targetID int64) (bool, er
 	return above != 0, err
 }
 
+// WatchmanGoalCovered reports whether anything of targetID's goal is handed
+// to Watchman by the cover rule of every Watchman path (armedSessionsOn): it
+// is armed (WatchmanGoalArmed), or a live session on one of its targets is
+// covered, which also counts a session handed over only through a parent
+// session outside the goal. A message of the goal's chat waits and runs only
+// while it is true.
+func WatchmanGoalCovered(ctx context.Context, q Querier, targetID int64) (bool, error) {
+	armed, err := WatchmanGoalArmed(ctx, q, targetID)
+	if err != nil || armed {
+		return armed, err
+	}
+	var covered bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM (`+armedSessionsFrom()+`) AS s
+		WHERE s.target_id IN (SELECT id FROM (`+watchmanGoalOwnCTE+` SELECT id FROM own)))`, targetID).Scan(&covered); err != nil {
+		return false, fmt.Errorf("reading the sessions handed over for target %d: %w", targetID, err)
+	}
+	return covered, nil
+}
+
 // WatchmanGoalArming is the arming rows reaching targetID's goal deletes:
 // its own, its tasks' and those of the sessions bound to any of them. A task
 // with a goal of its own keeps its rows, and so does a target above.
