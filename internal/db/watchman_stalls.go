@@ -212,6 +212,16 @@ func WatchmanChainStartingIn(ctx context.Context, q Querier, sessionID, except i
 	return replaced, true, nil
 }
 
+// WatchmanRestartOwed reports whether the stall watch still owes session id a
+// restart (WatchmanStallRestarting): Watchman has it in its own right.
+func (db *DB) WatchmanRestartOwed(ctx context.Context, id int64) (owed bool, err error) {
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM terminal_sessions ts
+			WHERE ts.id = ? AND ts.`+NotDeletingSQL+` AND `+watchmanRestartOwedSQL()+`)`, id).Scan(&owed); err != nil {
+		return false, fmt.Errorf("reading whether session %d is owed a restart: %w", id, err)
+	}
+	return owed, nil
+}
+
 // WatchmanChainRestartOwedIn reports whether the stall watch owes a restart
 // (WatchmanStallRestarting) of another session of sessionID's chain of restarts
 // (WatchmanRestartChainIn): it will start one once it can. As the stall watch,

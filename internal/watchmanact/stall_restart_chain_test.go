@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 )
 
@@ -233,4 +234,45 @@ func TestStall_HandedOverRestartIsNotOwed(t *testing.T) {
 	e.check(at.Add(time.Minute))
 	require.Empty(t, e.placed())
 	require.Zero(t, e.stallItemCount(), "nor is the owner told that it failed")
+}
+
+// A Take back, or a hand-over that ends the owed restart, while the last look
+// asks the session host: no agent starts, and the claim goes with its session.
+func TestStall_TakenBackWhileTheLastLookAsksTheHost(t *testing.T) {
+	for name, change := range map[string]func(e *restartEnv){
+		"taken back": (*restartEnv).disarmAll,
+		"no longer owed": func(e *restartEnv) {
+			st := e.row()
+			st.LastDelivery = ""
+			e.must(e.db.UpsertWatchmanStall(*st))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newRestartEnv(t)
+			member := e.chainMember()
+			at := e.stalledAfterThreePings()
+			live := e.twin.d.Live
+			e.onStart = func() {
+				e.twin.d.Live = func(ctx context.Context, id int64) (askanswer.LiveRun, bool, error) {
+					if id == member { // the last one the look asks about
+						change(e)
+					}
+					return live(ctx, id)
+				}
+			}
+			at = e.decide(at)
+			require.Len(t, e.placed(), 1)
+			require.Zero(t, e.restarted(), "no agent")
+			var claims, sessions int
+			e.must(e.db.QueryRow(`SELECT (SELECT COUNT(*) FROM watchman_starts WHERE replaces_session_id = ? AND session_id <> ?),
+				(SELECT COUNT(*) FROM terminal_sessions)`, e.session, member).Scan(&claims, &sessions))
+			require.Zero(t, claims)
+			require.Equal(t, 2, sessions)
+			require.Zero(t, e.stallItemCount())
+			e.onStart = nil
+			e.twin.d.Live = live
+			e.check(at.Add(time.Minute))
+			require.Zero(t, e.restarted(), "nor on the next tick")
+		})
+	}
 }

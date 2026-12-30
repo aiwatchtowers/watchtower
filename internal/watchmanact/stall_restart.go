@@ -388,19 +388,16 @@ func (t *Twin) chainRestartBusy(ctx context.Context, id, starting int64) (busy b
 }
 
 // stillOwed is the last look before the agent of newID, which replaces the
-// stopped id: id is still handed over by itself (a Take back since the claim
-// wins, and the owner may have restarted id), it does not run again, and
-// nothing of its chain runs or starts. Every refusal, a failed read too, is
+// stopped id: id does not run again, nothing of its chain runs or starts, and
+// id's restart is still owed: Watchman has id by itself (a Take back since the
+// claim wins) and no other restart was handed its work. That is read last, for
+// the session host is slow to answer. What comes between that read and the
+// launch does not stop the agent: completeRestart ends id all the same, and the
+// new session is Watchman's only while its own target or parent is, which every
+// decision of his reads anew. Every refusal, a failed read too, is
 // errStartStale: the claim and newID go, the marker stays, and the next tick
 // decides what became of the restart.
 func (t *Twin) stillOwed(ctx context.Context, id, newID int64) error {
-	own, err := t.d.DB.WatchmanSessionOwnArmed(ctx, id)
-	if err != nil {
-		return fmt.Errorf("%w: %w", errStartStale, err)
-	}
-	if !own {
-		return fmt.Errorf("%w: session %d is not handed over by itself any more", errStartStale, id)
-	}
 	if run, ok, err := t.d.Live(ctx, id); err != nil {
 		return fmt.Errorf("%w: whether session %d runs: %w", errStartStale, id, err)
 	} else if ok && !run.Exited {
@@ -414,6 +411,13 @@ func (t *Twin) stillOwed(ctx context.Context, id, newID int64) error {
 		return fmt.Errorf("%w: %w", errStartStale, err)
 	case busy:
 		return fmt.Errorf("%w: %w", errStartStale, errChainRuns)
+	}
+	owed, err := t.d.DB.WatchmanRestartOwed(ctx, id)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errStartStale, err)
+	}
+	if !owed {
+		return fmt.Errorf("%w: the restart of session %d is not owed any more", errStartStale, id)
 	}
 	return nil
 }
