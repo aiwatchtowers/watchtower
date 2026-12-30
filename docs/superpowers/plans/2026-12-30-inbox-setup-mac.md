@@ -273,13 +273,14 @@ func testSetupShowsNothingWhenRulesOrSkipped()
 func testTheMarkEndsWithTheTab()             // Inbox → Targets → a card's link
 func testTwoViewsShareOneModel()             // same instance after leaving the tab
 func testAnotherWorkspaceGetsItsOwnModel() async // the old call is cancelled, its answer changes nothing
-func testQuitFinishesTheSetupBeforeTheDaemonStops() async // the order of the quit's steps
+func testQuitFinishesTheSetupBeforeTheDaemonStops() async // beginStopForGood, commit, finishForQuit, …, stopDaemon
+func testQuitKeepsAWordStillBeingComposed() async // marked text in the field: the kept row has it
 func testQuitIsNotHeldByADeadTower() async   // the live store over a tower that never answers: the step returns at 2 s on the hand clock
 func testReceiveOpensTheRightPlace()         // new → the setup; rules → tuneRequests + 1
 ```
 
 - [ ] **Step 2:** Run `make test-swift FILTER=InboxSetupRoutingTests`. Expected: FAIL.
-- [ ] **Step 3:** Implement. `openNavLink` in `AppState+HelpChat.swift` is not edited here: until Task 8, Step 3 the bare link opens the usual Inbox, and its row of the table test is added there. The first step of `applicationShouldTerminate`'s `shutdownChat` awaits `finishForQuit()`, while the background process still runs. `applicationWillTerminate` calls `stop()` for the ways out that skip those steps.
+- [ ] **Step 3:** Implement. `openNavLink` in `AppState+HelpChat.swift` is not edited here: until Task 8, Step 3 the bare link opens the usual Inbox, and its row of the table test is added there. In `applicationShouldTerminate`'s `shutdownChat`, right after `beginStopForGood()` (which stays first, so no new turn or daemon start slips in), `ComposedText.commit()` brings a word still being composed or dictated into the model, then `finishForQuit()` is awaited, while the background process still runs. `applicationWillTerminate` calls `stop()` for the ways out that skip those steps.
 - [ ] **Step 4:** Run the same, `wc -l` on `AppState.swift` (at most 2,100), `make lint-swift`. Expected: PASS.
 - [ ] **Step 5:** Commit `feat(inbox): the tab opens on the setup only by itself`.
 
