@@ -93,6 +93,10 @@ public protocol ChatUIStyle {
     /// The model and the project are picked in the chat's title (the phone): the composer has no pill and no project
     /// menu, only a routing line when something is off. The default is off.
     var routingInTitle: Bool { get }
+
+    /// The way down ("Jump to latest") is a round button in a strip of its own under the feed, there only above the end,
+    /// so nothing of a message is under it (the iPhone's Watchman chat). The default is off: a pill over the feed.
+    var jumpButtonInStrip: Bool { get }
     /// The routing pill's label (the menu's button); `enabled` is false while a turn runs.
     func routingPillLabel(_ label: String, enabled: Bool) -> AnyView
     /// A routing line under the pill's accessory: the actual provider, what it lacks (secondary), or a notice and the
@@ -365,6 +369,7 @@ extension ChatUIStyle {
     }
 
     public var routingInTitle: Bool { false }
+    public var jumpButtonInStrip: Bool { false }
 
     public func routingPillLabel(_ label: String, enabled: Bool) -> AnyView {
         chip(label + " ⌄")

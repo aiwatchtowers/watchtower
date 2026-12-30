@@ -47,6 +47,20 @@ public struct ChatQueuedMessage: Identifiable, Equatable {
     }
 }
 
+/// The part of the draft that is on its way, which the field does not show (`ChatComposerModel.hidesSentDraft`).
+public struct ChatSentPart: Equatable, Sendable {
+    public let key: String
+    /// The draft exactly as it went.
+    public let text: String
+    public let quoteIDs: Set<UUID>
+
+    public init(key: String, text: String, quoteIDs: Set<UUID> = []) {
+        self.key = key
+        self.text = text
+        self.quoteIDs = quoteIDs
+    }
+}
+
 /// The composer (unified chat spec §6.1, CHAT-01): the draft stays in the field until the engine's echo is `applied`;
 /// a refused send (`busy` from a turn another device started, or any other refusal) leaves it there with the reason,
 /// and while the chat is unreachable or the conversation is gone Send is off and the draft is kept. While a turn runs
@@ -83,16 +97,55 @@ public final class ChatComposerModel {
     public let conversation: ChatConversationModel
     public var draft = "" {
         // A draft changed away from an unanswered send is a new message: typing the same words again later is a new
-        // send too, never the old turn (final review M1).
-        didSet { if let sent = unanswered?.content.draft, draft != sent { unanswered = nil } }
+        // send too, never the old turn (final review M1). Text typed beside a part the field hides changes nothing of
+        // what went: the send keeps its key.
+        didSet { if hiddenPart == nil, let sent = unanswered?.content.draft, draft != sent { unanswered = nil } }
     }
     public var quotes: [ChatQuoteDraft] = []
-    /// The draft as the text field binds it: a change through here is the reader's typing.
+    /// The field shows the draft without the part on its way (the iPhone's Watchman chat): it empties at once with a
+    /// Send, while the model keeps the whole text until the echo is applied (CHAT-01).
+    public var hidesSentDraft = false
+    private var sentPart: ChatSentPart?
+    /// The part of the draft the field leaves out now: it stands at the draft's start, alone or with the reader's text
+    /// on the next line. A draft that no longer starts with it, or an edit, shows whole.
+    public var hiddenPart: ChatSentPart? {
+        guard let part = sentPart, editing == nil, !part.text.isEmpty,
+              draft == part.text || draft.hasPrefix(part.text + "\n") else { return nil }
+        return part
+    }
+    /// The quotes the composer shows: without the ones on their way.
+    public var shownQuotes: [ChatQuoteDraft] {
+        guard let part = sentPart, editing == nil else { return quotes }
+        return quotes.filter { !part.quoteIDs.contains($0.id) }
+    }
+    /// Hides the part of a send this composer did not make itself (its chat was closed and opened again while the send
+    /// was on its way), or, with nil, shows the draft whole. A send of this composer's own settles its part itself.
+    public func hideSent(_ part: ChatSentPart?) {
+        guard inFlightKey == nil, sentPart != part else { return }
+        sentPart = part
+    }
+    /// The hidden part was applied (a send this composer did not make): it leaves the draft, what was typed stays as it is.
+    public func dropHiddenPart() {
+        guard inFlightKey == nil, let part = hiddenPart else { return }
+        let rest = typedDraft
+        sentPart = nil
+        draft = rest
+        quotes.removeAll { part.quoteIDs.contains($0.id) }
+    }
+    /// The draft as the text field binds it, without the part on its way: a change through here is the reader's typing,
+    /// written behind that part, so the part itself never changes under its send.
     public var typedDraft: String {
-        get { draft }
+        get {
+            guard let part = hiddenPart else { return draft }
+            return String(draft.dropFirst((part.text + "\n").count))
+        }
         set {
-            if newValue != draft { edits += 1 }
-            draft = newValue
+            if newValue != typedDraft { edits += 1 }
+            guard let part = hiddenPart else {
+                draft = newValue
+                return
+            }
+            draft = newValue.isEmpty ? part.text : part.text + "\n" + newValue
         }
     }
     /// How many times the reader changed the text by hand (`ChatReaderSignals.edits`). A restored draft, a chat switch
@@ -350,6 +403,10 @@ public final class ChatComposerModel {
         let request = Self.turnRequest(conversationID: conversationID, content: content, text: text, routing: routing,
                                        screenContext: screenContext, clientKey: clientKey,
                                        projectID: createsOnTurn ? projectID : nil)
+        // An edit's words stay in the field: no bubble shows them.
+        if hidesSentDraft, editing == nil {
+            sentPart = ChatSentPart(key: clientKey, text: sentDraft, quoteIDs: Set(sentQuotes.map(\.id)))
+        }
         unanswered = (clientKey, content)
         inFlightKey = clientKey
         conversation.countOwnSend()
@@ -383,7 +440,9 @@ public final class ChatComposerModel {
             }
             unanswered = nil
             notice = importRefusal
-            draft = Self.remainder(of: draft, after: sentDraft)
+            // Behind a hidden part the reader's text is known exactly: it stays as they typed it.
+            draft = hiddenPart == nil ? Self.remainder(of: draft, after: sentDraft) : typedDraft
+            sentPart = nil
             // Only the quotes that went with it: one added while the send was on its way stays (as the text typed
             // after it does, and as the phone's kept draft settles by quote id).
             quotes.removeAll { quote in sentQuotes.contains { $0.id == quote.id } }
@@ -395,12 +454,22 @@ public final class ChatComposerModel {
         case let .refused(code, message)?:
             // Unreachable past the patience: the engine may still have taken it, so the key is kept for a resend.
             if code != ChatConversationModel.unreachableCode { unanswered = nil }
+            showSentPart()
             notice = ChatConversationModel.refusalLine(code: code, message: message)
             if createsOnTurn { creationFailure = notice }
             return false
         case nil:
+            showSentPart()
             return false
         }
+    }
+
+    /// The send did not go through: its text is in the field again, ahead of what was typed meanwhile. With such text
+    /// the field is a new message, so a Send of it takes a new key.
+    private func showSentPart() {
+        guard sentPart != nil else { return }
+        sentPart = nil
+        if let sent = unanswered?.content.draft, draft != sent { unanswered = nil }
     }
 
     /// The bubble of a send going now (a Send's or a queued head's); a send of files alone has no words to show, and

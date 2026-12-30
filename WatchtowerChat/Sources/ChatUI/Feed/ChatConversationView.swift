@@ -139,7 +139,7 @@ extension ChatConversationModel {
     }
 
     /// The composer's provisional bubble as the feed draws it: once due, until the feed has its message. Applied, it
-    /// reads "picked up" whatever the client says (the phone forgets its pending send as the echo lands, a frame
+    /// reads "Received" whatever the client says (the phone forgets its pending send as the echo lands, a frame
     /// before the feed has the row); else the client's stage, the host named in the client's own words (a first
     /// send's chat has no id yet, so no hold says it then).
     public func provisional(of composer: ChatComposerModel) -> ChatFeedProvisional? {
