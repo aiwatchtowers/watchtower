@@ -46,6 +46,13 @@ Ours, for the owner to check here:
 | C82 | A past day's brief gets no live lines and no "nothing" sentence. With no line left it shows the full brief | It is a record of that day |
 | C83 | A record closed after the brief was written gives up its line, and the next item takes it | A line must have a working button |
 
+### For the owner to decide: C84, a thread with a folded message
+
+**Example.** A rule folds everything from #release-acme. Colleague B asks there, in a thread, which date to announce, and Track my threads marks the next move as the owner's. The message itself stays in "Folded by your rules" and is never a line (D23). The brief names the thread, so it could take one of the three lines: "Pick the release date for Colleague B. The next move is yours."
+
+**Proposal:** it may. The rule folds messages, not threads, and the brief's full text may already tell of it (C28).
+**If the owner refuses:** a thread is not a line while a folded open message comes from one of its channels. It stays in "What else happened".
+
 ## Which items become lines
 
 1. **The brief's `attention` items**, when the record is still open and there is a reason:
@@ -56,11 +63,13 @@ Ours, for the owner to check here:
 2. **The brief's `your_day` items**: an open target with a due date, or a thread as above.
 3. **Live records**, only today and only for free lines (C81): personal targets and the owner's tickets due today or overdue, the meeting (D82), workbenches with open asks.
 
+Live records add no messages: those are already in "Waiting for you". So a folded message has no way back into a line.
+
 Inside the brief's part: overdue or due today, then attention by priority, then the rest.
 
 **Reasons.** An attention item keeps its own. Without one, or in a past day's brief, the record's due date gives it: "Overdue since Dec 6", "Due today", "Due tomorrow", "Due Friday, Dec 11". A thread says "The next move is yours", a workbench "2 questions wait for you", a meeting "You run it, starts at 11:00". With no reason there is no line.
 
-**One record, one line.** A target and the message, ticket or thread it was made from are one record. The first in order stays.
+**One record, one line.** A target and the message, ticket or thread it was made from are one record, and so is a record named by both the brief and the live read. A workbench is one line however many questions its agents asked. The first in order stays.
 
 **A meeting the owner runs:** its organizer is one of the owner's connected addresses, someone else is invited, it is not cancelled or all-day, and it has not started. Known limit: a meeting made on a shared calendar has the calendar as its organizer and is missed.
 
@@ -93,7 +102,9 @@ The number is the sum of the folders' `waiting`, the same as "Waiting for you".
 
 ## How it is built
 
-Go computes the lines in the feed's own read and sends them as `LegacySection.short`: the lines (title, reason, action, record kind and id, link, a clipped detail, start time), the waiting number, and whether the rest is open. Both apps draw that and decide nothing. The meeting's hour is formatted by the client in its own zone. The interface package holds the shared words. `ChangeTables` gains `calendar_events`, `linear_issues` and `owner_asks`. No migration, no prompt change.
+Go computes the lines in the feed's own read and sends them as `LegacySection.short`: the lines (title, reason, action, record kind and id, link, a clipped detail, start time), the waiting number, and whether the rest is open. Both apps draw that and decide nothing. The meeting's hour is formatted by the client in its own zone. The interface package holds the shared words. No migration, no prompt change.
+
+`ChangeTables` gains `calendar_events`, `linear_issues` and `owner_asks`. This does not make the feed re-read more often. A write by another process already re-reads it whatever the table, because `data_version` cannot tell tables apart; the list only adds the tower's own commands that write these tables. What grows is the cost of one read, so `BenchmarkInboxFeedBuild` is run before and after on a seed with events, tickets and asks.
 
 ## Failures and races
 
@@ -102,6 +113,8 @@ Go computes the lines in the feed's own read and sends them as `LegacySection.sh
 | Older Mac with a new phone | no `short`: the present card | `testNoShortBriefFromAnOlderTowerDrawsTheOldCard` |
 | New Mac with an older phone | the phone ignores `short` | wire compatibility test |
 | The brief's JSON cannot be read | no `short`: the present card | Go case |
+| A live record cannot be read (a database error) | the whole feed read fails, as for any other table: the app keeps the last feed and says it is not current. "Nothing of yours is urgent today" is never made from a failed read | Go case: a missing table gives an error, not an empty day |
+| The owner's identity is not known, so their tickets, threads and meetings cannot be told apart | no `short`: the present card | Go case |
 | Today has a plan but no brief | no `short`: the present card with its Make button | Go case |
 | The record closes while the line is on screen | the press answers as any press on a closed record; the next feed drops the line | Go case, Mac and phone tests |
 | The meeting starts while the brief is open | the client drops the line at its start time | interface test |
