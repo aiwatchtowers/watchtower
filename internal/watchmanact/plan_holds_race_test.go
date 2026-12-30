@@ -220,7 +220,7 @@ func TestPlanHolds_AfterATakeBackAHoldOnlyEnds(t *testing.T) {
 }
 
 // TestPlanHolds_AnUnreadablePlanIsLogged: the holds stay, and the line names
-// the plan and the tasks.
+// the tasks, never the plan's path (FILES-01).
 func TestPlanHolds_AnUnreadablePlanIsLogged(t *testing.T) {
 	e := newPlanEnv(t)
 	writePlan(t, e.benchFolder(), planText("none", "Task 1"))
@@ -230,6 +230,6 @@ func TestPlanHolds_AnUnreadablePlanIsLogged(t *testing.T) {
 	out := captureLog(t)
 	assert.Zero(t, e.holds())
 	assert.Equal(t, heldOn(ids[0]), e.hold(ids[1]))
-	assert.Contains(t, out.String(), planRel)
-	assert.Contains(t, out.String(), fmt.Sprintf("#%d", ids[1]))
+	assert.Contains(t, out.String(), fmt.Sprintf("the plan of #%d, #%d cannot be read", ids[0], ids[1]))
+	assert.NotContains(t, out.String(), planRel)
 }
