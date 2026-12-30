@@ -32,12 +32,20 @@ extension ActionStripViewModel {
         briefRest[date, default: ShortBriefRest()].open()
     }
 
-    /// Each day's fold takes in a new feed's `rest_open`.
-    func followBriefRests(_ feed: Feed) {
+    /// Day `date` is on screen with the `rest_open` it has now.
+    package func briefRestShown(of date: String) {
+        guard let short = shortBrief(of: date) else { return }
+        var rest = briefRest[date] ?? ShortBriefRest()
+        rest.follow(short)
+        if rest != briefRest[date] { briefRest[date] = rest }
+    }
+
+    /// Each day's fold takes in a new feed's `rest_open`, on screen or not.
+    func takeInBriefRests(_ feed: Feed) {
         for card in feed.cards {
             guard let date = InboxCardCrumbs.briefDate(card.id), let short = card.legacy?.short else { continue }
             var rest = briefRest[date] ?? ShortBriefRest()
-            rest.follow(short)
+            rest.takeIn(short)
             if !Self.isEmptied(short) { rest.emptiedChanged() }
             if rest != briefRest[date] { briefRest[date] = rest }
         }

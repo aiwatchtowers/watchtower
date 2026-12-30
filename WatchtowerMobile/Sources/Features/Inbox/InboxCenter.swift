@@ -91,11 +91,14 @@ final class InboxCenter {
         didSet {
             closeOlderWithNothingInIt()
             closeFoldedOnceAllHasNone()
+            takeInBriefs(feed?.cards ?? [])
         }
     }
     /// The past brief days the hub keeps for the phone (`inbox_brief_day`), by date: read off the main actor at
     /// start and whenever that kind's version moves, never with the feed.
-    private(set) var briefDays: [String: InboxCard] = [:]
+    private(set) var briefDays: [String: InboxCard] = [:] {
+        didSet { takeInBriefs(Array(briefDays.values)) }
+    }
     private(set) var hidden = InboxHiddenRows() {
         // The last folded row answered here takes the group off the list with no new feed.
         didSet { closeFoldedOnceAllHasNone() }
@@ -439,6 +442,15 @@ final class InboxCenter {
         settleReads(feed, published: published)
         self.feed = feed
         retryBriefDays()
+    }
+
+    /// Every brief's fold takes in its `restOpen`, on screen or not; the one on screen follows it itself.
+    private func takeInBriefs(_ cards: [InboxCard]) {
+        for card in cards {
+            guard let short = card.legacy?.short, var folds = briefFolds[card.id] else { continue }
+            folds.rest.takeIn(short)
+            if folds != briefFolds[card.id] { briefFolds[card.id] = folds }
+        }
     }
 
     /// Each awaited read against `feed`: settled when its card reads as read, is gone or was redrawn; counted when

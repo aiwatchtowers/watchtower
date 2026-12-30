@@ -186,7 +186,8 @@ struct InboxShortBriefView<Rest: View>: View {
             if folds.rest.isOpen(short, emptied: emptied) { rest }
         }
         .onChange(of: emptied) { center.briefFolds[cardID, default: InboxBriefFolds()].rest.emptiedChanged() }
-        .onChange(of: short.restOpen, initial: true) { center.briefFolds[cardID, default: InboxBriefFolds()].rest.follow(short) }
+        // By card too: another day can take this one's place on screen.
+        .onChange(of: "\(cardID) \(short.restOpen)", initial: true) { center.briefFolds[cardID, default: InboxBriefFolds()].rest.follow(short) }
     }
 
     private func whatElse(emptied: Bool) -> some View {

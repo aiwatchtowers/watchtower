@@ -32,6 +32,38 @@ final class ShortBriefRestTests: XCTestCase {
         XCTAssertTrue(rest.isOpen(open))
     }
 
+    func testOpenedAndClosedUnseenIsShownClosed() {
+        var rest = ShortBriefRest()
+        rest.takeIn(open)
+        XCTAssertTrue(rest.isOpen(open), "shown now, it would be open")
+        rest.takeIn(closed)
+        rest.follow(closed)
+        XCTAssertFalse(rest.isOpen(closed), "nobody was reading it")
+    }
+
+    func testAnUnseenChangeToOpenOpensItAfterTheOwnersClose() {
+        var rest = ShortBriefRest()
+        rest.takeIn(open)
+        rest.follow(open)
+        rest.toggle(open)
+        rest.takeIn(open)
+        XCTAssertFalse(rest.isOpen(open), "the same answer again")
+        rest.takeIn(closed)
+        rest.takeIn(open)
+        XCTAssertTrue(rest.isOpen(open))
+    }
+
+    /// On screen the feed is taken in first, then followed.
+    func testWhatIsShownStaysOpen() {
+        var rest = ShortBriefRest()
+        rest.takeIn(open)
+        rest.follow(open)
+        rest.takeIn(closed)
+        XCTAssertTrue(rest.isOpen(closed))
+        rest.follow(closed)
+        XCTAssertTrue(rest.isOpen(closed))
+    }
+
     func testTheOwnersCloseHoldsOverTheSameFeed() {
         var rest = ShortBriefRest()
         rest.toggle(open)

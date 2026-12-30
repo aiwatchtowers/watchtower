@@ -193,6 +193,35 @@ final class InboxShortBriefTests: XCTestCase {
 
     // MARK: - What else happened (its rule: `ShortBriefRestTests` in WatchtowerInterface)
 
+    /// The owner closed the rest and left; it closed and opened again in feeds nobody saw: the feed's own change
+    /// opens it. One opened and closed unseen stays closed.
+    func testAFeedOffScreenIsTakenIn() throws {
+        func feed(restOpen: Bool) -> Feed {
+            let short = ShortBrief(lines: [], waiting: 0, sentence: restOpen ? .unknown("") : .nothingUrgent, restOpen: restOpen)
+            return Feed(v: 1, builtAt: "", folders: [], cards: [Seed.legacyBrief(now: now, short: short, dayTitle: "")])
+        }
+        func isOpen(_ center: InboxCenter) throws -> Bool {
+            let short = try XCTUnwrap(center.feed?.cards.first?.legacy?.short)
+            return (center.briefFolds[Seed.brief] ?? InboxBriefFolds()).rest.isOpen(short)
+        }
+        let center = InboxCenter.detached()
+        center.apply(feed(restOpen: true))
+        XCTAssertEqual(try isOpen(center), true)
+        center.apply(feed(restOpen: false))
+        XCTAssertEqual(try isOpen(center), false, "nobody saw it open")
+
+        center.apply(feed(restOpen: true))
+        if let short = center.feed?.cards.first?.legacy?.short {
+            center.briefFolds[Seed.brief, default: InboxBriefFolds()].rest.toggle(short)
+        }
+        XCTAssertEqual(try isOpen(center), false, "the owner closed it")
+        center.apply(feed(restOpen: true))
+        XCTAssertEqual(try isOpen(center), false)
+        center.apply(feed(restOpen: false))
+        center.apply(feed(restOpen: true))
+        XCTAssertEqual(try isOpen(center), true)
+    }
+
     /// Another hub's Inbox starts closed, as its Older fold does.
     func testAHubSwitchClosesWhatWasOpen() {
         let center = InboxCenter.detached()

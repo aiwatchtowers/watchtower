@@ -4,7 +4,8 @@
 ///
 /// It starts as Go says (`ShortBrief.restOpen`), then the owner's press
 /// holds. Go's change to open opens it again; nothing Go sends closes what
-/// is being read.
+/// is being read. Every feed is taken in (`takeIn`); only a brief on screen
+/// follows it (`follow`), so one opened and closed unseen is shown closed.
 public struct ShortBriefRest: Equatable, Sendable {
     private var isOpen = false
     /// The last `restOpen` taken in: only its change to true opens the rest by itself.
@@ -27,10 +28,16 @@ public struct ShortBriefRest: Equatable, Sendable {
         emptied ? !closedWhileEmptied : isOpen || (short.restOpen && !followed)
     }
 
-    /// Takes in a feed's `restOpen`.
+    /// The brief is on screen with this `restOpen`: what it opened stays open.
     public mutating func follow(_ short: ShortBrief) {
         isOpen = isOpen(short)
         followed = short.restOpen
+    }
+
+    /// Takes in a feed's `restOpen`, on screen or not: a false is remembered,
+    /// so the next true is a change; nothing is opened for good here.
+    public mutating func takeIn(_ short: ShortBrief) {
+        if !short.restOpen { followed = false }
     }
 
     /// The brief became emptied, or has a line or a sentence again.

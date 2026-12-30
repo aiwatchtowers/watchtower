@@ -348,7 +348,7 @@ package final class ActionStripViewModel {
         let before = sections
         let entriesBefore = folderEntries.map(\.id)
         towerFeed = feed
-        followBriefRests(feed)
+        takeInBriefRests(feed)
         feedRevision += 1
         // A read that answered with the History day open: that day's answer.
         if historyDayOpen, let openDay, feedLoader?.failure == nil {

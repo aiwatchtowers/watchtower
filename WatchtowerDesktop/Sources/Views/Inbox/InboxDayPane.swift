@@ -49,6 +49,8 @@ struct InboxDayPane: View {
     var short: ShortBrief?
     /// "What else happened" is open (`ActionStripViewModel.isBriefRestOpen`).
     var restOpen: Binding<Bool> = .constant(true)
+    /// The brief is on screen, or its `rest_open` changed there (`ActionStripViewModel.briefRestShown`).
+    var onRestShown: () -> Void = {}
     /// A meeting's hour is told in it.
     var timeZone: TimeZone = .current
     /// A line's button (`AppState.openBriefLine`).
@@ -76,11 +78,17 @@ struct InboxDayPane: View {
             openRow = initialRow
             await plan.loadFor(date: card.date)
         }
+        .onChange(of: ShownRest(date: card.date, restOpen: short?.restOpen == true), initial: true) { onRestShown() }
         // One wait, gone with the pane or with the meeting it waits for.
         .task(id: meetingStart) {
             guard let meetingStart, await waitForStart(meetingStart) else { return }
             await onMeetingStart()
         }
+    }
+
+    private struct ShownRest: Equatable {
+        let date: String
+        let restOpen: Bool
     }
 
     /// When the shown meeting's line leaves the brief; nil without one.

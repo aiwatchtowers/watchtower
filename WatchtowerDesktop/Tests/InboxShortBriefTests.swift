@@ -277,9 +277,41 @@ final class InboxShortBriefTests: XCTestCase {
         XCTAssertFalse(vm.isBriefRestOpen(Self.today))
         vm.receiveTowerFeed(try briefFeed(short(restOpen: true)))
         XCTAssertTrue(vm.isBriefRestOpen(Self.today))
+        vm.briefRestShown(of: Self.today)
         vm.receiveTowerFeed(lines)
         XCTAssertTrue(vm.isBriefRestOpen(Self.today), "a new feed never closes what is being read")
         await vm.refresh()
+    }
+
+    /// Open and closed again before the owner looked at the brief: closed.
+    func testAnOpenNobodySawDoesNotStay() async throws {
+        let tower = FeedCaseTransport(serving: try briefFeed(short(restOpen: true)), pool: manager.dbPool)
+        try tower.seedFolders()
+        let vm = await strip(tower)
+        vm.receiveTowerFeed(try briefFeed(short([line("target", "4")])))
+        XCTAssertFalse(vm.isBriefRestOpen(Self.today))
+        vm.briefRestShown(of: Self.today)
+        XCTAssertFalse(vm.isBriefRestOpen(Self.today))
+        await vm.refresh()
+    }
+
+    /// The pane says so when it comes on screen, on another day in its place
+    /// and on a changed `rest_open`; not on every redraw.
+    func testThePaneTellsWhatIsShown() async throws {
+        var shown = 0
+        var sut = try await pane(short(restOpen: true))
+        sut.onRestShown = { shown += 1 }
+        let (window, view) = host(sut)
+        defer { window.close() }
+        XCTAssertEqual(shown, 1)
+        sut.short = short(waiting: 2, restOpen: true)
+        view.rootView = AnyView(sut)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(shown, 1)
+        sut.short = short(sentence: "nothing_urgent")
+        view.rootView = AnyView(sut)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(shown, 2)
     }
 
     /// Neither a line nor a sentence, and `rest_open` false: the rest is all there is.
@@ -349,6 +381,11 @@ final class InboxShortBriefTests: XCTestCase {
         let before = tower.feedReads
         await (try dayPane().actualView()).onMeetingStart()
         XCTAssertEqual(tower.feedReads, before + 1)
+
+        vm.receiveTowerFeed(try briefFeed(short([line("target", "4")], restOpen: true), date: day))
+        try dayPane().actualView().onRestShown()
+        vm.receiveTowerFeed(try briefFeed(short([line("target", "4")]), date: day))
+        XCTAssertTrue(vm.isBriefRestOpen(day), "it was on screen")
 
         try dayPane().find(button: "Open").tap()
         XCTAssertEqual(state.selectedDestination, .targets)
