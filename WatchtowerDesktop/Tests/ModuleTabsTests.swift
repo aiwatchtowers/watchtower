@@ -266,6 +266,23 @@ final class ModuleTabsTests: XCTestCase {
 
     // MARK: - The welcome tour
 
+    func testATerminalBroughtBackByUndoKeepsTheRemovedWorkbenchOpen() async throws {
+        let install = try await ready()
+        let vm = try await addWorkbenches(install)
+        let terminal = try await install.pool.write {
+            try TerminalSessionQueries.create($0, .init(projectID: nil, kind: .shell, title: "zsh", folderPath: "/tmp"))
+        }
+        await vm.loadSessions(projectID: nil)
+        await vm.delete(terminal)
+        let asked = await install.app.modules.removalDependents(.workbench)
+        let done = await install.app.modules.remove(.workbench, withDependents: false, asked: asked)
+        XCTAssertEqual(done, .removed)
+        XCTAssertFalse(install.isVisible(.workbench))
+
+        await vm.undoPendingDeletes()
+        XCTAssertTrue(install.isVisible(.workbench))
+    }
+
     func testTourSaysAModuleWasRemoved() async throws {
         let install = try await ready(off: ["memory"], removed: [.catchUp, .memory], connected: .all)
         let data = URL(fileURLWithPath: #filePath)

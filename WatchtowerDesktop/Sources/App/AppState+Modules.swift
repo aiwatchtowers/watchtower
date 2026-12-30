@@ -43,11 +43,12 @@ extension AppState {
 
     /// Workbench while Watchman's Try explains the first one, and from the
     /// moment there is a workbench: the module is marked set up a little
-    /// later. Digests is the only list of decisions (spec C126, C128).
+    /// later; also while its tab lists a terminal, which Undo may bring back
+    /// after Remove. Digests is the only list of decisions (spec C126, C128).
     private func isNeededWhileRemoved(_ id: ModuleID) -> Bool {
         switch id {
         case .workbench:
-            workbenchesViewModel.map { $0.explainsForWatchman || !$0.summaries.isEmpty } ?? false
+            workbenchesViewModel.map { $0.explainsForWatchman || !$0.summaries.isEmpty || !$0.standaloneSessions.isEmpty } ?? false
         case .digests: modules.holdsDecisions
         default: false
         }
