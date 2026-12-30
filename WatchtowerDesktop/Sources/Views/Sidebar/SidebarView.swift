@@ -136,15 +136,24 @@ struct SidebarView: View {
 
     private var menuBody: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(SidebarDestination.rootItems.filter(isShown)) { item in
-                sidebarButton(item)
-            }
+            FitsContentLayout {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Spacing.tight) {
+                        ForEach(SidebarDestination.rootItems.filter(isShown)) { item in
+                            sidebarButton(item)
+                        }
 
-            ForEach(SidebarSection.ordered.filter { !visibleItems(in: $0).isEmpty }) { section in
-                sectionView(section)
-            }
+                        ForEach(SidebarSection.ordered.filter { !visibleItems(in: $0).isEmpty }) { section in
+                            sectionView(section)
+                        }
 
-            hiddenListView
+                        hiddenListView
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            // Before the Spacer below: it scrolls only when there is no room left.
+            .layoutPriority(1)
 
             ForEach(SidebarDestination.mainTrailingItems.filter(isShown)) { item in
                 sidebarButton(item)
@@ -244,6 +253,8 @@ struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // A short window scrolls the menu; it never shrinks a title.
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// Connections always opens on its overview (`openConnections()`).
@@ -496,7 +507,8 @@ struct SidebarView: View {
         if item.isRemoved, let module = item.module, let reason = appState.modules.errors[module] {
             Text(reason)
                 .font(.caption)
-                .foregroundStyle(.red)
+                .foregroundStyle(Tone.error)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, Spacing.cozy)
         }
     }
@@ -708,6 +720,19 @@ struct SidebarView: View {
             .buttonStyle(.plain)
             .help("Update Available")
         }
+    }
+}
+
+/// As tall as the content of its one scroll view, or as the room there is:
+/// then it scrolls.
+private struct FitsContentLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let content = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
+        return CGSize(width: content.width, height: min(content.height, proposal.height ?? content.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

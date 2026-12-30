@@ -254,7 +254,7 @@ final class ModuleStateStore {
             let marked = try await write { db in try ModuleStateQueries.remove(db, id, at: at) }
             guard marked else { return .notRemoved(Self.notRemovable(row)) }
         } catch {
-            return .notRemoved(error.localizedDescription)
+            return .notRemoved(Self.reason(error))
         }
         environment.onRemoved(row)
         return .removed
@@ -269,8 +269,9 @@ final class ModuleStateStore {
             errors[id] = nil
             return nil
         } catch {
-            errors[id] = error.localizedDescription
-            return error.localizedDescription
+            let reason = Self.reason(error)
+            errors[id] = reason
+            return reason
         }
     }
 
@@ -446,6 +447,11 @@ final class ModuleStateStore {
 
     private func titles(_ ids: [String]) -> [String] {
         ids.map { id in manager.features.first { $0.id == id }?.title ?? id }
+    }
+
+    /// The database's own words, without the SQL that GRDB adds.
+    private static func reason(_ error: Error) -> String {
+        (error as? DatabaseError)?.message ?? error.localizedDescription
     }
 
     private static let slackDigestsID = "slack-digests"
