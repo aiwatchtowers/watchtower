@@ -80,6 +80,18 @@ final class ChatAgentActionTests: XCTestCase {
         }
     }
 
+    /// The state the device read itself is newer than the payload's (the Mac reads the line on its own; the payload only
+    /// changes with a feed event), so it is kept, its kind with it.
+    func testLineStateTheDeviceReadIsKept() throws {
+        let row = ChatAgentAction(id: 4, tool: "watchman_agent_line", argsJSON: "{}", status: "applied")
+            .withLine(text: "delivered 12:31", kind: .done)
+        for state in ["", #", "state_text": "waits for the prompt", "state_kind": "waiting""#] {
+            let json = #"{"id": 4, "tool": "watchman_agent_line", "status": "applied"\#(state)}"#
+            let payload = try ChatWireCoder.makeDecoder().decode(ChatApprovalPayload.self, from: Data(json.utf8))
+            XCTAssertEqual(row.withServerFlags(of: payload), row)
+        }
+    }
+
     /// The chat feed's `dismissed_at` (mobile Inbox spec §12.9): a dismissed session call stops awaiting dismissal; a
     /// payload or feed action without the field (an older engine) reads as not dismissed.
     func testDismissedAtDecodesWithAndWithoutTheField() throws {

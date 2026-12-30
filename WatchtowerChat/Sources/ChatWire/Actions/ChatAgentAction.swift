@@ -132,10 +132,12 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         )
     }
 
-    /// A row this device read itself, with what only the feed knows about it (`interrupted`, a line's state). The rest
-    /// stays the row's.
+    /// A row this device read itself, with what only the feed knows about it (`interrupted`). The rest stays the row's:
+    /// a line's state too, once the device read one (`withLine`), since the payload's is as old as the last feed event.
     public func withServerFlags(of payload: ChatApprovalPayload) -> Self {
-        with(interrupted: payload.interrupted, stateText: payload.stateText, stateKind: payload.stateKind)
+        let own = !stateText.isEmpty
+        return with(interrupted: payload.interrupted, stateText: own ? stateText : payload.stateText,
+                    stateKind: own ? stateKind : payload.stateKind)
     }
 
     /// The same line to an agent with what became of it, for a device that reads the line's row itself.
