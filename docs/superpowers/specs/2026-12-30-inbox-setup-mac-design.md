@@ -36,7 +36,7 @@ Ours, for the owner to check here:
 
 **Which screen (A).** While the state is `new`:
 
-- The Inbox opened by itself (the menu on the left, its shortcut, the app's start, a link to the Inbox without a card): the setup, across the whole tab.
+- The Inbox opened by itself (the menu on the left, a link to the Inbox without a card): the setup, across the whole tab.
 - **Every other way in** opens the usual Inbox: Home, a notification, a step of an automation, the brief, a chat's link to a card, the menu bar. This line is on top:
 
 ```
@@ -117,7 +117,7 @@ One row of `chat_queued_drafts`, key `inbox_setup.draft`: the words and the mark
 ## For the builder
 
 - **One model.** `AppState` owns one `InboxSetupViewModel` for the first setup and for Tune, made when the database opens, so leaving the tab changes nothing (D101). Another workspace gets another one. No new stored code goes into `AppState.swift` beyond what an extension cannot hold; at its limit of 2,100 lines, room is made by moving code out.
-- **Which screen** is decided in one place, and the setup is the exception, not the rule: it shows only after an explicit "opened by itself" mark, which the menu, its shortcut, the start of the app and a bare link set, and **Set Up** too. Any other change to the Inbox tab, today's or a later one, shows the usual Inbox. Several ways in do not pass through the Inbox's own open methods (a notification about an agent's question, **Open in Inbox** of an automation's step), so a list of special routes would miss some. The mark ends when the Inbox leaves the screen, and also whenever other code sends the app to the Inbox while it is already the open tab: the tab is then set to the same value, so the mark is cleared where it is set, not where it changes. `testOnlyAPlainOpenShowsTheSetup` walks through every way in, each from another tab and with the setup already on the screen. The words typed there stay. `Views/Home` is not changed.
+- **Which screen** is decided in one place, and the setup is the exception, not the rule: it shows only after an explicit "opened by itself" mark, which the menu and a bare link set, and **Set Up** too (the tab has no shortcut, and the app always starts on Home). Any other change to the Inbox tab, today's or a later one, shows the usual Inbox. Several ways in do not pass through the Inbox's own open methods (a notification about an agent's question, **Open in Inbox** of an automation's step), so a list of special routes would miss some. The mark ends when the Inbox leaves the screen, and also whenever other code sends the app to the Inbox while it is already the open tab: the tab is then set to the same value, so the mark is cleared where it is set, not where it changes. `testOnlyAPlainOpenShowsTheSetup` walks through every way in, each from another tab and with the setup already on the screen. The words typed there stay. `Views/Home` is not changed.
 - **The draft's process** is `CodeCLIProcess` with origin `owner`: it has its own process group and ends with it. The words go in on standard input only.
 - **The save's key** for `TowerSending.act` holds a digest of what is sent: the client reuses a request id for one key, and an id sent again with another list would be answered with the first save's result.
 - **The kept words** go through `chat.draft.save` and `chat.draft.clear`, half a second after the last change and at once before a call. A successful Looks Right or Skip clears them. When there are none, Tune shows the saved words.
