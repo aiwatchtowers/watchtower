@@ -4,14 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/freshstart"
 )
 
 // BackfillAccountResult is one connected Slack account's contribution to a
 // BackfillMentions run. Every candidate FindPendingMentionsPostedSince returns lands in
-// exactly one of Created/AlreadyAnswered/EmptySnippet/CreateErrors (unless
+// exactly one of Stored/Created/AlreadyAnswered/EmptySnippet/CreateErrors (unless
 // the run was interrupted by context cancellation partway through this
 // account — see BackfillMentions), so CandidatesFound always equals their
 // sum on a completed run and a --dry-run envelope needs no DB query to be
@@ -19,6 +21,7 @@ import (
 type BackfillAccountResult struct {
 	AccountID       int64
 	CandidatesFound int
+	Stored          int // known to be stored before the Inbox was cleared (freshstart.Snapshot.MessageSeen)
 	Created         int
 	AlreadyAnswered int // owner reacted to or replied after the mention — CheckUserReplied, handled in Slack already
 	EmptySnippet    int // enrichSnippet produced nothing worth surfacing (markup-only message)
@@ -30,6 +33,7 @@ type BackfillMentionsResult struct {
 	Accounts             []BackfillAccountResult
 	SkippedAccountIDs    []int64
 	TotalCandidates      int
+	TotalStored          int
 	TotalCreated         int
 	TotalAlreadyAnswered int
 	TotalEmptySnippet    int
@@ -67,6 +71,12 @@ type BackfillMentionsResult struct {
 // CreateInboxItem write, so the returned counts show exactly what a real
 // run would do without creating anything.
 //
+// A mention known to be stored before the Inbox was cleared is skipped and
+// counted in Stored: the owner had it (freshstart). Loaded history carries no
+// storing time, so it is recovered. leaveOut names accounts not to scan at
+// all: the daemon's own run leaves out those whose history was loaded before
+// the clearing; a run by hand passes none.
+//
 // ctx is checked for cancellation between accounts and between candidates
 // within an account (not mid-candidate): a cancelled run stops promptly
 // rather than draining the entire window, at the cost of leaving whatever
@@ -74,7 +84,7 @@ type BackfillMentionsResult struct {
 // working on when cancelled — a partial report, not a wrong one, since
 // ctx.Err() is always joined into the returned error so the caller can tell
 // the run didn't finish.
-func (p *Pipeline) BackfillMentions(ctx context.Context, since time.Time, dryRun bool) (BackfillMentionsResult, error) {
+func (p *Pipeline) BackfillMentions(ctx context.Context, since time.Time, dryRun bool, leaveOut ...int64) (BackfillMentionsResult, error) {
 	accounts, err := p.db.ListEnabledSlackAccounts()
 	if err != nil {
 		return BackfillMentionsResult{}, fmt.Errorf("backfill mentions: listing enabled slack accounts: %w", err)
@@ -88,6 +98,10 @@ func (p *Pipeline) BackfillMentions(ctx context.Context, since time.Time, dryRun
 		if ctx.Err() != nil {
 			break
 		}
+		if slices.Contains(leaveOut, acct.ID) {
+			p.logger.Printf("inbox: backfill mentions: account %d: its history was loaded before the Inbox was cleared, left out", acct.ID)
+			continue
+		}
 		if acct.CurrentUserID == "" {
 			p.logger.Printf("inbox: backfill mentions: account %d: current_user_id not yet resolved, skipping", acct.ID)
 			result.SkippedAccountIDs = append(result.SkippedAccountIDs, acct.ID)
@@ -100,9 +114,16 @@ func (p *Pipeline) BackfillMentions(ctx context.Context, since time.Time, dryRun
 			continue
 		}
 
-		acctResult := p.backfillAccountMentions(ctx, acct.ID, acct.CurrentUserID, mentions, dryRun)
+		fresh, err := freshstart.Load(ctx, p.db)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("account %d: %w", acct.ID, err))
+			continue
+		}
+
+		acctResult := p.backfillAccountMentions(ctx, fresh, acct.ID, acct.CurrentUserID, mentions, dryRun)
 		result.Accounts = append(result.Accounts, acctResult)
 		result.TotalCandidates += acctResult.CandidatesFound
+		result.TotalStored += acctResult.Stored
 		result.TotalCreated += acctResult.Created
 		result.TotalAlreadyAnswered += acctResult.AlreadyAnswered
 		result.TotalEmptySnippet += acctResult.EmptySnippet
@@ -112,9 +133,9 @@ func (p *Pipeline) BackfillMentions(ctx context.Context, since time.Time, dryRun
 		errs = append(errs, fmt.Errorf("backfill mentions: %w", err))
 	}
 
-	p.logger.Printf("inbox: backfill mentions: since=%s dryRun=%v accounts=%d skipped=%d candidates=%d created=%d already_answered=%d empty_snippet=%d create_errors=%d",
+	p.logger.Printf("inbox: backfill mentions: since=%s dryRun=%v accounts=%d skipped=%d candidates=%d stored_before_clear=%d created=%d already_answered=%d empty_snippet=%d create_errors=%d",
 		since.UTC().Format(time.RFC3339), dryRun, len(result.Accounts), len(result.SkippedAccountIDs),
-		result.TotalCandidates, result.TotalCreated, result.TotalAlreadyAnswered, result.TotalEmptySnippet, result.TotalCreateErrors)
+		result.TotalCandidates, result.TotalStored, result.TotalCreated, result.TotalAlreadyAnswered, result.TotalEmptySnippet, result.TotalCreateErrors)
 
 	return result, errors.Join(errs...)
 }
@@ -145,7 +166,8 @@ func (p *Pipeline) BackfillMentions(ctx context.Context, since time.Time, dryRun
 // pending item that happens to share a thread with a recovered candidate is
 // left completely untouched.
 //
-// Each candidate is classified in order:
+// A candidate known to be stored before the Inbox was cleared is counted
+// Stored and nothing else. Each other candidate is classified in order:
 //  1. the owner already reacted to the mention, or replied in the
 //     thread/channel after it (CheckUserReplied — the same "handled in
 //     Slack already" check autoResolveSlack uses for INBOX-02, deliberately
@@ -166,19 +188,24 @@ func (p *Pipeline) BackfillMentions(ctx context.Context, since time.Time, dryRun
 //     account's FindPendingMentionsPostedSince read and this write — counts as
 //     Created rather than CreateErrors: an inbox item for this candidate
 //     exists either way, which is what Created promises to every reader of
-//     the envelope (CandidatesFound always equals the other three buckets'
+//     the envelope (CandidatesFound always equals the other buckets'
 //     sum, see BackfillAccountResult); any other create error is logged and
 //     counted CreateErrors.
 //
 // dryRun runs classification steps 1 and 2 for real (both are reads) but
 // skips the CreateInboxItem call in step 3, counting Created exactly as a
 // real run would.
-func (p *Pipeline) backfillAccountMentions(ctx context.Context, accountID int64, currentUserID string, mentions []db.InboxCandidate, dryRun bool) BackfillAccountResult {
+func (p *Pipeline) backfillAccountMentions(ctx context.Context, fresh *freshstart.Snapshot, accountID int64, currentUserID string, mentions []db.InboxCandidate, dryRun bool) BackfillAccountResult {
 	result := BackfillAccountResult{AccountID: accountID, CandidatesFound: len(mentions)}
 
 	for _, c := range mentions {
 		if ctx.Err() != nil {
 			break
+		}
+
+		if fresh.MessageSeen(c.SyncedAt, c.TSUnix) {
+			result.Stored++
+			continue
 		}
 
 		replied, _ := p.db.CheckUserReplied(currentUserID, c.ChannelID, c.MessageTS, c.ThreadTS)

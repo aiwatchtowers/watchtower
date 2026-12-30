@@ -879,3 +879,90 @@ func TestPurge02_FreshSeenGoesWithItsAccount(t *testing.T) {
 		}
 	})
 }
+
+// TestPurge02_KeptEventStaysSeen: what the fresh start remembered of an event
+// kept for a recording moves to account 0 when its Google account goes, by a
+// purge or a delete; what it remembered of the deleted events and of the mail
+// goes. A purge stopped after its first chunk goes on where it stopped.
+func TestPurge02_KeptEventStaysSeen(t *testing.T) {
+	seed := func(t *testing.T) (*DB, int64) {
+		t.Helper()
+		d := OpenTestDB(t)
+		id, err := d.CreateGoogleAccount(GoogleAccount{Email: "g@example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.UpsertCalendar(id, CalendarCalendar{ID: "team", Name: "Team", IsSelected: true}); err != nil {
+			t.Fatal(err)
+		}
+		exec := func(q string, args ...any) {
+			t.Helper()
+			if _, err := d.Exec(q, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, ev := range []string{"kept1", "kept2", "kept3", "plain"} {
+			if err := d.UpsertCalendarEvent(CalendarEvent{ID: ev, CalendarID: "team", StartTime: "2026-01-05T10:00:00Z",
+				EndTime: "2026-01-05T11:00:00Z", Attendees: "[]", RawJSON: "{}"}); err != nil {
+				t.Fatal(err)
+			}
+			exec(`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref, version) VALUES ('google', ?, 'event', ?, 'v')`, id, ev)
+			if ev != "plain" {
+				exec(`INSERT INTO meeting_recaps (event_id, source_text, recap_json) VALUES (?, 'x', '{}')`, ev)
+			}
+		}
+		// A mail whose id is an event's is not an event.
+		exec(`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref) VALUES ('google', ?, 'mail', 'kept1')`, id)
+		return d, id
+	}
+	want := "google/0/event/kept1 google/0/event/kept2 google/0/event/kept3"
+	check := func(t *testing.T, d *DB) {
+		t.Helper()
+		if got := strings.Join(freshSeenRows(t, d), " "); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	}
+	t.Run("purge in chunks of one", func(t *testing.T) {
+		d, id := seed(t)
+		drainPurge(t, d, "google", id, 1)
+		check(t, d)
+		steps, err := d.PurgeSteps("google", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left, err := d.PurgeLeft(context.Background(), steps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(left) != 0 {
+			t.Errorf("left: %v", left)
+		}
+	})
+	t.Run("purge stopped after the first chunk", func(t *testing.T) {
+		d, id := seed(t)
+		steps, err := d.PurgeSteps("google", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, st := range steps {
+			if _, err := d.RunPurgeStep(context.Background(), st, 1); err != nil {
+				t.Fatal(err)
+			}
+			if st.Name == "fresh start records of kept events" {
+				break
+			}
+		}
+		if n := count(t, d, `SELECT count(*) FROM inbox_fresh_seen WHERE account_id = 0`); n != 1 {
+			t.Fatalf("the first chunk moved %d rows, want 1", n)
+		}
+		drainPurge(t, d, "google", id, 1)
+		check(t, d)
+	})
+	t.Run("delete", func(t *testing.T) {
+		d, id := seed(t)
+		if err := d.DeleteGoogleAccount(id); err != nil {
+			t.Fatal(err)
+		}
+		check(t, d)
+	})
+}

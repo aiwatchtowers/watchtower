@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/freshstart"
 )
 
 // DetectImapAccounts scans imap_messages synced after sinceTS across every
@@ -22,7 +23,8 @@ import (
 // different message; embedding the epoch per-message means the pre-reset and
 // post-reset messages land under different channel_ids and can never dedup
 // against each other, even if a resync interleaves both epochs' rows in one
-// ImapMessagesSyncedAfter batch.
+// ImapMessagesSyncedAfter batch. A message stored before the Inbox was cleared
+// mints nothing (freshstart).
 func DetectImapAccounts(ctx context.Context, database *db.DB, sinceTS time.Time) (int, error) {
 	accounts, err := database.ListEmailAccounts()
 	if err != nil {
@@ -35,7 +37,7 @@ func DetectImapAccounts(ctx context.Context, database *db.DB, sinceTS time.Time)
 		if acct.EmailAddress == "" {
 			continue // account has never completed a sync (no identity learned yet)
 		}
-		n, err := detectImapAccount(database, acct, sinceISO)
+		n, err := detectImapAccount(ctx, database, acct, sinceISO)
 		if err != nil {
 			return created, fmt.Errorf("imap_detector: account %d: %w", acct.ID, err)
 		}
@@ -44,13 +46,17 @@ func DetectImapAccounts(ctx context.Context, database *db.DB, sinceTS time.Time)
 	return created, nil
 }
 
-func detectImapAccount(database *db.DB, acct db.EmailAccount, sinceISO string) (int, error) {
+func detectImapAccount(ctx context.Context, database *db.DB, acct db.EmailAccount, sinceISO string) (int, error) {
 	// ImapMessagesSyncedAfter fully drains its rows into a slice before we
 	// issue any dedup/insert query below — same in-memory SQLite constraint
 	// as gmail_detector.go / calendar_detector.go (MaxOpenConns(1)).
 	msgs, err := database.ImapMessagesSyncedAfter(acct.ID, sinceISO)
 	if err != nil {
 		return 0, fmt.Errorf("querying messages: %w", err)
+	}
+	fresh, err := freshstart.Load(ctx, database)
+	if err != nil {
+		return 0, err
 	}
 
 	created := 0
@@ -76,6 +82,14 @@ func detectImapAccount(database *db.DB, acct db.EmailAccount, sinceISO string) (
 			return created, fmt.Errorf("dedup check uid %d: %w", m.UID, err)
 		}
 		if exists {
+			continue
+		}
+		seen, err := fresh.Seen(ctx, freshstart.Record{Source: freshstart.SourceImap, AccountID: acct.ID,
+			Kind: freshstart.KindMail, Ref: freshstart.ImapRef(m.UIDValidity, acct.Folder, m.UID)})
+		if err != nil {
+			return created, err
+		}
+		if seen {
 			continue
 		}
 

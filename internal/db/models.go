@@ -587,6 +587,7 @@ type InboxCandidate struct {
 	Permalink    string
 	TriggerType  string // "mention", "dm", "thread_reply", "reaction"
 	TSUnix       float64
+	SyncedAt     float64 // messages.synced_at as stored: 0 when unstamped, the post time when the storing time is not known
 }
 
 // InboxFilter specifies criteria for querying inbox items.

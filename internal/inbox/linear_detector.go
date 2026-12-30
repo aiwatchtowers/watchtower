@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/freshstart"
 )
 
 // Linear inbox trigger types (migration 00143).
@@ -46,22 +47,24 @@ func (o *ownJiraComments) loadLinear(keys []string) error {
 //   - linear_comment_mention: comments created after sinceTS whose
 //     mentioned_ids name the owner.
 //
+// What was stored before the Inbox was cleared mints nothing, as in detectJira.
+//
 // An owner with no Linear id and no Slack id is a graceful no-op. Both
 // signals run even when one fails; any read or insert failure is returned and
 // freezes the watermark (INBOX-09).
-func detectLinear(_ context.Context, database *db.DB, owner db.Owner, own *ownJiraComments, sinceTS time.Time) (int, error) {
+func detectLinear(ctx context.Context, database *db.DB, owner db.Owner, own *ownJiraComments, sinceTS time.Time) (int, error) {
 	if own.err != nil {
 		return 0, own.err
 	}
 	// Linear's timestamps share db.FormatJiraTime's fixed-width UTC form, so
 	// the bound compares as a string against them.
 	sinceISO := db.FormatJiraTime(sinceTS)
-	assigned, assignedErr := detectLinearAssigned(database, owner, own, sinceISO)
-	mentions, mentionsErr := detectLinearMentions(database, own.ids, sinceISO)
+	assigned, assignedErr := detectLinearAssigned(ctx, database, owner, own, sinceISO)
+	mentions, mentionsErr := detectLinearMentions(ctx, database, own.ids, sinceISO)
 	return assigned + mentions, errors.Join(assignedErr, mentionsErr)
 }
 
-func detectLinearAssigned(database *db.DB, owner db.Owner, own *ownJiraComments, sinceISO string) (int, error) {
+func detectLinearAssigned(ctx context.Context, database *db.DB, owner db.Owner, own *ownJiraComments, sinceISO string) (int, error) {
 	f := db.TrackerIssueFilter{Tracker: db.TrackerLinear, UpdatedAfter: sinceISO, NewestFirst: true}
 	switch {
 	case len(own.ids) > 0:
@@ -72,6 +75,10 @@ func detectLinearAssigned(database *db.DB, owner db.Owner, own *ownJiraComments,
 		return 0, nil
 	}
 	issues, err := database.ListTrackerIssues(f)
+	if err != nil {
+		return 0, fmt.Errorf("linear detector: %w", err)
+	}
+	fresh, err := freshstart.Load(ctx, database)
 	if err != nil {
 		return 0, fmt.Errorf("linear detector: %w", err)
 	}
@@ -93,6 +100,15 @@ func detectLinearAssigned(database *db.DB, owner db.Owner, own *ownJiraComments,
 			jiraPendingExists(database, is.Key, triggerLinearAssigned) {
 			continue
 		}
+		seen, err := fresh.Seen(ctx, freshstart.Record{Source: freshstart.SourceLinear, AccountID: is.AccountID,
+			Kind: freshstart.KindIssue, Ref: is.IssueID, Version: is.UpdatedAt})
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if seen {
+			continue
+		}
 		if err := createJiraItem(database, trackerItem(is.Key, is.UpdatedAt, triggerLinearAssigned, is.Title)); err != nil {
 			errs = append(errs, err)
 			continue
@@ -102,8 +118,12 @@ func detectLinearAssigned(database *db.DB, owner db.Owner, own *ownJiraComments,
 	return created, errors.Join(errs...)
 }
 
-func detectLinearMentions(database *db.DB, ownerIDs []string, sinceISO string) (int, error) {
+func detectLinearMentions(ctx context.Context, database *db.DB, ownerIDs []string, sinceISO string) (int, error) {
 	comments, err := database.LinearCommentsMentioning(ownerIDs, sinceISO)
+	if err != nil {
+		return 0, fmt.Errorf("linear detector: %w", err)
+	}
+	fresh, err := freshstart.Load(ctx, database)
 	if err != nil {
 		return 0, fmt.Errorf("linear detector: %w", err)
 	}
@@ -111,6 +131,15 @@ func detectLinearMentions(database *db.DB, ownerIDs []string, sinceISO string) (
 	var errs []error
 	for _, c := range comments {
 		if jiraInboxExists(database, c.IssueKey, c.CreatedAt, triggerLinearCommentMention) {
+			continue
+		}
+		seen, err := fresh.Seen(ctx, freshstart.Record{Source: freshstart.SourceLinear, AccountID: c.AccountID,
+			Kind: freshstart.KindComment, Ref: c.ID})
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if seen {
 			continue
 		}
 		if err := createJiraItem(database, trackerItem(c.IssueKey, c.CreatedAt, triggerLinearCommentMention, c.BodyText)); err != nil {

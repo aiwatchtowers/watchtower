@@ -130,7 +130,8 @@ func (db *DB) SetGoogleAccountClient(id int64, clientID, companySlug string) err
 // purgeGoogleAccountCalendarsTx) — deleting it would SET NULL the recording's
 // event link for good (owner decision 14). What the fresh start remembered
 // of the account's mail and events (inbox_fresh_seen) goes in the same
-// transaction, and so do its mail threads and the senders only its mailbox
+// transaction, except that of the spared events, which moves to account 0
+// (keepEventSeenTx), and so do its mail threads and the senders only its mailbox
 // knows in the owner's Inbox rules (PurgeInboxRulesTx; which senders another
 // mailbox knows is read before the transaction begins). Deleting a missing
 // account deletes no row, mirroring DeleteEmailAccount/DeleteCalendarAccount.
@@ -166,6 +167,9 @@ func (db *DB) deleteGoogleAccount(id int64, cleanRules bool) error {
 	}
 	if _, err := purgeGoogleAccountCalendarsTx(tx, id); err != nil {
 		return fmt.Errorf("deleting google account %d: %w", id, err)
+	}
+	if err := keepEventSeenTx(tx, id); err != nil {
+		return err
 	}
 	if err := deleteFreshSeenTx(tx, "google", id); err != nil {
 		return err
