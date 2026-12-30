@@ -2,6 +2,7 @@ package watchmanact
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
@@ -544,6 +545,10 @@ func (j *job) answerText(ctx context.Context, p asks.Payload, text string, o db.
 // it. Only a start refused that way ends unmade once nobody needs it
 // (overStart). One start per item at a time in this process.
 //
+// A helper's target is its parent session's (helperStart): while a session
+// works on it, the parent above all, the start stays owed, and the first pass
+// after that session makes it, a daemon restart between them or not.
+//
 // The owner may start a session on the target of a refused start himself
 // meanwhile. Its row is there before the claim: he wins, for the claim reads
 // the rows in its own transaction and counts his even when the run was not
@@ -566,9 +571,13 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 	if t.overStart(ctx, it) {
 		return
 	}
+	helper, ok := t.helperStart(ctx, it)
+	if !ok {
+		return
+	}
 	step := &handoverStep{it: it}
 	started, _, err := t.startForTarget(ctx, StartReq{WorkbenchID: it.WorkbenchID, TargetID: it.TargetID, ItemID: it.ID, Cause: db.WatchmanStartDrive,
-		Brief: handoverBriefHead + db.WatchmanAskText(ask.Title, ask.Summary), CapCause: "the next session after a hand-over", step: step})
+		Brief: handoverBriefHead + db.WatchmanAskText(ask.Title, ask.Summary), CapCause: "the next session after a hand-over", Alone: helper, step: step})
 	switch {
 	case started:
 		if err != nil { // made, its claim not marked
@@ -596,6 +605,34 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		log.Printf("watchman twin: item %d: the next session did not start, retried next pass", it.ID)
 		t.setStartError(it.ID, startingMark, pendingStart)
 	}
+}
+
+// helperStart reports whether it is the hand-over of a helper, a sub-session on
+// the target its parent gave it, whose next session starts only while no other
+// session works there (StartReq.Alone). The wait may be long, so a target
+// finished or dismissed meanwhile, by the parent or the owner, ends the owed
+// start: ok is false then, and when the reads failed (still owed). The end is a
+// compare-and-set on the owed step, so a start claimed meanwhile stays.
+func (t *Twin) helperStart(ctx context.Context, it db.WatchmanItem) (helper, ok bool) {
+	helper, err := db.SessionTargetInherited(ctx, t.d.DB, it.SessionID)
+	if err != nil {
+		log.Printf("watchman twin: item %d: %v", it.ID, err)
+		return false, false
+	}
+	if !helper {
+		return false, true
+	}
+	target, err := t.d.DB.GetTargetByID(int(it.TargetID))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		log.Printf("watchman twin: item %d: %v", it.ID, err)
+		return false, false
+	}
+	if target != nil && (target.Status == "done" || target.Status == "dismissed") {
+		log.Printf("watchman twin: item %d: %s", it.ID, db.WatchmanOverTargetClosed)
+		t.endStart(ctx, it, pendingStart, string(db.WatchmanOverTargetClosed))
+		return false, false
+	}
+	return true, true
 }
 
 // keepOwed leaves a handover's start owed while nothing guards the default

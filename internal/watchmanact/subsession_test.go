@@ -1104,3 +1104,57 @@ func TestSubSession_TakesLinesAndKeepsAwake(t *testing.T) {
 	e.twin.DeliverLines(context.Background())
 	assert.Empty(t, e.port.delivered(), "taken back with its parent")
 }
+
+// A helper works on its parent's target: its "Continue" waits, no try spent,
+// while the parent's session is there, and starts one session after it. A
+// target closed meanwhile ends the wait.
+func TestSubSession_ContinueOfAHelperWaitsForItsParent(t *testing.T) {
+	for name, c := range map[string]struct {
+		restart, close bool
+		starts         int
+		left           string // the item's error in the end
+	}{
+		"the parent finished":                             {starts: 1},
+		"the parent finished, Watchman restarted between": {restart: true, starts: 1},
+		"the parent finished the target":                  {close: true, left: string(db.WatchmanOverTargetClosed)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTwinEnv(t)
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				d := decision(HandoverContinue)
+				d.Category = "finish"
+				return d, nil
+			}
+			e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) ([]int64, error) {
+				return TargetLive(ctx, e.db, e.port.Live, target, except)
+			}
+			e.armTargetRow(e.target)
+			helper := e.addSession("claude", e.target, e.session)
+			_, err := e.db.Exec(`UPDATE terminal_sessions SET target_inherited = 1 WHERE id = ?`, helper)
+			e.must(err)
+			_, item := e.handoverOf(helper, e.target)
+			for range MaxAttempts + 1 {
+				e.run()
+			}
+			assert.Zero(t, e.startCount(), "the parent works on the target")
+			assert.Equal(t, pendingStart, e.item(item).Error, "still owed")
+			n, err := e.db.CountWatchmanStarts(e.target, e.twin.d.Clock().Add(-startWindow))
+			e.must(err)
+			assert.Zero(t, n, "no claim")
+
+			if c.restart {
+				e.twin = NewTwin(e.twin.d)
+			}
+			if c.close {
+				_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE id = ?`, e.target)
+				e.must(err)
+			}
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id IN (?, ?)`, db.AgentStateStamp(time.Now()), e.session, helper)
+			e.must(err)
+			e.run()
+			e.run()
+			assert.Equal(t, c.starts, e.startCount())
+			assert.Equal(t, c.left, e.item(item).Error)
+		})
+	}
+}
