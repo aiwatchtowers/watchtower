@@ -256,7 +256,12 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         XCTAssertTrue(vm.canRefreshCleanup(projectID: p), "the background cleanup does not block the screen")
         let (waits, signal) = AsyncStream.makeStream(of: Int64.self)
         cleanup.onSlotWait = { signal.yield($0) }
-        let screen = Task { await vm.applyCleanupScreen(projectID: p) }
+        // The stream ends with the apply: one that did not wait for the slot fails the test and does not hang it.
+        let screen = Task {
+            let ok = await vm.applyCleanupScreen(projectID: p)
+            signal.finish()
+            return ok
+        }
         var events = waits.makeAsyncIterator()
         let waited = await events.next()
         cleanup.onSlotWait = nil
@@ -851,6 +856,15 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         cleanup.onSlotWait = { signal.yield($0) }
 
         await vm.requeueDeletingRows()
+        // The stream ends when no wait for the slot can come any more: the queue ran dry, or an apply started.
+        Task {
+            await vm.autoCleanupIdle()
+            signal.finish()
+        }
+        Task {
+            await streamer.untilHeld(2)
+            signal.finish()
+        }
         var events = waits.makeAsyncIterator()
         let waited = await events.next()
         XCTAssertEqual(waited, p, "the re-queued row waits for the slot")
