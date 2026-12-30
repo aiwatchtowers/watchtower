@@ -261,7 +261,7 @@ func BoardTools(list []*tools.Tool) []*tools.Tool {
 // channel tools: bench is a workbench's.
 func GoalTools(deps ToolDeps) []*tools.Tool {
 	return append([]*tools.Tool{closeSessionTool(deps), sessionWorkTool(deps), sessionFileTool(deps),
-		tools.RequireWorkbench(readGoalChannelTool()), tools.RequireWorkbench(channelPostTool(deps))},
+		tools.NeedsWorkbench(readGoalChannelTool()), tools.NeedsWorkbench(channelPostTool(deps))},
 		watchmangoal.ReadTools(deps.GoalChatDeps())...)
 }
 

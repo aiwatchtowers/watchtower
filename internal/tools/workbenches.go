@@ -107,13 +107,6 @@ func NeedsWorkbench(t *Tool) *Tool {
 // workbench tool call acts in (AcceptsWorkbenchArg).
 const workbenchIDArg = "workbench_id"
 
-// RequireWorkbench marks t, a tool built outside WorkbenchTools, as working
-// only in a workbench: a binding with none is not offered it (ListFor).
-func RequireWorkbench(t *Tool) *Tool {
-	t.needsWorkbench = true
-	return t
-}
-
 // acceptWorkbenchArg marks t as taking the workbench_id argument and adds it
 // to t's schema; the registry resolves, checks and strips it before the
 // tool's own Validate sees the args (workbenchArgOf).
