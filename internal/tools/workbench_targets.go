@@ -46,7 +46,9 @@ type createdTarget struct {
 // a whole plan in one call. Nesting is by parent_id (an existing target of
 // the workbench) or parent_key (an earlier item). An item's images are copied
 // into store before the transaction. All or nothing. Every created target is
-// linked to the terminal session sessionEnv names (linkSession).
+// linked to the terminal session sessionEnv names (linkSession); when that
+// session is handed to Watchman with a goal, an item with no parent goes under
+// the session's target (nestUnderGoal) and the result says so.
 func NewCreateTargets(store workbenchfiles.Store, sessionEnv func() string) *Tool {
 	return &Tool{
 		Name: "create_targets",
@@ -80,11 +82,18 @@ func NewCreateTargets(store workbenchfiles.Store, sessionEnv func() string) *Too
 			if err != nil {
 				return nil, err
 			}
-			created, err := insertTargetItems(d, store, call.Binding.WorkbenchID, a.Items, folders)
+			session, err := terminalSessionOf(d, call.Binding.WorkbenchID, callSessionEnv(call.Binding, sessionEnv))
+			if err != nil {
+				return nil, err
+			}
+			created, nestedUnder, err := insertTargetItems(d, store, call.Binding.WorkbenchID, session, a.Items, folders)
 			if err != nil {
 				return nil, err
 			}
 			out := map[string]any{"created": created}
+			if nestedUnder != 0 {
+				out["note"] = nestedUnderGoalNote(nestedUnder)
+			}
 			ids := make([]int64, 0, len(created))
 			for _, c := range created {
 				ids = append(ids, c.TargetID)
@@ -251,20 +260,26 @@ func itemFolders(ctx context.Context, d *db.DB, workbenchID int64, sessionEnv fu
 // which also rolls progress up into every parent. A parent_key becomes the
 // 1-based BatchParent of the earlier item holding that key
 // (validateTargetItems guaranteed it is earlier). On a failed write the
-// copies no row names are removed again.
-func insertTargetItems(d *db.DB, store workbenchfiles.Store, workbenchID int64, items []newTargetItem, folders []sql.NullInt64) ([]createdTarget, error) {
+// copies no row names are removed again. session is the calling session
+// (invalid = none): its arming is read inside the transaction, so a Take back
+// committed before it nests nothing, and a failed read writes nothing.
+// nestedUnder is the goal the items without a parent went under; 0 = none did.
+func insertTargetItems(d *db.DB, store workbenchfiles.Store, workbenchID int64, session sql.NullInt64, items []newTargetItem, folders []sql.NullInt64) (created []createdTarget, nestedUnder int64, err error) {
 	var paths []string
 	for _, it := range items {
 		paths = append(paths, it.Images...)
 	}
 	images, err := ingestImages(d, store, workbenchID, paths)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	inputs := targetInputs(items, folders)
 	var ids []int64
 	err = d.WithTx(func(tx *sql.Tx) error {
 		var err error
+		if nestedUnder, err = nestUnderGoal(context.Background(), tx, session, inputs); err != nil {
+			return err
+		}
 		if ids, err = d.CreateWorkbenchTargetsTx(tx, workbenchID, db.ActorAgent, inputs); err != nil {
 			return err
 		}
@@ -280,13 +295,13 @@ func insertTargetItems(d *db.DB, store workbenchfiles.Store, workbenchID int64, 
 		if !errors.As(err, &verr) {
 			err = fmt.Errorf("creating targets: %w", err)
 		}
-		return nil, images.undo(d, workbenchID, err)
+		return nil, 0, images.undo(d, workbenchID, err)
 	}
-	created := make([]createdTarget, 0, len(ids))
+	created = make([]createdTarget, 0, len(ids))
 	for i, id := range ids {
 		created = append(created, createdTarget{Key: items[i].Key, TargetID: id})
 	}
-	return created, nil
+	return created, nestedUnder, nil
 }
 
 // targetInputs is the db batch of items; folders[i] is item i's folder

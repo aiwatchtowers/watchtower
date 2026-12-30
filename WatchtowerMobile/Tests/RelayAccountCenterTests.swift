@@ -845,6 +845,69 @@ final class RelayAccountCenterTests: XCTestCase {
         )
     }
 
+    /// StoreKit answers a buy with a row it holds unfinished, so the rows that can earn nothing go before it is asked.
+    func testABuyFinishesTheDeadRowsBeforeItAsksApple() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await started(bed)
+        let expired = bed.row(id: 1, token: token, expiresIn: -1)
+        let revoked = bed.row(id: 2, token: token, revoked: true)
+        let current = bed.row(id: 3, token: token)
+        bed.store.unfinishedResult = [expired, revoked, current]
+        let store = bed.store
+        let atPurchase = Captured<[RelayTransaction]>([])
+        store.onPurchase = { _ in
+            atPurchase.set(store.finished)
+            return .pending
+        }
+
+        await center.buy()
+
+        XCTAssertEqual(store.accountTokens, [token])
+        XCTAssertEqual(atPurchase.value, [expired, revoked])
+        XCTAssertEqual(store.finished, [expired, revoked])
+        XCTAssertEqual(store.unfinishedResult, [current], "a current row is finished only on an entitlement answer")
+    }
+
+    /// Board #4042: a subscription that expired with its row unfinished made every later **Subscribe** a refusal.
+    func testABuyAfterAnUnfinishedExpiryIsANewPurchase() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await started(bed)
+        let expired = bed.row(id: 1, token: token, signedAgo: 60, expiresIn: -1)
+        let fresh = bed.row(id: 2, token: token)
+        XCTAssertNotEqual(expired.jws, fresh.jws)
+        let store = bed.store
+        store.unfinishedResult = [expired]
+        store.onPurchase = { _ in
+            if let held = store.unfinishedResult.first { return .purchased(held) }
+            store.unfinishedResult = [fresh]
+            return .purchased(fresh)
+        }
+
+        await center.buy()
+
+        XCTAssertEqual(bed.submitted, [fresh.jws])
+        XCTAssertEqual(center.purchase, .done)
+        XCTAssertEqual(store.finished, [expired, fresh])
+        XCTAssertNil(center.unconfirmed)
+    }
+
+    func testABuyStoppedAtTheAccountFinishesNothing() async throws {
+        for deletionUnreadable in [false, true] {
+            let bed = AccountBed()
+            let center = await started(bed)
+            let dead = bed.row(token: UUID(), expiresIn: -1)
+            bed.store.unfinishedResult = [dead]
+            if deletionUnreadable { bed.markerLocked = true } else { bed.fake.crash() }
+
+            await center.buy()
+
+            XCTAssertEqual(center.purchase, .accountFailed)
+            XCTAssertEqual(bed.store.accountTokens, [])
+            XCTAssertEqual(bed.store.finished, [])
+            XCTAssertEqual(bed.store.unfinishedResult, [dead])
+        }
+    }
+
     func testAnUnverifiedPurchaseSubmitsNothing() async throws {
         let (bed, _) = try await registeredBed()
         bed.store.purchaseResult = .unverified

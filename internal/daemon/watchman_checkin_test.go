@@ -30,7 +30,7 @@ func dueCheckinGoal(t *testing.T, database *db.DB, now time.Time) int64 {
 	_, err = watchmangoal.Set(ctx, database, watchmangoal.SetRequest{TargetID: target, Goal: "ship it", Criteria: []string{"tests pass"}, By: "owner_ui"})
 	require.NoError(t, err)
 	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: now, ArmedBy: "cli"}))
-	claims, err := database.ClaimWatchmanCheckins(ctx, now.Add(-2*time.Hour)) // schedules now
+	claims, err := database.ClaimWatchmanCheckins(ctx, now.Add(-5*time.Minute)) // schedules now
 	require.NoError(t, err)
 	require.Empty(t, claims)
 	return target
@@ -136,6 +136,39 @@ func TestWatchmanCheckin_PausedNoClaim(t *testing.T) {
 	require.Zero(t, runs)
 	require.Equal(t, before, readCheckinRow(t, database, goal))
 	require.Equal(t, rfc(checkinNow), before.Due)
+}
+
+// The goal chats' lines cost no model turn, so a pass writes them while
+// background AI is paused too; their failure does not stop the reports.
+func TestPhaseWatchmanCheckin_RunsTheFeedWithoutConsent(t *testing.T) {
+	d, database, logs := newBackfillDaemon(t)
+	goal := dueCheckinGoal(t, database, checkinNow)
+	before := readCheckinRow(t, database, goal)
+	fc := newFakeConsent(consentPausedByOwner)
+	d.SetConsent(fc.read)
+	var feeds []time.Time
+	var runs int
+	d.SetWatchmanCheckin(CheckinDeps{
+		Run: func(context.Context, db.WatchmanCheckinClaim) (CheckinResult, error) {
+			runs++
+			return CheckinResult{Outcome: CheckinBusy}, nil
+		},
+		Feed: func(_ context.Context, now time.Time) (int, error) {
+			feeds = append(feeds, now)
+			return 0, errors.New("the feed failed")
+		},
+		Now: func() time.Time { return checkinNow },
+	})
+	d.phaseWatchmanCheckin(context.Background())
+	require.Equal(t, []time.Time{checkinNow}, feeds)
+	require.Zero(t, runs)
+	require.Equal(t, before, readCheckinRow(t, database, goal), "nothing is claimed")
+	assert.Contains(t, logs.String(), "the feed failed")
+
+	fc.set(consentAllowed)
+	d.phaseWatchmanCheckin(context.Background())
+	assert.Len(t, feeds, 2)
+	assert.Equal(t, 1, runs)
 }
 
 // The consent is read again between the goals of one pass; a claim not run

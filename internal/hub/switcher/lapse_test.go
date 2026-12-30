@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/hub/hubtest"
 	"watchtower/internal/hub/identity"
+	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/switcher"
 	"watchtower/internal/hub/transport"
@@ -332,4 +333,73 @@ func TestAnUnreadPreLapseActionNeverAppliesAfterTheLapseEnds(t *testing.T) {
 			t.Fatalf("the skipped action got %+v, want an expired echo", e)
 		}
 	})
+}
+
+// #4056, the hub's half of coming back: the only paying phone lapses, the hub
+// moves to CloudKit and the relay refuses its marker, so the relay's data zone
+// keeps the old one (toward the relay). Once the phone pays again the owed
+// marker lands there, and a request that phone writes on the relay alone,
+// which the hub is not on, moves the hub back.
+func TestAPhoneThatPaysAgainBringsTheHubBackToTheRelay(t *testing.T) {
+	eachFlavour(t, func(t *testing.T, w *world) {
+		a := w.addPhone(true)
+		w.moveTo(a, wire.TransportRelay)
+		w.lapse(a)
+		w.relay.RefuseWrites(dataZone, transport.ErrEntitlementInactive)
+		if err := w.sw.OnControl(w.ctx, transport.Control{Kind: transport.EntitlementExpired, Detail: a.RelayDeviceID()}); err != nil {
+			t.Fatal(err)
+		}
+		w.onCloudKit(a)
+		w.settle(a)
+		w.wantActive(transport.KindCloudKit)
+		if m, ok := w.marker(a, w.relay, ""); !ok || *m.Target != wire.TransportRelay {
+			t.Fatalf("during the lapse the relay's marker is %+v %v, want the old one", m, ok)
+		}
+		if m, ok := w.marker(a, w.ckStore, transport.SharedMailboxZone(hubRelayID)); !ok || *m.Target != wire.TransportRelay {
+			t.Fatalf("CloudKit's marker is %+v %v, want the one of the move to the relay", m, ok)
+		}
+
+		w.payAgain(a)
+		w.relay.RefuseWrites(dataZone, nil)
+		w.advance(time.Hour) // past the 5 minutes between switches
+		w.sw.PollOther(w.ctx)
+		m, ok := w.marker(a, w.relay, "")
+		if !ok || *m.Target != wire.TransportCloudKit || *m.Epoch != w.epoch() {
+			t.Fatalf("the relay's marker after the lapse is %+v %v, want CloudKit in epoch %d", m, ok, w.epoch())
+		}
+		if e := w.relayMarkerSealedIn(); e != w.epoch()-1 {
+			t.Fatalf("the late marker is sealed in epoch %d, want %d, the one before the switch", e, w.epoch()-1)
+		}
+		w.onRelay(a)
+		w.ask(a, wire.TransportRelay)
+		w.settle(a)
+		w.wantActive(transport.KindRelay)
+	})
+}
+
+// relayMarkerSealedIn is the epoch the relay's transport marker is sealed in,
+// read from its envelope's header (the payload names the switch's epoch).
+func (w *world) relayMarkerSealedIn() uint32 {
+	w.t.Helper()
+	metaKey, err := w.keys.MetaKey()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	name := secure.RecordName(metaKey, secure.ZoneData, wire.MarkerKind, "marker")
+	b, err := w.relay.Changes(w.ctx, dataZone, 0)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for _, rec := range b.Changed {
+		if rec.Name != name {
+			continue
+		}
+		h, err := secure.ParseHeader(rec.Envelope)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		return h.Epoch
+	}
+	w.t.Fatal("no transport marker on the relay")
+	return 0
 }

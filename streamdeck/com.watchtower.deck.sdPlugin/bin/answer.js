@@ -9,12 +9,13 @@ const settled = (done, mine) => (got) => (got?.status === 'open' ? null : got &&
 // A decision counts whoever wrote it: only what is stored has reached the agent.
 const decided = (status) => (status === 'pending' ? null : status === 'allowed' || status === 'denied' ? status : 'closed');
 class Answerer {
-  constructor({ keys, post, now = Date.now, random = randomUUID }) {
-    Object.assign(this, { keys, post, now, random });
-    this.keyID = null; this.states = new Map(); // ask id, or 'r' and a request's id -> { name, option, until?, judge? }
+  // `onRefused`: the app did not give the key.
+  constructor({ keys, post, now = Date.now, random = randomUUID, onRefused = () => {} }) {
+    Object.assign(this, { keys, post, now, random, onRefused });
+    this.keyID = null; this.states = new Map(); // ask id, or 'r' and a request's id -> { name, option, until, judge?, reading? }; `reading`: its key is not here yet, so nothing was sent
     this.sent = new Map(); // the same ids -> the state of the last press sent, until its result was shown
   }
-  // null | { name: 'allow'|'sending'|'sent'|'approved'|'allowed'|'denied'|'closed'|'failed', option: its stored index, 'allow' or 'deny', null for Approve }
+  // null | { name: 'sending'|'sent'|'approved'|'allowed'|'denied'|'closed'|'failed'|'seeMac', option: its stored index, 'allow' or 'deny', null for Approve }
   state(id) { const s = this.states.get(id); return s ? { name: s.name, option: s.option } : null; }
   // The presses whose result is still unknown. A late write can follow `failed`.
   get unknown() { return [...this.states].filter(([, s]) => s.name === 'sending' || s.name === 'failed').map(([id]) => id); }
@@ -42,44 +43,51 @@ class Answerer {
     if (sent && status === undefined) return;
     this.show(id, { option: sent ? sent.option : null }, sent ? decided(status) || 'closed' : 'closed');
   }
+  // Each press asks the app for the key, so its message is posted once that came. `at` is the time of the press.
   start(id, option, judge, sign) {
-    const now = this.now(), s = this.states.get(id);
-    if ((s && s.name !== 'allow') || !this.keyID) return;
-    const key = this.keys.busy ? null : this.keys.current(this.keyID);
-    if (!key) { // this press only asks for the key, so no answer lands long after its press
-      this.states.set(id, { name: 'allow', option });
-      if (!this.keys.busy) this.keys.read(this.keyID).then(() => this.allowed());
-      return;
-    }
-    const sent = { name: 'sending', option, until: now + WAIT_MS, judge }, before = this.sent.get(id);
-    this.states.set(id, sent); this.sent.set(id, sent);
-    this.post(sign({ key, keyID: this.keyID, nonce: this.random(), at: Math.floor(now / 1000) }), id).catch(() => {
-      if (this.sent.get(id) === sent) { if (before) this.sent.set(id, before); else this.sent.delete(id); } // nothing was sent
-      if (this.states.get(id) === sent) this.show(id, sent, 'failed');
+    const now = this.now();
+    if (this.states.has(id) || !this.keyID) return;
+    const press = { name: 'sending', option, until: now + WAIT_MS, judge, reading: true };
+    this.states.set(id, press);
+    this.keys.read().then((got) => {
+      if (this.states.get(id) !== press) return; // the ask closed or the owner left meanwhile: nothing is sent for this press
+      if (got === 'refused') { this.show(id, press, 'seeMac'); this.onRefused(); return; }
+      if (!got) { this.show(id, press, 'failed'); return; }
+      const before = this.sent.get(id);
+      press.reading = false; this.sent.set(id, press);
+      const json = sign({ key: got.key, keyID: got.id, nonce: this.random(), at: Math.floor(now / 1000) });
+      got.key.fill(0);
+      this.post(json, id).catch(() => {
+        if (this.sent.get(id) === press) { if (before) this.sent.set(id, before); else this.sent.delete(id); } // nothing was sent
+        if (this.states.get(id) === press) this.show(id, press, 'failed');
+      });
     });
   }
-  // A dialog closed, with the key or without it. A read ended for a newer one leaves that one's keys as they are.
-  allowed() { if (!this.keys.busy) for (const [id, s] of this.states) if (s.name === 'allow') this.states.delete(id); }
-  show(id, s, name) { this.states.set(id, { ...s, name, until: this.now() + SHOW_MS }); }
+  // Takes back the presses whose key is still being read, or those of them that `gone(id)` names.
+  leave(gone = () => true) { for (const [id, s] of this.states) if (s.reading && gone(id)) this.states.delete(id); }
+  show(id, s, name) { this.states.set(id, { ...s, name, reading: false, until: this.now() + SHOW_MS }); }
   update(snapshot) {
-    if (snapshot.locked) return; // it knows nothing of the key id, the asks or the requests
+    if (snapshot.locked) { this.leave(); return; } // it knows nothing of the key id, the asks or the requests
     this.keyID = snapshot.keyID;
-    this.keys.current(this.keyID); // drops the key of an earlier id
+    if (!this.keyID) this.leave();
+    // An ask or a request that left the list. Without the requests nothing is known of them.
+    this.leave((id) => (typeof id === 'number' ? !snapshot.wait.some((w) => w.ask === id)
+      : snapshot.requests && !snapshot.wait.some((w) => 'r' + w.request === id)));
     for (const id of this.unknown) {
       // undefined: this read began before the press, or the requests could not be read
       const got = typeof id === 'number' ? snapshot.watched.get(id) : snapshot.requests?.get(Number(id.slice(1)));
       const s = this.states.get(id), name = got === undefined ? null : s.judge(got);
-      if (name) this.show(id, s, name);
+      if (name && s.reading) this.states.delete(id); else if (name) this.show(id, s, name); // while reading, nothing was sent: it is not this press's own result
     }
   }
   // Moves the states on. Returns the ids whose result was shown long enough: their screen is over.
   tick() {
     const over = [], now = this.now();
     for (const [id, s] of [...this.states]) {
-      if (s.name === 'allow' || now < s.until) continue;
+      if (now < s.until) continue;
       if (s.name === 'sending') { this.show(id, s, 'failed'); continue; }
       this.states.delete(id);
-      if (s.name !== 'failed') { this.sent.delete(id); over.push(id); }
+      if (s.name !== 'failed' && s.name !== 'seeMac') { this.sent.delete(id); over.push(id); }
     }
     return over;
   }

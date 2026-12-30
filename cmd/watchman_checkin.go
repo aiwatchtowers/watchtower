@@ -539,7 +539,12 @@ func watchmanCheckinDeps(cfg *config.Config, database *db.DB) daemon.CheckinDeps
 		now:       time.Now,
 		logf:      log.Printf,
 	}
-	return daemon.CheckinDeps{Run: func(ctx context.Context, c db.WatchmanCheckinClaim) (daemon.CheckinResult, error) {
-		return runCheckin(ctx, database, h, c)
-	}}
+	return daemon.CheckinDeps{
+		Run: func(ctx context.Context, c db.WatchmanCheckinClaim) (daemon.CheckinResult, error) {
+			return runCheckin(ctx, database, h, c)
+		},
+		Feed: func(ctx context.Context, now time.Time) (int, error) {
+			return watchmangoal.WriteFeed(ctx, database, now)
+		},
+	}
 }

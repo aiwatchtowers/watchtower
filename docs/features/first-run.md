@@ -352,7 +352,7 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   instead of the readiness line and button above; `extra` stays under it.
   "Getting ready", used but empty, and "not known yet" keep the empty state.
   `ModuleStateStore` (`AppState.modules`) is the one place that knows, and the
-  only writer of `module_state` after migration 00277.
+  only writer of `module_state` after migration 00278.
 - **No workbench yet** (same spec, §2.5). The Workbench tab does not use
   `TabEmptyState`: it draws `FirstWorkbenchView` whenever the list was read and
   is empty, also after the last workbench was deleted; see `workbench.md`.

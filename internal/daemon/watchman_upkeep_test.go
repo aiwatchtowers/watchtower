@@ -234,6 +234,90 @@ func TestWatchmanUpkeep_PrunesStaleArmingBeforeHold(t *testing.T) {
 	assert.Equal(t, []string{WatchmanAwakeReason}, awake.holds)
 }
 
+// upkeepGoalSession is an armed live session on a target with a goal.
+func upkeepGoalSession(t *testing.T, database *db.DB) (goal, session int64) {
+	t.Helper()
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	goal = db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "task")
+	_, err = watchmangoal.Set(context.Background(), database, watchmangoal.SetRequest{TargetID: goal, Goal: "ship it", Criteria: []string{"tests pass"}, By: "owner_ui"})
+	require.NoError(t, err)
+	session = upkeepSession(t, database, wb, t.TempDir())
+	_, err = database.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, goal, session)
+	require.NoError(t, err)
+	armUpkeepSession(t, database, session)
+	return goal, session
+}
+
+func finishUpkeepSession(t *testing.T, database *db.DB, session int64) {
+	t.Helper()
+	_, err := database.Exec(`UPDATE terminal_sessions SET finished_at = ?, finish_summary = 'Ready.' WHERE id = ?`,
+		time.Now().Add(time.Second).UTC().Format("2006-01-02T15:04:05Z"), session)
+	require.NoError(t, err)
+}
+
+// upkeepFeed wires feed as the goal chats' lines.
+func upkeepFeed(d *Daemon, feed func(context.Context, time.Time) (int, error)) {
+	d.SetWatchmanCheckin(CheckinDeps{
+		Run:  func(context.Context, db.WatchmanCheckinClaim) (CheckinResult, error) { return CheckinResult{}, nil },
+		Feed: feed,
+	})
+}
+
+// The finish that lets upkeep drop the goal's last arming row is in the
+// goal's chat first, whichever of the two goroutines comes first.
+func TestWatchmanUpkeep_WritesTheFinishBeforeThePrune(t *testing.T) {
+	d, database, _, _ := newUpkeepDaemon(t)
+	upkeepFeed(d, func(ctx context.Context, now time.Time) (int, error) {
+		return watchmangoal.WriteFeed(ctx, database, now)
+	})
+	_, s := upkeepGoalSession(t, database)
+	finishUpkeepSession(t, database, s)
+
+	d.phaseWatchmanUpkeep(context.Background())
+	rows, err := database.ListWatchmanArming()
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+	var text string
+	require.NoError(t, database.QueryRow(`SELECT text FROM chat_messages WHERE client_key LIKE 'watchman:session:%'`).Scan(&text))
+	assert.Equal(t, "**Session finished** · acme · Ready.", text)
+}
+
+// The arming row waits for its goal's lines: a pass that failed, or one with
+// more lines to write than a cycle takes, leaves it to the next cycle.
+func TestWatchmanUpkeep_PruneWaitsForTheLines(t *testing.T) {
+	d, database, logs, _ := newUpkeepDaemon(t)
+	_, s := upkeepGoalSession(t, database)
+	finishUpkeepSession(t, database, s)
+	left := func() int {
+		rows, err := database.ListWatchmanArming()
+		require.NoError(t, err)
+		return len(rows)
+	}
+	var err error
+	written := 0
+	upkeepFeed(d, func(context.Context, time.Time) (int, error) { return written, err })
+
+	err = errors.New("the feed failed")
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Equal(t, 1, left(), "a failed pass")
+	assert.Contains(t, logs.String(), "the feed failed")
+
+	err, written = nil, 20
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Equal(t, 1, left(), "lines still come")
+
+	passes := []int{20, 5, 0}
+	upkeepFeed(d, func(context.Context, time.Time) (int, error) {
+		n := passes[0]
+		passes = passes[1:]
+		return n, nil
+	})
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Zero(t, left(), "every line written")
+	assert.Empty(t, passes)
+}
+
 // A sidecar refresh that fails before reading (its lock cannot be taken)
 // still leaves the hold and the gap recording to run from the database.
 func TestWatchmanUpkeep_SidecarFailureStillHolds(t *testing.T) {

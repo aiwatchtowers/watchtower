@@ -5,7 +5,7 @@ const { DatabaseSync } = require('node:sqlite');
 const BIN = path.join(__dirname, '../com.watchtower.deck.sdPlugin/bin');
 const FIXTURE = require('../testdata/answer-mac.json');
 
-// `security`: records how it was started; the test ends it with exit().
+// A helper process: records how it was started; the test ends it with exit().
 function fakeSpawn() {
   const children = [];
   const spawn = (cmd, args, options) => {
@@ -17,6 +17,20 @@ function fakeSpawn() {
   };
   return { spawn, children };
 }
+// The app's key socket. Each connection waits for what the test makes it say or end with.
+function fakeConnect() {
+  const sockets = [];
+  const connect = (where) => {
+    const s = Object.assign(new EventEmitter(), { path: where, destroyed: false });
+    s.destroy = () => { s.destroyed = true; };
+    s.say = (text) => s.emit('data', Buffer.from(text));
+    sockets.push(s);
+    return s;
+  };
+  return { connect, sockets };
+}
+// What the app says to a plugin it trusts.
+const keyLine = (id = KEY_ID) => JSON.stringify({ id, key: FIXTURE.key }) + '\n';
 // The session host is the one read of data.js that takes no `run`: one socket that answers with these sessions.
 function fakeHost(t, sessions) {
   t.mock.method(fs, 'readdirSync', () => ['watchtower-sh-1.sock']);
@@ -85,34 +99,41 @@ const snapshot = (extra = {}) => ({
   benches: [{ id: 1, name: 'acme' }], published: '1:1700000000000', appUp: true, reply: null, automations: [], approvals: [], automationError: '', ...extra
 });
 
-// An Answerer over fakes: a clock that moves by hand, posts that are kept, a Keychain read the test ends.
+// An Answerer over fakes: a clock that moves by hand, posts that are kept, a key socket the test answers.
 function rig({ post } = {}) {
   const { Answerer } = require(path.join(BIN, 'answer.js')), { KeyReader } = require(path.join(BIN, 'key.js'));
-  const { spawn, children } = fakeSpawn(), clock = { ms: 1700000000999 }, posted = [];
-  const keys = new KeyReader({ spawn });
-  const answers = new Answerer({
-    keys, now: () => clock.ms, random: () => '00000000-0000-4000-8000-00000000000' + (posted.length + 1),
+  const { connect, sockets } = fakeConnect(), clock = { ms: 1700000000999 }, posted = [];
+  const last = () => sockets.findLast((s) => !s.destroyed);
+  const r = {
+    sockets, clock, posted, refusals: 0, trusted: false,
+    keys: new KeyReader({ path: '/fake/deck.sock', connect: (where) => {
+      const s = connect(where);
+      if (r.trusted) queueMicrotask(() => s.say(keyLine()));
+      return s;
+    } }),
+    pass(ms) { clock.ms += ms; return r.answers.tick(); },
+    // The pending read, or that of one socket: answered with the key, closed with no byte, or cut in the middle of the line.
+    async give(line = keyLine(), socket = last()) { socket.say(line); await settle(); },
+    async refuse() { last().emit('end'); await settle(); },
+    async cut() { const s = last(); s.say(keyLine().slice(0, 60)); s.emit('end'); await settle(); },
+    // The switch is on, and from now on the app answers every read by itself.
+    async ready() { r.answers.update(snapshot()); r.trusted = true; }
+  };
+  r.answers = new Answerer({
+    keys: r.keys, now: () => clock.ms, random: () => '00000000-0000-4000-8000-00000000000' + (posted.length + 1), onRefused: () => { r.refusals++; },
     post: async (json, id) => { posted.push(JSON.parse(json)); if (post) await post(json, id); }
   });
-  return {
-    answers, keys, children, clock, posted,
-    pass(ms) { clock.ms += ms; return answers.tick(); },
-    async allow() { children.at(-1).exit(0, FIXTURE.key + '\n'); await settle(); },
-    async deny() { children.at(-1).exit(128); await settle(); },
-    // The key is in memory, as after one Allow.
-    async ready() { answers.update(snapshot()); answers.press(ask(), 0); await this.allow(); }
-  };
+  return r;
 }
 // A Launcher over the same fakes. `read` is a poll that found these automations; `look` is what the key of one shows.
 function starter({ post } = {}) {
-  const { Launcher } = require(path.join(BIN, 'launch.js')), r = rig({ post }), { keys, post: send, now, random } = r.answers;
-  const launches = new Launcher({ keys, post: send, now, random });
+  const { Launcher } = require(path.join(BIN, 'launch.js')), r = rig({ post }), { keys, post: send, now, random, onRefused } = r.answers;
+  const launches = new Launcher({ keys, post: send, now, random, onRefused });
   return Object.assign(r, {
     launches,
     read(automations, extra) { launches.update(snapshot({ automations, ...extra })); },
     look: (a) => launches.look(a),
-    pass(ms) { r.clock.ms += ms; launches.tick(); },
-    async key() { r.keys.read(KEY_ID); await r.allow(); } // the key is in memory
+    pass(ms) { r.clock.ms += ms; launches.tick(); }
   });
 }
 // One picture of the whole deck. Every key names its gradient "g", so each gets its own id here.
@@ -204,6 +225,6 @@ const list = (length, make) => Array.from({ length }, (_, i) => make(i + 1));
 const picker = (data) => { const s = screen(data); if (s.view !== 'picker') s.keys()[25].act(); return s; };
 const opens = (bench, stamp = 5, data = ACME) => ({ ...data, published: `${bench}:${stamp}` });
 module.exports = {
-  fakeHost, execError, workspace, BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, request, snapshot, rig, starter, matches, wellFormed,
+  fakeHost, execError, workspace, BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, fakeConnect, keyLine, settle, option, ask, review, request, snapshot, rig, starter, matches, wellFormed,
   session, SNAPSHOT, LOCKED, screen, card, words, said, blank, EMPTY, at, auto, approval, ACME, drawn, range, list, picker, opens
 };
