@@ -78,15 +78,6 @@ func narrowerMerge(a, b string) string {
 	return a
 }
 
-// WatchmanEffectiveMerge is who merges the work of targetID on workbenchID:
-// off, umbrella or all, the narrowest of the project's auto_merge and the
-// merge_cap of every goal at or above the target (0 = no target). On an error
-// it is off.
-func (db *DB) WatchmanEffectiveMerge(workbenchID, targetID int64) (string, error) {
-	r, err := db.WatchmanMergeRuleFor(context.Background(), workbenchID, 0, targetID)
-	return r.Mode, err
-}
-
 // WatchmanMergeRuleFor is WatchmanMergeRuleOn on one snapshot of the database.
 func (db *DB) WatchmanMergeRuleFor(ctx context.Context, workbenchID, sessionID, targetID int64) (WatchmanMergeRule, error) {
 	off := WatchmanMergeRule{Mode: "off"}

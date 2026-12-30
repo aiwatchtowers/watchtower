@@ -201,11 +201,11 @@ func TestMergeMode_OneReaderSeesEveryRead(t *testing.T) {
 	for src, want := range map[string]bool{
 		`s.Values["auto_merge"].Value`: true,
 		"q.QueryRow(`SELECT value FROM watchman_project_settings WHERE project_id = ? AND key = 'auto_merge'`)": true,
-		"s.Values[`auto_merge`]":                          true,
-		`q.QueryRow("SELECT value ... key='auto_merge'")`: true,
-		`d.WatchmanAutoMerge(1)`:                          true,
-		`d.WatchmanEffectiveMerge(1, 0) // auto_merge`:    false,
-		`"auto_merge_max"`:                                false,
+		"s.Values[`auto_merge`]":                             true,
+		`q.QueryRow("SELECT value ... key='auto_merge'")`:    true,
+		`d.WatchmanAutoMerge(1)`:                             true,
+		`d.WatchmanMergeRuleFor(ctx, 1, 0, 0) // auto_merge`: false,
+		`"auto_merge_max"`:                                   false,
 	} {
 		assert.Equal(t, want, readsAutoMerge(src), src)
 	}

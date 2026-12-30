@@ -109,12 +109,12 @@ func TestEffectiveMerge_ProjectsSettingAlone(t *testing.T) {
 		if c.stored != "" {
 			putProjectSetting(t, d, 1, "auto_merge", c.stored, wmGuardNow)
 		}
-		got, err := d.WatchmanEffectiveMerge(1, 0)
+		got, err := effectiveMerge(d, 1, 0)
 		require.NoError(t, err)
 		assert.Equal(t, c.want, got)
 	}
 	require.NoError(t, d.Close())
-	_, err := d.WatchmanEffectiveMerge(1, 0)
+	_, err := effectiveMerge(d, 1, 0)
 	assert.Error(t, err)
 }
 

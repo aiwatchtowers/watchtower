@@ -48,11 +48,18 @@ func setCapAsWatchman(d *DB, target int64, rule string) error {
 	})
 }
 
+// effectiveMerge is who merges the work of target on workbench (0 = no
+// target), as the one reader says it.
+func effectiveMerge(d *DB, workbench, target int64) (string, error) {
+	r, err := d.WatchmanMergeRuleFor(context.Background(), workbench, 0, target)
+	return r.Mode, err
+}
+
 func TestEffectiveMerge_NarrowestGoalUpTheTree(t *testing.T) {
 	d := capTree(t)
 	want := func(target int64, mode, why string) {
 		t.Helper()
-		got, err := d.WatchmanEffectiveMerge(1, target)
+		got, err := effectiveMerge(d, 1, target)
 		require.NoError(t, err)
 		assert.Equal(t, mode, got, why)
 	}
@@ -176,7 +183,7 @@ func TestEffectiveMerge_CutWalkIsOff(t *testing.T) {
 	require.NoError(t, err)
 	mode := func(target int64) string {
 		t.Helper()
-		got, err := d.WatchmanEffectiveMerge(1, target)
+		got, err := effectiveMerge(d, 1, target)
 		require.NoError(t, err)
 		return got
 	}
@@ -189,13 +196,13 @@ func TestEffectiveMerge_CutWalkIsOff(t *testing.T) {
 
 func TestEffectiveMerge_ReadErrorIsOff(t *testing.T) {
 	d := capTree(t)
-	got, err := d.WatchmanEffectiveMerge(404, 0)
+	got, err := effectiveMerge(d, 404, 0)
 	require.ErrorIs(t, err, ErrWorkbenchNotFound)
 	assert.Equal(t, "off", got, "a project that is not there")
 
 	_, err = d.Exec(`ALTER TABLE watchman_goals RENAME COLUMN merge_cap TO merge_cap_gone`)
 	require.NoError(t, err)
-	got, err = d.WatchmanEffectiveMerge(1, 3)
+	got, err = effectiveMerge(d, 1, 3)
 	require.Error(t, err)
 	assert.Equal(t, "off", got, "a goal that cannot be read")
 	rule, err := d.WatchmanMergeRuleFor(context.Background(), 1, 0, 3)
