@@ -32,7 +32,8 @@ type planState struct {
 	target    db.Target
 	workbench int64
 	mode      string // who merges for the goal: off | umbrella | all
-	ownRule   bool   // mode comes from a goal's merge rule, not the project's
+	goalRule  bool   // mode comes from a goal's merge rule, not the project's
+	ruleAbove bool   // that rule is only a goal's above this one
 	tasks     []db.Target
 	sessions  []db.WatchmanGoalWorker // the newest judgeSessionsMax
 	workers   []db.WatchmanGoalWorker // all of them
@@ -83,7 +84,7 @@ func (r *judgeRun) readPlan(ctx context.Context) (planState, error) {
 		if err != nil {
 			return p, err
 		}
-		p.mode, p.ownRule = rule.Mode, rule.ByGoal()
+		p.mode, p.goalRule, p.ruleAbove = rule.Mode, rule.ByGoal(), rule.Above
 	}
 	for _, t := range p.tasks {
 		if t.Status == "done" {
@@ -445,7 +446,9 @@ func leftForOwner(p planState) string {
 		return left
 	case p.mode == mergeModeUmbrella && p.umbrella != "":
 		return "Left for you: `" + p.umbrella + "` holds the work; merge its pull request if it is still open."
-	case p.mode == mergeModeOff && p.ownRule:
+	case p.mode == mergeModeOff && p.ruleAbove:
+		return "I merged nothing: by your rule for a goal above this one you merge everything. Merge what is still open."
+	case p.mode == mergeModeOff && p.goalRule:
 		return "I merged nothing: by your rule for this goal you merge everything. Merge what is still open."
 	case p.mode == mergeModeOff:
 		return "I merged nothing: auto-merge is off. Merge what is still open."

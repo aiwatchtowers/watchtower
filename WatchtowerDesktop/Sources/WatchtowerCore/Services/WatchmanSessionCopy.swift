@@ -66,14 +66,22 @@ package enum WatchmanSessionCopy {
 
     package static let noTasks = WatchmanGoalProgress.noTasks
 
-    /// The panel's merging line, by the project's `auto_merge` (nil: Go's default, all).
-    package static func merging(_ value: String?) -> String {
-        switch WatchmanMergeChoice(rawValue: value ?? "all") ?? .all {
-        case .off: "You merge; Watchman stops at a reviewed, green branch"
-        case .umbrella: "Tasks → umbrella by Watchman; main is yours"
+    /// Who merges, in the panel's merging row and its menu.
+    package static func merging(_ mode: WatchmanMergeChoice) -> String {
+        switch mode {
+        case .off: "I merge everything"
+        case .umbrella: "Watchman merges tasks, I merge into main"
         case .all: "Watchman merges everything, main included"
         }
     }
+
+    package static func mergingAsProject(_ project: WatchmanMergeChoice) -> String { "As the project: " + merging(project) }
+
+    /// Under the merging row when this goal's own rule is narrower than the project's.
+    package static let mergingByGoal = "Your rule for this goal. The project allows more."
+
+    /// The rule was not saved; the row over it says the one that holds.
+    package static let mergingNotSaved = "Couldn't save who merges."
 
     package static func verdict(_ verdict: WatchmanGoalPanel.Verdict) -> String {
         switch verdict {

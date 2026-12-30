@@ -118,6 +118,9 @@ package enum WatchmanGoalQueries {
 
     // MARK: - The session's Watchman view
 
+    /// How many parent links the walk over the goals above follows: Go's `watchmanUpLimit`.
+    static let goalsUpLimit = 64
+
     /// The goal of `session`'s Watchman view: the one it is held by, or the
     /// one it just reached (`shownGoalTarget`). nil: the session, its target or
     /// the goal is gone, and the view has nothing to show.
@@ -129,7 +132,7 @@ package enum WatchmanGoalQueries {
         let own: Int64 = row["target_id"]
         let target = try shownGoalTarget(db, session: session, from: own)
         guard let goal = try Row.fetchOne(db, sql: """
-            SELECT goal, revision, reached_at, judge_failures
+            SELECT goal, revision, reached_at, judge_failures, merge_cap
             FROM watchman_goals WHERE target_id = ?
             """, arguments: [target]) else { return nil }
         let workbench: Int64? = row["project_id"]
@@ -141,7 +144,29 @@ package enum WatchmanGoalQueries {
             sessions: sessions(db, under: target, workbench: workbench),
             autoMerge: String.fetchOne(db, sql: """
                 SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = 'auto_merge'
-                """, arguments: [workbench]))
+                """, arguments: [workbench]),
+            mergeCap: WatchmanMergeCap(rawValue: goal["merge_cap"]) ?? .off,
+            treeMergeCap: treeMergeCap(db, over: target))
+    }
+
+    /// The narrowest merge rule of the goals at and above `target`. Mirrors Go's `capsOver`: a walk cut at
+    /// `goalsUpLimit` counts as `off`, for a goal it did not reach may narrow the rule; a parent loop is no cut.
+    private static func treeMergeCap(_ db: Database, over target: Int64) throws -> WatchmanMergeCap {
+        let caps = try String.fetchAll(db, sql: """
+            WITH RECURSIVE up(id, depth) AS (
+              SELECT ?1, 0
+              UNION
+              SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
+              WHERE t.parent_id IS NOT NULL AND up.depth < ?2
+            )
+            SELECT merge_cap FROM watchman_goals WHERE target_id IN (SELECT id FROM up)
+            UNION ALL
+            SELECT 'off' FROM up JOIN targets t ON t.id = up.id
+            WHERE up.depth = ?2 AND t.parent_id IS NOT NULL AND t.parent_id NOT IN (SELECT id FROM up)
+            """, arguments: [target, goalsUpLimit])
+        // The list goes from the widest to the narrowest.
+        let found = Set(caps.map { WatchmanMergeCap(rawValue: $0) ?? .off })
+        return WatchmanMergeCap.allCases.last(where: found.contains) ?? .project
     }
 
     /// The live agent sessions whose goal is reached and that Watchman gave
