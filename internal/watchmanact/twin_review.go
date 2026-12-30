@@ -847,9 +847,9 @@ func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*d
 // cover queues no merge by Watchman and files no card. The branch can still be
 // merged by the session directly above the sub-session, if that one is listed,
 // unfinished and merges it itself, or by Watchman, if it has the work in its
-// own right: the sub-session, its target now, the target the review was queued
-// under, or a target above one of these is handed over (helperWorkIs).
-// Otherwise the branch can stay unmerged, and the owner may not be told.
+// own right: the sub-session, its target now, or a target above that one is
+// handed over (QueueLeftHelperMerge). Otherwise the branch can stay unmerged,
+// and the owner may not be told.
 func (j *job) coverDropped(ctx context.Context, tx *sql.Tx, via int64) (bool, error) {
 	if via == 0 || !j.now().Truncate(time.Second).After(j.lease) {
 		return false, nil
