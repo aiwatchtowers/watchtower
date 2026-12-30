@@ -34,19 +34,21 @@ failure table (F1–F12), writers table and guard-test table are part of every t
   changed.
 - Write transactions stay short: no host call and no git inside one.
 - Task-scope checks only (the commands each task names, plus `make lint-diff` for Go and `make lint-swift` for
-  Swift). The full gate is the controller's, once, before the merge.
+  Swift). The full gate runs once, in Task 7, by the session that runs this plan.
 - Phone tests run on an iOS 26.4 simulator (`MOBILE_DEST` with `OS=26.4`).
 
 ## Review focus
 
 1. A finish that returns after `Port.Close` gave up waiting: it must not touch a closed connection in a way that
    panics, and must still write its fallback reason (T1, the `Close` case (b)).
-2. `Finished` called for a session whose marker was already removed by the recovery (a hub change in the process
-   races with the end of a finish): deleting a missing marker is not an error (T3).
-3. A phone that sends `early: true` together with `mode: open_existing` for a target with no stored session: it is a
-   new session and takes the new-session early path (T2).
-4. A record with `starting: true` whose `createdAt` is in the phone's future (clock skew): it counts as fresh, not
-   as past the limit (T4, T5).
+2. A finish that ends after its hub stopped or was replaced in the process: nothing is written through the stopped
+   hub; the hub attached then (or the next one) removes the marker and tells the phone (T3).
+3. A phone that sends `early: true` together with `mode: open_existing` for a target with no stored session: the
+   port starts a new session on the new-session early path (T1).
+4. A record with `starting: true` whose `createdAt` is in the phone's future (the tower's clock is ahead): it counts
+   as fresh, so "Starting" lasts longer than the limit by the difference of the clocks. This is this plan's choice
+   (the spec says only that a clock difference moves the limit); the other choice, "past the limit", would hide a
+   start that is in fact running (T4, T5).
 5. Two early starts without a target, sent one after the other: two sessions, both launched, neither finish blocks
    the other's answer (T2, the `hub/actions` test with two actions).
 
@@ -152,6 +154,8 @@ func (d *DB) SetSessionStartFailure(ctx context.Context, sessionID int64, reason
     admitted.
   - `TestADeletedRowIsNotLaunched`: the row is marked for deletion while the finish waits for the placement lock →
     no launch, `StartNotFinishedReason`; the row is gone → no launch, no write.
+  - `TestAnEarlyOpenExistingWithNoSessionStartsANewOne` (review focus 3): `OpenExisting` with `Early` for a target
+    that has no session → `Started` called once, the answer is `{id, starting}`, the finish launches it.
   - `TestFailInterruptedStart`: no run and no state → `TowerRestartedReason`; a run in the host → untouched; host
     unreadable → error.
   - In `resume_test.go`, `TestAnEarlyReopen…`: a refusal comes back from the call; a launch answers before the
@@ -177,19 +181,31 @@ func (d *DB) SetSessionStartFailure(ctx context.Context, sessionID int64, reason
 - Test: `internal/hub/actions/handlers/session_start_test.go`, the processor's tests in `internal/hub/actions`
 
 **Interfaces — consumes:** `handlers.EarlyStart`, `StartRequest.Early` (Task 1).
-**Produces:** two hooks on `Handlers` that Task 3 fills, both no-ops here:
+**Produces:**
 
 ```go
-func (h *Handlers) earlyStarted(r actions.Request, sessionID int64) error // Task 3: marker + ledger note
-func (h *Handlers) earlyFinished(sessionID int64)                         // Task 3: forget the marker
+func (h *Handlers) earlyStarted(r actions.Request, sessionID int64) error // a no-op here; Task 3: marker + ledger note
+
+type earlyForward struct{ workbench int64 }
+// earlyHooks are the attached hub's: set by StartRunning, cleared by StopRunning, under Running's lock,
+// next to its echo writer.
+type earlyHooks struct {
+    nudge        func()                     // NudgeSlices for terminal_session
+    bringForward func(workbench, id int64)  // nil on a host without a window
+}
+func (s *Running) earlyFinished(sessionID int64, forward *earlyForward)
 ```
 
 **Behaviour (spec §"What the handler does around the answer", §Compatibility):**
 
 - Read the optional bool param `early`. Only when it is true, set `StartRequest.Early` — for both modes.
 - `Started` = `earlyStarted`, and on nil it records "the launch is still ahead" for this request.
-- `Finished` = `earlyFinished`, then `NudgeSlices` for the `terminal_session` slice, then — when the launch was
-  ahead, `err == nil` and `bring_forward` was true — `BringForward(workbenchID, id)`.
+- `Finished` never uses the `Handlers` that took the request: that hub may be stopped by then. It calls
+  `h.d.Running.earlyFinished(id, forward)`, where `forward` is `&earlyForward{workbenchID}` when the launch was
+  ahead, `err == nil` and `bring_forward` was true, else nil. `Running` is the process-wide value that already
+  carries late echoes from one hub to the next. In this task `earlyFinished` runs the attached hub's hooks: nudge
+  the `terminal_session` slice, then `BringForward` when `forward` is set; with no hub attached it does nothing.
+  Task 3 adds the marker to it.
 - After an applied answer: `BringForward` at once, as today, unless the launch is still ahead.
 - The test helper `wantStarts` compares requests with `Early` cleared; a separate assertion checks it is set or
   nil.
@@ -205,7 +221,10 @@ func (h *Handlers) earlyFinished(sessionID int64)                         // Tas
     at the answer, not again after `Finished`; `Started` refused → called at the answer; `bring_forward: false` →
     never.
   - `TestAFinishedEarlyStartNudgesTheSessions`.
-  - `TestAnEarlyReopenOfATargetWithNoSessionIsANewStart` (review focus 3).
+  - `TestAFinishAfterTheHubStoppedTouchesNothing`: `StopRunning`, then `Finished` → no nudge, no `BringForward`,
+    no write through the stopped hub's dependencies.
+  - `TestAFinishAfterAHubChangeGoesThroughTheNewHub`: a second `Handlers` on the same `Running` calls
+    `StartRunning`; `Finished` of a start the first one took → the second hub's nudge and `BringForward`.
 - [ ] **Step 2: failing tests** in `internal/hub/actions` (with the processor and a fake port whose finish blocks):
   - `TestAnEarlyStartDoesNotHoldTheNextAction`: the start's `applied` latency sample is recorded and a following
     action of the same phone is applied while the finish is blocked.
@@ -228,11 +247,11 @@ func (h *Handlers) earlyFinished(sessionID int64)                         // Tas
 **Files:**
 - Create: `internal/hub/state/migrations/00024_early_starts.sql`,
   `internal/hub/actions/handlers/early_starts.go`, `internal/hub/actions/handlers/early_starts_test.go`
-- Modify: `internal/hub/actions/handlers/port.go`, `running.go`, `session_start.go` (the two hooks),
+- Modify: `internal/hub/actions/handlers/port.go`, `running.go`, `session_start.go` (`earlyStarted`),
   `internal/hub/slices/sources/terminal_session.go`, `internal/hub/wiring.go`, the sidecar's schema tests
 - Test: `early_starts_test.go`, the slice's test file, `internal/hub/state` tests
 
-**Interfaces — consumes:** `sessionstart.Starting`, `(*Port).FailInterruptedStart` (Task 1); the two hooks (Task 2).
+**Interfaces — consumes:** `sessionstart.Starting`, `(*Port).FailInterruptedStart` (Task 1); `earlyStarted`, `Running.earlyFinished`, `earlyHooks` (Task 2).
 **Produces:**
 
 ```go
@@ -253,10 +272,18 @@ CREATE TABLE early_starts (session_id INTEGER PRIMARY KEY, started_at INTEGER NO
 
 - `earlyStarted`: one sidecar transaction — insert the marker and `actions.KeepInterrupted(tx, r, {"session_id"})`,
   as `withStartedSession` does. Its error is returned (the port then falls back to the synchronous start).
-- `earlyFinished`: delete the marker; a missing one is not an error.
-- `StartRunning` gains a pass over the markers, after its existing work: skip a marker when `Deps.Starting(id)`;
-  otherwise, when the port is an `InterruptedStartFailer`, call it and delete the marker on nil; on error keep the
-  marker and log once. A port that is not one: leave the markers.
+- `Running.earlyFinished` also deletes the marker, through the attached hub's sidecar (the `st` that
+  `StartRunning` sets), before the nudge; a missing marker is not an error. With no hub attached it deletes nothing:
+  the marker waits for the next `StartRunning`, whose pass finds the session out of the registry and settles it
+  (the port's fail call writes nothing on a row that has a run or a state), so the phone still learns the result.
+  `BringForward` of such a start is dropped: the hub that was asked for it is gone.
+- `StartRunning` starts the marker pass right after `startEchoes()`, before its early returns (the pass needs only
+  the sidecar and the port), in one goroutine counted in `Running`'s wait group, so the hub's start never waits
+  for the session host and `StopRunning`'s bound covers it. The pass runs under a context cancelled by
+  `StopRunning` and bounded by `earlyRecoveryTimeout = 30 * time.Second` for the whole pass. For each marker:
+  skip it when `Deps.Starting(id)`; otherwise, when the port is an `InterruptedStartFailer`, call it and delete the
+  marker on nil; on error (the bound included) keep the marker and log once. A port that is not one: leave the
+  markers. After a pass that removed a marker, nudge the `terminal_session` slice once.
 - The slice sets `Starting` from its injected func; `wiring.go` passes `sessionstart.Starting` to both. The slice
   must not import `sessionstart` if that makes an import cycle — that is why it is injected.
 
@@ -273,7 +300,13 @@ CREATE TABLE early_starts (session_id INTEGER PRIMARY KEY, started_at INTEGER NO
     start → `outcome_unknown` carrying `session_id` (F7's neighbour).
   - `TestALateStartKeepsItsMarkerUntilFinished`: past the handler's deadline (`withLateOutcome`), the late echo's
     cleanup of `running_actions` leaves the marker; `Finished` removes it (F11).
-  - `TestFinishedAfterTheRecoveryIsNotAnError` (review focus 2).
+  - `TestFinishedAfterTheRecoveryIsNotAnError`: the pass removed the marker, then `Finished` → no error, one
+    nudge.
+  - `TestAFinishWithNoHubLeavesTheMarkerForTheNextStart` (review focus 2): `StopRunning`, `Finished`, then
+    `StartRunning` → the marker is gone, the port's fail call ran once, one nudge on the new hub.
+  - `TestTheMarkerPassDoesNotHoldTheHubsStart`: the port's fail call blocks on a channel → `StartRunning` has
+    returned; the pass also runs when `LateEcho` is nil and when the running actions cannot be read;
+    `StopRunning` cancels the blocked call's context and the marker stays.
 - [ ] **Step 3: failing test** in the slice's tests: `starting` is true while the injected func says so (for a row
   of any start), false after, false with a nil func; update whole-record expectations.
 - [ ] **Step 4: run** the named tests — red. **Implement.** Run
@@ -301,9 +334,9 @@ CREATE TABLE early_starts (session_id INTEGER PRIMARY KEY, started_at INTEGER NO
 ```swift
 // TerminalSessionState
 public let starting: Bool                       // decoded with default false when the key is missing
-public func startingIsFresh(now: Date) -> Bool  // starting && now.timeIntervalSince(createdAt) < 180
-// (180 is StartStage.recordWait; the Kit keeps its own constant `startingLimit: TimeInterval = 180`,
-//  and StartStage.recordWait is defined from it)
+public func startingIsFresh(now: Date, within limit: TimeInterval) -> Bool
+//   starting && now.timeIntervalSince(createdAt) < limit
+// Callers pass StartStage.recordWait, which stays where and what it is (180). The Kit gets no constant.
 
 // StartAttempt
 let tappedAt: Date     // the starter's clock when start(…) was called; a resend keeps it
@@ -316,9 +349,11 @@ private func openStarted(_ sessionID: Int64)   // the one place the sheet opens 
 
 - Every `session_start` the phone sends carries `"early": true`.
 - `StartStage.of`, new start, applied, a session id, a record that is not live:
-  `notStarted` and `startingIsFresh(now)` → `.starting(sessionID)`; `notStarted`, `starting` true, not fresh →
+  `notStarted` and `startingIsFresh(now:within:)` with `recordWait` → `.starting(sessionID)`; `notStarted`, `starting` true, not fresh →
   `.unconfirmed(sessionID)`; `failed` → `.ended(sessionID)` and the progress's failure line is the record's
   `agentError` when it is not empty; anything else → today's result. A live record and a resumed start: unchanged.
+- The sheet already recomputes its model every 30 s (its `TimelineView`), so a stage that depends on `now` moves to
+  `unconfirmed` within 30 s of the limit with no new record; no new timer.
 - The sheet: the first time the start **it sent** is applied with a session id and the replica holds that session's
   record, call `openStarted` — release the sheet's hold on the start, dismiss, `onOpenSession(id)`: the same three
   things the "Open session" button does. Once per start. A sheet opened later for the same target does not jump.
@@ -360,21 +395,31 @@ private func openStarted(_ sessionID: Int64)   // the one place the sheet opens 
   `now` must be passed in, the screenshot tour's seed if it pins this card
 - Test: `WorkchatStateCardTests`
 
-**Interfaces — consumes:** `TerminalSessionState.starting`, `startingIsFresh(now:)` (Task 4).
+**Interfaces — consumes:** `TerminalSessionState.starting`, `startingIsFresh(now:within:)` (Task 4),
+`StartStage.recordWait`.
 
 **Behaviour (spec §"Inside the session"):** `WorkchatStateCard.init?` takes `now: Date`. For a record that is not
 live:
 
-- `notStarted`, `startingIsFresh(now)` → title `Starting`, line `Your tower is setting the session up.`, no action;
+- `notStarted`, `startingIsFresh(now:within:)` with `recordWait` → title `Starting`, line `Your tower is setting the session up.`, no action;
 - `notStarted`, `starting` true, not fresh → title `Starting`, line
   `Your tower has not confirmed the start — check it on the tower.`, no action;
 - `failed` with a non-empty `agentError` → today's "Not running" card with `agentError` as a line above its own
   line, the "New session" action kept;
 - everything else: today's card. No new layout: use the title-and-one-line layout the "Needs approval" card uses.
 
+The card must change at the limit with no new record (F12 is the case where the hub is gone). `WorkchatModel.init`
+already takes `now`: pass it on to the card. `WorkchatView` builds the model with `.now` only when something else
+redraws it, so add `static func WorkchatStateCard.flipsAt(_ session: TerminalSessionState) -> Date?` —
+`createdAt + recordWait` for a record that is not live, `notStarted` and `starting`, else nil — and wrap the place
+where `WorkchatView` builds the model in `TimelineView(.explicit([flipsAt].compactMap { $0 }))`, the pattern the
+view already uses for the Mac-away banner (`env.macAwayAt`). The view then redraws once, at the limit.
+
 - [ ] **Step 1: failing tests** in `WorkchatStateCardTests`: one per bullet (the two "Starting" cards have no
   action; the failed card has both lines in order and the action); `notStarted` without the flag is today's card;
-  a `failed` record with an empty `agentError` is today's card.
+  a `failed` record with an empty `agentError` is today's card; `flipsAt` is `createdAt + 180 s` for a
+  starting record and nil for a live one, a failed one and one without the flag; the same record gives the
+  first card one second before `flipsAt` and the second card at it.
 - [ ] **Step 2: run** `make mobile-test MOBILE_FILTER=WorkchatStateCardTests` — red. **Implement.** Run it again
   together with `SessionDetailWiringTests|ContinueWaitsTests` — green.
 - [ ] **Step 3:** `make lint-swift`; commit `feat(mobile): the session card shows a start in flight and its failure (#4097)`.
@@ -399,11 +444,77 @@ rules in `SessionStartModels.swift`, and the guide page that describes starting 
 
 ---
 
+### Task 7: Review, the CI jobs, the merge into the umbrella
+
+**Weight:** hard
+**Depends on:** Tasks 1–6
+
+Run by the session that runs this plan (sub-session #651 of the workbench), not by an implementer. No GitHub PR,
+no merge into `main`.
+
+- [ ] **Step 1: review of the whole branch** (`origin/feature/session-speed..HEAD`): Claude reviewers and the
+  `codex-review` agent in parallel on the same range. Fix rounds go to an `implementer`; repeat until both have
+  no finding left. If codex is unavailable, say so in the report.
+- [ ] **Step 2: merge `origin/feature/session-speed` into the branch** (the neighbours' packages may have landed)
+  and resolve conflicts here.
+- [ ] **Step 3: run every job of `.github/workflows/ci.yml` by its own command**, each once, in the background,
+  to a log file with its exit code: `guide-check` (its `go test` line), `deck-plugin` (`make deck-test`),
+  `go-lint` (`make lint`), `leak-check` (`scripts/leak-check.sh`), `go-test` (`go build ./...`,
+  `make gen-interface-check`, `make test-scripts`, `make test`, `make hub-smoke`), `go-coverage` (its gate
+  script and the listed `scripts/ci-go-test-run.sh` lines), `go-test-race` (`make test-race`),
+  `codeindex-full` (`make test-codeindex-full`), `swift-lint` (`make lint-all`), `swift-test`
+  (`make test-swift`, `make test-swift-strict-pool`, `make editor-bridge-check`), `swift-ui-test` (its command),
+  `mobile-app` (`make mobile-build`, `make mobile-test` on an iOS 26.4 simulator). Read the workflow file for
+  the exact lines before running. `go-build-linux` and `linux-build.yml` need Linux: named in the report as not
+  run. A red job is fixed, then only its failing test is run again.
+- [ ] **Step 4: merge.** The umbrella branch is checked out in the parent session's worktree: message #650
+  first, then `git merge --no-ff feature/session-speed-start` there (or a fast-forward push of the merge commit
+  made here: `git push origin HEAD:feature/session-speed` after Step 2 made this branch contain the umbrella).
+  Push the umbrella.
+- [ ] **Step 5:** the board (sub-targets and #4097 done), a message to #653 with the merge commit, the cleanup
+  command, `finish_session` with: what was merged, the commit, what was not run.
+
+---
+
 ## Promises → tasks → tests
 
-The spec's table holds; its task numbers are this plan's. F12 and the stale-flag card are Tasks 4 and 5.
+The spec's table, with this plan's task numbers (T*n* = Task *n*) and the rows this plan adds.
+
+| Promise | Task | Test |
+| --- | --- | --- |
+| G1, G2: `Start` with `Early` returns after the row; the finish runs after it returns; no host call before the answer | T1 | `sessionstart`: the fake host records calls and blocks in `beforeHost`; `Start` has returned with the id, the host saw no call from the caller's goroutine, the finish is still blocked. No real time (seams and channels). |
+| `Started` runs before the goroutine; its error falls back to the synchronous path | T1 | `sessionstart`: order of calls; a failing `Started` gives today's synchronous result. |
+| The same `newStart` is finished (brief, images, title reach the launch) | T1 | `sessionstart`: an early start with a brief and images launches with them. |
+| Reopen with `Early`: refusals in the call, answer after the launch, no `Started`, watch in the background then `Finished` once, a running session answered with no callbacks | T1 | `sessionstart` (`resume_test.go`): one case each. |
+| F2, F3, F4: the reason lands on the row and `Finished` is called once | T1 | `sessionstart`: one case per failure (host down, exit 127 under the fake clock for new and reopened, never marked). |
+| The wrapper's fallback and its guard | T1 | `sessionstart`: a finish error with no reason → the fallback text; a row with a reason keeps it; a finish that launched and was then cancelled writes nothing; a gone row is skipped. |
+| F5: `Close` cancels, waits at most the bound, then closes | T1 | `sessionstart`: (a) `Close` while the finish is blocked before placement → reason on the row, `Close` returned after the goroutine; (b) `Close` while blocked in the launch (`beforeHost`) with a finish that ignores the cancel → `Close` returns when the test's bound fires, the row gets the fallback once the finish is released. |
+| Parallel finishes | T1 | `sessionstart`: two early starts of different targets with both finishes blocked, released in the opposite order; both rows launched. Run under `-race` once. |
+| F9: the guard is held until the finish ends; `Starting(id)` follows it | T1 | `sessionstart`: a second start of the target during a blocked finish is `ErrStartInProgress`; after the finish it is admitted; `Starting` is true then false. |
+| F10 | T1 | `sessionstart`: the row is marked for deletion while the finish waits for the placement lock → no launch, the fallback reason; a deleted row → no launch, no write. |
+| Handler: `early: true` → `Early`; otherwise not; `watchman_start` never | T2 | `handlers`: the twin of `TestTheStartEchoCarriesTheSessionAndStage`; a request without `early`; `watchman_start`'s request. |
+| F1 on the early path | T2 | `handlers`: `TestThePortsStartRefusalsAreAnswered` with `early: true`. |
+| `BringForward` after the launch on every path | T2 | `handlers`: `Started` accepted → not called at the answer, called after `Finished(id, nil)`, not after `Finished(id, err)`; `Started` never called (reopen, already running) → called at the answer and not again from `Finished`; `Started` refused → called at the answer. |
+| `Finished` nudges the slice | T2 | `handlers`: the nudge is recorded after `Finished`. |
+| F8: a repeated action starts nothing | T2 | `hub/actions`: the same action processed twice; the port saw one `Start`, the second answer is the stored echo. |
+| The handler no longer holds the pass; the `read_applied` sample excludes the finish | T2 | `hub/actions`: with a port whose finish is blocked, the start's `applied` sample is recorded and a following action of the same phone is applied. |
+| F6: marker written with the ledger note, removed by `Finished`, recovered at start | T3 | `handlers`: marker and ledger id after `Started`; gone after `Finished`; `StartRunning` with a marker not in the registry → the port's fail call and no marker; with one in the registry → untouched (the same-process hub change); a failed write keeps the marker. `sessionstart`: the fail call writes a row with no run and no state, leaves a row with a run, and reports an unreadable host as an error. |
+| F7, F11 | T3 | `handlers`: a begun `session_start` with a marker at start is `outcome_unknown` carrying the session id; a start past the deadline (`withLateOutcome`) keeps its marker until `Finished`. |
+| The record's `starting` | T3 | `slices/sources`: true while the registry holds the row (an early start and a synchronous one), false after, false for a row not in the registry (another process, a reopened session). |
+| Phone sends `early: true`; the Kit decodes `starting`, missing = false | T4 | `StartSheetWiringTests` wire-param tests; a Kit decoding test. |
+| Stage table, F12 | T4 | `StartSheetWiringTests` with an injected `now`: `notStarted` + `starting`, fresh → `starting`; past `recordWait` → `unconfirmed`; `notStarted` without the flag → `ended`; `failed` → `ended` with the error. |
+| G3: the sheet opens the session once, only for its own start, only with a record | T4 | `StartSheetWiringTests` (model level): the open decision is true once for the sending sheet, false with no record, false for a sheet opened later. |
+| `tappedAt` | T4 | `StartSheetWiringTests`: it is the starter's clock at `start` and does not change on a resend. |
+| G4, F12: the cards; no "New session" while `starting` is true, fresh or past the limit; the "check it on the tower" line past the limit | T5 | `WorkchatStateCardTests` with an injected `now`. |
+| G5: Mac, CLI, Watchman, orchestrator unchanged | T1–T3 | New: the `handlers` test that `watchman_start` sets no `Early`, and a `sessionstart` test that `Start` without `Early` makes `Close` wait for nothing. Existing, run unchanged: `sessionstart`, `cmd` (`TestRunStarted…`, workbench session start/finish), `handlers` (`watchman_start`). |
+| Docs | T6 | `docs/features/go-hub.md`, `mobile-companion.md` (Stages), `workbench.md`, the guide's page of the phone's session start; `go test ./docs/guide`. |
+| A finish that ends after its hub stopped or changed (this plan's addition) | T2, T3 | `handlers`: `TestAFinishAfterTheHubStoppedTouchesNothing`, `TestAFinishAfterAHubChangeGoesThroughTheNewHub`, `TestAFinishWithNoHubLeavesTheMarkerForTheNextStart`. |
+| The marker pass never holds the hub's start (this plan's addition) | T3 | `handlers`: `TestTheMarkerPassDoesNotHoldTheHubsStart`. |
+| The card changes at the limit with no new record (F12) | T5 | `WorkchatStateCardTests`: `flipsAt` and the card one second before it and at it. |
+| `open_existing` with no session takes the new-session early path | T1 | `sessionstart`: `TestAnEarlyOpenExistingWithNoSessionStartsANewOne`. |
+| Review, CI jobs, merge into the umbrella | T7 | The commands of Task 7. |
 
 ## Lanes
 
 Tasks 1 → 2 → 3 are one Go lane in this worktree. Task 4 → 5 is a Swift lane in its own worktree, on a branch off
-`feature/session-speed-start`, merged back by the controller. Task 6 runs last, in this worktree.
+`feature/session-speed-start`, merged back by the controller. Task 6 runs after both lanes, in this worktree; Task 7 after it.
