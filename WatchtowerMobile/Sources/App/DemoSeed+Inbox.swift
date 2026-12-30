@@ -116,7 +116,7 @@ extension DemoSeed {
                     automation: CardAutomation(id: 1, name: "Waiting for me", builtinID: "waiting-for-me", runID: 0), blocks: waitingBlocks,
                     refs: waitingRefs
                 ),
-                legacyBrief(now: now),
+                shortBriefCard(now: now),
                 card(
                     tracks, rootID, .legacy, "Track my threads", source: InboxText.withNews(2), at: now.addingTimeInterval(-4_200),
                     blocks: tracksBlocks, refs: [
@@ -238,6 +238,53 @@ extension DemoSeed {
             )
         }
 
+        /// The brief as a tower with the short brief sends it (mockup short-brief §6 left): an answer, a personal target
+        /// and the meeting the owner runs, over the same plan.
+        static func shortBriefCard(now: Date) -> InboxCard {
+            legacyBrief(now: now, short: ShortBrief(lines: shortLines(now: now), waiting: 0, sentence: .unknown(""), restOpen: false),
+                        dayTitle: "3 things for today")
+        }
+
+        /// `legacyBrief` with `short`, its row reading `dayTitle`.
+        static func legacyBrief(now: Date, short: ShortBrief, dayTitle: String) -> InboxCard {
+            var card = legacyBrief(now: now)
+            card.title = shortBriefTitle
+            card.legacy?.short = short
+            card.legacy?.dayTitle = dayTitle
+            return card
+        }
+
+        /// Go's title of a brief card.
+        static let shortBriefTitle = "Morning brief"
+
+        static func shortLines(now: Date) -> [BriefLine] {
+            let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: now) ?? now
+            return [
+                briefLine("Answer Colleague A about the release review", "They asked yesterday and the release is today at 15:00.",
+                          .reply, .inboxItem, "301"),
+                briefLine("Finish the budget draft", "Due tomorrow", .open, .target, "431",
+                          detail: "The draft for the first quarter, with the hiring plan.", due: civilDate(tomorrow)),
+                briefLine("Prepare for \"Acme roadmap review\"", "You run it", .prepare, .event, "demo-evt-roadmap",
+                          start: stamp(now.addingTimeInterval(1_500)))
+            ]
+        }
+
+        static func briefLine(
+            _ title: String,
+            _ reason: String,
+            _ action: BriefAction,
+            _ kind: BriefRefKind,
+            _ id: String,
+            link: String = "",
+            detail: String = "",
+            due: String = "",
+            start: String = ""
+        ) -> BriefLine {
+            BriefLine(
+                title: title, reason: reason, action: action, refKind: kind, refID: id, link: link, detail: detail, due: due, start: start
+            )
+        }
+
         /// The brief's History: ten past days, newest first, the second one unread.
         static func briefHistory(now: Date) -> [BriefDay] {
             let titles = [
@@ -259,11 +306,15 @@ extension DemoSeed {
             for day in briefHistory(now: now).prefix(InboxBriefHistory.phoneDays) {
                 var card = legacyBrief(now: now)
                 card.id = InboxBriefHistory.cardID(day.date)
+                card.title = shortBriefTitle
                 card.stamp = day.stamp
                 card.unread = day.unread
                 card.group = .earlier
                 card.legacy?.history = []
                 card.legacy?.dayTitle = day.title
+                // A past day: what is still open of it, else the full brief open (C82).
+                let left = days.isEmpty ? [shortLines(now: now)[1]] : []
+                card.legacy?.short = ShortBrief(lines: left, waiting: 0, sentence: .unknown(""), restOpen: left.isEmpty)
                 days[day.date] = card
             }
             return days

@@ -110,6 +110,9 @@ final class InboxCenter {
     /// a hub switch, never remembered. It stays open over a filter change, which only stops drawing the group; it
     /// closes once All itself has no group (the feed lost it, or its last row was answered here).
     var listFoldedOpen = false
+    /// What the owner opened on each brief (today's and the past days'), by card id, here for the same reason.
+    /// Closed at launch and on a hub switch, never remembered.
+    var briefFolds: [String: InboxBriefFolds] = [:]
     /// The clearing (`FeedSetup.freshStartAt`) whose line this phone closed (quiet start spec §1.5), 0 for none:
     /// `InboxFreshStartNotice.line`'s `closedAt`. The phone's own, kept for this hub across launches; an always-on
     /// workspace's two hubs keep the same one (`AppEnvironment.shareFreshStartClosed`).
@@ -790,6 +793,7 @@ final class InboxCenter {
         listFilter = .all
         listOlderOpen = false
         listFoldedOpen = false
+        briefFolds = [:]
     }
 
     private func closeOlderWithNothingInIt() {
