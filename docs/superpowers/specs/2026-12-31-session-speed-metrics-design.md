@@ -104,6 +104,11 @@ every source that reads the database or a file inside `Items`. Checked: `tune_fe
 `chat_feed`, `session_report` (reads the stored reports), the board and session slices do. Only
 `SessionChatSource.Items` returns payloads built by an earlier read.
 
+So `tune_feed_request` and `watchman_chat_start` (measured by `tune_feed`) need no `ReadTimer`: every cycle reads
+the Tune feed from the database inside `Items`, and the cycle's clock is the true read time. Their long samples
+today come from point 1 of §1 (the wait for an unrelated later write), which §4.1 removes.
+`TestFreshSliceGivesNoSlowSample` runs with `tune_feed_request` as one of its cases.
+
 An optional interface in `internal/hub/slices`:
 
 ```go
