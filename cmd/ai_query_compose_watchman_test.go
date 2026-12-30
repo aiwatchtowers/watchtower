@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 )
@@ -94,6 +95,10 @@ func TestQueryCompose_WatchmanGoalNow(t *testing.T) {
 	lead := insert(session, wb, folder, "conv-lead", goal)
 	armSessionForGuard(t, e.d, lead)
 	agent := insert(session, wb, folder, "conv-task", task)
+	// The host runs the task's agent, from before its call, and not the lead.
+	// Its scope is the config's workspace, whatever --db-path says.
+	serveRuns(t, sessionhost.SessionInfo{Row: agent, Scope: sessionhost.Scope((&config.Config{ActiveWorkspace: "test-ws"}).DBPath()),
+		StartedAtMs: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC).UnixMilli()})
 	path := filepath.Join(agentsClaudeDir(), "projects", agentlog.Slug(folder), "conv-task.jsonl") // under the test's HOME
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	turn := func(key, transcript string) (prompt, stderr string) {

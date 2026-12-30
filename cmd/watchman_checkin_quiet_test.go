@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -431,6 +432,22 @@ func serveSessionHost(t *testing.T, serve func(net.Conn)) {
 }
 
 func hangUp(c net.Conn) { _ = c.Close() }
+
+// serveRuns is a session host's socket that answers every List with runs.
+func serveRuns(t *testing.T, runs ...sessionhost.SessionInfo) {
+	t.Helper()
+	listed, err := json.Marshal(sessionhost.ListResp{Sessions: runs})
+	require.NoError(t, err)
+	serveSessionHost(t, func(c net.Conn) {
+		defer func() { _ = c.Close() }()
+		if !answerHello(c) {
+			return
+		}
+		if ft, _, err := sessionhost.ReadFrame(c); err == nil && ft == sessionhost.List {
+			_ = sessionhost.WriteFrame(c, sessionhost.Listed, listed)
+		}
+	})
+}
 
 // A host that takes the connection and never answers is given up on after
 // HostRunsTimeout, on synctest's clock.

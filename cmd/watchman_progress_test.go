@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/watchmangoal"
 )
@@ -25,6 +27,17 @@ func progressCLI(t *testing.T, args ...string) (string, error) {
 	reset()
 	t.Cleanup(reset)
 	return runWatchman(t, append([]string{"progress"}, args...)...)
+}
+
+// progressHostRuns has the session host run session from before its first call;
+// with no host nothing runs, and progress shows no agent's doing.
+func progressHostRuns(t *testing.T, session int64) {
+	t.Helper()
+	prev := watchmanProgressRuns
+	watchmanProgressRuns = func(context.Context, *config.Config) (map[int64]time.Time, error) {
+		return map[int64]time.Time{session: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)}, nil
+	}
+	t.Cleanup(func() { watchmanProgressRuns = prev })
 }
 
 // Reading is open under an agent.
@@ -99,6 +112,7 @@ func TestWatchmanProgress_JSON(t *testing.T) {
 // rest as it is.
 func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	progressHostRuns(t, fx.session)
 	root, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb)
 	lead, _ := armSession(t, fx.wb, "claude", root, false)
 	set := func(query string, args ...any) {
@@ -177,6 +191,7 @@ func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
 // that target itself is no task, but what its agent does is root_now.
 func TestWatchmanProgress_TargetAndRootNow(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1")
+	progressHostRuns(t, fx.session)
 	goal, child, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb), plainTarget(t, fx.wb)
 	lead, _ := armSession(t, fx.wb, "claude", child, false)
 	set := func(query string, args ...any) {
@@ -245,6 +260,7 @@ func TestWatchmanProgress_TargetIsTheSessionsOwnOrAnAncestor(t *testing.T) {
 // The text output shows no activity, so it reads no transcript.
 func TestWatchmanProgress_TextReadsNoTranscript(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1")
+	progressHostRuns(t, fx.session)
 	root, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb)
 	lead, _ := armSession(t, fx.wb, "claude", root, false)
 	_, err := fx.database.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, task)
@@ -348,6 +364,7 @@ func TestSessionActivity(t *testing.T) {
 // the tool's name, never the command; before the first call, "thinking".
 func TestWatchmanProgress_PrintsTheLastAction(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1")
+	progressHostRuns(t, fx.session)
 	root, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb)
 	lead, _ := armSession(t, fx.wb, "claude", root, false)
 	_, err := fx.database.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, task)
