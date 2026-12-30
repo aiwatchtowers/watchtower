@@ -42,7 +42,9 @@ final class WatchmanPanelRowTests: XCTestCase {
             let short = size(row("Waits for #31"), width: width)
             XCTAssertGreaterThan(short.height, plain.height)
             let cut = size(row(long), width: width)
-            XCTAssertGreaterThan(cut.height, short.height, "a long note takes a second line")
+            // A wrapped pair of lines and a pair with a line break differ by a point of rounding; a third line adds a
+            // whole line height.
+            XCTAssertEqual(cut.height, size(row("one\ntwo"), width: width).height, accuracy: 1, "a long note takes two lines")
             XCTAssertEqual(size(row(long + long), width: width), cut, "a longer note is cut at two lines, not wrapped on")
             XCTAssertLessThanOrEqual(cut.width, width)
             XCTAssertLessThanOrEqual(short.width, width)
