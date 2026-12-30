@@ -45,6 +45,8 @@ With no lines it says "Nothing of yours is urgent today", or "Nothing is due tod
 
 **What else happened** opens and closes the full brief and plan. It starts open when something important is only there.
 
+The iPhone shows the same lines. There **Open** on a target shows its details in place; you change the target on the Mac.
+
 ### When a day card is read
 
 Opening a day card marks its briefing read, the same mark **I'm caught up** in [Catch Up](catch-up.md) sets. The Inbox's root keeps one **Morning brief** entry: today's, or else the newest day; past days sit behind **History** on its card (30 days, **Older…** for more). Today's unread briefing adds one to the root's unread number, never to the sidebar badge.
