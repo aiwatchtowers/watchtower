@@ -13,6 +13,7 @@ extension TargetQueries {
     /// `watchmanUpCTE`, `WatchmanJudgeDelay` and the RFC 3339 UTC text) —
     /// change them together.
     static func markWatchmanGoalsDue(_ db: Database, overParents parents: [Int64?]) throws {
+        guard try db.tableExists("watchman_goals") else { return }
         for parent in parents.compactMap({ $0 }) {
             try db.execute(
                 sql: """
