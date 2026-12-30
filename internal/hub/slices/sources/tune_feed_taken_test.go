@@ -101,7 +101,7 @@ func TestTuneFeed_TakenAndRowNeverBothOrNeither(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+				defer tx.Rollback() // a no-op after Commit
 				turn := fmt.Sprintf("hub-T%d", i)
 				res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, parent_id)
 					VALUES (?, 'user', ?, ?, ?, ?)`, conv, fmt.Sprintf("message %d", i), 10+i, turn, leaf)
