@@ -108,7 +108,7 @@ func shortBrief(items []briefItem, f briefFacts, today string, past bool) *api.S
 	var lines []briefRecord
 	group, taken := f.groups(), map[string]bool{}
 	for _, r := range append(chosen, livePart(f.live, today)...) {
-		if g := group(r.key); len(lines) < room && !taken[g] {
+		if g := group(r); len(lines) < room && !taken[g] {
 			lines, taken[g] = append(lines, r), true
 		}
 	}
@@ -240,11 +240,14 @@ func livePart(live []briefRecord, today string) []briefRecord {
 	return out
 }
 
-// groups tells which records are one: a record and what it was made from or
-// is linked to, and through that everything else linked to it. It answers a
-// record key with its group's.
-func (f briefFacts) groups() func(key string) string {
-	parent := map[string]string{}
+// groups tells which records are one: it answers a record with its group, a
+// record and what it was made from or is linked to, and through that
+// everything else linked to it. In a group of several threads or several
+// tickets each thread and each ticket is a group of its own, and the rest
+// (the messages, the targets) stays one: hiding something that waits is
+// worse than two lines that look alike.
+func (f briefFacts) groups() func(briefRecord) string {
+	parent, names := map[string]string{}, map[string]bool{}
 	root := func(name string) string {
 		for parent[name] != "" {
 			name = parent[name]
@@ -252,7 +255,9 @@ func (f briefFacts) groups() func(key string) string {
 		return name
 	}
 	join := func(r briefRecord) {
+		names[r.key] = true
 		for _, name := range slices.Concat(r.from, r.issues) {
+			names[name] = true
 			if a, b := root(r.key), root(name); a != b {
 				parent[a] = b
 			}
@@ -264,7 +269,25 @@ func (f briefFacts) groups() func(key string) string {
 	for _, r := range slices.Concat(f.live, f.links) {
 		join(r)
 	}
-	return root
+	// Counted by name: a ticket that is no line itself still tells that the
+	// group is about more than one.
+	threads, tickets := map[string]int{}, map[string]int{}
+	for name := range names {
+		switch {
+		case strings.HasPrefix(name, recordKey(api.BriefTrack, "")):
+			threads[root(name)]++
+		case strings.HasPrefix(name, recordKey(api.BriefIssue, "")), strings.HasPrefix(name, issueNamePrefix):
+			tickets[root(name)]++
+		}
+	}
+	return func(r briefRecord) string {
+		g := root(r.key)
+		if (threads[g] > 1 || tickets[g] > 1) && (r.kind == api.BriefTrack || r.kind == api.BriefIssue) {
+			return r.key
+		}
+		// Not g itself, which may be the key of one of those threads.
+		return "group:" + g
+	}
 }
 
 func (r briefRecord) apiLine() api.BriefLine {
