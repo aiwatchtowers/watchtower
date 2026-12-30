@@ -48,6 +48,7 @@ func TestMigration280_FillsEveryExistingRow(t *testing.T) {
 	require.NoError(t, rows.Err())
 	require.NoError(t, rows.Close())
 	assert.Equal(t, 2, filled)
+	assert.Equal(t, 2, count(`SELECT COUNT(*) FROM watchman_goals WHERE start_wrote_at = ''`), "no start turn wrote them")
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = 11 AND goal = 'ship it' AND revision = 3
 		AND updated_by = 'owner_ui' AND checkin_due_at = '2026-12-10T10:00:00Z' AND checkin_digest = 'abc'`))
 	assert.Equal(t, 2, count(`SELECT COUNT(*) FROM watchman_criteria`), "the rebuild cascades into nothing")
@@ -59,7 +60,7 @@ func TestMigration280_FillsEveryExistingRow(t *testing.T) {
 	tcExec(t, raw, `INSERT INTO targets (id, text, project_id, period_start, period_end) VALUES (13, 'c', 1, '2026-12-10', '2026-12-10')`)
 	tcExec(t, raw, `INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (13, 'new', '2026-12-10T09:00:00Z', 'watchman_start')`)
 	tcExec(t, raw, `INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, by) VALUES (13, 3, '2026-12-10T09:00:00Z', 'open', 'watchman_start')`)
-	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = 13 AND start_done_at = '' AND start_tasks_state = ''`))
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = 13 AND start_done_at = '' AND start_wrote_at = '' AND start_tasks_state = ''`))
 	_, err = raw.Exec(`UPDATE watchman_goals SET start_tasks_state = 'other' WHERE target_id = 13`)
 	require.Error(t, err)
 	tcExec(t, raw, `DELETE FROM targets WHERE id = 12`)

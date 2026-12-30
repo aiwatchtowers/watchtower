@@ -18,7 +18,10 @@ import (
 // slot, so of two runs the one that holds the lease writes it. Nothing empties
 // it: a goal handed over again keeps it. start_tasks_state:
 // MoveWatchmanStartTasksTx only, a compare-and-set on the state left, so the
-// first of two callers wins and the other learns it lost. checkin_due_at: the
+// first of two callers wins and the other learns it lost. start_wrote_at:
+// watchmangoal.SetTx only, for the start turn's own rewrite and in its
+// transaction; the first time stays, and no owner write, take back or new
+// hand-over empties it. checkin_due_at: the
 // claim pass and the claim's end (watchman_checkin.go), and
 // PullWatchmanFirstCheckin, which never touches a claimed slot; after a pull
 // the claim pass reads the earlier time, and a claim committed first makes
@@ -52,12 +55,11 @@ func watchmanStartPending(ctx context.Context, q Querier, targetID int64) (bool,
 // WatchmanStartMayWriteGoal reports whether the start turn may still write
 // targetID's goal at once: it is pending and no start turn wrote it before.
 // The second half matters for a slot that was given up after its write: the
-// next slot is a start turn again, but the goal is rewritten once.
+// next slot is a start turn again, but the goal is rewritten once, whatever the
+// owner changed since.
 func WatchmanStartMayWriteGoal(ctx context.Context, q Querier, targetID int64) (bool, error) {
 	var may bool
-	err := q.QueryRowContext(ctx, `SELECT start_done_at = '' AND updated_by <> 'watchman_start' AND NOT EXISTS (
-			SELECT 1 FROM watchman_criterion_events e WHERE e.target_id = g.target_id AND e.by = 'watchman_start')
-		FROM watchman_goals g WHERE g.target_id = ?`, targetID).Scan(&may)
+	err := q.QueryRowContext(ctx, `SELECT start_done_at = '' AND start_wrote_at = '' FROM watchman_goals WHERE target_id = ?`, targetID).Scan(&may)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -105,42 +107,60 @@ func (db *DB) PullWatchmanFirstCheckin(ctx context.Context, targetID int64, now 
 
 // WatchmanStopEndsInterview reports whether session sessionID, stopped since
 // stoppedAt on targetID, stopped after it read a hand-over whose goal still
-// waits for its start turn: a line tied to that goal was delivered to it
-// before the stop, and none is still on its way. A session idle since before
-// the hand-over has not answered it. Only then is PullWatchmanFirstCheckin
-// due, so an idle session takes no write lock.
-func (db *DB) WatchmanStopEndsInterview(ctx context.Context, sessionID, targetID int64, stoppedAt time.Time) (bool, error) {
-	rows, err := db.QueryContext(ctx, watchmanUpCTE+` SELECT m.state, COALESCE(m.delivered_at, '')
-		FROM session_messages m JOIN watchman_goals g ON g.target_id = m.goal_target_id
-		WHERE m.to_session_id = ?2 AND g.target_id IN (SELECT id FROM up)
-		  AND g.start_done_at = '' AND g.reached_at IS NULL AND g.checkin_slot IS NULL
-		  AND m.state IN ('queued', 'delivering', 'delivered')`, targetID, sessionID)
+// waits for its start turn: the hand-over line of that goal reached its agent
+// before the stop (handoverRead), and none is still on its way. line is the
+// text of a goal's hand-over line. A session idle since before the hand-over
+// has not answered it. Only then is PullWatchmanFirstCheckin due, so an idle
+// session takes no write lock.
+func (db *DB) WatchmanStopEndsInterview(ctx context.Context, sessionID, targetID int64, stoppedAt time.Time, line func(goal int64) string) (bool, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return false, fmt.Errorf("reading the hand-over line of session %d: %w", sessionID, err)
 	}
-	defer rows.Close()
-	answered := false
-	for rows.Next() {
-		var state, delivered string
-		if err := rows.Scan(&state, &delivered); err != nil {
-			return false, fmt.Errorf("reading the hand-over line of session %d: %w", sessionID, err)
-		}
-		if state != "delivered" {
-			return false, nil
-		}
-		at, err := time.Parse(time.RFC3339Nano, delivered)
-		if err != nil {
-			return false, fmt.Errorf("reading the hand-over line of session %d: %w", sessionID, err)
-		}
-		if !stoppedAt.After(at) {
-			return false, nil
-		}
-		answered = true
+	defer func() { _ = tx.Rollback() }()
+	goals, err := watchmanInterviewGoals(ctx, tx, targetID)
+	if err != nil {
+		return false, err
 	}
-	if err := rows.Err(); err != nil {
-		return false, fmt.Errorf("reading the hand-over line of session %d: %w", sessionID, err)
+	answered := false
+	for _, goal := range goals {
+		at, waiting, err := handoverRead(ctx, tx, goal, sessionID, line(goal))
+		if err != nil {
+			return false, err
+		}
+		switch {
+		case waiting:
+			return false, nil
+		case at.IsZero(): // not told, or its line never reached the agent
+		case !stoppedAt.After(at):
+			return false, nil
+		default:
+			answered = true
+		}
 	}
 	return answered, nil
+}
+
+// watchmanInterviewGoals are the goals over targetID, that one included, that
+// wait for their start turn with no slot claimed.
+func watchmanInterviewGoals(ctx context.Context, tx *sql.Tx, targetID int64) (goals []int64, err error) {
+	rows, err := tx.QueryContext(ctx, watchmanUpCTE+` SELECT target_id FROM watchman_goals WHERE target_id IN (SELECT id FROM up)
+		AND start_done_at = '' AND reached_at IS NULL AND checkin_slot IS NULL ORDER BY target_id`, targetID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the goals over target %d: %w", targetID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var goal int64
+		if err := rows.Scan(&goal); err != nil {
+			return nil, fmt.Errorf("reading the goals over target %d: %w", targetID, err)
+		}
+		goals = append(goals, goal)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the goals over target %d: %w", targetID, err)
+	}
+	return goals, nil
 }
 
 // WatchmanStartTasks is what the tasks of a goal whose start turn is done
@@ -247,25 +267,21 @@ type WatchmanInterviewedSession struct {
 }
 
 // WatchmanInterviewed are those of targetID's WatchmanInterviewSessions (at
-// most limit) that got a line of the goal since its hand-over, with the time
-// of the first one: what they wrote before it answers nothing.
-func (db *DB) WatchmanInterviewed(ctx context.Context, targetID int64, limit int) ([]WatchmanInterviewedSession, error) {
+// most limit) that read line, the goal's hand-over line, since its hand-over
+// (handoverRead), with the time: what they wrote before it answers nothing.
+func (db *DB) WatchmanInterviewed(ctx context.Context, targetID int64, limit int, line string) ([]WatchmanInterviewedSession, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("reading who was asked about goal %d: %w", targetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	handover, err := WatchmanCheckinHandover(ctx, tx, targetID)
-	if err != nil {
-		return nil, err
-	}
 	sessions, err := WatchmanInterviewSessions(ctx, tx, targetID, limit)
 	if err != nil {
 		return nil, err
 	}
 	var out []WatchmanInterviewedSession
 	for _, s := range sessions {
-		at, err := firstGoalLine(ctx, tx, targetID, s.ID, handover.Truncate(time.Second)) // created_at has whole seconds
+		at, _, err := handoverRead(ctx, tx, targetID, s.ID, line)
 		if err != nil {
 			return nil, err
 		}
@@ -276,46 +292,69 @@ func (db *DB) WatchmanInterviewed(ctx context.Context, targetID int64, limit int
 	return out, nil
 }
 
-// firstGoalLine is when the first line of goal to session, of those queued at
-// since or later, was delivered; zero when none was.
-func firstGoalLine(ctx context.Context, tx *sql.Tx, goal, session int64, since time.Time) (time.Time, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT created_at, delivered_at FROM session_messages
-		WHERE to_session_id = ? AND goal_target_id = ? AND state = 'delivered' AND delivered_at IS NOT NULL ORDER BY id`, session, goal)
+// handoverRead is when line, goal's hand-over line to session, reached its
+// agent: of the rows queued since the goal's hand-over, the first delivered with
+// no reason. at is zero when none was: the line failed, was typed and never
+// sent (SessionMessageTypedNotSubmitted: whether the owner sent it later is
+// not known), or was never queued. waiting: one is still on its way. Another
+// line of the goal never counts.
+func handoverRead(ctx context.Context, tx *sql.Tx, goal, session int64, line string) (at time.Time, waiting bool, err error) {
+	fail := func(err error) error {
+		return fmt.Errorf("reading the hand-over line of goal %d to session %d: %w", goal, session, err)
+	}
+	since, err := WatchmanCheckinHandover(ctx, tx, goal)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("reading the lines of goal %d to session %d: %w", goal, session, err)
+		return time.Time{}, false, err
+	}
+	since = since.Truncate(time.Second) // created_at has whole seconds
+	rows, err := tx.QueryContext(ctx, `SELECT state, created_at, COALESCE(delivered_at, '') FROM session_messages
+		WHERE to_session_id = ? AND goal_target_id = ? AND text = ?
+		  AND (state IN ('queued', 'delivering') OR (state = 'delivered' AND COALESCE(reason, '') = '')) ORDER BY id`, session, goal, line)
+	if err != nil {
+		return time.Time{}, false, fail(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var createdAt, deliveredAt string
-		if err := rows.Scan(&createdAt, &deliveredAt); err != nil {
-			return time.Time{}, fmt.Errorf("reading the lines of goal %d to session %d: %w", goal, session, err)
+		var state, createdAt, deliveredAt string
+		if err := rows.Scan(&state, &createdAt, &deliveredAt); err != nil {
+			return time.Time{}, false, fail(err)
 		}
 		created, err := time.Parse(time.RFC3339Nano, createdAt)
 		if err != nil {
-			return time.Time{}, fmt.Errorf("reading the lines of goal %d to session %d: %w", goal, session, err)
+			return time.Time{}, false, fail(err)
 		}
 		if created.Before(since) {
 			continue
 		}
-		delivered, err := time.Parse(time.RFC3339Nano, deliveredAt)
-		if err != nil {
-			return time.Time{}, fmt.Errorf("reading the lines of goal %d to session %d: %w", goal, session, err)
+		if state != "delivered" {
+			waiting = true
+			continue
 		}
-		return delivered, nil
+		if !at.IsZero() {
+			continue
+		}
+		if at, err = time.Parse(time.RFC3339Nano, deliveredAt); err != nil {
+			return time.Time{}, false, fail(err)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return time.Time{}, fmt.Errorf("reading the lines of goal %d to session %d: %w", goal, session, err)
+		return time.Time{}, false, fail(err)
 	}
-	return time.Time{}, nil
+	return at, waiting, nil
 }
 
-// WatchmanLineSentSinceTx reports whether a line of goal targetID with text in
-// it was queued after since.
-func WatchmanLineSentSinceTx(ctx context.Context, tx *sql.Tx, targetID int64, text string, since time.Time) (bool, error) {
-	var sent bool
+// WatchmanLineUnansweredTx reports whether a line of goal targetID with text
+// in it may still be answered: it is on its way, or it reached its session after
+// since. One typed and not sent waits while it sits in the session's input,
+// and counts from when it left it; the deliverer notes that also when the
+// session's run ends. A failed line is not waited for.
+func WatchmanLineUnansweredTx(ctx context.Context, tx *sql.Tx, targetID int64, text string, since time.Time) (bool, error) {
+	var waits bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM session_messages
-		WHERE goal_target_id = ? AND instr(text, ?) > 0 AND created_at > ?)`, targetID, text, wmTime(since)).Scan(&sent); err != nil {
+		WHERE goal_target_id = ?1 AND instr(text, ?2) > 0 AND (state IN ('queued', 'delivering') OR (state = 'delivered'
+			AND CASE COALESCE(reason, '') WHEN ?4 THEN prompt_cleared_at IS NULL OR prompt_cleared_at > ?3 ELSE delivered_at > ?3 END)))`,
+		targetID, text, wmTime(since), SessionMessageTypedNotSubmitted).Scan(&waits); err != nil {
 		return false, fmt.Errorf("reading the lines of goal %d: %w", targetID, err)
 	}
-	return sent, nil
+	return waits, nil
 }

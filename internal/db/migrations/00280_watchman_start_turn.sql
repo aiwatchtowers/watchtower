@@ -2,14 +2,16 @@
 -- +goose Up
 -- The start turn of a goal handed to Watchman (spec 2026-12-29 §3.2, D20): the
 -- first check-in may write the goal and the criteria once by itself.
--- watchman_goals gains start_done_at ('' = the start turn is still ahead) and
--- start_tasks_state (the reminder about tasks: '', reminded, closed), and
+-- watchman_goals gains start_done_at ('' = the start turn is still ahead),
+-- start_wrote_at ('' = no start turn wrote the goal; an owner's write never
+-- clears it) and start_tasks_state (the reminder about tasks: '', reminded,
+-- closed), and
 -- updated_by and the criterion events' by gain 'watchman_start', so a rewrite of
 -- his is never shown as the owner's edit.
 --
 -- A goal that exists already had its chat and its check-ins: its start turn
 -- counts as done now and its tasks as asked about, so nothing on it changes by
--- itself after the update.
+-- itself after the update. No start turn ever wrote it: start_wrote_at is ''.
 --
 -- Both CHECKs need a rebuild. watchman_criteria references watchman_goals, so
 -- foreign keys are off (outside any transaction); each table is replaced in one
@@ -40,14 +42,15 @@ CREATE TABLE watchman_goals_new (
     checkin_digest  TEXT NOT NULL DEFAULT '',
     checkin_pr_seen TEXT NOT NULL DEFAULT '',
     start_done_at   TEXT NOT NULL DEFAULT '',
+    start_wrote_at  TEXT NOT NULL DEFAULT '',
     start_tasks_state TEXT NOT NULL DEFAULT '' CHECK (start_tasks_state IN ('','reminded','closed'))
 );
 INSERT INTO watchman_goals_new (target_id, goal, revision, updated_at, updated_by, judge_due_at, judge_failures, judge_runs_day,
     judge_runs, judged_at, reached_at, checkin_due_at, checkin_slot, checkin_failures, checkin_at, checkin_ask_id, checkin_reply_id,
-    checkin_armed_at, checkin_digest, checkin_pr_seen, start_done_at, start_tasks_state)
+    checkin_armed_at, checkin_digest, checkin_pr_seen, start_done_at, start_wrote_at, start_tasks_state)
 SELECT target_id, goal, revision, updated_at, updated_by, judge_due_at, judge_failures, judge_runs_day,
     judge_runs, judged_at, reached_at, checkin_due_at, checkin_slot, checkin_failures, checkin_at, checkin_ask_id, checkin_reply_id,
-    checkin_armed_at, checkin_digest, checkin_pr_seen, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 'closed'
+    checkin_armed_at, checkin_digest, checkin_pr_seen, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), '', 'closed'
 FROM watchman_goals;
 DROP TABLE watchman_goals;
 ALTER TABLE watchman_goals_new RENAME TO watchman_goals;

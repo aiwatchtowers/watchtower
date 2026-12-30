@@ -103,7 +103,7 @@ Per project, a design, spec or plan review goes to you (your asks) or Watchman: 
 <!-- learn
 id: watchman-first-report
 title: Get a progress report from Watchman
-text: Watchman reports about 5 minutes after you hand over a new goal, then every 30 minutes if something changed; see **Progress report**.
+text: Watchman reports 5 minutes after you hand over a new goal, then every 30 minutes on a change; see **Progress report**.
 area: development
 level: power
 kind: feature
@@ -112,7 +112,7 @@ replaces: [watchman-progress-report]
 changed: The first report now comes about 5 minutes after a goal's hand-over.
 -->
 
-A handed-over session's Watchman view (iPhone: session screen) reports what moved, what is stuck, what Watchman did. The first comes 5 min after a goal's hand-over, or sooner when the session stops: Watchman may rewrite the goal and **Done when** once and shows old and new; ask in the chat to restore. Then every 30 min if something changed; set 15 min to 6 h, or off, under **Progress report** in **Project Setup…** or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A later change to the goal or instruction is a card you approve. If it needs you, it asks; your answer brings the next sooner. Away, your phone gets an alert ([iPhone alerts](iphone-alerts.md)). Reports stop at a reached goal or Take back.
+A handed-over session's Watchman view (iPhone: session screen) reports what moved, what is stuck, what Watchman did. With reports on, the first comes 5 min after a goal's hand-over, or sooner when the session stops: Watchman may rewrite the goal and **Done when** once, showing old and new; ask in the chat to restore. Then every 30 min if something changed; set 15 min to 6 h, or off, under **Progress report** in **Project Setup…** or `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A later change to the goal or instruction is a card you approve. If it needs you, it asks; your answer speeds the next. Away, your phone alerts you ([iPhone alerts](iphone-alerts.md)). They stop at a reached goal or Take back.
 
 ### Read the night's journal
 <!-- learn

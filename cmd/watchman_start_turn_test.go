@@ -451,7 +451,7 @@ func TestStartTurn_ComposedByAIQuery(t *testing.T) {
 	_, err = e.d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', ?, '2026-12-10T09:00:00Z', 'desktop')`, session)
 	require.NoError(t, err)
 	_, err = e.d.Exec(`INSERT INTO session_messages (workbench_id, to_session_id, kind, text, state, created_at, delivered_at, goal_target_id)
-		VALUES (?, ?, 'message', 'handed over', 'delivered', '2026-12-10T09:00:00Z', '2026-12-10T09:00:01Z', ?)`, wb, session, goal)
+		VALUES (?, ?, 'message', ?, 'delivered', '2026-12-10T09:00:00Z', '2026-12-10T09:00:01Z', ?)`, wb, session, watchmangoal.HandoverMessage(goal), goal)
 	require.NoError(t, err)
 	home, err := os.UserHomeDir() // the test's own
 	require.NoError(t, err)

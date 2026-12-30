@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -33,7 +34,7 @@ func setStart(t *testing.T, d *db.DB, goal int64, doneAt, tasks string) {
 func answered(t *testing.T, d *db.DB, wb, goal, session int64, at time.Time) {
 	t.Helper()
 	exec(t, d, `INSERT INTO session_messages (workbench_id, to_session_id, kind, text, goal_target_id, state, created_at, delivered_at)
-		VALUES (?, ?, 'message', 'handed over', ?, 'delivered', ?, ?)`, wb, session, goal, at8601(at), at8601(at))
+		VALUES (?, ?, 'message', ?, ?, 'delivered', ?, ?)`, wb, session, HandoverMessage(goal), goal, at8601(at), at8601(at))
 }
 
 // replies makes f what SessionReplyText reads, until the test ends.
@@ -128,6 +129,106 @@ func TestStartTurn_RulesOnlyInTheFirstTurn(t *testing.T) {
 	assert.Empty(t, data.SessionReply)
 }
 
+// Only the hand-over line that reached the agent opens the answer: without it
+// nothing the session wrote is read, whatever other line of the goal it got.
+func TestStartTurn_ReplyNeedsTheHandoverLineRead(t *testing.T) {
+	for name, change := range map[string]string{
+		"typed, never sent": `UPDATE session_messages SET reason = 'typed_not_submitted'`,
+		"failed":            `UPDATE session_messages SET state = 'failed', reason = 'not_running', delivered_at = NULL`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, wb, goal, session, conv := startEnv(t)
+			exec(t, d, change)
+			exec(t, d, `INSERT INTO session_messages (workbench_id, to_session_id, kind, text, goal_target_id, state, created_at, delivered_at)
+				VALUES (?, ?, 'message', 'Fix the typo', ?, 'delivered', ?, ?)`, wb, session, goal, at8601(testNow.Add(time.Hour)), at8601(testNow.Add(time.Hour)))
+			replies(t, func(int64, time.Time) (string, error) { return "The typo is fixed.", nil })
+			_, data := checkinPrompt(t, d, conv, true)
+			assert.Empty(t, data.SessionReply)
+		})
+	}
+}
+
+// planOf puts a plan of n tasks into folder and names it in goal's intent.
+func planOf(t *testing.T, d *db.DB, goal int64, folder string, n int) {
+	t.Helper()
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "### Task %d: Part %d\n\nText.\n\n", i+1, i+1)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(folder, "plan.md"), []byte(b.String()), 0o600))
+	exec(t, d, `UPDATE targets SET intent = 'plan.md — Task 1' WHERE id = ?`, goal)
+}
+
+func TestStartTurn_CarriesThePlansTasks(t *testing.T) {
+	replies(t, func(int64, time.Time) (string, error) { return "", nil })
+	start := func(t *testing.T) (d *db.DB, goal, conv int64, folder string) {
+		d, _, goal, session, conv := startEnv(t)
+		folder = t.TempDir()
+		exec(t, d, `UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, folder, session)
+		return d, goal, conv, folder
+	}
+	t.Run("all of them", func(t *testing.T) {
+		d, goal, conv, folder := start(t)
+		planOf(t, d, goal, folder, 3)
+		system, data := checkinPrompt(t, d, conv, true)
+		assert.Contains(t, system, "plan in the data holds the plan files")
+		require.NotNil(t, data.Plan)
+		assert.Equal(t, planData{Files: []planFileData{{Path: "plan.md", Tasks: []string{"Task 1: Part 1", "Task 2: Part 2", "Task 3: Part 3"}}}}, *data.Plan)
+
+		_, _, owner := composed(t, d, conv, "t1", "Hi", true)
+		assert.Nil(t, owner.Plan, "the start turn only")
+		setStart(t, d, goal, "2026-12-10T09:05:00Z", db.WatchmanStartTasksClosed)
+		_, data = checkinPrompt(t, d, conv, true)
+		assert.Nil(t, data.Plan)
+	})
+	t.Run("over the bound", func(t *testing.T) {
+		d, goal, conv, folder := start(t)
+		planOf(t, d, goal, folder, maxPlanTasks+7)
+		_, data := checkinPrompt(t, d, conv, true)
+		require.Len(t, data.Plan.Files, 1)
+		assert.Len(t, data.Plan.Files[0].Tasks, maxPlanTasks)
+		assert.Equal(t, 7, data.Plan.Files[0].TasksNotShown)
+	})
+	t.Run("a file over the bound", func(t *testing.T) {
+		d, goal, conv, folder := start(t)
+		planOf(t, d, goal, folder, 0)
+		text := "### Task 1: First\n" + strings.Repeat("x", maxPlanFileBytes) + "\n### Task 2: Second\n"
+		require.NoError(t, os.WriteFile(filepath.Join(folder, "plan.md"), []byte(text), 0o600))
+		_, data := checkinPrompt(t, d, conv, true)
+		assert.Equal(t, []planFileData{{Path: "plan.md", Tasks: []string{"Task 1: First"}, Note: planFileCut}}, data.Plan.Files)
+	})
+	t.Run("more files than the bound", func(t *testing.T) {
+		d, wb, goal, _, conv := startEnv(t)
+		for i := range maxPlanFiles + 2 {
+			exec(t, d, `UPDATE targets SET intent = ? WHERE id = ?`, fmt.Sprintf("plan-%d.md — Task 1", i), newTarget(t, d, wb, goal))
+		}
+		_, data := checkinPrompt(t, d, conv, true)
+		assert.Len(t, data.Plan.Files, maxPlanFiles)
+		assert.Equal(t, 2, data.Plan.FilesNotShown)
+	})
+	t.Run("no plan", func(t *testing.T) {
+		d, _, conv, _ := start(t)
+		_, data := checkinPrompt(t, d, conv, true)
+		assert.Equal(t, planData{Files: []planFileData{}, Note: planNone}, *data.Plan)
+	})
+	for name, c := range map[string]struct {
+		put  func(path string) error
+		want string
+	}{
+		"not there":  {func(path string) error { return os.Remove(path) }, planFileAbsent},
+		"unreadable": {func(path string) error { return errors.Join(os.Remove(path), os.Mkdir(path, 0o700)) }, planFileUnread},
+		"no tasks":   {func(path string) error { return os.WriteFile(path, []byte("Ideas only."), 0o600) }, planFileEmpty},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, goal, conv, folder := start(t)
+			planOf(t, d, goal, folder, 1)
+			require.NoError(t, c.put(filepath.Join(folder, "plan.md")))
+			_, data := checkinPrompt(t, d, conv, true)
+			assert.Equal(t, []planFileData{{Path: "plan.md", Tasks: []string{}, Note: c.want}}, data.Plan.Files)
+		})
+	}
+}
+
 // The reply is data: it is cut to 2000 runes from the front, shared by the
 // sessions asked; one that cannot be read is left out and the turn still runs.
 func TestStartTurn_SessionReplyIsBounded(t *testing.T) {
@@ -198,6 +299,92 @@ func TestStartTurn_RewritesGoalAndCriteriaOnce(t *testing.T) {
 	assert.Equal(t, []string{"the owner's own"}, texts(get(t, e.d, e.target)))
 }
 
+// A rewrite that opens no new criterion leaves no event, and the owner's next
+// edit takes updated_by: the mark still bars a second one.
+func TestStartTurn_RewriteWithNoNewCriterionIsStillTheOne(t *testing.T) {
+	for name, criteria := range map[string][]string{
+		"goal text only": {"tests pass", "fast"},
+		"criterion gone": {"fast"},
+		"order only":     {"fast", "tests pass"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newActingChatEnv(t)
+			mustSet(t, e.d, e.target, 1, "tests pass", "fast")
+			_, err := e.d.ArmWatchman(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: testNow, ArmedBy: "desktop"})
+			require.NoError(t, err)
+			_, err = setAt(e.d, SetRequest{TargetID: e.target, Goal: "ship the export", Criteria: criteria, StartTurn: true, Revision: 2}, testNow)
+			require.NoError(t, err)
+			require.Zero(t, count(t, e.d, `SELECT COUNT(*) FROM watchman_criterion_events WHERE by = 'watchman_start'`))
+			owner := mustSet(t, e.d, e.target, 3, "the owner's own")
+
+			e.b.Unattended, e.b.TurnRunning = true, func() error { return nil }
+			rc, err := e.try(t, goalSetName, e.goalArgs(owner.Revision))
+			if err == nil {
+				require.Equal(t, "failed", rc.Status)
+				err = errors.New(rc.Error)
+			}
+			require.ErrorContains(t, err, "the goal is rewritten once, in the start turn")
+			assert.Equal(t, owner, get(t, e.d, e.target), "the owner's own edit stands")
+		})
+	}
+}
+
+// A take back and a new hand-over keep the mark, and with it the owner's edit
+// in between. A goal no start turn wrote still has its one rewrite, which
+// starts from the owner's latest text.
+func TestStartTurn_NewHandOverRewritesOnlyAGoalNeverRewritten(t *testing.T) {
+	for name, wrote := range map[string]bool{"rewritten before": true, "never rewritten": false} {
+		t.Run(name, func(t *testing.T) {
+			d, wb := board(t)
+			deps, _ := fakeDeps(d)
+			session := newSession(t, d, wb, "claude", 0)
+			res, err := HandOver(context.Background(), deps, request(session))
+			require.NoError(t, err)
+			if wrote {
+				_, err = setAt(d, SetRequest{TargetID: res.TargetID, Goal: "ship the export", Criteria: []string{"a"}, StartTurn: true,
+					Revision: get(t, d, res.TargetID).Revision}, testNow)
+				require.NoError(t, err)
+			}
+			_, err = TakeBack(context.Background(), deps, session, "owner_ui")
+			require.NoError(t, err)
+
+			again := request(session)
+			again.TargetID, again.Revision = res.TargetID, get(t, d, res.TargetID).Revision
+			again.Goal = "the owner's own"
+			_, err = HandOver(context.Background(), deps, again)
+			require.NoError(t, err)
+			assert.Equal(t, "the owner's own", get(t, d, res.TargetID).Goal)
+			may, err := db.WatchmanStartMayWriteGoal(context.Background(), d, res.TargetID)
+			require.NoError(t, err)
+			assert.Equal(t, !wrote, may)
+		})
+	}
+}
+
+// Only a goal no start turn wrote can be cleared, so a goal set again is one
+// that was never rewritten: it has its one rewrite, and no mark is lost.
+func TestStartTurn_ClearNeverLosesTheMark(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	clearAt := func(revision int) error {
+		return d.WithTx(func(tx *sql.Tx) error {
+			_, err := ClearTx(context.Background(), tx, target, revision)
+			return err
+		})
+	}
+	g := mustSet(t, d, target, 0, "a")
+	require.NoError(t, clearAt(g.Revision))
+	g = mustSet(t, d, target, 0, "a")
+	may, err := db.WatchmanStartMayWriteGoal(context.Background(), d, target)
+	require.NoError(t, err)
+	assert.True(t, may, "set again, never rewritten")
+
+	g, err = setAt(d, SetRequest{TargetID: target, Goal: "ship the export", Criteria: []string{"a"}, StartTurn: true, Revision: g.Revision}, testNow)
+	require.NoError(t, err)
+	require.ErrorIs(t, clearAt(g.Revision), ErrStale, "the goal changed since the hand-over")
+	assert.Equal(t, "ship the export", get(t, d, target).Goal)
+}
+
 // The write asks again under its lock: the start turn may have ended, or the
 // goal been taken back, since the call was let through.
 func TestStartTurn_NoRewriteAfterTakeBackOrEnd(t *testing.T) {
@@ -263,6 +450,12 @@ func reminded(t *testing.T, d *db.DB, goal int64) (ids []int64) {
 	return ids
 }
 
+// read delivers every line that is still on its way at at.
+func read(t *testing.T, d *db.DB, at time.Time) {
+	t.Helper()
+	exec(t, d, `UPDATE session_messages SET state = 'delivered', delivered_at = ? WHERE state = 'queued'`, at8601(at))
+}
+
 func TestNoTasksStep_OneReminderThenOneLine(t *testing.T) {
 	d, wb := board(t)
 	goal := startedGoal(t, d, wb)
@@ -280,7 +473,13 @@ func TestNoTasksStep_OneReminderThenOneLine(t *testing.T) {
 	assert.Equal(t, "reminded", tasksStep(t, d, goal, now.Add(time.Minute)), "a rerun of the slot gives the session its time")
 	assert.Zero(t, noTasksLines(t, d))
 
+	// Behind a busy agent or the owner's draft it is not read yet, however long.
 	later := now.Add(30 * time.Minute)
+	assert.Equal(t, "reminded", tasksStep(t, d, goal, later))
+	assert.Zero(t, noTasksLines(t, d))
+	read(t, d, later)
+	assert.Equal(t, "reminded", tasksStep(t, d, goal, later.Add(4*time.Minute)), "its time starts when it was read")
+	later = later.Add(6 * time.Minute)
 	assert.Equal(t, "closed", tasksStep(t, d, goal, later))
 	assert.Equal(t, 1, noTasksLines(t, d))
 	assert.Equal(t, "closed", tasksStep(t, d, goal, later.Add(time.Hour)))
@@ -367,6 +566,7 @@ func TestNoTasksStep_TwoCallersOneReminder(t *testing.T) {
 	both(now)
 	assert.Equal(t, []int64{session}, reminded(t, conns[0], goal))
 	assert.Zero(t, noTasksLines(t, conns[0]))
+	read(t, conns[0], now)
 	both(now.Add(30 * time.Minute))
 	assert.Equal(t, []int64{session}, reminded(t, conns[0], goal))
 	assert.Equal(t, 1, noTasksLines(t, conns[0]))

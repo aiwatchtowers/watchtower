@@ -307,6 +307,44 @@ func TestWatchmanCheckin_SecondDueIsTheInterval(t *testing.T) {
 	assert.Equal(t, nullTime(replyAt.Add(30*time.Minute)), readCheckin(t, d, goal).Due)
 }
 
+// A goal handed over while reports were off has its start turn ahead: the
+// first report comes as soon after switching them on as after a hand-over, and
+// an interval change leaves that time alone. After the start turn the due time
+// is an interval away.
+func TestWatchmanCheckin_SwitchedOnStartTurnComesInFiveMinutes(t *testing.T) {
+	for name, c := range map[string]struct {
+		every, doneAt string
+		wait          time.Duration
+	}{
+		"start turn ahead": {"6h", "", 5 * time.Minute},
+		"start turn done":  {"6h", "2026-12-14T08:00:00Z", 6 * time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			wb, goal := checkinGoal(t, d)
+			_, err := d.Exec(`UPDATE watchman_goals SET start_done_at = ? WHERE target_id = ?`, c.doneAt, goal)
+			require.NoError(t, err)
+			setCheckinEvery(t, d, wb, "off")
+			assert.Empty(t, claimCheckins(t, d, checkinT0))
+			off := checkinT0.Add(time.Hour)
+			assert.Empty(t, claimCheckins(t, d, off))
+			assert.False(t, readCheckin(t, d, goal).Due.Valid, "off: nothing is due")
+
+			on := off.Add(time.Hour)
+			setCheckinEveryAt(t, d, wb, c.every, on)
+			assert.Empty(t, claimCheckins(t, d, on))
+			due := on.Add(c.wait)
+			assert.Equal(t, nullTime(due), readCheckin(t, d, goal).Due)
+			assert.Empty(t, claimCheckins(t, d, due.Add(-time.Second)))
+			if c.doneAt == "" {
+				setCheckinEveryAt(t, d, wb, "1h", on.Add(time.Minute))
+				assert.Equal(t, nullTime(due), readCheckin(t, d, goal).Due, "an interval change does not put it off")
+			}
+			assert.Len(t, claimCheckins(t, d, due), 1)
+		})
+	}
+}
+
 func TestWatchmanCheckin_OffSchedulesNothing(t *testing.T) {
 	d := openTestDB(t)
 	wb, goal := checkinGoal(t, d)
@@ -676,10 +714,13 @@ func TestWatchmanCheckin_IntervalChangeKeepsTheFirstDue(t *testing.T) {
 }
 
 // Switching checkin_every on after a hand-over made while off sets the due
-// time from the interval, so a later change moves it.
+// time of a goal past its start turn from the interval, so a later change
+// moves it.
 func TestWatchmanCheckin_IntervalChangeRetimesADueSetWhenSwitchedOn(t *testing.T) {
 	d := openTestDB(t)
 	wb, goal := checkinGoal(t, d)
+	_, err := d.Exec(`UPDATE watchman_goals SET start_done_at = '2026-12-14T08:00:00Z' WHERE target_id = ?`, goal)
+	require.NoError(t, err)
 	setCheckinEvery(t, d, wb, "off")
 	assert.Empty(t, claimCheckins(t, d, checkinT0))
 	on := checkinT0.Add(time.Hour)

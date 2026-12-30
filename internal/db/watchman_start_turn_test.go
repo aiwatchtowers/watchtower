@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -65,17 +66,18 @@ func TestWatchmanStartMayWriteGoal_Once(t *testing.T) {
 	assert.True(t, mayWriteGoal(t, d, goal))
 	assert.False(t, mayWriteGoal(t, d, goal+100), "a target with no goal")
 
-	_, err := d.Exec(`UPDATE watchman_goals SET updated_by = 'watchman_start' WHERE target_id = ?`, goal)
+	_, err := d.Exec(`UPDATE watchman_goals SET start_wrote_at = '2026-12-14T09:06:00Z', updated_by = 'watchman_start' WHERE target_id = ?`, goal)
 	require.NoError(t, err)
 	assert.False(t, mayWriteGoal(t, d, goal), "a start turn wrote it before its slot was given up")
 
 	// The owner changed the goal after that write: the start turn still had its one.
 	_, err = d.Exec(`UPDATE watchman_goals SET updated_by = 'owner_ui' WHERE target_id = ?`, goal)
 	require.NoError(t, err)
-	_, err = d.Exec(`INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, by)
-		SELECT target_id, id, '2026-12-10T09:00:00Z', 'open', 'watchman_start' FROM watchman_criteria WHERE target_id = ?`, goal)
-	require.NoError(t, err)
 	assert.False(t, mayWriteGoal(t, d, goal))
+
+	_, err = d.Exec(`UPDATE watchman_goals SET start_wrote_at = '', start_done_at = '2026-12-14T09:07:00Z' WHERE target_id = ?`, goal)
+	require.NoError(t, err)
+	assert.False(t, mayWriteGoal(t, d, goal), "the start turn is done")
 }
 
 // Who wins for checkin_due_at: the pull moves a due time that is still ahead,
@@ -115,6 +117,44 @@ func TestWatchmanStartPull_LeavesEveryOtherDueTime(t *testing.T) {
 	assert.Equal(t, nullTime(early.Add(5*time.Minute)), readCheckin(t, d, goal).Due, "the start turn is done")
 }
 
+// handoverText stands for the hand-over line of goal (watchmangoal.HandoverMessage).
+func handoverText(goal int64) string { return fmt.Sprintf("handed over with goal #%d", goal) }
+
+// The window to answer a reminder opens when the reminder reached the session.
+func TestWatchmanLineUnanswered(t *testing.T) {
+	d := openTestDB(t)
+	wb, goal := checkinGoal(t, d)
+	since := checkinT0
+	before, after := wmTime(since.Add(-time.Minute)), wmTime(since.Add(time.Minute))
+	for name, c := range map[string]struct {
+		state, reason      string
+		delivered, cleared any
+		want               bool
+	}{
+		"queued long ago":         {state: "queued", want: true},
+		"being typed":             {state: "delivering", want: true},
+		"read just now":           {state: "delivered", delivered: after, want: true},
+		"read long ago":           {state: "delivered", delivered: before},
+		"unsent in the input":     {state: "delivered", reason: "typed_not_submitted", delivered: before, want: true},
+		"left the input just now": {state: "delivered", reason: "typed_not_submitted", delivered: before, cleared: after, want: true},
+		"left the input long ago": {state: "delivered", reason: "typed_not_submitted", delivered: before, cleared: before},
+		"failed":                  {state: "failed", reason: "not_running"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := d.Exec(`DELETE FROM session_messages`)
+			require.NoError(t, err)
+			_, err = d.Exec(`INSERT INTO session_messages (workbench_id, kind, text, state, reason, created_at, delivered_at, prompt_cleared_at, goal_target_id)
+				VALUES (?, 'message', 'Watchman: name the tasks', ?, ?, '2026-12-01T00:00:00Z', ?, ?, ?)`, wb, c.state, c.reason, c.delivered, c.cleared, goal)
+			require.NoError(t, err)
+			require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+				got, err := WatchmanLineUnansweredTx(context.Background(), tx, goal, "name the tasks", since)
+				assert.Equal(t, c.want, got)
+				return err
+			}))
+		})
+	}
+}
+
 // A session idle since before the hand-over answered nothing; one that read the
 // hand-over and stopped after it did.
 func TestWatchmanStopEndsInterview(t *testing.T) {
@@ -127,7 +167,7 @@ func TestWatchmanStopEndsInterview(t *testing.T) {
 	require.NoError(t, err)
 	ends := func(stoppedAt time.Time) bool {
 		t.Helper()
-		ok, err := d.WatchmanStopEndsInterview(context.Background(), session, goal, stoppedAt)
+		ok, err := d.WatchmanStopEndsInterview(context.Background(), session, goal, stoppedAt, handoverText)
 		require.NoError(t, err)
 		return ok
 	}
@@ -136,8 +176,8 @@ func TestWatchmanStopEndsInterview(t *testing.T) {
 
 	line := func(state string, delivered any) {
 		t.Helper()
-		_, err := d.Exec(`INSERT INTO session_messages (workbench_id, to_session_id, kind, text, state, delivered_at, goal_target_id)
-			VALUES (?, ?, 'message', 'x', ?, ?, ?)`, wb, session, state, delivered, goal)
+		_, err := d.Exec(`INSERT INTO session_messages (workbench_id, to_session_id, kind, text, state, created_at, delivered_at, goal_target_id)
+			VALUES (?, ?, 'message', ?, ?, ?, ?, ?)`, wb, session, handoverText(goal), state, wmTime(checkinT0), delivered, goal)
 		require.NoError(t, err)
 	}
 	line("queued", nil)
@@ -150,6 +190,22 @@ func TestWatchmanStopEndsInterview(t *testing.T) {
 	assert.False(t, ends(later), "a second line is on its way")
 	_, err = d.Exec(`DELETE FROM session_messages WHERE state = 'queued'`)
 	require.NoError(t, err)
+
+	for name, change := range map[string]string{
+		"typed, never sent":              `UPDATE session_messages SET reason = 'typed_not_submitted'`,
+		"typed, then gone":               `UPDATE session_messages SET reason = 'typed_not_submitted', prompt_cleared_at = delivered_at`,
+		"failed":                         `UPDATE session_messages SET state = 'failed', reason = 'delivery_unknown'`,
+		"another line of the goal":       `UPDATE session_messages SET text = 'How is it going?'`,
+		"the line of an older hand-over": `UPDATE session_messages SET created_at = '2026-12-01T00:00:00Z'`,
+	} {
+		_, err = d.Exec(change)
+		require.NoError(t, err)
+		assert.False(t, ends(later), name)
+		_, err = d.Exec(`UPDATE session_messages SET state = 'delivered', reason = '', prompt_cleared_at = NULL, text = ?, created_at = ?`,
+			handoverText(goal), wmTime(checkinT0))
+		require.NoError(t, err)
+	}
+	assert.True(t, ends(later))
 
 	_, err = d.Exec(`UPDATE watchman_goals SET start_done_at = '2026-12-10T09:00:00Z'`)
 	require.NoError(t, err)

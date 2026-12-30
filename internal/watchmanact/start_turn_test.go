@@ -3,6 +3,8 @@ package watchmanact
 import (
 	"testing"
 	"time"
+
+	"watchtower/internal/watchmangoal"
 )
 
 // The first check-in of a goal waits five minutes for the session's answer,
@@ -38,7 +40,7 @@ func TestStop_PullsTheFirstCheckin(t *testing.T) {
 				state, delivered = "queued", nil
 			}
 			_, err = e.db.Exec(`INSERT INTO session_messages (workbench_id, to_session_id, kind, text, state, created_at, delivered_at, goal_target_id)
-				VALUES (?, ?, 'message', 'handed over', ?, ?, ?, ?)`, e.wb, e.session, state, stamp(stallT0), delivered, e.target)
+				VALUES (?, ?, 'message', ?, ?, ?, ?, ?)`, e.wb, e.session, watchmangoal.HandoverMessage(e.target), state, stamp(stallT0), delivered, e.target)
 			e.must(err)
 
 			e.stop(c.stop)

@@ -4509,6 +4509,7 @@ CREATE TABLE IF NOT EXISTS watchman_goals (
     checkin_digest  TEXT NOT NULL DEFAULT '',  -- SHA-256 of what the last check-in read (00279); '' = none yet
     checkin_pr_seen TEXT NOT NULL DEFAULT '',  -- JSON {session id: "state|CI|review decision|comment count"}, the last PR line read of each armed session (00279)
     start_done_at   TEXT NOT NULL DEFAULT '',  -- when the start turn (the first check-in) had its reply (00280); '' = still ahead: that turn may write the goal and the criteria once
+    start_wrote_at  TEXT NOT NULL DEFAULT '',  -- when a start turn rewrote the goal (00280); '' = none did; no owner write clears it: that rewrite happens once
     start_tasks_state TEXT NOT NULL DEFAULT '' CHECK (start_tasks_state IN ('','reminded','closed')) -- a goal without tasks after the start turn: '' = not looked at, reminded = the sessions were asked once, closed = settled
 );
 

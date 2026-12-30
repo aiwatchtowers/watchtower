@@ -37,6 +37,10 @@ func HandedOverText(goal int64) string {
 		"Create a target under target #%[1]d for every task that is not on the board.", goal)
 }
 
+// HandoverMessage is the line the hand-over sends to a session's agent. The
+// start turn and the stall watch find its row by this text.
+func HandoverMessage(goal int64) string { return sessionfeed.WatchmanPrefix + HandedOverText(goal) }
+
 // handoverLine is the hand-over's line in the goal chat; title is the
 // session's, already through noteText.
 func handoverLine(title string, criteria int) string {
@@ -70,7 +74,7 @@ func (deps Deps) tellSession(ctx context.Context, workbench, sessionID, goal int
 		WorkbenchID:  workbench,
 		ToSessionID:  sql.NullInt64{Int64: sessionID, Valid: true},
 		Kind:         sessionmsg.KindMessage,
-		Text:         sessionfeed.WatchmanPrefix + HandedOverText(goal),
+		Text:         HandoverMessage(goal),
 		GoalTargetID: sql.NullInt64{Int64: goal, Valid: true},
 		GoalArmed:    true,
 	})

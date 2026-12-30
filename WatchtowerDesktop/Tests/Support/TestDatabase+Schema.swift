@@ -3079,6 +3079,7 @@ CREATE TABLE IF NOT EXISTS "watchman_goals" (
     checkin_digest  TEXT NOT NULL DEFAULT '',
     checkin_pr_seen TEXT NOT NULL DEFAULT '',
     start_done_at   TEXT NOT NULL DEFAULT '',
+    start_wrote_at  TEXT NOT NULL DEFAULT '',
     start_tasks_state TEXT NOT NULL DEFAULT '' CHECK (start_tasks_state IN ('','reminded','closed'))
 );
 CREATE TABLE IF NOT EXISTS "watchman_criterion_events" (

@@ -279,9 +279,10 @@ func Set(ctx context.Context, d *db.DB, r SetRequest) (Goal, error) {
 // when the stored revision is not r.Revision, else the refusals of
 // normalize. A criterion whose text is unchanged keeps its row and verdict;
 // any other starts open with an owner_edit event (watchman_start for the
-// start turn's rewrite). Every write bumps the
-// revision, clears reached_at and makes the judge due; the owner's own write
-// gets its run even when the day's runs are used up.
+// start turn's rewrite, which also leaves start_wrote_at, so it is the only one:
+// no other write clears that mark). Every write bumps the revision, clears
+// reached_at and makes the judge due; the owner's own write gets its run even
+// when the day's runs are used up.
 func SetTx(tx *sql.Tx, r SetRequest, now time.Time) (Goal, error) {
 	goal, criteria, err := normalize(r.Goal, r.Criteria)
 	if err != nil {
@@ -338,12 +339,17 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 	if err := atRevision(tx, r.TargetID, r.Revision); err != nil {
 		return err
 	}
+	wrote := ""
+	if r.StartTurn {
+		wrote = stamp(now)
+	}
 	// A new row carries on above a cleared goal's revision (ClearTx).
-	_, err := tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, revision) VALUES (?1, ?2, ?3, ?4,
+	_, err := tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, start_wrote_at, revision) VALUES (?1, ?2, ?3, ?4, ?5,
 			1 + COALESCE((SELECT revision FROM watchman_cleared_goals WHERE target_id = ?1), 0))
 		ON CONFLICT(target_id) DO UPDATE SET goal = excluded.goal, updated_at = excluded.updated_at,
-			updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL`,
-		r.TargetID, goal, stamp(now), r.By)
+			updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL,
+			start_wrote_at = CASE start_wrote_at WHEN '' THEN excluded.start_wrote_at ELSE start_wrote_at END`,
+		r.TargetID, goal, stamp(now), r.By, wrote)
 	if err != nil {
 		return fmt.Errorf("setting the goal of target %d: %w", r.TargetID, err)
 	}
@@ -351,7 +357,9 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 }
 
 // ClearTx takes the target's goal away (its criteria cascade; the events
-// are the daemon upkeep's to prune) while it is at revision, else ErrStale.
+// are the daemon upkeep's to prune) while it is at revision and no start turn
+// rewrote it, else ErrStale: a rewrite is a change since the hand-over, and its
+// mark (start_wrote_at) must not go with the row.
 // The revision is kept, so a goal set again starts above it. The goal's chat
 // and its queued drafts go too, as trigger targets_watchman_chat_ad drops
 // them with the target: one conversation per goal. The goal's chat is one
@@ -365,7 +373,8 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 // chatstore).
 func ClearTx(ctx context.Context, tx *sql.Tx, targetID int64, revision int) (convs []int64, err error) {
 	var updated string
-	err = tx.QueryRowContext(ctx, `DELETE FROM watchman_goals WHERE target_id = ? AND revision = ? RETURNING updated_at`,
+	err = tx.QueryRowContext(ctx, `DELETE FROM watchman_goals WHERE target_id = ? AND revision = ? AND start_wrote_at = ''
+		RETURNING updated_at`,
 		targetID, revision).Scan(&updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrStale
