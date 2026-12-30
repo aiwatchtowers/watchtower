@@ -12,8 +12,9 @@ import (
 )
 
 // BenchmarkInboxFeedBuild builds the feed over the gate fixture (2 000
-// outputs, 200 approvals, 500 open items, 30 folders) with no options. The
-// speed gate itself (≤ 100 ms median) is checked over the socket.
+// outputs, 200 approvals, 500 open items, 30 folders) and what the short
+// brief reads (feedtest.SeedBrief), with no options. The speed gate itself
+// (≤ 100 ms median) is checked over the socket.
 func BenchmarkInboxFeedBuild(b *testing.B) {
 	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 	d, err := db.Open(filepath.Join(b.TempDir(), "watchtower.db"))
@@ -22,6 +23,9 @@ func BenchmarkInboxFeedBuild(b *testing.B) {
 	}
 	b.Cleanup(func() { _ = d.Close() })
 	if err := feedtest.SeedGate(d, now); err != nil {
+		b.Fatal(err)
+	}
+	if err := feedtest.SeedBrief(d, now); err != nil {
 		b.Fatal(err)
 	}
 	ctx := context.Background()
