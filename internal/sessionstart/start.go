@@ -319,9 +319,15 @@ func fallbackHome(ctx context.Context, q *db.DB, wb int64, f db.WorkbenchFolder)
 	return err == nil && home == f.ID
 }
 
-// onDisk refuses a folder that is not on disk any more (folder_missing).
+// onDisk refuses a folder that is not on disk any more, or is no folder
+// (folder_missing). One that could not be read (permissions, I/O) is an
+// ordinary error: it may well be there.
 func (w workbenchRow) onDisk() error {
-	if info, err := os.Stat(w.folder); err != nil || !info.IsDir() {
+	info, err := os.Stat(w.folder)
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		return fmt.Errorf("reading the folder of %s: %w", w.bench.Name, err)
+	}
+	if err != nil || !info.IsDir() {
 		return &workbenchfolders.Refusal{Code: CodeFolderMissing, Folder: &w.bench,
 			Detail: fmt.Sprintf("%s is not at %s any more. Locate it or remove it from the bench.", w.bench.Name, w.folder)}
 	}
@@ -602,7 +608,12 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 	// with folder_missing; re-pointed by Locate, the row follows it before
 	// its place is decided (one short autocommit UPDATE).
 	if err := st.wb.onDisk(); err != nil {
-		st.markFailed(ctx, err.Error())
+		reason := "the session's folder could not be read"
+		var refused *workbenchfolders.Refusal
+		if errors.As(err, &refused) {
+			reason = refused.Error()
+		}
+		st.markFailed(ctx, reason)
 		return err
 	}
 	if rowFolder != st.wb.folder {
@@ -877,6 +888,22 @@ func WithBriefTail(ctx context.Context, fn func() string) context.Context {
 // BriefTailOf is ctx's WithBriefTail; nil without one.
 func BriefTailOf(ctx context.Context) func() string {
 	fn, _ := ctx.Value(briefTailKey{}).(func() string)
+	return fn
+}
+
+type launchCheckKey struct{}
+
+// WithLaunchCheck gives the start under ctx a last look at its new session: fn
+// is asked with the session's id right before the host launches its agent, after
+// WithHandOver's fn and everything slow. fn's error starts no agent: the row is
+// left failed and holds no prompt.
+func WithLaunchCheck(ctx context.Context, fn func(ctx context.Context, sessionID int64) error) context.Context {
+	return context.WithValue(ctx, launchCheckKey{}, fn)
+}
+
+// LaunchCheckOf is ctx's WithLaunchCheck; nil without one.
+func LaunchCheckOf(ctx context.Context) func(ctx context.Context, sessionID int64) error {
+	fn, _ := ctx.Value(launchCheckKey{}).(func(ctx context.Context, sessionID int64) error)
 	return fn
 }
 
@@ -1742,6 +1769,15 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 		d.beforeHost(row)
 	}
 	spec = spec.WithConfigFile(d.ConfigPath)
+	if check := LaunchCheckOf(ctx); check != nil {
+		if err := check(ctx, row); err != nil {
+			if run.held {
+				run.held = d.keepsPrompt(ctx, row, *text, before)
+			}
+			failed(LaunchCheckFailedReason)
+			return run, fmt.Errorf("session %d did not launch: %w", row, err)
+		}
+	}
 	_, err = c.Launch(ctx, sessionhost.LaunchReq{
 		Row: row, Run: run.id, Executable: spec.Executable, Args: spec.Args,
 		Env: slices.Concat(baseEnv(spec.Executable), d.Env, spec.Env), Cwd: spec.Dir, Cols: launchCols, Rows: launchRows,

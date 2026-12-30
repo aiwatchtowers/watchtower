@@ -8,6 +8,7 @@ import (
 
 	"watchtower/internal/logredact"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmanact"
 )
 
 // worded is an error with the words a result line says in its place: a line
@@ -47,6 +48,10 @@ func lineWords(err error) string {
 	var refused *tools.ValidationError
 	if errors.As(err, &refused) {
 		return refused.Msg
+	}
+	var held watchmanact.CheckinRefusal
+	if errors.As(err, &held) {
+		return held.Error()
 	}
 	return "it failed; the log has the error"
 }

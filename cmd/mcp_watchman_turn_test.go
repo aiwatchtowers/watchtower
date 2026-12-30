@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
+	"watchtower/internal/workbenchfiles"
 )
 
 // newWatchmanTurnFx is orchestratorFx on a Watchman goal chat: a target on
@@ -514,8 +515,20 @@ func (fx *checkinCmdFx) turn(t *testing.T, turn, origin string) tools.Binding {
 	t.Helper()
 	if fx.endTurn != nil {
 		fx.endTurn()
+		fx.endTurn = nil
 	}
 	fx.turnWith(t, turn, "user", db.OrchestratorTurnAccess{Origin: origin})
+	return fx.rerun(t, turn)
+}
+
+// rerun is the binding of a turn already written, running again in a new
+// process.
+func (fx *checkinCmdFx) rerun(t *testing.T, turn string) tools.Binding {
+	t.Helper()
+	if fx.endTurn != nil {
+		fx.endTurn()
+		fx.endTurn = nil
+	}
 	unlock := fx.holdLock(t, fx.conv)
 	lockPath, err := chatstore.TurnLockPathFor(fx.dbPath, fx.conv)
 	require.NoError(t, err)
@@ -608,6 +621,31 @@ func queuedLines(t *testing.T, fx *checkinCmdFx, session, _ int64) int {
 	return fx.count(t, `SELECT COUNT(*) FROM session_messages WHERE to_session_id = ?`, session)
 }
 
+// TestCheckin_CreateTargetsRerunCreatesOnce: a check-in's turn dies after its
+// create_targets and before the reply. The rerun of the slot has the same turn
+// id: it is told what was created, and the board holds one set.
+func TestCheckin_CreateTargetsRerunCreatesOnce(t *testing.T) {
+	fx := newCheckinCmdFx(t)
+	fx.session(t, true)
+	for _, tool := range orchestrator.BoardTools([]*tools.Tool{
+		tools.NewCreateTargets(workbenchfiles.New(t.TempDir()), func() string { return "" }, nil),
+	}) {
+		require.NoError(t, fx.reg.Register(tool))
+	}
+	args := json.RawMessage(`{"items":[{"key":"a","text":"Add the export"},{"text":"Test the export","parent_key":"a"}],"reason":"the plan has them"}`)
+	const slot = "checkin-1-20261229T090000Z"
+	rc, err := fx.reg.Propose(context.Background(), "create_targets", args, fx.turn(t, slot, orchestrator.OriginWatchman))
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, "%s", rc.Error)
+	created := fx.count(t, `SELECT id FROM targets WHERE text = 'Add the export' AND parent_id = ?`, fx.target)
+
+	_, err = fx.reg.Propose(context.Background(), "create_targets", args, fx.rerun(t, slot))
+	require.ErrorContains(t, err, "already done in this check-in")
+	require.ErrorContains(t, err, `"target_id":`+strconv.Itoa(created))
+	assert.Equal(t, 2, fx.count(t, `SELECT COUNT(*) FROM targets WHERE text LIKE '%the export'`))
+	assert.Equal(t, 1, fx.count(t, `SELECT COUNT(*) FROM agent_actions WHERE tool = 'create_targets'`))
+}
+
 // TestCheckin_BoundsReachTheBinding: the MCP child of a check-in's turn gets
 // the check-in's budget, cards and read gate; the owner's turn gets none.
 func TestCheckin_BoundsReachTheBinding(t *testing.T) {
@@ -623,12 +661,12 @@ func TestCheckin_BoundsReachTheBinding(t *testing.T) {
 	assert.True(t, checkin.CardOnly("watchman_goal_set"))
 	assert.False(t, checkin.CardOnly("message_session"))
 	assert.False(t, checkin.AskOnly)
-	assert.True(t, checkin.CardOnly("create_targets"))
+	assert.False(t, checkin.CardOnly("create_targets"))
 	assert.NotNil(t, checkin.AdmitTx)
 
 	for range orchestrator.CheckinBudget {
 		_, err := fx.d.InsertAgentAction(db.AgentAction{Tool: "message_session", Surface: tools.SurfaceWatchman,
-			TurnID: "c1", ArgsJSON: `{}`, Status: "applied"})
+			ConversationID: checkin.ConversationID, TurnID: "c1", ArgsJSON: `{}`, Status: "applied"})
 		require.NoError(t, err)
 	}
 	_, err := fx.reg.Propose(context.Background(), "message_session", line, checkin)
@@ -640,6 +678,33 @@ func TestCheckin_BoundsReachTheBinding(t *testing.T) {
 	assert.Nil(t, owner.ReadGate)
 	assert.False(t, owner.Unattended)
 	assert.Nil(t, owner.AdmitTx)
+}
+
+// TestCheckin_RerunActsOncePerSubject: a second MCP child of one check-in slot
+// repeats a write in other words: refused, the session gets one line. The
+// owner's turn repeats it freely.
+func TestCheckin_RerunActsOncePerSubject(t *testing.T) {
+	fx := newCheckinCmdFx(t)
+	armed, _ := fx.session(t, true)
+	send := func(b tools.Binding, text string) (tools.Receipt, error) {
+		raw, err := json.Marshal(map[string]any{"session_id": armed, "text": text, "reason": "unblocks"})
+		require.NoError(t, err)
+		return fx.reg.Propose(context.Background(), "message_session", raw, b)
+	}
+	rc, err := send(fx.turn(t, "checkin-5-1700000000", orchestrator.OriginWatchman), "run the billing tests")
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	_, err = send(fx.watchmanBinding(t, fx.target, "checkin-5-1700000000"), "please check billing again")
+	require.ErrorContains(t, err, "already done in this check-in")
+	assert.Equal(t, 1, queuedLines(t, fx, armed, 0))
+
+	owner := fx.turn(t, "t2", orchestrator.OriginMac)
+	for range 2 {
+		rc, err = send(owner, "run the billing tests")
+		require.NoError(t, err)
+		require.Equal(t, "applied", rc.Status, rc.Error)
+	}
+	assert.Equal(t, 3, queuedLines(t, fx, armed, 0))
 }
 
 // TestCheckin_EndedTurnWritesNothing: an MCP child that outlives its check-in

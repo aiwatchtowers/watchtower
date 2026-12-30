@@ -101,6 +101,40 @@ func TestLaunch_CoveredPromptWaits(t *testing.T) {
 		assert.Empty(t, w.heldPrompt(res.SessionID))
 		assert.Equal(t, HandOverFailedReason, w.row(res.SessionID).agentError)
 	})
+	// A Take back after the hand-over is seen by the last look: no agent, no
+	// prompt for a later run, and the owner's line waits for the next session.
+	t.Run("the launch check refuses", func(t *testing.T) {
+		w := newWorld(t)
+		tid := w.target("Ship it")
+		const did = "The owner did it: Sign in."
+		require.NoError(t, w.db.WithTx(func(tx *sql.Tx) error { return w.db.AddWatchmanLineTx(tx, 0, tid, did, time.Now()) }))
+		refused := errors.New("taken back")
+		ctx := WithHandOver(context.Background(), func(_ context.Context, id int64) error {
+			_, err := w.db.ArmWatchman(db.WatchmanArming{Scope: "session", RefID: id, ArmedAt: time.Now(), ArmedBy: "cli"})
+			return err
+		})
+		ctx = WithLaunchCheck(ctx, func(_ context.Context, id int64) error {
+			assert.Contains(t, w.heldPrompt(id), did, "asked after everything else")
+			assert.Empty(t, w.list(), "before the host launches")
+			return refused
+		})
+		res, err := Start(ctx, w.preparedDeps(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+		require.ErrorIs(t, err, refused)
+		assert.Empty(t, w.list(), "the agent started")
+		assert.Empty(t, w.heldPrompt(res.SessionID))
+		assert.Equal(t, LaunchCheckFailedReason, w.row(res.SessionID).agentError)
+		var waits bool
+		require.NoError(t, w.db.QueryRow(`SELECT delivered_at IS NULL FROM watchman_lines`).Scan(&waits))
+		assert.True(t, waits)
+	})
+	t.Run("the launch check passes", func(t *testing.T) {
+		w := newWorld(t)
+		tid := w.target("Ship it")
+		ctx := WithLaunchCheck(context.Background(), func(context.Context, int64) error { return nil })
+		res, err := Start(ctx, w.preparedDeps(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+		require.NoError(t, err)
+		w.launched(res.SessionID)
+	})
 	t.Run("cannot be stored", func(t *testing.T) {
 		w := newWorld(t)
 		_, err := w.db.Exec(`CREATE TRIGGER full BEFORE UPDATE OF held_prompt ON terminal_sessions

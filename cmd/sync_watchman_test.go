@@ -25,11 +25,15 @@ type fakeWatchmanPort struct {
 	watchman bool
 	handOver func(context.Context, int64) error
 	tail     func() string
+	check    func(context.Context, int64) error
 }
 
 func (f *fakeWatchmanPort) Start(ctx context.Context, r handlers.StartRequest) (handlers.StartResult, error) {
 	f.req, f.watchman, f.handOver = r, sessionstart.IsWatchmanStart(ctx), sessionstart.HandOverOf(ctx)
-	f.tail = sessionstart.BriefTailOf(ctx)
+	f.tail, f.check = sessionstart.BriefTailOf(ctx), sessionstart.LaunchCheckOf(ctx)
+	if errors.Is(f.startErr, sessionstart.ErrAlreadyLaunched) { // the row is there
+		return handlers.StartResult{SessionID: 42}, f.startErr
+	}
 	if f.startErr != nil {
 		return handlers.StartResult{}, f.startErr
 	}
@@ -96,6 +100,24 @@ func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
 	require.NoError(t, port.handOver(context.Background(), 42))
 	assert.EqualValues(t, 42, handed)
 	assert.True(t, port.watchman)
+	assert.Nil(t, port.check)
+
+	refused := errors.New("taken back")
+	_, err = startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9,
+		BeforeLaunch: func(context.Context, int64) error { return refused }})
+	require.NoError(t, err)
+	require.NotNil(t, port.check, "the start looks again before its launch")
+	assert.Equal(t, refused, port.check(context.Background(), 42))
+}
+
+// Another client's launch of the new row is told in the twin's words, with the
+// row it runs on.
+func TestWatchmanStarts_StartInMapsAlreadyLaunched(t *testing.T) {
+	port := &fakeWatchmanPort{startErr: fmt.Errorf("session 42: %w", sessionstart.ErrAlreadyLaunched)}
+	_, _, startIn := watchmanStarts(port)
+	id, err := startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9})
+	require.ErrorIs(t, err, watchmanact.ErrAlreadyRuns)
+	assert.EqualValues(t, 42, id)
 }
 
 // The parent's move is told to the twin in its own words, so the claim goes and

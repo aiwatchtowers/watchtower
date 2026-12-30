@@ -26,6 +26,7 @@ import (
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 	"watchtower/internal/workbenchfiles"
+	"watchtower/internal/workbenchfolders"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -57,12 +58,19 @@ func (fx *checkinFx) checkin() tools.Binding {
 	a := ParseAccess(OriginWatchman, "")
 	b := fx.goalBinding()
 	b.TurnID = checkinTurn
-	b.TurnGate = CheckinGate(a, fx.d, checkinTurn)
-	b.AdmitTx = CheckinAdmit(checkinTurn)
+	b.TurnGate = CheckinGate(a, fx.d, fx.conv, checkinTurn)
+	b.AdmitTx = CheckinAdmit(fx.conv, checkinTurn)
 	b.CardOnly, b.ReadGate = CheckinCardOnly(a), CheckinReadGate(a)
 	b.Unattended = true
 	b.TurnRunning = func() error { return nil }
 	return b
+}
+
+// ageStarts puts every start Watchman made outside the 10 minutes in which a
+// session or a failed target is not started again.
+func (fx *checkinFx) ageStarts() {
+	fx.t.Helper()
+	exec(fx.t, fx.d, `UPDATE watchman_starts SET started_at = ?`, stamp(time.Now().Add(-time.Hour)))
 }
 
 func (fx *checkinFx) propose(ctx context.Context, tool string, args map[string]any) (tools.Receipt, error) {
@@ -72,6 +80,13 @@ func (fx *checkinFx) propose(ctx context.Context, tool string, args map[string]a
 		return tools.Receipt{}, err
 	}
 	return fx.reg.Propose(ctx, tool, raw, fx.checkin())
+}
+
+// nextSlot makes the writes so far an earlier check-in's: the next propose is
+// a later slot's.
+func (fx *checkinFx) nextSlot() {
+	fx.t.Helper()
+	exec(fx.t, fx.d, `UPDATE agent_actions SET turn_id = 'earlier' WHERE turn_id = ?`, checkinTurn)
 }
 
 // refused asserts the check-in's call is refused with msg in it and leaves no
@@ -166,10 +181,24 @@ func TestCheckin_EleventhCallRefused(t *testing.T) {
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages`))
 }
 
+// TestCheckinLimits_UnreadableRowsRefuse: the turn's rows cannot be read: the
+// gate refuses, and so does the insert's own check of a call that passed it.
+func TestCheckinLimits_UnreadableRowsRefuse(t *testing.T) {
+	const unread = "listing agent actions of turn " + checkinTurn
+	fx := newCheckinFx(t)
+	exec(t, fx.d, `ALTER TABLE agent_actions RENAME TO agent_actions_gone`)
+	args := json.RawMessage(fmt.Sprintf(`{"session_id":%d}`, fx.in))
+	require.ErrorContains(t, CheckinGate(ParseAccess(OriginWatchman, ""), fx.d, fx.conv, checkinTurn)("stop_session", args), unread)
+	tx, err := fx.d.Begin()
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	require.ErrorContains(t, CheckinAdmit(fx.conv, checkinTurn)(tx, 1, "stop_session", args), unread)
+}
+
 // TestCheckinGate_FailsClosed: a budget that cannot be read refuses.
 func TestCheckinGate_FailsClosed(t *testing.T) {
 	fx := newCheckinFx(t)
-	gate := CheckinGate(ParseAccess(OriginWatchman, ""), fx.d, checkinTurn)
+	gate := CheckinGate(ParseAccess(OriginWatchman, ""), fx.d, fx.conv, checkinTurn)
 	require.NoError(t, gate("stop_session", nil))
 	require.ErrorIs(t, gate("send_slack_message", nil), ErrCheckinNotAllowed)
 	exec(t, fx.d, `ALTER TABLE agent_actions RENAME TO agent_actions_gone`)
@@ -197,7 +226,7 @@ func TestCheckin_BudgetHoldsForParallelCalls(t *testing.T) {
 	passed.Add(2)
 	call := func(reg *tools.Registry, d *db.DB, text string) (tools.Receipt, error) {
 		b := fx.checkin()
-		gate := CheckinGate(ParseAccess(OriginWatchman, ""), d, checkinTurn)
+		gate := CheckinGate(ParseAccess(OriginWatchman, ""), d, fx.conv, checkinTurn)
 		b.TurnGate = func(tool string, args json.RawMessage) error {
 			err := gate(tool, args)
 			passed.Done()
@@ -232,36 +261,341 @@ func TestCheckin_BudgetHoldsForParallelCalls(t *testing.T) {
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages`))
 }
 
-// TestCheckin_BoardWritesAreCards: until the board tools check what is handed
-// to Watchman, a check-in's targets wait for the owner whatever his trust in
-// them; his own turn writes at once.
-func TestCheckin_BoardWritesAreCards(t *testing.T) {
+// slotCall is a call of the check-in slot turn by an MCP child of its own
+// (registry reg over d).
+func (fx *checkinFx) slotCall(reg *tools.Registry, d *db.DB, turn, tool string, args map[string]any) (tools.Receipt, error) {
+	fx.t.Helper()
+	args["reason"] = "the check-in found it"
+	raw, err := json.Marshal(args)
+	require.NoError(fx.t, err)
+	b := fx.checkin()
+	b.TurnID = turn
+	b.TurnGate = CheckinGate(ParseAccess(OriginWatchman, ""), d, fx.conv, turn)
+	b.AdmitTx = CheckinAdmit(fx.conv, turn)
+	return reg.Propose(context.Background(), tool, raw, b)
+}
+
+// alreadyDone asserts the refusal of a call the check-in has made, with want
+// of the first call in it.
+func alreadyDone(t *testing.T, err error, want string) {
+	t.Helper()
+	var verr *tools.ValidationError
+	require.ErrorAs(t, err, &verr)
+	assert.Contains(t, verr.Msg, "already done in this check-in: ")
+	assert.Contains(t, verr.Msg, want)
+}
+
+// TestCheckinGate_RerunWithOtherTextActsOnce: the child of a slot is killed
+// after its writes; the slot's rerun, a new model run in a new process, words
+// them otherwise: each is refused with the stored result, nothing is sent,
+// started or posted twice.
+func TestCheckinGate_RerunWithOtherTextActsOnce(t *testing.T) {
+	const slot = "checkin-5-1700000000"
 	fx := newCheckinFx(t)
+	arm(t, fx.d, "target", fx.goal)
+	child := func() (*tools.Registry, *db.DB) {
+		d, err := db.Open(fx.file)
+		require.NoError(t, err)
+		t.Cleanup(func() { d.Close() })
+		deps := (&fakeSessions{d: d, runs: fx.fake.runs, launch: fx.fake.launch, workspace: fx.fake.workspace}).deps()
+		start := deps.StartTarget
+		deps.StartTarget = func(ctx context.Context, wb, target int64, runs func() error) (int64, error) {
+			now := time.Now()
+			_, ok, err := d.ClaimWatchmanStart(ctx, db.WatchmanStart{TargetID: target, Cause: "drive", StartedAt: now}, 30, now.Add(-time.Hour))
+			require.NoError(t, err)
+			require.True(t, ok)
+			return start(ctx, wb, target, runs)
+		}
+		reg := tools.New(d)
+		for _, tl := range append(WriteTools(deps), GoalTools(deps)...) {
+			require.NoError(t, reg.Register(tl))
+		}
+		return reg, d
+	}
+	channel := fmt.Sprintf("target:%d", fx.goal)
+	calls := func(text string) map[string]map[string]any {
+		return map[string]map[string]any{
+			"message_session":       {"session_id": fx.in, "text": text},
+			"start_project_session": {"target_id": fx.goal},
+			"watchman_channel_post": {"channel": channel, "text": text},
+		}
+	}
+
+	reg, d := child()
+	stored := map[string]string{}
+	for tool, args := range calls("run the billing tests") {
+		rc, err := fx.slotCall(reg, d, slot, tool, args)
+		appliedOn(t, rc, err, tool)
+		stored[tool] = fx.action(rc.ActionID).ResultJSON
+		require.NotEmpty(t, stored[tool])
+	}
+	require.NoError(t, d.Close(), "the child is killed before its reply")
+
+	reg, d = child()
+	again := calls("please check billing once more")
+	again["watchman_channel_post"]["channel"] = fmt.Sprintf(" target:0%d ", fx.goal)
+	for tool, args := range again {
+		_, err := fx.slotCall(reg, d, slot, tool, args)
+		alreadyDone(t, err, stored[tool])
+	}
+	for _, table := range []string{"session_messages", "watchman_starts", "channel_posts"} {
+		assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM `+table), table)
+	}
+	assert.Equal(t, 3, fx.count(`SELECT COUNT(*) FROM agent_actions`), "a refusal writes no row")
+
+	rc, err := fx.slotCall(reg, d, "checkin-5-1700001800", "message_session", calls("run the billing tests")["message_session"])
+	appliedOn(t, rc, err, "the next slot")
+}
+
+// TestCheckinGate_SecondSubjectPasses: the rule is per tool and subject.
+func TestCheckinGate_SecondSubjectPasses(t *testing.T) {
+	fx := newCheckinFx(t)
+	arm(t, fx.d, "session", fx.idle)
+	line := func(id int64) map[string]any {
+		return map[string]any{"session_id": id, "text": "run the billing tests"}
+	}
+	rc, err := fx.propose(context.Background(), "message_session", line(fx.in))
+	appliedOn(t, rc, err, "the first")
+	fx.refused(t, "message_session", line(fx.in), "already done in this check-in")
+	rc, err = fx.propose(context.Background(), "message_session", line(fx.idle))
+	appliedOn(t, rc, err, "another session")
+	rc, err = fx.propose(context.Background(), "stop_session", map[string]any{"session_id": fx.in})
+	appliedOn(t, rc, err, "another tool")
+}
+
+// TestCheckinGate_FailedCallMayRepeat: a failed or rejected write does not
+// block its repeat; one that ran or runs does (one that did not run:
+// TestCheckinGate_NotRunIsNotCalledDone).
+func TestCheckinGate_FailedCallMayRepeat(t *testing.T) {
+	stop := map[string]any{"session_id": int64(0)}
+	for status, refusal := range map[string]string{
+		"failed": "", "rejected": "", "applied": "already done in this check-in: applied",
+		"executing": "not repeated in this check-in: the first call started and its result is not known; do not report it as done",
+	} {
+		t.Run(status, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			stop["session_id"] = fx.in
+			id := newAction(t, fx.d, fx.conv, fx.wb, "stop_session", checkinTurn, time.Now())
+			exec(t, fx.d, `UPDATE agent_actions SET status = ?, args_json = ? WHERE id = ?`, status, fmt.Sprintf(`{"session_id":%d}`, fx.in), id)
+			if refusal != "" {
+				fx.refused(t, "stop_session", stop, refusal)
+				assert.Empty(t, fx.fake.stops)
+				return
+			}
+			rc, err := fx.propose(context.Background(), "stop_session", stop)
+			appliedOn(t, rc, err, "a repeat")
+		})
+	}
+}
+
+// TestCheckinGate_NotRunIsNotCalledDone: a write that did not run still takes
+// its subject for the slot, but its repeat is not told it was done: one whose
+// child ended while it waited for the apply lock stays approved, and a card
+// waits for the owner.
+func TestCheckinGate_NotRunIsNotCalledDone(t *testing.T) {
+	call := func(fx *checkinFx, reg *tools.Registry) (tools.Receipt, error) {
+		return reg.Propose(context.Background(), "stop_session", json.RawMessage(fmt.Sprintf(`{"session_id":%d,"reason":"r"}`, fx.in)), fx.checkin())
+	}
+	repeat := func(t *testing.T, fx *checkinFx, status, want string) {
+		t.Helper()
+		require.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM agent_actions WHERE status = ?`, status))
+		_, err := call(fx, fx.reg)
+		var verr *tools.ValidationError
+		require.ErrorAs(t, err, &verr)
+		assert.Equal(t, want, verr.Msg)
+		assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM agent_actions`), "no second row")
+		assert.Empty(t, fx.fake.stops)
+	}
+	t.Run("approved, never claimed", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		reg := tools.New(fx.d)
+		tl := fx.writeTool("stop_session")
+		tl.ApplyLock = func(context.Context, *db.DB, *db.AgentAction) (func(), error) {
+			return nil, errors.New("the apply lock was not taken")
+		}
+		require.NoError(t, reg.Register(tl))
+		_, _ = call(fx, reg)
+		repeat(t, fx, "approved", "not run in this check-in: it was approved but has not run; do not report it as done")
+	})
+	t.Run("pending card", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		require.NoError(t, fx.reg.SetTrust("stop_session", tools.SurfaceWatchman, tools.TrustAsk))
+		rc, err := call(fx, fx.reg)
+		require.NoError(t, err)
+		require.Equal(t, "pending", rc.Status)
+		repeat(t, fx, "pending", "not run in this check-in: it waits for the owner's Approve; do not report it as done")
+	})
+}
+
+// TestCheckinGate_ExecutingIsNotRunTwice: the child died inside a write, so
+// whether it landed is not known: the settle fails the row, and the rerun is
+// refused all the same.
+func TestCheckinGate_ExecutingIsNotRunTwice(t *testing.T) {
+	fx := newCheckinFx(t)
+	id := fx.goalExecuting(fx.conv, fx.goal, "stop_session", fmt.Sprintf(`{"session_id":%d}`, fx.in))
+	exec(t, fx.d, `UPDATE agent_actions SET turn_id = ? WHERE id = ?`, checkinTurn, id)
+	n, err := SettleInterrupted(context.Background(), fx.d, filepath.Dir(fx.file))
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, "failed", fx.action(id).Status)
+	fx.refused(t, "stop_session", map[string]any{"session_id": fx.in},
+		"not repeated in this check-in: the first call started and its result is not known; do not report it as done")
+	assert.Empty(t, fx.fake.stops)
+}
+
+// TestCheckinGate_OwnerTurnUnbounded: the owner's own turn repeats a write.
+func TestCheckinGate_OwnerTurnUnbounded(t *testing.T) {
+	fx := newCheckinFx(t)
+	for range 2 {
+		rc, err := fx.callGoal(fx.reg, "message_session", map[string]any{"session_id": fx.in, "text": "run the billing tests"})
+		appliedOn(t, rc, err, "the owner's turn")
+	}
+	assert.Equal(t, 2, fx.count(`SELECT COUNT(*) FROM session_messages`))
+}
+
+// TestCheckinAdmit_OnePerSubject: a call that passed the gate before the first
+// one's row was there (two calls at once) is refused at its insert.
+func TestCheckinAdmit_OnePerSubject(t *testing.T) {
+	fx := newCheckinFx(t)
+	line := map[string]any{"session_id": fx.in, "text": "run the billing tests"}
+	rc, err := fx.propose(context.Background(), "message_session", line)
+	appliedOn(t, rc, err, "the first")
+	b := fx.checkin()
+	b.TurnGate = func(string, json.RawMessage) error { return nil }
+	raw, err := json.Marshal(line)
+	require.NoError(t, err)
+	_, err = fx.reg.Propose(context.Background(), "message_session", raw, b)
+	alreadyDone(t, err, fx.action(rc.ActionID).ResultJSON)
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM agent_actions`))
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages`))
+}
+
+// TestCheckinSubject: every write a check-in may make has a subject, so none
+// is left outside the rule.
+func TestCheckinSubject(t *testing.T) {
+	args := json.RawMessage(`{"session_id":7,"target_id":9,"ask_id":4,"channel":" target:05 ","text":"x"}`)
+	want := map[string]string{
+		"message_session": "session:7", "watchman_agent_line": "session:7", "restart_session": "session:7",
+		"stop_session": "session:7", "close_session": "session:7",
+		"start_project_session": "target:9", "update_target": "target:9",
+		"answer_ask": "ask:4", "watchman_channel_post": "channel:target:5",
+		"create_targets": "goal", "watchman_goal_set": "goal", "watchman_instruction_set": "goal",
+	}
+	got := map[string]string{}
+	for _, tool := range append(append([]string{}, CheckinActs...), CheckinCards...) {
+		got[tool] = CheckinSubject(tool, args)
+	}
+	assert.Equal(t, want, got)
+	assert.Empty(t, CheckinSubject("send_slack_message", args))
+}
+
+// boardTools registers the two board writes as cmd does.
+func (fx *checkinFx) boardTools(t *testing.T) {
+	t.Helper()
 	noSession := func() string { return "" }
-	for _, tl := range []*tools.Tool{
+	for _, tl := range BoardTools([]*tools.Tool{
 		tools.NewCreateTargets(workbenchfiles.New(t.TempDir()), noSession, nil),
 		tools.NewUpdateTarget(workbenchfiles.New(t.TempDir()), noSession),
-	} {
+	}) {
 		require.NoError(t, fx.reg.Register(tl))
-		require.NoError(t, fx.reg.SetTrust(tl.Name, tools.SurfaceWatchman, tools.TrustExecute))
 	}
-	board := fx.count(`SELECT COUNT(*) FROM targets`)
-	create := map[string]any{"items": []any{map[string]any{"text": "Write the billing docs"}}}
-	for tool, args := range map[string]map[string]any{
-		"create_targets": create,
-		"update_target":  {"target_id": fx.other, "status": "done"},
-	} {
-		rc, err := fx.propose(context.Background(), tool, args)
-		require.NoError(t, err, tool)
-		assert.Equal(t, "pending", rc.Status, tool)
-	}
-	assert.Equal(t, board, fx.count(`SELECT COUNT(*) FROM targets`))
-	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM targets WHERE id = ? AND status = 'done'`, fx.other))
+}
 
-	rc, err := fx.callGoal(fx.reg, "create_targets", create)
-	appliedOn(t, rc, err, "the owner's turn")
-	assert.False(t, CheckinCardOnly(Access{Origin: OriginMac})("create_targets"))
-	assert.False(t, CheckinCardOnly(ParseAccess(OriginWatchman, ""))("message_session"))
+func newTask(text string) map[string]any {
+	return map[string]any{"items": []any{map[string]any{"text": text}}}
+}
+
+// TestCheckin_BoardWritesActUnderTheGoal: a check-in's board writes run by the
+// seeded trust (00278), under its goal alone; none is a card.
+func TestCheckin_BoardWritesActUnderTheGoal(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.boardTools(t)
+	rc, err := fx.propose(context.Background(), "create_targets", newTask("Write the billing docs"))
+	appliedOn(t, rc, err, "a task under the goal")
+	var task int64
+	require.NoError(t, fx.d.QueryRow(`SELECT id FROM targets WHERE text = 'Write the billing docs' AND parent_id = ?`, fx.goal).Scan(&task))
+	rc, err = fx.propose(context.Background(), "update_target", map[string]any{"target_id": task, "priority": "high"})
+	appliedOn(t, rc, err, "the task")
+	fx.refused(t, "update_target", map[string]any{"target_id": fx.other, "priority": "high"}, "is not under this goal")
+	assert.False(t, CheckinCardOnly(ParseAccess(OriginWatchman, ""))("create_targets"))
+}
+
+// TestCheckin_BoardWriteOncePerSlot: a check-in creates once and changes a task
+// once; the second call gets the first one's result, or that it is not known
+// when its process died during it. A refused or failed one may be repeated,
+// and the owner's turn is not held.
+func TestCheckin_BoardWriteOncePerSlot(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.boardTools(t)
+	newBoardTask := func(text string) int64 {
+		id := newTarget(t, fx.d, fx.wb, text, "todo")
+		exec(t, fx.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, fx.goal, id)
+		return id
+	}
+	one, two := newBoardTask("feature/one"), newBoardTask("feature/two")
+	set := func(target int64, priority string) map[string]any {
+		return map[string]any{"target_id": target, "priority": priority}
+	}
+	const again = "already done in this check-in: "
+
+	rc, err := fx.propose(context.Background(), "create_targets", newTask("Docs"))
+	appliedOn(t, rc, err, "the first")
+	stored := fx.action(rc.ActionID).ResultJSON
+	require.Contains(t, stored, `"target_id":`)
+	fx.refused(t, "create_targets", newTask("Docs"), again+"<<<"+fenceTag+" create_targets result id=")
+	fx.refused(t, "create_targets", newTask("Docs"), stored)
+	fx.refused(t, "create_targets", newTask("Docs, worded otherwise"), again)
+	rc, err = fx.propose(context.Background(), "update_target", set(one, "high"))
+	appliedOn(t, rc, err, "one")
+	fx.refused(t, "update_target", set(one, "low"), again)
+	rc, err = fx.propose(context.Background(), "update_target", set(two, "high"))
+	appliedOn(t, rc, err, "two")
+
+	row := func(status, msg string) {
+		exec(t, fx.d, `UPDATE agent_actions SET status = ?, error = ?, result_json = '' WHERE tool = 'create_targets' AND turn_id = ?`, status, msg, checkinTurn)
+	}
+	for status, refusal := range map[string]error{
+		"executing": errCheckinUnknown, "approved": errCheckinNotRun, "pending": errCheckinCardWaits,
+	} {
+		row(status, "")
+		fx.refused(t, "create_targets", newTask("Docs"), refusal.Error())
+	}
+	row("failed", InterruptedReason)
+	fx.refused(t, "create_targets", newTask("Docs"), errCheckinUnknown.Error())
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM targets WHERE text = 'Docs'`))
+
+	owner, err := fx.callGoal(fx.reg, "create_targets", newTask("The owner's"))
+	appliedOn(t, owner, err, "the owner's turn")
+	row("failed", "the disk is full")
+	rc, err = fx.propose(context.Background(), "create_targets", newTask("Docs again"))
+	appliedOn(t, rc, err, "after a failed one")
+}
+
+// TestBoardTools_ApplyLockOfTheGoalChat: a goal chat's board write waits for
+// the conversation's apply lock, so a settle never closes it while it runs; a
+// workbench session's write takes no lock.
+func TestBoardTools_ApplyLockOfTheGoalChat(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.boardTools(t)
+	for _, name := range []string{"create_targets", "update_target"} {
+		tl, ok := fx.reg.Get(name)
+		require.True(t, ok)
+		unlock, err := tl.ApplyLock(context.Background(), fx.d, &db.AgentAction{Surface: tools.SurfaceWatchman, ConversationID: fx.conv})
+		require.NoError(t, err)
+		id := fx.goalExecuting(fx.conv, fx.goal, name, `{}`)
+		n, err := SettleInterrupted(context.Background(), fx.d, filepath.Dir(fx.file))
+		require.NoError(t, err)
+		assert.Zero(t, n, "%s runs", name)
+
+		free, err := tl.ApplyLock(context.Background(), fx.d, &db.AgentAction{Surface: tools.WorkbenchSurface})
+		require.NoError(t, err, "a session's write waits for nothing")
+		free()
+		unlock()
+		n, err = SettleInterrupted(context.Background(), fx.d, filepath.Dir(fx.file))
+		require.NoError(t, err)
+		assert.Equal(t, 1, n)
+		assert.Equal(t, InterruptedReason, fx.action(id).Error)
+	}
 }
 
 // TestCheckin_TakenBackBeforeStop: the owner takes the session back after the
@@ -465,7 +799,154 @@ func TestCheckin_CloseRunChanged(t *testing.T) {
 			rc, err := fx.propose(context.Background(), "close_session", map[string]any{"session_id": fx.in})
 			require.NoError(t, err)
 			assert.Equal(t, "failed", rc.Status)
-			assert.Contains(t, rc.Error, "meanwhile")
+			assert.Contains(t, rc.Error, "it was restarted or stopped meanwhile")
+			assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt, "a refusal is no card")
+			assert.Empty(t, fx.fake.stops)
+			assert.Empty(t, fx.fake.closes)
+			mark, gone := fx.mark(fx.in)
+			assert.Empty(t, mark)
+			assert.False(t, gone)
+		})
+	}
+}
+
+// TestCheckin_RefusalIsNoCard: what a check-in is refused once its row exists
+// is the check-in's answer: the row is failed and dismissed. The owner's own
+// call refused the same way keeps its row as it was, with the same words.
+func TestCheckin_RefusalIsNoCard(t *testing.T) {
+	session := func(fx *checkinFx) map[string]any { return map[string]any{"session_id": fx.in} }
+	message := func(fx *checkinFx) map[string]any {
+		return map[string]any{"session_id": fx.in, "text": "run the billing tests"}
+	}
+	stopped := func(fx *checkinFx) { delete(fx.fake.runs, fx.in) }
+	restarted := func(fx *checkinFx) {
+		fx.fake.launch = map[int64]uint64{fx.in: 9}
+	}
+	gone := &workbenchfolders.Refusal{Code: workbenchfolders.CodeFolderRemoved, Detail: "the folder was removed."}
+	unguarded := &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Detail: "nothing checks this agent."}
+	for name, c := range map[string]struct {
+		tool string
+		set  func(fx *checkinFx)
+		args func(fx *checkinFx) map[string]any
+		want string
+	}{
+		"close, running sub-sessions": {"close_session", func(fx *checkinFx) {
+			child := newSession(t, fx.d, fx.wb, "billing-tests", fx.goal)
+			exec(t, fx.d, `UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, fx.in, child)
+			fx.running(child, 1)
+		}, session, "has running sub-sessions"},
+		"close, restarted at the stop": {"close_session", restarted, session, "nothing was cleaned: it was restarted meanwhile"},
+		"stop, not running":            {"stop_session", stopped, session, "is not running"},
+		"stop, restarted":              {"stop_session", restarted, session, "was restarted meanwhile; not stopped"},
+		"restart, restarted":           {"restart_session", restarted, session, "was restarted meanwhile; not stopped"},
+		"restart, its parent is being removed": {"restart_session", func(fx *checkinFx) {
+			parent := newSession(t, fx.d, fx.wb, "billing-lead", fx.goal)
+			exec(t, fx.d, `UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, fx.in)
+			_, err := fx.d.MarkTerminalDeleteRequested(context.Background(), parent, stamp(time.Now()))
+			require.NoError(t, err)
+		}, session, "is being removed; nothing was stopped"},
+		"restart, the folder is refused": {"restart_session", func(fx *checkinFx) { fx.fake.folderErr = gone }, session,
+			"nothing was stopped"},
+		"restart, the agent is refused": {"restart_session", func(fx *checkinFx) { fx.fake.agentErr = unguarded }, session,
+			"nothing was stopped"},
+		"message, not running": {"message_session", stopped, message, "is not running"},
+		"line, not running":    {"watchman_agent_line", stopped, message, "is not running"},
+		"answer, answered meanwhile": {"answer_ask", func(fx *checkinFx) {
+			fx.fake.probe = func(at string) {
+				if at == "answer" {
+					exec(t, fx.d, `UPDATE owner_asks SET status = 'answered', answer = '{"note":"mine"}', answered_at = ?`, stamp(time.Now()))
+				}
+			}
+		}, func(fx *checkinFx) map[string]any {
+			return map[string]any{"ask_id": newAsk(t, fx.d, fx.wb, fx.in, "Which?", "pick"), "answer": map[string]any{"note": "yes"}}
+		}, "was answered meanwhile; yours was not stored"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			args := c.args(fx)
+			c.set(fx)
+			rc, err := fx.propose(context.Background(), c.tool, args)
+			require.NoError(t, err)
+			require.Equal(t, "failed", rc.Status)
+			assert.Contains(t, rc.Error, c.want)
+			assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt, "a refusal is no card")
+			assert.Empty(t, fx.fake.stops)
+			assert.Empty(t, fx.fake.closes)
+			assert.Empty(t, fx.fake.startIns)
+			own := newCheckinFx(t)
+			args = c.args(own)
+			c.set(own)
+			rc2, err := own.callGoal(own.reg, c.tool, args)
+			require.NoError(t, err)
+			require.Equal(t, "failed", rc2.Status)
+			assert.Equal(t, rc.Error, rc2.Error, "the owner reads the same words")
+			assert.Empty(t, own.action(rc2.ActionID).DismissedAt, "his own refused call stays as it was")
+		})
+	}
+}
+
+// TestCheckin_FailureKeepsItsRow: what could not be read or done is no
+// refusal: its row waits for the owner.
+func TestCheckin_FailureKeepsItsRow(t *testing.T) {
+	for name, c := range map[string]struct {
+		tool string
+		set  func(f *fakeSessions)
+	}{
+		"stop, the host is lost":           {"stop_session", func(f *fakeSessions) { f.stopErr = errors.New("the host is closed") }},
+		"restart, the folder is not read":  {"restart_session", func(f *fakeSessions) { f.folderErr = errors.New("disk I/O error") }},
+		"restart, the agent check is lost": {"restart_session", func(f *fakeSessions) { f.agentErr = errors.New("disk I/O error") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			c.set(fx.fake)
+			rc, err := fx.propose(context.Background(), c.tool, map[string]any{"session_id": fx.in})
+			require.NoError(t, err)
+			require.Equal(t, "failed", rc.Status)
+			assert.Empty(t, fx.action(rc.ActionID).DismissedAt)
+			assert.Empty(t, fx.fake.stops)
+		})
+	}
+}
+
+// TestCheckin_CloseLookUnreadIsNoCard: a check-in's look at a session it would
+// close ends the same way whatever could not be read, before the stop or
+// before the cleanup of one that did not run: failed, dismissed, the reason on
+// the row, nothing touched.
+func TestCheckin_CloseLookUnreadIsNoCard(t *testing.T) {
+	for name, c := range map[string]struct {
+		look int // the CloseReady call the read fails at
+		host bool
+		want string
+	}{
+		"work, before the stop":     {1, false, "#%d was not stopped: "},
+		"host, before the stop":     {1, true, "#%d was not stopped: "},
+		"work, before the clean-up": {2, false, "#%d was not running and was not cleaned up: "},
+		"host, before the clean-up": {2, true, "#%d was not running and was not cleaned up: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			if c.look == 2 {
+				delete(fx.fake.runs, fx.in)
+			}
+			looks := 0
+			fx.fake.probe = func(at string) {
+				if at != "close_ready" {
+					return
+				}
+				if looks++; looks != c.look {
+					return
+				}
+				if c.host {
+					fx.fake.runErr = errors.New("the host is closed")
+				} else {
+					fx.fake.closeReadyErr = errors.New("git is busy")
+				}
+			}
+			rc, err := fx.propose(context.Background(), "close_session", map[string]any{"session_id": fx.in})
+			require.NoError(t, err)
+			require.Equal(t, "failed", rc.Status)
+			assert.Contains(t, rc.Error, fmt.Sprintf(c.want, fx.in))
+			assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt)
 			assert.Empty(t, fx.fake.stops)
 			assert.Empty(t, fx.fake.closes)
 			mark, gone := fx.mark(fx.in)
@@ -664,6 +1145,7 @@ func TestCheckin_CloseLosesTheSessionAfterItsStop(t *testing.T) {
 					assert.Equal(t, "failed", rc.Status)
 					assert.Contains(t, rc.Error, "was not running and was not cleaned up")
 					assert.Contains(t, rc.Error, why)
+					assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt, "a refusal is no card")
 					assert.Empty(t, fx.fake.stops)
 				}
 				assert.Empty(t, fx.fake.closes)
@@ -857,6 +1339,13 @@ func TestCheckin_RestartHandOverFails(t *testing.T) {
 			assert.True(t, armed)
 
 			exec(t, fx.d, `DROP TRIGGER keep_arming`)
+			fx.nextSlot()
+			rc, err = fx.propose(context.Background(), "restart_session", args())
+			require.NoError(t, err)
+			assert.Equal(t, "failed", rc.Status, "one restart of a session in 10 minutes")
+			require.Len(t, fx.fake.startIns, 1)
+
+			fx.ageStarts()
 			rc, err = fx.propose(context.Background(), "restart_session", args())
 			appliedOn(t, rc, err, "the failed replacement does not run")
 			assert.Equal(t, []int64{resultOf(t, rc).SessionID}, fx.fake.launched)
@@ -926,6 +1415,7 @@ func TestCheckin_RestartLaunchFailsAfterTheHandOver(t *testing.T) {
 			assertFailureLogged(t, logs, fmt.Sprintf("orchestrator: restart_session: #%d: ", fx.in), path)
 
 			fx.fake.launchErr = nil
+			fx.ageStarts()
 			rc, err = fx.propose(context.Background(), "restart_session", map[string]any{"session_id": res.SessionID})
 			appliedOn(t, rc, err, "a later check-in restarts it")
 			assert.Equal(t, []int64{resultOf(t, rc).SessionID}, fx.fake.launched)
@@ -964,6 +1454,17 @@ func TestCheckin_RestartRefusedBesideItsReplacement(t *testing.T) {
 	require.Contains(t, resultOf(t, rc).Line, "stays handed to Watchman too")
 	fx.running(id, 1)
 
+	fx.nextSlot()
+	rc, err = fx.propose(context.Background(), "restart_session", args())
+	require.NoError(t, err)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, fmt.Sprintf("#%d runs in its worktree already; nothing was started", id))
+	assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt, "a refusal is no card")
+	assert.Len(t, fx.fake.startIns, 1)
+
+	// Finished on the board, its agent still runs: what the host says decides.
+	exec(t, fx.d, `UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, stamp(time.Now()), id)
+	fx.ageStarts()
 	rc, err = fx.propose(context.Background(), "restart_session", args())
 	require.NoError(t, err)
 	assert.Equal(t, "failed", rc.Status)
@@ -994,6 +1495,7 @@ func TestCheckin_StartTargetMovedOut(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "failed", rc.Status)
 	assert.Contains(t, rc.Error, fmt.Sprintf("target #%d is not under this goal", leaf))
+	assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt, "a refusal is no card")
 	assert.Equal(t, sessions, fx.count(`SELECT COUNT(*) FROM terminal_sessions`))
 }
 
@@ -1010,6 +1512,7 @@ func TestCheckin_CloseOnlyWhatIsReady(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "failed", rc.Status)
 		assert.Contains(t, rc.Error, "feature/billing is not merged")
+		assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt, "a refusal is no card")
 		assert.Empty(t, fx.fake.stops)
 		assert.Empty(t, fx.fake.closes)
 		mark, gone := fx.mark(fx.in)
@@ -1170,7 +1673,8 @@ func TestCheckin_StartFromTargetBuildsBrief(t *testing.T) {
 	assert.Positive(t, resultOf(t, rc).SessionID)
 
 	fx.fake.startErr = errors.New("host closed")
-	rc, err = fx.propose(context.Background(), "start_project_session", start)
+	arm(t, fx.d, "target", fx.goal)
+	rc, err = fx.propose(context.Background(), "start_project_session", map[string]any{"target_id": fx.goal})
 	require.NoError(t, err)
 	assert.Equal(t, "failed", rc.Status)
 	assert.Contains(t, rc.Error, "host closed")
@@ -1287,6 +1791,7 @@ func TestCheckin_MessageMarkedWatchmans(t *testing.T) {
 	}
 
 	require.NoError(t, fx.reg.SetTrust("watchman_agent_line", tools.SurfaceWatchman, tools.TrustAsk))
+	fx.nextSlot()
 	rc, err := fx.propose(context.Background(), "watchman_agent_line", map[string]any{"session_id": fx.in, "text": "then the docs"})
 	require.NoError(t, err)
 	require.Equal(t, "pending", rc.Status)

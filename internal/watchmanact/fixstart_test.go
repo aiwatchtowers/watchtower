@@ -180,6 +180,27 @@ func TestMerge_FixStartWaitsForOtherLiveSession(t *testing.T) {
 	assert.Equal(t, 1, it.FixRequests)
 }
 
+// A fix session is a new start: at the goal's limit the request is put aside
+// with no claim made, and a later pass under the limit claims one.
+func TestFixStart_AtTheLimitParks(t *testing.T) {
+	e := newFixStartEnv(t)
+	claims := func() (n int) {
+		e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_starts WHERE cause = 'fix' AND target_id = ?`, e.target).Scan(&n))
+		return n
+	}
+	e.fillLive()
+	e.run()
+	assert.Empty(t, e.briefs)
+	e.wantQueued(e.itemID, StartRetryAfter)
+	assert.Zero(t, claims())
+
+	e.live[901] = false
+	e.advance(StartRetryAfter)
+	e.run()
+	assert.Len(t, e.briefs, 1)
+	assert.Equal(t, 1, claims())
+}
+
 func TestMerge_FixStartRefusedForeverParksAfter6h(t *testing.T) {
 	e := newFixStartEnv(t)
 	e.fillLive()

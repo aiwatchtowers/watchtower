@@ -10,6 +10,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"time"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/askanswer"
@@ -218,7 +219,7 @@ func runOf(ctx context.Context, deps ToolDeps, id int64) (askanswer.LiveRun, boo
 func stopLaunch(ctx context.Context, deps ToolDeps, id int64, run askanswer.LiveRun) error {
 	err := deps.Stop(ctx, id, run.Run)
 	if errors.Is(err, watchmanact.ErrRunChanged) {
-		return fmt.Errorf("#%d was restarted meanwhile; not stopped", id)
+		return refusedf("#%d was restarted meanwhile; not stopped", id)
 	}
 	if err != nil {
 		return fmt.Errorf("#%d was not stopped: %w", id, err)
@@ -356,7 +357,7 @@ func stopSessionTool(deps ToolDeps) *tools.Tool {
 				return nil, err
 			}
 			if !running {
-				return nil, fmt.Errorf("#%d is not running", a.SessionID)
+				return nil, refusedf("#%d is not running", a.SessionID)
 			}
 			if err := stillActs(ctx, d, call.Binding, a.SessionID); err != nil {
 				return nil, err
@@ -396,13 +397,17 @@ func restartSessionTool(deps ToolDeps) *tools.Tool {
 
 // stopChecked stops the launch a restart replaces, after asking again what the
 // steps since the first checks may have changed: whether a check-in's session
-// works now, and whether the call of the card's yes still runs. A failed stop
-// starts nothing: two sessions would work one worktree.
+// works now, whether the call of the card's yes still runs, and last whether
+// the owner took a check-in's session back. A failed stop starts nothing: two
+// sessions would work one worktree.
 func stopChecked(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, b tools.Binding, run askanswer.LiveRun) error {
 	if err := notWorking(ctx, d, deps, b, a.SessionID); err != nil {
 		return err
 	}
 	if err := longCallRuns(ctx, d, deps, a, run, true); err != nil {
+		return err
+	}
+	if err := stillActs(ctx, d, b, a.SessionID); err != nil {
 		return err
 	}
 	return stopLaunch(ctx, deps, a.SessionID, run)
@@ -434,7 +439,7 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 		if _, ok, err := sessionmsg.LoadSession(ctx, d, parent); err != nil {
 			return nil, err //nolint:wrapcheck // LoadSession names the session
 		} else if !ok {
-			return nil, fmt.Errorf("#%d's parent session #%d is being removed; nothing was stopped", a.SessionID, parent)
+			return nil, refusedf("#%d's parent session #%d is being removed; nothing was stopped", a.SessionID, parent)
 		}
 	}
 	inherited, err := db.SessionTargetInherited(ctx, d, a.SessionID)
@@ -498,9 +503,21 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 	if err := stillActs(ctx, d, call.Binding, a.SessionID); err != nil {
 		return nil, err
 	}
-	if call.Binding.Unattended && !running {
-		if err := noneRunsAt(ctx, d, deps, wb, target, a.SessionID, dir); err != nil {
-			return nil, err
+	place := watchmanact.StartPlace{WorkbenchID: wb, TargetID: target,
+		Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent, TargetInherited: inherited, Restart: true}
+	if call.Binding.Unattended {
+		if !running {
+			if err := noneRunsAt(ctx, d, deps, place, a.SessionID, bench.FolderPath); err != nil {
+				return nil, err
+			}
+		} else if busy, err := chainBusy(ctx, d, deps, a.SessionID, 0); err != nil {
+			return nil, fmt.Errorf("%w; nothing was stopped", err)
+		} else if busy != "" { // the last look before the launch would refuse
+			return nil, fmt.Errorf("#%d is not restarted: %s; nothing was stopped", a.SessionID, busy)
+		}
+		// The start's limits and holds, before the stop: the claim asks again.
+		if err := watchmanact.CheckinRestartHeld(ctx, checkinTwin(d, deps), a.SessionID, place); err != nil {
+			return nil, fmt.Errorf("#%d is not restarted: %w; nothing was stopped", a.SessionID, err)
 		}
 	}
 	if running {
@@ -515,47 +532,25 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 		actor = "Watchman"
 		ctx = workbenchgit.WithUnattendedCheckout(ctx)
 	}
-	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\n%s restarted session #%d from %s; pick up from the branch's state.",
+	place.Brief = fmt.Sprintf("Target #%d.\nWorktree: %s\n%s restarted session #%d from %s; pick up from the branch's state.",
 		target, dir, actor, a.SessionID, chatName(call.Binding))
 	// Again after the stop, which waits for the agent's exit.
 	var id, handedTo int64
 	var kept bool
 	if err = stillActs(ctx, d, call.Binding, a.SessionID); err == nil {
-		place := watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
-			Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent, TargetInherited: inherited, Restart: true}
-		var notHanded error
-		if handsOver {
-			// Later check-ins act on the new session only when it is handed to
-			// Watchman, as the stopped one was; before its agent starts, so no
-			// brief is typed into a session outside it. A failure starts no agent
-			// and leaves the work with the stopped session, for a later check-in.
-			// Asked again here: placing the session takes a while.
-			place.HandOver = func(ctx context.Context, newID int64) error {
-				if notHanded = stillActs(ctx, d, call.Binding, a.SessionID); notHanded != nil {
-					return notHanded
-				}
-				if kept, notHanded = handOverCheckin(ctx, d, deps, a.SessionID, newID); notHanded == nil {
-					handedTo = newID
-				} else if !call.Binding.Unattended && errors.Is(notHanded, db.ErrWatchmanTakenBack) {
-					notHanded = nil // the owner's yes stands: his own restart
-				}
-				return notHanded
+		switch {
+		case call.Binding.Unattended:
+			// Not handed over, it does not start: the asks are its own.
+			if len(carried) > 0 {
+				place.Brief += "\n" + watchmanact.InheritLine(carried)
 			}
-			// The asks are the new session's only once it is handed over; taken
-			// back meanwhile, they stay with the old one and it hears of none.
-			place.BriefTail = func() string {
-				if handedTo == 0 || len(carried) == 0 {
-					return ""
-				}
-				return "\n" + watchmanact.InheritLine(carried)
+			id, handedTo, kept, err = startReplacement(ctx, d, deps, call.Binding, a.SessionID, place)
+		case handsOver:
+			id, handedTo, kept, err = startOnYes(ctx, d, deps, a.SessionID, place, carried)
+		default:
+			if id, err = deps.StartIn(ctx, place); err != nil {
+				err = inWords(startFailedWords, err)
 			}
-		}
-		if id, err = deps.StartIn(ctx, place); err != nil {
-			why := "the start failed"
-			if notHanded != nil {
-				why = lineWords(notHanded)
-			}
-			err = inWords(why, err)
 		}
 	}
 	stays := ""
@@ -571,8 +566,11 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 			if running {
 				found, out.Stopped = "stopped", a.SessionID
 			}
-			out.Line = appliedLine("restart_session", a.SessionID, inWords(
-				fmt.Sprintf("#%d %s; its work was handed over to #%d, which did not start", a.SessionID, found, handedTo), err)) + stays
+			line := fmt.Sprintf("#%d %s; its work was handed over to #%d, which did not start", a.SessionID, found, handedTo)
+			if why := lineWords(err); why != startFailedWords {
+				line += ": " + why
+			}
+			out.Line = appliedLine("restart_session", a.SessionID, inWords(line, err)) + stays
 			return out, nil
 		}
 		if running {
@@ -604,53 +602,259 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 	return out, nil
 }
 
-// handOverCheckin is db.HandOverCheckinRestart and what follows a change of the
-// arming rows (watchmanact.SyncArming): the guard's sidecar names the new
-// session at once. That part fails nothing: the daemon's upkeep repairs it.
-func handOverCheckin(ctx context.Context, d *db.DB, deps ToolDeps, oldID, newID int64) (kept bool, err error) {
+// startFailedWords is a line's reason for a start that failed by itself.
+const startFailedWords = "the start failed"
+
+// checkinTwin is the start path a check-in's restart goes by
+// (watchmanact.RestartForCheckin) over this process's own seams.
+func checkinTwin(d *db.DB, deps ToolDeps) watchmanact.TwinDeps {
+	return watchmanact.TwinDeps{DB: d, Clock: deps.now, Live: deps.Run, CheckAgent: deps.CheckAgent, StartSessionIn: deps.StartIn}
+}
+
+// startReplacement starts, for the check-in b, the session that replaces the
+// stopped session old at place. handedTo is the new session once old's work is
+// its (0 = not handed over), also when it then did not start; kept is
+// db.HandOverCheckinRestart's. err's line words say why it does not run.
+func startReplacement(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, old int64, place watchmanact.StartPlace,
+) (id, handedTo int64, kept bool, err error) {
 	before, rootsErr := watchmanact.ArmedRoots(ctx, d)
 	if rootsErr != nil {
 		log.Printf("orchestrator: restart_session: the armed worktrees could not be read (%T)", rootsErr)
 	}
+	var refused error // in words
+	// Later check-ins act on the new session only when it is handed to
+	// Watchman, as the stopped one was; before its agent starts, so no brief is
+	// typed into a session outside it. A failure starts no agent and leaves the
+	// work with the stopped session, for a later check-in. Asked again here:
+	// placing the session takes a while.
+	place.HandOver = func(ctx context.Context, newID int64) error {
+		if refused = stillActs(ctx, d, b, old); refused != nil {
+			return refused
+		}
+		if kept, refused = handOverCheckin(d, old, newID); refused != nil {
+			return refused
+		}
+		handedTo = newID
+		nameToGuard(ctx, d, deps.Workspace, newID)
+		return nil
+	}
+	// Between the hand-over and the launch the owner may open the stopped
+	// session, or another one of its chain, again, and another writer may restart
+	// one. He may also take the new session back: that is read last, for the host
+	// takes a while to answer (a Take back after it is one of a running session).
+	place.BeforeLaunch = func(ctx context.Context, newID int64) error {
+		busy, err := chainBusy(ctx, d, deps, old, newID)
+		if err != nil {
+			refused = inWords("whether a session of its chain of restarts runs could not be read", err)
+			return refused
+		}
+		if busy != "" {
+			refused = inWords(busy, errors.New("another session of the chain of restarts runs"))
+			return refused
+		}
+		armed, err := d.WatchmanSessionArmed(newID)
+		if err != nil {
+			refused = inWords("whether it is still handed to Watchman could not be read", err)
+		} else if !armed {
+			refused = inWords("it is not handed to Watchman any more", db.ErrWatchmanTakenBack)
+		}
+		return refused
+	}
+	id, err = watchmanact.RestartForCheckin(ctx, checkinTwin(d, deps), old, place, func() error { return stillActs(ctx, d, b, old) })
+	syncHandedOver(ctx, d, deps.Workspace, before, handedTo)
+	if err == nil {
+		return id, handedTo, kept, nil
+	}
+	var held watchmanact.CheckinRefusal
+	var said *worded
+	switch {
+	case refused != nil:
+		err = inWords(lineWords(refused), err)
+	case errors.As(err, &held) || errors.As(err, &said):
+	default:
+		err = inWords(startFailedWords, err)
+	}
+	return 0, handedTo, kept, err
+}
+
+// startOnYes starts, for the owner's yes on the long-call card of session old,
+// the session that replaces it at place. old was Watchman's before the stop, so
+// its work and carried, its open handover asks, go to the new session; taken
+// back meanwhile, the yes is the owner's own restart, which hands nothing on
+// and hears of no asks. The results are startReplacement's.
+func startOnYes(ctx context.Context, d *db.DB, deps ToolDeps, old int64, place watchmanact.StartPlace, carried []int64,
+) (id, handedTo int64, kept bool, err error) {
+	before, rootsErr := watchmanact.ArmedRoots(ctx, d)
+	if rootsErr != nil {
+		log.Printf("orchestrator: restart_session: the armed worktrees could not be read (%T)", rootsErr)
+	}
+	var refused error // in words
+	place.HandOver = func(ctx context.Context, newID int64) error {
+		handedKept, err := handOverCheckin(d, old, newID)
+		switch {
+		case err == nil:
+			handedTo, kept = newID, handedKept
+			nameToGuard(ctx, d, deps.Workspace, newID)
+		case !errors.Is(err, db.ErrWatchmanTakenBack):
+			refused = err
+		}
+		return refused
+	}
+	place.BriefTail = func() string {
+		if handedTo == 0 || len(carried) == 0 {
+			return ""
+		}
+		return "\n" + watchmanact.InheritLine(carried)
+	}
+	id, err = deps.StartIn(ctx, place)
+	syncHandedOver(ctx, d, deps.Workspace, before, handedTo)
+	if err == nil {
+		return id, handedTo, kept, nil
+	}
+	why := startFailedWords
+	if refused != nil {
+		why = lineWords(refused)
+	}
+	return 0, handedTo, kept, inWords(why, err)
+}
+
+// syncHandedOver installs the git hooks of session handedTo's worktree (0 =
+// none was handed over) and writes the guard's list again. Only after the
+// start: the hand-over runs under the workbench's placement lock, and this
+// reads every armed worktree. before is ArmedRoots from before the start.
+func syncHandedOver(ctx context.Context, d *db.DB, workspace string, before map[string]bool, handedTo int64) {
+	if handedTo == 0 || workspace == "" {
+		return
+	}
+	if res := watchmanact.SyncArming(ctx, workspace, d, before, nil); res.SidecarError != "" {
+		log.Printf("orchestrator: restart_session: the guard's list of armed sessions does not name #%d yet; the daemon writes it at its next cycle", handedTo)
+	}
+}
+
+// guardSidecarWait bounds nameToGuard, which runs under the workbench's
+// placement lock.
+const guardSidecarWait = 5 * time.Second
+
+// nameToGuard writes the guard's list of armed sessions, so that it names
+// session id, just handed to Watchman, before its agent starts: the guard reads
+// it when it cannot read the database. A failure does not hold the start; the
+// list is written again after it and at the daemon's next cycle.
+func nameToGuard(ctx context.Context, d *db.DB, workspace string, id int64) {
+	if workspace == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, guardSidecarWait)
+	defer cancel()
+	if _, err := watchmanact.RefreshSidecar(ctx, workspace, d); err != nil {
+		log.Printf("orchestrator: restart_session: the guard's list of armed sessions does not name #%d before its start (%T)", id, err)
+	}
+}
+
+// handOverCheckin is db.HandOverCheckinRestart, its refusal in words.
+func handOverCheckin(d *db.DB, oldID, newID int64) (kept bool, err error) {
 	if kept, err = d.HandOverCheckinRestart(oldID, newID); err != nil {
 		if errors.Is(err, db.ErrWatchmanTakenBack) {
 			return false, inWords("it is not handed to Watchman any more", err)
 		}
 		return false, inWords("its worktree could not be handed over", err)
 	}
-	if deps.Workspace == "" {
-		return kept, nil
-	}
-	if res := watchmanact.SyncArming(ctx, deps.Workspace, d, before, nil); res.SidecarError != "" {
-		log.Printf("orchestrator: restart_session: the guard's list of armed sessions does not name #%d yet; the daemon writes it at its next cycle", newID)
-	}
 	return kept, nil
 }
 
 // noneRunsAt refuses a check-in's restart of session id, which does not run,
-// while another session of its target runs in dir: its replacement, when an
-// earlier restart left id handed over for its open work. The start itself does
-// not look. One that starts after this look is not seen.
-func noneRunsAt(ctx context.Context, d *db.DB, deps ToolDeps, wb, target, id int64, dir string) error {
-	others, err := sessionsAt(ctx, d, wb, target, id, dir)
+// at place p while what would share its work runs, by the session host and not
+// by the row (a finished session may still run): another session of id's chain
+// of Watchman's restarts (one that replaced id already, when an earlier restart
+// left id handed over for its open work, or one that id replaced), which may
+// also be only starting (chainBusy), or another session of the target in p's
+// folder. The workbench's own folder,
+// home or p's, is every session's: there only an unfinished one newer than id
+// blocks. It may be the owner's own restart of id, which takes no start claim,
+// so nothing else tells of it. The start itself does not look; one that starts
+// after this look is not seen.
+func noneRunsAt(ctx context.Context, d *db.DB, deps ToolDeps, p watchmanact.StartPlace, id int64, home string) error {
+	if busy, err := chainBusy(ctx, d, deps, id, 0); err != nil {
+		return err
+	} else if busy != "" {
+		return refusedf("#%d was not running and %s; nothing was started", id, busy)
+	}
+	shared := home
+	if p.FolderID != 0 {
+		f, err := d.WorkbenchFolderByID(ctx, p.FolderID)
+		if err != nil {
+			return err //nolint:wrapcheck // names the folder
+		}
+		shared = f.FolderPath
+	}
+	inShared := workbenchgit.SamePath(p.Dir, shared)
+	at, err := sessionsAt(ctx, d, p.WorkbenchID, p.TargetID, id, p.Dir, inShared)
 	if err != nil {
 		return err
 	}
-	for _, o := range others {
-		if _, live, err := runOf(ctx, deps, o); err != nil {
-			return err
-		} else if live {
-			return fmt.Errorf("#%d was not running and #%d runs in its worktree already; nothing was started", id, o)
+	runs := func(ids []int64, words string) error {
+		for _, o := range ids {
+			if _, live, err := runOf(ctx, deps, o); err != nil {
+				return err
+			} else if live {
+				return refusedf("#%d was not running and "+words+"; nothing was started", id, o)
+			}
 		}
+		return nil
 	}
-	return nil
+	if inShared {
+		return runs(at, "#%d, a newer session of its target, runs in the same folder")
+	}
+	return runs(at, runsInWorktree)
 }
 
-// sessionsAt lists the target's unfinished agent sessions in dir, but id.
-func sessionsAt(ctx context.Context, d *db.DB, wb, target, id int64, dir string) ([]int64, error) {
+const runsInWorktree = "#%d runs in its worktree already"
+
+// chainBusy says in the owner's words which other session of id's chain of
+// Watchman's restarts runs, by the session host, or is being started; "" = none.
+// starting is the session about to replace id (0 = none yet): it and its claim
+// are left out, and id itself must not run. Without it a start that replaces id
+// is not told here: the start claim refuses a second one with its own words
+// (db.WatchmanRestartAgainAfter). The claims are read before the host, so a
+// start that ends in between is seen as a run.
+func chainBusy(ctx context.Context, d *db.DB, deps ToolDeps, id, starting int64) (string, error) {
+	replaced, pending, err := db.WatchmanChainStartingIn(ctx, d, id, starting, deps.now())
+	if err != nil {
+		return "", err //nolint:wrapcheck // names the session
+	}
+	if pending && (replaced != id || starting != 0) {
+		return "another session of its chain of restarts is starting", nil
+	}
+	chain, err := db.WatchmanRestartChainIn(ctx, d, id)
+	if err != nil {
+		return "", err //nolint:wrapcheck // names the session
+	}
+	if starting != 0 {
+		chain = append([]int64{id}, chain...)
+	}
+	for _, o := range chain {
+		if o == starting {
+			continue
+		}
+		_, live, err := runOf(ctx, deps, o)
+		switch {
+		case err != nil:
+			return "", err
+		case live && o == id:
+			return fmt.Sprintf("#%d runs again", o), nil
+		case live:
+			return fmt.Sprintf(runsInWorktree, o), nil
+		}
+	}
+	return "", nil
+}
+
+// sessionsAt lists the target's agent sessions in dir but id: finished ones
+// too, or with newer only the unfinished ones made after id.
+func sessionsAt(ctx context.Context, d *db.DB, wb, target, id int64, dir string, newer bool) ([]int64, error) {
 	rows, err := d.QueryContext(ctx, `SELECT id, folder_path FROM terminal_sessions
-		WHERE project_id = ? AND target_id = ? AND id <> ? AND kind <> 'shell' AND finished_at IS NULL AND `+db.NotDeletingSQL+` ORDER BY id`,
-		wb, target, id)
+		WHERE project_id = ?1 AND target_id = ?2 AND id <> ?3 AND (NOT ?4 OR (id > ?3 AND finished_at IS NULL))
+			AND kind <> 'shell' AND `+db.NotDeletingSQL+` ORDER BY id`,
+		wb, target, id, newer)
 	if err != nil {
 		return nil, fmt.Errorf("reading target #%d's sessions: %w", target, err)
 	}
@@ -752,7 +956,7 @@ func queueWith(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text 
 	}
 	var refusal *workbenchfolders.Refusal
 	if errors.As(err, &refusal) {
-		return 0, errors.New(refusal.Detail)
+		return 0, &tools.ValidationError{Msg: refusal.Detail, Err: refusal}
 	}
 	if err != nil {
 		return 0, err //nolint:wrapcheck // SendFromOwnerChat and SendOwnerLine name the session
@@ -1009,7 +1213,7 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 		return nil, fmt.Errorf("saving the answer to ask #%d: %w", a.AskID, err)
 	}
 	if !res.Stored {
-		return nil, fmt.Errorf("ask #%d was answered meanwhile; yours was not stored", a.AskID)
+		return nil, refusedf("ask #%d was answered meanwhile; yours was not stored", a.AskID)
 	}
 	out := sessionResult{Line: fmt.Sprintf("Answered ask #%d", a.AskID), Delivery: res.Delivery}
 	if ask.AutomationRunID.Valid {

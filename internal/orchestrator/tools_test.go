@@ -224,10 +224,10 @@ func (f *fakeSessions) deps() ToolDeps {
 			}
 			id := f.newSessionRowIn(p.WorkbenchID, p.TargetID, p.Dir)
 			f.setParent(id, p.ParentSessionID)
-			// sessionstart's order: the row, the hand-over, the launch; a failure
-			// of either settles the row failed.
-			err := error(nil)
-			if p.HandOver != nil {
+			// sessionstart's order: the row with its claim, the hand-over, the
+			// last look, the launch; a failure of any settles the row failed.
+			err := f.d.WithTx(func(tx *sql.Tx) error { return db.LinkWatchmanStartTx(ctx, tx, id) })
+			if err == nil && p.HandOver != nil {
 				err = p.HandOver(ctx, id)
 			}
 			if err == nil && p.BriefTail != nil {
@@ -235,7 +235,15 @@ func (f *fakeSessions) deps() ToolDeps {
 			}
 			if err == nil {
 				f.hit("launch")
+				if p.BeforeLaunch != nil {
+					err = p.BeforeLaunch(ctx, id)
+				}
+			}
+			if err == nil {
 				err = f.launchErr
+			}
+			if errors.Is(err, watchmanact.ErrAlreadyRuns) {
+				return id, err // the other client's run: the row is not failed
 			}
 			if err != nil {
 				if err := f.d.SetTerminalSessionLaunchError(context.Background(), id, "not launched", time.Now()); err != nil {

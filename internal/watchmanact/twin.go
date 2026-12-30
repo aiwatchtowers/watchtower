@@ -133,6 +133,10 @@ var ErrRunChanged = errors.New("the session's run changed")
 // session takes moved to another one after the start was claimed for it.
 var ErrTargetMoved = errors.New("the parent session moved to another target")
 
+// ErrAlreadyRuns is StartSessionIn's answer, beside the session's id, when
+// another client launched the new session's row first.
+var ErrAlreadyRuns = errors.New("the session is already running")
+
 // StartPlace is one placed start: the session starts in Dir (an existing
 // worktree) and runs Agent ("" = the default).
 type StartPlace struct {
@@ -156,6 +160,10 @@ type StartPlace struct {
 	// BriefTail, when set, is asked once after HandOver let the start go on;
 	// what it returns is added to Brief as it is.
 	BriefTail func() string
+	// BeforeLaunch, when set, is asked last, right before the host launches the
+	// agent (the session's files and its launch are prepared by then): its error
+	// starts no agent and takes the brief back off the row.
+	BeforeLaunch func(ctx context.Context, sessionID int64) error
 }
 
 // Twin answers the queued items of armed sessions in the owner's place: the

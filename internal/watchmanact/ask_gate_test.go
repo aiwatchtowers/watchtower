@@ -13,6 +13,7 @@ import (
 
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/tools"
 	"watchtower/internal/workbenchfolders"
 	"watchtower/internal/workbenchgit"
 )
@@ -172,6 +173,14 @@ func TestAskParkedForCheckin(t *testing.T) {
 	})
 }
 
+// assertRefusal: err is the drive's word, not a failure, so the check-in's row
+// is dismissed (tools.refusalOf).
+func assertRefusal(t *testing.T, err error) {
+	t.Helper()
+	var verr *tools.ValidationError
+	assert.ErrorAs(t, err, &verr)
+}
+
 // TestStartForCheckin: a check-in's start is the drive's: the brief names the
 // target, the checkout is unattended, the start is recorded; what the drive
 // would not start is an error that says why, and starts nothing.
@@ -201,6 +210,7 @@ func TestStartForCheckin(t *testing.T) {
 		t.Helper()
 		id, err := startOn(e, e.target)
 		require.ErrorContains(t, err, want)
+		assertRefusal(t, err)
 		assert.Zero(t, id)
 	}
 	t.Run("a live session there", func(t *testing.T) {
@@ -220,7 +230,8 @@ func TestStartForCheckin(t *testing.T) {
 		_, err := startOn(e, c)
 		require.NoError(t, err)
 		_, err = startOn(e, d)
-		require.ErrorContains(t, err, "start limits")
+		require.ErrorContains(t, err, "the goal already runs 3 sessions")
+		assertRefusal(t, err)
 		e.wantLeafStarts(c)
 	})
 	t.Run("a session on its group", func(t *testing.T) {
@@ -230,6 +241,7 @@ func TestStartForCheckin(t *testing.T) {
 		e.newSession(group)
 		_, err := startOn(e, task)
 		require.ErrorContains(t, err, "its group")
+		assertRefusal(t, err)
 		assert.Empty(t, e.starts())
 	})
 	// The inner armed target spent its starts of the day: the goal above it has
@@ -247,6 +259,7 @@ func TestStartForCheckin(t *testing.T) {
 		}
 		id, err := startOn(e, next)
 		require.ErrorContains(t, err, fmt.Sprintf("held by the start limits, #%d had its starts of the day", inner))
+		assertRefusal(t, err)
 		assert.Zero(t, id)
 		assert.Empty(t, e.starts())
 	})
@@ -295,6 +308,22 @@ func TestStartForCheckin(t *testing.T) {
 			assert.Zero(t, cards)
 		})
 	}
+	t.Run("a live read that failed is no refusal", func(t *testing.T) {
+		e := newDriveEnv(t)
+		e.twin.d.LiveForTarget = func(context.Context, int64, int64) ([]int64, error) {
+			return nil, errors.New("the host is closed")
+		}
+		_, err := startOn(e, e.target)
+		require.ErrorContains(t, err, "the host is closed")
+		var verr *tools.ValidationError
+		assert.NotErrorAs(t, err, &verr)
+		assert.Empty(t, e.starts())
+	})
+	t.Run("the target moved at the launch", func(t *testing.T) {
+		e := newDriveEnv(t)
+		e.twin.d.StartSession = func(context.Context, int64, int64, string) (int64, error) { return 0, ErrTargetMoved }
+		refused(t, e, "it moved meanwhile, try again")
+	})
 	t.Run("not armed", func(t *testing.T) {
 		e := newDriveEnv(t)
 		e.disarmTarget()
@@ -323,6 +352,7 @@ func TestStartForCheckin(t *testing.T) {
 		stop()
 		_, err := startOn(e, sibling)
 		require.ErrorContains(t, err, "its starts wait for the owner")
+		assertRefusal(t, err)
 		assert.Empty(t, e.starts())
 	})
 	t.Run("a sibling held before the claim", func(t *testing.T) {

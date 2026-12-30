@@ -62,7 +62,7 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 		return nil, err
 	}
 	if len(running) > 0 {
-		return nil, fmt.Errorf("#%d has running sub-sessions %s; stop or close them first", id, idList(running))
+		return nil, refusedf("#%d has running sub-sessions %s; stop or close them first", id, idList(running))
 	}
 	// 1. Stop, the same stop as stop_session (deps.Stop with the launch
 	// read; not stopLaunch, whose words are stop_session's). A failed stop
@@ -73,12 +73,12 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 		return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
 	}
 	if err := checkinCloseLook(ctx, d, deps, call.Binding, id, run, live); err != nil {
-		return nil, fmt.Errorf("#%d was not stopped: %w", id, err)
+		return nil, tools.Permanent(fmt.Errorf("#%d was not stopped: %w", id, err))
 	}
 	if live {
 		if err := deps.Stop(ctx, id, run.Run); err != nil {
 			if errors.Is(err, watchmanact.ErrRunChanged) {
-				return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: it was restarted meanwhile", id)
+				return nil, refusedf("#%d did not stop; nothing was cleaned: it was restarted meanwhile", id)
 			}
 			return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
 		}
@@ -103,7 +103,7 @@ func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, 
 	}
 	if b.Unattended {
 		if err := checkinCleanLook(ctx, d, deps, b, id); err != nil {
-			return sessionResult{}, wordedf("#%d %s not cleaned up: %w", id, was, err)
+			return sessionResult{}, tools.Permanent(wordedf("#%d %s not cleaned up: %w", id, was, err))
 		}
 		// Nobody asked for this cleanup: its git writes run no repository hook.
 		ctx = workbenchgit.WithUnattendedCheckout(ctx)
@@ -138,7 +138,7 @@ func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, 
 	if err != nil {
 		return sessionResult{}, wordedf("#%d %s not closed: %w", id, was, inWords("its close could not be recorded", err))
 	}
-	res, err := sessionResult{}, wordedf("#%d is already being closed", id)
+	res, err := sessionResult{}, refusedf("#%d is already being closed", id)
 	if marked {
 		res, err = closeMarked(ctx, d, deps, closing{wb: wb, id: id, stamp: stamp, stopped: stopped})
 	}
@@ -177,7 +177,8 @@ func keptResult(id int64, stopped bool, what string) sessionResult {
 // agent of it runs. The agent may have committed until its stop (the cleanup's
 // own re-checks pass pushed work that is not merged), and the owner may have
 // reopened the session, or taken it back, since: the look at the work comes
-// first, it is the slow one. A host that cannot be read refuses.
+// first, it is the slow one. Its caller makes every answer permanent, as
+// checkinCloseLook's.
 func checkinCleanLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64) error {
 	if err := deps.CloseReady(ctx, b.WorkbenchID, id); err != nil {
 		return inWords("its work could not be confirmed merged and clean", err)
@@ -185,14 +186,15 @@ func checkinCleanLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 	if _, live, err := runOf(ctx, deps, id); err != nil {
 		return inWords("whether it runs could not be read", err)
 	} else if live {
-		return wordedf("it runs again")
+		return refusedf("it runs again")
 	}
 	return stillActs(ctx, d, b, id)
 }
 
-// childrenKeepRow says the sub-sessions keep the session's row.
+// childrenKeepRow refuses a check-in's close: the sub-sessions keep the
+// session's row.
 func childrenKeepRow(children []int64) error {
-	return wordedf("sub-sessions %s still exist, so its row would stay", idList(children))
+	return refusedf("sub-sessions %s still exist, so its row would stay", idList(children))
 }
 
 // checkinCloseLook is why a check-in may not stop session id to close it: it
@@ -200,6 +202,10 @@ func childrenKeepRow(children []int64) error {
 // before the stop (the owner's close may stop first and keep the rest). run
 // and live were read before the look: a session restarted or reopened during
 // it is the owner's again. Another turn's binding passes.
+//
+// Its caller makes every answer permanent (tools.Permanent), a read that
+// failed too: the row ends failed and dismissed with the reason on it, no card
+// waits, and the next check-in decides again.
 func checkinCloseLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64, run askanswer.LiveRun, live bool) error {
 	if !b.Unattended {
 		return nil
@@ -208,7 +214,7 @@ func checkinCloseLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 		return errors.New("whether it may be closed cannot be read here")
 	}
 	if err := deps.CloseReady(ctx, b.WorkbenchID, id); err != nil {
-		return err
+		return err //nolint:wrapcheck // CloseReady names what keeps it
 	}
 	children, err := childRows(ctx, d, id)
 	if err != nil {
@@ -222,7 +228,7 @@ func checkinCloseLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 		return err
 	}
 	if nowLive != live || now.Run != run.Run || !now.StartedAt.Equal(run.StartedAt) {
-		return errors.New("it was restarted or stopped meanwhile")
+		return refusedf("it was restarted or stopped meanwhile")
 	}
 	return stillActs(ctx, d, b, id)
 }

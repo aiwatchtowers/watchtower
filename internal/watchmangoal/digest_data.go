@@ -107,7 +107,7 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 	}
 	// Every merge, not those since the last report: that cutoff moves with
 	// each report and would change the digest by itself.
-	merged, err := goalMergedPRs(ctx, tx, target, "")
+	merged, err := goalMergedPRs(ctx, tx, target)
 	if err != nil {
 		return nil, nil, err
 	}
