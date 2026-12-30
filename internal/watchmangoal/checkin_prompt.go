@@ -54,7 +54,10 @@ const checkinToolRules = "This turn is the timer's, not the owner's: nobody aske
 	"- start_project_session: a target handed to Watchman, by target_id alone, with no prompt, folder, agent or parent.\n" +
 	"- answer_ask: an open ask you can answer from the goal and the data. One the owner must answer is refused: report it.\n" +
 	"- watchman_channel_post: a post the sessions need to go on.\n" +
-	"- create_targets, update_target: tasks under this goal only; to finish or dismiss a task is the owner's.\n" +
+	"- create_targets: new tasks under this goal only.\n" +
+	"- update_target: a task under this goal: its title, intent, priority, and status todo or blocked (with who unblocks it and the step), nothing else. " +
+	"To move, start, finish or dismiss it is its session's or the owner's.\n" +
+	"  A status the owner set stands, on the task and on the tasks above it: a call that would change it is refused, report it.\n" +
 	"- " + goalSetName + " and " + instructionSetName + " file a card the owner approves or rejects, whatever the owner's trust. " +
 	"The goal takes its new text, the whole list of criteria and the revision from the data (0 without a goal).\n" +
 	"Another tool may file a card too: its result says so. A check-in makes at most 10 changes, cards included.\n" +

@@ -17,12 +17,18 @@ import (
 
 // CheckinActs are the writes a check-in turn runs under the owner's trust in
 // each (spec 2026-12-29-watchman-manager §2.2): on sessions and targets handed
-// to Watchman only (goalScope, goalStart). The two board writes are cards for
-// now (CheckinCardOnly).
+// to Watchman only (goalScope, goalStart), and on the board under the goal
+// only (tools.checkGoalCreate, checkGoalUpdate).
 var CheckinActs = []string{
 	"message_session", "watchman_agent_line", "restart_session", "stop_session", "start_project_session",
-	"answer_ask", "close_session", "watchman_channel_post", "create_targets", "update_target",
+	"answer_ask", "close_session", "watchman_channel_post", createTargetsTool, updateTargetTool,
 }
+
+// The board writes (tools.NewCreateTargets, NewUpdateTarget).
+const (
+	createTargetsTool = "create_targets"
+	updateTargetTool  = "update_target"
+)
 
 // CheckinCards are the writes a check-in only files as cards, whatever the
 // owner's trust (CardOnly).
@@ -110,7 +116,7 @@ func CheckinSubject(tool string, args json.RawMessage) string {
 	switch tool {
 	case "message_session", "watchman_agent_line", "restart_session", "stop_session", "close_session":
 		return fmt.Sprintf("session:%d", a.SessionID)
-	case "start_project_session", "update_target":
+	case "start_project_session", updateTargetTool:
 		return fmt.Sprintf("target:%d", a.TargetID)
 	case "answer_ask":
 		return fmt.Sprintf("ask:%d", a.AskID)
@@ -123,7 +129,7 @@ func CheckinSubject(tool string, args json.RawMessage) string {
 			}
 		}
 		return "channel:" + name
-	case "create_targets", goalSetTool, "watchman_instruction_set":
+	case createTargetsTool, goalSetTool, "watchman_instruction_set":
 		return "goal"
 	}
 	return ""
@@ -170,16 +176,8 @@ func checkinOncePerSubject(rows []db.AgentAction, except int64, tool string, arg
 	return nil
 }
 
-// CheckinCardOnly is a check-in turn's Binding.CardOnly: Access.CardOnly, and
-// the board writes until their scope holds them to the goal's own tree
-// (plan Task 16). Today it checks the workbench alone, so the owner's trust
-// would let a check-in write anywhere on the board.
-func CheckinCardOnly(a Access) func(tool string) bool {
-	return func(tool string) bool {
-		return a.CardOnly(tool) ||
-			a.Origin == OriginWatchman && (tool == "create_targets" || tool == "update_target")
-	}
-}
+// CheckinCardOnly is a check-in turn's Binding.CardOnly.
+func CheckinCardOnly(a Access) func(tool string) bool { return a.CardOnly }
 
 // CheckinReadGate is a check-in turn's Binding.ReadGate: it reads no
 // knowledge, so a page somebody else wrote cannot steer a turn that acts

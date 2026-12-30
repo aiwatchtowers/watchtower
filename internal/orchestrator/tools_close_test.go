@@ -116,6 +116,10 @@ func TestClose_LostTheMark(t *testing.T) {
 	mark, gone := fx.mark(fx.in)
 	require.False(t, gone)
 	assert.Equal(t, theirs, mark, "the other close's mark stays")
+	// Typed, so a check-in that loses the mark right after its look gets no card.
+	_, err := finishClose(context.Background(), fx.d, fx.fake.deps(), fx.goalBinding(), fx.in, true)
+	var verr *tools.ValidationError
+	require.ErrorAs(t, err, &verr)
 
 	// A parent with a stopped sub-session is never marked by this close, so
 	// another close's claim refuses it before its unmarked cleanup.

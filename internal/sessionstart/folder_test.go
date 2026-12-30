@@ -198,6 +198,70 @@ func TestStartRefusesAMissingFolder(t *testing.T) {
 	assert.Zero(t, w.rowCount())
 }
 
+// replaceBy moves the folder at path away and puts a link to dest there.
+func replaceBy(t *testing.T, path, dest string) {
+	t.Helper()
+	require.NoError(t, os.Rename(path, path+"-moved"))
+	require.NoError(t, os.Symlink(dest, path))
+}
+
+// lockFolder makes a stat of path fail with "permission denied": path leads to
+// a folder inside one nobody may enter.
+func lockFolder(t *testing.T, path string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root enters a 0000-mode folder")
+	}
+	locked := t.TempDir()
+	inside := filepath.Join(locked, "repo")
+	require.NoError(t, os.Mkdir(inside, 0o700))
+	replaceBy(t, path, inside)
+	require.NoError(t, os.Chmod(locked, 0))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+}
+
+// requireUnread asserts err is an ordinary failure to read the folder, not a
+// refusal.
+func requireUnread(t *testing.T, err error) {
+	t.Helper()
+	var r *workbenchfolders.Refusal
+	require.False(t, errors.As(err, &r), "a folder that could not be read is not a missing one: %v", err)
+	require.ErrorIs(t, err, os.ErrPermission)
+}
+
+// CheckFolder refuses folder_missing only for a folder that is gone or is no
+// folder; one that could not be read is an ordinary failure, so a check-in's
+// restart_session keeps its card.
+func TestCheckFolderMissingOrUnread(t *testing.T) {
+	missing := func(t *testing.T, err error) {
+		t.Helper()
+		requireRefusal(t, err, CodeFolderMissing)
+	}
+	file := func(t *testing.T) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		return path
+	}
+	for _, c := range []struct {
+		name  string
+		spoil func(t *testing.T, path string)
+		check func(t *testing.T, err error)
+	}{
+		{"gone", func(t *testing.T, path string) { require.NoError(t, os.Rename(path, path+"-moved")) }, missing},
+		{"a file", func(t *testing.T, path string) { replaceBy(t, path, file(t)) }, missing},
+		{"under a file", func(t *testing.T, path string) { replaceBy(t, path, filepath.Join(file(t), "repo")) }, missing},
+		{"not readable", lockFolder, requireUnread},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			hub := w.addFolder(true)
+			c.spoil(t, hub.FolderPath)
+			c.check(t, CheckFolder(context.Background(), w.db, w.wb, hub.ID, true))
+		})
+	}
+}
+
 // A folder removed from the bench is refused folder_removed: when it left
 // before the start, and when the remove commits between the start's
 // resolution and its row (spec §7 row 4: the re-check inside the insert's
@@ -325,6 +389,19 @@ func TestFinishFailsARowWhoseFolderIsGone(t *testing.T) {
 	r := w.row(id)
 	assert.True(t, r.failed)
 	assert.True(t, strings.HasPrefix(r.agentError, "folder_missing: "), r.agentError)
+}
+
+// A folder that cannot be read at Finish fails the row in plain words: not as
+// missing, and without the system's error text.
+func TestFinishFailsARowWhoseFolderIsUnread(t *testing.T) {
+	w := newWorld(t)
+	hub := w.addFolder(true)
+	id := w.begin(handlers.StartRequest{Workbench: w.wb, FolderID: hub.ID})
+	lockFolder(t, hub.FolderPath)
+	requireUnread(t, Finish(context.Background(), w.deps(), id, "auto", "", false))
+	r := w.row(id)
+	assert.True(t, r.failed)
+	assert.Equal(t, "the session's folder could not be read", r.agentError)
 }
 
 // A folder re-pointed by Locate between Begin and Finish: the row follows

@@ -302,12 +302,14 @@ type chatScope struct {
 	checkin bool
 }
 
+// hasSession refuses a session the chat does not act on, typed for the look a
+// tool makes again as it runs (tools.refusalOf).
 func (s chatScope) hasSession(id int64) error {
 	if !slices.Contains(s.sessions, id) {
 		if s.checkin {
-			return fmt.Errorf("session #%d is not handed to Watchman; report it", id)
+			return &tools.ValidationError{Msg: fmt.Sprintf("session #%d is not handed to Watchman; report it", id)}
 		}
-		return fmt.Errorf("session %d is closed, or Watchman does not act for it on this goal", id)
+		return &tools.ValidationError{Msg: fmt.Sprintf("session %d is closed, or Watchman does not act for it on this goal", id)}
 	}
 	return nil
 }

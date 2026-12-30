@@ -65,6 +65,15 @@ func TestComposeCheckin_ToolRulesAreTheCheckinsOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, system, checkinToolRules)
 	assert.NotContains(t, system, chatToolRules)
+	// The board writes and the channel post, once each, as the tools take them
+	// (tools.checkinFields).
+	for _, tool := range []string{"create_targets", "update_target", "watchman_channel_post"} {
+		assert.Equal(t, 1, strings.Count(system, tool), tool)
+	}
+	assert.Contains(t, system, "- create_targets: new tasks under this goal only.\n"+
+		"- update_target: a task under this goal: its title, intent, priority, and status todo or blocked (with who unblocks it and the step), nothing else. "+
+		"To move, start, finish or dismiss it is its session's or the owner's.\n")
+	assert.Contains(t, system, "A status the owner set stands, on the task and on the tasks above it")
 	bare, _, _, _, err := ComposeCheckin(context.Background(), d, conv, "c1", 0, false, nil, nil, t.Logf)
 	require.NoError(t, err)
 	assert.Contains(t, bare, chatNoToolRules)

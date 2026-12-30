@@ -461,7 +461,8 @@ func TestPlanHolds_FromTheWatchmanChat(t *testing.T) {
 	e.exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, worktree, s)
 	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: s, ArmedAt: e.now(), ArmedBy: "cli"}))
 
-	e.call(planHoldDeps, tools.SurfaceWatchman, "create_targets", createArgs(t, e.target, 2))
+	callWorkbenchTool(t, e.db, planHoldDeps, tools.Binding{Surface: tools.SurfaceWatchman, WorkbenchID: e.wb, GoalTargetID: e.target},
+		"create_targets", createArgs(t, e.target, 2))
 	ids := lastTargets(t, e.db, 2)
 	assert.Equal(t, notHeld, e.hold(ids[0]))
 	assert.Equal(t, heldOn(ids[0]), e.hold(ids[1]))
