@@ -636,3 +636,44 @@ func TestInboxSource_OversizedPlanStaysABrief(t *testing.T) {
 		}
 	}
 }
+
+// TestInboxSource_OversizedBriefKeepsItsShort: a day over the record budget
+// loses its rows, never its short brief, which the phone draws first; its
+// texts are clipped.
+func TestInboxSource_OversizedBriefKeepsItsShort(t *testing.T) {
+	long := strings.Repeat("w", 600)
+	items := make([]api.LegacyItem, 3000)
+	for i := range items {
+		items[i] = api.LegacyItem{RefKind: api.RefPlanItem, ID: int64(i + 1), Title: long}
+	}
+	short := &api.ShortBrief{Lines: []api.BriefLine{
+		{Title: long, Reason: "Due today", Action: api.BriefOpen, RefKind: api.BriefTarget, RefID: "1", Detail: long, Due: "2026-11-16"},
+		{Title: "Prepare", Reason: "You run it", Action: api.BriefPrepare, RefKind: api.BriefEvent, RefID: "e1", Start: "2026-11-16T13:00:00Z"},
+	}}
+	feed := &api.Feed{Cards: []api.Card{{ID: "brief-2026-11-16", CardKind: api.CardLegacy, Legacy: &api.LegacySection{
+		Kind: api.LegacyMorningBrief, Items: items, DayTitle: "2 things for today", Short: short}}}}
+	out, err := cardItems(feed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || len(out[0].Payload) > inboxRecordBudget {
+		t.Fatalf("%d records, the first of %d bytes", len(out), len(out[0].Payload))
+	}
+	var c api.Card
+	if err := json.Unmarshal(out[0].Payload, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Legacy == nil || c.Legacy.Short == nil || len(c.Legacy.Short.Lines) != 2 || c.Legacy.DayTitle != "2 things for today" {
+		t.Fatalf("the short brief is lost: %+v", c.Legacy)
+	}
+	first := c.Legacy.Short.Lines[0]
+	if len(first.Title) > shortBriefClip || !strings.HasSuffix(first.Title, "…") || first.Action != api.BriefOpen || first.Due != "2026-11-16" {
+		t.Errorf("first line %+v", first)
+	}
+	if got := c.Legacy.Short.Lines[1]; got != short.Lines[1] {
+		t.Errorf("second line %+v", got)
+	}
+	if short.Lines[0].Title != long {
+		t.Error("the feed's own card was changed")
+	}
+}
