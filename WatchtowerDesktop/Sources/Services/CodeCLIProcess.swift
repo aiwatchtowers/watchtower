@@ -148,7 +148,8 @@ final class CodeCLIProcess: @unchecked Sendable {
     ///
     /// The late SIGKILL may come after the leader is reaped: a group id is
     /// not reused while the group has members, and pids do not wrap within
-    /// a second, so it reaches the stragglers or no one.
+    /// the grace (a few seconds), so it reaches the stragglers or
+    /// no one.
     func terminateGroup(grace: Duration = .seconds(1)) {
         let first = lock.withLock {
             defer { terminated = true }
