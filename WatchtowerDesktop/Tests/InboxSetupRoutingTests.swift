@@ -320,12 +320,80 @@ final class InboxSetupRoutingTests: XCTestCase {
         XCTAssertEqual(left.inboxSetup.tuneRequests, 0)
     }
 
+    /// The feed tells the state before the setup was ever read. Until a read
+    /// the model keeps nothing, so a quit would lose the words.
+    func testReceiveReadsASetupOnlyTheFeedKnows() async throws {
+        for state in ["new", "rules"] {
+            let app = AppState.isolated()
+            let daemon = SetupDaemon(state: state)
+            let model = model(daemon)
+            try await open(app, feedState: state, model)
+            XCTAssertEqual(model.state, "")
+
+            await app.receiveInboxSetup(words: "less of #release")?.value
+            XCTAssertEqual(model.state, state, "it was read")
+            XCTAssertEqual(app.selectedDestination, .inbox, state)
+            XCTAssertEqual(app.inboxSetup.openedByItself, state == "new", state)
+            XCTAssertEqual(app.inboxSetup.tuneRequests, state == "new" ? 0 : 1, state)
+            await app.inboxSetup.finishForQuit()
+            XCTAssertEqual(daemon.keptWords, ["less of #release"], state)
+        }
+    }
+
+    /// Right after Looks Right the feed still says "new".
+    func testReceiveBelievesTheModelOverAnOlderFeed() async throws {
+        let app = AppState.isolated()
+        let model = model(SetupDaemon(state: "rules"))
+        try await open(app, feedState: "new", model)
+        await model.load()
+
+        XCTAssertNil(app.receiveInboxSetup(words: "less of #release"))
+        XCTAssertFalse(app.inboxSetup.openedByItself)
+        XCTAssertEqual(app.inboxSetup.tuneRequests, 1)
+        app.openInboxByItself()
+        XCTAssertFalse(app.inboxSetup.showsSetup(Self.feed("new")), "the setup is done")
+    }
+
+    /// The other way round: the setup was finished elsewhere since the read.
+    func testReceiveBelievesTheFeedThatTheSetupIsDone() async throws {
+        let app = AppState.isolated()
+        let model = model(SetupDaemon(state: "new"))
+        try await open(app, feedState: "skipped", model)
+        await model.load()
+
+        XCTAssertNil(app.receiveInboxSetup(words: "less of #release"))
+        XCTAssertFalse(app.inboxSetup.openedByItself)
+        XCTAssertEqual(app.inboxSetup.tuneRequests, 1)
+    }
+
+    /// The feed is behind and the model has read nothing: the read decides.
+    func testReceiveGoesOnToTuneWhenTheReadSaysSo() async throws {
+        let app = AppState.isolated()
+        try await open(app, feedState: "new", model(SetupDaemon(state: "rules")))
+        await app.receiveInboxSetup(words: "less of #release")?.value
+        XCTAssertFalse(app.inboxSetup.openedByItself)
+        XCTAssertEqual(app.inboxSetup.tuneRequests, 1)
+    }
+
     // MARK: - Helpers
 
     private static func feed(_ state: String?) -> Feed {
         Feed(v: 1, builtAt: "", folders: [], cards: [], setup: state.map {
             FeedSetup(state: $0, freshStart: "done", freshStartAt: 0, freshStartError: "", waiting: 0)
         })
+    }
+
+    /// The app's Inbox over a tower whose feed says the setup is in `feedState`,
+    /// and `model` as its setup.
+    private func open(_ app: AppState, feedState: String, _ model: InboxSetupViewModel) async throws {
+        let suite = "InboxSetupRoutingTests"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        app.initActionStrip(dbPool: pool, cliRunner: FakeCLIRunner(), defaults: defaults)
+        app.inboxSetup.attach(model)
+        let strip = try XCTUnwrap(app.actionStripViewModel)
+        await strip.follow(FeedCaseTransport(serving: Self.feed(feedState), pool: pool))
+        XCTAssertEqual(strip.towerFeed?.setup?.state, feedState)
     }
 
     /// The live model over `daemon`, as the app builds it, on the test's clock.

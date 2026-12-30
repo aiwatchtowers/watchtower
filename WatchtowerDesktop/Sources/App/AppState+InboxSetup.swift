@@ -27,8 +27,9 @@ final class InboxSetupCenter {
         if openedByItself { openedByItself = false }
     }
 
+    /// Right after a save the model knows better than the feed does.
     func showsSetup(_ feed: Feed?) -> Bool {
-        openedByItself && feed?.setup?.isNew == true
+        openedByItself && feed?.setup?.isNew == true && model?.isDone != true
     }
 
     /// Another database's model. The one before ends at once, but for the
@@ -60,11 +61,11 @@ final class InboxSetupCenter {
     }
 }
 
-extension FeedSetup {
-    var isNew: Bool { state == "new" }
-}
-
 extension InboxSetupViewModel {
+    /// The owner has set the Inbox up or skipped it, as last read or saved.
+    /// It is never new again.
+    var isDone: Bool { !state.isEmpty && state != "new" }
+
     /// A model that reads and writes through a tower client of its own, bound
     /// to one workspace: the app's client looks up the active workspace for
     /// every connection, and the last words of a workspace that was left must
@@ -109,27 +110,26 @@ extension AppState {
 
     /// Words from a chat: into the field, and the setup opens on them, in Tune
     /// once there is one. Nothing is saved and no AI is called. The returned
-    /// task reads the state when nothing has told it yet; for a test to await.
+    /// task reads a setup the model has not read yet, since until then it
+    /// keeps no words; for a test to await.
     @discardableResult
     func receiveInboxSetup(words: String) -> Task<Void, Never>? {
         guard let model = inboxSetup.model else { return nil }
         model.receive(words: words)
-        let state = actionStripViewModel?.towerFeed?.setup?.state ?? model.state
-        guard state.isEmpty else {
-            openInboxSetup(state: state)
-            return nil
-        }
-        openInboxByItself()
+        let listed = actionStripViewModel?.towerFeed?.setup?.state
+        openInboxSetup(state: model.isDone ? model.state : listed ?? model.state)
+        guard model.state.isEmpty else { return nil }
         return Task {
             await model.load()
-            // Not when the owner has gone elsewhere, or nothing was read.
-            guard inboxSetup.model === model, inboxSetup.openedByItself, !model.state.isEmpty else { return }
+            // Not when the owner has gone elsewhere, or Tune is open already.
+            guard inboxSetup.model === model, inboxSetup.openedByItself, model.isDone else { return }
             openInboxSetup(state: model.state)
         }
     }
 
+    /// `state` "": not known yet, so the Inbox by itself until it is.
     private func openInboxSetup(state: String) {
-        guard state != "new" else { return openInboxByItself() }
+        guard !["", "new"].contains(state) else { return openInboxByItself() }
         selectedDestination = .inbox
         inboxSetup.tuneRequests += 1
     }
