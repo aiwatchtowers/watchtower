@@ -18,6 +18,13 @@ final class InboxSetupRulesTests: XCTestCase {
         XCTAssertEqual(InboxSetupRules.merged(draft: [draft], shown: [saved]), [draft])
     }
 
+    func testRulesNotSeenYetAllStay() {
+        let draft = rule("", "Colleague A", senders: ["1:U1"])
+        let saved = rule("w1", "Reactions in #release", action: "fold", channels: ["1:C1"], kinds: ["reaction"])
+        let same = rule("w2", "Colleague A", senders: ["1:U1"])
+        XCTAssertEqual(InboxSetupRules.merged(draft: [draft], shown: [saved, same], keepingAll: true), [same, saved])
+    }
+
     func testUnreadableRuleStays() {
         let draft = rule("", "Colleague A", senders: ["1:U1"])
         let first = rule("w1", "An old rule", unreadable: true)

@@ -133,6 +133,22 @@ final class InboxSetupViewModelTests: XCTestCase {
         XCTAssertEqual(rig.model.rules, [Self.savedWords])
     }
 
+    func testAFailedStartOverIsTriedAgain() async {
+        let rig = Rig(state: "skipped", words: "saved words")
+        rig.store.row = .damaged
+        await rig.model.load()
+        rig.store.writeError = TowerWriteError(Self.down)
+        await rig.model.startOver()
+        XCTAssertEqual(rig.model.screen, .words)
+        XCTAssertEqual(rig.model.words, "saved words")
+        XCTAssertEqual(rig.store.row, .damaged)
+        await sleeper(rig, at: .seconds(5))
+        rig.store.writeError = nil
+        rig.clock.advance(by: .seconds(5))
+        await eventually { rig.store.row == .none }
+        XCTAssertEqual(rig.store.writes, [nil])
+    }
+
     // MARK: - The field
 
     func testSetUpNeedsWordsOrAGuess() async throws {
@@ -173,20 +189,71 @@ final class InboxSetupViewModelTests: XCTestCase {
         XCTAssertEqual(rig.model.tooLongLine, Self.tooLong)
     }
 
-    func testMarkOnAGoneGuessIsDropped() async {
+    /// Go offers one guess of a kind, so a sync can put another in its place.
+    func testMarkOnAGoneGuessIsSentWithTheDraft() async {
+        let marked = InboxSetupKept(words: "", important: [Self.mark(Self.personGuess)], notReally: [])
         let rig = Rig()
-        rig.store.row = .kept(InboxSetupKept(
-            words: "", important: [Self.mark(Self.personGuess)], notReally: [Self.mark(Self.channelGuess)]))
+        rig.store.row = .kept(marked)
         await rig.model.load()
-        XCTAssertEqual(rig.model.mark(of: Self.personGuess), true)
-        XCTAssertEqual(rig.model.mark(of: Self.channelGuess), false)
         XCTAssertTrue(rig.model.canSetUp)
 
         rig.tower.setup.guesses = [Self.channelGuess]
         await rig.model.load()
-        XCTAssertNil(rig.model.mark(of: Self.personGuess))
-        XCTAssertEqual(rig.model.mark(of: Self.channelGuess), false)
-        XCTAssertFalse(rig.model.canSetUp, "no hidden Important")
+        await turns()
+        XCTAssertEqual(rig.store.row, .kept(marked), "a read takes nothing out of the row")
+        XCTAssertFalse(rig.model.canSetUp, "what is not shown enables nothing")
+
+        rig.model.words = "less"
+        await passHalfASecond(rig)
+        await eventually { rig.store.writes.count == 1 }
+        XCTAssertEqual(rig.store.writes, [
+            InboxSetupKept(words: "less", important: [Self.mark(Self.personGuess)], notReally: [])
+        ])
+        rig.draft.answer = .failure(InboxSetupDraftError.noAnswer)
+        await setUp(rig)
+        XCTAssertEqual(rig.draft.calls, [.init(words: "less", important: [Self.mark(Self.personGuess)])])
+        XCTAssertFalse(rig.model.canSaveGuesses)
+
+        rig.tower.setup.guesses = [Self.personGuess]
+        await rig.model.load()
+        XCTAssertEqual(rig.model.mark(of: Self.personGuess), true, "offered again, with its mark")
+        XCTAssertTrue(rig.model.canSaveGuesses)
+    }
+
+    func testEmptyingTheWordsRemovesHiddenMarksToo() async {
+        let rig = Rig()
+        rig.store.row = .kept(InboxSetupKept(
+            words: "less", important: [Self.mark(Self.personGuess)], notReally: [Self.mark(Self.channelGuess)]))
+        rig.tower.setup.guesses = [Self.channelGuess]
+        await rig.model.load()
+        rig.model.words = ""
+        await passHalfASecond(rig)
+        await eventually { rig.store.writes.count == 1 }
+        XCTAssertNotEqual(rig.store.row, .none, "a mark on the screen is left")
+
+        rig.model.setMark(nil, for: Self.channelGuess)
+        await passHalfASecond(rig)
+        await eventually { rig.store.row == .none }
+        rig.model.words = "less"
+        await setUp(rig)
+        XCTAssertEqual(rig.draft.calls, [.init(words: "less", important: [])])
+    }
+
+    /// Only the owner empties the row: a retry after the guess went does not.
+    func testARetryKeepsAMarkThatIsNoLongerShown() async {
+        let rig = Rig()
+        await rig.model.load()
+        rig.store.writeError = TowerWriteError(Self.down)
+        rig.model.setMark(true, for: Self.personGuess)
+        await passHalfASecond(rig)
+        await sleeper(rig, at: .milliseconds(5_500))
+        rig.tower.setup.guesses = []
+        await rig.model.load()
+        rig.store.writeError = nil
+        rig.clock.advance(by: .seconds(5))
+        await eventually { rig.store.writes.count == 1 }
+        XCTAssertEqual(rig.store.row, .kept(InboxSetupKept(
+            words: "", important: [Self.mark(Self.personGuess)], notReally: [])))
     }
 
     func testReceiveAddsANewLineAndCallsNothing() async {
@@ -601,6 +668,54 @@ final class InboxSetupViewModelTests: XCTestCase {
         XCTAssertEqual(rig.model.rules, [Self.savedGuess])
     }
 
+    func testAReloadUnderAnUntouchedListSaysNothingOfTheWords() async {
+        let rig = Rig(state: "rules", words: "old", rules: [Self.savedWords])
+        await rig.model.load()
+        await rig.model.openEdit()
+        rig.tower.changeElsewhere(rules: [Self.savedGuess], words: "newer")
+        await rig.model.load()
+        XCTAssertEqual(rig.model.rules, [Self.savedWords])
+        XCTAssertNil(rig.model.wordsChangedLine, "the owner changed nothing")
+        await rig.model.openEdit()
+        XCTAssertEqual(rig.model.words, "newer")
+        XCTAssertNil(rig.model.wordsChangedLine)
+    }
+
+    /// The first draft failed, and the setup was finished elsewhere meanwhile.
+    func testRulesSavedElsewhereAreNotReplacedUnseen() async {
+        for goesThroughEdit in [true, false] {
+            let rig = await typed("less of #release")
+            rig.draft.answer = .failure(InboxSetupDraftError.noAnswer)
+            await setUp(rig)
+            rig.tower.changeElsewhere(rules: [Self.savedWords], words: "elsewhere")
+            await rig.model.load()
+            XCTAssertEqual(rig.model.screen, .words)
+            rig.draft.answer = .success(InboxSetupDraft(rules: [Self.drafted], wishes: []))
+            if goesThroughEdit {
+                await rig.model.openEdit()
+                XCTAssertEqual(rig.model.screen, .check)
+                XCTAssertEqual(rig.model.rules, [Self.savedWords], "shown first")
+                XCTAssertEqual(rig.model.words, "less of #release")
+                XCTAssertNil(rig.model.draftError)
+            } else {
+                await setUp(rig)
+                XCTAssertEqual(rig.model.rules, [Self.drafted, Self.savedWords], "beside the draft, to be removed or not")
+            }
+        }
+    }
+
+    func testStartOverDoesNotReplaceTheSavedRulesUnseen() async {
+        let rig = Rig(state: "rules", words: "saved words", rules: [Self.savedWords])
+        rig.store.row = .damaged
+        await rig.model.load()
+        await rig.model.startOver()
+        await setUp(rig)
+        XCTAssertEqual(rig.model.rules, [Self.drafted, Self.savedWords])
+        rig.model.editWords()
+        await setUp(rig)
+        XCTAssertEqual(rig.model.rules, [Self.drafted], "seen now, so a new draft replaces it")
+    }
+
     /// The change comes while the AI works: the list was still made on the
     /// rules the owner saw.
     func testReloadDuringTheCallKeepsTheRevision() async {
@@ -696,6 +811,83 @@ final class InboxSetupViewModelTests: XCTestCase {
         await eventually { rig.store.row == .kept(self.kept("less of #release\nand DEMO-12")) }
         XCTAssertEqual(rig.model.words, "less of #release\nand DEMO-12")
         XCTAssertFalse(rig.store.writes.contains(nil))
+    }
+
+    /// Go no longer offers a guess that became a rule, and a read may say so
+    /// before the save's own answer comes.
+    func testALoadDuringTheSaveStillClearsTheRow() async {
+        let rig = await typed("less of #release")
+        rig.model.setMark(true, for: Self.personGuess)
+        await setUp(rig)
+        let gate = HeldGate()
+        rig.tower.saveGate = gate
+        let press = Task { await rig.model.looksRight() }
+        await eventually { gate.isHolding }
+        rig.tower.setup.guesses = []
+        await rig.model.load()
+        gate.release()
+        let saved = await press.value
+        XCTAssertTrue(saved)
+        await eventually { rig.store.row == .none }
+    }
+
+    /// A mark that became a rule is done: sent again, it would bring back a
+    /// rule the owner has removed since.
+    func testSavedMarksAreNotSentAgain() async {
+        let rig = await typed("less of #release")
+        rig.model.setMark(true, for: Self.personGuess)
+        await setUp(rig)
+        let gate = HeldGate()
+        rig.tower.saveGate = gate
+        let press = Task { await rig.model.looksRight() }
+        await eventually { gate.isHolding }
+        rig.model.receive(words: "and DEMO-12")
+        gate.release()
+        _ = await press.value
+        await eventually { rig.store.row == .kept(self.kept("less of #release\nand DEMO-12")) }
+
+        rig.model.editWords()
+        await setUp(rig)
+        XCTAssertEqual(rig.draft.calls.map(\.important), [[Self.mark(Self.personGuess)], []])
+    }
+
+    func testAMarkMadeAfterThePressStays() async {
+        let rig = await typed("less of #release")
+        rig.model.setMark(true, for: Self.personGuess)
+        let gate = HeldGate()
+        rig.tower.saveGate = gate
+        let press = Task { await rig.model.skip() }
+        await eventually { gate.isHolding }
+        rig.model.setMark(true, for: Self.channelGuess)
+        gate.release()
+        let saved = await press.value
+        XCTAssertTrue(saved)
+        XCTAssertNil(rig.model.mark(of: Self.personGuess))
+        XCTAssertEqual(rig.model.mark(of: Self.channelGuess), true)
+        await eventually {
+            rig.store.row == .kept(InboxSetupKept(
+                words: "less of #release", important: [Self.mark(Self.channelGuess)], notReally: []))
+        }
+    }
+
+    /// The row's removal waits for the write on its way, so it lands last.
+    func testASaveDuringARowWriteRemovesTheRowLast() async {
+        for isSkip in [true, false] {
+            let rig = Rig()
+            await rig.model.load()
+            rig.model.words = "less of #release"
+            let gate = HeldGate()
+            rig.store.writeGate = gate
+            if isSkip { await passHalfASecond(rig) } else { await setUp(rig) }
+            await eventually { gate.isHolding }
+            let saved = isSkip ? await rig.model.skip() : await rig.model.looksRight()
+            XCTAssertTrue(saved)
+            XCTAssertEqual(rig.store.attempts, 1)
+            gate.release()
+            await eventually { rig.store.writes.count == 2 }
+            XCTAssertEqual(rig.store.writes, [kept("less of #release"), nil])
+            XCTAssertEqual(rig.store.row, .none)
+        }
     }
 
     func testLooksRightIsOffWithTooLongWords() async {

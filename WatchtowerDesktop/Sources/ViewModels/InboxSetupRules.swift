@@ -9,15 +9,16 @@ enum InboxSetupRules {
 
     /// The draft's rules, then the shown ones that stay beside it: saved
     /// (they have a key), and made from Important or unreadable. A draft's
-    /// rule that is on the screen already gives way to the saved one.
-    static func merged(draft: [InboxRule], shown: [InboxRule]) -> [InboxRule] {
+    /// rule that is on the screen already gives way to the saved one. With
+    /// `keepingAll` every saved one stays: the owner has not seen them yet.
+    static func merged(draft: [InboxRule], shown: [InboxRule], keepingAll: Bool = false) -> [InboxRule] {
         let saved = shown.filter { !$0.key.isEmpty }
         var result: [InboxRule] = []
         for rule in draft where !result.contains(where: { same($0, rule) }) {
             result.append(saved.first { !$0.unreadable && same($0, rule) } ?? rule)
         }
         let used = Set(result.map(\.key))
-        return result + saved.filter { ($0.origin == "guess" || $0.unreadable) && !used.contains($0.key) }
+        return result + saved.filter { (keepingAll || $0.origin == "guess" || $0.unreadable) && !used.contains($0.key) }
     }
 
     /// The same action, people, channels, projects and kinds, in any order.

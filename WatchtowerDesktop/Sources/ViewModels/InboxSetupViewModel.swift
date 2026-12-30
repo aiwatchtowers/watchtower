@@ -28,6 +28,15 @@ final class InboxSetupViewModel {
         let words: String
         /// Differs from what is saved, so only the owner drops it.
         var isUnsaved: Bool
+        /// The owner has had it on the check screen.
+        var wasShown = true
+    }
+
+    /// The rules a new list is made over.
+    private struct Base {
+        let rules: [InboxRule]
+        let revision: Int64
+        let wasShown: Bool
     }
 
     static let maxWords = 4_000
@@ -57,7 +66,8 @@ final class InboxSetupViewModel {
     private(set) var unsavedLine: String?
     private(set) var isSaving = false
     private var list: ShownList?
-    /// true Important, false Not really.
+    /// true Important, false Not really. A mark on a guess that is not offered
+    /// now stays, unseen, and goes with the next draft: Go answers for it.
     private var marks: [InboxSetupMark: Bool] = [:]
 
     @ObservationIgnored private let tower: any InboxSetupTower
@@ -84,7 +94,7 @@ final class InboxSetupViewModel {
 
     // The kept row: one write at a time, always of the newest text.
     @ObservationIgnored private var hasUnwritten = false
-    /// The words were saved, so the next write removes the row.
+    /// Nothing is left to keep: the next write removes the row.
     @ObservationIgnored private var removesRow = false
     @ObservationIgnored private var writeTimer: Task<Void, Never>?
     @ObservationIgnored private var writer: Task<Void, Never>?
@@ -142,7 +152,8 @@ final class InboxSetupViewModel {
         keep()
     }
 
-    private var hasImportant: Bool { marks.values.contains(true) }
+    /// Of the guesses on the screen: an unseen mark enables nothing.
+    private var hasImportant: Bool { guesses.contains { mark(of: $0) == true } }
 
     private static func mark(_ guess: InboxGuess) -> InboxSetupMark {
         InboxSetupMark(kind: guess.kind, id: guess.id)
@@ -209,8 +220,6 @@ final class InboxSetupViewModel {
                 openField(with: kept)
             }
         }
-        let known = Set(guesses.map(Self.mark))
-        marks = marks.filter { known.contains($0.key) }
         followSavedWords()
         if isOpening { land() }
     }
@@ -235,9 +244,9 @@ final class InboxSetupViewModel {
     }
 
     /// A field the owner has not touched shows the words saved last, also when
-    /// they were saved elsewhere; not under a list made from the older ones.
+    /// they were saved elsewhere; not beside a list, which has its own words.
     private func followSavedWords() {
-        guard wordsAreSaved, list?.isUnsaved != true, screen != .drafting else { return }
+        guard wordsAreSaved, list == nil, screen != .drafting else { return }
         adopt(savedWords)
     }
 
@@ -261,6 +270,7 @@ final class InboxSetupViewModel {
         hasUnwritten = true
         openField(with: nil)
         land()
+        list?.wasShown = false
         screen = .words
         write()
         await writer?.value
@@ -278,7 +288,7 @@ final class InboxSetupViewModel {
         screen = .drafting
         let number = call
         let sent = words
-        let important = guesses.map(Self.mark).filter { marks[$0] == true }
+        let important = marked(true)
         let base = base
         callTask = Task { [weak self, draft] in
             let result: Result<InboxSetupDraft, any Error>
@@ -294,7 +304,7 @@ final class InboxSetupViewModel {
     private func finishCall(
         _ number: Int,
         _ result: Result<InboxSetupDraft, any Error>,
-        base: (rules: [InboxRule], revision: Int64),
+        base: Base,
         words sent: String
     ) {
         guard number == call, !isStopped else { return }
@@ -308,16 +318,18 @@ final class InboxSetupViewModel {
         }
     }
 
-    /// The rules a new list is made over, with the revision they were seen at.
-    private var base: (rules: [InboxRule], revision: Int64) {
-        list.map { ($0.rules, $0.revision) } ?? (savedRules, revision)
+    /// Without a list the saved rules came with a later read (they were saved
+    /// elsewhere) and the owner has not seen them.
+    private var base: Base {
+        guard let list else { return Base(rules: savedRules, revision: revision, wasShown: false) }
+        return Base(rules: list.rules, revision: list.revision, wasShown: list.wasShown)
     }
 
-    private func show(
-        _ rules: [InboxRule], wishes: [String], over base: (rules: [InboxRule], revision: Int64), words: String
-    ) {
+    /// The check screen with a new list. Saved rules the owner has not seen
+    /// all stay on it, so nothing is replaced unseen.
+    private func show(_ rules: [InboxRule], wishes: [String], over base: Base, words: String) {
         list = ShownList(
-            rules: InboxSetupRules.merged(draft: rules, shown: base.rules), wishes: wishes,
+            rules: InboxSetupRules.merged(draft: rules, shown: base.rules, keepingAll: !base.wasShown), wishes: wishes,
             revision: base.revision, words: words, isUnsaved: true)
         draftError = nil
         screen = .check
@@ -359,6 +371,7 @@ final class InboxSetupViewModel {
         clearLines()
         draftError = nil
         guard list != nil else { return false }
+        list?.wasShown = true
         screen = .check
         return true
     }
@@ -378,11 +391,13 @@ final class InboxSetupViewModel {
     }
 
     /// Tune's Edit: what is still going on (a call, its failure, a list not
-    /// saved), else the setup as it is now.
+    /// saved), else the setup as it is now. A failure gives way to rules saved
+    /// elsewhere since, which the owner has not seen.
     func openEdit() async {
         guard !isStopped, !isSaving, screen != .drafting else { return }
-        if draftError != nil, screen == .words { return }
+        if draftError != nil, screen == .words, list != nil || savedRules.isEmpty { return }
         clearLines()
+        draftError = nil
         if list?.isUnsaved == true {
             screen = .check
             return
@@ -433,7 +448,7 @@ final class InboxSetupViewModel {
         isSaving = true
         defer { isSaving = false }
         clearLines()
-        let pressed = kept
+        let pressedMarks = marks
         do {
             try await tower.save(state: newState, words: sent, revision: revision, rules: rules)
         } catch {
@@ -451,8 +466,7 @@ final class InboxSetupViewModel {
         savedWords = sent
         if newState == "rules" { savedRules = rules }
         draftError = nil
-        // Words added since the press are not saved: their row stays.
-        if words == sent, kept == pressed { forgetKept() }
+        forgetKept(words: sent, marks: pressedMarks)
         // It is saved also when this read fails; then what was sent is shown.
         _ = await read()
         guard !isStopped else { return true }
@@ -473,30 +487,41 @@ final class InboxSetupViewModel {
 
     // MARK: - The kept row
 
-    /// The words and marks as the row holds them; nil: nothing to keep.
-    private var kept: InboxSetupKept? {
-        guard !Self.trimmed(words).isEmpty || !marks.isEmpty else { return nil }
-        func marked(_ value: Bool) -> [InboxSetupMark] {
-            marks.filter { $0.value == value }.keys.sorted { ($0.kind, $0.id) < ($1.kind, $1.id) }
-        }
-        return InboxSetupKept(words: words, important: marked(true), notReally: marked(false))
+    /// The words and marks as the row holds them, the unseen marks included.
+    private var kept: InboxSetupKept {
+        InboxSetupKept(words: words, important: marked(true), notReally: marked(false))
     }
 
-    /// The owner changed the words or a mark.
+    private func marked(_ value: Bool) -> [InboxSetupMark] {
+        marks.filter { $0.value == value }.keys.sorted { ($0.kind, $0.id) < ($1.kind, $1.id) }
+    }
+
+    /// The owner changed the words or a mark. With the words empty and no mark
+    /// left on the screen the row goes, the unseen marks with it.
     private func keep() {
         guard hasReadKept else { return }
         hasUnwritten = true
-        removesRow = false
+        removesRow = Self.trimmed(words).isEmpty && guesses.allSatisfy { mark(of: $0) == nil }
         scheduleWrite(after: Self.writeDelay)
     }
 
-    /// The words are saved: the row goes, and the marks with it.
-    private func forgetKept() {
-        marks = [:]
-        wordsAreSaved = true
-        unsavedLine = nil
+    /// A save landed. What it was pressed with is done, so the row goes; what
+    /// the owner changed since, and words too long to send, stay in it. Only
+    /// the owner changes `marks`, and `wordsAreSaved` ends only with the
+    /// owner's edit, so a read during the save does not count as a change.
+    private func forgetKept(words sent: String, marks pressed: [InboxSetupMark: Bool]) {
+        let changed = marks.filter { pressed[$0.key] != $0.value }
+        let hasDropped = changed.count < marks.count
+        marks = changed
+        if words == sent { wordsAreSaved = true }
+        if wordsAreSaved, marks.isEmpty {
+            removesRow = true
+            unsavedLine = nil
+        } else {
+            guard hasDropped else { return }
+            removesRow = Self.trimmed(words).isEmpty && marks.isEmpty
+        }
         hasUnwritten = true
-        removesRow = true
         write()
     }
 
@@ -516,6 +541,7 @@ final class InboxSetupViewModel {
         writeTimer = nil
         guard hasUnwritten, writer == nil, !isStopped else { return }
         hasUnwritten = false
+        if removesRow { marks = [:] }
         let text = removesRow ? nil : kept
         writer = Task { [weak self, store] in
             var failure: String?
@@ -528,7 +554,7 @@ final class InboxSetupViewModel {
         writer = nil
         if let failure {
             hasUnwritten = true
-            unsavedLine = removesRow ? nil : "Not saved yet: \(failure)"
+            unsavedLine = removesRow && wordsAreSaved ? nil : "Not saved yet: \(failure)"
             if writeTimer == nil { scheduleWrite(after: Self.retryDelay) }
         } else {
             unsavedLine = nil
