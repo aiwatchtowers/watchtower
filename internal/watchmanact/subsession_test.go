@@ -991,6 +991,68 @@ func TestSubSession_TakeBackPastTheLeaseKeepsTheApproval(t *testing.T) {
 	}
 }
 
+// The same Take back, and the parent finishes too before the lease runs out. The
+// upkeep keeps a finished parent's row while its sub-session works, so the row
+// that is gone was the owner's to take: the approval stands. A parent a
+// check-in restarted, taken back through its replacement, is the same.
+func TestSubSession_TakeBackOfAParentThatFinishedKeepsTheApproval(t *testing.T) {
+	for name, takeBack := range map[string]func(e *helperEnv){
+		"itself": func(e *helperEnv) { e.takeBackParent(); e.finishParent() },
+		"through its replacement": func(e *helperEnv) {
+			again := e.addSession("claude", 0, 0)
+			kept, err := e.db.HandOverCheckinRestart(e.parent, again)
+			e.must(err)
+			require.True(e.t, kept, "the sub-session is covered through the old one")
+			e.finishParent()
+			_, err = e.db.DeleteWatchmanArming("session", again)
+			e.must(err)
+			e.must(e.db.WithTx(func(tx *sql.Tx) error {
+				_, err := db.ReleaseReplacedSessionsTx(tx, []int64{again})
+				return err
+			}))
+		},
+	} {
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, late %v", name, late), func(t *testing.T) {
+				e := newThroughEnv(t)
+				e.during(late, func() {
+					takeBack(e)
+					require.Zero(t, e.armingRows())
+					e.clock = e.clock.Add(LeaseFor + time.Second)
+					e.upkeep()
+				})
+				review := e.queueReview()
+				e.run()
+				wantOutcome(t, e.item(review), OutcomeApproved)
+				for range 3 {
+					e.upkeep()
+					e.passAfter(time.Hour)
+				}
+				assert.Zero(t, e.mergeItems(), "the owner took it back: no merge and no card")
+				assert.Empty(t, e.gh.mergeCalls())
+			})
+		}
+	}
+}
+
+// A finished parent that is being deleted is not kept by its sub-session: the
+// upkeep may have dropped its row, so nothing is approved.
+func TestSubSession_FinishedParentBeingDeletedPastTheLease(t *testing.T) {
+	e := newThroughEnv(t)
+	e.during(false, func() {
+		e.finishParent()
+		e.setSession(e.parent, "delete_requested_at", "2026-12-01T00:00:00Z")
+		e.clock = e.clock.Add(LeaseFor + time.Second)
+		e.upkeep()
+		require.Zero(t, e.armingRows())
+	})
+	review := e.queueReview()
+	e.run()
+	assert.Equal(t, "deciding", e.item(review).State)
+	assert.Empty(t, e.rounds()[0].Outcome, "the round stays open for the owner")
+	assert.Zero(t, e.mergeItems())
+}
+
 // Another decider took the expired review before this one ended: that one's
 // answer counts, and this one's approval is rolled back, taken back or not.
 func TestSubSession_ApprovalOfATakenOverReviewIsRolledBack(t *testing.T) {

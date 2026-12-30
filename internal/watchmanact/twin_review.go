@@ -769,8 +769,8 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 // (db.NoteHeldReview) then tells a deleted parent, whose mark leads to the
 // owner's card, from a Take back, whose mark names no cover and leads to
 // nothing. Past the item's lease (a Mac that slept) the upkeep may have dropped
-// the row the note named, and the two look the same once that session is gone:
-// errLeaseLost, so nothing is approved (coverDropped). nil = the merge is
+// the row the note named, and the two may look the same: errLeaseLost then,
+// so nothing is approved (coverDropped). nil = the merge is
 // Watchman's.
 //
 // Other writers: a Take back deletes the row, the upkeep prunes it, another
@@ -827,20 +827,30 @@ func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*d
 
 // coverDropped reports whether the upkeep, and not the owner, may have dropped
 // the row of via, the session a review's note names. The upkeep keeps that row
-// while the review's lease runs, and drops the row of a session only when it is
-// finished, deleted or being deleted. So before the lease ends, or with via
-// still at work (WATCHMAN-04), the row went by a Take back or with its goal,
-// and the approval stands. A via taken back that then went too cannot be told
-// from a dropped one: dropped.
+// while the review's lease runs, while via is listed and unfinished, and while
+// via is listed and finished with the item's session, its live sub-session,
+// covered through it (coversWorkSQL in db; read here for a direct child only).
+// A row gone in those cases went by a Take back or a reached goal, and the
+// approval stands (WATCHMAN-04). Any other via, one taken back that then went
+// included, cannot be told from a dropped one: dropped.
+//
+// Known limit: the sessions are read as they are now. A via whose row the
+// upkeep dropped and that came back before this Approve (its delete undone or
+// not completed, its agent at work again) reads as taken back: the round is
+// approved with no merge and no card, and the branch is the live parent's.
 func (j *job) coverDropped(ctx context.Context, tx *sql.Tx, via int64) (bool, error) {
 	if via == 0 || !j.now().Truncate(time.Second).After(j.lease) {
 		return false, nil
 	}
-	chain, err := db.SessionWithReplacements(ctx, tx, via)
-	if err != nil {
-		return false, err
+	var kept bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM terminal_sessions v
+		WHERE v.id = ? AND v.`+db.NotDeletingSQL+` AND (v.finished_at IS NULL
+		  OR EXISTS (SELECT 1 FROM terminal_sessions c WHERE c.id = ? AND c.parent_session_id = v.id
+			AND c.project_id = v.project_id AND c.finished_at IS NULL AND c.`+db.NotDeletingSQL+`)))`,
+		via, j.it.SessionID).Scan(&kept); err != nil {
+		return false, fmt.Errorf("reading session %d, which covered item %d: %w", via, j.it.ID, err)
 	}
-	return !slices.ContainsFunc(chain, func(s db.ReplacedSession) bool { return s.ID == via && s.Live }), nil
+	return !kept, nil
 }
 
 // sharesParentBranch is the working, covered parent of a helper (a session
