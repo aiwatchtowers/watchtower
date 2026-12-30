@@ -243,4 +243,57 @@ final class TuneWireTests: XCTestCase {
         XCTAssertNil(inbox.runningMessageID)
         XCTAssertEqual(inbox.notes, [])
     }
+
+    /// The messages the Mac has taken and not answered: present (even empty) on a Mac that keeps them itself, absent
+    /// from an older one and from the Inbox Tune record.
+    func testTakenDecodesAndItsAbsenceIsAnOlderMac() throws {
+        let watchman = try TuneFeed.decode(
+            payload: JSONSerialization.data(withJSONObject: try XCTUnwrap(try fixture()["watchman_tune_feed"]))
+        )
+        let entry = try XCTUnwrap(watchman.taken?.first)
+        XCTAssertEqual(watchman.taken?.count, 1)
+        XCTAssertEqual(entry.turnID, "hub-9A20")
+        XCTAssertEqual(entry.text, "And the docs?")
+        XCTAssertEqual(entry.createdAt, Date(timeIntervalSince1970: 1_764_496_810))
+        XCTAssertEqual(entry.startedBy, "2B9F6C1E")
+        XCTAssertEqual(entry.error, "")
+        XCTAssertTrue(entry.isOwn(deviceID: "2b9f6c1e"))
+        XCTAssertFalse(entry.isOwn(deviceID: "another"))
+        XCTAssertFalse(entry.isOwn(deviceID: nil))
+        XCTAssertFalse(watchman.checking)
+
+        let inbox = try TuneFeed.decode(payload: JSONSerialization.data(withJSONObject: try XCTUnwrap(try fixture()["tune_feed"])))
+        XCTAssertNil(inbox.taken)
+        XCTAssertEqual(try goalChat("").taken, nil)
+        XCTAssertEqual(try goalChat(#","taken":[]"#).taken, [])
+    }
+
+    func testCheckingReadOnlyAndPickDroppedDecodeAndDefaultOff() throws {
+        let marked = try goalChat(#","checking":true"#, message: #","read_only":true,"pick_dropped":true"#)
+        XCTAssertTrue(marked.checking)
+        XCTAssertEqual(marked.feed.messages.first?.readOnly, true)
+        XCTAssertEqual(marked.feed.messages.first?.pickDropped, true)
+        let plain = try goalChat("")
+        XCTAssertFalse(plain.checking)
+        XCTAssertEqual(plain.feed.messages.first?.readOnly, false)
+        XCTAssertEqual(plain.feed.messages.first?.pickDropped, false)
+    }
+
+    /// `waiting` goes only with a Take back; a Stop keeps the params an older Mac knows.
+    func testCancelCarriesWaitingOnlyForATakeBack() throws {
+        XCTAssertNil(try TuneCancelParams(conversationID: 7, turnID: "hub-K").wireParams()["waiting"])
+        let back = TuneCancelParams(conversationID: 7, turnID: "hub-K", waiting: true)
+        XCTAssertEqual(try back.wireParams()["waiting"], .bool(true))
+        XCTAssertEqual(try TuneCancelParams(wireParams: back.wireParams()), back)
+    }
+
+    private func goalChat(_ keys: String, message: String = "") throws -> TuneFeed {
+        try TuneFeed.decode(payload: Data(#"""
+        {"feed":{"conversation":{"id":3,"title":"","routing":{"mode":"auto"},"actual_provider":"","actual_model":"",
+        "routing_reason":""},"messages":[{"id":1,"role":"user","text":"Hold the release","text_cut":false,"status":"complete",
+        "error_code":"","error_message":"","created_at":1764496800,"siblings":{"index":1,"count":1},"attachments":[],
+        "steps":[],"parts":[]\#(message)}],"has_more":false,"artifacts":[],"actions":[]},
+        "running":false,"stoppable":false,"proposals":[],"more":false\#(keys)}
+        """#.utf8))
+    }
 }

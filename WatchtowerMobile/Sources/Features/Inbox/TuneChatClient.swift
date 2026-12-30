@@ -185,7 +185,8 @@ final class TuneChatClient: ChatClient {
         ChatFeed.Message(
             id: m.id, role: m.role, text: m.text, textCut: m.textCut, status: status ?? m.status, errorCode: m.errorCode,
             errorMessage: m.errorMessage, createdAt: m.createdAt, siblings: siblings ?? m.siblings, attachments: m.attachments,
-            steps: m.steps, parts: parts ?? m.parts, editedArtifacts: m.editedArtifacts
+            steps: m.steps, parts: parts ?? m.parts, editedArtifacts: m.editedArtifacts,
+            readOnly: m.readOnly, pickDropped: m.pickDropped
         )
     }
 
