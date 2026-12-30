@@ -152,7 +152,12 @@ final class WatchmanChatScreenTests: XCTestCase {
         for text in expected { XCTAssertTrue(shows(text), "\(text) in \(screen.labels)") }
 
         screen.host.navigationController?.popViewController(animated: false)
-        try await screen.host.settle { screen.depth == 1 && screen.labels.contains(WatchmanPhoneText.latestInJournal) }
+        // The chat's `onDisappear` may come after the session's screen is drawn, and a return that finds the chat still
+        // shown is told there, never on the session's screen.
+        let chats = screen.hub.session.chats
+        try await screen.host.settle {
+            screen.depth == 1 && screen.labels.contains(WatchmanPhoneText.latestInJournal) && !chats.isTuneChatShown(Self.chat)
+        }
         XCTAssertFalse(shows(WatchmanPhoneText.messageReturned))
         feed["taken"] = [taken("goal reached")]
         feed["running"] = false
@@ -161,8 +166,9 @@ final class WatchmanChatScreenTests: XCTestCase {
             CloudRecordFactory.record(for: SliceRecord(
                 kind: .tuneFeed, id: "\(Self.chat)", modifiedAt: Date().addingTimeInterval(1), payload: payload))
         ])
+        try await pollBounded({ chats.taken.returnedLine(session: 412) != nil }, "the return read from the replica")
         try await screen.host.settle { shows(WatchmanPhoneText.messageReturned) }
-        let draft = screen.hub.session.chats.drafts.draft(Self.chat)
+        let draft = chats.drafts.draft(Self.chat)
         XCTAssertEqual(draft.text, "And the import screen")
         XCTAssertEqual(draft.notice, "Watchman couldn't start this message: goal reached.")
         try await screen.host.settle { WorkbenchHostedDemo.activate(WatchmanPhoneText.dismiss) }
