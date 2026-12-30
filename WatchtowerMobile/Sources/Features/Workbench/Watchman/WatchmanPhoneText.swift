@@ -1,3 +1,4 @@
+import ChatWire
 import Foundation
 import WatchtowerInterface
 import WatchtowerKit
@@ -233,4 +234,30 @@ enum WatchmanPhoneText {
     }
 
     static func draftedFrom(_ target: Int64) -> String { "drafted from #\(target)" }
+
+    // MARK: - A chat message the Mac has taken
+
+    /// Under the oldest waiting message while Watchman's own check holds the chat.
+    static let finishingCheck = "Watchman is finishing a check. It answers you next."
+    static let onlyRead = "This message waited too long, so Watchman only read it. Send it again if it still counts."
+    static let pickDropped = "The model you picked is not available now. Watchman answered with Auto."
+    static let attachAgain = "Attach the files again."
+    /// The bubble of a waiting message that is files alone.
+    static let filesOnly = "Files"
+    /// On the session's screen, once, for a message that came back while its chat was closed.
+    static let messageReturned = "Watchman did not get your waiting message. Its text is kept in his chat."
+
+    /// Over the field, for a message that came back: `reason` is the Mac's word for it.
+    /// Only a reason it knows is shown: "couldn't start" says nothing more, and another text may be a raw error.
+    static func couldNotStart(_ reason: String, hadFiles: Bool) -> String {
+        let aboutFiles = ["a file is gone", "a file can't be used"].contains(reason)
+        let known = aboutFiles || ["taken back", "goal reached", "chat is off for this phone"].contains(reason)
+        let line = known ? "Watchman couldn't start this message: \(reason)." : "Watchman couldn't start this message."
+        return hadFiles || aboutFiles ? line + " " + attachAgain : line
+    }
+
+    /// The lines under an owner message the Mac started late or with another model, in the order they are drawn.
+    static func notes(under message: ChatFeed.Message) -> [String] {
+        [message.readOnly ? onlyRead : nil, message.pickDropped ? pickDropped : nil].compactMap(\.self)
+    }
 }

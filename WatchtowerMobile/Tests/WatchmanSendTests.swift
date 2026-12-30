@@ -595,3 +595,448 @@ final class WatchmanSendTests: WatchmanBranchHarness {
         XCTAssertTrue(try center.copy.outgoing().sends.isEmpty, "applied: nothing kept")
     }
 }
+
+// MARK: - A message the Mac took while a turn runs
+
+extension WatchmanSendTests {
+    private static let later = "Then cut the tag"
+    private static let otherPhone = "PHONE-0000-4000-8000-000000000002"
+    private static let gone = "Watchman couldn't start this message: a file is gone."
+
+    private func entry(
+        _ turnID: String, _ text: String = later, by device: String = WatchmanSendTests.phone, error: String = ""
+    ) -> TuneFeed.Taken {
+        TuneFeed.Taken(turnID: turnID, text: text, createdAt: ChatFixture.now, startedBy: device, error: error)
+    }
+
+    /// The Mac's record while a turn runs, with what it has taken.
+    private func busy(_ taken: [TuneFeed.Taken], messages: [ChatFeed.Message] = messages(), checking: Bool = false) -> TuneFeed {
+        Self.record(messages: messages, running: true, taken: taken, checking: checking)
+    }
+
+    private func waiting(_ session: InboxTuneSession) -> [ChatFeedWaiting] {
+        session.feedContext(openURL: { _ in }, copy: { _ in }).waiting
+    }
+
+    /// Every bubble and row of `text` the feed draws now.
+    private func drawn(_ text: String, _ session: InboxTuneSession) -> Int {
+        let context = session.feedContext(openURL: { _ in }, copy: { _ in })
+        return context.waiting.filter { $0.text == text }.count + (context.provisional?.turn.text == text ? 1 : 0)
+            + session.conversation.messages.filter { $0.role == "user" && $0.text == text }.count
+    }
+
+    private var cancels: [TuneCancelParams] {
+        get throws { try recorder.params(TuneCancelParams.self) }
+    }
+
+    /// Sends `text` while a turn runs and answers that the Mac took it; returns its turn id.
+    private func sendTaken(_ center: ChatsCenter, _ session: InboxTuneSession, _ text: String = later) async throws -> String {
+        let turn = try await send(session, text)
+        let id = "hub-" + (try key(turn))
+        takenEcho(center, turn, id)
+        try await pollBounded({ !session.composer.isSending }, "applied")
+        session.keepDraft()
+        return id
+    }
+
+    private func takenEcho(_ center: ChatsCenter, _ turn: Int, _ id: String) {
+        center.receiveApplied(applied(turn, .tuneTurn, [
+            "owner_message_id": .integer(0), "turn_id": .string(id), "already": .bool(false)
+        ]))
+    }
+
+    private func answerCancel(_ center: ChatsCenter, already: Bool) throws {
+        center.receiveApplied(applied(try sentIndex(.tuneCancel), .tuneCancel, ["already": .bool(already)]))
+    }
+
+    private func cancelSent(_ count: Int) async throws {
+        try await pollBounded({ ((try? self.cancels.count) ?? 0) >= count }, "tune_cancel \(count) sent")
+    }
+
+    /// The next run of the app over the same copy, with no send on its way.
+    private func nextRun(_ copy: ChatOfflineCopy) -> ChatsCenter {
+        let sleeper: TickSleeper = sleeper
+        let next = ChatsCenter(sender: recorder.sender, copy: copy, now: { ChatFixture.now }, sleep: { try await sleeper.sleep($0) })
+        next.taken.deviceID = Self.phone
+        return next
+    }
+
+    private func opened(_ record: TuneFeed) async throws -> (ChatsCenter, InboxTuneSession) {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.taken.deviceID = Self.phone // As the hub session names this phone.
+        return (center, try await openedWatchman(center, record))
+    }
+
+    private func takeBack(_ session: InboxTuneSession) throws {
+        try XCTUnwrap(waiting(session).first?.action, "Take back shows").run()
+    }
+
+    // MARK: One bubble
+
+    func testOneBubbleFromSendToRow() async throws {
+        let (center, made) = try await opened(busy([]))
+        let turn = try await send(made, Self.later)
+        XCTAssertEqual(drawn(Self.later, made), 1, "on its way")
+        let id = "hub-" + (try key(turn))
+        publish(center, busy([entry(id)]))
+        XCTAssertEqual(drawn(Self.later, made), 1, "the Mac's record names it before its answer came")
+        XCTAssertNil(waiting(made).first?.action, "no Take back before the answer")
+        takenEcho(center, turn, id)
+        try await pollBounded({ !made.composer.isSending }, "applied")
+        XCTAssertEqual(drawn(Self.later, made), 1, "taken")
+        XCTAssertEqual(waiting(made).map(\.id), [id])
+        XCTAssertEqual(waiting(made).first?.action?.title, WatchmanPhoneText.takeBack)
+
+        let rows = Self.messages() + [ChatFixture.message(4, "user", Self.later)]
+        publish(center, busy([], messages: rows))
+        XCTAssertEqual(drawn(Self.later, made), 1, "its turn started: the row is not on screen yet")
+        XCTAssertNil(waiting(made).first?.action)
+        try await pollBounded({ made.conversation.messages.count == 3 }, "the row shows")
+        XCTAssertEqual(drawn(Self.later, made), 1, "the row alone")
+    }
+
+    func testAppliedWithoutAMessageIDKeepsTheBubble() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        XCTAssertEqual(waiting(made).map(\.id), [id], "the record does not name it yet")
+        XCTAssertEqual(drawn(Self.later, made), 1)
+        publish(center, busy([], messages: Self.messages() + [ChatFixture.message(4, "user", "Something else")]))
+        XCTAssertEqual(drawn(Self.later, made), 1, "another row is not it")
+        XCTAssertEqual(made.composer.draft, "")
+    }
+
+    func testReceivedFromEchoAppliedAndTaken() async throws {
+        let (center, made) = try await opened(busy([]))
+        let caption = {
+            let context = made.feedContext(openURL: { _ in }, copy: { _ in })
+            return context.waiting.first?.caption ?? context.provisional?.caption
+        }
+        let turn = try await send(made, Self.later)
+        XCTAssertEqual(caption(), ChatProvisionalTurn.sendingLine)
+        queue(center, turn, echo: .received)
+        XCTAssertEqual(caption(), ChatProvisionalTurn.receivedLine, "the echo")
+        let id = "hub-" + (try key(turn))
+        takenEcho(center, turn, id)
+        try await pollBounded({ !made.composer.isSending }, "applied")
+        XCTAssertEqual(caption(), ChatProvisionalTurn.receivedLine, "the answer")
+        XCTAssertEqual(waiting(made).count, 1)
+        publish(center, busy([entry(id)]))
+        XCTAssertEqual(caption(), ChatProvisionalTurn.receivedLine, "the record")
+        XCTAssertEqual(waiting(made).count, 1)
+    }
+
+    // MARK: Leaving, a relaunch, another phone
+
+    func testLeavingOrRelaunchKeepsATakenMessage() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        XCTAssertTrue(try center.copy.outgoing().sends.isEmpty, "the Mac has it")
+        made.setVisible(false)
+        XCTAssertTrue(try cancels.isEmpty, "leaving takes nothing back")
+        let second = try await reopened(center)
+        XCTAssertEqual(waiting(second).map(\.id), [id], "the chat opened again")
+        XCTAssertEqual(second.composer.draft, "")
+        second.setVisible(false)
+
+        let next = nextRun(center.copy)
+        next.apply(ChatsSnapshot())
+        let third = try await reopened(next)
+        XCTAssertEqual(waiting(third).map(\.text), [Self.later], "a relaunch, before the Mac's first record")
+        publish(next, busy([entry(id)]))
+        XCTAssertEqual(waiting(third).map(\.id), [id])
+        XCTAssertNotNil(waiting(third).first?.action, "it is still this phone's to take back")
+        XCTAssertEqual(third.composer.draft, "")
+        XCTAssertTrue(try cancels.isEmpty)
+    }
+
+    func testAnotherPhoneShowsButDoesNotTakeTheText() async throws {
+        let (center, made) = try await opened(busy([entry("hub-other", by: Self.otherPhone)]))
+        XCTAssertEqual(waiting(made).map(\.text), [Self.later])
+        XCTAssertEqual(waiting(made).first?.caption, ChatProvisionalTurn.receivedLine)
+        XCTAssertNil(waiting(made).first?.action, "no Take back for another phone's message")
+        publish(center, busy([entry("hub-other", by: Self.otherPhone, error: "couldn't start")]))
+        XCTAssertTrue(waiting(made).isEmpty)
+        XCTAssertEqual(made.composer.draft, "", "its text is not this phone's")
+        XCTAssertNil(made.notice)
+        XCTAssertTrue(try cancels.isEmpty, "nor is its row")
+    }
+
+    // MARK: The message could not start
+
+    func testLateFailureComesBackOnce() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        type(made, "typed since")
+        publish(center, busy([entry(id, error: "a file is gone")]))
+        XCTAssertEqual(made.composer.draft, Self.later + "\n\ntyped since", "ahead of what was typed")
+        XCTAssertEqual(made.notice, Self.gone + " " + WatchmanPhoneText.attachAgain)
+        XCTAssertTrue(waiting(made).isEmpty, "the bubble is gone")
+        XCTAssertEqual(drawn(Self.later, made), 0)
+        try await cancelSent(1)
+        XCTAssertEqual(try cancels.map(\.turnID), [id], "the phone has the text: the Mac deletes its row")
+        XCTAssertNil(try cancels.first?.waiting, "no Take back: the row had failed")
+        try answerCancel(center, already: false)
+        publish(center, Self.record(taken: []))
+        XCTAssertEqual(made.composer.draft, Self.later + "\n\ntyped since")
+        XCTAssertEqual(try cancels.count, 1)
+    }
+
+    func testLateFailureRepeatsWithoutADuplicate() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        let failed = busy([entry(id, error: "couldn't start")])
+        publish(center, failed)
+        XCTAssertEqual(made.composer.draft, Self.later)
+        // The Mac closed before it heard the delete: its record says so again and again.
+        publish(center, Self.record(messages: Self.messages(replyStatus: "partial"), taken: failed.taken))
+        publish(center, failed)
+        XCTAssertEqual(made.composer.draft, Self.later, "once")
+        try await cancelSent(1)
+
+        // Killed before the row was deleted: the next run has no field text, and the record repeats.
+        made.setVisible(false)
+        let next = nextRun(center.copy)
+        publish(next, failed)
+        XCTAssertEqual(next.drafts.draft(Self.chat).text, Self.later, "the memory-only draft gets it back, once")
+        publish(next, busy([entry(id, error: "couldn't start")], messages: Self.messages(replyStatus: "partial")))
+        XCTAssertEqual(next.drafts.draft(Self.chat).text, Self.later)
+        try await cancelSent(2)
+        XCTAssertEqual(try cancels.last?.turnID, id)
+
+        // Sent again, or cleared, it never comes back.
+        next.drafts.update(Self.chat) { $0.text = "" }
+        publish(next, failed)
+        XCTAssertEqual(next.drafts.draft(Self.chat).text, "")
+        let last = nextRun(center.copy)
+        publish(last, failed)
+        XCTAssertEqual(last.drafts.draft(Self.chat).text, "", "nor after one more relaunch")
+    }
+
+    /// A send that already carries the returned text was on its way when the app was killed: its restore is the one copy.
+    func testLateFailureNeverDoublesARecoveredSend() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, busy([entry(id, error: "couldn't start")]))
+        made.setVisible(false)
+        let next = try relaunched(center.copy, text: Self.later + "\n\nand more")
+        publish(next, busy([entry(id, error: "couldn't start")]))
+        var refused = next.snapshot
+        refused.queued = [:]
+        refused.failures = ["q1": ChatActionFailure(reason: .conversationBusy, message: busyLine)]
+        next.apply(refused)
+        XCTAssertEqual(next.drafts.draft(Self.chat).text, Self.later + "\n\nand more")
+    }
+
+    /// The Mac took it, its answer never came, and the phone gave the text back under its key: the failure adds no copy,
+    /// and the text is a new message from then on.
+    func testLateFailureOfAnUnansweredSendAddsNoCopy() async throws {
+        let (center, made) = try await opened(busy([]))
+        let turn = try await send(made, Self.later)
+        let id = "hub-" + (try key(turn))
+        made.setVisible(false)
+        made.follow(Self.inputs(mac: .offline))
+        try await patienceRanOut(2)
+        try await pollBounded({ !made.composer.isSending && center.sending.pending[Self.chat] == nil }, "gave up")
+        try await pollBounded({ center.drafts.draft(Self.chat).followUp.held?.key == (try? self.key(turn)) }, "kept under its key")
+        publish(center, busy([entry(id, error: "couldn't start")]))
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, Self.later, "once")
+        XCTAssertEqual(center.drafts.draft(Self.chat).notice, WatchmanPhoneText.couldNotStart("couldn't start", hadFiles: false))
+        XCTAssertNil(center.drafts.draft(Self.chat).followUp.held, "the Mac has no message under that key any more")
+    }
+
+    // MARK: Take back
+
+    func testTakeBackReturnsTheTextOnce() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, busy([entry(id)]))
+        type(made, "typed since")
+        try takeBack(made)
+        try await cancelSent(1)
+        XCTAssertEqual(try cancels.first?.turnID, id)
+        XCTAssertEqual(try cancels.first?.waiting, true)
+        XCTAssertEqual(made.composer.draft, "typed since", "nothing returns before the Mac's answer")
+        XCTAssertNil(waiting(made).first?.action, "asked once")
+        XCTAssertEqual(drawn(Self.later, made), 1)
+        try answerCancel(center, already: false)
+        try await pollBounded({ made.composer.draft == Self.later + "\n\ntyped since" }, "the text is back")
+        XCTAssertNil(made.notice, "the owner asked for it: no line")
+        XCTAssertTrue(waiting(made).isEmpty, "the record still names it")
+        publish(center, busy([]))
+        XCTAssertTrue(waiting(made).isEmpty)
+        XCTAssertEqual(made.composer.draft, Self.later + "\n\ntyped since")
+        XCTAssertEqual(try cancels.count, 1)
+    }
+
+    func testTakeBackAfterTheStartLeavesTheMessage() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, busy([entry(id)]))
+        try takeBack(made)
+        try await cancelSent(1)
+        publish(center, busy([], messages: Self.messages() + [ChatFixture.message(4, "user", Self.later)]))
+        try answerCancel(center, already: true)
+        try await pollBounded({ made.conversation.messages.count == 3 && !center.taken.knows(id, conversation: Self.chat) }, "the row shows")
+        XCTAssertEqual(made.composer.draft, "", "the message is in the chat")
+        XCTAssertEqual(drawn(Self.later, made), 1)
+        publish(nextRun(center.copy), busy([], messages: Self.messages()))
+        XCTAssertEqual(try cancels.count, 1, "nothing is asked again")
+    }
+
+    func testTakeBackSettlesAfterARelaunch() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, busy([entry(id)]))
+        try takeBack(made)
+        try await cancelSent(1)
+        made.setVisible(false)
+        // Killed before the answer: the next run asks again, and the field stays empty until it is told.
+        let next = nextRun(center.copy)
+        publish(next, busy([entry(id)]))
+        try await cancelSent(2)
+        XCTAssertEqual(try cancels.last?.waiting, true)
+        XCTAssertEqual(next.drafts.draft(Self.chat).text, "")
+        try answerCancel(next, already: false)
+        try await pollBounded({ next.drafts.draft(Self.chat).text == Self.later }, "back, once")
+        publish(next, busy([]))
+        XCTAssertEqual(next.drafts.draft(Self.chat).text, Self.later)
+    }
+
+    func testTakeBackWhileTheMacIsAwayChangesNothing() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, busy([entry(id)]))
+        made.follow(Self.inputs(mac: .offline))
+        try takeBack(made)
+        try await pollBounded({ made.notice == ChatText.waitingForHub(.mac) }, "the line says why")
+        XCTAssertTrue(try cancels.isEmpty)
+        XCTAssertEqual(waiting(made).map(\.id), [id])
+        XCTAssertEqual(made.composer.draft, "")
+    }
+
+    func testLateFailureAfterTakeBackIsKeptInTheDraft() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, busy([entry(id)]))
+        try takeBack(made)
+        try await cancelSent(1)
+        // The turn failed to start before the Mac heard the Take back.
+        publish(center, busy([entry(id, error: "couldn't start")]))
+        XCTAssertEqual(made.composer.draft, Self.later)
+        try answerCancel(center, already: false)
+        publish(center, busy([]))
+        publish(center, Self.record(taken: []))
+        XCTAssertEqual(made.composer.draft, Self.later, "one copy, whichever came first")
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, Self.later)
+    }
+
+    /// The session was taken back (or its goal met) while the message waited.
+    func testSessionTakeBackReturnsTheTextOnce() async throws {
+        for reason in ["taken back", "goal reached"] {
+            recorder = RecordingChatSender()
+            let (center, made) = try await opened(busy([]))
+            let id = try await sendTaken(center, made)
+            made.setVisible(false)
+            publish(center, Self.record(taken: [entry(id, error: reason)]))
+            publish(center, Self.record(messages: Self.messages(replyStatus: "partial"), taken: [entry(id, error: reason)]))
+            XCTAssertEqual(center.drafts.draft(Self.chat).text, Self.later, reason)
+            XCTAssertEqual(center.drafts.draft(Self.chat).notice, "Watchman couldn't start this message: \(reason).")
+            try await cancelSent(1)
+        }
+    }
+
+    func testReturnedMessageLineOnTheSessionScreen() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        made.setVisible(false)
+        XCTAssertNil(center.taken.returnedLine(session: 412))
+        publish(center, busy([entry(id, error: "taken back")]))
+        XCTAssertEqual(center.taken.returnedLine(session: 412), WatchmanPhoneText.messageReturned)
+        XCTAssertNil(center.taken.returnedLine(session: 413), "another session's")
+        let next = nextRun(center.copy)
+        next.apply(ChatsSnapshot())
+        XCTAssertEqual(next.taken.returnedLine(session: 412), WatchmanPhoneText.messageReturned, "a relaunch keeps it")
+        next.taken.dismissReturnedLine(session: 412)
+        XCTAssertNil(next.taken.returnedLine(session: 412), "once")
+        XCTAssertNil(nextRun(center.copy).taken.returnedLine(session: 412))
+        _ = try await reopened(center)
+        XCTAssertNil(center.taken.returnedLine(session: 412), "the open chat shows it itself")
+    }
+
+    /// The session's screen asks for the record of the chat it knows, and never starts one.
+    func testTheSessionScreenAsksForTheRecordOfAKnownChat() async throws {
+        let (center, made) = try await opened(busy([]))
+        made.setVisible(false)
+        let next = nextRun(center.copy)
+        let before = try recorder.params(TuneFeedRequestParams.self).count
+        next.taken.requestRecord(session: 999)
+        next.taken.requestRecord(session: 412)
+        try await pollBounded({ ((try? self.recorder.params(TuneFeedRequestParams.self).count) ?? 0) == before + 1 }, "asked once")
+        XCTAssertEqual(try recorder.params(TuneFeedRequestParams.self).last?.conversationID, Self.chat)
+        XCTAssertEqual(recorder.sent.filter { $0.kind == .watchmanChatStart }.count, 1, "the chat's own start only")
+    }
+
+    // MARK: Lines, Stop, the older Mac
+
+    func testWithoutTakenThePhoneQueues() async throws {
+        let (center, made) = try await opened(Self.record(running: true))
+        type(made, Self.later)
+        made.send()
+        try await pollBounded({ !made.composer.queued.isEmpty }, "queued behind the running turn, as an older Mac needs")
+        XCTAssertEqual(turns, 0)
+        let ended = Self.messages() + [ChatFixture.message(5, "assistant", "Checked", status: "complete")]
+        publish(center, Self.record(messages: ended))
+        try await pollBounded({ self.turns == 1 }, "it goes when the turn ends")
+    }
+
+    func testCheckLineOnlyWithAWaitingMessage() async throws {
+        let (center, made) = try await opened(busy([], checking: true))
+        XCTAssertTrue(waiting(made).isEmpty, "a check alone says nothing")
+        let first = entry("hub-1", "One")
+        let second = entry("hub-2", "Two")
+        publish(center, busy([first, second], checking: true))
+        XCTAssertEqual(waiting(made).map(\.line), ["Watchman is finishing a check. It answers you next.", nil], "under the oldest")
+        publish(center, busy([first, second]))
+        XCTAssertEqual(waiting(made).map(\.line), [nil, nil], "an ordinary turn runs")
+    }
+
+    func testNoStopDuringACheck() async throws {
+        let (center, made) = try await opened(busy([], checking: true))
+        try await pollBounded({ made.conversation.isTurnRunning }, "the check runs")
+        XCTAssertFalse(made.conversation.canStop)
+        type(made, Self.later)
+        XCTAssertTrue(made.composer.canSend, "Send, no Stop")
+        _ = try await sendTaken(center, made)
+        XCTAssertFalse(made.conversation.canStop, "the message waits: only Take back")
+    }
+
+    func testSixthMessageComesBackWithItsLine() async throws {
+        let line = "Five messages wait for Watchman already. Send this one later."
+        let (center, made) = try await opened(busy((1...5).map { entry("hub-\($0)", "Message \($0)") }))
+        let turn = try await send(made, "Message 6")
+        refuse(center, turn, .conversationBusy, line)
+        try await pollBounded({ !made.composer.isSending }, "refused")
+        XCTAssertEqual(made.composer.typedDraft, "Message 6")
+        XCTAssertEqual(made.composer.notice, line, "the Mac's own line")
+        XCTAssertEqual(waiting(made).count, 5)
+        XCTAssertEqual(drawn("Message 6", made), 0)
+    }
+
+    private func lateMessage(readOnly: Bool, pickDropped: Bool) -> ChatFeed.Message {
+        ChatFeed.Message(
+            id: 4, role: "user", text: Self.later, status: "complete", createdAt: ChatFixture.now, steps: [],
+            readOnly: readOnly, pickDropped: pickDropped)
+    }
+
+    func testReadOnlyLineUnderAnOldMessage() {
+        let line = "This message waited too long, so Watchman only read it. Send it again if it still counts."
+        XCTAssertEqual(WatchmanPhoneText.notes(under: lateMessage(readOnly: true, pickDropped: false)), [line])
+        XCTAssertEqual(WatchmanPhoneText.notes(under: lateMessage(readOnly: false, pickDropped: false)), [])
+    }
+
+    func testDroppedPickLineUnderTheMessage() {
+        let line = "The model you picked is not available now. Watchman answered with Auto."
+        XCTAssertEqual(WatchmanPhoneText.notes(under: lateMessage(readOnly: false, pickDropped: true)), [line])
+        XCTAssertEqual(WatchmanPhoneText.notes(under: lateMessage(readOnly: true, pickDropped: true)).count, 2, "both show")
+    }
+}

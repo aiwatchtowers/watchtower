@@ -101,7 +101,7 @@ struct TuneCancelParams: ActionParams {
     let conversationID: Int64
     let turnID: String
     /// A Take back: only the message that still waits, never the turn it became. Absent (nil) on a Stop.
-    var waiting: Bool?
+    var waiting: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
     enum CodingKeys: String, CodingKey {
         case conversationID = "conversationId"

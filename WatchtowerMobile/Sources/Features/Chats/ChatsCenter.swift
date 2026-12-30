@@ -245,6 +245,9 @@ final class ChatsCenter {
     /// Where the reader left this hub's chats; the app gives it (`AppEnvironment.add`).
     var readingPlaces: ChatReadingPlaceStore?
     let sending: ChatSendCoordinator
+    /// The Watchman chats' messages the Mac took and has not started: their bubbles, Take back, and the text of one
+    /// that could not start.
+    let taken: ChatTakenMessages
     /// Hears a new chat saved by its first send: the Chats tab hands it to the navigation (`AppNavigation.adoptNewChat`),
     /// which outlives the screen a fold rebuilds.
     @ObservationIgnored var onNewChatCreated: ((_ conversation: Int64) -> Void)?
@@ -301,11 +304,21 @@ final class ChatsCenter {
         self.copy = copy
         self.copyUnavailable = copyUnavailable
         sending = ChatSendCoordinator(sender: sender, uploads: uploads, drafts: drafts, copy: copy, withdraw: withdraw, sleep: sleep)
+        taken = ChatTakenMessages(copy: copy, isDurable: !copyUnavailable)
         self.staging = staging
         prefetch = ChatPrefetcher(sender: sender, copy: copy, now: now, sleep: sleep)
         prefetch.onPatience = { [weak self] in self?.stepPrefetch() }
         sending.ownsDraft = { [weak self] conversation, key in self?.hasLiveComposer(conversation, sending: key) ?? false }
-        sending.onPendingChange = { [weak self] in self?.tuneSessions.forEach { $0.session?.updateHold() } }
+        sending.onPendingChange = { [weak self] in
+            self?.tuneSessions.forEach { $0.session?.updateHold() }
+            self?.taken.step()
+        }
+        sending.onTuneApplied = { [weak self] send, result in self?.taken.applied(send, result: result) }
+        taken.center = self
+        drafts.onChange = { [weak self] id in
+            self?.tuneSessions.forEach { $0.session?.draftChanged(id) }
+            self?.taken.draftChanged(id)
+        }
         sending.onNewChatCreated = { [weak self] id in
             self?.client.newChatCreated(id)
             self?.onNewChatCreated?(id)
@@ -379,8 +392,31 @@ final class ChatsCenter {
         let session = InboxTuneSession(center: self, folderID: folderID, client: client, conversation: conversation)
         tuneSessions.removeAll { $0.session == nil }
         tuneSessions.append(WeakTuneSession(session: session))
-        drafts.onChange = { [weak self] id in self?.tuneSessions.forEach { $0.session?.draftChanged(id) } }
         return session
+    }
+
+    // MARK: What `ChatTakenMessages` asks
+
+    /// Whether the hub can be asked now (yes while nothing says otherwise).
+    var isReachable: Bool { reachability?() ?? true }
+
+    /// A send of the chat has not settled its draft yet: on its way, or a composer is still taking its answer.
+    func isSendUnsettled(_ conversation: Int64) -> Bool {
+        if let turn = sending.pending[conversation], !turn.isApplied { return true }
+        return liveComposers.contains {
+            $0.composer?.conversation.conversationID == conversation && $0.composer?.inFlightKey != nil
+        }
+    }
+
+    /// What is typed in the chat's open field, into the kept draft: a text put ahead of it then keeps it.
+    func keepOpenDraft(_ conversation: Int64) {
+        shownSessions(conversation).forEach { $0.keepDraft() }
+    }
+
+    func isTuneChatShown(_ conversation: Int64) -> Bool { !shownSessions(conversation).isEmpty }
+
+    private func shownSessions(_ conversation: Int64) -> [InboxTuneSession] {
+        tuneSessions.compactMap(\.session).filter { $0.isShown && $0.conversation.conversationID == conversation }
     }
 
     /// The Chats list's model, kept with the hub so a delete waiting for its Undo survives the tab switch.
@@ -457,6 +493,11 @@ final class ChatsCenter {
             open.absorb(returned)
             return
         }
+        mergeReturned(returned, conversation: conversation, keepsEditApart: keepsEditApart)
+    }
+
+    /// A message's text back into the kept draft, ahead of what is there (`keepLateReturn`, `ChatTakenMessages`).
+    func mergeReturned(_ returned: ChatComposerDraft, conversation: Int64, keepsEditApart: Bool) {
         // The files its frozen sets put back, by their ids: none for a set already gone (`attachment_missing`).
         let returnedIDs = drafts.takeReturnedFiles(returned.frozenFileKeys)
         drafts.update(conversation) { draft in
@@ -701,7 +742,10 @@ final class ChatsCenter {
         // Before the equality check: the first read after a relaunch settles the sends a previous run kept, even when
         // it reads the same as the empty start.
         sending.recover(failures: value.failures, queued: value.queued)
-        guard value != snapshot else { return }
+        guard value != snapshot else {
+            taken.step()
+            return
+        }
         let previous = snapshot
         snapshot = value
         let received = Self.receivedKeys(value.queued)
@@ -719,6 +763,8 @@ final class ChatsCenter {
         relayClient?.snapshotChanged()
         tuneSessions.removeAll { $0.session == nil }
         tuneSessions.forEach { $0.session?.snapshotChanged() }
+        taken.step()
+        tuneSessions.forEach { $0.session?.syncWaiting() }
     }
 
     /// An applied echo of any chat action (the session's one applied observer).
@@ -753,6 +799,7 @@ final class ChatsCenter {
     /// One prefetch step when the hub answers now (a fetch ended, the app came back, a feed arrived, the patience
     /// of the one in flight ran out).
     func stepPrefetch() {
+        taken.step()
         guard prefetches else { return }
         prefetch.step(list: snapshot.list, online: reachability?() ?? false)
     }

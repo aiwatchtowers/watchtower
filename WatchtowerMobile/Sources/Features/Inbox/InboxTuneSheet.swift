@@ -253,7 +253,13 @@ struct TuneChatPane<Header: View>: View {
         let tune = conversation.conversationID.flatMap(session.client.tuneFeed)
         var context = session.feedContext(openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
         context.messageFrame = messageFrame
-        if look == .watchman { context.follow?.anchorsBottom = false }
+        if look == .watchman {
+            context.follow?.anchorsBottom = false
+            context.messageAccessory = { message in
+                let notes = WatchmanPhoneText.notes(under: message)
+                return notes.isEmpty ? nil : AnyView(WatchmanMessageNotes(notes: notes))
+            }
+        }
         // The hub that made the chat keeps its place, whichever hub is on screen.
         context.readingPlace = conversation.conversationID.flatMap { chats.readingPlace(ChatReadingPlaceKey.conversation($0)) }
         return VStack(spacing: 0) {
@@ -310,7 +316,7 @@ struct TuneChatPane<Header: View>: View {
 
     /// Nothing said, on its way or to report yet: the feed would be blank, so the intro may stand in its place.
     static func isBlank(_ context: ChatFeedContext, messages: Int) -> Bool {
-        messages == 0 && !context.isTurnRunning && context.provisional == nil && context.footer == nil
+        messages == 0 && !context.isTurnRunning && context.provisional == nil && context.waiting.isEmpty && context.footer == nil
             && context.notice == nil && context.staleLine == nil && !context.hasEarlier && context.earlierLine == nil
     }
 

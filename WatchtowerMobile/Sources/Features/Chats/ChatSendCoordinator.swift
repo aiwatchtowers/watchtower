@@ -647,6 +647,9 @@ final class ChatSendCoordinator {
     @ObservationIgnored var ownsDraft: (_ conversation: Int64, _ clientKey: String) -> Bool = { _, _ in false }
     /// Hears a send ending or a recovered one settling: what holds Send may have moved.
     @ObservationIgnored var onPendingChange: (() -> Void)?
+    /// Hears every applied send before its kept copy is forgotten, with the hub's answer (nil: applied while the app
+    /// was away): a message the Mac only took is kept on (`ChatTakenMessages.applied`), so no kill between loses it.
+    @ObservationIgnored var onTuneApplied: ((ChatOutgoingSend, [String: JSONValue]?) -> Void)?
     /// Hears a new chat saved by its first send: the screens and the navigation follow it from here, not from a view
     /// that a fold may have rebuilt (iPhone Duo review round 2).
     @ObservationIgnored var onNewChatCreated: ((_ conversation: Int64) -> Void)?
@@ -791,7 +794,7 @@ final class ChatSendCoordinator {
         }
         switch echo {
         case let .applied(result):
-            forget(record)
+            settleApplied(record, result: result)
             noteApplied(clientKey, conversation: conversation, result: result)
             // A turn that took no staged files (a question card's answer) leaves the composer's pills alone.
             // Only its own files go: a pill added while it was on its way stays (#3015).
@@ -883,10 +886,16 @@ final class ChatSendCoordinator {
         return .refused(code: "invalid", message: echo.errorMessage ?? Self.couldNotSend)
     }
 
+    private func settleApplied(_ record: ChatOutgoingSend, result: [String: JSONValue]?) {
+        onTuneApplied?(record, result)
+        forget(record)
+    }
+
     /// An applied echo of a chat action. Only the kinds a send waits for are kept for a waiter still on its way.
     func receiveApplied(_ action: ActionRequestPayload) {
         if let index = recovered.firstIndex(where: { $0.turnActionID == action.id }) {
             let record = recovered.remove(at: index)
+            onTuneApplied?(record, action.result)
             noteApplied(record.clientKey, conversation: record.conversationID, result: action.result)
             drafts.removeDelivered(record.files, conversation: record.conversationID)
             forget(record)
@@ -951,6 +960,7 @@ final class ChatSendCoordinator {
             if isApplied { appliedKeys[record.clientKey] = 0 }
             pending[record.conversationID] = nil
             if isApplied {
+                onTuneApplied?(record, nil)
                 drafts.removeDelivered(record.files, conversation: record.conversationID)
                 forget(record)
                 continue
