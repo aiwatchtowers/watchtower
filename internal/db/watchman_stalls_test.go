@@ -1203,3 +1203,125 @@ func TestHandOverSessionWorktree(t *testing.T) {
 		assert.Equal(t, 1, rows)
 	})
 }
+
+// TestClaimWatchmanOwnerRestart: the owner's restart is claimed once; an open
+// claim of its chain of restarts makes it give way, but not one that nothing
+// can launch any more.
+func TestClaimWatchmanOwnerRestart(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	wmTarget(t, d, 1, nil)
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	// other is another writer's claim: ok and failed are its outcome.
+	type other struct {
+		child        bool // it replaces the session that oldID replaced
+		named        bool // its new session's row is written
+		at           time.Time
+		ok, failed   bool
+		stoppedArmed bool // the session it replaces is Watchman's
+	}
+	for name, tc := range map[string]struct {
+		other *other
+		busy  bool
+	}{
+		"no other claim":                          {nil, false},
+		"one of the same session":                 {&other{at: now, stoppedArmed: true}, true},
+		"one of another of the chain":             {&other{child: true, at: now, stoppedArmed: true}, true},
+		"taken back before its session's row":     {&other{at: now}, false},
+		"taken back, its session may be starting": {&other{at: now, named: true}, true},
+		"the same, of another of the chain":       {&other{child: true, at: now, named: true}, true},
+		"its process died":                        {&other{at: now.Add(-WatchmanStartInFlight), named: true, stoppedArmed: true}, false},
+		"made":                                    {&other{at: now, named: true, ok: true, stoppedArmed: true}, false},
+		"failed":                                  {&other{at: now, named: true, failed: true, stoppedArmed: true}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, oldID := newTestSession(t, d, wb), newTestSession(t, d, wb)
+			claim := func(replaces, session int64, at time.Time, ok, failed bool) {
+				t.Helper()
+				_, err := d.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at, replaces_session_id, session_id, ok, failed)
+					VALUES (1, 'restart', ?, ?, ?, ?, ?)`, wmTime(at), replaces, session, ok, failed)
+				require.NoError(t, err)
+			}
+			claim(first, oldID, now.Add(-time.Hour), true, false) // oldID replaced first
+			if o := tc.other; o != nil {
+				replaces, session := oldID, int64(0)
+				if o.child {
+					replaces = first
+				}
+				if o.named {
+					session = newTestSession(t, d, wb)
+				}
+				if o.stoppedArmed {
+					require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: replaces, ArmedAt: now, ArmedBy: "cli"}))
+				}
+				claim(replaces, session, o.at, o.ok, o.failed)
+			}
+			count := func() (n int) {
+				t.Helper()
+				require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM watchman_starts WHERE replaces_session_id IN (?, ?)`, first, oldID).Scan(&n))
+				return n
+			}
+			before := count()
+			id, busy, err := d.ClaimWatchmanOwnerRestart(t.Context(), oldID, 1, now)
+			require.NoError(t, err)
+			assert.Equal(t, tc.busy, busy)
+			if tc.busy {
+				assert.Zero(t, id)
+				assert.Equal(t, before, count(), "nothing claimed")
+				return
+			}
+			c, err := d.WatchmanRestartClaimFor(oldID, now)
+			require.NoError(t, err)
+			require.NotNil(t, c)
+			assert.Equal(t, WatchmanRestartClaim{ID: id, StartedAt: now}, *c)
+		})
+	}
+}
+
+// TestHandOverCheckinRestart_EndsTheOwedRestart: the hand-over takes the stall
+// watch's owed-restart marker with it, also off a session that stays handed over
+// for its open work; a refused hand-over leaves the restart owed.
+func TestHandOverCheckinRestart_EndsTheOwedRestart(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	owed := func(armed bool) (oldID int64) {
+		t.Helper()
+		oldID = newTestSession(t, d, wb)
+		if armed {
+			require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: oldID, ArmedAt: at, ArmedBy: "cli"}))
+		}
+		require.NoError(t, d.UpsertWatchmanStall(WatchmanStallRow{SessionID: oldID, StoppedAt: at, Pings: 3, LastDelivery: WatchmanStallRestarting}))
+		return oldID
+	}
+	marker := func(id int64) string {
+		t.Helper()
+		st, err := d.WatchmanStall(id)
+		require.NoError(t, err)
+		require.NotNil(t, st)
+		assert.Equal(t, 3, st.Pings, "the rest of the row stays")
+		return st.LastDelivery
+	}
+	t.Run("handed over", func(t *testing.T) {
+		oldID := owed(true)
+		_, err := d.HandOverCheckinRestart(oldID, newTestSession(t, d, wb))
+		require.NoError(t, err)
+		assert.Empty(t, marker(oldID))
+	})
+	t.Run("kept for its open work", func(t *testing.T) {
+		oldID := owed(true)
+		_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, created_at)
+			VALUES (?, ?, 'merge', 'round', ?, 'queued', ?)`, wb, oldID, oldID, wmTime(at))
+		require.NoError(t, err)
+		kept, err := d.HandOverCheckinRestart(oldID, newTestSession(t, d, wb))
+		require.NoError(t, err)
+		require.True(t, kept)
+		assert.Empty(t, marker(oldID))
+	})
+	t.Run("refused", func(t *testing.T) {
+		oldID := owed(false)
+		_, err := d.HandOverCheckinRestart(oldID, newTestSession(t, d, wb))
+		require.ErrorIs(t, err, ErrWatchmanTakenBack)
+		assert.Equal(t, WatchmanStallRestarting, marker(oldID))
+	})
+}
