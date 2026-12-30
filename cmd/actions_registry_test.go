@@ -546,8 +546,8 @@ func TestBuildToolRegistry_CreateTargetsHoldsWatchmansTasksOnTheirPlan(t *testin
 	database.SetMaxOpenConns(1)
 	defer database.Close()
 	folder := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(folder, "docs/superpowers/plans"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(folder, "docs/superpowers/plans/p.md"),
+	require.NoError(t, os.MkdirAll(filepath.Join(folder, "plans"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(folder, "plans/p.md"),
 		[]byte("### Task 1: A\n\n**Depends on:** none\n\n### Task 2: B\n\n**Depends on:** Task 1\n"), 0o600))
 	wb, err := database.CreateWorkbench("acme", folder)
 	require.NoError(t, err)
@@ -559,8 +559,8 @@ func TestBuildToolRegistry_CreateTargetsHoldsWatchmansTasksOnTheirPlan(t *testin
 	_, err = create.Execute(context.Background(), database, tools.Call{
 		Binding: tools.Binding{Surface: tools.WorkbenchSurface, WorkbenchID: wb},
 		Args: json.RawMessage(fmt.Sprintf(`{"items":[
-			{"text":"A","intent":"Plan docs/superpowers/plans/p.md — Task 1","parent_id":%d},
-			{"text":"B","intent":"Plan docs/superpowers/plans/p.md — Task 2","parent_id":%d}],"reason":"r"}`, goal, goal))})
+			{"text":"A","intent":"Plan plans/p.md — Task 1","parent_id":%d},
+			{"text":"B","intent":"Plan plans/p.md — Task 2","parent_id":%d}],"reason":"r"}`, goal, goal))})
 	require.NoError(t, err)
 
 	var held, on string
