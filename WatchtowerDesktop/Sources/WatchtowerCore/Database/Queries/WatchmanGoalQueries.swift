@@ -206,7 +206,8 @@ package enum WatchmanGoalQueries {
     /// pruned): the hand-over's own line to the session about that goal, an item Watchman handled in it, or a start of
     /// it by Watchman, each for a target of the goal's tree. An item without a target (a permission, an ask of no task)
     /// counts. A held first prompt is filed as a guard item without a key also for a session nobody handed over, so it
-    /// is no sign.
+    /// is no sign. The tree test differs by arm: items are found by session, so one list of pairs serves them; starts
+    /// are indexed by target only, and the tuple form would probe them under every goal shown.
     package static func hadWatchman(_ db: Database, among sessions: Set<Int64>) throws -> Set<Int64> {
         guard !sessions.isEmpty else { return [] }
         return try Set(Int64.fetchAll(db, sql: """
@@ -235,7 +236,7 @@ package enum WatchmanGoalQueries {
                            AND (i.target_id IS NULL OR (h.goal, i.target_id) IN (SELECT goal, id FROM tree)))
               OR EXISTS (SELECT 1 FROM watchman_starts st
                          WHERE st.session_id = h.session AND st.ok = 1
-                           AND (h.goal, st.target_id) IN (SELECT goal, id FROM tree))
+                           AND st.target_id IN (SELECT id FROM tree WHERE goal = h.goal))
             """, arguments: StatementArguments(sessions)))
     }
 

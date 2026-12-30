@@ -174,9 +174,9 @@ final class WatchmanMergeRowTests: XCTestCase {
         XCTAssertFalse(model.isSavingMerge)
     }
 
-    /// The panel closed while the command ran: the command still ends, the closed view is let go, and a new one reads
-    /// the stored rule.
-    func testAPanelClosedMidWriteStillSavesTheRule() async throws {
+    /// Nothing keeps the model once its write ended (the running call holds it until then), and a new one reads the
+    /// stored rule.
+    func testNothingKeepsTheModelAfterAWriteAndANewOneReadsTheRule() async throws {
         let gate = AsyncGate()
         let (pool, goal, saved) = (try XCTUnwrap(pool), goal, saved)
         let runner = Runner {
@@ -194,7 +194,7 @@ final class WatchmanMergeRowTests: XCTestCase {
         closed = nil
         gate.release()
         await write.value
-        XCTAssertNil(gone, "the write kept the closed view")
+        XCTAssertNil(gone, "something kept the model after its write")
         XCTAssertTrue(center.savingMergeCaps.isEmpty)
         let reopened = model(center)
         await reopened.load()
