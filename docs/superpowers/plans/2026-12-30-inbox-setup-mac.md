@@ -15,7 +15,7 @@
 - UI words are copied from the spec and the two mockups, character for character. Repo text and UI strings are in English.
 - No migration. No change of a Go command, a tower type or a guard test.
 - `AppState.swift` and `ActionStripViewModel.swift` are at their limit of 2,100 lines: each ends this work with no more lines than now. New code goes into extensions and new files.
-- Not touched: `Views/Home/*`, the sidebar's contents, Settings, `TabEmptyState` calls (T12); `ChatViewModel`, `ChatView`, `AppState+HelpChat` (#1478), except the one line of Task 3, asked for first.
+- Not touched: `Views/Home/*`, the sidebar's contents, Settings, `TabEmptyState` calls (T12); `ChatViewModel`, `ChatView`, `AppState+HelpChat` (#1478), except the one line of Task 8, Step 3, agreed with #276.
 - At most 20 rules; words at most 4,000 characters.
 - Nothing calls the save before Looks Right or Skip.
 - Words are never logged and never in a process's arguments (`CHAT-04`).
@@ -239,7 +239,7 @@ func testSetUpWhilePendingThenCleared() async     // a later get with fresh_star
 
 **Depends on:** Task 2
 
-**Files:** Create `Sources/App/AppState+InboxSetup.swift`, `Tests/InboxSetupRoutingTests.swift`. Modify `AppState.swift:21-23` and one line at `initActionStrip`'s end, `Navigation.swift:405`, `AppState+HelpChat.swift:352`, `TrayAppDelegate.swift` (`applicationShouldTerminate`, `applicationWillTerminate`).
+**Files:** Create `Sources/App/AppState+InboxSetup.swift`, `Tests/InboxSetupRoutingTests.swift`. Modify `AppState.swift:21-23` and one line at `initActionStrip`'s end, `Navigation.swift:405`, `TrayAppDelegate.swift` (`applicationShouldTerminate`, `applicationWillTerminate`).
 
 **Interfaces — Produces:**
 
@@ -264,7 +264,7 @@ extension AppState {
 - [ ] **Step 1: Write the failing tests**
 
 ```swift
-func testOnlyAPlainOpenShowsTheSetup()       // a table of every way in: menu, bare link → true; openHomeLink(.inbox), openInbox, openFromHome,
+func testOnlyAPlainOpenShowsTheSetup()       // a table of every way in: menu → true (the bare link joins in Task 8); openHomeLink(.inbox), openInbox, openFromHome,
                                              // openBriefMessage, navigateToBriefing, navigateToIdea, openBuiltinInInbox,
                                              // selectedDestination = .inbox (notification, automation step) → false;
                                              // each from Targets and again with the setup on the screen
@@ -274,11 +274,12 @@ func testTheMarkEndsWithTheTab()             // Inbox → Targets → a card's l
 func testTwoViewsShareOneModel()             // same instance after leaving the tab
 func testAnotherWorkspaceGetsItsOwnModel() async // the old call is cancelled, its answer changes nothing
 func testQuitFinishesTheSetupBeforeTheDaemonStops() async // the order of the quit's steps
+func testQuitIsNotHeldByADeadTower() async   // the live store over a tower that never answers: the step returns at 2 s on the hand clock
 func testReceiveOpensTheRightPlace()         // new → the setup; rules → tuneRequests + 1
 ```
 
 - [ ] **Step 2:** Run `make test-swift FILTER=InboxSetupRoutingTests`. Expected: FAIL.
-- [ ] **Step 3:** Ask #276 for the one line of `AppState+HelpChat.swift` before editing it, and wait for the answer. Implement. The first step of `applicationShouldTerminate`'s `shutdownChat` awaits `finishForQuit()`, while the background process still runs. `applicationWillTerminate` calls `stop()` for the ways out that skip those steps.
+- [ ] **Step 3:** Implement. `openNavLink` in `AppState+HelpChat.swift` is not edited here: until Task 8, Step 3 the bare link opens the usual Inbox, and its row of the table test is added there. The first step of `applicationShouldTerminate`'s `shutdownChat` awaits `finishForQuit()`, while the background process still runs. `applicationWillTerminate` calls `stop()` for the ways out that skip those steps.
 - [ ] **Step 4:** Run the same, `wc -l` on `AppState.swift` (at most 2,100), `make lint-swift`. Expected: PASS.
 - [ ] **Step 5:** Commit `feat(inbox): the tab opens on the setup only by itself`.
 
@@ -403,7 +404,7 @@ func testLearnedRulesNoSectionBeforeSetup() async
 
 - [ ] **Step 1:** `docs/features/inbox-core.md`: a section on the Mac's setup (the one model, the mark, the kept words' row, the save's key), and its summary in `docs/features/README.md`. The user guide is T20a's.
 - [ ] **Step 2:** An independent review of the whole branch to a verdict; accepted findings are fixed with tests.
-- [ ] **Step 3:** Merge the fresh umbrella (after #1495) and run the inner loop again.
+- [ ] **Step 3:** Merge the fresh umbrella (after #1495 and #1478) and run the inner loop again; count `AppState.swift` again, since `main` changed it too (at most 2,100 lines). Then, as the last commit of its own: `openNavLink` calls `openInboxByItself()` for a bare Inbox link, with the link's row in `testOnlyAPlainOpenShowsTheSetup` beside the menu's. A reviewer reads this commit.
 - [ ] **Step 4:** Take the claim `quiet-start:full-gate`; run every job of the umbrella plan's gate list one at a time, `cmd` apart from Swift; release the claim. A failure that is not on the known list stops the merge.
 - [ ] **Step 5:** Merge `--no-ff` into `feature/quiet-start` as `quiet start T07: The setup screens on the Mac`. Never into `main`.
 - [ ] **Step 6:** Target #1458 to `done`. Write to #276: the merge commit, the review's verdict, the gate's result, what was not run, and the contracts of the spec's "What other tasks get" for T8, T10, T19 and T20a with the final names. Clean up with the session's own cleanup command, then `finish_session`.

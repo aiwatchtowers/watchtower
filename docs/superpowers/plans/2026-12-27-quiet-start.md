@@ -585,7 +585,9 @@ The group is last, closed by default, titled "Folded by your rules · N". Opened
 
 Its own spec and plan, which replace what stood here: [the spec](../specs/2026-12-30-inbox-setup-mac-design.md) (approved, ask #1714) and [the plan](2026-12-30-inbox-setup-mac.md).
 
-**For other tasks:** T8 calls `AppState.receiveInboxSetup(words:)`. T10 must keep the row `inbox_setup.draft` of `chat_queued_drafts`. T19's line is drawn only when the setup's state is not `new`.
+**Files outside `Views/Inbox` and the setup's own** (agreed with the coordinator): `AppState.swift` (at most 2,100 lines), `AppState+Tower.swift`, `Navigation.swift` (the menu's binding), `TrayAppDelegate.swift` (the words are written at quit, bounded), `TowerClient.swift` (`readAsideResult`; `readAside` behaves as before), and one line of `openNavLink` in `AppState+HelpChat.swift`, last, after #1478.
+
+**For other tasks:** T8 calls `AppState.receiveInboxSetup(words:)`; in `openNavLink` a bare link to the Inbox goes through `openInboxByItself()`, and T8 keeps that. T10 must keep the row `inbox_setup.draft` of `chat_queued_drafts`. T19's line is drawn only when the setup's state is not `new`.
 
 ---
 

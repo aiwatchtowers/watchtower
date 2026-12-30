@@ -126,7 +126,7 @@ One row of `chat_queued_drafts`, key `inbox_setup.draft`: the words and the mark
 
 ## What other tasks get
 
-- **T8:** `receive(words:)` puts the words on a new line after those in the field (a second press with the words that already end the field adds nothing), and opens the setup: on the first setup while the state is `new`, in Tune otherwise. A running call goes on (D101); its list then says that the words changed (C108). It calls no AI and saves nothing.
+- **T8:** `receive(words:)` puts the words on a new line after those in the field (a second press with the words that already end the field adds nothing), and opens the setup: on the first setup while the state is `new`, in Tune otherwise. A running call goes on (D101); its list then says that the words changed (C108). It calls no AI and saves nothing. A bare `watchtower-nav://inbox` link goes through `openInboxByItself()` in `openNavLink`; T8 edits the same function and keeps that.
 - **T10:** the line about the clearing in both states, and its `closedAt`. The clearing must not touch the kept words (the row `inbox_setup.draft`).
 - **T19:** its line belongs in the usual list only when the state is not `new`.
 - **T20a:** `features/inbox.md` and `features/inbox-tune.md` need the setup, D100–D103 and the two known limits below.
