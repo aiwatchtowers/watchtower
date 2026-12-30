@@ -253,40 +253,16 @@ final class HomeModuleRowsTests: XCTestCase {
     /// Through the app: the first workbench brings Watchman's row, the last
     /// one's deletion takes its place away.
     func testWatchmanIsOfferedAfterTheFirstWorkbench() async throws {
-        let app = AppState.isolated(featuresRunner: FeaturesCLI(off: Self.allSwitches), managedPolicy: [:])
-        app.daemonControlOverride = FakeDaemon()
-        let environment = FakeReadinessEnvironment()
-        environment.connected = .none
-        environment.disabledFeatureIDs = Self.allSwitches
-        app.readinessEnvironmentOverride = environment
-        app.readinessCenter.tickSleep = { _ in try? await Task.sleep(for: .seconds(3600)) }
-        app.wireFeatureVisibility()
-        let (manager, path) = try TestDatabase.createDatabaseManager()
-        paths.append(path)
-        let pool = manager.dbPool
-        app.databaseManager = manager
-        app.startModules(pool: pool)
-        app.initWorkbenches(
-            dbPool: pool, cliRunner: FakeCLIRunner(), notifier: RecordingWorkbenchNotifier(),
-            sessionNotifier: RecordingSessionNotifier())
-        addTeardownBlock { @MainActor in
-            app.homeCenter.endReading()
-            app.readinessCenter.stop()
-            app.modules.stop()
-            app.workbenchesViewModel?.stop()
-            app.workbenchNotificationCenter?.stop()
-        }
+        let install = try ModuleInstall.opened(off: Self.allSwitches, in: self)
+        let (app, pool) = (install.app, install.pool)
+        let vm = try install.addWorkbenches()
         XCTAssertNil(app.homeModuleRows, "nothing is read yet")
-        await app.featureManager.load()
-        await app.refreshConnectedSources()
-        app.featureVisibility.connectedSources = .none
-        app.readinessCenter.start(pool: pool)
+        await install.readEverything()
         app.homeCenter.beginReading(pool: pool)
         await untilObserved { app.modules.presence(.watchman) != .unknown && app.homeCenter.snapshot?.watchmanOff == true }
         XCTAssertEqual(ids(app.homeModuleRows), [.workbench])
         XCTAssertFalse(app.showsWatchmanOnHome)
 
-        let vm = try XCTUnwrap(app.workbenchesViewModel)
         let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
         await vm.reload()
         await app.modules.outputsChanged([.workbench])
@@ -300,6 +276,22 @@ final class HomeModuleRowsTests: XCTestCase {
         await app.modules.outputsChanged([.watchman])
         XCTAssertTrue(app.showsWatchmanOnHome, "used, then turned off")
         XCTAssertFalse(ids(app.homeModuleRows, isUnfolded: true).contains(.watchman))
+    }
+
+    /// A list that was not read is not "no workbench": the module's mark
+    /// says that there was one.
+    func testAWorkbenchListNotReadYetKeepsWatchmansPlace() async throws {
+        let install = try await ModuleInstall.ready(off: Self.allSwitches, in: self)
+        let app = install.app
+        app.homeCenter.beginReading(pool: install.pool)
+        await untilObserved { app.homeCenter.snapshot?.watchmanOff == true }
+        await app.modules.outputsChanged([.workbench])
+        let vm = try install.addWorkbenches()
+        XCTAssertFalse(vm.listWasRead)
+        XCTAssertEqual(ids(app.homeModuleRows), [.watchman])
+
+        await vm.reload()
+        XCTAssertEqual(ids(app.homeModuleRows), [.meetings], "read, and there is none")
     }
 
     // MARK: - Failures

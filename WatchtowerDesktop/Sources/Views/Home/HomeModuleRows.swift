@@ -124,11 +124,10 @@ struct HomeModuleRows: Equatable {
     /// "Slack, mail, a calendar or a tracker. Most modules read them.", with
     /// only what the organization allows; nil when that is nothing.
     private static func connectSentence(_ policy: ManagedPolicy) -> String? {
-        let all = [
-            ("Slack", ["slack"]), ("mail", ["google", "imap"]), ("a calendar", ["google", "caldav"]),
-            ("a tracker", ["jira", "linear"])
+        let all: [(String, [ModuleSource])] = [
+            ("Slack", [.slack]), ("mail", [.mail]), ("a calendar", [.calendar]), ("a tracker", [.jira, .linear])
         ]
-        let names = all.filter { $0.1.contains(where: policy.sourceAllowed) }.map(\.0)
+        let names = all.filter { $0.1.contains { $0.isAllowed(by: policy) } }.map(\.0)
         guard let last = names.last else { return nil }
         let list = names.count == 1 ? last : names.dropLast().joined(separator: ", ") + " or " + last
         return list.prefix(1).uppercased() + list.dropFirst() + ". Most modules read \(names.count == 1 ? "it" : "them")."

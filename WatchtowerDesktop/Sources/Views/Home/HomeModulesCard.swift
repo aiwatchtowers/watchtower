@@ -30,7 +30,7 @@ struct HomeModulesCard: View {
                     connectRow(sentence)
                 }
                 ForEach(rows.shown(isUnfolded: isUnfolded)) { row in
-                    ModuleNotSetUpView(row: row, store: store, size: .compact)
+                    ModuleNotSetUpView(row: row, store: store, size: .compact, hasRoomForOneNote: !isUnfolded)
                         // The folded card stays one line of rows high: a long
                         // reason is cut, and whole in the tooltip.
                         .lineLimit(isUnfolded ? nil : 1)
@@ -102,23 +102,5 @@ struct HomeModulesLayout: Layout {
             y += (heights.max() ?? 0) + rowSpacing
         }
         return frames
-    }
-}
-
-extension AppState {
-    var homeModuleRows: HomeModuleRows? {
-        HomeModuleRows.make(
-            notSetUp: modules.notSetUp, nextStep: modules.tryModule,
-            gettingReady: homeCenter.snapshot?.gettingReady ?? .hidden,
-            asksForAI: HomeBackgroundAICard.make(backgroundAI)?.actionTitle != nil,
-            hasWorkbench: workbenchesViewModel?.summaries.isEmpty == false, showsWatchman: showsWatchmanOnHome,
-            connected: featureVisibility.connectedSources, policy: managedPolicy.policy)
-    }
-
-    var showsWatchmanOnHome: Bool {
-        guard let snapshot = homeCenter.snapshot else { return false }
-        return HomeModuleRows.showsWatchman(
-            presence: modules.presence(.watchman), isRemoved: modules.isRemoved(.watchman),
-            off: snapshot.watchmanOff, failed: snapshot.watchmanFailed)
     }
 }

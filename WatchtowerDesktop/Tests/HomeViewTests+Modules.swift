@@ -11,7 +11,8 @@ extension HomeViewTests {
     /// Home beside the full menu (180 pt and its divider) in a window of the
     /// default size, 1200 x 800, less the page's margins.
     private static let defaultWidth: CGFloat = 1_200 - 181 - 2 * Spacing.hero
-    private static let defaultHeight: CGFloat = 800
+    /// The same window less its status bar.
+    private static let visibleHeight: CGFloat = 800 - 25
 
     /// Nothing set up; `liveOnly`: Slack is Live only, so every Slack module
     /// has the workspace app's note.
@@ -113,9 +114,26 @@ extension HomeViewTests {
                     }
                 }
                 XCTAssertGreaterThan(tallest.0, 60, "measured")
-                XCTAssertLessThanOrEqual(tallest.0, Self.defaultHeight * 0.15, "\(tallest.1), live: \(liveOnly), failed: \(failed)")
+                XCTAssertLessThanOrEqual(tallest.0, Self.visibleHeight * 0.15, "\(tallest.1), live: \(liveOnly), failed: \(failed)")
             }
         }
+    }
+
+    /// The folded card has room for one of the two.
+    func testTheReasonTakesTheNotesPlaceInTheFoldedCard() async throws {
+        let (store, world) = try await freshStore(liveOnly: true)
+        let note = FeatureReadiness.line(.needsFullSlack)
+        XCTAssertEqual(store.tryModule(.statistics), .connectFullSlack)
+        let rows = HomeModuleRows(connect: nil, modules: [ModuleTable.row(.statistics)], watchmanWaits: false)
+        XCTAssertTrue(try texts(HomeModulesCard(rows: rows, store: store) {}).contains(note))
+
+        world.blocker = "The database is busy."
+        _ = await store.removalDependents(.statistics)
+        let folded = try texts(HomeModulesCard(rows: rows, store: store) {})
+        XCTAssertTrue(folded.contains("The database is busy."))
+        XCTAssertFalse(folded.contains(note))
+        let unfolded = try texts(HomeModulesCard(rows: rows, store: store, isUnfolded: true) {})
+        XCTAssertTrue(unfolded.contains(note) && unfolded.contains("The database is busy."))
     }
 
     /// Below the breakpoint the two places stack: the whole card is two rows high.

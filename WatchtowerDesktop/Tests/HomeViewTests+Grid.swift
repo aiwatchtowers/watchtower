@@ -72,7 +72,7 @@ extension HomeViewTests {
         XCTAssertEqual(frames[.numbers], CGRect(x: 0, y: 540, width: 588, height: 120))
         XCTAssertEqual(frames[.watchman], CGRect(x: 608, y: 540, width: 392, height: 120))
         XCTAssertEqual(
-            HomeGridLayout.columnWidths(width: 1_000, spacing: 20, hasLearn: false)[.numbers], 588,
+            HomeGridLayout.columnWidths(width: 1_000, spacing: 20, hasLearn: false, hasWatchman: true)[.numbers], 588,
             "Numbers is measured at the left column's width")
     }
 
@@ -104,7 +104,7 @@ extension HomeViewTests {
         XCTAssertEqual(frames[.modules], CGRect(x: 0, y: 540, width: 1_000, height: 90))
         XCTAssertEqual(frames[.learn]?.minY, 650)
         XCTAssertEqual(frames[.watchman]?.minY, 650)
-        XCTAssertEqual(HomeGridLayout.columnWidths(width: 1_000, spacing: 20, hasLearn: true)[.modules], 1_000)
+        XCTAssertEqual(HomeGridLayout.columnWidths(width: 1_000, spacing: 20, hasLearn: true, hasWatchman: true)[.modules], 1_000)
 
         let narrow = Self.gridFrames(width: 800, Self.gridHeights(learn: 300, modules: 140))
         XCTAssertEqual(narrow[.modules]?.minY, (narrow[.workbench]?.maxY ?? 0) + 20)

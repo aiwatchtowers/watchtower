@@ -46,6 +46,31 @@ extension AppState {
             .map(\.0))
     }
 
+    /// What Home's "Not set up" card lists; nil: no card.
+    var homeModuleRows: HomeModuleRows? {
+        HomeModuleRows.make(
+            notSetUp: modules.notSetUp, nextStep: modules.tryModule,
+            gettingReady: homeCenter.snapshot?.gettingReady ?? .hidden,
+            asksForAI: HomeBackgroundAICard.make(backgroundAI)?.actionTitle != nil,
+            hasWorkbench: hasWorkbench, showsWatchman: showsWatchmanOnHome,
+            connected: featureVisibility.connectedSources, policy: managedPolicy.policy)
+    }
+
+    /// Until the list is read, a Workbench that is set up stands for one.
+    private var hasWorkbench: Bool {
+        guard let workbenches = workbenchesViewModel, workbenches.listWasRead else {
+            return modules.presence(.workbench) == .setUp
+        }
+        return !workbenches.summaries.isEmpty
+    }
+
+    var showsWatchmanOnHome: Bool {
+        guard let snapshot = homeCenter.snapshot else { return false }
+        return HomeModuleRows.showsWatchman(
+            presence: modules.presence(.watchman), isRemoved: modules.isRemoved(.watchman),
+            off: snapshot.watchmanOff, failed: snapshot.watchmanFailed)
+    }
+
     /// The sources Brief of the day may show: calendar rows only with a
     /// connected calendar; targets always.
     var homeFeedSourcesAllowed: Set<FeedSource> {
@@ -72,8 +97,8 @@ extension AppState {
     }
 
     /// A Home click: a tab, or an item through the tab's own navigate helper.
-    /// A tab hidden right now is left to `applyFeatureFallback` (Navigation),
-    /// so a stale link lands on Home.
+    /// A tab hidden right now is left to `leaveHiddenTab`, so a stale link
+    /// lands on Home.
     func openHomeLink(_ link: HomeLink) { // swiftlint:disable:this cyclomatic_complexity
         switch link {
         case .inbox: selectedDestination = .inbox

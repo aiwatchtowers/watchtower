@@ -84,7 +84,7 @@ struct HomeGridLayout: Layout {
     /// (Numbers on the left when Learn is hidden, across both when Watchman
     /// is absent too), the whole width in one.
     static func columnWidths(
-        width: CGFloat, spacing: CGFloat, hasLearn: Bool, hasWatchman: Bool = true
+        width: CGFloat, spacing: CGFloat, hasLearn: Bool, hasWatchman: Bool
     ) -> [HomeGridSlot: CGFloat] {
         guard HomeColumnsLayout.isTwoColumn(width) else {
             return [.waiting: width, .workbench: width, .day: width, .modules: width, .learn: width, .watchman: width,
