@@ -1031,6 +1031,20 @@ func TestMerge_LoneWatchmanReviewIsDropped(t *testing.T) {
 	assert.Equal(t, "all", value, "the survivor's own choice stands")
 }
 
+// A bench with no parallel_sessions row runs three sessions of a goal at once:
+// a lone larger number does not raise that on the survivor, a lone smaller one
+// lowers it.
+func TestMerge_LoneParallelSessionsAboveTheDefaultIsDropped(t *testing.T) {
+	for from, want := range map[string]string{"1": "1", "2": "2", "3": "3", "4": "-", "5": "-", "6": "-"} {
+		value, _ := mergeSetting(t, "parallel_sessions", from, "-")
+		assert.Equal(t, want, value, "lone %s", from)
+	}
+	value, _ := mergeSetting(t, "parallel_sessions", "-", "6")
+	assert.Equal(t, "6", value, "the survivor's own choice stands")
+	value, _ = mergeSetting(t, "parallel_sessions", "5", "6")
+	assert.Equal(t, "5", value, "both stored: the stricter one")
+}
+
 // The orchestrator chat is keyed by the bare workbench id: a merge moves it
 // when the surviving bench has none and otherwise drops the merged bench's,
 // with its pending actions rejected (never a card that acts on the wrong

@@ -141,7 +141,8 @@ var mergeTables = []mergeTable{
 	{table: "orchestrator_now", column: "workbench_id", op: opDrop},
 	// The project's settings (00223): the stricter of the two was written onto
 	// the surviving bench first (stricterWatchmanSettings), so its row stays;
-	// a lone review left to Watchman is gone by now.
+	// a lone review left to Watchman and a lone parallel_sessions above the
+	// default are gone by now.
 	{table: "watchman_project_settings", column: "workbench_id", op: opDedupe},
 	// Worktree cleanup cache folders (00235): B's rows move; on a path both
 	// store (without case) the owner's row wins, else the surviving bench's
@@ -315,7 +316,11 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 // a new hand-over asks for (decision 53, WATCHMAN-09). A review left to
 // Watchman is dropped for that reason, and so is a lone auto_merge "all"
 // (Watchman merges everything): the surviving bench is asked again (ask
-// #2360). A lone "off" or "umbrella" still moves.
+// #2360). A lone "off" or "umbrella" still moves. A lone parallel_sessions
+// above the default is dropped too: the survivor ran the default many, and a
+// merge lets Watchman run no more. Not covered, a named exception to D15: a
+// lone checkin_every shorter than the default (15m) still moves, so the
+// survivor's goals get their reports more often than before the merge.
 func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64) error {
 	rows, err := tx.QueryContext(ctx, `SELECT f.key, f.value, f.updated_at, i.value FROM watchman_project_settings f
 		JOIN watchman_project_settings i ON i.workbench_id = ? AND i.key = f.key
@@ -351,14 +356,19 @@ func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64)
 			return err
 		}
 	}
-	lone := map[string]string{"auto_merge": "all"}
+	type setting struct{ key, value string }
+	lone := []setting{{"auto_merge", "all"}}
 	for _, key := range db.WatchmanReviewKeys {
-		lone[key] = "watchman"
+		lone = append(lone, setting{key, "watchman"})
 	}
-	for key, value := range lone {
+	def, _ := db.WatchmanSettingRank("parallel_sessions", "")
+	for _, value := range db.WatchmanProjectSettingKeys["parallel_sessions"][def+1:] {
+		lone = append(lone, setting{"parallel_sessions", value})
+	}
+	for _, l := range lone {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM watchman_project_settings
 			WHERE workbench_id = ?1 AND key = ?2 AND value = ?4
-				AND NOT EXISTS (SELECT 1 FROM watchman_project_settings i WHERE i.workbench_id = ?3 AND i.key = ?2)`, from, key, into, value); err != nil {
+				AND NOT EXISTS (SELECT 1 FROM watchman_project_settings i WHERE i.workbench_id = ?3 AND i.key = ?2)`, from, l.key, into, l.value); err != nil {
 			return err
 		}
 	}
