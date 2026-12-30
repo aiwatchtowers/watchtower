@@ -105,13 +105,8 @@ func shortBrief(items []briefItem, f briefFacts, today string, past bool) *api.S
 	if f.meeting != nil {
 		room-- // the meeting always has a line of its own (C80)
 	}
-	var lines []briefRecord
-	group, taken := f.groups(), map[string]bool{}
-	for _, r := range append(chosen, livePart(f.live, today)...) {
-		if g := group(r.key); len(lines) < room && !taken[g] {
-			lines, taken[g] = append(lines, r), true
-		}
-	}
+	lines := f.oneLineEach(append(chosen, livePart(f.live, today)...))
+	lines = lines[:min(len(lines), room)]
 	if f.meeting != nil {
 		lines = append(lines, *f.meeting)
 	}
@@ -240,19 +235,59 @@ func livePart(live []briefRecord, today string) []briefRecord {
 	return out
 }
 
-// groups tells which records are one: a record and what it was made from or
-// is linked to, and through that everything else linked to it. It answers a
-// record key with its group's.
-func (f briefFacts) groups() func(key string) string {
-	parent := map[string]string{}
-	root := func(name string) string {
+// oneLineEach keeps one line of each group of records in lines: a record,
+// what it was made from or is linked to, and through that everything else
+// linked to it. The first in order stays.
+//
+// Several threads, several tickets or several targets of one group each keep
+// a line, since hiding something that waits is worse than two lines that look
+// alike. Threads and tickets count whether or not they are lines themselves;
+// a target counts only when it is one. The rest of the group stays one line,
+// and where the group has several targets the first of them stands for it.
+func (f briefFacts) oneLineEach(lines []briefRecord) []briefRecord {
+	root, threads, tickets := f.groups()
+	targets := map[string][]briefRecord{}
+	for _, r := range lines {
+		g := root(r.key)
+		if r.kind == api.BriefTarget && !slices.ContainsFunc(targets[g], func(t briefRecord) bool { return t.key == r.key }) {
+			targets[g] = append(targets[g], r)
+		}
+	}
+	taken := map[string]bool{}
+	var out []briefRecord
+	for _, r := range lines {
+		g := root(r.key)
+		line := "group:" + g // not g itself, which may be the key of a record that keeps its own line
+		switch {
+		case r.kind == api.BriefTrack && threads[g] > 1, r.kind == api.BriefIssue && tickets[g] > 1:
+			line = r.key
+		case len(targets[g]) > 1:
+			if r.kind != api.BriefTarget {
+				r = targets[g][0]
+			}
+			line = r.key
+		}
+		if !taken[line] {
+			out, taken[line] = append(out, r), true
+		}
+	}
+	return out
+}
+
+// groups joins the linked records: root answers a record's key with its
+// group, and threads and tickets are how many different ones a group has.
+func (f briefFacts) groups() (root func(key string) string, threads, tickets map[string]int) {
+	parent, names := map[string]string{}, map[string]bool{}
+	root = func(name string) string {
 		for parent[name] != "" {
 			name = parent[name]
 		}
 		return name
 	}
 	join := func(r briefRecord) {
+		names[r.key] = true
 		for _, name := range slices.Concat(r.from, r.issues) {
+			names[name] = true
 			if a, b := root(r.key), root(name); a != b {
 				parent[a] = b
 			}
@@ -264,7 +299,16 @@ func (f briefFacts) groups() func(key string) string {
 	for _, r := range slices.Concat(f.live, f.links) {
 		join(r)
 	}
-	return root
+	threads, tickets = map[string]int{}, map[string]int{}
+	for name := range names {
+		switch {
+		case strings.HasPrefix(name, recordKey(api.BriefTrack, "")):
+			threads[root(name)]++
+		case strings.HasPrefix(name, recordKey(api.BriefIssue, "")), strings.HasPrefix(name, issueNamePrefix):
+			tickets[root(name)]++
+		}
+	}
+	return root, threads, tickets
 }
 
 func (r briefRecord) apiLine() api.BriefLine {
