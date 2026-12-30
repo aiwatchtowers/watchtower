@@ -177,7 +177,7 @@ var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Ki
 	"targets":                   {"workbench", "workbench_target", "session_timeline", "calendar_event", slices.KindWatchmanSession},
 	"target_status_history":     {"workbench_target", "session_timeline", slices.KindWatchmanSession},
 	"workbench_board_columns":   {"workbench_target"},
-	"terminal_session_targets":  {"workbench_target", "session_timeline"},
+	"terminal_session_targets":  {"workbench_target", "session_timeline", slices.KindWatchmanSession}, // tasks under another target
 	"project_comments":          {"workbench_target", "workbench_comment"},
 	"terminal_sessions":         {"workbench", "workbench_target", "terminal_session", "session_timeline", "permission_request", slices.KindWatchmanSession},
 	"owner_asks":                {"workbench", "workbench_target", "terminal_session", "session_timeline", "owner_ask", slices.KindAskAlert},

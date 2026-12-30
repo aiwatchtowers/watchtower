@@ -450,6 +450,7 @@ func quietTools(e *proofEnv) map[string][]quietCall {
 		"list_sessions":             one(`{"include_stopped":true}`, processed),
 		"read_channel":              one(`{"channel":"bench"}`, processed),
 		"read_goal_channel":         one(`{"channel":"bench"}`, processed),
+		"session_replies":           one(fmt.Sprintf(`{"session_id":%d}`, e.ids["session"]), "no reply text can be read"),
 		"get_chat_history":          seeded,
 		"list_chat_artifacts":       one(`{}`, `"note"`),
 		"get_chat_artifact":         {{`{"key":"note"}`, processed}, {`{"key":"plan"}`, "stays on this Mac"}},

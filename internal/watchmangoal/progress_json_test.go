@@ -78,6 +78,7 @@ func TestProgressJSONGolden(t *testing.T) {
 			{ID: 13, Tasks: 2, Merged: 1, WaitsFor: []int64{6}, Uncheckable: true},
 		},
 		HeldByRewrite: true,
+		Elsewhere:     []ElsewhereTarget{{TargetID: 40, Title: "Export pipeline", OpenLeaves: 5, Clean: true}},
 	}
 	got, err := json.Marshal(p)
 	require.NoError(t, err)

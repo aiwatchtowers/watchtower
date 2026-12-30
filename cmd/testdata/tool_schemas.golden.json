@@ -2881,6 +2881,24 @@
     ],
     "type": "object"
   },
+  "session_replies": {
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "type": [
+          "null",
+          "integer"
+        ]
+      },
+      "session_id": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "type": "object"
+  },
   "session_work": {
     "additionalProperties": false,
     "properties": {
@@ -3522,6 +3540,12 @@
   "watchman_instruction_set": {
     "additionalProperties": false,
     "properties": {
+      "merge_cap": {
+        "type": [
+          "null",
+          "string"
+        ]
+      },
       "reason": {
         "type": "string"
       },

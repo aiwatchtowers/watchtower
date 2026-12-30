@@ -103,4 +103,14 @@ func TestWatchmanProgressSlice_CarriesPart5Fields(t *testing.T) {
 	assert.True(t, r.record().Progress.HeldByRewrite)
 
 	assert.Contains(t, ChangeTables["session_messages"], hubslices.KindChatFeed, "the card of a line shows its state")
+
+	assert.Equal(t, []watchmanElsewhere{}, r.record().Progress.Elsewhere, "none is a list, not null")
+	group := db.SeedTestWorkbenchTarget(t, r.d, r.bench, sql.NullInt64{}, "Export pipeline")
+	db.SeedTestWorkbenchTarget(t, r.d, r.bench, sql.NullInt64{Int64: group, Valid: true}, "Write the export")
+	r.changed("terminal_session_targets", func() {
+		exec(t, r.d, `INSERT INTO terminal_session_targets (session_id, target_id, first_at, last_at, status_at)
+			VALUES (?, ?, '2026-12-09T11:00:00Z', '2026-12-09T11:00:00Z', '2026-12-09T11:00:00Z')`, r.session, group)
+	})
+	assert.Equal(t, []watchmanElsewhere{{TargetID: group, Title: "Export pipeline", OpenLeaves: 1}}, r.record().Progress.Elsewhere,
+		"not clean: the goal has a task of its own")
 }

@@ -302,7 +302,7 @@ func insertTargetItems(ctx context.Context, d *db.DB, store workbenchfiles.Store
 		} else if nestedUnder, err = nestUnderGoal(context.Background(), tx, session, inputs); err != nil {
 			return err
 		}
-		if err := withGoalRollup(ctx, tx, b, 0, func() (err error) {
+		if err := withGoalRollup(ctx, tx, b, 0, adoptionCloses{}, func() (err error) {
 			ids, err = d.CreateWorkbenchTargetsTx(tx, workbenchID, db.ActorAgent, inputs)
 			return err
 		}); err != nil {
@@ -361,10 +361,13 @@ type updateTargetArgs struct {
 	// clearBlocked is a null that empties it (clearsBlock).
 	Blocked      *blockedArg `json:"blocked,omitempty" jsonschema:"who can unblock the target and by which step; required with status blocked; null, alone or beside status, empties it"`
 	clearBlocked bool
-	Progress     *float64 `json:"progress,omitempty" jsonschema:"0.0 to 1.0; set after status (a status change resets a leaf's progress)"`
-	Text         string   `json:"text,omitempty" jsonschema:"new title, at most 200 characters"`
-	Intent       string   `json:"intent,omitempty" jsonschema:"new intent"`
-	Priority     string   `json:"priority,omitempty" jsonschema:"high | medium | low"`
+	// filed is a group's place when its move under a Watchman goal was asked
+	// (filedGroupOf): never the model's, nil in any other call.
+	filed    *filedGroup
+	Progress *float64 `json:"progress,omitempty" jsonschema:"0.0 to 1.0; set after status (a status change resets a leaf's progress)"`
+	Text     string   `json:"text,omitempty" jsonschema:"new title, at most 200 characters"`
+	Intent   string   `json:"intent,omitempty" jsonschema:"new intent"`
+	Priority string   `json:"priority,omitempty" jsonschema:"high | medium | low"`
 	// ParentID moves the target (board #186): nil leaves it, 0 = top level.
 	ParentID *int64 `json:"parent_id,omitempty" jsonschema:"move under this target of the workbench; 0 moves it to the top level"`
 	// AddImages / RemoveImageIDs attach and detach images (board target #117).
@@ -406,7 +409,7 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 			if err := json.Unmarshal(raw, &a); err != nil {
 				return &ValidationError{Msg: "invalid arguments"}
 			}
-			a.clearBlocked = clearsBlock(raw, a)
+			a.clearBlocked, a.filed = clearsBlock(raw, a), filedGroupOf(raw)
 			if _, err := workbenchOf(ctx, d, b); err != nil {
 				return err
 			}
@@ -436,12 +439,14 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 			}
 			return scopeImageIDs(d, a.TargetID, a.RemoveImageIDs)
 		},
+		NormalizeBound: normalizeAdoption,
+		AskFirst:       adoptionAsks,
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a updateTargetArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
 				return nil, fmt.Errorf("decoding update_target args: %w", err)
 			}
-			a.clearBlocked = clearsBlock(call.Args, a)
+			a.clearBlocked, a.filed = clearsBlock(call.Args, a), filedGroupOf(call.Args)
 			folder, setFolder, err := targetFolder(ctx, d, call.Binding.WorkbenchID, callSessionEnv(call.Binding, sessionEnv), a.Folder,
 				strings.TrimSpace(deref(a.Branch)) != "" || strings.TrimSpace(deref(a.PR)) != "")
 			if err != nil {
@@ -553,15 +558,22 @@ func applyTargetUpdate(ctx context.Context, d *db.DB, store workbenchfiles.Store
 		return nil, false, images.undo(d, workbenchID, err)
 	}
 	var detached []string
+	cardsClosed := func() {}
 	err = d.WithTx(func(tx *sql.Tx) error {
 		if err := checkGoalUpdate(ctx, tx, b, t, column, a, move); err != nil {
 			return err
 		}
+		if err := checkAdoptsNow(ctx, tx, b, a); err != nil {
+			return err
+		}
 		var written bool
-		if err := withGoalRollup(ctx, tx, b, int64(t.ID), func() (err error) {
+		if err := withGoalRollup(ctx, tx, b, int64(t.ID), adoptionMayClose(b, a), func() (err error) {
 			written, err = applyTargetFields(d, tx, t, a, move)
 			return err
 		}); err != nil {
+			return err
+		}
+		if cardsClosed, err = settleAdoptionCards(ctx, d, tx, b, a); err != nil {
 			return err
 		}
 		if folder != nil {
@@ -582,6 +594,7 @@ func applyTargetUpdate(ctx context.Context, d *db.DB, store workbenchfiles.Store
 	if err != nil {
 		return nil, false, images.undo(d, workbenchID, err)
 	}
+	cardsClosed()
 	out = map[string]any{"target_id": a.TargetID}
 	// The write is committed; a copy left behind is reported, never undone.
 	if err := discardUnreferenced(d, store, workbenchID, detached); err != nil {

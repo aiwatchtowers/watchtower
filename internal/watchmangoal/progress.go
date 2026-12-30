@@ -112,6 +112,8 @@ type Progress struct {
 	// and every criterion is met but the ones nothing can settle, so only a
 	// new text for them lets the goal be reached.
 	HeldByRewrite bool `json:"held_by_rewrite"`
+	// Elsewhere are the tasks its sessions work on under another target.
+	Elsewhere []ElsewhereTarget `json:"elsewhere"`
 }
 
 // stages maps a status to its stage; blocked has none of its own.
@@ -270,7 +272,8 @@ func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int6
 	dayStart, dayEnd := today(now)
 	s := snapshot{tx: tx, workbench: workbench, session: session, root: root, working: map[int64]bool{}, refs: map[int64]taskRef{}, done: map[int64]time.Time{}, now: now,
 		dayStart: dayStart, dayEnd: dayEnd}
-	p = Progress{TargetID: root, Items: []TaskProgress{}, Timeline: []TimelineEvent{}, Criteria: []CriterionProgress{}}
+	p = Progress{TargetID: root, Items: []TaskProgress{}, Timeline: []TimelineEvent{}, Criteria: []CriterionProgress{},
+		Elsewhere: []ElsewhereTarget{}}
 	for _, read := range []struct {
 		what string
 		run  func(context.Context, *Progress) error
@@ -285,6 +288,7 @@ func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int6
 		{"Watchman items", s.items},
 		{"owner decisions", s.ownerDecisions},
 		{"blocks", s.blocks},
+		{"tasks elsewhere", s.elsewhere},
 	} {
 		if err := read.run(ctx, &p); err != nil {
 			return Progress{}, nil, fmt.Errorf("%s: %w", read.what, err)

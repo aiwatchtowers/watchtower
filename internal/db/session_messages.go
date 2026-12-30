@@ -71,6 +71,12 @@ func (db *DB) InsertSessionMessage(ctx context.Context, m SessionMessage) (int64
 	return insertSessionMessage(ctx, db, m)
 }
 
+// InsertSessionMessageTx is InsertSessionMessage in the caller's transaction:
+// the row is there when what it follows from is, and only then.
+func InsertSessionMessageTx(ctx context.Context, tx *sql.Tx, m SessionMessage) (int64, error) {
+	return insertSessionMessage(ctx, tx, m)
+}
+
 // InsertSessionMessages queues all of ms, or none, in their order; first is
 // the id of the first.
 func (db *DB) InsertSessionMessages(ctx context.Context, ms ...SessionMessage) (first int64, err error) {

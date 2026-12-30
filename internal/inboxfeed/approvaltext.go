@@ -300,10 +300,23 @@ func watchmanLines(tool string, args map[string]any, argOr func(string, string) 
 		return lines, true
 	case toolWatchmanInstruction:
 		where := argOr("scope", "?") + " #" + argOr("ref_id", "?")
+		rule := argOr("merge_cap", "")
+		var lines []string
 		if text := argOr("text", ""); text != "" {
-			return []string{"Instruction for " + where + ":", text}, true
+			lines = []string{"Instruction for " + where + ":", text}
+		} else if rule == "" { // with a merge rule, an empty text leaves the instruction
+			lines = []string{"Remove the instruction for " + where}
 		}
-		return []string{"Remove the instruction for " + where}, true
+		switch rule {
+		case "":
+		case "umbrella":
+			lines = append(lines, "Merges for "+where+": at most Watchman merges tasks and you merge into main; the project's setting still applies")
+		case "off":
+			lines = append(lines, "Merges for "+where+": you merge everything")
+		default:
+			lines = append(lines, "Merges for "+where+": "+rule)
+		}
+		return lines, true
 	case toolWatchmanLine:
 		return []string{"To the agent of session #" + argOr("session_id", "?") + ":", argOr("text", "")}, true
 	case toolWatchmanPost:

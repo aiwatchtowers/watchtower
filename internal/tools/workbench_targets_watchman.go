@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 
 	"watchtower/internal/db"
@@ -85,7 +86,7 @@ func checkGoalCreate(ctx context.Context, q db.Querier, b Binding, a createTarge
 			return err
 		}
 	}
-	return nil
+	return checkNoGroupWaits(ctx, q, b)
 }
 
 // underChatGoal puts every input with no parent under the chat's goal.
@@ -102,10 +103,24 @@ func underChatGoal(goal int64, inputs []db.WorkbenchTargetInput) {
 // nothing, no text names an owner's act, and nobody changed t since it was
 // read (column is its stored board column then, goalColumn). A check-in writes
 // few fields (checkinFields) and leaves the owner's last word on t's status and
-// block alone.
+// block alone. The one target from outside is a group of tasks that comes under
+// the goal (checkAdoption).
 func checkGoalUpdate(ctx context.Context, q db.Querier, b Binding, t *db.Target, column sql.NullInt64, a updateTargetArgs, move *columnMove) error {
 	if b.Surface != SurfaceWatchman {
 		return nil
+	}
+	if a.filed != nil {
+		if err := groupStands(ctx, q, b, a); err != nil {
+			return err
+		}
+	}
+	if move, err := adopts(ctx, q, b, a); err != nil {
+		return err
+	} else if move {
+		return checkAdoption(ctx, q, b, t, column, a)
+	}
+	if err := checkNotAdopted(b, t, a); err != nil {
+		return err
 	}
 	texts := []string{a.Reason, a.Text, a.Intent}
 	if a.Blocked != nil {
@@ -201,8 +216,11 @@ func finishes(t *db.Target, a updateTargetArgs, move *columnMove) bool {
 // the rollup's rules. A refusal is permanent: a Retry of the row would not be
 // a check-in's, so it would pass what this one was refused.
 // target is the one the call changes itself (0 = none; checkGoalUpdate judged
-// it). Another surface's write just runs.
-func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, write func() error) error {
+// it); closes are the targets it may close, by the owner's Approve
+// (adoptionMayClose). A target of closes.above that closes unnamed refuses the
+// write too, with db.WatchmanMoveStaleMsg and after every other refusal: it is
+// the one that asks again. Another surface's write just runs.
+func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, closes adoptionCloses, write func() error) error {
 	if b.Surface != SurfaceWatchman {
 		return write()
 	}
@@ -236,6 +254,7 @@ func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, wr
 		return fmt.Errorf("reading what the write moved: %w", err)
 	}
 	defer rows.Close()
+	stale := false
 	for rows.Next() {
 		var id int64
 		var from, to string
@@ -249,8 +268,11 @@ func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, wr
 		if columned[id] {
 			return Permanent(inColumn(id))
 		}
-		if closedStatus(to) && !closedStatus(from) {
-			return Permanent(&ValidationError{Msg: fmt.Sprintf("this would make target #%d %s; Watchman cannot finish a task", id, to)})
+		if closedStatus(to) && !closedStatus(from) && !slices.Contains(closes.named, id) {
+			if !slices.Contains(closes.above, id) {
+				return Permanent(&ValidationError{Msg: fmt.Sprintf("this would make target #%d %s; Watchman cannot finish a task", id, to)})
+			}
+			stale = true
 		}
 		if overOpen {
 			return Permanent(&ValidationError{Msg: fmt.Sprintf("this would leave target #%d dismissed over an open task; open the task where it is first, then move it", id)})
@@ -258,6 +280,9 @@ func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, wr
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("reading what the write moved: %w", err)
+	}
+	if stale {
+		return Permanent(&ValidationError{Msg: db.WatchmanMoveStaleMsg})
 	}
 	return nil
 }

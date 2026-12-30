@@ -41,12 +41,15 @@ const chatRules = "You are Watchman. The owner handed you the work on one target
 	"The data block is a summary of the turn: the goal, its criteria with their verdicts, the sessions you act for, " +
 	"the progress of the whole goal (counters), the tasks of its plan, today's events, your latest items and the owner's instructions.\n" +
 	"The data can be cut. Without progress, the plan and today's events were not read: do not call them empty. " +
-	"tasks_not_shown and today_not_shown count what is left out. working says that an agent works; now is its open tool call, " +
+	"tasks_not_shown and today_not_shown count what is left out. " +
+	"tasks_elsewhere are groups of tasks the goal's sessions work on under another target: they are not in the plan's counts. working says that an agent works; now is its open tool call, " +
 	"else `last: <tool>` (the last call it finished, the turn still running), else `thinking` (working, no call yet). " +
 	"It is not read for every agent: a missing now does not mean idle. " +
 	"now_for_min is how many minutes that call has run; stalled says that you gave up on the session after your pings; " +
 	"long_call says that the owner was asked with a card whether to restart the session for that call: do not ask again. " +
-	"Call a session stalled only when `stalled` is true. A long tool call is work.\n" +
+	"Call a session stalled only when `stalled` is true. A long tool call is work. " +
+	"last_reply is the newest text the session's agent wrote, cut to its start, with its time; without it no text could be read, which does not mean that the session did not answer. " +
+	"Never ask the owner to paste a session's text. Never tell the owner to open a session you hold.\n" +
 	"proposals are the changes you made or proposed earlier in this chat, with what became of each: pending still waits for the owner, " +
 	"rejected was declined, approved and executing were approved but their result is not known, applied was done, " +
 	"failed did not finish and its error says why. " +
@@ -71,17 +74,21 @@ const chatReadRules = "When the data block is cut, old or does not hold the answ
 	"list_sessions for each session's state, target, branch, claims and last finish summary (what it wrote when it last finished, not a reply to you); " +
 	"get_agent_session for one session's usage report (time, subagents, hints and commands), which holds none of its replies; " +
 	"session_work and session_file for what a session did and wrote: its branch, commits, changes and files. " +
+	"Read a session's answer with `session_replies`. " +
 	"Say you do not know only when the tools do not hold it either.\n" +
 	"channel_unread counts the unread posts of the goal's channels: read_goal_channel reads them."
 
 const chatToolRules = "All of this chat's tools act at once unless the owner's trust setting for one asks for a card, which the owner approves or rejects:\n" +
 	"- " + goalSetName + ": a new goal text and the whole list of criteria, with the revision from the data (0 without a goal); its result carries the goal it replaced.\n" +
-	"- " + instructionSetName + ": the owner's instruction for this target or one of its sessions; its result carries the instruction it replaced.\n" +
+	"- " + instructionSetName + ": the owner's instruction for this target or one of its sessions; its result carries the instruction it replaced. " +
+	"When the owner says that they merge this goal's work themselves, give merge_cap with the target: umbrella when they merge into main, off when they merge everything; " +
+	"with an empty text the instruction stays as it is. It only narrows: to let you merge more again is the owner's, in the panel.\n" +
 	"- " + agentLineName + ": one line to a session's agent as the owner's words, queued and typed when the session can take a line.\n" +
 	"- " + decisionRecordName + ": a decision the owner made in the message you answer now, with the owner's whole message, or one whole card answer, copied exactly.\n" +
 	"- " + criterionTasksName + ": the tasks under the goal that deliver one criterion, by its position and the revision from the data; the list replaces the stored one. " +
 	"After a goal change the owner asked for, set the tasks of its new criteria with the revision of the result.\n" +
 	"- create_targets and update_target: new tasks under the goal's target, and a change to a task under it; neither finishes a task.\n" +
+	"  A group in tasks_elsewhere moves under the goal with parent_id = the goal's target and no other field; one that is not `clean` goes on a card.\n" +
 	"- watchman_channel_post: a note on the channel of a target under the goal, for its sessions; it is not a command to one of them.\n" +
 	"- the session tools: they act the same way.\n" +
 	"When the owner decides something about the work, record it. Do not record a decision that `owner_decisions` already holds, in any wording. " +
@@ -117,17 +124,24 @@ type goalData struct {
 	SessionTree     []string `json:"session_tree"`
 	SessionTreeNote string   `json:"session_tree_note,omitempty"`
 	// Progress is nil when the read failed; Tasks and Today are then empty.
-	Progress      *progressData   `json:"progress,omitempty"`
-	Tasks         []taskData      `json:"tasks"` // an agent at work first, merged last
-	TasksNotShown int             `json:"tasks_not_shown,omitempty"`
-	Today         []TimelineEvent `json:"today"` // newest first
-	TodayNotShown int             `json:"today_not_shown,omitempty"`
-	Items         []itemData      `json:"items"` // oldest first
+	Progress      *progressData `json:"progress,omitempty"`
+	Tasks         []taskData    `json:"tasks"` // an agent at work first, merged last
+	TasksNotShown int           `json:"tasks_not_shown,omitempty"`
+	// TasksElsewhere are the groups the goal's sessions work on under another
+	// target; null when the progress was not read.
+	TasksElsewhere []ElsewhereTarget `json:"tasks_elsewhere"`
+	Today          []TimelineEvent   `json:"today"` // newest first
+	TodayNotShown  int               `json:"today_not_shown,omitempty"`
+	Items          []itemData        `json:"items"` // oldest first
 	// OwnerDecisions are what the owner decided in this chat, newest first.
 	OwnerDecisions []ownerDecision `json:"owner_decisions"`
 	// SessionReply is the end of what the goal's sessions wrote since they read
 	// the hand-over, in the start turn only (startTurn).
 	SessionReply string `json:"session_reply,omitempty"`
+	// SessionReplyUnread are the asked sessions whose text was not read: it
+	// failed or did not end in time. Whether they answered is not known. One
+	// read only in part is here too, with what was read in SessionReply.
+	SessionReplyUnread []int64 `json:"session_reply_unread,omitempty"`
 	// Plan is the tasks of the plan files the goal's targets name, in the
 	// start turn only (goalPlan).
 	Plan *planData `json:"plan,omitempty"`
@@ -189,8 +203,11 @@ type sessionData struct {
 	// allows (throughParentMark); neither for one covered in its own right.
 	Through int64  `json:"through_session_id,omitempty"`
 	Covered string `json:"covered,omitempty"`
-	target  int64
-	mark    stallMark
+	// LastReply is what its agent wrote last (addLastReplies); nil when
+	// nothing can be read.
+	LastReply *Reply `json:"last_reply,omitempty"`
+	target    int64
+	mark      stallMark
 }
 
 // throughParentMark says what Watchman may do with a session it has only
@@ -270,13 +287,12 @@ func ComposeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 	if err != nil {
 		return "", "", 0, db.ChatAnchor{}, ErrNotAGoalChat
 	}
-	starting, reply, err := startTurn(ctx, d, goal, logf)
+	starting, start, err := startTurn(ctx, d, goal, logf)
 	if err != nil {
 		return "", "", 0, db.ChatAnchor{}, err
 	}
-	var plan *planData
 	if starting {
-		if plan, err = goalPlan(ctx, d, goal, logf); err != nil {
+		if start.plan, err = goalPlan(ctx, d, goal, logf); err != nil {
 			return "", "", 0, db.ChatAnchor{}, err
 		}
 	}
@@ -284,7 +300,7 @@ func ComposeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 	if withTools {
 		rules, startRules = checkinToolRules, StartTurnRules
 	}
-	if system, prompt, workbench, anchor, err = composeTurn(ctx, d, conv, turnID, db.CheckinTriggerText, trigger, false, rules, false, startData{reply, plan},
+	if system, prompt, workbench, anchor, err = composeTurn(ctx, d, conv, turnID, db.CheckinTriggerText, trigger, false, rules, false, start,
 		time.Now(), activity, live, logf); err != nil || !starting {
 		return system, prompt, workbench, anchor, err
 	}
@@ -333,6 +349,9 @@ func composeTurn(ctx context.Context, d *db.DB, conv int64, turnID, text string,
 	if err := data.addNow(ctx, activity, func(session, target int64) bool { return isOnTarget(ctx, d, session, target) }); err != nil {
 		return "", "", 0, db.ChatAnchor{}, fmt.Errorf("reading what the agents do: %w", err)
 	}
+	if err := data.addLastReplies(ctx, d, logf); err != nil {
+		return "", "", 0, db.ChatAnchor{}, fmt.Errorf("reading what the sessions answered: %w", err)
+	}
 	var running map[int64]bool
 	liveErr := errors.New("no session host")
 	if live != nil {
@@ -341,7 +360,7 @@ func composeTurn(ctx context.Context, d *db.DB, conv int64, turnID, text string,
 	if ctx.Err() != nil {
 		return "", "", 0, db.ChatAnchor{}, ctx.Err()
 	}
-	data.SessionReply, data.Plan = start.reply, start.plan
+	data.SessionReply, data.SessionReplyUnread, data.Plan = start.reply, start.unread, start.plan
 	data.SessionTree, data.SessionTreeNote = renderTree(data.tree, running, liveErr, now)
 	body, err := json.Marshal(data)
 	if err != nil {

@@ -103,18 +103,18 @@ func TestParkGuardCheck(t *testing.T) {
 	assert.True(t, open)
 }
 
-func TestWatchmanAutoMerge(t *testing.T) {
+func TestEffectiveMerge_ProjectsSettingAlone(t *testing.T) {
 	d := ownerStopDB(t)
 	for _, c := range []struct{ stored, want string }{{"", "all"}, {"umbrella", "umbrella"}, {"bogus", "off"}} {
 		if c.stored != "" {
 			putProjectSetting(t, d, 1, "auto_merge", c.stored, wmGuardNow)
 		}
-		got, err := d.WatchmanAutoMerge(1)
+		got, err := d.WatchmanEffectiveMerge(1, 0)
 		require.NoError(t, err)
 		assert.Equal(t, c.want, got)
 	}
 	require.NoError(t, d.Close())
-	_, err := d.WatchmanAutoMerge(1)
+	_, err := d.WatchmanEffectiveMerge(1, 0)
 	assert.Error(t, err)
 }
 

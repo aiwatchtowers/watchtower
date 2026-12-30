@@ -121,6 +121,8 @@ func TestGuardCheck_AllowAndDeny(t *testing.T) {
 	t.Run("allow", func(t *testing.T) {
 		e := newGuardEnv(t)
 		id := e.check(command)
+		_, err := e.db.Exec(`UPDATE watchman_items SET target_id = ? WHERE id = ?`, e.target, id)
+		require.NoError(t, err)
 		e.pass(40 * time.Minute) // the daemon was down: the 30 minutes start at the answer
 		require.Equal(t, 1, e.run())
 		it := e.full(id)
@@ -137,7 +139,7 @@ func TestGuardCheck_AllowAndDeny(t *testing.T) {
 		got := e.decided[0]
 		assert.Equal(t, []string{"allow", "deny"}, got.Options)
 		assert.Equal(t, watchman.CategoryPermission, got.Category)
-		assert.Equal(t, []int64{e.wb, id, e.session}, []int64{got.WorkbenchID, got.ItemID, got.SessionID})
+		assert.Equal(t, []int64{e.wb, id, e.session, e.target}, []int64{got.WorkbenchID, got.ItemID, got.SessionID, got.TargetID})
 		parts := strings.SplitN(got.ModelSituation(), "\n", 5)
 		require.Len(t, parts, 5)
 		assert.Equal(t, guardFactPrefix+` a command that cannot be read. The word or path that stopped it: "push".`, parts[0])

@@ -214,6 +214,10 @@ type Binding struct {
 	// a card the owner approves is applied as the owner's, so a rule keyed on
 	// it must refuse the proposal, not only the run.
 	Unattended bool
+	// StartTurn is true for the check-in that starts a goal: it moves a clean
+	// group of tasks under the goal with no card (update_target, mayAdoptNow).
+	// Not persisted, like Unattended.
+	StartTurn bool
 	// BeforeEffect, set only by the automations executor for a run's call,
 	// runs in Apply right before an External tool's Execute, after the row
 	// is claimed executing: the run's begun record ships and the writer
@@ -695,9 +699,9 @@ func (r *Registry) List(surface string) []*Tool {
 // workbench cannot be read keeps the workbench tools that take workbench_id —
 // a transient read must not take them off a narrow surface for the whole
 // session — and loses the ones that cannot name a workbench (session_work,
-// session_file); each call then fails on that read (live). A read the
-// binding's ReadGate refuses is left out. The workbench read's error is
-// returned beside the list, which is still the one to serve, for the caller
+// session_file, session_replies); each call then fails on that read (live). A
+// read the binding's ReadGate refuses is left out. The workbench read's error
+// is returned beside the list, which is still the one to serve, for the caller
 // to log.
 func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 	b, err := b.live()
@@ -1763,7 +1767,7 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	call.Binding.TerminalSessionID = live.TerminalSessionID
 	call.Binding.BeforeEffect = live.BeforeEffect
 	call.Binding.Fence = live.Fence
-	call.Binding.Unattended = live.Unattended
+	call.Binding.Unattended, call.Binding.StartTurn = live.Unattended, live.StartTurn
 	call.Binding.TurnRunning = live.TurnRunning
 	// Re-scope against the stored binding: a retried or late-applied workbench
 	// row — an automation run's included, its workbench resolved from the run —

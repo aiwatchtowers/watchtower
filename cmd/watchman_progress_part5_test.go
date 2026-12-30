@@ -47,6 +47,11 @@ func TestWatchmanProgressJSON_CarriesPart5Fields(t *testing.T) {
 	_, err = d.Exec(`INSERT INTO watchman_criterion_tasks (criterion_id, target_id) VALUES (?, ?)`, criterion, task)
 	require.NoError(t, err)
 
+	elsewhere := plainTarget(t, wb)
+	_, err = d.Exec(`INSERT INTO terminal_session_targets (session_id, target_id, first_at, last_at, status_at)
+		VALUES (?, ?, '2026-12-10T08:00:00Z', '2026-12-10T08:00:00Z', '2026-12-10T08:00:00Z')`, agent, elsewhere)
+	require.NoError(t, err)
+
 	out, err := progressCLI(t, "--workbench", strconv.FormatInt(wb, 10), "--session", strconv.FormatInt(session, 10), "--json")
 	require.NoError(t, err, out)
 	var r struct {
@@ -54,9 +59,16 @@ func TestWatchmanProgressJSON_CarriesPart5Fields(t *testing.T) {
 			Criteria      json.RawMessage              `json:"criteria"`
 			HeldByRewrite *bool                        `json:"held_by_rewrite"`
 			Items         []map[string]json.RawMessage `json:"items"`
+			Elsewhere     []map[string]any             `json:"elsewhere"`
 		} `json:"progress"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &r))
+	require.Len(t, r.Progress.Elsewhere, 1)
+	group := r.Progress.Elsewhere[0]
+	assert.EqualValues(t, elsewhere, group["target_id"])
+	assert.EqualValues(t, 1, group["open_leaves"])
+	assert.Equal(t, false, group["clean"], "the goal has a task of its own")
+	assert.NotEmpty(t, group["title"])
 	require.Len(t, r.Progress.Items, 1)
 	want, err := json.Marshal(map[string]any{"message_id": id, "session_id": agent, "state": "queued", "reason": "agent_busy", "queued_at": "2026-12-10T08:50:00Z"})
 	require.NoError(t, err)

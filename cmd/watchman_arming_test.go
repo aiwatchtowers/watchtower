@@ -99,7 +99,10 @@ func resetWatchmanArmFlags() {
 		arm.Flags().Lookup("taken-at").Changed = false
 	}
 	watchmanGoalFlagTarget, watchmanGoalFlagRevision = 0, 0
-	watchmanGoalFlagFile, watchmanGoalFlagJSON = "", false
+	watchmanGoalFlagFile, watchmanGoalFlagJSON, watchmanGoalFlagMode = "", false, ""
+	if mergeCap, _, err := watchmanCmd.Find([]string{"goal", "merge-cap"}); err == nil {
+		mergeCap.Flags().Lookup("mode").Changed = false
+	}
 	watchmanInstructFlagSession, watchmanInstructFlagTarget, watchmanInstructFlagBench = 0, 0, 0
 	watchmanInstructFlagTextFile, watchmanInstructFlagJSON = "", false
 	watchmanDisarmFlagSession, watchmanDisarmFlagTarget = 0, 0

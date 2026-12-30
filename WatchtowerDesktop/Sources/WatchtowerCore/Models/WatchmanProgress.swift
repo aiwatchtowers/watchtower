@@ -260,11 +260,26 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
     package let criteria: [Criterion]
     /// Every task is merged, and only a criterion that needs a new text holds the goal.
     package let heldByRewrite: Bool
+    /// The groups of tasks its sessions work on under another target, the most open first; in no count above.
+    package let elsewhere: [Elsewhere]
+
+    /// Go's `watchmangoal.ElsewhereTarget`.
+    package struct Elsewhere: Identifiable, Equatable, Sendable, Decodable {
+        package let targetID: Int64
+        package let title: String
+        package let openLeaves: Int
+        /// Watchman may move it under the goal without a card.
+        package let clean: Bool
+
+        package var id: Int64 { targetID }
+
+        private enum CodingKeys: String, CodingKey { case targetID = "target_id", title, openLeaves = "open_leaves", clean }
+    }
 
     private enum CodingKeys: String, CodingKey {
         case targetID = "target_id", met, total, merged, tasks, running, roundsToday = "rounds_today"
         case decisions, corrections, block, items, timeline, rootSessionID = "root_session_id", rootNow = "root_now"
-        case criteria, heldByRewrite = "held_by_rewrite"
+        case criteria, heldByRewrite = "held_by_rewrite", elsewhere
     }
 
     package init(from decoder: Decoder) throws {
@@ -284,6 +299,7 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         // Absent from an older CLI's reply.
         rootSessionID = try box.decodeIfPresent(Int64.self, forKey: .rootSessionID) ?? 0
         rootNow = try box.decodeIfPresent(String.self, forKey: .rootNow) ?? ""
+        elsewhere = try box.decodeIfPresent([Elsewhere].self, forKey: .elsewhere) ?? []
         block = WatchmanBlock.read(box, .block)
         criteria = try box.decodeIfPresent([Criterion].self, forKey: .criteria) ?? []
         heldByRewrite = try box.decodeIfPresent(Bool.self, forKey: .heldByRewrite) ?? false

@@ -172,6 +172,9 @@ func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, curso
 				return nil, "", false, err
 			}
 			feed, err := feedOf(rs)
+			if ctx.Err() != nil {
+				return nil, "", false, ctx.Err() // the run ended in the read: it says nothing of the transcript
+			}
 			if err != nil {
 				// A session that may still be live can hold turns newer than
 				// its mark: stop rather than move past them. A session idle
@@ -234,6 +237,9 @@ func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, curso
 			return nil, "", false, err
 		}
 		feed, err := feedOf(rs)
+		if ctx.Err() != nil {
+			return nil, "", false, ctx.Err() // as above: the session is read by the next run
+		}
 		if err != nil {
 			// An older transcript that cannot be read is skipped so the
 			// backfill does not stall on it.

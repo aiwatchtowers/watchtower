@@ -208,7 +208,7 @@ var (
 	// verbSigns are the owner's verbs in a text that is not read as commands.
 	// A path (internal/watchman) or a branch is no verb.
 	verbSigns = []*regexp.Regexp{
-		regexp.MustCompile(`(?:^|[^\w./-])watchman` + verbGap + `(?:(?:` + watchmanVerbs + `|(?:profile|settings|goal)` + verbGap + `(?:set|unpin)|learn\b[^\n;|&]*--start)(?:[^\w-]|$)|\$)`),
+		regexp.MustCompile(`(?:^|[^\w./-])watchman` + verbGap + `(?:(?:` + watchmanVerbs + `|(?:profile|settings|goal)` + verbGap + `(?:set|unpin|merge-cap)|learn\b[^\n;|&]*--start)(?:[^\w-]|$)|\$)`),
 		regexp.MustCompile(`(?i:watchtower)[\w.-]*` + verbGap + `(?:watchman` + verbGap + `)?[$` + "`" + `{]`),
 		regexp.MustCompile(`(?:^|[^\w./-])actions` + verbGap + `(?:(?:` + actionVerbs + `)(?:[^\w-]|$)|\$)`),
 		regexp.MustCompile(`(?:^|[^\w./-])(?:ai` + verbGap + `background|background-ai)` + verbGap + `(?:(?:` + consentVerbs + `)(?:[^\w-]|$)|\$)`),
@@ -216,7 +216,7 @@ var (
 	// splitSigns are their words anywhere, for a call whose program is hidden.
 	splitSigns = [][]*regexp.Regexp{
 		{verbWord(`watchman`), verbWord(watchmanVerbs + `|unpin|--start`)},
-		{verbWord(`watchman`), verbWord(`profile|settings|goal`), verbWord(`set`)},
+		{verbWord(`watchman`), verbWord(`profile|settings|goal`), verbWord(`set|merge-cap`)},
 		{ownWord, verbWord(`actions`), verbWord(actionVerbs)},
 		{ownWord, verbWord(`background|background-ai`), verbWord(consentVerbs)},
 	}

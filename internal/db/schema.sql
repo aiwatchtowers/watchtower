@@ -4512,7 +4512,8 @@ CREATE TABLE IF NOT EXISTS watchman_goals (
     start_done_at   TEXT NOT NULL DEFAULT '',  -- when the start turn (the first check-in) had its reply (00280); '' = still ahead: that turn may write the goal and the criteria once
     start_wrote_at  TEXT NOT NULL DEFAULT '',  -- when a start turn rewrote the goal (00280); '' = none did; no owner write clears it: that rewrite happens once
     start_tasks_state TEXT NOT NULL DEFAULT '' CHECK (start_tasks_state IN ('','reminded','closed')), -- a goal without tasks after the start turn: '' = not looked at, reminded = the sessions were asked once, closed = settled
-    plan_finished INTEGER NOT NULL DEFAULT 0  -- 1 = the judge's last run found every task finished, by the merge mode (00283)
+    plan_finished INTEGER NOT NULL DEFAULT 0,  -- 1 = the judge's last run found every task finished, by the merge mode (00283)
+    merge_cap TEXT NOT NULL DEFAULT '' CHECK (merge_cap IN ('', 'umbrella', 'off')) -- the goal's own merge rule (00285): '' = as the project; what is in force is the narrower of it and the project's auto_merge (db.WatchmanEffectiveMerge)
 );
 
 CREATE TABLE IF NOT EXISTS watchman_criteria (

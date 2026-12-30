@@ -655,6 +655,30 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
     public let criteria: [Criterion]
     /// Every task is merged, and only a criterion that needs a new text holds the goal.
     public let heldByRewrite: Bool
+    /// The groups of tasks its sessions work on under another target, the most open first; in no count above.
+    public let elsewhere: [Elsewhere]
+
+    public struct Elsewhere: Decodable, Hashable, Identifiable, Sendable {
+        public let targetID: Int64
+        public let title: String
+        public let openLeaves: Int
+        /// Watchman may move it under the goal without a card.
+        public let clean: Bool
+
+        public var id: Int64 { targetID }
+
+        public init(targetID: Int64, title: String, openLeaves: Int, clean: Bool) {
+            self.targetID = targetID
+            self.title = title
+            self.openLeaves = openLeaves
+            self.clean = clean
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case targetID = "targetId"
+            case title, openLeaves, clean
+        }
+    }
 
     public init(
         met: Int,
@@ -664,7 +688,8 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         items: [Item] = [],
         timeline: [Event] = [],
         criteria: [Criterion] = [],
-        heldByRewrite: Bool = false
+        heldByRewrite: Bool = false,
+        elsewhere: [Elsewhere] = []
     ) {
         self.met = met
         self.total = total
@@ -674,10 +699,11 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         self.timeline = timeline
         self.criteria = criteria
         self.heldByRewrite = heldByRewrite
+        self.elsewhere = elsewhere
     }
 
     enum CodingKeys: String, CodingKey {
-        case met, total, merged, tasks, items, timeline, criteria, heldByRewrite
+        case met, total, merged, tasks, items, timeline, criteria, heldByRewrite, elsewhere
     }
 
     public init(from decoder: Decoder) throws {
@@ -690,5 +716,7 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         timeline = try values.decode([Event].self, forKey: .timeline)
         criteria = try values.decodeIfPresent([Criterion].self, forKey: .criteria) ?? []
         heldByRewrite = try values.decodeIfPresent(Bool.self, forKey: .heldByRewrite) ?? false
+        // Absent from an older tower.
+        elsewhere = try values.decodeIfPresent([Elsewhere].self, forKey: .elsewhere) ?? []
     }
 }

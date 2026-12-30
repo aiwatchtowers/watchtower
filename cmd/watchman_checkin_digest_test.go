@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
+	"watchtower/internal/daemon"
+	"watchtower/internal/db"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/watchmangoal"
 )
@@ -111,6 +114,90 @@ func TestCheckinDigest_StableWithoutTime(t *testing.T) {
 	_, err = f.d.Exec(`UPDATE terminal_sessions SET last_active_at = '2026-12-14T11:01:00Z' WHERE id = ?`, f.session)
 	require.NoError(t, err)
 	assert.Equal(t, first, f.digest(t), "the age of a turn is no event")
+}
+
+// A new reply of an armed session is an event, by its text and by its time. A
+// reply that was not read, whatever the cause, is one fixed mark: it costs one
+// turn and not one a slot, and the rest of the digest stands.
+func TestCheckinDigest_LastReplyChangesIt(t *testing.T) {
+	f := newDigestFixture(t)
+	at := checkinRunNow.Add(-time.Hour)
+	digest := func(read watchmangoal.RepliesFunc) (string, error) {
+		h := f.digestHost()
+		h.replies = func(*db.DB) watchmangoal.RepliesFunc { return read }
+		return checkinDigest(context.Background(), f.d, h, f.goal, checkinRunNow)
+	}
+	says := func(text string, at time.Time) string {
+		t.Helper()
+		got, err := digest(func(context.Context, int64) ([]watchmangoal.Reply, error) {
+			return []watchmangoal.Reply{{At: at, Text: text}}, nil
+		})
+		require.NoError(t, err)
+		return got
+	}
+	first := says("Tests pass.", at)
+	assert.Equal(t, first, says("Tests pass.", at))
+	assert.NotEqual(t, first, says("Tests fail.", at))
+	assert.NotEqual(t, first, says("Tests pass.", at.Add(time.Minute)))
+
+	assert.NotEqual(t, first, f.digest(t), "no reply at all")
+	fails := func(err error) string {
+		t.Helper()
+		got, err := digest(func(context.Context, int64) ([]watchmangoal.Reply, error) { return nil, err })
+		require.NoError(t, err)
+		return got
+	}
+	failed := fails(errors.New("gone"))
+	assert.NotEqual(t, first, failed)
+	assert.Equal(t, failed, fails(errors.New("gone again")))
+	assert.Equal(t, failed, fails(context.DeadlineExceeded), "the cause is no event")
+}
+
+// One session whose reply is not read in time does not keep the slots of an
+// unchanged goal running, nor hide what the others say; its new reply wakes
+// the slot once it can be read.
+func TestCheckinDigest_UnreadReplyKeepsTheSlotQuiet(t *testing.T) {
+	f := newDigestFixture(t)
+	slow, other := f.session, f.addSession(t, f.repo)
+	said := map[int64]string{other: "Tests pass."}
+	slot := func() (daemon.CheckinResult, int) {
+		t.Helper()
+		h := f.digestHost()
+		h.replies = func(*db.DB) watchmangoal.RepliesFunc {
+			return func(_ context.Context, id int64) ([]watchmangoal.Reply, error) {
+				if said[id] == "" {
+					return nil, fmt.Errorf("reading /secret/path: %w", context.DeadlineExceeded)
+				}
+				return []watchmangoal.Reply{{At: checkinRunNow.Add(-time.Hour), Text: said[id]}}, nil
+			}
+		}
+		c := &fakeCompose{d: f.d, reply: "All on track."}
+		res, err := f.runWith(context.Background(), h, c)
+		require.NoError(t, err)
+		return res, c.calls
+	}
+	turn := func(why string) {
+		t.Helper()
+		res, calls := slot()
+		assert.Equal(t, daemon.CheckinDone, res.Outcome, why)
+		assert.Equal(t, 1, calls, why)
+		f.finishAndClaimNext(t, res)
+	}
+	quiet := func(why string) {
+		t.Helper()
+		res, calls := slot()
+		assert.Equal(t, daemon.CheckinQuiet, res.Outcome, why)
+		assert.Zero(t, calls, why) // the claim is still held: the next slot runs on it
+	}
+	turn("the first report")
+	quiet("the same reply is unread")
+	said[other] = "Tests fail."
+	turn("the other session spoke")
+	quiet("nothing new")
+	said[slow] = "Left: the import."
+	turn("the reply can be read now")
+	quiet("nothing new")
+	assert.NotContains(t, strings.Join(f.logs, "\n"), "secret", "ids only (FILES-01)")
 }
 
 // Two sessions on one task take turns: the block names the one active last,

@@ -59,6 +59,8 @@ type checkinHost struct {
 	// starts is when each of those runs started (checkinRunStarts); nil = no
 	// session's log is read, and a parked stall is one by its row.
 	starts func(context.Context) (map[int64]time.Time, error)
+	// replies reads what the sessions answered; nil = no reply is read.
+	replies func(*db.DB) watchmangoal.RepliesFunc
 }
 
 // checkinOwnerAskFence opens the reply's owner-ask block (§5).
@@ -690,6 +692,7 @@ func watchmanCheckinHost(cfg *config.Config, exe string, provider func() string)
 		pr:        readCheckinPR,
 		live:      func(ctx context.Context) (map[int64]bool, error) { return checkinRuns(ctx, cfg) },
 		starts:    func(ctx context.Context) (map[int64]time.Time, error) { return checkinRunStarts(ctx, cfg) },
+		replies:   sessionReplyList,
 	}
 }
 

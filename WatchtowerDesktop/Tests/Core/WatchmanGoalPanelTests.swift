@@ -315,5 +315,13 @@ final class WatchmanGoalPanelTests: XCTestCase {
             WatchmanProgress.Criterion(id: 13, tasks: 2, merged: 1, waitsFor: [6], uncheckable: true)
         ])
         XCTAssertTrue(progress.heldByRewrite)
+        let group = try XCTUnwrap(progress.elsewhere.first)
+        XCTAssertEqual([group.targetID, Int64(group.openLeaves)], [40, 5])
+        XCTAssertEqual(group.title, "Export pipeline")
+        XCTAssertTrue(group.clean)
+        let old = Data("""
+        {"target_id":7,"met":0,"total":0,"merged":0,"tasks":0,"running":0,"rounds_today":0,"decisions":0,"corrections":0}
+        """.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(WatchmanProgress.self, from: old).elsewhere, [], "an older CLI")
     }
 }

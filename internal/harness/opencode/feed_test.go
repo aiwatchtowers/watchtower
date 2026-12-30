@@ -999,3 +999,16 @@ func TestOpenCodeSessionModelFromLog(t *testing.T) {
 	require.NoError(t, os.Symlink(path+".real", path))
 	assert.Empty(t, model(), "a link is no log")
 }
+
+// A main-thread read keeps the text of the log and says that the export, which
+// had the rest, was not read.
+func TestOpenCodeFeedMainReadExportFails(t *testing.T) {
+	g := newFeedRig(t, opencodetest.Script{exportCall: {Exit: 1}})
+	prev := theFeed
+	theFeed = g.r
+	t.Cleanup(func() { theFeed = prev })
+	g.write(t, typed(16, "msg_1", "go"), said(19, "msg_2", "after the gap"))
+	entries, err := sessionfeed.ReadMain(t.Context(), g.c)
+	require.ErrorIs(t, err, sessionfeed.ErrPartial)
+	assert.Contains(t, texts(&sessionfeed.Result{Entries: entries}), "agent: after the gap")
+}

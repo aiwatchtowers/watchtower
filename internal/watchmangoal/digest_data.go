@@ -39,7 +39,7 @@ type digestSession struct {
 // CheckinDigestData is the data block a turn on target's goal reads, with all
 // its tasks and asks, its agents' states and finish summaries, the newest
 // session decision, Watchman's choices, the tasks' merged PRs (as the PR cache
-// has them) and the newest channel post, for a digest (spec 2026-12-29-watchman-manager-design.md §2.3, §5.4), and the ids
+// has them), the newest channel post and the ids of tasks_elsewhere, for a digest (spec 2026-12-29-watchman-manager-design.md §2.3, §5.4), and the ids
 // of the goal's armed sessions in the same snapshot. It holds only what changes
 // with an event; a parked stall is one. Left out are the time, minutes since a
 // change, the tool an agent runs now with its minutes, a long call and its
@@ -153,6 +153,13 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 	}
 	slices.SortFunc(data.Tasks, func(a, b taskData) int { return cmp.Compare(a.TargetID, b.TargetID) })
 	data.CurrentTime, data.Today, data.TodayNotShown, data.Progress.RoundsToday = time.Time{}, nil, 0, 0
+	// Ids alone, by id: a task done under another target is no event here.
+	elsewhere := make([]int64, 0, len(data.TasksElsewhere))
+	for _, e := range data.TasksElsewhere {
+		elsewhere = append(elsewhere, e.TargetID)
+	}
+	slices.Sort(elsewhere)
+	data.TasksElsewhere = nil
 	for _, s := range data.Sessions {
 		sessions = append(sessions, s.ID)
 	}
@@ -165,7 +172,8 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 		Choices        []digestChoice      `json:"choices"`
 		MergedPRs      []digestMergeMark   `json:"merged_prs"`
 		NewestPost     int64               `json:"newest_post"`
-	}{data, tree, marks, allAsks, newestDecision, choices, merges, newestPost})
+		Elsewhere      []int64             `json:"elsewhere"`
+	}{data, tree, marks, allAsks, newestDecision, choices, merges, newestPost, elsewhere})
 	if err != nil {
 		return nil, nil, fmt.Errorf("encoding the goal of target %d: %w", target, err)
 	}

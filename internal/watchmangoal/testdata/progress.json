@@ -84,5 +84,6 @@
     {"id": 11, "tasks": 3, "merged": 3, "waits_for": [], "uncheckable": false, "judged_after_merge": true},
     {"id": 13, "tasks": 2, "merged": 1, "waits_for": [6], "uncheckable": true, "judged_after_merge": false}
   ],
-  "held_by_rewrite": true
+  "held_by_rewrite": true,
+  "elsewhere": [{"target_id": 40, "title": "Export pipeline", "open_leaves": 5, "clean": true}]
 }

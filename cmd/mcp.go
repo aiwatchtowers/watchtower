@@ -448,6 +448,7 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 			binding.AdmitTx = orchestrator.CheckinAdmit(binding.ConversationID, turn)
 			binding.CardOnly, binding.ReadGate = orchestrator.CheckinCardOnly(access), orchestrator.CheckinReadGate(access)
 			binding.Unattended = true
+			binding.StartTurn = startTurnMovesGroups(database, binding.ContextID)
 		}
 		surface, conversation := binding.Surface, binding.ConversationID
 		binding.TurnRunning = func() error {
@@ -459,6 +460,25 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 	}
 	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return binding, nil
+}
+
+// startTurnMovesGroups reports whether a check-in of goal (its context id) is
+// the goal's start turn, which moves a clean group of tasks under the goal with
+// no card (tools.Binding.StartTurn). Unlike startTurnWrites it stays yes once
+// the goal was rewritten. An unreadable answer is no: the move then files a
+// card.
+func startTurnMovesGroups(database *db.DB, goal string) bool {
+	id, err := strconv.ParseInt(goal, 10, 64)
+	if err != nil {
+		return false
+	}
+	pending, err := database.WatchmanStartPending(context.Background(), id)
+	if err != nil {
+		fmt.Fprintf(mcpStderr, "watchtower: goal %d: whether this is its start turn is not known (%s); a group of tasks moves with a card\n",
+			id, diagnostics.ErrorClass(err.Error()))
+		return false
+	}
+	return pending
 }
 
 // startTurnWrites reports whether a check-in of goal (its context id) may
