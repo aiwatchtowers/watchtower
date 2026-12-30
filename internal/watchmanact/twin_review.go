@@ -834,10 +834,15 @@ func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*d
 // approval stands (WATCHMAN-04). Any other via, one taken back that then went
 // included, cannot be told from a dropped one: dropped.
 //
-// Known limit: the sessions are read as they are now. A via whose row the
-// upkeep dropped and that came back before this Approve (its delete undone or
-// not completed, its agent at work again) reads as taken back: the round is
-// approved with no merge and no card, and the branch is the live parent's.
+// Known limit: the sessions are read as they are now, and the upkeep dropped
+// the row on what they were then. Two ways a dropped row reads as taken back,
+// the round approved with no merge and no card:
+//   - via came back before this Approve (its delete undone or not completed,
+//     its agent at work again): the branch is the live parent's to merge;
+//   - via is finished, and the item's session was not covered through it when
+//     the upkeep ran (moved under another armed target, or its delete
+//     requested) and is its live child again now: nobody merges the branch,
+//     which stays as it is until the owner looks.
 func (j *job) coverDropped(ctx context.Context, tx *sql.Tx, via int64) (bool, error) {
 	if via == 0 || !j.now().Truncate(time.Second).After(j.lease) {
 		return false, nil
