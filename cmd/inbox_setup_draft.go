@@ -61,7 +61,7 @@ func runInboxSetupDraft(cmd *cobra.Command, _ []string) error {
 	}
 	var in inboxsetup.DraftInput
 	if err := json.NewDecoder(cmd.InOrStdin()).Decode(&in); err != nil {
-		return fmt.Errorf("reading the words from standard input: %w", err)
+		return inboxsetup.Reason(inboxsetup.ReasonWords, err)
 	}
 	cfg, err := workspaceConfigFromFlags()
 	if err != nil {
@@ -70,7 +70,7 @@ func runInboxSetupDraft(cmd *cobra.Command, _ []string) error {
 	// It only reads: it never creates or migrates the database.
 	database, err := db.OpenExisting(cfg.DBPath(), watchmanCheckBusy)
 	if err != nil {
-		return fmt.Errorf("opening database: %w", err)
+		return inboxsetup.Reason(inboxsetup.ReasonData, err)
 	}
 	defer database.Close()
 	stopped, stop := notifyShutdownContext(cmd.Context(), silentShutdownLogf)

@@ -397,6 +397,47 @@ func TestInboxSetupDraft_Timeout(t *testing.T) {
 	assert.Contains(t, stderr, "No answer from the AI in 90 seconds")
 }
 
+// The app shows the last line of standard error: a plain sentence. What is
+// behind it stands above, without the owner's words or the AI's answer.
+func TestInboxSetupDraft_ReasonsArePlainSentences(t *testing.T) {
+	const unreadable = "the AI's answer could not be read"
+	for name, c := range map[string]struct {
+		stdin, reply, config, line, detail string
+	}{
+		"not JSON":       {`quieter Boris`, "", "", "your words could not be read", "syntax error at byte 1"},
+		"cut off":        {`{"words": "quieter Boris`, "", "", "your words could not be read", "unexpected EOF"},
+		"another shape":  {`{"words": 4711}`, "", "", "your words could not be read", "wrong type at byte"},
+		"no object":      {setupWords, "Sure, quieter Boris!", "", unreadable, "no JSON object found"},
+		"broken answer":  {setupWords, `{"rules": quieter Boris}`, "", unreadable, "syntax error at byte"},
+		"answer's shape": {setupWords, `{"rules": 4711}`, "", unreadable, "wrong type at byte"},
+		"empty answer":   {setupWords, `{}`, "", unreadable, "no rule and no wish"},
+		"no database":    {setupWords, "", "active_workspace: other\n", "Watchtower's data could not be read", "database"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSetupDraftEnv(t)
+			e.cloudSays(t, c.reply)
+			if c.config != "" {
+				require.NoError(t, os.WriteFile(flagConfig, []byte(c.config), 0o600))
+			}
+			var stdout, stderr strings.Builder
+			cmd := exec.Command(os.Args[0], "--config", flagConfig, "inbox", "setup", "draft", "--json")
+			cmd.Env = append(os.Environ(), runCLIEnv+"=1")
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(c.stdin), &stdout, &stderr
+			var exit *exec.ExitError
+			require.ErrorAs(t, cmd.Run(), &exit)
+			assert.Equal(t, 1, exit.ExitCode())
+			assert.Empty(t, stdout.String())
+
+			lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+			assert.Equal(t, c.line, lines[len(lines)-1])
+			assert.Contains(t, strings.Join(lines[:len(lines)-1], "\n"), c.detail)
+			for _, secret := range []string{"Boris", "quieter", "invalid character", "4711"} {
+				assert.NotContains(t, stderr.String(), secret)
+			}
+		})
+	}
+}
+
 func TestInboxSetupDraft_ProviderLimit(t *testing.T) {
 	e := newSetupDraftEnv(t)
 	useSetupDraftGen(t, func(context.Context) error { return errors.New("usage limit reached, resets at 5pm") })

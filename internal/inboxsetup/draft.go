@@ -55,7 +55,8 @@ type Draft struct {
 // MakeDraft turns the owner's words and the guesses marked Important into
 // rules to check, with one light-tier model call; without words there is no
 // call (C53). Everything is read before the call and nothing is written. Its
-// errors are what the owner reads under the field: they name no command.
+// errors are what the owner reads under the field: plain sentences (Reason)
+// that name no command.
 func MakeDraft(ctx context.Context, d *db.DB, gen digest.Generator, store *prompts.Store, in DraftInput, now time.Time) (Draft, error) {
 	words := strings.TrimSpace(in.Words)
 	if utf8.RuneCountInString(words) > MaxWords {
@@ -66,7 +67,7 @@ func MakeDraft(ctx context.Context, d *db.DB, gen digest.Generator, store *promp
 	}
 	dir, err := LoadDirectory(ctx, d, now)
 	if err != nil {
-		return Draft{}, fmt.Errorf("couldn't read the names for the rules: %w", err)
+		return Draft{}, Reason(ReasonData, err)
 	}
 	draft := Draft{Rules: []api.InboxRule{}, Wishes: []string{}}
 	if words != "" {
@@ -132,7 +133,7 @@ func draftData(words string, important []Important, dir Directory) (string, erro
 	}
 	body, err := json.Marshal(data)
 	if err != nil {
-		return "", fmt.Errorf("encoding the words: %w", err)
+		return "", Reason(ReasonWords, err)
 	}
 	return "=== DATA ===\n<data>\n" + string(body) + "\n</data>\n", nil
 }
@@ -167,14 +168,14 @@ func ReplySchemas() map[string]*jsonschema.Schema {
 func ParseDraft(reply, words string, dir Directory) (Draft, error) {
 	obj, err := prompts.ExtractJSONObject(reply)
 	if err != nil {
-		return Draft{}, fmt.Errorf("%w: %w", ErrNoDraft, err)
+		return Draft{}, noDraft(err)
 	}
 	var parts struct {
 		Rules  []json.RawMessage `json:"rules"`
 		Wishes []json.RawMessage `json:"wishes"`
 	}
 	if err := json.Unmarshal([]byte(obj), &parts); err != nil {
-		return Draft{}, fmt.Errorf("%w: %w", ErrNoDraft, err)
+		return Draft{}, noDraft(err)
 	}
 	draft := Draft{Rules: []api.InboxRule{}, Wishes: []string{}}
 	from := []string{} // the words each rule comes from
@@ -194,7 +195,7 @@ func ParseDraft(reply, words string, dir Directory) (Draft, error) {
 		}
 	}
 	if len(draft.Rules) == 0 && len(draft.Wishes) == 0 {
-		return Draft{}, fmt.Errorf("%w: it has no rule and no wish", ErrNoDraft)
+		return Draft{}, noDraft(errors.New("it has no rule and no wish"))
 	}
 	return draft, nil
 }

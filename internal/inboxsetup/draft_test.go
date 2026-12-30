@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/digest"
 	"watchtower/internal/inboxrules"
+	"watchtower/internal/logcanary"
 	"watchtower/internal/tower/api"
 )
 
@@ -546,6 +547,17 @@ func TestDraft_22RulesAreAllReturned(t *testing.T) {
 		rules = append(rules, rule("top", draftRule{People: []nameRef{{Name: name}}}))
 	}
 	assert.Len(t, parse(t, w.dir(), "", rules...).Rules, 22)
+}
+
+// The owner reads the reason, the log says what is behind it.
+func TestDraft_UnreadableDataIsAPlainLine(t *testing.T) {
+	w := newWorld(t)
+	logged := logcanary.Capture(t)
+	require.NoError(t, w.d.Close())
+	_, err := make2(t, w, &draftGen{}, DraftInput{Words: logcanary.Text("words")})
+	assert.EqualError(t, err, "Watchtower's data could not be read")
+	assert.Contains(t, logged.String(), "database is closed")
+	logged.AssertClean(t)
 }
 
 func TestDraft_ModelFailure(t *testing.T) {
