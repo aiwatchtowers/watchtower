@@ -615,3 +615,29 @@ func TestMerge_MovedHelperGoesThroughItsUmbrella(t *testing.T) {
 		e.wantNoMerge()
 	})
 }
+
+// Another merge whose checkout cannot be read (its worktree is gone) hides no
+// other one: the parent's approval, looked at after it, still holds the work.
+// With nothing that holds it the helper's merge is queued, as before.
+func TestHelperMerge_OneUnreadableMergeHidesNoOther(t *testing.T) {
+	for name, c := range map[string]struct {
+		parentHead string
+		merges     int // the helper's
+	}{
+		"the parent's holds the work": {parentHead: "h1"},
+		"nothing holds it":            {parentHead: "h2", merges: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newHelperEnv(t)
+			e.approve()
+			e.gh.repoErr, e.gh.repoErrIn = errors.New("git: no such folder"), "/tmp/removed"
+			e.parentApproved(c.parentHead, "/tmp/acme", OutcomeMerged)
+			parent := e.parent
+			e.parent = e.addSession("claude", e.target, 0)
+			e.parentApproved("h3", "/tmp/removed", OutcomeMerged) // the newer one, so looked at first
+			e.parent = parent
+			e.passAfter(time.Hour)
+			assert.Equal(t, 2+c.merges, e.mergeItems())
+		})
+	}
+}

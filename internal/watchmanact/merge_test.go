@@ -77,8 +77,9 @@ type fakeGH struct {
 	// repos answers a folder's repository (its common git directory); "" =
 	// one repository for every folder.
 	repos map[string]string
-	// repoErr fails that read.
-	repoErr error
+	// repoErr fails that read; repoErrIn only for one folder.
+	repoErr   error
+	repoErrIn string
 }
 
 // repoDirCmd reads a folder's repository (sameRepo).
@@ -176,7 +177,7 @@ func (f *fakeGH) run(_ context.Context, dir, name string, args ...string) ([]byt
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
-	case cmd == repoDirCmd && f.repoErr != nil:
+	case cmd == repoDirCmd && f.repoErr != nil && (f.repoErrIn == "" || f.repoErrIn == dir):
 		return nil, f.repoErr
 	case cmd == repoDirCmd:
 		if r := f.repos[dir]; r != "" {
