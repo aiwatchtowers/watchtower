@@ -246,13 +246,13 @@ extension WatchmanJournalQueriesTests {
 
     /// "Settle anyway" that waits for git says why, in place of "Checking…"; the word is given, so nothing to press.
     func testHeldSettleSaysWhy() throws {
-        func text(_ held: String) throws -> OrchestratorMergeCardText {
+        func text(_ held: String, ask: String = "settle") throws -> OrchestratorMergeCardText {
             let json = #"{"pr":0,"base":"feature/billing","branch":"wt/42-x","title":"T","has_ci":true,"#
                 + #""not_landed_at":"2026-12-10T11:00:00Z""# + held + "}"
             let card = try XCTUnwrap(WatchmanOwnerMerge.Card.parse(json))
             return OrchestratorMergeCardText(WatchmanOwnerMerge(
                 itemID: 50, sessionID: 62, targetID: 0, workbenchID: 1, folder: "", since: .distantPast, card: card,
-                ask: "settle"))
+                ask: ask))
         }
         XCTAssertEqual(try text("").line, "Checking…")
         let held = try text(#","settle_held":true"#)
@@ -260,6 +260,8 @@ extension WatchmanJournalQueriesTests {
                        "Not settled yet: Watchman could not read the umbrella task's repository. It keeps trying.")
         XCTAssertEqual(held.buttons, [])
         XCTAssertNil(held.command)
+        XCTAssertEqual(try text(#","settle_held":true"#, ask: "check").line, "Checking…",
+                       "a check that replaced the held settle")
     }
 
     func testOwnerMergeCard() {

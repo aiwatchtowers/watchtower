@@ -839,24 +839,30 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
     /// The owner takes the session back while its re-queued row waits for the
     /// apply's slot: the check there sees the mark gone, and nothing is removed.
     func testRequeuedRowTakenBackWhileItWaitsForItsSlotIsNotCleanedUp() async throws {
-        let (vm, _, streamer) = makeVM([.success(AutoCleanupFixture.nothing)])
+        let (vm, cleanup, streamer) = makeVM([.success(AutoCleanupFixture.nothing)])
         let p = try await workbench()
         let row = try await insertSession(p)
         try await hubMark([row.id])
-        let store = try XCTUnwrap(pool)
-        let reads = WriteCounter()
-        vm.deleteMarkRead = { id in
-            let call = reads.next()
-            let state = try await store.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
-            // Reads: the re-queue's, then the last one before the wait for the slot.
-            if call == 2 { try await store.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) } }
-            return state
-        }
+        // Another session's apply holds the workbench's slot.
+        streamer.holdsCalls = true
+        let other = Task { await cleanup.applyInBackground(sessionID: row.id + 100, workbenchID: p) }
+        await waitUntilHeld(streamer, 1)
+        let (waits, signal) = AsyncStream.makeStream(of: Int64.self)
+        cleanup.onSlotWait = { signal.yield($0) }
 
         await vm.requeueDeletingRows()
+        var events = waits.makeAsyncIterator()
+        let waited = await events.next()
+        XCTAssertEqual(waited, p, "the re-queued row waits for the slot")
+        let id = row.id
+        try await pool.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) }
+        streamer.holdsCalls = false
+        streamer.release()
+        _ = await other.value
         await vm.autoCleanupIdle()
 
-        XCTAssertEqual(applies(streamer).count, 0, "nothing of a session taken back is removed")
+        XCTAssertEqual(applies(streamer).map { $0.contains("--session=\(row.id)") }, [false],
+                       "only the other apply ran: nothing of a session taken back is removed")
         let kept = try await stored(row.id)
         XCTAssertNotNil(kept)
         let mark = try await deleteRequestedAt(row.id)

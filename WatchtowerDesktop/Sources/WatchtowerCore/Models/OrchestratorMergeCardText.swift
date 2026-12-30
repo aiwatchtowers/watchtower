@@ -39,9 +39,7 @@ package struct OrchestratorMergeCardText: Equatable, Sendable {
         let card = merge.card
             ?? WatchmanOwnerMerge.Card(pr: -1, prURL: nil, base: "", branch: "", title: "", hasCI: false, notLandedAt: nil)
         if !merge.ask.isEmpty {
-            self.init(line: card.settleHeld
-                        ? "Not settled yet: Watchman could not read the umbrella task's repository. It keeps trying."
-                        : "Checking…",
+            self.init(line: WatchmanHeldSettle.line(ask: merge.ask, held: card.settleHeld) ?? "Checking…",
                       command: nil, buttons: [])
             return
         }

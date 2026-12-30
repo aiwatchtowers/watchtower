@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
 )
@@ -761,7 +762,7 @@ func (j *job) fail(ctx context.Context, err error) {
 	}
 	switch {
 	case ownersWait:
-		log.Printf("watchman twin: item %d: waiting for the owner's merge: %s", j.it.ID, text)
+		log.Printf("watchman twin: item %d: waiting for the owner's merge: %s", j.it.ID, loggedFailure(err))
 		j.holdFor(mergeRetry)
 	case j.parked != nil && j.it.Attempts >= MaxAttempts:
 		j.finishParked(ctx, *j.parked)
@@ -775,15 +776,29 @@ func (j *job) fail(ctx context.Context, err error) {
 		j.park(ctx, failedReason(text))
 	case j.it.Kind == "merge":
 		// GitHub (or the network) failed: try again later, the attempt spent.
-		// A merge already called keeps its mark (the error is logged).
+		// A merge already called keeps its mark (the failure is logged).
 		if isMergeMark(j.it.Error) {
-			log.Printf("watchman twin: item %d: %s", j.it.ID, text)
+			log.Printf("watchman twin: item %d: %s", j.it.ID, loggedFailure(err))
 			text = j.it.Error
 		}
 		j.requeue(j.now().Add(mergeRetry), text)
 	default:
 		j.requeue(j.now(), text)
 	}
+}
+
+// loggedFailure is what daemon.log says of a merge's failed attempt: what
+// failed and its class, never the error's text, which holds git's stderr and
+// folder paths (FILES-01).
+func loggedFailure(err error) string {
+	what := "the attempt failed"
+	switch {
+	case errors.Is(err, errSameRepo):
+		what = errSameRepo.Error()
+	case errors.Is(err, errGitHub):
+		what = errGitHub.Error()
+	}
+	return what + " (" + logredact.Class(err) + ")"
 }
 
 // release gives the item back to the queue as if this attempt never ran,
