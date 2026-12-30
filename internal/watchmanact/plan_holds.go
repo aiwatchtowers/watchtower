@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/plantask"
-	"watchtower/internal/textutil"
 )
 
 // Holds from the plan (spec 2026-12-29-watchman-manager §4.4): a task whose
@@ -23,12 +23,8 @@ import (
 // depends on, so the drive does not start it before them. Only the "Depends
 // on:" lines count; Watchman never guesses from file names (D15).
 
-// planTextMax bounds the text of a plan in a log line, in characters, and
-// planLineMax the dependencies spelled out in a stored line, in bytes.
-const (
-	planTextMax = 120
-	planLineMax = 200
-)
+// planLineMax bounds the dependencies spelled out in a stored line, in bytes.
+const planLineMax = 200
 
 // SetPlanHolds holds every leaf that waits for another by its plan on the first
 // unfinished one, and moves or ends the holds it set before where the plan says
@@ -242,19 +238,19 @@ func readPlanWaits(ctx context.Context, d *db.DB, rootID int64) (planWaits, erro
 		}
 		task, ok := plan.tasks[named.n]
 		if !ok {
-			waits.gaps = append(waits.gaps, fmt.Sprintf("watchman: the plan %q has no Task %d, which #%d names: no new hold is set on it", named.plan, named.n, t.ID))
+			waits.gaps = append(waits.gaps, fmt.Sprintf("watchman: the plan of #%d has no Task %d: no new hold is set on it", t.ID, named.n))
 			continue
 		}
 		if task.Unread != "" {
-			waits.gaps = append(waits.gaps, fmt.Sprintf("watchman: what Task %d (#%d) of the plan %q depends on is not understood, so it waits for nothing: %q",
-				named.n, t.ID, named.plan, textutil.Truncate(task.Unread, planTextMax, "…")))
+			waits.gaps = append(waits.gaps, fmt.Sprintf("watchman: what Task %d (#%d) of its plan depends on is not understood, so it waits for nothing (%s)",
+				named.n, t.ID, logredact.Body([]byte(task.Unread))))
 		}
 		waits.order = append(waits.order, t.ID)
 		waits.by[t.ID] = db.PlanTask{ID: t.ID, Plan: named.plan, Task: named.n,
 			Line: plan.line(named), Waits: plan.waits(named.plan, task, of), Circles: circles}
 	}
 	for _, plan := range slices.Sorted(maps.Keys(unread)) {
-		waits.gaps = append(waits.gaps, fmt.Sprintf("watchman: the plan %q of %s cannot be read: the holds of these tasks stay as they are", plan, strings.Join(unread[plan], ", ")))
+		waits.gaps = append(waits.gaps, fmt.Sprintf("watchman: the plan of %s cannot be read: the holds of these tasks stay as they are", strings.Join(unread[plan], ", ")))
 	}
 	return waits, nil
 }

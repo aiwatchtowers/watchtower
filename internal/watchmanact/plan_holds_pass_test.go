@@ -86,9 +86,10 @@ func TestHoldPlanTasks_UnreadablePlan(t *testing.T) {
 	e := newPlanEnv(t)
 	ids := e.tasks(2)
 	out := captureLog(t)
+	line := fmt.Sprintf("the plan of #%d, #%d cannot be read", ids[0], ids[1])
 	assert.Zero(t, e.pass())
 	assert.Zero(t, e.pass())
-	assert.Equal(t, 1, strings.Count(out.String(), planRel), out.String())
+	assert.Equal(t, 1, strings.Count(out.String(), line), out.String())
 	assert.Equal(t, []planHold{notHeld, notHeld}, []planHold{e.hold(ids[0]), e.hold(ids[1])})
 
 	writePlan(t, e.benchFolder(), planText("none", "Task 1"))
@@ -96,7 +97,8 @@ func TestHoldPlanTasks_UnreadablePlan(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(e.benchFolder(), planRel)))
 	assert.Zero(t, e.pass())
 	assert.Equal(t, heldOn(ids[0]), e.hold(ids[1]))
-	assert.Equal(t, 2, strings.Count(out.String(), planRel), out.String())
+	assert.Equal(t, 2, strings.Count(out.String(), line), out.String())
+	assert.NotContains(t, out.String(), planRel, "FILES-01: ids only")
 }
 
 // TestHoldPlanTasks_AChangedIntent: update_target gave the task a plan task, or
@@ -247,11 +249,14 @@ func TestHoldPlanTasks_LinesThatNameNothingAreLogged(t *testing.T) {
 	out := captureLog(t)
 	assert.Zero(t, e.pass())
 	assert.Zero(t, e.pass())
-	assert.Equal(t, 1, strings.Count(out.String(), "the storage part"), out.String())
+	assert.Equal(t, 1, strings.Count(out.String(), "is not understood"), out.String())
 	assert.Equal(t, 1, strings.Count(out.String(), "has no Task 3"), out.String())
-	assert.Contains(t, out.String(), fmt.Sprintf("#%d", ids[1]))
-	assert.Contains(t, out.String(), fmt.Sprintf("#%d", ids[2]))
+	assert.Contains(t, out.String(), fmt.Sprintf("what Task 2 (#%d)", ids[1]))
+	assert.Contains(t, out.String(), fmt.Sprintf("the plan of #%d has no Task 3", ids[2]))
 	assert.NotContains(t, out.String(), fmt.Sprintf("#%d", ids[0]))
+	// FILES-01: neither the plan's text nor its path.
+	assert.NotContains(t, out.String(), "the storage part")
+	assert.NotContains(t, out.String(), planRel)
 	assert.Equal(t, ids, e.eligible())
 }
 
