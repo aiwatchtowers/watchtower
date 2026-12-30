@@ -63,7 +63,7 @@ final class WatchmanArmingQueriesTests: XCTestCase {
             _ = try session(db, target: task)
             try TestDatabase.armWatchman(db, "session", id, at: Self.early)
             XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db), [
-                id: WatchmanArmedState(arming: .direct(since: date(Self.early)), ownRow: true, goal: .init(met: 1, total: 2))
+                id: WatchmanArmedState(arming: .direct(since: date(Self.early)), ownRow: true, goal: .init(met: 1, total: 2, tasks: 1))
             ])
             XCTAssertEqual(try WatchmanArmingQueries.session(db, showing: task), id)
         }
@@ -87,9 +87,38 @@ final class WatchmanArmingQueriesTests: XCTestCase {
             let states = try WatchmanArmingQueries.armedSessions(db)
             func covered(ownRow: Bool) -> WatchmanArmedState {
                 .init(arming: .viaTarget(since: date(Self.early)), ownRow: ownRow, targets: [top, group],
-                      goal: .init(met: 1, total: 2))
+                      goal: .init(met: 1, total: 2, tasks: 1))
             }
             XCTAssertEqual(states, [id: covered(ownRow: false), own: covered(ownRow: true)])
+        }
+    }
+
+    /// Go's rule for the goal's tasks: the leaves under it on its workbench. A dismissed target counts for nothing,
+    /// neither does what is under it, and a target whose children are all dismissed is a leaf.
+    func testTheGoalsTasksAreItsLeaves() throws {
+        try pool.write { db in
+            func target(_ parent: Int64?, _ status: String = "todo", project other: Int64? = nil) throws -> Int64 {
+                try TestDatabase.insertWorkbenchTarget(db, projectID: other ?? project, status: status, parentID: parent)
+            }
+            let goal = try target(nil)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["met"])
+            _ = try target(goal, "done")
+            let group = try target(goal)
+            _ = try target(group, "done")
+            _ = try target(group, "in_progress")
+            let emptied = try target(goal)
+            _ = try target(emptied, "dismissed")
+            // The rollup trigger dismissed the parent with its only child; the owner takes it back.
+            try db.execute(sql: "UPDATE targets SET status = 'todo' WHERE id = ?", arguments: [emptied])
+            let dismissed = try target(goal, "dismissed")
+            _ = try target(dismissed, "done")
+            _ = try target(goal, "done", project: TestDatabase.insertWorkbench(db, name: "other", folder: "/tmp/other"))
+            let id = try session(db, target: goal)
+            try TestDatabase.armWatchman(db, "session", id, at: Self.early)
+            XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db)[id]?.goal, .init(met: 1, total: 1, merged: 2, tasks: 4))
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-09T04:00:00Z' WHERE target_id = ?", arguments: [goal])
+            XCTAssertEqual(
+                try WatchmanArmingQueries.armedSessions(db)[id]?.goal, .init(met: 1, total: 1, merged: 2, tasks: 4, isReached: true))
         }
     }
 

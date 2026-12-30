@@ -1,4 +1,5 @@
 import SwiftUI
+import WatchtowerInterface
 import WatchtowerKit
 
 /// The Watchman drill-ins (mockups 2–4) and the session's journal. Each reads the live record, so a task or criterion
@@ -58,45 +59,40 @@ struct WatchmanDetailView: View {
     }
 }
 
-/// Mockup 2: the goal, the working line, the tasks, the criteria and today's timeline; every row opens its detail.
+/// Mockup 2 and the watchman-manager mockup: the goal and its tasks, the groups that are elsewhere, the tasks, the
+/// criteria and today's timeline. A row opens its detail, except one of a group elsewhere.
 struct WatchmanProgressView: View {
+    @Environment(AppEnvironment.self) private var env
+
     let record: WatchmanSession
     let progress: WatchmanProgress
     let open: (WatchmanRoute) -> Void
 
+    /// The rows at `now`, on `WatchmanClock`.
+    static func rows(_ record: WatchmanSession, progress: WatchmanProgress, env: AppEnvironment, now: Date) -> WatchmanProgressRows {
+        WatchmanProgressRows(
+            record, progress: progress, now: now, asOf: env.macReachability(now: now).asOf,
+            publishedAt: env.workbenchReplica.snapshot.watchmanPublishedAt[record.sessionID])
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
+            let rows = Self.rows(record, progress: progress, env: env, now: context.date)
             List {
                 Section {
                     VStack(alignment: .leading, spacing: Spacing.compact) {
                         if let goal = record.goal { Text(goal.text).font(TypeScale.rowEmphasis) }
-                        Text(WatchmanPhoneText.working(
-                            record.since,
-                            criteria: WatchmanPhoneText.criteria(met: progress.met, total: progress.total),
-                            tasks: WatchmanPhoneText.tasks(merged: progress.merged, total: progress.tasks),
-                            now: context.date))
-                            .font(TypeScale.meta)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if !progress.items.isEmpty {
-                    Section(WatchmanPhoneText.tasks) {
-                        ForEach(progress.items) { item in
-                            let mark = WatchmanMark.symbol(item)
-                            row(symbol: mark.0, tone: mark.1, title: "\(item.targetID) \(item.title)",
-                                trailing: item.sessionID == 0 ? WatchmanPhoneText.stage(item)
-                                    : "\(WatchmanPhoneText.stage(item)) · #\(item.sessionID)") { open(.item(item.targetID)) }
+                        switch rows.top {
+                        case let .plain(text): Text(text).font(TypeScale.meta).foregroundStyle(.secondary)
+                        case let .held(text):
+                            Text(text).font(TypeScale.meta).fontWeight(.semibold)
+                            WatchmanTasksSegments(bar: WatchmanTasksBarModel(progress))
                         }
                     }
                 }
-                if let goal = record.goal, !goal.criteria.isEmpty {
-                    Section("\(WatchmanPhoneText.doneWhen) · \(WatchmanPhoneText.criteria(met: progress.met, total: progress.total))") {
-                        ForEach(goal.criteria) { criterion in
-                            row(symbol: WatchmanMark.symbol(criterion.verdict), tone: WatchmanMark.tone(criterion.verdict),
-                                title: criterion.text, trailing: nil) { open(.criterion(criterion.id)) }
-                        }
-                    }
-                }
+                section(WatchmanGoalProgress.elsewhereTitle, rows.elsewhere)
+                section(WatchmanPhoneText.tasks, rows.tasks)
+                section(rows.doneWhen, rows.criteria)
                 Section(WatchmanPhoneText.today) {
                     WatchmanEventRows(events: progress.timeline, decisions: WatchmanDetailView.decisionIDs(record), open: open)
                 }
@@ -107,19 +103,48 @@ struct WatchmanProgressView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func row(symbol: String, tone: PhoneTone, title: String, trailing: String?, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: Spacing.regular) {
-                Image(systemName: symbol).foregroundStyle(tone.color).frame(width: PhoneMetrics.iconColumn)
-                Text(title).font(TypeScale.rowTitle).foregroundStyle(.primary).lineLimit(2)
-                Spacer(minLength: Spacing.regular)
-                if let trailing { Text(trailing).font(TypeScale.meta).foregroundStyle(.secondary).lineLimit(1) }
-                Image(systemName: "chevron.right").font(TypeScale.meta).foregroundStyle(.tertiary)
+    @ViewBuilder
+    private func section(_ title: String, _ rows: [WatchmanProgressRow]) -> some View {
+        if !rows.isEmpty {
+            Section(title) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    if let route = row.route {
+                        Button { open(route) } label: { WatchmanProgressRowView(row: row) }.buttonStyle(.plain)
+                    } else {
+                        WatchmanProgressRowView(row: row)
+                    }
+                }
             }
-            .frame(minHeight: PhoneMetrics.minTouch)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+    }
+}
+
+private struct WatchmanProgressRowView: View {
+    let row: WatchmanProgressRow
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+            Image(systemName: row.symbol).foregroundStyle(row.tone.color).frame(width: PhoneMetrics.iconColumn)
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                    Text(row.title).font(TypeScale.rowTitle).foregroundStyle(.primary).lineLimit(2)
+                    Spacer(minLength: Spacing.regular)
+                    if let meta = row.meta {
+                        Text(meta).font(TypeScale.meta).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+                    }
+                    if row.route != nil {
+                        Image(systemName: "chevron.right").font(TypeScale.meta).foregroundStyle(.tertiary)
+                    }
+                }
+                if let note = row.note {
+                    Text(note).font(TypeScale.meta).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(minHeight: PhoneMetrics.minTouch)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(row.spoken)
     }
 }
 

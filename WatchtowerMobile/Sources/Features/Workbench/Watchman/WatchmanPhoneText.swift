@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerInterface
 import WatchtowerKit
 
 /// The Watchman mode's words on the phone (watchman-mode mockup 7); the sheet's own sentences are the Kit's
@@ -69,7 +70,7 @@ enum WatchmanPhoneText {
     static let reload = "Reload"
     static let add = "Add"
     static let remove = "Remove"
-    static let doneWhen = "Done when"
+    static let doneWhen = WatchmanGoalProgress.doneWhen
     static let goal = "Goal"
     static let criterionPlaceholder = "What must be true"
     static let instructionTitle = "Instruction"
@@ -103,24 +104,9 @@ enum WatchmanPhoneText {
 
     static func handOverTitle(_ session: Int64) -> String { "Hand #\(session) to Watchman?" }
 
-    static func criteria(met: Int, total: Int) -> String { "\(met)/\(total)" }
-
-    static func tasks(merged: Int, total: Int) -> String { "\(merged)/\(total) tasks" }
-
     static func criteriaOf(met: Int, total: Int) -> String { "\(met) of \(total) criteria" }
 
-    static func tasksOf(merged: Int, total: Int) -> String { "\(merged) of \(total) tasks" }
-
-    /// The criteria bar's value for VoiceOver: "2 of 5 criteria met, 1 not met, 2 open".
-    static func criteriaValue(_ criteria: [WatchmanSession.Criterion]) -> String {
-        let met = criteria.filter { $0.verdict == .met }.count
-        let notMet = criteria.filter { $0.verdict == .notMet }.count
-        let open = criteria.count - met - notMet
-        var parts = ["\(criteriaOf(met: met, total: criteria.count)) met"]
-        if notMet > 0 { parts.append("\(notMet) not met") }
-        if open > 0 { parts.append("\(open) open") }
-        return parts.joined(separator: ", ")
-    }
+    static func tasksOf(merged: Int, total: Int) -> String { WatchmanGoalProgress.tasksCount(merged: merged, total: total) }
 
     static func tasksValue(merged: Int, total: Int) -> String { "\(tasksOf(merged: merged, total: total)) merged" }
 
@@ -135,29 +121,22 @@ enum WatchmanPhoneText {
         " · \(at.formatted(date: .omitted, time: .shortened))" + (isDecision ? " · decided" : "")
     }
 
-    static func working(_ since: Date?, criteria: String, tasks: String, now: Date) -> String {
-        let parts = [since.map { "Working \(duration(now.timeIntervalSince($0)))" }, "criteria \(criteria)", tasks]
-        return parts.compactMap { $0 }.joined(separator: " · ")
-    }
-
     static func duration(_ seconds: TimeInterval) -> String {
         let minutes = max(0, Int(seconds) / 60)
         return minutes >= 60 ? "\(minutes / 60) h \(minutes % 60) m" : "\(minutes) m"
     }
 
     static func stage(_ item: WatchmanProgress.Item) -> String {
-        if item.blocked { return "waits" }
+        // Merged wins over blocked, as on the Mac.
+        if item.blocked, item.stage != .merged { return "waits" }
         switch item.stage {
-        case .review: return reviewRound(item)
-        case .code: return "coding"
-        case .plan: return "planning"
-        case .merged: return "merged"
+        case .review: return WatchmanGoalProgress.Stage.review.word
+        case .code: return WatchmanGoalProgress.Stage.coding.word
+        case .plan: return WatchmanGoalProgress.Stage.planned.word
+        case .merged: return WatchmanGoalProgress.Stage.merged.word
         default: return item.stage.rawValue
         }
     }
-
-    /// "review 3": the review round the task is in, or came back from.
-    static func reviewRound(_ item: WatchmanProgress.Item) -> String { "review \(max(1, item.rounds.count))" }
 
     static func verdict(_ verdict: WatchmanSession.Verdict) -> String {
         switch verdict {

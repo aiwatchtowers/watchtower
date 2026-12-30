@@ -1,4 +1,5 @@
 import SwiftUI
+import WatchtowerInterface
 import WatchtowerKit
 
 /// One session of the With Watchman block (#3675 screen A): the goal, how far it is and how long Watchman has had it.
@@ -8,9 +9,11 @@ struct WatchmanListRow: Equatable, Identifiable {
     let title: String
     /// Empty while the session is armed without a goal.
     let goal: String
-    let criteria: [WatchmanSession.Criterion]
     let tasksMerged: Int
     let tasksTotal: Int
+    /// "1 of 4 tasks", or that the goal has none yet; empty while the tower publishes no progress, and without a goal
+    /// (the tower publishes a zero for that too).
+    let counts: String
     /// The Mac's words of its state, less the plain "Working" or "Running": "2 asks open" and "not watched" stay.
     let state: [MetaItem]
     /// The folder it runs in and the session it came from, as on an ordinary row; shown while it works too.
@@ -19,21 +22,22 @@ struct WatchmanListRow: Equatable, Identifiable {
     let time: String?
     private let toneRow: SessionRowModel
 
-    var criteriaMet: Int { criteria.filter { $0.verdict == .met }.count }
-    var criteriaTotal: Int { criteria.count }
-
-    /// `asOf`: the Mac's data's time while it is asleep, so the time stops counting.
-    init(_ record: WatchmanSession, session: TerminalSessionState, now: Date, asOf: Date?) {
+    /// `asOf` and `publishedAt`: see `WatchmanClock`; the time stops counting while the Mac is asleep.
+    init(_ record: WatchmanSession, session: TerminalSessionState, now: Date, asOf: Date?, publishedAt: Date? = nil) {
         let row = SessionRowModel(session, now: now, asOf: asOf)
         id = session.id
         title = session.title
         goal = record.goal?.text ?? ""
-        criteria = record.goal?.criteria ?? []
         tasksMerged = record.progress?.merged ?? 0
         tasksTotal = record.progress?.tasks ?? 0
+        counts = record.progress.map {
+            if $0.tasks > 0 { return WatchmanPhoneText.tasksOf(merged: $0.merged, total: $0.tasks) }
+            return record.goal == nil ? "" : WatchmanGoalProgress.noTasks
+        } ?? ""
         state = Self.stateItems(session, row: row)
         labels = [row.folderLabel, row.fromParent].compactMap { $0 }.map { MetaItem(text: $0, tone: .secondary, role: .info) }
-        time = record.since.map { WatchmanPhoneText.duration((asOf ?? now).timeIntervalSince($0)) }
+        let clock = WatchmanClock.time(now: now, asOf: asOf, publishedAt: publishedAt)
+        time = record.since.map { WatchmanPhoneText.duration(clock.timeIntervalSince($0)) }
         toneRow = row
     }
 
@@ -59,21 +63,16 @@ struct WatchmanListRow: Equatable, Identifiable {
         return (besidePlainWork(session) == nil ? [] : [WatchmanPhoneText.stateWorking]) + shown
     }
 
-    /// "2 of 5 criteria · 1 of 4 tasks", whichever of them there are.
-    var counts: String {
-        var parts: [String] = []
-        if !criteria.isEmpty { parts.append(WatchmanPhoneText.criteriaOf(met: criteriaMet, total: criteriaTotal)) }
-        if tasksTotal > 0 { parts.append(WatchmanPhoneText.tasksOf(merged: tasksMerged, total: tasksTotal)) }
-        return parts.joined(separator: " · ")
-    }
-
-    /// What VoiceOver reads for the row: everything it draws, the bar's value included.
+    /// What VoiceOver reads for the row: everything it draws, its counts before its state.
     var spoken: String {
         var parts = [title, WatchmanPhoneText.withWatchman]
         if !goal.isEmpty { parts.append(goal) }
+        if tasksTotal > 0 {
+            parts.append(WatchmanPhoneText.tasksValue(merged: tasksMerged, total: tasksTotal))
+        } else if !counts.isEmpty {
+            parts.append(counts)
+        }
         parts += (state + labels).map(\.text)
-        if !criteria.isEmpty { parts.append(WatchmanPhoneText.criteriaValue(criteria)) }
-        if tasksTotal > 0 { parts.append(WatchmanPhoneText.tasksValue(merged: tasksMerged, total: tasksTotal)) }
         if let time { parts.append(time) }
         return parts.joined(separator: ", ")
     }
@@ -121,7 +120,6 @@ private struct WatchmanListRowView: View {
                 if !(row.state + row.labels).isEmpty {
                     WatchmanStateWordsLine(words: WatchmanStateWords(state: row.state, labels: row.labels))
                 }
-                if !row.criteria.isEmpty { WatchmanCriteriaBar(criteria: row.criteria) }
                 if !row.counts.isEmpty || row.time != nil {
                     HStack(spacing: Spacing.regular) {
                         Text(row.counts).lineLimit(1)

@@ -71,15 +71,15 @@ A press on the bar under the goal opens Progress: the counters, a table of tasks
 A long tool call, such as a test run, counts as work. When one call runs for 2 hours, Watchman asks once in the goal's chat on the Mac: "#421: tests run 2 h 10 min. Restart?". **Approve** stops that session and starts a new one on the same task. If the call ends first, the card closes and nothing restarts.
 
 ### Goal reached
-When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (for example, merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows how it got there. The view stays after a restart, so you can read the report before you go back to the terminal.
+When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (for example, merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows how it got there. The strip reads "Goal reached". The view and its report stay after a restart.
 
 ### On the iPhone
 A session handed over with a goal opens a Watchman chat on the phone, and Watchman can be started there too: see [iPhone: Watchman](iphone-watchman.md).
 
 ## Using it
 <!-- learn: none -->
-1. Hand a session over with a goal; its strip reads "Watchman · 2/5 · 6 h" and the view opens.
-2. Read the side panel, open a row for its detail, and ask the chat what you do not see.
+1. Hand a session over with a goal; its strip reads "Watchman · 2/5 tasks · 6 h" and the view opens.
+2. Read the side panel, open a row for its detail, and ask the chat for the rest.
 3. Press **OK** or **Correct…** on a decision line, as in the journal.
 
 ## When it's empty or wrong

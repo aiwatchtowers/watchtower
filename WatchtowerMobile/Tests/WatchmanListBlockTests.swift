@@ -1,4 +1,5 @@
 import SwiftUI
+import WatchtowerInterface
 import WatchtowerKit
 import XCTest
 @testable import WatchtowerMobile
@@ -34,13 +35,13 @@ final class WatchmanListBlockTests: XCTestCase {
         let row = try XCTUnwrap(try menu(snapshot).watchman.first)
         XCTAssertEqual(row.title, "Session report")
         XCTAssertEqual(row.goal, "Export settings")
-        XCTAssertEqual([row.criteriaMet, row.criteriaTotal, row.tasksMerged, row.tasksTotal], [1, 3, 1, 4])
-        XCTAssertEqual(row.counts, "1 of 3 criteria · 1 of 4 tasks")
+        XCTAssertEqual([row.tasksMerged, row.tasksTotal], [1, 4])
+        XCTAssertEqual(row.counts, "1 of 4 tasks")
         XCTAssertEqual(row.time, "6 h 25 m")
         XCTAssertEqual(row.state.map(\.text), ["running tests"], "what the Mac says beside the plain word")
         XCTAssertEqual(
-            row.spoken, "Session report, With Watchman, Export settings, running tests, 1 of 3 criteria met, 1 not met, 1 open, "
-                + "1 of 4 tasks merged, 6 h 25 m")
+            row.spoken, "Session report, With Watchman, Export settings, 1 of 4 tasks merged, running tests, 6 h 25 m",
+            "the tasks come first of the numbers, and no count of criteria")
 
         // Armed without a goal or a published progress: no made-up counts.
         snapshot.watchmanSessions = [WatchmanSession(
@@ -49,6 +50,41 @@ final class WatchmanListBlockTests: XCTestCase {
         XCTAssertEqual(bare.goal, "")
         XCTAssertEqual(bare.counts, "")
         XCTAssertNil(bare.time)
+    }
+
+    /// A published zero says so, as the session's panel does; a tower that sends no progress leaves the row blank.
+    func testAGoalWithoutTasksSaysSo() throws {
+        func row(_ progress: WatchmanProgress?, hasGoal: Bool = true) throws -> WatchmanListRow {
+            let record = WatchmanSession(
+                sessionID: 10, targetID: 430, armed: true, since: now.addingTimeInterval(-60),
+                goal: hasGoal ? .init(targetID: 430, text: "Export settings", revision: 1, criteria: []) : nil,
+                merging: .notSet, progress: progress)
+            let session = try session(["state_kind": "working", "state_caption": "Working"])
+            return WatchmanListRow(record, session: session, now: now, asOf: nil)
+        }
+        let empty = try row(WatchmanProgress(met: 0, total: 0, merged: 0, tasks: 0))
+        XCTAssertEqual(empty.counts, WatchmanGoalProgress.noTasks)
+        XCTAssertEqual(empty.spoken, "Session 10, With Watchman, Export settings, No tasks under the goal yet, 1 m")
+        let unknown = try row(nil)
+        XCTAssertEqual(unknown.counts, "")
+        XCTAssertEqual(unknown.spoken, "Session 10, With Watchman, Export settings, 1 m")
+        let goalless = try row(WatchmanProgress(met: 0, total: 0, merged: 0, tasks: 0), hasGoal: false)
+        XCTAssertEqual(goalless.counts, "", "the tower publishes a zero for a session without a goal too")
+        XCTAssertEqual(goalless.spoken, "Session 10, With Watchman, 1 m")
+    }
+
+    /// How long Watchman has had a session handed over 10 min ago, by the clock of the Progress rows.
+    func testTheTimeStopsAtTheLaterOfTheHeartbeatAndTheRecord() throws {
+        let record = WatchmanSession(sessionID: 10, targetID: 430, armed: true, since: now.addingTimeInterval(-600))
+        let session = try session(["state_kind": "working", "state_caption": "Working"])
+        func time(asOf: Double?, publishedAt: Double) -> String? {
+            WatchmanListRow(
+                record, session: session, now: now, asOf: asOf.map { now.addingTimeInterval(-$0 * 60) },
+                publishedAt: now.addingTimeInterval(-publishedAt * 60)).time
+        }
+        XCTAssertEqual(time(asOf: 20, publishedAt: 3), "7 m", "handed over after the last heartbeat")
+        XCTAssertEqual(time(asOf: 4, publishedAt: 9), "6 m", "an older record: the data's time")
+        XCTAssertEqual(time(asOf: nil, publishedAt: 3), "10 m", "the Mac is online: live")
     }
 
     /// Only the plain word of a working session is left out: what stands beside it, a spec review and a state this app
@@ -64,9 +100,8 @@ final class WatchmanListBlockTests: XCTestCase {
             let row = WatchmanListRow(
                 record(armed: true), session: try session(["state_kind": kind, "state_caption": caption]), now: now, asOf: nil)
             XCTAssertEqual(row.state.map(\.text), words, caption)
-            let before = "Session 10, With Watchman, Export settings, "
-            XCTAssertEqual(row.spoken, before + (words + ["1 of 3 criteria met, 1 not met, 1 open, 1 of 4 tasks merged, 6 h 25 m"])
-                .joined(separator: ", "), caption)
+            let before = "Session 10, With Watchman, Export settings, 1 of 4 tasks merged, "
+            XCTAssertEqual(row.spoken, before + (words + ["6 h 25 m"]).joined(separator: ", "), caption)
         }
     }
 
@@ -222,31 +257,65 @@ final class WatchmanListBlockTests: XCTestCase {
         }
     }
 
-    func testThePanelsBars() {
-        let criteria = record(armed: true).goal?.criteria ?? []
-        XCTAssertEqual(WatchmanPhoneText.criteriaValue(criteria), "1 of 3 criteria met, 1 not met, 1 open")
+    func testThePanelsBar() {
         let bar = WatchmanTasksBarModel(progress(items: true))
-        XCTAssertEqual(bar.parts.map(\.text), ["1 merged", "1 review 3", "1 coding"])
-        XCTAssertEqual(bar.parts.map(\.tone), [.green, .red, .blue])
+        XCTAssertEqual(bar.parts.map(\.text), ["1 merged", "2 coding"])
+        XCTAssertEqual(bar.parts.map(\.tone), [.green, .purple])
         XCTAssertEqual(bar.rest, 1)
         XCTAssertEqual(bar.percent, "25%")
-        XCTAssertEqual(bar.spoken, "1 of 4 tasks merged, 1 review 3, 1 coding")
+        XCTAssertEqual(bar.spoken, "1 of 4 tasks merged, 2 coding")
+        // The Mac's number: `WatchmanGoalProgress.percent`.
+        XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 1, tasks: 6)).percent, "17%")
         // Rounded towards the truth: some are merged, not all.
         XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 1, tasks: 300)).percent, "1%")
         XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 299, tasks: 300)).percent, "99%")
         XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 0, tasks: 0)).percent, "0%")
     }
 
-    /// A task sent back from review is in code again (the tower's stage): it is its round in red, never the blue coding.
-    func testATaskSentBackIsNamedByItsRound() {
+    /// A task sent back from review is in code again (the tower's stage), and the legend has only the mockup's words: it
+    /// is one of the coding ones. Its rounds are on its own screen.
+    func testATaskSentBackIsCoding() {
         let round = { (sentBack: Bool) in WatchmanProgress.Round(start: self.now, end: self.now, sentBack: sentBack) }
         let bar = WatchmanTasksBarModel(WatchmanProgress(met: 0, total: 1, merged: 0, tasks: 3, items: [
             .init(targetID: 1, title: "Guide", stage: .code),
             .init(targetID: 2, title: "Menu", stage: .review, rounds: [round(false)]),
             .init(targetID: 3, title: "Apply", stage: .code, rounds: [round(true), round(true), round(true)])
         ]))
-        XCTAssertEqual(bar.parts.map(\.text), ["1 review 3", "1 review 1", "1 coding"])
-        XCTAssertEqual(bar.parts.map(\.tone), [.red, .blue, .blue])
+        XCTAssertEqual(bar.parts.map(\.text), ["1 in review", "2 coding"])
+        XCTAssertEqual(bar.parts.map(\.tone), [.blue, .purple])
+    }
+
+    /// The panel's legend (watchman-manager mockup): every task has a word, a planned one too.
+    func testTheLegendNamesEachStage() {
+        let bar = WatchmanTasksBarModel(WatchmanProgress(met: 0, total: 3, merged: 1, tasks: 4, items: [
+            .init(targetID: 1, title: "Format", stage: .merged), .init(targetID: 2, title: "Menu", stage: .review),
+            .init(targetID: 3, title: "Apply", stage: .code), .init(targetID: 4, title: "Guide", stage: .plan)
+        ]))
+        XCTAssertEqual(bar.parts.map(\.text), ["1 merged", "1 in review", "1 coding", "1 planned"])
+        XCTAssertEqual(bar.rest, 0)
+    }
+
+    /// The panel counts tasks: with none it says so, and a rewrite that holds the goal takes the line over a full bar.
+    func testThePanelCountsTasks() {
+        func panel(_ progress: WatchmanProgress?) -> WatchmanStatusPanel {
+            let base = record(armed: true)
+            return WatchmanStatusPanel(record: WatchmanSession(
+                sessionID: 10, targetID: 430, armed: true, since: base.since, goal: base.goal, merging: .notSet, progress: progress),
+                session: nil) {}
+        }
+        let some = panel(progress(items: true))
+        XCTAssertEqual(some.line, .tasks("1 of 4 tasks"))
+        XCTAssertEqual(some.spoken, "1 of 4 tasks merged, 2 coding, Export settings")
+        let none = panel(.init(met: 0, total: 3, merged: 0, tasks: 0))
+        XCTAssertEqual(none.line, .noTasks("No tasks under the goal yet"))
+        XCTAssertEqual(none.spoken, "No tasks under the goal yet, Export settings")
+        let rewrite = [WatchmanProgress.Criterion(id: 3, uncheckable: true)]
+        let held = panel(.init(met: 2, total: 3, merged: 4, tasks: 4, criteria: rewrite, heldByRewrite: true))
+        XCTAssertEqual(held.line, .held("All tasks merged · 1 criterion needs a rewrite"))
+        XCTAssertEqual(held.spoken, "All tasks merged · 1 criterion needs a rewrite, Export settings")
+        XCTAssertEqual(
+            panel(.init(met: 2, total: 3, merged: 3, tasks: 4, criteria: rewrite, heldByRewrite: true)).line, .tasks("3 of 4 tasks"))
+        XCTAssertNil(panel(nil).line, "the tower published no progress")
     }
 
     /// Open asks are added to a working chip only; every other state the Mac resolved keeps its own words. A session the

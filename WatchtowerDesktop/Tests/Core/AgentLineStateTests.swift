@@ -1,3 +1,4 @@
+import WatchtowerInterface
 import XCTest
 @testable import WatchtowerCore
 
@@ -37,6 +38,27 @@ final class AgentLineStateTests: XCTestCase {
         }
         XCTAssertEqual(AgentLineState(state: "delivered", deliveredAt: "2026-05-04T12:31:20Z").text(timeZone: utc), "delivered 12:31")
         XCTAssertEqual(AgentLineState(state: "delivered", deliveredAt: "?").text(timeZone: utc), "delivered")
+    }
+
+    /// The panel and the phone say the same reasons (`WatchmanGoalProgress.lineNote`), with a typographic apostrophe.
+    func testTheProgressRowsSayTheSameReasons() {
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        func row(_ state: String, _ reason: String) -> String? {
+            WatchmanGoalProgress.lineNote(
+                .init(state: state, reason: reason, queuedAt: now.addingTimeInterval(-660)), at: now)
+        }
+        func curly(_ text: String) -> String { text.replacingOccurrences(of: "'", with: "’") }
+        for hold in ["", "agent_busy", "needs_approval", "held_dialog", "prompt_has_text", "a newer reason"] {
+            let card = AgentLineState(state: "queued", holdReason: hold).text()
+            XCTAssertEqual(row("queued", hold), "Watchman’s line waits 11 min" + curly(card).dropFirst("waiting".count), hold)
+        }
+        for reason in ["not_running", "not_found", "not_a_peer", "left_goal: the session left this goal", "prompt_not_cleared",
+                       "expired", "folder_gone", "too_large", "cannot_type"] {
+            XCTAssertEqual(row("failed", reason), "Watchman’s line was " + curly(AgentLineState(state: "failed", reason: reason).text()))
+        }
+        for reason in ["delivery_unknown", "unknown_after_restart"] {
+            XCTAssertEqual(row("failed", reason), "Watchman’s line: " + AgentLineState(state: "failed", reason: reason).text())
+        }
     }
 
     /// Only an applied line of the goal chat has a message row.

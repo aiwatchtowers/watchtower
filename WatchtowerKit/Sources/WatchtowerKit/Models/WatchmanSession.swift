@@ -444,6 +444,8 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         public let stalledSince: Date?
         /// When a stalled task's session replaced a stalled one; nil: never, or that start failed.
         public let restartedAt: Date?
+        /// Its place in the whole plan, from 1, as the Mac counts; `items` may leave tasks out. nil: an older tower.
+        public let number: Int?
 
         public var id: Int64 { targetID }
 
@@ -464,7 +466,8 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             stalled: Bool = false,
             longCall: Bool = false,
             stalledSince: Date? = nil,
-            restartedAt: Date? = nil
+            restartedAt: Date? = nil,
+            number: Int? = nil
         ) {
             self.targetID = targetID
             self.title = title
@@ -483,6 +486,7 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             self.longCall = longCall
             self.stalledSince = stalledSince
             self.restartedAt = restartedAt
+            self.number = number
         }
 
         enum CodingKeys: String, CodingKey {
@@ -490,7 +494,7 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             case title, stage, blocked, snoozedUntil, now, changedAt
             case sessionID = "sessionId"
             case rounds, serves, changes, line, nowSince, stalled, longCall
-            case stalledSince, restartedAt
+            case stalledSince, restartedAt, number
         }
 
         public init(from decoder: Decoder) throws {
@@ -512,6 +516,7 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             longCall = try values.decodeIfPresent(Bool.self, forKey: .longCall) ?? false
             stalledSince = try values.decodeIfPresent(Date.self, forKey: .stalledSince)
             restartedAt = try values.decodeIfPresent(Date.self, forKey: .restartedAt)
+            number = try values.decodeIfPresent(Int.self, forKey: .number)
         }
     }
 
@@ -623,6 +628,8 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         public let uncheckable: Bool
         /// All its tasks are merged and the judge read it after the last merge. False with all merged: checked now.
         public let judgedAfterMerge: Bool
+        /// The number of each task in `waitsFor`, also of one that `items` leaves out. nil: an older tower.
+        public let waitsForNumbers: [Int]?
 
         public init(
             id: Int64,
@@ -630,7 +637,8 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             merged: Int = 0,
             waitsFor: [Int64] = [],
             uncheckable: Bool = false,
-            judgedAfterMerge: Bool = false
+            judgedAfterMerge: Bool = false,
+            waitsForNumbers: [Int]? = nil
         ) {
             self.id = id
             self.tasks = tasks
@@ -638,10 +646,11 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             self.waitsFor = waitsFor
             self.uncheckable = uncheckable
             self.judgedAfterMerge = judgedAfterMerge
+            self.waitsForNumbers = waitsForNumbers
         }
 
         enum CodingKeys: String, CodingKey {
-            case id, tasks, merged, waitsFor, uncheckable, judgedAfterMerge
+            case id, tasks, merged, waitsFor, uncheckable, judgedAfterMerge, waitsForNumbers
         }
 
         public init(from decoder: Decoder) throws {
@@ -652,6 +661,7 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             waitsFor = try values.decodeIfPresent([Int64].self, forKey: .waitsFor) ?? []
             uncheckable = try values.decodeIfPresent(Bool.self, forKey: .uncheckable) ?? false
             judgedAfterMerge = try values.decodeIfPresent(Bool.self, forKey: .judgedAfterMerge) ?? false
+            waitsForNumbers = try values.decodeIfPresent([Int].self, forKey: .waitsForNumbers)
         }
     }
 

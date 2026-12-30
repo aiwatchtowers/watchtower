@@ -192,6 +192,24 @@ package enum WatchmanGoalQueries {
             """))
     }
 
+    /// Of `sessions` under a reached goal, the ones Watchman had. The reach deletes the arming rows, so it is read from
+    /// the rows that stay (none of them is pruned): the hand-over's own line to the session about a goal reached since,
+    /// an item Watchman handled in it, or a start of it by Watchman. A held first prompt is filed as a guard item
+    /// without a key also for a session nobody handed over, so it is no sign.
+    package static func hadWatchman(_ db: Database, among sessions: Set<Int64>) throws -> Set<Int64> {
+        guard !sessions.isEmpty else { return [] }
+        return try Set(Int64.fetchAll(db, sql: """
+            SELECT s.id FROM terminal_sessions s
+            WHERE s.id IN (\(databaseQuestionMarks(count: sessions.count))) AND (
+              EXISTS (SELECT 1 FROM session_messages m JOIN watchman_goals g ON g.target_id = m.goal_target_id
+                      WHERE m.to_session_id = s.id AND m.goal_armed = 1 AND g.reached_at IS NOT NULL)
+              OR EXISTS (SELECT 1 FROM watchman_items i
+                         WHERE i.session_id = s.id AND NOT (i.kind = 'guard' AND i.guard_key = ''))
+              OR EXISTS (SELECT 1 FROM watchman_starts st WHERE st.session_id = s.id AND st.ok = 1)
+            )
+            """, arguments: StatementArguments(sessions)))
+    }
+
     private static func criteria(_ db: Database, target: Int64) throws -> [WatchmanGoalPanel.Criterion] {
         let events = try Row.fetchAll(db, sql: """
             SELECT e.id, e.criterion_id, e.at, e.verdict, e.why, e.by FROM watchman_criterion_events e

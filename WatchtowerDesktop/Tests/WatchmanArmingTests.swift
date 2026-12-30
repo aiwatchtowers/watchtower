@@ -1567,21 +1567,41 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(h.center.armedState(sessionID: h.session).targets, [h.target])
     }
 
+    /// The button counts the goal's tasks, not its criteria; both forms of the mockup's texts are whole.
+    func testTheButtonCountsTasks() {
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        let since = now.addingTimeInterval(-10 * 3600)
+        XCTAssertEqual(Copy.stripGoal(.init(met: 1, total: 3, merged: 7, tasks: 10), since: since, now: now), "Watchman · 7/10 tasks · 10 h")
+        XCTAssertEqual(Copy.stripGoal(.init(met: 1, total: 3), since: since, now: now), "Watchman · 10 h", "no tasks yet")
+        XCTAssertEqual(Copy.stripGoal(.init(met: 1, total: 3), since: nil, now: now), "Watchman · on")
+        XCTAssertEqual(
+            Copy.stripGoal(.init(met: 3, total: 3, merged: 10, tasks: 10, isReached: true), since: since, now: now),
+            "Watchman · goal reached")
+        XCTAssertEqual(
+            Copy.stripGoal(.init(met: 3, total: 3, merged: 10, tasks: 10), since: since, now: now),
+            "Watchman · 10/10 tasks · 10 h", "every criterion met is not yet the reached goal")
+        XCTAssertEqual(WatchmanArmControl.armedTone("Watchman · goal reached"), Tone.status("green"))
+        XCTAssertEqual(WatchmanArmControl.armedTone("Watchman · 10/10 tasks · 10 h"), Tone.status("purple"))
+    }
+
     /// The longest text of each state fits its button, measured with the
     /// button's font: full in a whole pane, without "Watchman · " in a split.
     func testTheLongestLabelOfEachStateFitsTheArmedButton() throws {
         let now = Date(timeIntervalSince1970: 1_796_000_000)
         let ages: [Int] = (0..<60).map { $0 * 60 } + (1..<48).map { $0 * 3600 } + (2..<100).map { $0 * 86_400 }
         var goals: [String] = []
-        // A goal has at most 12 criteria.
-        for met in 0...12 {
-            for age in ages {
-                let since = now.addingTimeInterval(-Double(age))
-                goals.append(Copy.stripGoal(.init(met: met, total: 12), since: since, now: now))
+        for merged in [0, 7, 88, 188] {
+            for tasks in [10, 88, 188] where merged <= tasks {
+                for age in ages {
+                    goals.append(Copy.stripGoal(
+                        .init(met: 0, total: 3, merged: merged, tasks: tasks), since: now.addingTimeInterval(-Double(age)), now: now))
+                }
             }
         }
         let states: [String: [String]] = [
-            "goal": goals,
+            // A long count leaves its time to the tooltip; the mockup's own text stays whole.
+            "goal": goals.map(WatchmanArmControl.withoutTime),
+            "goal with its time": ["Watchman · 7/10 tasks · 10 h", "Watchman · goal reached"],
             "learning": (0..<100).map { Copy.stripLearning(percent: $0) },
             "since": (0..<1440).map { Copy.stripArmed(since: now.addingTimeInterval(Double($0) * 60)) }
         ]
@@ -1599,6 +1619,26 @@ final class WatchmanArmingTests: XCTestCase {
                 XCTAssertLessThanOrEqual(width + 2 * KitStripButtonStyle.padding, room, "\(state), compact \(isCompact): \(longest)")
             }
         }
+    }
+
+    /// A label is laid out in its button's room, also one with no time to leave out: its two forms are then equal.
+    /// A long count leaves its time, a short one keeps it.
+    func testTheArmedLabelIsLaidOutInItsButton() {
+        func width(_ text: String) -> CGFloat {
+            let label = WatchmanArmControl.armedLabel(text, isCompact: false) { Image(systemName: WatchmanStyle.icon) }
+                .font(KitStripButtonStyle.font(tinted: true))
+                .lineLimit(1)
+            let host = NSHostingView(rootView: label.frame(width: StripButton.doubleWidth - 2 * KitStripButtonStyle.padding))
+            host.frame.size = CGSize(width: StripButton.doubleWidth, height: 40)
+            host.layoutSubtreeIfNeeded()
+            return NSHostingController(rootView: label)
+                .sizeThatFits(in: CGSize(width: StripButton.doubleWidth - 2 * KitStripButtonStyle.padding, height: 40)).width
+        }
+        for text in ["Watchman · since 01:40", "Watchman · 10 h", "Watchman · goal reached", "Watchman · 7/10 tasks · 10 h"] {
+            XCTAssertGreaterThan(width(text), 0, text)
+        }
+        XCTAssertEqual(width("Watchman · 88/188 tasks · 59 min"), width("Watchman · 88/188 tasks"))
+        XCTAssertGreaterThan(width("Watchman · 7/10 tasks · 10 h"), width("Watchman · 7/10 tasks"))
     }
 
     func testTargetArmedSessionHasNoTakeBack() async throws {
@@ -1661,6 +1701,83 @@ final class WatchmanArmingTests: XCTestCase {
         await h.time.pass(WatchmanCenter.toastDuration)
         await untilObserved { h.center.takeBackToast == nil }
         XCTAssertEqual(h.center.heldSessions, [])
+    }
+
+    /// Armed, then reached: the tower stamps the goal and drops the arming rows in one transaction, so the button's
+    /// text comes from the goal. A press does what it does for any session nobody holds: the hand-over.
+    func testTheButtonReadsGoalReachedAfterTheArmingIsGone() async throws {
+        let h = try await held()
+        XCTAssertThrowsError(try control(h).inspect().find(button: Copy.stripReachedShort))
+        try await h.pool.write { db in
+            try TestDatabase.insertHandOverLine(db, session: h.session, goal: h.target)
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-10T16:05:00Z' WHERE target_id = ?", arguments: [h.target])
+            try db.execute(sql: "DELETE FROM watchman_arming")
+        }
+        await untilObserved { h.center.heldSessions?.isEmpty == true }
+        XCTAssertFalse(h.center.armedState(sessionID: h.session).isArmed)
+
+        h.center.readGoalSnapshot = { scope, _ in
+            WatchmanGoalSnapshot(scope: scope, sessionTarget: 9, goal: "Ship it", criteria: ["Tests pass"], revision: 3)
+        }
+        h.runner.reply("check", "", exitCode: 1, stderr: "error: opening database: locked")
+        let button = try control(h).inspect().find(button: Copy.stripReachedShort)
+        XCTAssertEqual(try button.accessibilityLabel().string(), "Watchman · goal reached")
+        XCTAssertTrue(try button.help().string().hasPrefix("Watchman · goal reached\n"))
+        try button.tap()
+        await untilObserved { h.center.armNotices[.session(h.session)] != nil }
+        XCTAssertEqual(h.center.armNotices[.session(h.session)], Copy.armFailed("error: opening database: locked"))
+
+        // The goal is open again (the owner edited it): the plain hand-over button.
+        try await h.pool.write { try $0.execute(sql: "UPDATE watchman_goals SET reached_at = NULL") }
+        await h.time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { h.center.reachedSessions.isEmpty }
+        XCTAssertNoThrow(try control(h).inspect().find(button: Copy.handTo))
+    }
+
+    /// Two sessions under one reached goal, one of them never handed over: only the other's button says it. The answer
+    /// comes from the database, so a restarted app gives the same.
+    func testGoalReachedOnlyOnASessionWatchmanHad() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        let (had, never) = try await pool.write { db -> (Int64, Int64) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["met"])
+            let sessions = try (0..<2).map { _ in
+                let id = try TerminalSessionQueries.create(db, .init(
+                    projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                    agentSessionID: UUID().uuidString.lowercased())).id
+                try TestDatabase.setSessionTarget(db, session: id, target: target)
+                return id
+            }
+            try TestDatabase.insertHandOverLine(db, session: sessions[0], goal: target)
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-10T16:05:00Z'")
+            return (sessions[0], sessions[1])
+        }
+        for launch in ["first", "restarted"] {
+            let time = StepSleep()
+            let center = WatchmanCenter(runner: ArmingRunner(status: Self.unarmed)) { try await time.sleep($0) }
+            center.observeArming(pool: pool)
+            await untilObserved { center.armings != nil }
+            let texts = try [had, never].map { id in
+                try WatchmanArmControl(center: center, scope: .session(id), workbench: "acme", style: .strip)
+                    .inspect().findAll(ViewType.Button.self).map { try $0.accessibilityLabel().string() }
+            }
+            XCTAssertEqual(texts, [["Watchman · goal reached"], ["Watchman"]], launch)
+            XCTAssertEqual(center.reachedSessions, [had, never], "the panes keep the wider set")
+        }
+    }
+
+    /// `◈ Goal reached ⌄` whole in one place, in a split's strip its icon.
+    func testTheReachedLabelFitsOnePlace() {
+        for (isCompact, room) in [(false, StripButton.width), (true, StripButton.iconWidth)] {
+            let label = WatchmanArmControl.reachedLabel(isCompact: isCompact) { Image(systemName: WatchmanStyle.icon) }
+                .font(KitStripButtonStyle.font(tinted: true))
+                .lineLimit(1)
+                .fixedSize()
+            let width = NSHostingController(rootView: label).sizeThatFits(in: CGSize(width: 4000, height: 100)).width
+            XCTAssertLessThanOrEqual(width + 2 * KitStripButtonStyle.padding, room, "compact \(isCompact)")
+        }
     }
 }
 

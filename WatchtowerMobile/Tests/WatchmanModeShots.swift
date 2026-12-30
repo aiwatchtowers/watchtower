@@ -42,6 +42,7 @@ extension ScreenshotTourTests {
         let progress = try XCTUnwrap(record.progress)
         try await host.captureThree(
             "watchman-mode-2-progress", NavigationStack { WatchmanProgressView(record: record, progress: progress) { _ in } })
+        try await Self.captureOtherGoalStates(host, now: now, session: working)
         let goal = try XCTUnwrap(record.goal)
         try await host.captureThree(
             "watchman-mode-3-task", NavigationStack { WatchmanTaskView(item: progress.items[1], criteria: goal.criteria) { _ in } })
@@ -92,6 +93,17 @@ extension ScreenshotTourTests {
 
         let reached = Self.model(Self.record(now: now, armed: false, reachedAt: now))
         try await host.captureThree("watchman-mode-7-reached", screen(reached))
+    }
+
+    /// The watchman-manager mockup's other states of the panel and of Progress.
+    private static func captureOtherGoalStates(_ host: ScreenshotHost, now: Date, session: TerminalSessionState?) async throws {
+        for (name, state) in [("held", GoalState.held), ("no-tasks", .noTasks)] {
+            let record = record(now: now, armed: true, state: state)
+            try await host.captureThree("watchman-mode-b-\(name)", chat(record, now: now, messages: [], session: session))
+            let progress = try XCTUnwrap(record.progress)
+            try await host.captureThree(
+                "watchman-mode-2-\(name)", NavigationStack { WatchmanProgressView(record: record, progress: progress) { _ in } })
+        }
     }
 
     /// The Watchman chat's pane over a chat served by hand: the demo's hub has none.
@@ -157,9 +169,39 @@ extension ScreenshotTourTests {
         WatchmanFeedbackModel(link: .init(send: { _, _, _, _ in }, dismiss: { _ in }, sendError: { _ in "" }, undelivered: { "" }))
     }
 
+    private enum GoalState { case running, held, noTasks }
+
+    private static func progress(
+        _ state: GoalState,
+        criteria: [WatchmanSession.Criterion],
+        items: [WatchmanProgress.Item],
+        timeline: [WatchmanProgress.Event],
+        reached: Bool
+    ) -> WatchmanProgress {
+        let met = criteria.filter { $0.verdict == .met }.count
+        switch state {
+        case .running:
+            return WatchmanProgress(
+                met: met, total: criteria.count, merged: reached ? items.count : 1, tasks: items.count, items: items, timeline: timeline,
+                criteria: [
+                    .init(id: 1, tasks: 1, merged: 1, judgedAfterMerge: true), .init(id: 2, tasks: 1, merged: 1, judgedAfterMerge: true),
+                    .init(id: 3, tasks: 1, waitsFor: [435]), .init(id: 4, tasks: 2, waitsFor: [438, 436]), .init(id: 5, uncheckable: true)
+                ],
+                elsewhere: [.init(targetID: 451, title: "Import from the old app", openLeaves: 3, clean: true)])
+        case .held:
+            let merged = items.map { WatchmanProgress.Item(targetID: $0.targetID, title: $0.title, stage: .merged) }
+            return WatchmanProgress(
+                met: met, total: criteria.count, merged: merged.count, tasks: merged.count, items: merged, timeline: timeline,
+                criteria: criteria.map { .init(id: $0.id, uncheckable: $0.verdict != .met) }, heldByRewrite: true)
+        case .noTasks:
+            return WatchmanProgress(met: met, total: criteria.count, merged: 0, tasks: 0, criteria: criteria.map { .init(id: $0.id) })
+        }
+    }
+
     private static func record(
         now: Date,
         armed: Bool,
+        state: GoalState = .running,
         merging: WatchmanSession.Merging = .stored(.umbrella),
         reviews: WatchmanReviews? = nil,
         reachedAt: Date? = nil
@@ -173,8 +215,13 @@ extension ScreenshotTourTests {
             ("Guide explains the file", .open, "")
         ]
         let criteria = verdicts.enumerated().map { index, entry in
-            WatchmanSession.Criterion(
-                id: Int64(index + 1), text: entry.0, verdict: reachedAt == nil ? entry.1 : .met, why: entry.2,
+            let verdict: WatchmanSession.Verdict = switch state {
+            case .running: reachedAt == nil ? entry.1 : .met
+            case .held: index == verdicts.count - 1 ? .open : .met
+            case .noTasks: .open
+            }
+            return WatchmanSession.Criterion(
+                id: Int64(index + 1), text: entry.0, verdict: verdict, why: entry.2,
                 evidence: entry.1 == .notMet ? [.init(kind: "test", ref: "TestImportBrokenFile", label: "TestImportBrokenFile — fails")] : [],
                 history: entry.1 == .notMet ? [
                     .init(at: at(38), verdict: .notMet, why: "Review round 3: the importer writes before it validates.", by: "judge"),
@@ -189,8 +236,13 @@ extension ScreenshotTourTests {
                            .init(start: at(40), end: at(38), sentBack: true)],
                   serves: [3],
                   changes: .init(pr: 42, prState: "OPEN", branch: "feature/atomic-apply", additions: 212, deletions: 38,
-                                 commits: ["a1b2c3d", "e4f5a6b", "c7d8e9f"])),
-            .init(targetID: 437, title: "Guide page", stage: .code, now: "Writing the page", changedAt: at(10), sessionID: 11),
+                                 commits: ["a1b2c3d", "e4f5a6b", "c7d8e9f"]),
+                  line: .init(messageID: 77, sessionID: 10, state: "queued", reason: "agent_busy", queuedAt: at(9))),
+            .init(targetID: 437, title: "Guide page", stage: .code, now: "Writing the page", changedAt: at(10), sessionID: 11,
+                  nowSince: at(4)),
+            .init(targetID: 439, title: "Read older files", stage: .review, changedAt: at(12), sessionID: 12,
+                  rounds: [.init(start: at(12))]),
+            .init(targetID: 438, title: "Import sheet", stage: .plan),
             .init(targetID: 436, title: "Menu items", stage: .plan, blocked: true)
         ]
         let timeline: [WatchmanProgress.Event] = [
@@ -206,9 +258,7 @@ extension ScreenshotTourTests {
                         decisions: [.init(itemID: 12, messageID: 9001, sessionID: 10, question: "Keep the v1 settings reader?",
                                           choice: "Keep it: older files still import.", decidedAt: at(32))]),
             merging: merging, reviews: reviews,
-            progress: WatchmanProgress(
-                met: criteria.filter { $0.verdict == .met }.count, total: criteria.count, merged: reachedAt == nil ? 1 : 4,
-                tasks: items.count, items: items, timeline: timeline),
+            progress: progress(state, criteria: criteria, items: items, timeline: timeline, reached: reachedAt != nil),
             journal: timeline.filter { $0.kind == "watchman" })
     }
 }

@@ -36,6 +36,9 @@ struct WatchmanArmControl: View {
     /// The tint of Watchman's own marks (the armed chip and card).
     static let tone = Tone.status("purple")
 
+    /// The armed button's tint: green once it says that the goal is reached.
+    static func armedTone(_ text: String) -> Color { text == Copy.stripReached ? Tone.status("green") : tone }
+
     /// How the scope stands.
     enum Arming: Equatable {
         case unarmed
@@ -124,8 +127,8 @@ struct WatchmanArmControl: View {
     }
 
     /// The strip's armed text: `Watchman · learning <p>%` while the workbench
-    /// is still learning (tuning spec §3), then the goal's `Watchman · 2/5 ·
-    /// 6 h`, without a goal `Watchman · since <HH:MM>`.
+    /// is still learning (tuning spec §3), then the goal's `Watchman · 7/10
+    /// tasks · 10 h`, without a goal `Watchman · since <HH:MM>`.
     static func chipText(
         _ scope: WatchmanArmScope, workbench: Int64?, in status: WatchmanStatus?, calendar: Calendar
     ) -> String {
@@ -203,20 +206,47 @@ struct WatchmanArmControl: View {
 
     private var isCompact: Bool { style == .stripCompact }
 
+    /// The session's goal is reached. The tower drops the arming rows as it stamps the goal, so the strip says it
+    /// from the goal, and only on a session it had.
+    private var isReached: Bool {
+        guard case let .session(id) = scope else { return false }
+        return center.reachedByWatchman.contains(id)
+    }
+
+    /// The hand-over, also when it reads `◈ Goal reached ⌄`. One place in either case: the mode button stays beside it,
+    /// so the strip keeps its width.
     private var stripHandButton: some View {
-        Button(action: handOver) {
-            HStack(spacing: Spacing.small) {
-                stripIcon
-                if !isCompact { Text(Copy.handTo) }
+        let text = isReached ? Copy.stripReached : Copy.handTo
+        return Button(action: handOver) {
+            if isReached {
+                Self.reachedLabel(isCompact: isCompact) { stripIcon }
+            } else {
+                HStack(spacing: Spacing.small) {
+                    stripIcon
+                    if !isCompact { Text(text) }
+                }
             }
         }
-        .buttonStyle(.kitStrip(width: isCompact ? StripButton.iconWidth : StripButton.width))
-        .accessibilityLabel(Copy.handTo)
-        .help(Copy.handHelp)
+        .buttonStyle(.kitStrip(width: isCompact ? StripButton.iconWidth : StripButton.width, tint: isReached ? Self.armedTone(text) : nil))
+        .accessibilityLabel(text)
+        .help(isReached ? "\(text)\n\(Copy.handHelp)" : Copy.handHelp)
         .disabled(busy)
     }
 
-    /// `◈ Watchman · 2/5 · 6 h ▾` over the places of the Watchman and the
+    /// `◈ Goal reached ⌄` in one place: a smaller type and gap than the other buttons, or it does not fit. A split's
+    /// strip has room for the icon only.
+    static func reachedLabel(isCompact: Bool, @ViewBuilder icon: () -> some View) -> some View {
+        HStack(spacing: Spacing.tight) {
+            icon()
+            if !isCompact {
+                Text(Copy.stripReachedShort)
+                Image(systemName: "chevron.down").imageScale(.small)
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+    }
+
+    /// `◈ Watchman · 7/10 tasks · 10 h ▾` over the places of the Watchman and the
     /// mode button, so the strip keeps its width.
     private var armedMenu: some View {
         Menu {
@@ -226,20 +256,31 @@ struct WatchmanArmControl: View {
         }
         .menuStyle(.button)
         .menuIndicator(.hidden)
-        .buttonStyle(.kitStrip(width: isCompact ? StripButton.iconDoubleWidth : StripButton.doubleWidth, tint: Self.tone))
+        .buttonStyle(.kitStrip(width: isCompact ? StripButton.iconDoubleWidth : StripButton.doubleWidth, tint: Self.armedTone(chipText)))
         .accessibilityLabel(chipText)
         .help([chipText, Self.chipHelp(viaTarget: Self.viaTargetHelp(state), instruction: instructionHelp)]
             .filter { !$0.isEmpty }.joined(separator: "\n"))
         .disabled(busy)
     }
 
-    /// The armed button's label; a split's strip drops "Watchman · ".
+    /// The armed button's label; a split's strip drops "Watchman · ". A count too long for the button leaves its time
+    /// to the tooltip.
     static func armedLabel(_ text: String, isCompact: Bool, @ViewBuilder icon: () -> some View) -> some View {
-        HStack(spacing: Spacing.small) {
+        let shown = isCompact ? String(text.trimmingPrefix(Copy.stripPrefix)) : text
+        return HStack(spacing: Spacing.small) {
             icon()
-            Text(isCompact ? String(text.trimmingPrefix(Copy.stripPrefix)) : text)
+            // Two views, not a ForEach over the texts: they are often equal, and equal ids crash ViewThatFits.
+            ViewThatFits(in: .horizontal) {
+                Text(shown)
+                Text(withoutTime(shown))
+            }
             Image(systemName: "chevron.down").imageScale(.small)
         }
+    }
+
+    /// "Watchman · 88/188 tasks" of "Watchman · 88/188 tasks · 59 min"; any other text as it is.
+    static func withoutTime(_ text: String) -> String {
+        text.range(of: " tasks · ").map { text[..<$0.lowerBound] + " tasks" } ?? text
     }
 
     /// The shield, or a spinner while this session's command runs.

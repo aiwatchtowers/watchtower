@@ -1,3 +1,4 @@
+import WatchtowerInterface
 import XCTest
 @testable import WatchtowerCore
 
@@ -112,9 +113,9 @@ final class WatchmanPanelPlanTests: XCTestCase {
     func testCriterionRowHasNoEvidence() {
         let evidence = WatchmanGoalPanel.Evidence(kind: "test", ref: "a", label: String(repeating: "long proof ", count: 30))
         let texts = [WatchmanGoalPanel.Verdict.met, .notMet, .open].map {
-            WatchmanSessionCopy.criterionMeta(.init(id: 1, text: "a", verdict: $0, evidence: [evidence]))
+            WatchmanPanelPlan(tasks: []).line(of: .init(id: 1, text: "a", verdict: $0, evidence: [evidence])).meta
         }
-        XCTAssertEqual(texts, ["met", "not met", "open"])
+        XCTAssertEqual(texts, ["met ›", "not met ›", "open ›"])
     }
 
     /// The detail's line: the round is a review's, so a blocked task shows no number after "blocked".
@@ -140,6 +141,36 @@ final class WatchmanPanelPlanTests: XCTestCase {
         XCTAssertFalse(folds.isOpen(.next, goal: 4), "a press on another goal forgets the first one's lists")
         folds.toggle(.merged, goal: 5)
         XCTAssertFalse(folds.isOpen(.merged, goal: 5))
+    }
+
+    /// The counters line starts with the tasks; the criteria have a line of their own.
+    func testCountersCountTasks() throws {
+        func progress(corrections: Int) throws -> WatchmanProgress {
+            try JSONDecoder().decode(WatchmanProgress.self, from: Data("""
+                {"target_id":7,"met":1,"total":3,"merged":7,"tasks":10,"running":2,"rounds_today":3,"decisions":4,
+                "corrections":\(corrections),"items":[],"timeline":[]}
+                """.utf8))
+        }
+        let plain = try progress(corrections: 0)
+        XCTAssertEqual(WatchmanSessionCopy.counters(plain), "7/10 tasks merged · 2 running · 3 rounds today · 4 decisions")
+        XCTAssertEqual(WatchmanSessionCopy.doneWhenLine(met: plain.met, total: plain.total), "Done when: 1 of 3")
+        XCTAssertTrue(WatchmanSessionCopy.counters(try progress(corrections: 1)).hasSuffix(" · 4 decisions · 1 correction"))
+    }
+
+    /// No "0/0": the panel's and the phone's words.
+    func testCountersWithoutTasks() throws {
+        let progress = try JSONDecoder().decode(WatchmanProgress.self, from: Data("""
+            {"target_id":7,"met":0,"total":3,"merged":0,"tasks":0,"running":1,"rounds_today":0,"decisions":2,
+            "corrections":0,"items":[],"timeline":[]}
+            """.utf8))
+        XCTAssertEqual(WatchmanSessionCopy.counters(progress), "No tasks under the goal yet · 1 running · 0 rounds today · 2 decisions")
+    }
+
+    /// The phone's number (`WatchmanGoalProgress.percent`).
+    func testThePercentIsThePhonesNumber() {
+        for (merged, tasks) in [(1, 6), (2, 3), (0, 3), (3, 3), (0, 0)] {
+            XCTAssertEqual(WatchmanSessionCopy.percent(merged, of: tasks), WatchmanGoalProgress.percent(merged, of: tasks))
+        }
     }
 }
 
@@ -400,6 +431,30 @@ extension WatchmanPanelPlanTests {
         XCTAssertNil(try note(#""stalled_since":"\#(Self.ago(12))""#), "only `stalled` says stalled")
         XCTAssertEqual(try stalled("\(since),\(line("failed", "not_running"))")?.note,
                        "Watchman’s line was not delivered: the session is not running", "what is stuck comes first")
+    }
+
+    /// The row says what `WatchmanGoalProgress` says, whatever the task's facts are. The phone has the same cases
+    /// (`WatchmanProgressRowsTests.testARowSaysTheSharedWords`).
+    func testARowSaysTheSharedWords() throws {
+        func run(_ minutes: Double, _ more: String = "") -> String {
+            #""now":"Running tests\n -v","now_since":"\#(Self.ago(minutes))"\#(more)"#
+        }
+        func stall(_ minutes: Double) -> String { #""stalled":true,"stalled_since":"\#(Self.ago(minutes))""# }
+        // `now` is 10:53:20 UTC.
+        let cases: [(facts: String, says: String?)] = [
+            (run(120), "Running tests · 2 h"),
+            (run(130, #","long_call":true"#), "Running tests · 2 h 10 min · Watchman asked you whether to restart"),
+            ("\(run(50)),\(stall(21))", "Stalled: no step for 21 min"),
+            (stall(45) + #","restarted_at":"\#(Self.ago(20))""#, "Stalled: no step for 45 min · restarted at 10:33"),
+            (run(50, #","stalled":true"#), nil),
+            ("\(stall(21)),\(line("queued", "prompt_has_text", minutes: 60))",
+             "Watchman’s line waits 1 h: the session’s input holds unsent text"),
+            (line("failed", "delivery_unknown", minutes: 1), "Watchman’s line: delivery not confirmed")
+        ]
+        for (facts, says) in cases {
+            let row = WatchmanPanelPlan(tasks: [try item(7, "code", facts)], now: Self.now, calendar: Self.utc).inWork.first
+            XCTAssertEqual(row?.note, says, facts)
+        }
     }
 
     /// The session on the goal itself has no row: its line stands under the goal.

@@ -52,6 +52,18 @@ final class WatchmanProgressDecodeTests: XCTestCase {
         XCTAssertNil(old.restartedAt, "an older tower, or never restarted")
     }
 
+    func testTheNumberInTheWholePlan() throws {
+        XCTAssertEqual(try item(#","number":61"#).number, 61)
+        XCTAssertNil(try item("").number, "an older tower")
+        func waits(_ fields: String) throws -> [Int]? {
+            try JSONDecoder().decode(
+                WatchmanProgress.Criterion.self, from: Data(#"{"id":11,"tasks":2,"merged":1,"waitsFor":[6]\#(fields)}"#.utf8)).waitsForNumbers
+        }
+        XCTAssertEqual(try waits(#","waitsForNumbers":[61]"#), [61])
+        XCTAssertEqual(try waits(#","waitsForNumbers":[]"#), [])
+        XCTAssertNil(try waits(""), "an older tower")
+    }
+
     func testLineOfTheGoalsOwnSession() throws {
         let failed = try progress(#","root_line":{"message_id":52,"session_id":412,"state":"failed","reason":"not_running","queued_at":1765000000}"#)
         XCTAssertEqual(failed.rootLine, WatchmanProgress.Line(messageID: 52, sessionID: 412, state: "failed", reason: "not_running",
@@ -68,11 +80,11 @@ final class WatchmanProgressDecodeTests: XCTestCase {
             return try XCTUnwrap(record.progress)
         }
         let full = try progress(#"""
-        ,"criteria":[{"id":11,"tasks":2,"merged":1,"waits_for":[6]},
+        ,"criteria":[{"id":11,"tasks":2,"merged":1,"waits_for":[6],"waits_for_numbers":[61]},
           {"id":13,"tasks":1,"merged":1,"waits_for":[],"uncheckable":true,"judged_after_merge":true}],"held_by_rewrite":true
         """#)
         XCTAssertEqual(full.criteria, [
-            WatchmanProgress.Criterion(id: 11, tasks: 2, merged: 1, waitsFor: [6]),
+            WatchmanProgress.Criterion(id: 11, tasks: 2, merged: 1, waitsFor: [6], waitsForNumbers: [61]),
             WatchmanProgress.Criterion(id: 13, tasks: 1, merged: 1, uncheckable: true, judgedAfterMerge: true)
         ])
         XCTAssertTrue(full.heldByRewrite)

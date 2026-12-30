@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerInterface
 
 /// Every string of Watchman's arming controls (spec
 /// `docs/superpowers/specs/2026-11-16-watchman-design.md` §2, §5, D21, D47):
@@ -124,11 +125,16 @@ package enum WatchmanArmingCopy {
         "\(stripPrefix)learning \(percent)%"
     }
 
-    /// The strip's button while Watchman has the session with its goal (spec
-    /// 2026-12-09-watchman-mode §4): "Watchman · 2/5 · 6 h". Without criteria
+    /// The strip's button once the goal is reached.
+    package static let stripReached = stripPrefix + "goal reached"
+    /// The same in the one place it takes beside the mode button; the help and VoiceOver say `stripReached`.
+    package static let stripReachedShort = "Goal reached"
+
+    /// The strip's button while Watchman has the session with its goal: "Watchman · 7/10 tasks · 10 h". Without tasks
     /// only the time, without a time only the count.
     package static func stripGoal(_ goal: WatchmanArmedState.Progress, since: Date?, now: Date) -> String {
-        let count = goal.total > 0 ? "\(goal.met)/\(goal.total)" : nil
+        guard !goal.isReached else { return stripReached }
+        let count = goal.tasks > 0 ? "\(goal.merged)/\(goal.tasks) tasks" : nil
         let parts = [count, since.map { elapsed(since: $0, now: now) }].compactMap(\.self)
         return stripPrefix + (parts.isEmpty ? "on" : parts.joined(separator: " · "))
     }
@@ -144,7 +150,7 @@ package enum WatchmanArmingCopy {
     package static let menuGoal = "Goal and criteria…"
     package static let goalTitle = "Goal and criteria"
     package static let goalLabel = "Goal"
-    package static let criteriaLabel = "Done when"
+    package static let criteriaLabel = WatchmanGoalProgress.doneWhen
     package static let addCriterion = "Add"
     package static let removeCriterion = "Remove"
     package static let criterionPlaceholder = "What must be true"

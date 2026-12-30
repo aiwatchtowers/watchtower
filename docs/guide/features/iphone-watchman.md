@@ -8,9 +8,9 @@ Hand a task over while you are away from your desk, and tell at a glance which s
 
 ## How it works
 
-A Watchman session wears a shield, and its purple colour never stands alone. A workbench lists these sessions in a **With Watchman** block above the other sections (below **Asks**), with the goal, a count like **2 of 5 criteria · 1 of 4 tasks** and the time.
+A Watchman session wears a shield, and its purple colour never stands alone. A workbench lists these sessions in a **With Watchman** block above the other sections (below **Asks**), with the goal, a count like **1 of 4 tasks** and the time.
 
-A session handed over with a goal opens as a Watchman chat, with the goal, **Progress** and the criteria one tap away. Changes Watchman proposes there are cards with **Approve** and **Reject**. **OK** and **Correct…** on a decision send your judgement; the first one wins, wherever it was made.
+A session handed over with a goal opens as a Watchman chat, with the goal, **Progress** and the criteria one tap away. **Progress** shows what each task does now and what each criterion waits for. Its times stop while your Mac is asleep. Changes Watchman proposes there are cards with **Approve** and **Reject**. **OK** and **Correct…** on a decision send your judgement; the first one wins, wherever it was made.
 
 Your Mac types a correction only into the live session, never starting one or using the clipboard, and only while the phone may type. Until it reports, the phone says "Saved. Your tower sends it to the session when it can." A failed one reads **Not sent — …** with the reason; press **Retry** in the journal on your Mac. One the session did not confirm may have been sent: look at its terminal on your Mac.
 

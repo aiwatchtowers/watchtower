@@ -101,7 +101,6 @@ struct WatchmanReachedCard: View {
                     .font(TypeScale.rowEmphasis)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
-                if !goal.criteria.isEmpty { WatchmanCriteriaBar(criteria: goal.criteria, height: PhoneMetrics.segmentBar) }
                 Text(WatchmanPhoneText.reached(goal, progress: progress))
                     .font(TypeScale.meta)
                     .foregroundStyle(.secondary)

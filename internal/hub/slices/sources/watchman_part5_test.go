@@ -106,13 +106,13 @@ func TestWatchmanProgressSlice_CarriesPart5Fields(t *testing.T) {
 
 	var criterion int64
 	require.NoError(t, r.d.QueryRow(`SELECT id FROM watchman_criteria WHERE target_id = ?`, r.target).Scan(&criterion))
-	none := watchmanCriterionProgress{ID: criterion, WaitsFor: []int64{}}
+	none := watchmanCriterionProgress{ID: criterion, WaitsFor: []int64{}, WaitsForNumbers: []int{}}
 	assert.Equal(t, []watchmanCriterionProgress{none}, r.record().Progress.Criteria)
 	assert.False(t, r.record().Progress.HeldByRewrite)
 	r.changed("watchman_criterion_tasks", func() {
 		exec(t, r.d, `INSERT INTO watchman_criterion_tasks (criterion_id, target_id) VALUES (?, ?)`, criterion, task)
 	})
-	assert.Equal(t, []watchmanCriterionProgress{{ID: criterion, Tasks: 1, WaitsFor: []int64{task}}}, r.record().Progress.Criteria)
+	assert.Equal(t, []watchmanCriterionProgress{{ID: criterion, Tasks: 1, WaitsFor: []int64{task}, WaitsForNumbers: []int{1}}}, r.record().Progress.Criteria)
 	r.changed("targets", func() { exec(t, r.d, `UPDATE targets SET status = 'done' WHERE id = ?`, task) })
 	r.changed("watchman_criteria", func() {
 		exec(t, r.d, `UPDATE watchman_criteria SET uncheckable = 1, judged_at = '2099-01-01T00:00:00Z' WHERE id = ?`, criterion)
@@ -120,7 +120,7 @@ func TestWatchmanProgressSlice_CarriesPart5Fields(t *testing.T) {
 	r.changed("watchman_goals", func() {
 		exec(t, r.d, `UPDATE watchman_goals SET judge_due_at = NULL, plan_finished = 1 WHERE target_id = ?`, r.target)
 	})
-	assert.Equal(t, []watchmanCriterionProgress{{ID: criterion, Tasks: 1, Merged: 1, WaitsFor: []int64{}, Uncheckable: true, JudgedAfterMerge: true}},
+	assert.Equal(t, []watchmanCriterionProgress{{ID: criterion, Tasks: 1, Merged: 1, WaitsFor: []int64{}, Uncheckable: true, JudgedAfterMerge: true, WaitsForNumbers: []int{}}},
 		r.record().Progress.Criteria)
 	assert.True(t, r.record().Progress.HeldByRewrite)
 
