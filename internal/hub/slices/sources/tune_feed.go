@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rivo/uniseg"
@@ -117,6 +118,13 @@ type TuneFeedPayload struct {
 	// notes or goal reports, which get no Regenerate or Retry on the phone.
 	// Omitted when none; an older tower never sends it.
 	Notes []int64 `json:"notes,omitempty"`
+	// Taken are chatengine.TuneFeed.Taken: a Watchman goal chat's messages
+	// the Mac holds, [] when none. Its presence tells the phone that this
+	// Mac takes a message at once, so the phone queues nothing. Omitted for
+	// any other chat; an older tower never sends it.
+	Taken []chatengine.TakenMessage `json:"taken,omitzero"`
+	// Checking says the turn lock's holder is a check-in of Watchman's own.
+	Checking bool `json:"checking,omitempty"`
 }
 
 // TuneProposal is one of the conversation's proposals; a pending one among
@@ -173,7 +181,7 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 		return nil, false, err
 	}
 	p := TuneFeedPayload{Feed: f.Feed, Proposals: proposals, More: f.Feed.HasMore, Branches: f.Branches,
-		Routing: f.Routing, Models: f.Models, Notes: f.Notes}
+		Routing: f.Routing, Models: f.Models, Notes: f.Notes, Taken: f.Taken}
 	if p.Running, err = s.held(conv); err != nil {
 		return nil, false, err
 	}
@@ -184,7 +192,12 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 		p.Notice = chatengine.ClipBytes(s.o.Turns.Notice(conv), MaxTuneNotice)
 	}
 	if p.Running {
-		if p.RunningMessageID, err = s.runningReply(ctx, conv); err != nil {
+		holder, err := s.holder(conv)
+		if err != nil {
+			return nil, false, err
+		}
+		p.Checking = strings.HasPrefix(holder, checkinTurnPrefix)
+		if p.RunningMessageID, err = chatengine.RunningReply(ctx, s.d, conv, holder); err != nil {
 			return nil, false, err
 		}
 	}
@@ -221,22 +234,20 @@ func (s *TuneFeedSource) proposals(ctx context.Context, ps []chatengine.TuneProp
 	return out, nil
 }
 
-// held reads conv's turn lock: running while any process holds it.
-// runningReply is the reply the turn lock's holder writes
-// (chatengine.RunningReply on chatstore.TurnLockHolder): 0 while the holder
-// has not named itself or written its reply.
-func (s *TuneFeedSource) runningReply(ctx context.Context, conv int64) (int64, error) {
+// checkinTurnPrefix starts the turn id of a check-in (cmd/watchman_checkin.go).
+const checkinTurnPrefix = "checkin-"
+
+// holder is the turn id of conv's turn lock's holder
+// (chatstore.TurnLockHolder), "" while it has not named itself.
+func (s *TuneFeedSource) holder(conv int64) (string, error) {
 	path, err := s.o.LockPath(conv)
 	if err != nil {
-		return 0, fmt.Errorf("the turn lock of Tune chat %d: %w", conv, err)
+		return "", fmt.Errorf("the turn lock of Tune chat %d: %w", conv, err)
 	}
-	holder, err := chatstore.TurnLockHolder(path)
-	if err != nil {
-		return 0, err
-	}
-	return chatengine.RunningReply(ctx, s.d, conv, holder)
+	return chatstore.TurnLockHolder(path)
 }
 
+// held reads conv's turn lock: running while any process holds it.
 func (s *TuneFeedSource) held(conv int64) (bool, error) {
 	path, err := s.o.LockPath(conv)
 	if err != nil {
@@ -247,7 +258,7 @@ func (s *TuneFeedSource) held(conv int64) (bool, error) {
 
 // encodeTuneFeed encodes p within MaxTuneFeedBytes, the whole record: the
 // proposals' cards go first, oldest first (the Inbox's own record brings
-// them too), then the oldest messages (more then true; the newest one
+// them too), then the oldest messages of the chat, never a taken one (more then true; the newest one
 // always stays), then chat_feed's last resort on what is left — the largest
 // text cut, then the largest steps cleared — then the title clipped, by
 // graphemes and at last by bytes. An envelope that still does not fit is an
