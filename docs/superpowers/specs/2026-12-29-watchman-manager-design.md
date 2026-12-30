@@ -750,7 +750,7 @@ At most **five** messages wait in one chat; the sixth is refused with `conversat
 
 **Take back of a message.** Under a waiting message of this phone: "Take back". The phone sends `tune_cancel` with the turn id and the new param `waiting: true`; the Mac deletes the row only when it still waits and this phone sent it. Then the text is in the field again, ready to edit. If the owner row is in the chat already, the Mac answers `already: true`, the message stays there and its reply goes on. If there is neither a waiting row nor an owner row, the answer is the same as for a deleted one: so a repeated request is safe after a lost answer. If the drain has written an `error` on the row first, the row is the sender's failed message: `tune_cancel` with `waiting: true` deletes it and answers as for a successful Take back, and a repeat gets the same answer. The text comes back once, by the turn id. (Controller's ruling, the owner sees it in the pull request.) The button shows only after `applied`. Before it asks, the phone keeps the text and the turn id with the chat's draft, marked as "being taken back" and not shown in the field; it shows the text after the Mac's answer. Killed in between, it asks again; a message that is in the chat by then is dropped from the draft.
 
-**Stop.** The phone shows Stop only for a reply to its own message, as today (`TuneChatClient.swift:152–180`), and the hub refuses to stop a check-in (`tuneCancel`, `tune.go:644–677`). So during a check there is Send and no Stop. Stop on a running reply ends that reply; the waiting messages stay on the Mac and the next one starts. A plain Stop that lands on a taken message before its `started` event is a Take back of that message: the row goes by the same conditional delete, the child is stopped, the answer is the Take back's, and the message never runs again; if the owner row is already written, Stop ends the reply as today. (Controller's ruling, the owner sees it in the pull request.)
+**Stop.** The phone shows Stop only for a reply to its own message, as today (`TuneChatClient.swift:152–180`), and the hub refuses to stop a check-in (`tuneCancel`, `tune.go:644–677`). So during a check there is Send and no Stop. Stop on a running reply ends that reply; the waiting messages stay on the Mac and the next one starts. A plain Stop that lands on a taken message before its `started` event is a Take back of that message: the row goes by the same conditional delete, the child is stopped, the answer is the Take back's, and the message never runs again; if the owner row is already written, Stop ends the reply as today. (Controller's ruling, the owner sees it in the pull request.) The answer is `already: false` in both cases, so the phone then asks once more with `waiting: true`, and only `already: false` to that request returns the text.
 
 **The hand-over ends while a message waits.** The message does not run; its text goes back to the phone that sent it. What the code gives today:
 
@@ -856,6 +856,7 @@ A present `taken` tells the phone that this Mac takes messages: the phone then s
 **Limits of v1:**
 
 - Files of a message that was sent while the chat was busy do not come back with the text (a late failure, a Take back, a returned message); the line says to attach them again.
+- The Mac's record does not say that a message had files. When the phone no longer has its own kept copy of the message (after a reinstall, or when the copy cannot be read), the text comes back without the line about the files.
 - The Mac's chat does not show a waiting message until it runs.
 - A phone with an older app does not see a waiting message after a relaunch, and does not get the text of a late failure or a returned message back. The row stays on the Mac and shows after the app's update.
 - After the session is taken back the phone shows the workchat. So a returned text is seen again only after a new hand-over, and an answer that had started before is read on the Mac, or on the phone after a new hand-over.
@@ -875,6 +876,8 @@ A present `taken` tells the phone that this Mac takes messages: the phone then s
 | "The model you picked is not available now. Watchman answered with Auto." | `pick_dropped` is set on the message; with `read_only` too, both lines show |
 
 A message sent by another phone of the owner shows the same bubble and line; it has no "Take back" there.
+
+A message with files and no text shows a bubble with the word "Files". (Controller's ruling, the owner sees it in the pull request.)
 
 "Received" is derived, not stored. Its sources are the echo, the `applied` answer and the `taken` entry; the furthest one wins and the line never goes back to "Sending…". The phone drops its own copy in `chat_outgoing` only on `applied`: an echo alone proves receipt, not storage. The phone's bubble goes when the `taken` entry with its turn id, or the row, appears.
 
