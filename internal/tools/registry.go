@@ -214,6 +214,10 @@ type Binding struct {
 	// a card the owner approves is applied as the owner's, so a rule keyed on
 	// it must refuse the proposal, not only the run.
 	Unattended bool
+	// StartTurn is true for the check-in that starts a goal: it moves a clean
+	// group of tasks under the goal with no card (update_target, mayAdoptNow).
+	// Not persisted, like Unattended.
+	StartTurn bool
 	// BeforeEffect, set only by the automations executor for a run's call,
 	// runs in Apply right before an External tool's Execute, after the row
 	// is claimed executing: the run's begun record ships and the writer
@@ -1763,7 +1767,7 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	call.Binding.TerminalSessionID = live.TerminalSessionID
 	call.Binding.BeforeEffect = live.BeforeEffect
 	call.Binding.Fence = live.Fence
-	call.Binding.Unattended = live.Unattended
+	call.Binding.Unattended, call.Binding.StartTurn = live.Unattended, live.StartTurn
 	call.Binding.TurnRunning = live.TurnRunning
 	// Re-scope against the stored binding: a retried or late-applied workbench
 	// row — an automation run's included, its workbench resolved from the run —

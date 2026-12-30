@@ -58,6 +58,8 @@ const checkinToolRules = "This turn is the timer's, not the owner's: nobody aske
 	"- update_target: a task under this goal: its title, intent, priority, and status todo or blocked (with who unblocks it and the step), nothing else. " +
 	"To move, start, finish or dismiss it is its session's or the owner's.\n" +
 	"  A status the owner set stands, on the task and on the tasks above it: a call that would change it is refused, report it.\n" +
+	"  One target outside the goal may move: a group in tasks_elsewhere goes under it, with parent_id = the goal's target and no other field, at once or on a card. " +
+	"Do that before you add tasks: until the group moved or the owner declined its card, new tasks may be refused.\n" +
 	"- " + goalSetName + " and " + instructionSetName + " file a card the owner approves or rejects, whatever the owner's trust. " +
 	"The goal takes its new text, the whole list of criteria and the revision from the data (0 without a goal).\n" +
 	"Another tool may file a card too: its result says so. A check-in makes at most 10 changes, cards included.\n" +

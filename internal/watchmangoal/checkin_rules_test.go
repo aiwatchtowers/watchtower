@@ -56,8 +56,8 @@ func TestCheckinRules_PromiseOnlyWhatTheToolsDo(t *testing.T) {
 	assert.NotContains(t, watchmangoal.CheckinRerunToolRules, "refused", "no rule of the slot stops an owner's turn")
 	assert.Contains(t, watchmangoal.CheckinNoToolRules, "cannot change or propose anything")
 
-	// session_tree and target_id are fields of the data and of an argument.
-	allowed := append(checkinToolNames(t), "session_tree", "target_id")
+	// These are fields of the data and of an argument.
+	allowed := append(checkinToolNames(t), "session_tree", "target_id", "tasks_elsewhere", "parent_id")
 	for _, rules := range []string{watchmangoal.CheckinRules, watchmangoal.CheckinAskRules, watchmangoal.CheckinRerunAskRules,
 		watchmangoal.CheckinToolRules, watchmangoal.CheckinRerunToolRules, watchmangoal.CheckinNoToolRules} {
 		assert.NotContains(t, rules, "nothing changes by itself")

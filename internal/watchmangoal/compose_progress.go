@@ -57,6 +57,11 @@ func (data *goalData) addProgress(p Progress, working map[int64]bool, loc *time.
 	slices.SortStableFunc(data.Tasks, func(a, b taskData) int { return a.rank() - b.rank() })
 	data.TasksNotShown = max(0, len(data.Tasks)-maxChatTasks)
 	data.Tasks = data.Tasks[:len(data.Tasks)-data.TasksNotShown]
+	data.TasksElsewhere = make([]ElsewhereTarget, 0, len(p.Elsewhere))
+	for _, e := range p.Elsewhere {
+		e.Title = line(e.Title)
+		data.TasksElsewhere = append(data.TasksElsewhere, e)
+	}
 	data.TodayNotShown = max(0, len(p.Timeline)-maxChatToday)
 	for _, ev := range p.Timeline[:len(p.Timeline)-data.TodayNotShown] {
 		ev.At = ev.At.In(loc)

@@ -85,7 +85,7 @@ func checkGoalCreate(ctx context.Context, q db.Querier, b Binding, a createTarge
 			return err
 		}
 	}
-	return nil
+	return checkNoGroupWaits(ctx, q, b)
 }
 
 // underChatGoal puts every input with no parent under the chat's goal.
@@ -102,10 +102,19 @@ func underChatGoal(goal int64, inputs []db.WorkbenchTargetInput) {
 // nothing, no text names an owner's act, and nobody changed t since it was
 // read (column is its stored board column then, goalColumn). A check-in writes
 // few fields (checkinFields) and leaves the owner's last word on t's status and
-// block alone.
+// block alone. The one target from outside is a group of tasks that comes under
+// the goal (checkAdoption).
 func checkGoalUpdate(ctx context.Context, q db.Querier, b Binding, t *db.Target, column sql.NullInt64, a updateTargetArgs, move *columnMove) error {
 	if b.Surface != SurfaceWatchman {
 		return nil
+	}
+	if move, err := adopts(ctx, q, b, a); err != nil {
+		return err
+	} else if move {
+		return checkAdoption(ctx, q, b, t, column, a)
+	}
+	if err := checkNotAdopted(b, t, a); err != nil {
+		return err
 	}
 	texts := []string{a.Reason, a.Text, a.Intent}
 	if a.Blocked != nil {

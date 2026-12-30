@@ -436,6 +436,8 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 			}
 			return scopeImageIDs(d, a.TargetID, a.RemoveImageIDs)
 		},
+		NormalizeBound: normalizeAdoption,
+		AskFirst:       adoptionAsks,
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a updateTargetArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -555,6 +557,9 @@ func applyTargetUpdate(ctx context.Context, d *db.DB, store workbenchfiles.Store
 	var detached []string
 	err = d.WithTx(func(tx *sql.Tx) error {
 		if err := checkGoalUpdate(ctx, tx, b, t, column, a, move); err != nil {
+			return err
+		}
+		if err := checkAdoptsNow(ctx, tx, b, a); err != nil {
 			return err
 		}
 		var written bool

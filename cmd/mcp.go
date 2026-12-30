@@ -444,6 +444,7 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 			binding.AdmitTx = orchestrator.CheckinAdmit(binding.ConversationID, turn)
 			binding.CardOnly, binding.ReadGate = orchestrator.CheckinCardOnly(access), orchestrator.CheckinReadGate(access)
 			binding.Unattended = true
+			binding.StartTurn = startTurnMovesGroups(database, binding.ContextID)
 		}
 		surface, conversation := binding.Surface, binding.ConversationID
 		binding.TurnRunning = func() error {
@@ -456,6 +457,13 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return binding, nil
 }
+
+// startTurnMovesGroups reports whether a check-in of goal (its context id) is
+// the goal's start turn, which moves a clean group of tasks under the goal with
+// no card (tools.Binding.StartTurn). The start turn is Task 14 of the Watchman
+// manager plan: it supplies database.WatchmanStartPending for this id, an error
+// read as no. Until then every check-in files a card.
+func startTurnMovesGroups(_ *db.DB, _ string) bool { return false }
 
 // ownerTurnOrigin is the origin a checked owner turn writes with: the
 // access stored with its key (a phone turn's grants; a phone turn sent over
