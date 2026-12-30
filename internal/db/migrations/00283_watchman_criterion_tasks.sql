@@ -6,7 +6,8 @@
 -- uncheckable is the judge's second column beside the verdict: nothing the
 -- work leaves behind could settle the criterion. rewrite_card_rev is the goal
 -- revision a card with a new wording was filed for, 0 = none, so a check-in
--- files one card per criterion and revision. The tool runs without a card, as
+-- files one card per criterion and revision. plan_finished is the judge's
+-- answer to "is every task finished", as its last run found it. The tool runs without a card, as
 -- the goal chat's other writes do (00234); an owner's earlier row is kept (OR
 -- IGNORE).
 CREATE TABLE watchman_criterion_tasks (
@@ -18,6 +19,7 @@ CREATE INDEX idx_watchman_criterion_tasks_target ON watchman_criterion_tasks(tar
 
 ALTER TABLE watchman_criteria ADD COLUMN uncheckable INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE watchman_criteria ADD COLUMN rewrite_card_rev INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE watchman_goals ADD COLUMN plan_finished INTEGER NOT NULL DEFAULT 0;
 
 INSERT OR IGNORE INTO tool_trust (tool, surface, trust) VALUES
     ('watchman_criterion_tasks', 'watchman', 'execute');
@@ -25,6 +27,7 @@ INSERT OR IGNORE INTO tool_trust (tool, surface, trust) VALUES
 -- +goose Down
 DELETE FROM tool_trust WHERE surface = 'watchman' AND trust = 'execute' AND tool = 'watchman_criterion_tasks';
 
+ALTER TABLE watchman_goals DROP COLUMN plan_finished;
 ALTER TABLE watchman_criteria DROP COLUMN rewrite_card_rev;
 ALTER TABLE watchman_criteria DROP COLUMN uncheckable;
 

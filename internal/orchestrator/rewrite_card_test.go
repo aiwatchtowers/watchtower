@@ -89,6 +89,23 @@ func TestRewriteCard_OwnersCardCounts(t *testing.T) {
 	fx.refused(t, "watchman_goal_set", fx.rewrite(1, "tests pass", "the survey is answered"), again)
 }
 
+// An owner's card that is being applied counts as well; one whose approval
+// failed changed nothing, so a check-in may propose a text again.
+func TestRewriteCard_OwnersApprovedCardCounts(t *testing.T) {
+	const goalSet = "watchman_goal_set"
+	fx := rewriteFx(t)
+	exec(t, fx.d, `UPDATE tool_trust SET trust = 'ask' WHERE tool = ?`, goalSet)
+	rc := fx.ownerRewrite(t, fx.rewrite(1, "tests pass", "the survey is sent"))
+	for _, status := range []string{"approved", "executing"} {
+		exec(t, fx.d, `UPDATE agent_actions SET status = ? WHERE id = ?`, status, rc.ActionID)
+		fx.refused(t, goalSet, fx.rewrite(1, "tests pass", "the survey is answered"), "was proposed at this revision already")
+	}
+	exec(t, fx.d, `UPDATE agent_actions SET status = 'failed' WHERE id = ?`, rc.ActionID)
+	got, err := fx.propose(context.Background(), goalSet, fx.rewrite(1, "tests pass", "the survey is answered"))
+	require.NoError(t, err)
+	assert.Equal(t, "pending", got.Status)
+}
+
 // ownerRewrite is a goal rewrite in the owner's own turn.
 func (fx *checkinFx) ownerRewrite(t *testing.T, args map[string]any) tools.Receipt {
 	t.Helper()

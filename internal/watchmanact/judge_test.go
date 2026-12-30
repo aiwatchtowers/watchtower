@@ -753,12 +753,40 @@ func TestProgress_HeldOnlyByARewrite(t *testing.T) {
 	assert.False(t, held())
 }
 
+// "Every task is merged" is the judge's own rule: with auto-merge off a
+// reviewed PR finishes its task, and in the umbrella mode it does not.
+func TestProgress_HeldByARewriteFollowsTheMergeMode(t *testing.T) {
+	for mode, want := range map[string]bool{"off": true, "umbrella": false} {
+		t.Run(mode, func(t *testing.T) {
+			e := newJudgeEnv(t)
+			if mode != "off" {
+				e.autoMerge(mode)
+			}
+			task := e.task("in_review")
+			e.exec(`UPDATE targets SET branch = 'task/export' WHERE id = ?`, task)
+			e.gh.pr = openPR("h1")
+			e.round("h1", "sent", "approved")
+			held := func() bool {
+				p, err := watchmangoal.LoadProgressOf(context.Background(), e.db, watchmangoal.ProgressKey{Workbench: e.wb, Target: e.target}, e.clock, nil)
+				e.must(err)
+				return p.HeldByRewrite
+			}
+			e.setDue(e.clock)
+			e.says(e.mark(0, "met", "seen", ev{Kind: "commit", Ref: e.commit[:10]}), e.uncheckable(1, "open"))
+			e.must(e.pass())
+			assert.Equal(t, want, held())
+			e.exec(`UPDATE targets SET status = 'in_progress' WHERE id = ?`, task)
+			assert.False(t, held(), "work goes on; the judge has not run yet")
+		})
+	}
+}
+
 // TestWATCHMAN07_OnlyJudgeWritesVerdicts pins WATCHMAN-07: judge.go is the
-// only code that writes a criterion's verdict; the owner's edit
+// only code that writes a criterion's verdict or its uncheckable mark; the owner's edit
 // (watchmangoal.Set) only resets one to open.
 func TestWATCHMAN07_OnlyJudgeWritesVerdicts(t *testing.T) {
 	write := regexp.MustCompile(`(?is)(UPDATE\s+(OR\s+\w+\s+)?|INSERT\s+(OR\s+\w+\s+)?INTO\s+|REPLACE\s+INTO\s+)["\x60]?watchman_criteri(a|on_events)\b[^;\x60]*`)
-	judged := regexp.MustCompile(`(?i)\bverdict\b`)
+	judged := regexp.MustCompile(`(?i)\b(verdict|uncheckable)\b`)
 	writers := map[string]int{}
 	for _, root := range []string{"../../internal", "../../cmd"} {
 		require.NoError(t, filepath.WalkDir(root, func(path string, e os.DirEntry, err error) error {

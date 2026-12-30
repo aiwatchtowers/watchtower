@@ -171,7 +171,7 @@ type criterionData struct {
 	Tasks       []int64 `json:"tasks"`
 	Uncheckable bool    `json:"uncheckable,omitempty"`
 	// RewriteProposed: a card with another text for it was filed at this
-	// revision (MarkRewriteCardTx).
+	// revision (rewriteProposed).
 	RewriteProposed bool `json:"rewrite_proposed,omitempty"`
 }
 
@@ -476,13 +476,17 @@ func loadData(ctx context.Context, tx *sql.Tx, target int64, now time.Time) (goa
 	if err != nil {
 		return goalData{}, err
 	}
+	proposed, err := rewriteProposed(ctx, tx, g, 0)
+	if err != nil {
+		return goalData{}, err
+	}
 	for _, c := range g.Criteria {
 		tasks := links[c.ID]
 		if tasks == nil {
 			tasks = []int64{}
 		}
 		data.Criteria = append(data.Criteria, criterionData{Position: c.Pos + 1, Text: c.Text, Verdict: c.Verdict, Why: c.Why, Tasks: tasks,
-			Uncheckable: c.Uncheckable, RewriteProposed: c.Uncheckable && c.rewriteCardRev == g.Revision})
+			Uncheckable: c.Uncheckable, RewriteProposed: proposed[c.ID]})
 	}
 	sessions, err := db.WatchmanGoalSessionsTx(tx, target)
 	if err != nil {

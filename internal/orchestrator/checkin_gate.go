@@ -90,50 +90,25 @@ func CheckinAdmit(conversationID int64, turnID string) func(tx *sql.Tx, id int64
 		if err := checkinLimits(rows, id, tool, args); err != nil {
 			return err
 		}
-		return admitRewriteCard(tx, conversationID, id, tool, args)
+		return admitRewriteCard(tx, id, tool, args)
 	}
 }
 
 // admitRewriteCard holds a goal rewrite's row (id) to one card per criterion
-// and revision (watchmangoal.MarkRewriteCardTx). An owner turn's card is not
-// marked when it is filed: the cards of the chat are marked here first, so one
-// the owner has or declined counts too. A start turn's rewrite is no card.
-func admitRewriteCard(tx *sql.Tx, conversationID, id int64, tool string, args json.RawMessage) error {
+// and revision (watchmangoal.MarkRewriteCardTx). A start turn's rewrite is no
+// card.
+func admitRewriteCard(tx *sql.Tx, id int64, tool string, args json.RawMessage) error {
 	if tool != goalSetTool {
 		return nil
 	}
-	rows, err := tx.Query(`SELECT id, args_json FROM agent_actions WHERE conversation_id = ? AND tool = ? AND status IN ('pending', 'rejected')`,
-		conversationID, goalSetTool)
-	if err != nil {
-		return fmt.Errorf("reading the goal's cards: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	card := false
-	var before []json.RawMessage
-	for rows.Next() {
-		var r db.AgentAction
-		if err := rows.Scan(&r.ID, &r.ArgsJSON); err != nil {
-			return fmt.Errorf("reading the goal's cards: %w", err)
-		}
-		if r.ID == id {
-			card = true
-			continue
-		}
-		before = append(before, json.RawMessage(r.ArgsJSON))
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("reading the goal's cards: %w", err)
+	var card bool
+	if err := tx.QueryRow(`SELECT status = 'pending' FROM agent_actions WHERE id = ?`, id).Scan(&card); err != nil {
+		return fmt.Errorf("reading the goal's card: %w", err)
 	}
 	if !card {
 		return nil
 	}
-	_ = rows.Close()
-	for _, a := range before {
-		if err := watchmangoal.MarkRewriteCardTx(context.Background(), tx, a, false); err != nil {
-			return err //nolint:wrapcheck // names the goal
-		}
-	}
-	return watchmangoal.MarkRewriteCardTx(context.Background(), tx, args, true) //nolint:wrapcheck // names the goal
+	return watchmangoal.MarkRewriteCardTx(context.Background(), tx, id, args) //nolint:wrapcheck // names the goal
 }
 
 // checkinLimits holds a write to the turn's rows: ErrCheckinBudget once it has

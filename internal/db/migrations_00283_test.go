@@ -33,18 +33,20 @@ func TestMigration00283_WatchmanCriterionTasks(t *testing.T) {
 			return n
 		}
 		// The table, the columns, and the index a target's delete looks up.
-		shape := func() [3]int {
-			return [3]int{
+		shape := func() [4]int {
+			return [4]int{
 				count(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'watchman_criterion_tasks'`),
 				count(`SELECT COUNT(*) FROM pragma_table_info('watchman_criteria') WHERE name IN ('uncheckable', 'rewrite_card_rev')`),
 				count(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_watchman_criterion_tasks_target'`),
+				count(`SELECT COUNT(*) FROM pragma_table_info('watchman_goals') WHERE name = 'plan_finished'`),
 			}
 		}
 
 		applyNextMigration(t, raw)
 		assert.Equal(t, tc.up, trust())
-		assert.Equal(t, [3]int{1, 2, 1}, shape())
+		assert.Equal(t, [4]int{1, 2, 1, 1}, shape())
 		assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_criteria WHERE verdict = 'met' AND uncheckable = 0 AND rewrite_card_rev = 0`))
+		assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_goals WHERE plan_finished = 0`))
 		links := `SELECT COUNT(*) FROM watchman_criterion_tasks`
 		tcExec(t, raw, `INSERT INTO watchman_criterion_tasks (criterion_id, target_id) VALUES (1, 2), (1, 3)`)
 		tcExec(t, raw, `DELETE FROM targets WHERE id = 2`)
@@ -56,7 +58,7 @@ func TestMigration00283_WatchmanCriterionTasks(t *testing.T) {
 
 		require.NoError(t, gooseDown(raw, "migrations"))
 		assert.Equal(t, tc.down, trust())
-		assert.Equal(t, [3]int{0, 0, 0}, shape())
+		assert.Equal(t, [4]int{}, shape())
 		assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_criteria WHERE id = 1 AND verdict = 'met'`))
 	}
 }

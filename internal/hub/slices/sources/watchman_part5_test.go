@@ -95,7 +95,9 @@ func TestWatchmanProgressSlice_CarriesPart5Fields(t *testing.T) {
 	r.changed("watchman_criteria", func() {
 		exec(t, r.d, `UPDATE watchman_criteria SET uncheckable = 1, judged_at = '2099-01-01T00:00:00Z' WHERE id = ?`, criterion)
 	})
-	r.changed("watchman_goals", func() { exec(t, r.d, `UPDATE watchman_goals SET judge_due_at = NULL WHERE target_id = ?`, r.target) })
+	r.changed("watchman_goals", func() {
+		exec(t, r.d, `UPDATE watchman_goals SET judge_due_at = NULL, plan_finished = 1 WHERE target_id = ?`, r.target)
+	})
 	assert.Equal(t, []watchmanCriterionProgress{{ID: criterion, Tasks: 1, Merged: 1, WaitsFor: []int64{}, Uncheckable: true, JudgedAfterMerge: true}},
 		r.record().Progress.Criteria)
 	assert.True(t, r.record().Progress.HeldByRewrite)

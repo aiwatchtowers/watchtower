@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,6 +70,10 @@ func criterionTasksTool() *tools.Tool {
 func cleanCriterionTasks(in *criterionTasksInput) error {
 	if in.Criterion < 1 {
 		return errors.New("criterion is a position counted from 1")
+	}
+	// null and a list left out are a mistake of the call, not the wish to clear.
+	if in.TargetIDs == nil {
+		return errors.New("target_ids is missing: give the whole list, [] to remove it")
 	}
 	ids := []int64{}
 	for _, id := range in.TargetIDs {
@@ -223,19 +228,19 @@ func (s snapshot) criterionProgress(ctx context.Context, p *Progress) error {
 	if err != nil {
 		return err
 	}
-	rows, err := s.tx.QueryContext(ctx, `SELECT c.id, c.verdict, c.uncheckable, c.judged_at, g.judge_due_at IS NOT NULL
+	rows, err := s.tx.QueryContext(ctx, `SELECT c.id, c.verdict, c.uncheckable, c.judged_at, g.judge_due_at IS NOT NULL, g.plan_finished
 		FROM watchman_criteria c JOIN watchman_goals g ON g.target_id = c.target_id WHERE c.target_id = ? ORDER BY c.pos`, s.root)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
-	uncheckable, unmet := 0, 0
+	uncheckable, unmet, finished := 0, 0, false
 	for rows.Next() {
 		c := CriterionProgress{WaitsFor: []int64{}}
 		var verdict string
 		var judged sql.NullString
-		var due bool
-		if err := rows.Scan(&c.ID, &verdict, &c.Uncheckable, &judged, &due); err != nil {
+		var due, planFinished bool
+		if err := rows.Scan(&c.ID, &verdict, &c.Uncheckable, &judged, &due, &planFinished); err != nil {
 			return err
 		}
 		judgedAt, err := optionalTime(judged)
@@ -265,55 +270,158 @@ func (s snapshot) criterionProgress(ctx context.Context, p *Progress) error {
 			unmet++
 		}
 		p.Criteria = append(p.Criteria, c)
+		finished = planFinished && !due
 	}
 	p.Total = len(p.Criteria)
-	p.HeldByRewrite = p.Tasks > 0 && p.Merged == p.Tasks && uncheckable > 0 && unmet == 0
+	// Whether the plan is finished is the judge's answer (plan_finished): it
+	// goes by the merge mode and reads GitHub, which no progress read may do. A
+	// task that went back to work since then is seen here.
+	atWork := slices.ContainsFunc(p.Items, func(it TaskProgress) bool { return it.Blocked || (it.Stage != "merged" && it.Stage != "review") })
+	p.HeldByRewrite = p.Tasks > 0 && finished && !atWork && uncheckable > 0 && unmet == 0
 	return rows.Err()
 }
 
-// MarkRewriteCardTx records, in the transaction that files the card of a goal
-// rewrite (args), which criteria the judge cannot check it gives another text:
-// args of another revision mark nothing. With refuse a second card at that
-// revision for the same criterion is refused, whatever became of the first, so
-// a rerun or a declined card files no more; an edit makes a new revision, which
-// may get one. The judge never writes rewrite_card_rev.
-func MarkRewriteCardTx(ctx context.Context, tx *sql.Tx, args json.RawMessage, refuse bool) error {
+// rewords says that a goal rewrite with these criteria drops text, or gives it
+// another wording.
+func rewords(criteria []string, text string) bool {
+	return !slices.ContainsFunc(criteria, func(c string) bool { return strings.TrimSpace(c) == text })
+}
+
+// rewriteProposed is which criteria of g the judge cannot check have a
+// proposed new text at g's revision, by id. Such a proposal is a card a
+// check-in filed (rewrite_card_rev), whatever became of it, or a goal card of
+// the owner's own turns in the goal's chat, which carries no mark: one that can
+// still be applied, or was declined. An owner's card that failed changed
+// nothing and does not count. The row except (0 = none) is left out.
+func rewriteProposed(ctx context.Context, tx *sql.Tx, g Goal, except int64) (map[int64]bool, error) {
+	proposed := map[int64]bool{}
+	var open []Criterion
+	for _, c := range g.Criteria {
+		switch {
+		case !c.Uncheckable:
+		case c.rewriteCardRev == g.Revision:
+			proposed[c.ID] = true
+		default:
+			open = append(open, c)
+		}
+	}
+	if len(open) == 0 {
+		return proposed, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT a.args_json FROM chat_conversations c JOIN agent_actions a ON a.conversation_id = c.id
+		WHERE c.context_type = ? AND c.context_id = ? AND a.tool = ? AND a.id <> ? AND a.status IN ('pending', 'approved', 'executing', 'rejected')`,
+		db.WatchmanGoalContextType, strconv.FormatInt(g.TargetID, 10), goalSetName, except)
+	if err != nil {
+		return nil, fmt.Errorf("reading the goal cards of target %d: %w", g.TargetID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, fmt.Errorf("reading the goal cards of target %d: %w", g.TargetID, err)
+		}
+		var in goalSetInput
+		if json.Unmarshal([]byte(raw), &in) != nil || in.TargetID != g.TargetID || in.Revision != g.Revision {
+			continue // args that do not decode can change no text
+		}
+		for _, c := range open {
+			if rewords(in.Criteria, c.Text) {
+				proposed[c.ID] = true
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the goal cards of target %d: %w", g.TargetID, err)
+	}
+	return proposed, nil
+}
+
+// MarkRewriteCardTx records, in the transaction that files a check-in's card of
+// a goal rewrite (row action, with args), which criteria the judge cannot check
+// it gives another text: args of another revision mark nothing. A second
+// proposal at that revision for the same criterion is refused
+// (rewriteProposed), so a rerun or a declined card files no more; an edit makes
+// a new revision, which may get one. The judge never writes rewrite_card_rev.
+func MarkRewriteCardTx(ctx context.Context, tx *sql.Tx, action int64, args json.RawMessage) error {
 	var in goalSetInput
 	if err := json.Unmarshal(args, &in); err != nil {
 		return &tools.ValidationError{Msg: err.Error()}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT c.id, c.text, c.rewrite_card_rev FROM watchman_criteria c
-		JOIN watchman_goals g ON g.target_id = c.target_id WHERE c.target_id = ? AND g.revision = ? AND c.uncheckable = 1 ORDER BY c.pos`,
-		in.TargetID, in.Revision)
-	if err != nil {
-		return fmt.Errorf("reading the criteria of target %d: %w", in.TargetID, err)
+	g, err := GetTx(ctx, tx, in.TargetID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
 	}
-	defer func() { _ = rows.Close() }()
-	var reworded []int64
-	for rows.Next() {
-		var id int64
-		var text string
-		var rev int
-		if err := rows.Scan(&id, &text, &rev); err != nil {
-			return fmt.Errorf("reading the criteria of target %d: %w", in.TargetID, err)
-		}
-		if slices.ContainsFunc(in.Criteria, func(c string) bool { return strings.TrimSpace(c) == text }) {
+	if err != nil {
+		return err
+	}
+	if in.Revision != g.Revision {
+		return nil
+	}
+	proposed, err := rewriteProposed(ctx, tx, g, action)
+	if err != nil {
+		return err
+	}
+	for _, c := range g.Criteria {
+		if !c.Uncheckable || !rewords(in.Criteria, c.Text) {
 			continue
 		}
-		if refuse && rev == in.Revision {
+		if proposed[c.ID] {
 			return &tools.ValidationError{Msg: fmt.Sprintf("a new text for %q was proposed at this revision already: "+
-				"keep it as it is and report that it needs the owner", line(text))}
+				"keep it as it is and report that it needs the owner", line(c.Text))}
 		}
-		reworded = append(reworded, id)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("reading the criteria of target %d: %w", in.TargetID, err)
-	}
-	_ = rows.Close()
-	for _, id := range reworded {
-		if _, err := tx.ExecContext(ctx, `UPDATE watchman_criteria SET rewrite_card_rev = ? WHERE id = ?`, in.Revision, id); err != nil {
-			return fmt.Errorf("marking the rewrite of criterion %d: %w", id, err)
+		if _, err := tx.ExecContext(ctx, `UPDATE watchman_criteria SET rewrite_card_rev = ? WHERE id = ?`, g.Revision, c.ID); err != nil {
+			return fmt.Errorf("marking the rewrite of criterion %d: %w", c.ID, err)
 		}
 	}
 	return nil
+}
+
+// maxRewriteTries is how many check-ins may run to propose a new text for a
+// criterion the judge cannot check: a turn that cannot file the card (no tools,
+// a spent budget) would else run at every slot, with nothing new to read.
+const maxRewriteTries = 3
+
+// RewriteCardMissing says that target's goal has a criterion the judge cannot
+// check with no proposed new text (rewriteProposed), and that a check-in may
+// still try: fewer than maxRewriteTries slots of the goal's chat had a turn
+// since the criterion was judged or the goal was edited last. The count is of
+// the chat's trigger rows, so it survives a restart.
+func RewriteCardMissing(ctx context.Context, d *db.DB, target int64) (bool, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, fmt.Errorf("reading the goal of target %d: %w", target, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	g, err := GetTx(ctx, tx, target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	proposed, err := rewriteProposed(ctx, tx, g, 0)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range g.Criteria {
+		if !c.Uncheckable || proposed[c.ID] {
+			continue
+		}
+		since := g.UpdatedAt
+		if c.JudgedAt != nil && c.JudgedAt.After(since) {
+			since = *c.JudgedAt
+		}
+		var tries int
+		// A key ends in its slot's time, so keys sort by time; ';' follows ':'.
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_conversations c JOIN chat_messages m ON m.conversation_id = c.id
+			WHERE c.context_type = ? AND c.context_id = ? AND m.client_key >= ? AND m.client_key < ?`,
+			db.WatchmanGoalContextType, strconv.FormatInt(target, 10), db.CheckinTriggerKey(target, since),
+			fmt.Sprintf("%s%d;", db.CheckinTriggerKeyPrefix, target)).Scan(&tries); err != nil {
+			return false, fmt.Errorf("counting the check-ins of target %d: %w", target, err)
+		}
+		if tries < maxRewriteTries {
+			return true, nil
+		}
+	}
+	return false, nil
 }

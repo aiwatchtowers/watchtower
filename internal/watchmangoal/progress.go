@@ -107,9 +107,10 @@ type Progress struct {
 	RootNow string `json:"root_now"`
 	// Criteria is one entry per criterion, in the goal's order.
 	Criteria []CriterionProgress `json:"criteria"`
-	// HeldByRewrite: every task is merged and every criterion is met but the
-	// ones nothing can settle, so only a new text for them lets the goal be
-	// reached.
+	// HeldByRewrite: the judge's last run found the plan finished (by the
+	// merge mode: with auto-merge off a reviewed PR is enough), no run is due,
+	// and every criterion is met but the ones nothing can settle, so only a
+	// new text for them lets the goal be reached.
 	HeldByRewrite bool `json:"held_by_rewrite"`
 }
 

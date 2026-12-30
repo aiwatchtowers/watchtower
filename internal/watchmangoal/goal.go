@@ -45,8 +45,8 @@ type Criterion struct {
 	// Uncheckable: the judge found that nothing could settle the text, so the
 	// verdict stays open until it is reworded or removed.
 	Uncheckable bool `json:"uncheckable"`
-	// rewriteCardRev is the revision the last card with another text for it was
-	// filed at, 0 without one (MarkRewriteCardTx).
+	// rewriteCardRev is the revision a check-in's last card with another text
+	// for it was filed at, 0 without one (MarkRewriteCardTx).
 	rewriteCardRev int
 }
 

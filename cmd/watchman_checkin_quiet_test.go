@@ -206,6 +206,75 @@ func (f *digestFixture) extraTurnThenQuiet(t *testing.T) {
 	assert.Zero(t, calls)
 }
 
+// uncheckable gives the goal a criterion the judge could not check, judged
+// before the claimed slot.
+func (f *digestFixture) uncheckable(t *testing.T) {
+	t.Helper()
+	_, err := f.d.Exec(`INSERT INTO watchman_criteria (target_id, pos, text, uncheckable, judged_at) VALUES (?, 0, 'users are happy', 1, ?)`,
+		f.goal, f.claim.Slot.Add(-time.Minute).Format(time.RFC3339))
+	require.NoError(t, err)
+}
+
+// digestNow stores what the claimed slot reads now as the last report's.
+func (f *digestFixture) digestNow(t *testing.T) {
+	t.Helper()
+	require.NoError(t, f.d.SetWatchmanCheckinDigest(context.Background(), f.claim, f.digest(t)))
+}
+
+// A report that filed no card for a criterion nothing can settle is followed
+// by two more tries on an unchanged digest, then by quiet slots; the tries are
+// counted from the chat's rows, so a restart does not start them again. A new
+// judge run does.
+func TestRunCheckin_MissedRewriteCardIsTriedAgain(t *testing.T) {
+	f := newDigestFixture(t)
+	f.uncheckable(t)
+	f.reported(t)
+	first := f.stored(t)
+	f.reported(t)
+	f.reported(t)
+	require.Equal(t, first, f.stored(t), "nothing changed in between")
+	res, calls := f.slot(t)
+	assert.Equal(t, daemon.CheckinQuiet, res.Outcome)
+	assert.Zero(t, calls)
+
+	_, err := f.d.Exec(`UPDATE watchman_criteria SET judged_at = ? WHERE target_id = ?`, f.claim.Slot.Format(time.RFC3339), f.goal)
+	require.NoError(t, err)
+	f.digestNow(t)
+	res, calls = f.slot(t)
+	assert.Equal(t, daemon.CheckinDone, res.Outcome)
+	assert.Equal(t, 1, calls)
+}
+
+// A card at the goal's revision ends the tries, whoever filed it and also when
+// the owner declined it.
+func TestRunCheckin_RewriteCardKeepsTheNextSlotQuiet(t *testing.T) {
+	for name, file := range map[string]func(t *testing.T, f *digestFixture){
+		"a check-in's card": func(t *testing.T, f *digestFixture) {
+			_, err := f.d.Exec(`UPDATE watchman_criteria SET rewrite_card_rev = 1 WHERE target_id = ?`, f.goal)
+			require.NoError(t, err)
+		},
+		"the owner's card, declined": func(t *testing.T, f *digestFixture) {
+			conv, ok := f.goalChat(t)
+			require.True(t, ok)
+			_, err := f.d.Exec(`INSERT INTO agent_actions (conversation_id, turn_id, tool, args_json, status, surface)
+				VALUES (?, 't2', 'watchman_goal_set', ?, 'rejected', 'watchman')`, conv,
+				fmt.Sprintf(`{"target_id":%d,"goal":"g","criteria":["the survey is sent"],"revision":1,"reason":"r"}`, f.goal))
+			require.NoError(t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDigestFixture(t)
+			f.uncheckable(t)
+			f.reported(t)
+			file(t, f)
+			f.digestNow(t)
+			res, calls := f.slot(t)
+			assert.Equal(t, daemon.CheckinQuiet, res.Outcome)
+			assert.Zero(t, calls)
+		})
+	}
+}
+
 // The child applies an action and dies before its reply: the action stays, and
 // the slot runs again.
 func TestRunCheckin_EmptyReplyStoresNoDigest(t *testing.T) {

@@ -339,9 +339,10 @@ func (r *judgeRun) settle(ctx context.Context, marks map[int64]judgeMark, plan p
 	}
 	reached := false
 	err := r.DB.WithTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE watchman_goals SET judge_failures = 0, judged_at = ?1,
+		res, err := tx.Exec(`UPDATE watchman_goals SET judge_failures = 0, judged_at = ?1, plan_finished = ?5,
 				judge_due_at = CASE WHEN judge_due_at = ?2 THEN NULL ELSE judge_due_at END
-			WHERE target_id = ?3 AND revision = ?4 AND reached_at IS NULL`, judgeStamp(r.started), r.claim, r.goal.TargetID, r.goal.Revision)
+			WHERE target_id = ?3 AND revision = ?4 AND reached_at IS NULL`, judgeStamp(r.started), r.claim, r.goal.TargetID, r.goal.Revision,
+			plan.finished)
 		if err != nil {
 			return fmt.Errorf("writing the run: %w", err)
 		}

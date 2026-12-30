@@ -18,7 +18,7 @@ import (
 )
 
 func linkArgs(criterion, revision int, targets ...int64) map[string]any {
-	return map[string]any{"criterion": criterion, "revision": revision, "target_ids": targets, "reason": "it delivers it"}
+	return map[string]any{"criterion": criterion, "revision": revision, "target_ids": append([]int64{}, targets...), "reason": "it delivers it"}
 }
 
 // links are the stored targets of a criterion, by id.
@@ -92,6 +92,15 @@ func TestCriterionTasks_ReplaceAndScope(t *testing.T) {
 	}
 	assert.Equal(t, rows, count(t, e.d, `SELECT COUNT(*) FROM agent_actions`), "a refusal leaves no row")
 	assert.Equal(t, []int64{c}, links(t, e.d, first))
+
+	for name, args := range map[string]map[string]any{
+		"null":     {"criterion": 1, "revision": 2, "target_ids": nil, "reason": "x"},
+		"left out": {"criterion": 1, "revision": 2, "reason": "x"},
+	} {
+		_, err := e.try(t, criterionTasksName, args)
+		require.ErrorContains(t, err, "target_ids", name)
+		assert.Equal(t, []int64{c}, links(t, e.d, first), name)
+	}
 
 	e.acted(t, criterionTasksName, linkArgs(1, 2))
 	assert.Empty(t, links(t, e.d, first), "an empty list clears")
@@ -239,6 +248,7 @@ func TestProgress_HeldByRewriteNeedsAllTheRest(t *testing.T) {
 	held := func() bool { return progress(t, d, wb, s, testNow).HeldByRewrite }
 	judge(t, d, g.Criteria[0].ID, "met")
 	assert.False(t, held(), "open, and still checkable")
+	exec(t, d, `UPDATE watchman_goals SET judge_due_at = NULL, plan_finished = 1 WHERE target_id = ?`, root) // as the judge's run ends
 	exec(t, d, `UPDATE watchman_criteria SET uncheckable = 1 WHERE id = ?`, g.Criteria[1].ID)
 	assert.True(t, held())
 	assert.True(t, progress(t, d, wb, s, testNow).Criteria[1].Uncheckable)
@@ -249,6 +259,13 @@ func TestProgress_HeldByRewriteNeedsAllTheRest(t *testing.T) {
 	assert.False(t, held(), "a task is not merged")
 	exec(t, d, `UPDATE targets SET status = 'dismissed' WHERE id = ?`, a)
 	assert.False(t, held(), "no task at all: nothing is merged")
+
+	exec(t, d, `UPDATE targets SET status = 'done' WHERE id = ?`, a)
+	require.True(t, held())
+	exec(t, d, `UPDATE watchman_goals SET judge_due_at = '2026-12-10T08:00:00Z' WHERE target_id = ?`, root)
+	assert.False(t, held(), "a run of the judge is due")
+	exec(t, d, `UPDATE watchman_goals SET judge_due_at = NULL, plan_finished = 0 WHERE target_id = ?`, root)
+	assert.False(t, held(), "the judge found the plan open")
 }
 
 // As many statements for 12 criteria of 30 tasks as for one of one.
@@ -322,8 +339,41 @@ func TestWatchmanCompose_CriteriaKnowTheirTasks(t *testing.T) {
 	assert.False(t, data.Criteria[1].RewriteProposed, "a new revision may get a new card")
 }
 
+// A card the owner's own turn filed is not marked on the criterion; the data
+// knows it by its row, while it can still change the text or was declined.
+func TestWatchmanCompose_OwnersRewriteCardIsProposed(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	g := mustSet(t, d, target, 0, "tests pass", "users are happy")
+	exec(t, d, `UPDATE watchman_criteria SET uncheckable = 1 WHERE id = ?`, g.Criteria[1].ID)
+	conv := goalChat(t, d, target)
+	card := func(revision int, status string, criteria ...string) {
+		raw, err := json.Marshal(goalSetInput{TargetID: target, Goal: "ship it", Criteria: criteria, Revision: revision})
+		require.NoError(t, err)
+		exec(t, d, `DELETE FROM agent_actions`)
+		exec(t, d, `INSERT INTO agent_actions (tool, args_json, surface, conversation_id, status) VALUES (?, ?, ?, ?, ?)`,
+			goalSetName, string(raw), ChatSurface, conv, status)
+	}
+	proposed := func() bool {
+		_, _, data := composed(t, d, conv, "t1", "Hi", true)
+		return data.Criteria[1].RewriteProposed
+	}
+	assert.False(t, proposed())
+	for status, want := range map[string]bool{"pending": true, "approved": true, "executing": true, "rejected": true, "failed": false} {
+		card(1, status, "tests pass", "the survey is sent")
+		assert.Equal(t, want, proposed(), status)
+	}
+	card(1, "pending", "tests pass", "users are happy", "docs written")
+	assert.False(t, proposed(), "the card keeps the text")
+	card(0, "pending", "tests pass", "the survey is sent")
+	assert.False(t, proposed(), "a card of another revision")
+}
+
 func TestStartTurnRules_NameTheTasksOfEachCriterion(t *testing.T) {
 	assert.Contains(t, StartTurnRules, "For each criterion name the tasks that deliver it")
 	assert.Contains(t, StartTurnRules, criterionTasksName)
 	assert.Contains(t, StartTurnRules, "names one deliverable and can be shown by a commit, a test, a file, a review or a task")
+	assert.NotContains(t, StartTurnRules, "one that no task delivers gets a task first")
+	assert.Contains(t, StartTurnRules, "create a task only for work that is still missing")
+	assert.Contains(t, StartTurnRules, "with nothing left to do keeps an empty list")
 }

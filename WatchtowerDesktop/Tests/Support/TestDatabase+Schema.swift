@@ -3081,7 +3081,7 @@ CREATE TABLE IF NOT EXISTS "watchman_goals" (
     start_done_at   TEXT NOT NULL DEFAULT '',
     start_wrote_at  TEXT NOT NULL DEFAULT '',
     start_tasks_state TEXT NOT NULL DEFAULT '' CHECK (start_tasks_state IN ('','reminded','closed'))
-);
+, plan_finished INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS "watchman_criterion_events" (
     id           INTEGER PRIMARY KEY,
     target_id    INTEGER NOT NULL,

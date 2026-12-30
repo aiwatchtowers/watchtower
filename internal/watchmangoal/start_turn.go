@@ -28,7 +28,8 @@ const StartTurnRules = startTurnIntro + "Do this once, in this order:\n" +
 	"a file, a review or a task. Keep what the owner asked for: the session's words may make it exact, never smaller. " +
 	"A goal that already says it stays as it is.\n" +
 	"3. For each criterion name the tasks that deliver it with " + criterionTasksName + ", one call per criterion, with the revision of the goal " +
-	"as it is after step 2. A criterion whose tasks list is right already needs no call; one that no task delivers gets a task first.\n" +
+	"as it is after step 2. A criterion whose tasks list is right already needs no call; create a task only for work that is still missing. " +
+	"A criterion with nothing left to do keeps an empty list.\n" +
 	"4. In the reply say what changed: the old and the new goal, the criteria added, reworded and dropped, and the tasks you created. " +
 	"This part may take more than 8 lines. The owner restores the old goal by asking for it in this chat. " +
 	"When you changed nothing, say so in one line."
