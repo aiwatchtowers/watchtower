@@ -69,6 +69,8 @@ final class ChatTakenMessages {
     @ObservationIgnored private var inFlight: Set<String> = []
     /// The Mac refused these for good this run: not asked again unasked.
     @ObservationIgnored private var settled: Set<String> = []
+    /// Turns whose Mac row a Stop's plain cancel deleted while their Take back was out.
+    @ObservationIgnored private var deletedByStop: Set<String> = []
     @ObservationIgnored private var unsaved: Set<String> = []
     @ObservationIgnored private var isStepping = false
     /// The chat of each session, for the session screen (which starts no chat).
@@ -327,14 +329,34 @@ final class ChatTakenMessages {
         return await ask(turnID, stops: stops)
     }
 
-    /// A plain cancel beside the Take back on its way, so a Stop is not lost. It gives no text back.
+    /// A plain cancel beside the Take back on its way, so a Stop is not lost. It gives no text back itself.
     private func stopBeside(_ turnID: String, conversation: Int64) async -> TakeBackEnd {
         guard let center else { return .unanswered }
         switch await center.sending.request(TuneCancelParams(conversationID: conversation, turnID: turnID)) {
-        case .applied: return .stopped
+        case .applied:
+            rowDeletedByStop(turnID, conversation: conversation)
+            return .stopped
         case let .failed(failure): return .refused(failure)
         case .lost: return .unanswered
         }
+    }
+
+    /// The applied plain cancel deleted the Mac's row. A Take back still out is marked; one already refused (or lost) is
+    /// asked again, so the text comes back.
+    private func rowDeletedByStop(_ turnID: String, conversation: Int64) {
+        if inFlight.contains(turnID) {
+            deletedByStop.insert(turnID)
+            return
+        }
+        guard let row = rows[turnID], row.state == .waiting || row.state == .takingBack else { return }
+        // The refusal's line no longer holds.
+        if row.state == .waiting { center?.drafts.setNotice(nil, conversation: conversation) }
+        settled.remove(turnID)
+        change(turnID) {
+            $0.state = .takingBack
+            $0.askedByOwner = true
+        }
+        step()
     }
 
     @discardableResult
@@ -349,6 +371,7 @@ final class ChatTakenMessages {
             echo = await center.sending.request(isDone)
         }
         inFlight.remove(turnID)
+        let rowGone = deletedByStop.remove(turnID) != nil
         guard let now = rows[turnID] else { return .inChat }
         let isLate = now.state != .takingBack
         switch echo {
@@ -370,6 +393,8 @@ final class ChatTakenMessages {
                 giveBack(turnID)
                 return .returned
             }
+            // Refused, but the Mac has no row to leave waiting: asked again, once.
+            if rowGone { return await ask(turnID) }
             settled.insert(turnID)
             change(turnID) {
                 $0.state = .waiting

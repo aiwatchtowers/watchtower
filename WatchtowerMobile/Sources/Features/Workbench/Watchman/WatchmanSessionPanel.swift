@@ -3,19 +3,20 @@ import WatchtowerInterface
 import WatchtowerKit
 
 /// The Watchman screen's panel (#3675 screen B, watchman-manager mockup): the goal, how many of its tasks are merged
-/// with the session's state, the tasks bar with its legend, and Progress. The whole panel opens Progress.
+/// with the session's state, the tasks bar with its legend, and Progress. The whole panel opens Progress; with nothing
+/// to draw it is not there.
 struct WatchmanStatusPanel: View {
     let record: WatchmanSession
     let session: TerminalSessionState?
     let openProgress: () -> Void
 
     var body: some View {
-        if let progress = record.progress {
-            Button(action: openProgress) { panel(progress) }
+        if opensProgress {
+            Button(action: openProgress) { panel(record.progress) }
                 .buttonStyle(.plain)
                 .accessibilityLabel(spoken)
                 .accessibilityHint(WatchmanPhoneText.progress)
-        } else {
+        } else if isDrawn {
             panel(nil)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(spoken)
@@ -47,6 +48,12 @@ struct WatchmanStatusPanel: View {
         return .tasks(WatchmanPhoneText.tasksOf(merged: progress.merged, total: progress.tasks))
     }
 
+    /// A goal, a line of tasks or a state: without one the panel is an empty box.
+    var isDrawn: Bool { record.goal != nil || line != nil || chip != nil }
+    var opensProgress: Bool { record.progress != nil && isDrawn }
+    /// With no line, Progress stands under the chip.
+    var linkUnderChip: Bool { opensProgress && line == nil }
+
     /// The panel in words: the tasks, the goal, the state.
     var spoken: String {
         var parts: [String] = []
@@ -68,8 +75,9 @@ struct WatchmanStatusPanel: View {
                 }
                 if let progress, let line {
                     tasks(line, bar: WatchmanTasksBarModel(progress))
-                } else if let chip {
-                    WatchmanStateChipView(chip: chip)
+                } else {
+                    if let chip { WatchmanStateChipView(chip: chip) }
+                    if linkUnderChip { WatchmanProgressLink().frame(maxWidth: .infinity, alignment: .trailing) }
                 }
             }
         }
@@ -171,7 +179,7 @@ struct WatchmanTasksBarModel: Equatable {
             (WatchmanGoalProgress.Stage.review.word, .blue, open.count { $0.stage == .review }),
             (WatchmanGoalProgress.Stage.coding.word, .purple, open.count { $0.stage == .code }),
             // The row's word; merged wins over blocked.
-            (WatchmanGoalProgress.Stage.needsYou.word, .waitingForYou, progress.items.count { $0.blocked && $0.stage != .merged }),
+            (WatchmanPhoneText.blocked, .waitingForYou, progress.items.count { $0.blocked && $0.stage != .merged }),
             (WatchmanGoalProgress.Stage.planned.word, .gray, open.count { $0.stage == .plan })
         ]
         parts = counts.filter { $0.2 > 0 }.map { Part(text: "\($0.2) \($0.0)", tone: $0.1, count: $0.2) }

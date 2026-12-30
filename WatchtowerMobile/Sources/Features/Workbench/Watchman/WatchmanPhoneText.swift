@@ -101,6 +101,8 @@ enum WatchmanPhoneText {
     static let chatHint = "Ask Watchman, correct it, or change the goal.\nIt answers the agent for you."
     static let goalReached = "Goal reached"
     static let stateWorking = "Working"
+    /// Not the Mac's "needs you": the payload does not say whether the owner is needed.
+    static let blocked = "blocked"
     static let waitingForYou = "Waiting for you"
     static let needsApproval = "Needs approval"
 
@@ -130,7 +132,7 @@ enum WatchmanPhoneText {
 
     static func stage(_ item: WatchmanProgress.Item) -> String {
         // Merged wins over blocked, as on the Mac.
-        if item.blocked, item.stage != .merged { return WatchmanGoalProgress.Stage.needsYou.word }
+        if item.blocked, item.stage != .merged { return blocked }
         switch item.stage {
         case .review: return WatchmanGoalProgress.Stage.review.word
         case .code: return WatchmanGoalProgress.Stage.coding.word

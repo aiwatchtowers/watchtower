@@ -67,6 +67,13 @@ final class WatchmanProgressRowsTests: XCTestCase {
         XCTAssertNil(row?.route)
     }
 
+    /// The mark of a blocked task has the tone of its dot in the panel's legend.
+    func testABlockedTasksMarkHasTheLegendsTone() {
+        let item = WatchmanProgress.Item(targetID: 1, title: "Guide", stage: .code, blocked: true, sessionID: 12)
+        let bar = WatchmanTasksBarModel(WatchmanProgress(met: 0, total: 1, merged: 0, tasks: 1, items: [item]))
+        XCTAssertEqual(WatchmanMark.symbol(item).1, bar.parts.first?.tone)
+    }
+
     func testTheTaskRows() {
         let line = WatchmanProgress.Line(messageID: 1, sessionID: 13, state: "queued", reason: "agent_busy", queuedAt: ago(11))
         let tasks = rows(.init(met: 0, total: 3, merged: 1, tasks: 7, items: [
@@ -87,7 +94,7 @@ final class WatchmanProgressRowsTests: XCTestCase {
             // An older tower sends no start of a stall: the row stays without its second line.
             ["5 · Retry", "coding · #14", nil],
             ["6 · Upload", "coding · #15", "Running tests · 2 h 10 min · Watchman asked you whether to restart"],
-            ["7 · Guide", "needs you", nil]
+            ["7 · Guide", "blocked", nil]
         ])
         XCTAssertEqual(tasks.map(\.route), (201...207).map { .item($0) })
         XCTAssertEqual(tasks[1].tone, .purple)

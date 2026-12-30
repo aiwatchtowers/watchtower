@@ -384,8 +384,9 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   Not delivered says "A start is already on its way."
 - **The phone counts tasks** (spec 2026-12-29-watchman-manager 5.6). The With Watchman row, the session's panel and the
   line under the goal on **Progress** say "7 of 10 tasks", or "No tasks under the goal yet" (nothing for a session with no goal and no task); no bar of
-  criteria is drawn. A blocked task's row says "needs you" and the panel's legend counts such tasks under that word; the
-  payload only says blocked, so a block the Mac words "waiting" (it does not need you) reads "needs you" on the phone.
+  criteria is drawn. A blocked task's row says "blocked" and the panel's legend counts such tasks under that word: limit,
+  the phone says "blocked" for both of the Mac's words ("needs you" and "waiting") until the payload carries the
+  owner-needed flag. A panel with no line keeps **Progress** under the state chip, and with no chip either draws nothing.
   `WatchmanProgressRows` (a plain model, tested by row) builds the Progress screen: the groups that are elsewhere (facts
   only, nothing opens), the tasks, numbered by the tower's `number` (the place in the whole plan, also when the slice cuts
   the list; an older tower sends none, and the place in the list is used), with one second line (Watchman's line that
