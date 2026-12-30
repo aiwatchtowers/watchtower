@@ -88,10 +88,10 @@ func (a Activity) OpenedAt(started time.Time) bool {
 }
 
 // OfRun is a without the calls begun before start: the run before left them
-// open in the log.
+// open in the log. A dropped call takes its words with it.
 func (a Activity) OfRun(start time.Time) Activity {
-	if a.Since.Before(start) {
-		a.Since, a.CallID = time.Time{}, ""
+	if !a.Since.IsZero() && a.Since.Before(start) {
+		a = Activity{Others: a.Others, Known: a.Known}
 	}
 	a.Others = slices.DeleteFunc(slices.Clone(a.Others), func(c OpenCall) bool { return c.Since.Before(start) })
 	return a
@@ -100,16 +100,22 @@ func (a Activity) OfRun(start time.Time) Activity {
 // OfRuns is f for a reader of the board: an open call counts only in a session
 // of runs (the start of each session's live run in the session host), begun in
 // that run. The log of an agent that died keeps its call open, and that is no
-// work. nil runs, as of a host that did not answer, count no call at all.
+// work. A session without a run is not read and does nothing. nil runs, as of a
+// host that did not answer, say nothing of any session: its words stay, and no
+// call counts as open.
 func (f ActivityFunc) OfRuns(runs map[int64]time.Time) ActivityFunc {
 	if f == nil {
 		return nil
 	}
 	return func(ctx context.Context, sessionID int64) Activity {
-		a := f(ctx, sessionID)
-		if start, ok := runs[sessionID]; ok {
-			return a.OfRun(start)
+		start, ok := runs[sessionID]
+		switch {
+		case ok:
+			return f(ctx, sessionID).OfRun(start)
+		case runs != nil:
+			return Activity{}
 		}
+		a := f(ctx, sessionID)
 		a.Since, a.CallID, a.Others = time.Time{}, "", nil
 		return a
 	}

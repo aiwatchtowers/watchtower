@@ -655,7 +655,8 @@ func TestWatchmanSessionSlice_CapsTheReadsOfOneBuild(t *testing.T) {
 	r := newWatchmanRig(t)
 	r.arm("session", r.session, armedAt, "desktop")
 	for range nowReadsMax + 2 {
-		r.task("Task")
+		_, session := r.task("Task")
+		r.doing[session] = watchmangoal.Activity{} // it has a live run
 	}
 	for _, want := range []int{nowReadsMax, nowReadsMax + 2, nowReadsMax + 2} {
 		if r.record(); len(r.reads) != want {

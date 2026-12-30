@@ -140,11 +140,12 @@ func TestLiveActivity(t *testing.T) {
 		runs map[int64]time.Time
 		err  error
 		open bool
+		text string
 	}{
-		"its own run":             {runs: map[int64]time.Time{fx.session: started.Add(-time.Minute)}, open: true},
+		"its own run":             {runs: map[int64]time.Time{fx.session: started.Add(-time.Minute)}, open: true, text: "make lint"},
 		"a later run":             {runs: map[int64]time.Time{fx.session: started.Add(time.Minute)}},
 		"no run":                  {runs: map[int64]time.Time{}},
-		"the host did not answer": {err: errors.New("asking the session host")},
+		"the host did not answer": {err: errors.New("asking the session host"), text: "make lint"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stderr strings.Builder
@@ -156,7 +157,7 @@ func TestLiveActivity(t *testing.T) {
 			for range 2 {
 				a := read(t.Context(), fx.session)
 				assert.Equal(t, tc.open, !a.Since.IsZero())
-				assert.NotEmpty(t, a.Text)
+				assert.Equal(t, tc.text, a.Text)
 			}
 			assert.Equal(t, 1, asked)
 			assert.Equal(t, tc.err != nil, strings.Contains(stderr.String(), "asking the session host"))

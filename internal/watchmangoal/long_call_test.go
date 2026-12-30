@@ -242,6 +242,50 @@ func TestStalled_OnlyTheLiveRunsCallHidesIt(t *testing.T) {
 	}
 }
 
+// Without a live run the log is not read: whatever it says is a dead agent's.
+func TestActivityOfRuns_NoRunReadsNothing(t *testing.T) {
+	var reads []int64
+	f := ActivityFunc(func(_ context.Context, session int64) Activity {
+		reads = append(reads, session)
+		return Activity{Text: "go test ./...", Tool: "Bash", Since: testNow, Known: true}
+	})
+	assert.Zero(t, f.OfRuns(map[int64]time.Time{8: testNow})(t.Context(), 7))
+	assert.Empty(t, reads)
+	assert.Equal(t, "Bash", f.OfRuns(map[int64]time.Time{7: testNow})(t.Context(), 7).Tool)
+	assert.Equal(t, []int64{7}, reads)
+	assert.Equal(t, Activity{Text: "go test ./...", Tool: "Bash", Known: true}, f.OfRuns(nil)(t.Context(), 7),
+		"a host that did not answer does not say that the session has no run")
+}
+
+// An agent started again works, but not on the call the run before left open:
+// neither the board nor the turn names it.
+func TestNow_DoesNotNameTheRunBeforesCall(t *testing.T) {
+	d, wb, goal, session := busyBoard(t)
+	since := testNow.Add(-3 * time.Hour)
+	call := Activity{Text: "plan.md", Tool: "Read", Detail: "plan.md", Since: since, CallID: "toolu_a",
+		Others: []OpenCall{{"toolu_b", since}}, Known: true}
+	now := func(start time.Time) (board, turn string) {
+		t.Helper()
+		activity := ActivityFunc(func(context.Context, int64) Activity { return call }).OfRuns(map[int64]time.Time{session: start})
+		p, err := LoadProgressOf(t.Context(), d, ProgressKey{Workbench: wb, Target: goal}, testNow, activity)
+		require.NoError(t, err)
+		require.Len(t, p.Items, 1)
+		data, _ := composedAt(t, d, goal, activity)
+		require.Len(t, data.Sessions, 1)
+		return p.Items[0].Now, data.Sessions[0].Now
+	}
+	board, turn := now(since.Add(time.Minute))
+	assert.Empty(t, board)
+	assert.Empty(t, turn)
+	board, turn = now(since.Add(-time.Minute))
+	assert.Equal(t, "plan.md", board)
+	assert.Equal(t, "plan.md", turn)
+
+	assert.Equal(t, Activity{Others: []OpenCall{}, Known: true}, call.OfRun(since.Add(time.Minute)))
+	last := Activity{Text: "last: make lint", Tool: "Bash", Last: true, Known: true}
+	assert.Equal(t, last, last.OfRun(since), "no open call to drop")
+}
+
 // The digest has the `stalled` the turn reads: a call in a parked session is
 // no stall, and its end with no change of the session's row is an event. The
 // call itself, its minutes included, is not.
