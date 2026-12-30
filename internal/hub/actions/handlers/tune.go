@@ -671,7 +671,9 @@ func tuneTurnApplied(conv int64, turnID string, owner int64, already bool) actio
 // reply ends partial). v1: each device stops its own turns, so a reply
 // another phone started, or one no hub child runs (the Mac's, a previous
 // hub's), is not_permitted; a turn that no longer holds the conversation —
-// ended, or followed by another hub turn — is already: true.
+// ended, or followed by another hub turn — is already: true. A turn that is
+// a message the Mac has taken is takenCancel's; waiting (default false) asks
+// for it back.
 func (h *Handlers) tuneCancel(ctx context.Context, r actions.Request) actions.Outcome {
 	return h.tuneAction(ctx, "tune_cancel", r, func(ctx context.Context, c *ChatDeps) actions.Outcome {
 		conv, okConv := intParam(r, "conversation_id")
@@ -679,8 +681,20 @@ func (h *Handlers) tuneCancel(ctx context.Context, r actions.Request) actions.Ou
 		if !okConv || !okTurn || turnID == "" {
 			return failed(reasonInvalidParams, "tune_cancel needs a conversation_id and a turn_id")
 		}
-		if _, refused := h.tuneChat(ctx, conv); refused != nil {
+		waiting := false
+		if !isNull(r, "waiting") {
+			v, ok := boolParam(r, "waiting")
+			if !ok {
+				return failed(reasonInvalidParams, "waiting must be true or false")
+			}
+			waiting = v
+		}
+		chatContext, refused := h.tuneChat(ctx, conv)
+		if refused != nil {
 			return *refused
+		}
+		if o, done := h.takenCancel(ctx, conv, chatContext.Type, turnID, r.Device.String(), waiting); done {
+			return o
 		}
 		switch found, other, err := c.Tune.Cancel(conv, turnID, r.Device.String()); {
 		case found && other:

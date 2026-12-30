@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -758,4 +759,150 @@ func TestTakenDrain_UndoBeforeThePassKeepsWaiting(t *testing.T) {
 	c.drain()
 	c.tune.wantStarts(t, "hub-K1")
 	c.wantTaken(conv)
+}
+
+// ---- take back of a message (tune_cancel with waiting) ----
+
+func (c *chatEnv) takeBack(conv int64, key string) actions.Outcome {
+	c.t.Helper()
+	return c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "hub-" + key, "waiting": true})
+}
+
+func (c *chatEnv) wantTakenBack(conv int64, key string, already bool) {
+	c.t.Helper()
+	o := c.takeBack(conv, key)
+	wantOutcome(c.t, o, wire.StatusApplied, "")
+	if o.Result["already"] != already {
+		c.t.Fatalf("take back of %s answered %+v, want already %v", key, o.Result, already)
+	}
+}
+
+// ofAnotherPhone moves a message to a phone that did not send the next action.
+func (c *chatEnv) ofAnotherPhone(key string) {
+	c.t.Helper()
+	c.exec(`UPDATE chat_taken_turns SET device = 'other-phone' WHERE turn_id = ?`, "hub-"+key)
+}
+
+// runs makes the hub's own child of a message live, sent by the test's phone.
+func (c *chatEnv) runs(conv int64, key string) {
+	c.t.Helper()
+	c.tune.mu.Lock()
+	defer c.tune.mu.Unlock()
+	c.tune.running[fmt.Sprintf("%d/hub-%s", conv, key)] = c.tune.starts[0].Device
+}
+
+func TestTuneCancel_TakesBackAWaitingMessage(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.armedGoalChat()
+	c.tune.hold(conv, true)
+	c.wantSent(conv, "K1")
+	c.wantSent(conv, "K2")
+	c.wantTakenBack(conv, "K1", false)
+	c.wantTaken(conv, "hub-K2")
+	if len(c.tune.cancels) != 0 {
+		t.Fatalf("a take back stopped %v", c.tune.cancels)
+	}
+	c.tune.hold(conv, false)
+	c.drain()
+	c.tune.wantStarts(t, "hub-K2")
+	o := c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "hub-K1", "waiting": "yes"})
+	wantOutcome(t, o, wire.StatusFailed, reasonInvalidParams)
+}
+
+func TestTuneCancel_TakeBackIsTheSendersOnly(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.armedGoalChat()
+	c.tune.hold(conv, true)
+	c.wantSent(conv, "K1")
+	c.ofAnotherPhone("K1")
+	o := c.takeBack(conv, "K1")
+	if wantOutcome(t, o, wire.StatusFailed, reasonNotPermitted); o.Message != tuneOtherPhoneMessage {
+		t.Fatalf("%+v", o)
+	}
+	c.wantTaken(conv, "hub-K1")
+}
+
+// TestTuneCancel_TakeBackAfterTheStart: the message is in the chat; its reply
+// is not stopped.
+func TestTuneCancel_TakeBackAfterTheStart(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.armedGoalChat()
+	c.wantSent(conv, "K1")
+	c.h.WaitChat()
+	c.wantTaken(conv)
+	c.row(conv, "user", "text K1", 0, "hub-K1")
+	c.runs(conv, "K1")
+	c.wantTakenBack(conv, "K1", true)
+	if len(c.tune.cancels) != 0 || c.count(`SELECT COUNT(*) FROM chat_messages WHERE turn_id = 'hub-K1'`) == 0 {
+		t.Fatalf("the message or its reply went: cancels %v", c.tune.cancels)
+	}
+}
+
+func TestTuneCancel_TakeBackAfterTheDrainsError(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.armedGoalChat()
+	c.tune.hold(conv, true)
+	c.wantSent(conv, "K1")
+	c.disarm()
+	c.drain()
+	c.wantTaken(conv, "hub-K1: "+takenBackReason)
+	c.wantTakenBack(conv, "K1", false)
+	c.wantTaken(conv)
+	c.wantTakenBack(conv, "K1", false)
+}
+
+func TestTuneCancel_RepeatedTakeBackIsTheSameAnswer(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.armedGoalChat()
+	c.tune.hold(conv, true)
+	c.wantSent(conv, "K1")
+	for range 3 {
+		c.wantTakenBack(conv, "K1", false)
+	}
+	c.wantTaken(conv)
+}
+
+func TestTuneCancel_DeletesOnlyTheSendersFailedMessage(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.armedGoalChat()
+	c.tune.hold(conv, true)
+	c.wantSent(conv, "K1")
+	c.wantSent(conv, "K2")
+	c.disarm()
+	c.drain()
+	c.ofAnotherPhone("K2")
+	c.arm(7)
+	c.wantSent(conv, "K3") // waits
+	plain := func(key string) actions.Outcome {
+		return c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "hub-" + key})
+	}
+	wantOutcome(t, plain("K1"), wire.StatusApplied, "")
+	if o := plain("K2"); o.Reason != reasonNotPermitted || o.Message != tuneOtherPhoneMessage {
+		t.Fatalf("another phone's failed message: %+v", o)
+	}
+	plain("K3")
+	c.wantTaken(conv, "hub-K2: "+takenBackReason, "hub-K3")
+}
+
+// TestTuneCancel_StopLeavesWaitingMessages: a Stop ends the running reply;
+// the messages behind it wait, and the next one starts when the chat is free.
+func TestTuneCancel_StopLeavesWaitingMessages(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.armedGoalChat()
+	c.wantSent(conv, "K1")
+	c.h.WaitChat()
+	c.tune.hold(conv, true)
+	c.runs(conv, "K1")
+	c.wantSent(conv, "K2")
+	c.wantSent(conv, "K3")
+	o := c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "hub-K1"})
+	if wantOutcome(t, o, wire.StatusApplied, ""); o.Result["already"] != false || !slices.Equal(c.tune.cancels, []string{fmt.Sprintf("%d/hub-K1", conv)}) {
+		t.Fatalf("the stop: %+v, cancels %v", o.Result, c.tune.cancels)
+	}
+	c.wantTaken(conv, "hub-K2", "hub-K3")
+	c.tune.hold(conv, false)
+	c.h.WakeTakenTurns() // the stopped child's end
+	c.h.WaitChat()
+	c.tune.wantStarts(t, "hub-K1", "hub-K2")
+	c.wantTaken(conv, "hub-K3")
 }

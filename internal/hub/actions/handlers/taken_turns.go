@@ -373,6 +373,42 @@ func (h *Handlers) countTakenStart(ctx context.Context, t db.TakenTurn) {
 	h.nudgeTuneFeed()
 }
 
+// takenCancel is tune_cancel of a message the Mac has taken; done is false
+// when the turn is the runner's to stop. The phone that sent a message
+// deletes it: a failed one once its text is back in the phone's draft, and
+// with waiting (Take back) one that still waits. First the delete, then the
+// chat: a message the child wrote meanwhile stays, already: true. One that is
+// nowhere answers as a deleted one, so a repeat after a lost answer is safe.
+func (h *Handlers) takenCancel(ctx context.Context, conv int64, ctxType, turnID, device string, waiting bool) (o actions.Outcome, done bool) {
+	t, found, err := db.TakenTurnByID(ctx, h.d.DB, conv, turnID)
+	if err != nil {
+		log.Printf("hub tune: looking up a waiting message of chat %d failed (%s)", conv, errClass(err))
+		return failed(reasonWriteFailed, chatReadFailedMessage), true
+	}
+	if !waiting && (!found || t.Error == "") {
+		return actions.Outcome{}, false
+	}
+	if found {
+		if t.Device != device {
+			return failed(reasonNotPermitted, tuneOtherPhoneMessage), true
+		}
+		deleted, err := db.DeleteTakenTurnOfSender(ctx, h.d.DB, conv, turnID, device)
+		if err != nil {
+			log.Printf("hub tune: deleting a waiting message of chat %d failed (%s)", conv, errClass(err))
+			return failed(reasonWriteFailed, chatWriteFailedMessage), true
+		}
+		if deleted {
+			return applied(map[string]any{"already": false}), true
+		}
+	}
+	_, inChat, err := tuneTurnOwner(ctx, h.d.DB, conv, ctxType, turnID)
+	if err != nil && !errors.Is(err, errTuneOwnerGone) {
+		log.Printf("hub tune: looking up a turn of chat %d failed (%s)", conv, errClass(err))
+		return failed(reasonWriteFailed, chatReadFailedMessage), true
+	}
+	return applied(map[string]any{"already": inChat || err != nil}), true
+}
+
 func (h *Handlers) nudgeTuneFeed() {
 	if h.d.NudgeSlices != nil {
 		h.d.NudgeSlices(nudgeNames("tune_cancel"))
