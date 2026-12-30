@@ -136,6 +136,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(ChatHelperShotFixtures.shots)
     }
 
+    /// Modules on Home, in the menu, in Settings and in their tabs alone (mockup quiet-start-modules).
+    func testModulesShotsRender() throws {
+        try renderShots(ModulesShotFixtures.shots)
+    }
+
     /// The menu's "?", its card and the help panel alone (quiet start mockup §7).
     func testScreenHelpShotsRender() throws {
         try renderShots(ScreenHelpShotFixtures.shots)

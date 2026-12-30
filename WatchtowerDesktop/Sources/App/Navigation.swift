@@ -469,13 +469,8 @@ struct MainNavigationView: View {
         .modifier(FeatureSuggestionPresenter(appState: appState))
         // Background AI consent: the upgrade sheet and the owner's re-entry (#1886).
         .modifier(BackgroundAIConsentPresenter(appState: appState))
-        .onAppear { applyFeatureFallback() }
-        .onChange(of: appState.featureVisibility.disabledFeatureIDs) { _, _ in applyFeatureFallback() }
-        .onChange(of: appState.featureVisibility.connectedSources) { _, _ in applyFeatureFallback() }
-        // Direct writes (deep links, the Inbox, Catch-Up cards) must not
-        // land on a hidden tab either.
+        .modifier(HiddenTabFallback(appState: appState))
         .onChange(of: appState.selectedDestination) { _, new in
-            applyFeatureFallback()
             if new == .chat { appState.chatPanelFollowsTab() }
         }
     }
@@ -521,22 +516,6 @@ struct MainNavigationView: View {
             templatePanel: { name, scope in template(name).flatMap { panels?.panel(for: $0, scope: scope) } },
             startTemplate: { name, scope in template(name).flatMap { panels?.start($0, scope: scope) } }
         )
-    }
-
-    /// Redirects away from the current tab when it becomes hidden — a
-    /// feature was just disabled, or a persisted selection from a previous
-    /// launch points at a tab that's now gated off. Runs once at appear
-    /// (stale persisted selection), on every live feature-list or
-    /// connected-source change, and on every selection change, sharing the
-    /// same pure `fallbackDestination` rule.
-    private func applyFeatureFallback() {
-        if let fallback = SidebarDestination.fallbackDestination(
-            current: appState.selectedDestination,
-            disabled: appState.featureVisibility.disabledFeatureIDs,
-            connected: appState.featureVisibility.connectedSources
-        ) {
-            appState.selectedDestination = fallback
-        }
     }
 
     @ViewBuilder

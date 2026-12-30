@@ -1,3 +1,5 @@
+import WatchtowerCore
+
 /// Collapsible, named groups of sidebar destinations. Source of truth for the
 /// order and membership of grouped items. Root items (always visible) and tool
 /// items live on `SidebarDestination` instead.
@@ -42,20 +44,37 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     /// always wins over this default once they've toggled a section.
     var collapsedByDefault: Bool { self != .today }
 
-    /// Splits this section's items into the currently visible ones and the ones
-    /// the user has hidden (matched by destination id), preserving declared order.
-    func partition(hidden: Set<String>) -> (visible: [SidebarDestination], hidden: [SidebarDestination]) {
-        var visible: [SidebarDestination] = []
-        var hiddenItems: [SidebarDestination] = []
-        for item in items {
-            if hidden.contains(item.id) { hiddenItems.append(item) } else { visible.append(item) }
-        }
-        return (visible, hiddenItems)
-    }
-
     /// The section a destination belongs to, or nil for a root/trailing/tool
     /// item that isn't in any collapsible section.
     static func containing(_ destination: SidebarDestination) -> Self? {
         ordered.first { $0.items.contains(destination) }
+    }
+}
+
+/// A tab in the menu's Hidden list. One both hidden by hand and removed is
+/// `isRemoved`: bringing it back leaves it hidden by hand.
+struct HiddenItem: Equatable, Identifiable {
+    let destination: SidebarDestination
+    let isRemoved: Bool
+
+    var id: String { destination.id }
+
+    /// The module whose tab this is.
+    var module: ModuleID? { ModuleTable.row(tab: destination.rawValue)?.id }
+}
+
+enum HiddenItems {
+    /// Each tab once, in the menu's order. Only a section's tab can be hidden
+    /// by hand, and one that its own rule hides (`isShown`) is not listed.
+    static func merged(
+        userHidden: Set<String>, removed: Set<SidebarDestination>, isShown: (SidebarDestination) -> Bool
+    ) -> [HiddenItem] {
+        let menu = SidebarDestination.rootItems + SidebarSection.ordered.flatMap(\.items)
+            + SidebarDestination.mainTrailingItems + SidebarDestination.toolItems
+        return menu.compactMap { tab in
+            if removed.contains(tab) { return HiddenItem(destination: tab, isRemoved: true) }
+            guard userHidden.contains(tab.id), SidebarSection.containing(tab) != nil, isShown(tab) else { return nil }
+            return HiddenItem(destination: tab, isRemoved: false)
+        }
     }
 }

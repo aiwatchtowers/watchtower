@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quiet start, modules: mockups</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#141416;color:#ececec;font-family:-apple-system,'SF Pro Text',system-ui,sans-serif;font-size:13px;line-height:1.45}
+.idx{max-width:1240px;margin:0 auto;padding:32px 24px 80px}
+.idx>h1{font-size:26px;margin:0 0 6px}
+.idx>p,.desc{color:#a1a1a6;max-width:820px;margin:0 0 14px;font-size:14px}
+.shot{padding-top:40px}
+.shot>h2{font-size:18px;margin:0 0 6px}
+.scroll{overflow-x:auto}
+/* window */
+.win{width:1190px;height:660px;display:flex;background:#1c1c1e;border:1px solid #3a3a3d;border-radius:11px;overflow:hidden}
+.win.short{height:500px}
+.side{position:relative;width:178px;flex:none;background:#252527;padding:12px 8px;display:flex;flex-direction:column;gap:2px}
+.lights{display:flex;gap:7px;padding:2px 6px 14px}
+.lights i{width:11px;height:11px;border-radius:50%;background:#55555a}
+.nav{padding:5px 10px;border-radius:6px}
+.nav.on{background:#3a3a3d;font-weight:600}
+.navh{font-size:11px;color:#8e8e93;padding:12px 10px 3px}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.bar{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid #303033}
+.bar b{font-size:14px}
+.sp{flex:1}
+.q{width:22px;height:22px;border-radius:50%;border:1px solid #4a4a4e;background:#2c2c2f;display:grid;place-items:center;font-size:12px;color:#c7c7cc;flex:none}
+.q.hot{border-color:#6aa6ff;color:#cfe0ff}
+/* buttons */
+.b1,.b2,.b3{font-size:13px;border-radius:7px;padding:4px 12px;white-space:nowrap;display:inline-block}
+.b1{background:#2f6fe0;color:#fff}
+.b2{background:#3a3a3d;border:1px solid #4a4a4e}
+.b3{color:#a1a1a6;padding:4px 8px}
+kbd{font:inherit;opacity:.7;margin-left:5px}
+.mut{color:#a1a1a6}.dim{color:#8e8e93}.amb{color:#f5c56b}
+/* setup */
+.setup{flex:1;overflow:hidden;display:flex;justify-content:center;padding:30px 24px}
+.scol{width:620px;display:flex;flex-direction:column;gap:12px}
+.scol h3{font-size:21px;margin:0}
+.field{background:#262628;border:1px solid #48484c;border-radius:10px;padding:12px 14px;min-height:128px;display:flex;flex-direction:column;font-size:14px}
+.field .foot{margin-top:auto;display:flex;align-items:center;gap:8px;font-size:12px;color:#8e8e93}
+.mic{width:24px;height:24px;border-radius:50%;background:#3a3a3d;display:grid;place-items:center}
+.mic svg{width:12px;height:12px;fill:none;stroke:#ececec;stroke-width:1.6}
+.guess{display:flex;align-items:center;gap:12px;padding:7px 4px}
+.guess div{flex:1;min-width:0}
+.strip{display:flex;align-items:center;gap:12px;background:#2f2a1e;border-radius:9px;padding:9px 14px}
+.acts{display:flex;align-items:center;gap:8px}
+/* cards */
+.card{background:#262628;border:1px solid #343437;border-radius:12px;padding:14px 18px}
+.zt{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:#c7c7cc;font-weight:600}
+.home{padding:22px 26px;display:grid;grid-template-columns:3fr 2fr;gap:16px;align-content:start}
+.home .full{grid-column:1/-1}
+.pres{display:flex;align-items:center;gap:12px}
+.pres div{flex:1;min-width:0}
+.row{display:flex;align-items:center;gap:10px;padding:6px 0}
+.row .g{flex:1;min-width:0;color:#a1a1a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.center{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:24px}
+.center h3{margin:0;font-size:17px}
+.center p{margin:0;max-width:430px;color:#a1a1a6;font-size:14px}
+/* list + pane */
+.split{flex:1;display:flex;min-height:0}
+.list{width:380px;flex:none;border-right:1px solid #303033;padding:8px 14px;overflow:hidden;display:flex;flex-direction:column}
+.pane{flex:1;padding:22px 28px;overflow:hidden}
+.gh{font-size:12px;color:#a1a1a6;font-weight:600;padding:10px 0 4px}
+.it{padding:8px 10px;border-radius:8px}
+.it.on{background:#26344d}
+.it p{margin:0;color:#a1a1a6;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brief{max-width:600px}
+.brief h3{font-size:20px;margin:0 0 2px}
+.bl{padding:13px 0;display:flex;gap:16px;align-items:flex-start}
+.bl div{flex:1}
+.bl b{font-size:14px}
+.bl p{margin:2px 0 0;color:#a1a1a6}
+/* sheets */
+.sheets{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+.sheet{width:520px;max-width:100%;background:#262628;border:1px solid #48484c;border-radius:12px;overflow:hidden}
+.sheet .sh{display:flex;padding:12px 16px;border-bottom:1px solid #343437}
+.sheet .sb{padding:16px;display:flex;flex-direction:column;gap:12px}
+.lab{font-size:13px;color:#a1a1a6;margin:0 0 8px}
+.bub{background:#323236;border-radius:12px;padding:9px 13px;max-width:88%}
+.bub.me{background:#26344d;align-self:flex-end}
+.opts{display:flex;flex-wrap:wrap;gap:8px}
+.help{position:absolute;right:16px;top:50px;width:340px;background:#2a2a2d;border:1px solid #48484c;border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:9px;box-shadow:0 18px 44px #0009}
+.hq{background:#363639;border-radius:8px;padding:7px 11px}
+.inp{background:#1f1f21;border:1px solid #48484c;border-radius:8px;padding:8px 11px;color:#8e8e93}
+.ph{width:300px;height:520px;border:7px solid #38383b;border-radius:38px;background:#000;padding:26px 16px;display:flex;flex-direction:column;gap:12px}
+.ph h3{font-size:26px;margin:0}
+.ph .card{border:0;background:#1c1c1e}
+.sw{width:30px;height:18px;border-radius:9px;background:#55555a;flex:none;position:relative}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#ececec}
+.sw.on{background:#2f6fe0}.sw.on::after{left:14px}
+.err{color:#f5c56b;font-size:13px}
+.frow{display:flex;gap:12px;align-items:flex-start;padding:9px 0;border-bottom:1px solid #343437}
+.frow:last-child{border:0}.frow>div{flex:1;min-width:0}
+.tag{font-size:11px;color:#a1a1a6;background:#363639;border-radius:9px;padding:2px 8px}
+
+.win.short{height:620px}
+.side .navh{display:flex}.nav.off{color:#77777c}
+.nav .x{float:right;font-size:11px;color:#6aa6ff}
+.zone{grid-column:1/-1;padding:12px 18px}
+.zone .hd{display:flex;align-items:center;margin-bottom:6px}
+.zone .cols{display:grid;grid-template-columns:1fr 1fr;gap:8px 28px}
+.m{display:flex;align-items:center;gap:8px}.m>div{flex:1;min-width:0}.m p{margin:0;font-size:12px;color:#a1a1a6}
+.tall{min-height:150px}
+.half{display:flex;gap:28px;flex-wrap:wrap}
+.menu{width:200px;background:#252527;border:1px solid #3a3a3d;border-radius:11px;padding:12px 8px}
+</style>
+</head>
+<body>
+<div class="idx"><h1>Modules on Home, in the menu and in Settings</h1><p>Sample data. The full-size tab and the Remove dialog are screens 5, 30 and 31 of the quiet start mockup.</p>
+<section class="shot"><h2>1. Home, nothing set up</h2><p class="desc">No goals chosen, no source connected. One Connect row and one module; the other modules open in place. Connect has no Remove: it goes with the first source.</p><div class="scroll"><div class="win short"><div class="side"><div class="nav on">Home</div><div class="nav">Inbox</div><div class="nav">Targets</div><div class="nav">Workbench</div><div class="nav">Automations</div><div class="nav">Meetings</div><div class="navh">⌄ FOCUS</div><div class="nav">Catch Up</div><div class="navh">› INSIGHTS</div><div class="nav" style="margin-top:8px">Chats</div></div><div class="main" style="overflow:hidden"><div style="padding:22px 26px 0"><b style="font-size:22px">Home</b><div class="mut">Tuesday, December 8</div></div><div class="home"><div class="card tall"><div class="zt">Waiting for you</div><p class="mut">Nothing is waiting for you.</p></div><div class="card tall"><div class="zt">Day</div><p class="mut">Morning brief is off. Turn it on in Automations → Built in.</p></div><div class="card zone"><div class="hd"><span class="zt">Not set up</span><span class="sp"></span><span class="b3">11 more</span></div><div class="cols"><div class="m"><div><b>Connect your sources</b><p>Slack, mail, a calendar or a tracker. Most modules read them.</p></div><span class="b2">Connect</span></div><div class="m"><div><b>Workbench</b><p>Coding agents work in a folder you choose, on a board you can see.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div></div></div><div class="card"><div class="zt">Learn Watchtower</div><div class="row"><span>Create your first target</span></div></div><div class="card"><div class="zt">Numbers</div><div class="row"><span class="mut">3 targets done · 2 meetings</span></div></div></div></div></div></div></section>
+<section class="shot"><h2>2. Home, part of it set up</h2><p class="desc">A source and a workbench are there. Watchman is offered now, because it has a workbench to work in.</p><div class="scroll"><div class="win short"><div class="side"><div class="nav on">Home</div><div class="nav">Inbox</div><div class="nav">Targets</div><div class="nav">Workbench</div><div class="nav">Automations</div><div class="nav">Meetings</div><div class="navh">⌄ FOCUS</div><div class="nav">Catch Up</div><div class="navh">› INSIGHTS</div><div class="nav" style="margin-top:8px">Chats</div></div><div class="main" style="overflow:hidden"><div style="padding:22px 26px 0"><b style="font-size:22px">Home</b><div class="mut">Tuesday, December 8</div></div><div class="home"><div class="card tall"><div class="zt">Waiting for you</div><div class="row"><b>Colleague A</b><span class="g">Can you look at the release review before noon?</span><span class="b2">Reply</span></div><div class="row"><b>DEMO-12</b><span class="g">Assigned to you, due tomorrow</span><span class="b2">Open</span></div></div><div class="card tall"><div class="zt">Day</div><div class="row"><span class="mut">11:00</span><span>Planning</span></div><div class="row"><span class="mut">15:00</span><span>Release</span></div></div><div class="card zone"><div class="hd"><span class="zt">Not set up</span><span class="sp"></span><span class="b3">2 more</span></div><div class="cols"><div class="m"><div><b>Watchman</b><p>Answers agents for you while you are away. Needs a workbench.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>Memory</b><p>What Watchtower remembers about your work.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div></div></div><div class="card"><div class="zt">Learn Watchtower</div><div class="row"><span>Create your first target</span></div></div><div class="card"><div class="zt">Numbers</div><div class="row"><span class="mut">3 targets done · 2 meetings</span></div></div></div></div></div></div></section>
+<section class="shot"><h2>3. Home, the rest unfolded</h2><p class="desc">“11 more” opens the list in place. It folds again with Show less or when Home is left.</p><div class="scroll"><div class="win short"><div class="side"><div class="nav on">Home</div><div class="nav">Inbox</div><div class="nav">Targets</div><div class="nav">Workbench</div><div class="nav">Automations</div><div class="nav">Meetings</div><div class="navh">⌄ FOCUS</div><div class="nav">Catch Up</div><div class="navh">› INSIGHTS</div><div class="nav" style="margin-top:8px">Chats</div></div><div class="main" style="overflow:hidden"><div style="padding:22px 26px 0"><b style="font-size:22px">Home</b><div class="mut">Tuesday, December 8</div></div><div class="home"><div class="card tall"><div class="zt">Waiting for you</div><p class="mut">Nothing is waiting for you.</p></div><div class="card tall"><div class="zt">Day</div><p class="mut">Morning brief is off. Turn it on in Automations → Built in.</p></div><div class="card zone"><div class="hd"><span class="zt">Not set up</span><span class="sp"></span><span class="b3">Show less</span></div><div class="cols"><div class="m"><div><b>Connect your sources</b><p>Slack, mail, a calendar or a tracker. Most modules read them.</p></div><span class="b2">Connect</span></div><div class="m"><div><b>Workbench</b><p>Coding agents work in a folder you choose, on a board you can see.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>Meetings</b><p>Your calendar, preparation and recordings.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>Catch Up</b><p>A recap of what you missed, built when you ask.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>Digests</b><p>Per-channel summaries after each sync.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>People</b><p>How the people around you work and communicate.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>Memory</b><p>What Watchtower remembers about your work.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>Statistics</b><p>Your channels and how active they are.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>Tracks</b><p>Threads and tasks, each with its history.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>Morning brief</b><p>A morning briefing: meetings, what needs you, what changed.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>Idea finder</b><p>Collects ideas and decisions from your conversations.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>Track my threads</b><p>Finds Slack threads that involve you and keeps a track of each.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>Watchman</b><p>Answers agents for you while you are away. Needs a workbench.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div></div></div></div></div></div></div></section>
+<section class="shot"><h2>4. Home, everything set up</h2><p class="desc">No row and no empty place. Watchman’s own block stands over Numbers, as today.</p><div class="scroll"><div class="win short"><div class="side"><div class="nav on">Home</div><div class="nav">Inbox</div><div class="nav">Targets</div><div class="nav">Workbench</div><div class="nav">Automations</div><div class="nav">Meetings</div><div class="navh">⌄ FOCUS</div><div class="nav">Catch Up</div><div class="navh">› INSIGHTS</div><div class="nav" style="margin-top:8px">Chats</div></div><div class="main" style="overflow:hidden"><div style="padding:22px 26px 0"><b style="font-size:22px">Home</b><div class="mut">Tuesday, December 8</div></div><div class="home"><div class="card tall"><div class="zt">Waiting for you</div><div class="row"><b>Colleague A</b><span class="g">Can you look at the release review before noon?</span><span class="b2">Reply</span></div><div class="row"><b>DEMO-12</b><span class="g">Assigned to you, due tomorrow</span><span class="b2">Open</span></div></div><div class="card tall"><div class="zt">Day</div><div class="row"><span class="mut">11:00</span><span>Planning</span></div><div class="row"><span class="mut">15:00</span><span>Release</span></div></div><div class="card"><div class="zt">Learn Watchtower</div><div class="row"><span>Create your first target</span></div></div><div style="display:grid;gap:16px"><div class="card"><div class="zt">Watchman</div><div class="row"><span class="mut">Quiet night, nothing to decide.</span></div></div><div class="card"><div class="zt">Numbers</div><div class="row"><span class="mut">3 targets done · 2 meetings</span></div></div></div></div></div></div></div></section>
+<section class="shot"><h2>5. Home while Getting ready asks for a source</h2><p class="desc">What Getting ready names is not repeated: no Connect row, no Digests, no Meetings.</p><div class="scroll"><div class="win short"><div class="side"><div class="nav on">Home</div><div class="nav">Inbox</div><div class="nav">Targets</div><div class="nav">Workbench</div><div class="nav">Automations</div><div class="nav">Meetings</div><div class="navh">⌄ FOCUS</div><div class="nav">Catch Up</div><div class="navh">› INSIGHTS</div><div class="nav" style="margin-top:8px">Chats</div></div><div class="main" style="overflow:hidden"><div style="padding:22px 26px 0"><b style="font-size:22px">Home</b><div class="mut">Tuesday, December 8</div></div><div class="home"><div class="card full"><div class="hd" style="display:flex"><span class="zt">Getting ready</span><span class="sp"></span><span class="dim">✕</span></div><div class="row"><span class="g">Connect Slack to get Digests</span><span class="b2">Connect Slack</span></div><div class="row"><span class="g">Connect a calendar to see your schedule in Meetings</span><span class="b2">Connect a calendar</span></div></div><div class="card tall"><div class="zt">Waiting for you</div><p class="mut">Nothing is waiting for you.</p></div><div class="card tall"><div class="zt">Day</div><p class="mut">Morning brief is off. Turn it on in Automations → Built in.</p></div><div class="card zone"><div class="hd"><span class="zt">Not set up</span><span class="sp"></span><span class="b3">6 more</span></div><div class="cols"><div class="m"><div><b>Workbench</b><p>Coding agents work in a folder you choose, on a board you can see.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div><div class="m"><div><b>People</b><p>How the people around you work and communicate.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div></div></div></div></div></div></div></section>
+<section class="shot"><h2>6. The menu</h2><p class="desc">Left: modules never used have their tabs. Middle: Workbench and People were removed, Statistics was hidden by hand; one closed list keeps them. Right: the list open. A click on a removed module brings it back and opens its tab.</p><div class="half"><div class="menu"><div class="nav">Home</div><div class="nav">Inbox</div><div class="nav">Targets</div><div class="nav">Workbench</div><div class="nav">Automations</div><div class="nav">Meetings</div><div class="navh">⌄ FOCUS</div><div class="nav">Catch Up</div><div class="navh">⌄ INSIGHTS</div><div class="nav on">Digests</div><div class="nav">People</div><div class="nav">Memory</div><div class="nav">Statistics</div><div class="nav" style="margin-top:8px">Chats</div></div><div class="menu"><div class="nav on">Home</div><div class="nav">Inbox</div><div class="nav">Targets</div><div class="nav">Automations</div><div class="nav">Meetings</div><div class="navh">⌄ FOCUS</div><div class="nav">Catch Up</div><div class="navh">⌄ INSIGHTS</div><div class="nav">Digests</div><div class="nav">Memory</div><div class="navh">› HIDDEN · 3</div><div class="nav" style="margin-top:8px">Chats</div></div><div class="menu"><div class="nav on">Home</div><div class="nav">Inbox</div><div class="nav">Targets</div><div class="nav">Automations</div><div class="nav">Meetings</div><div class="navh">⌄ FOCUS</div><div class="nav">Catch Up</div><div class="navh">⌄ INSIGHTS</div><div class="nav">Digests</div><div class="nav">Memory</div><div class="navh">⌄ HIDDEN · 3</div><div class="nav off">Workbench</div><div class="nav off">People</div><div class="nav off">Statistics</div><div class="nav" style="margin-top:8px">Chats</div></div></div></section>
+<section class="shot"><h2>7. Settings → Features, removed modules</h2><p class="desc">Only while something is removed. A failed Bring Back says why under its row.</p><div class="sheet" style="width:620px"><div class="sb"><div class="zt">Removed modules</div><div><div class="frow"><div><b>Watchman</b><div class="mut">Answers agents for you while you are away. Needs a workbench.</div></div><span class="b2">Bring Back</span></div><div class="frow"><div><b>Idea finder</b><div class="mut">Collects ideas and decisions from your conversations.</div><div class="err">The database is busy. Try again.</div></div><span class="b2">Bring Back</span></div></div></div></div></section>
+<section class="shot"><h2>8. Workbench cannot be removed while it holds a terminal</h2><p class="desc">The tab explains the first workbench, as today; the reason stands under the buttons.</p><div class="scroll"><div class="win" style="height:420px"><div class="side"><div class="nav">Home</div><div class="nav">Inbox</div><div class="nav">Targets</div><div class="nav on">Workbench</div><div class="nav">Automations</div><div class="nav">Meetings</div><div class="navh">⌄ FOCUS</div><div class="nav">Catch Up</div><div class="navh">› INSIGHTS</div><div class="nav" style="margin-top:8px">Chats</div></div><div class="main"><div class="bar"><b>Workbench</b></div><div class="center"><h3>A workbench is a folder where agents work for you</h3><p>Choose a folder with your project, or make an empty one. Watchtower adds its setup files there, keeps a board of tasks and starts an agent. The agent reads the folder and suggests the first tasks. It creates them only after you agree.</p><div class="acts"><span class="b1">Choose Folder…</span><span class="b3">Remove</span></div><span class="err">Delete the terminals in this tab first. They have no other place.</span></div></div></div></div></section>
+<section class="shot"><h2>9. A tab that holds something</h2><p class="desc">Top: Memory is off and has only its first pages. Bottom: Digests was removed, and its tab stays while it holds decisions.</p><div class="scroll"><div class="win" style="height:430px;margin-bottom:18px"><div class="side"><div class="nav">Home</div><div class="nav">Inbox</div><div class="nav">Targets</div><div class="nav">Workbench</div><div class="nav">Automations</div><div class="nav">Meetings</div><div class="navh">⌄ FOCUS</div><div class="nav">Catch Up</div><div class="navh">⌄ INSIGHTS</div><div class="nav">Digests</div><div class="nav on">Memory</div><div class="nav" style="margin-top:8px">Chats</div></div><div class="main"><div class="bar"><b>Memory</b></div><div style="padding:16px 22px"><div class="card"><div class="m"><div><b>Memory</b><p>What Watchtower remembers about your work.</p></div><span class="b2">Try</span><span class="b3">Remove</span></div></div><div style="padding:14px 4px"><div class="row">Colleague A</div><div class="row">#release</div><div class="row">#design</div></div></div></div></div></div><div class="scroll"><div class="win" style="height:430px;margin-bottom:18px"><div class="side"><div class="nav">Home</div><div class="nav">Inbox</div><div class="nav">Targets</div><div class="nav">Workbench</div><div class="nav">Automations</div><div class="nav">Meetings</div><div class="navh">⌄ FOCUS</div><div class="nav">Catch Up</div><div class="navh">⌄ INSIGHTS</div><div class="nav on">Digests</div><div class="nav">Memory</div><div class="nav" style="margin-top:8px">Chats</div></div><div class="main"><div class="bar"><b>Digests</b></div><div style="padding:16px 22px"><div class="card m"><div>You removed Digests.</div><span class="b2">Bring Back</span></div><div style="padding:14px 4px"><div class="zt">Decisions</div><div class="row">Ship the release on Thursday</div><div class="row">Keep one design file per feature</div></div></div></div></div></div></section>
+</div>
+</body>
+</html>

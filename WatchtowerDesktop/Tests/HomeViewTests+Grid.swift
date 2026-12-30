@@ -16,12 +16,13 @@ extension HomeViewTests {
         dayFloor: CGFloat = 400,
         dayNatural: CGFloat = 400,
         learn: CGFloat? = nil,
-        watchman: CGFloat = 60,
-        numbers: CGFloat? = 120
+        watchman: CGFloat? = 60,
+        numbers: CGFloat? = 120,
+        modules: CGFloat? = nil
     ) -> HomeGridHeights {
         HomeGridHeights(
             waiting: waiting, workbench: workbench, dayFloor: dayFloor, dayNatural: dayNatural, learn: learn,
-            watchman: watchman, numbers: numbers)
+            watchman: watchman, numbers: numbers, modules: modules)
     }
 
     private static func gridFrames(width: CGFloat = 1_000, _ heights: HomeGridHeights) -> [HomeGridSlot: CGRect] {
@@ -71,8 +72,44 @@ extension HomeViewTests {
         XCTAssertEqual(frames[.numbers], CGRect(x: 0, y: 540, width: 588, height: 120))
         XCTAssertEqual(frames[.watchman], CGRect(x: 608, y: 540, width: 392, height: 120))
         XCTAssertEqual(
-            HomeGridLayout.columnWidths(width: 1_000, spacing: 20, hasLearn: false)[.numbers], 588,
+            HomeGridLayout.columnWidths(width: 1_000, spacing: 20, hasLearn: false, hasWatchman: true)[.numbers], 588,
             "Numbers is measured at the left column's width")
+    }
+
+    func testGridClosesTheGapWithoutWatchman() throws {
+        let full = CGRect(x: 0, y: 540, width: 1_000, height: 120)
+        let learn = Self.gridFrames(Self.gridHeights(learn: 300, watchman: nil, numbers: 120))
+        XCTAssertNil(learn[.watchman])
+        XCTAssertEqual(learn[.learn], CGRect(x: 0, y: 540, width: 588, height: 300))
+        XCTAssertEqual(learn[.numbers], CGRect(x: 608, y: 540, width: 392, height: 300), "starts where Watchman would")
+
+        let alone = Self.gridFrames(Self.gridHeights(learn: nil, watchman: nil, numbers: 120))
+        XCTAssertEqual(alone[.numbers], full, "Learn hidden too")
+        XCTAssertEqual(
+            HomeGridLayout.columnWidths(width: 1_000, spacing: 20, hasLearn: false, hasWatchman: false)[.numbers], 1_000,
+            "measured at the width it gets")
+
+        let noNumbers = Self.gridFrames(Self.gridHeights(learn: 300, watchman: nil, numbers: nil))
+        XCTAssertEqual(noNumbers.values.map(\.maxY).max(), 840)
+        let bare = Self.gridFrames(Self.gridHeights(learn: nil, watchman: nil, numbers: nil))
+        XCTAssertEqual(bare.values.map(\.maxY).max(), 520, "no empty row 3")
+
+        let narrow = Self.gridFrames(width: 800, Self.gridHeights(learn: 300, watchman: nil, numbers: 120))
+        XCTAssertEqual(narrow[.numbers]?.minY, (narrow[.learn]?.maxY ?? 0) + 20)
+    }
+
+    /// The whole width under rows 1–2; row 3 moves down by it.
+    func testGridModulesCardStandsAboveRowThree() throws {
+        let frames = Self.gridFrames(Self.gridHeights(learn: 300, modules: 90))
+        XCTAssertEqual(frames[.modules], CGRect(x: 0, y: 540, width: 1_000, height: 90))
+        XCTAssertEqual(frames[.learn]?.minY, 650)
+        XCTAssertEqual(frames[.watchman]?.minY, 650)
+        XCTAssertEqual(HomeGridLayout.columnWidths(width: 1_000, spacing: 20, hasLearn: true, hasWatchman: true)[.modules], 1_000)
+
+        let narrow = Self.gridFrames(width: 800, Self.gridHeights(learn: 300, modules: 140))
+        XCTAssertEqual(narrow[.modules]?.minY, (narrow[.workbench]?.maxY ?? 0) + 20)
+        XCTAssertEqual(narrow[.learn]?.minY, (narrow[.modules]?.maxY ?? 0) + 20)
+        XCTAssertEqual(narrow[.modules]?.width, 800)
     }
 
     func testGridColumnsThreeToTwo() {

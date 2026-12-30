@@ -269,7 +269,8 @@ final class AppStateTests: XCTestCase {
         appState.databaseManager = dbManager
         await appState.refreshConnectedSources()
         XCTAssertFalse(SidebarDestination.catchUp.isVisible(
-            disabledFeatures: [], connected: appState.featureVisibility.connectedSources
+            disabledFeatures: [], connected: appState.featureVisibility.connectedSources,
+            modules: .none
         ))
 
         try await dbManager.dbPool.write { db in _ = try TestDatabase.insertSlackAccount(db, teamID: "T1") }
@@ -277,7 +278,8 @@ final class AppStateTests: XCTestCase {
         await appState.connectedSourcesRefresh?.value
 
         XCTAssertTrue(SidebarDestination.catchUp.isVisible(
-            disabledFeatures: [], connected: appState.featureVisibility.connectedSources
+            disabledFeatures: [], connected: appState.featureVisibility.connectedSources,
+            modules: .none
         ))
         await appState.stopSidebarCounts()?.value
     }

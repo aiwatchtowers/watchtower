@@ -10,133 +10,6 @@ import XCTest
 /// promises P19, P20, P40–P44).
 @MainActor
 final class ModuleStateStoreTests: XCTestCase {
-    /// A features CLI whose list follows its own switches and whose dry run
-    /// answers from a dependency table, as `watchtower features` does.
-    private final class FeaturesCLI: CLIRunnerProtocol, @unchecked Sendable {
-        private let lock = NSLock()
-        private var on: [String: Bool]
-        private var recorded: [[String]] = []
-        private var failing: [String: String] = [:]
-        private var duringDisable: (@Sendable (String) async -> Void)?
-
-        static let titles = [
-            "slack-digests": "Slack Digests", "stream-digests": "Stream Digests", "tracks": "Tracks",
-            "people-cards": "People Cards", "ideas": "Ideas & Decisions", "briefing": "Daily Briefing",
-            "day-plan": "Day Plan", "memory": "Memory", "secretary-inbox": "Attention detection"
-        ]
-        /// `FeedsInto` of `internal/features/registry.go`.
-        static let feeds = [
-            "slack-digests": ["tracks", "people-cards", "ideas", "briefing"],
-            "stream-digests": ["ideas", "secretary-inbox"],
-            "secretary-inbox": ["briefing"], "tracks": ["briefing", "memory"],
-            "people-cards": ["briefing", "day-plan"], "memory": ["briefing", "day-plan"], "briefing": ["day-plan"]
-        ]
-        /// The registry's order, in which the dry run lists them.
-        static let order = [
-            "secretary-inbox", "slack-digests", "stream-digests", "tracks", "people-cards", "ideas", "memory",
-            "briefing", "day-plan"
-        ]
-
-        init(off: Set<String> = []) {
-            on = Self.titles.mapValues { _ in true }
-            for id in off { on[id] = false }
-        }
-
-        /// Every switch that was turned, in order: "disable tracks".
-        var switches: [String] {
-            lock.withLock { recorded.filter { $0.count == 3 && $0[1] != "list" }.map { "\($0[1]) \($0[2])" } }
-        }
-        func isOn(_ id: String) -> Bool { lock.withLock { on[id] == true } }
-        /// `key`: a feature id for its switch, "list" or "dry-run" for a read; nil works again.
-        func fail(_ key: String, _ reason: String?) { lock.withLock { failing[key] = reason } }
-        func onDisable(_ hook: @escaping @Sendable (String) async -> Void) { lock.withLock { duringDisable = hook } }
-
-        func run(args: [String]) async throws -> Data {
-            let isDryRun = args.contains("--dry-run")
-            let hook: (@Sendable (String) async -> Void)? = try lock.withLock {
-                recorded.append(args)
-                let key = isDryRun ? "dry-run" : args[1] == "list" ? "list" : args[2]
-                if let reason = failing[key] { throw CLIRunnerError.nonZeroExit(code: 1, stderr: reason) }
-                if args[1] != "list", !isDryRun { on[args[2]] = args[1] == "enable" }
-                return args[1] == "disable" && !isDryRun ? duringDisable : nil
-            }
-            if let hook { await hook(args[2]) }
-            return try lock.withLock { try isDryRun ? dependentsJSON(args[2]) : listJSON() }
-        }
-
-        private func dependentsJSON(_ id: String) throws -> Data {
-            var reached: Set<String> = []
-            var queue = Self.feeds[id] ?? []
-            while let next = queue.popLast() {
-                guard on[next] == true, next != id, reached.insert(next).inserted else { continue }
-                queue += Self.feeds[next] ?? []
-            }
-            let rows = Self.order.filter(reached.contains)
-                .map { ["id": $0, "title": Self.titles[$0] ?? $0] }
-            return try JSONSerialization.data(withJSONObject: ["feature": id, "dependents": rows])
-        }
-
-        private func listJSON() throws -> Data {
-            let rows: [[String: Any]] = on.keys.sorted().map { id in
-                ["id": id, "title": Self.titles[id] ?? id, "description": "", "tagline": "", "benefits": [String](),
-                 "icon": "", "state": on[id] == true ? "enabled" : "disabled", "core": false, "parent": "",
-                 "config_key": "", "cost": "light", "feeds_into": [String](), "sub_toggles": [String]()]
-            }
-            return try JSONSerialization.data(withJSONObject: ["features": rows])
-        }
-    }
-
-    /// The store's four reads and its doors, set per test.
-    @MainActor
-    private final class World {
-        var featuresRead = true
-        var sourcesRead = true
-        var readinessRead = true
-        var connected = ConnectedSources.none
-        var policy = ManagedPolicy.none
-        var ai = BackgroundAIConsent.State.allowedByOwner
-        var boards = true
-        var restartError: Error?
-        var restarts = 0
-        var opened: [ModuleStep] = []
-        var left: [ModuleID] = []
-        let cli: FeaturesCLI
-        let manager: FeatureManagerService
-        init(_ cli: FeaturesCLI) {
-            self.cli = cli
-            manager = FeatureManagerService(runner: cli)
-        }
-
-        var inputs: ReadinessInputs? {
-            guard readinessRead else { return nil }
-            return ReadinessInputs(
-                now: Date(timeIntervalSince1970: 0), disabledFeatureIDs: manager.savedDisabledFeatureIDs, connected: connected,
-                daemonRunning: true, daemonNotRunningSince: nil, syncProgress: nil, lastSyncTime: nil, latestRuns: [:],
-                contentPresent: [], stamps: ReadinessStamps(), briefingHour: 8, pollIntervalMinutes: 15,
-                runningBackfillStarts: [], memoryHasRun: false, backfillOff: false, jiraBoardsSelected: boards,
-                slackLiveOnly: false, backgroundAI: ai)
-        }
-
-        func store(_ pool: DatabasePool, at: Int64 = 100) -> ModuleStateStore {
-            let store = ModuleStateStore(manager: manager, environment: ModuleStateStore.Environment(
-                featuresRead: { self.featuresRead }, sourcesRead: { self.sourcesRead }, inputs: { self.inputs },
-                policy: { self.policy },
-                turnOn: { ids in
-                    await self.manager.enableNow(ids) {}
-                    return self.manager.loadError
-                },
-                restart: {
-                    self.restarts += 1
-                    if let error = self.restartError { throw error }
-                },
-                open: { step, _ in self.opened.append(step) },
-                onRemoved: { self.left.append($0.id) },
-                now: { Date(timeIntervalSince1970: TimeInterval(at)) }))
-            store.start(pool: pool)
-            return store
-        }
-    }
-
     private struct Boom: LocalizedError { var errorDescription: String? { "the daemon did not stop in time" } }
 
     /// All that hangs on Slack Digests or Stream Digests, without Attention detection.
@@ -158,9 +31,9 @@ final class ModuleStateStoreTests: XCTestCase {
 
     /// A store that has read everything; `off` switches are off.
     private func ready(
-        off: Set<String> = [], found: Set<ModuleID> = [], _ setUp: (World) -> Void = { _ in }
-    ) async throws -> (ModuleStateStore, World, DatabasePool) {
-        let world = World(FeaturesCLI(off: off))
+        off: Set<String> = [], found: Set<ModuleID> = [], _ setUp: (ModuleWorld) -> Void = { _ in }
+    ) async throws -> (ModuleStateStore, ModuleWorld, DatabasePool) {
+        let world = ModuleWorld(FeaturesCLI(off: off))
         setUp(world)
         await world.manager.load()
         let pool = try makePool()
@@ -248,7 +121,7 @@ final class ModuleStateStoreTests: XCTestCase {
         try await pool.write { db in
             try db.execute(sql: "INSERT INTO briefings (user_id, date) VALUES ('U1', '2026-01-05')")
         }
-        let world = World(FeaturesCLI(off: ["briefing", "day-plan"]))
+        let world = ModuleWorld(FeaturesCLI(off: ["briefing", "day-plan"]))
         await world.manager.load()
         let store = world.store(pool)
         let center = ReadinessCenter(environment: FakeReadinessEnvironment())
@@ -271,7 +144,7 @@ final class ModuleStateStoreTests: XCTestCase {
     /// next tick.
     func testAWriteOfThisProcessIsSeenWithoutATick() async throws {
         let pool = try makePool()
-        let world = World(FeaturesCLI())
+        let world = ModuleWorld(FeaturesCLI())
         await world.manager.load()
         let store = world.store(pool)
         let center = ReadinessCenter(environment: FakeReadinessEnvironment())
@@ -426,6 +299,22 @@ final class ModuleStateStoreTests: XCTestCase {
         XCTAssertEqual(fresh.tryModule(.memory), .turnOn(["memory"]))
     }
 
+    func testFailedBringBackKeepsTheReason() async throws {
+        let (store, _, pool) = try await ready()
+        _ = await pressRemove(store, .memory, withDependents: false)
+        try await pool.write { db in
+            try db.execute(sql: "CREATE TRIGGER refuse BEFORE UPDATE ON module_state BEGIN SELECT RAISE(ABORT, 'refused'); END")
+            try db.execute(sql: "CREATE TRIGGER refuse_delete BEFORE DELETE ON module_state BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        }
+        let reason = await store.bringBack(.memory)
+        XCTAssertNotNil(reason)
+        XCTAssertEqual(store.errors[.memory], reason)
+        XCTAssertTrue(store.isRemoved(.memory))
+        try await pool.write { try $0.execute(sql: "DROP TRIGGER refuse; DROP TRIGGER refuse_delete") }
+        await store.bringBack(.memory)
+        XCTAssertNil(store.errors[.memory])
+    }
+
     func testBringBackLeavesItOffAndTryTurnsItOn() async throws {
         let (store, world, pool) = try await ready { $0.connected = .none }
         _ = await pressRemove(store, .memory, withDependents: false)
@@ -542,7 +431,7 @@ final class ModuleStateStoreTests: XCTestCase {
     func testRemoveDigestsNamesJiraComments() async throws {
         let dependents: Set<String> = ["tracks", "people-cards", "ideas", "briefing"]
         // Jira waits for its boards, so Digests is not set up.
-        let jira: (World) -> Void = { $0.connected = .init(jira: true); $0.boards = false }
+        let jira: (ModuleWorld) -> Void = { $0.connected = .init(jira: true); $0.boards = false }
         let (alone, world, _) = try await ready(off: dependents, jira)
         let only = await alone.removalDependents(.digests)
         XCTAssertEqual(only, .ask([], losesJiraComments: true))
@@ -636,6 +525,215 @@ final class ModuleStateStoreTests: XCTestCase {
         XCTAssertEqual(jira.message, "Mentions in Jira comments stop reaching your Inbox.")
         XCTAssertEqual(jira.removeOnlyLabel, "Remove Digests")
         XCTAssertNil(jira.removeAllLabel, "two answers")
+    }
+
+    // MARK: - A removed module turned on (C130)
+
+    private static func deny(_ pool: DatabasePool) async throws {
+        try await pool.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER no_more BEFORE UPDATE ON module_state BEGIN SELECT RAISE(ABORT, 'disk is full'); END
+                """)
+        }
+    }
+
+    /// Either switch of a module with two is enough.
+    func testTurningOnBringsBack() async throws {
+        for (id, switchID) in [
+            (ModuleID.memory, "memory"), (.digests, "slack-digests"), (.digests, "stream-digests"),
+            (.morningBrief, "day-plan")
+        ] {
+            let (store, world, pool) = try await ready()
+            let removed = await pressRemove(store, id, withDependents: false)
+            XCTAssertEqual(removed, .removed, switchID)
+            XCTAssertTrue(store.isRemoved(id))
+            await world.manager.enableNow(switchID) {}
+            await untilObserved { !store.isRemoved(id) }
+            XCTAssertEqual(try state(pool, id), ModuleState(), switchID)
+            XCTAssertEqual(store.presence(id), .notSetUp, switchID)
+        }
+    }
+
+    func testSharedSwitchBringsBackOnlyBoth() async throws {
+        let (store, world, _) = try await ready()
+        _ = await pressRemove(store, .tracks, withDependents: false)
+        XCTAssertTrue(world.cli.isOn("tracks"), "Track my threads still has it")
+        await store.outputsChanged([])
+        XCTAssertTrue(store.isRemoved(.tracks))
+
+        _ = await pressRemove(store, .trackMyThreads, withDependents: false)
+        XCTAssertFalse(world.cli.isOn("tracks"))
+        await world.manager.enableNow("tracks") {}
+        await untilObserved { !store.isRemoved(.tracks) && !store.isRemoved(.trackMyThreads) }
+        XCTAssertEqual(store.removed, [])
+    }
+
+    /// Turned on in another place right after Remove read it as off: the
+    /// next read of the list finds it.
+    func testSwitchOnAfterRemoveBringsItBack() async throws {
+        let (store, world, _) = try await ready()
+        _ = await pressRemove(store, .memory, withDependents: false)
+        _ = try await world.cli.run(args: ["features", "enable", "memory"])
+        await store.outputsChanged([])
+        XCTAssertTrue(store.isRemoved(.memory), "the list was not read since")
+        await world.manager.load()
+        await untilObserved { !store.isRemoved(.memory) }
+    }
+
+    /// A list read before Remove arrives after it and says "on".
+    func testAStaleFeaturesListDoesNotBringBack() async throws {
+        let (store, world, _) = try await ready()
+        world.manager.onDisabledChanged = nil
+        let gate = HandOpenedSleeps()
+        world.cli.afterNextList { await gate.sleep() }
+        let late = Task { await world.manager.load() }
+        await gate.untilCalled(1)
+        let result = await pressRemove(store, .memory, withDependents: false)
+        XCTAssertEqual(result, .removed)
+        gate.open()
+        await late.value
+        XCTAssertFalse(world.manager.savedDisabledFeatureIDs.contains("memory"), "the stale list says on")
+
+        await store.bringBackTurnedOn()
+        XCTAssertTrue(store.isRemoved(.memory))
+    }
+
+    /// A removed Memory whose switch is on again, and nobody has looked yet.
+    private func memoryTurnedOn(
+        alsoRemoved: [ModuleID] = [], off: Set<String> = []
+    ) async throws -> (ModuleStateStore, ModuleWorld) {
+        let (store, world, _) = try await ready(off: off)
+        for id in [.memory] + alsoRemoved { _ = await pressRemove(store, id, withDependents: false) }
+        world.manager.onDisabledChanged = nil
+        await world.manager.enableNow("memory") {}
+        world.manager.onDisabledChanged = { [weak store] _ in store?.featuresListLoaded() }
+        XCTAssertTrue(store.isRemoved(.memory))
+        return (store, world)
+    }
+
+    /// The check's own list arrives after a change of the owner's: what the
+    /// screens show is still that change and why it did not land.
+    func testALateCheckOverwritesNoNewerListOrError() async throws {
+        let (store, world) = try await memoryTurnedOn(off: ["ideas"])
+        let gate = HandOpenedSleeps()
+        world.cli.afterNextList { await gate.sleep() }
+        let check = Task { await store.bringBackTurnedOn() }
+        await gate.untilCalled(1)
+        await world.manager.enableNow("ideas") { throw Boom() }
+        gate.open()
+        await check.value
+        XCTAssertFalse(world.manager.savedDisabledFeatureIDs.contains("ideas"))
+        XCTAssertEqual(world.manager.loadError, Boom().errorDescription)
+        XCTAssertFalse(store.isRemoved(.memory))
+    }
+
+    func testAFailedCheckSaysNothingInTheManager() async throws {
+        let (store, world) = try await memoryTurnedOn()
+        world.cli.fail("list", "no config")
+        await store.bringBackTurnedOn()
+        XCTAssertNil(world.manager.loadError)
+        XCTAssertTrue(store.isRemoved(.memory))
+    }
+
+    /// The check's list says "on", and by its arrival the module was brought
+    /// back and removed again.
+    func testAModuleRemovedAgainDuringTheCheckStaysRemoved() async throws {
+        let (store, world) = try await memoryTurnedOn()
+        let gate = HandOpenedSleeps()
+        world.cli.afterNextList { await gate.sleep() }
+        let check = Task { await store.bringBackTurnedOn() }
+        await gate.untilCalled(1)
+        await store.bringBack(.memory)
+        let again = await pressRemove(store, .memory, withDependents: false)
+        XCTAssertEqual(again, .removed)
+        gate.open()
+        await check.value
+        XCTAssertTrue(store.isRemoved(.memory))
+    }
+
+    func testASecondModuleTurnedOnDuringTheCheckComesBack() async throws {
+        let (store, world) = try await memoryTurnedOn(alsoRemoved: [.people])
+        XCTAssertTrue(store.isRemoved(.people))
+        let gate = HandOpenedSleeps()
+        world.cli.afterNextList { await gate.sleep() }
+        let check = Task { await store.bringBackTurnedOn() }
+        await gate.untilCalled(1)
+        await world.manager.enableNow("people-cards") {}
+        XCTAssertTrue(store.isRemoved(.people))
+        gate.open()
+        await check.value
+        XCTAssertFalse(store.isRemoved(.memory))
+        XCTAssertFalse(store.isRemoved(.people))
+    }
+
+    /// Only the reason of a refusal goes when it no longer holds.
+    func testARefusalGoesWithItsReasonAndAnotherErrorStays() async throws {
+        let (store, world, _) = try await ready(off: ["memory"])
+        world.blocker = "Not now."
+        _ = await store.removalDependents(.catchUp)
+        world.cli.fail("memory", "config locked")
+        await store.runTry(.memory)
+        let failed = try XCTUnwrap(store.errors[.memory])
+
+        await store.outputsChanged([])
+        XCTAssertEqual(store.errors, [.catchUp: "Not now.", .memory: failed], "it still holds")
+        world.blocker = nil
+        await store.outputsChanged([])
+        XCTAssertEqual(store.errors, [.memory: failed])
+    }
+
+    /// A staged change is not in force.
+    func testAStagedTurnOnDoesNotBringBack() async throws {
+        let (store, world, _) = try await ready()
+        _ = await pressRemove(store, .memory, withDependents: false)
+        world.manager.setPending("memory", enabled: true)
+        await store.bringBackTurnedOn()
+        XCTAssertTrue(store.isRemoved(.memory))
+    }
+
+    func testFailedReturnIsTriedAgain() async throws {
+        let (store, world, pool) = try await ready()
+        _ = await pressRemove(store, .memory, withDependents: false)
+        world.manager.onDisabledChanged = nil
+        await world.manager.enableNow("memory") {}
+        world.manager.onDisabledChanged = { [weak store] _ in store?.featuresListLoaded() }
+        try await Self.deny(pool)
+        let lists = world.cli.listCount
+        await store.outputsChanged([])
+        XCTAssertTrue(store.isRemoved(.memory))
+        XCTAssertEqual(world.cli.listCount, lists + 1, "its own read does not start another")
+
+        try await pool.write { db in try db.execute(sql: "DROP TRIGGER no_more") }
+        await store.outputsChanged([])
+        XCTAssertFalse(store.isRemoved(.memory))
+    }
+
+    /// The fresh read clears the slot that says why the owner's last change
+    /// did not land.
+    func testBringingBackKeepsTheReasonOfAnotherFailure() async throws {
+        let (store, world, _) = try await ready()
+        _ = await pressRemove(store, .memory, withDependents: false)
+        await world.manager.enableNow("memory") { throw Boom() }
+        await untilObserved { !store.isRemoved(.memory) }
+        XCTAssertEqual(world.manager.loadError, Boom().errorDescription)
+    }
+
+    func testTryThatNeedsDigestsBringsItBack() async throws {
+        let slack: (ModuleWorld) -> Void = { $0.connected = .init(slack: true) }
+        for id in [ModuleID.people, .tracks, .trackMyThreads] {
+            let (store, world, _) = try await ready(off: ["slack-digests", "stream-digests"], slack)
+            XCTAssertNil(store.tryNote(id), "Digests is there")
+            let removed = await pressRemove(store, .digests, withDependents: false)
+            XCTAssertEqual(removed, .removed)
+            XCTAssertEqual(store.tryModule(id), .turnOn(["slack-digests"]))
+            XCTAssertEqual(store.tryNote(id), "Try also brings back Digests.")
+            XCTAssertNil(store.tryNote(.meetings))
+
+            await store.runTry(id)
+            await untilObserved { !store.isRemoved(.digests) }
+            XCTAssertTrue(world.cli.isOn("slack-digests"))
+            XCTAssertEqual(store.presence(.digests), .gettingReady)
+        }
     }
 
     // MARK: - Closed (P40, D30)

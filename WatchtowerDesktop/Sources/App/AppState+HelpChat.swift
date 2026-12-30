@@ -318,14 +318,17 @@ extension AppState {
     })()
     """
 
-    /// The sidebar destinations shown right now (feature and source rules):
+    /// The sidebar destinations shown right now (module, feature and source rules):
     /// the only screens a `watchtower-nav://` link in a chat answer may open.
     /// While the Inbox shows, the old Briefings, Day Plan, Tracks and Ideas
     /// names count too (`InboxRoute.aliasHosts`): they open its filters.
     var visibleHelpScreenIDs: Set<String> {
         let disabled = featureVisibility.disabledFeatureIDs
         let connected = featureVisibility.connectedSources
-        let visible = SidebarDestination.allCases.filter { $0.isVisible(disabledFeatures: disabled, connected: connected) }
+        let modules = moduleTabs
+        let visible = SidebarDestination.allCases.filter {
+            $0.isVisible(disabledFeatures: disabled, connected: connected, modules: modules)
+        }
         var ids = Set(visible.map(\.rawValue))
         if visible.contains(.inbox) { ids.formUnion(InboxRoute.aliasHosts) }
         return ids
@@ -335,10 +338,12 @@ extension AppState {
     /// card: opens a visible screen — an old screen name its Inbox entry —
     /// and closes the popup. An unknown or hidden screen is ignored (the link
     /// does nothing), and so is every link while the welcome tour is up
-    /// (`openModuleFromTour` closes it first).
+    /// (`openModuleFromTour` closes it first). The tab of a removed module is
+    /// taken too: `leaveHiddenTab` then opens Home (quiet start C126).
     func openNavLink(_ url: URL) {
         guard mainCommandsEnabled else { return }
-        guard let raw = NavLink.destination(from: url, allowed: visibleHelpScreenIDs) else { return }
+        guard let raw = NavLink.destination(from: url, allowed: visibleHelpScreenIDs.union(moduleTabs.hidden.map(\.rawValue)))
+        else { return }
         if let route = InboxRoute.fromNavHost(raw, today: Self.inboxToday()) {
             openInbox(route)
         } else if let destination = SidebarDestination(rawValue: raw) {

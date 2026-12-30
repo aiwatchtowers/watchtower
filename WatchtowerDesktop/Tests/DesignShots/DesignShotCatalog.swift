@@ -898,6 +898,7 @@ enum DesignShotCatalog {
             + MacLoadShotFixtures.shots // Usage → This Mac, the tray line and the switch (spec 2026-12-27).
             + OnboardingNoGoalsShotFixtures.shots // Onboarding with nothing chosen (quiet start, screen 15).
             + NewTargetShotFixtures.shots // The New Target sheet and Brainstorm on a target's Details (quiet start, part 3).
+            + ModulesShotFixtures.shots // Modules on Home, in the menu and in Settings (docs/design/mockups/quiet-start-modules).
     }
 }
 
@@ -979,6 +980,7 @@ enum DesignShotFixtures {
         NotificationsShotFixtures.cleanUp()
         MeetingsShotFixtures.cleanUp()
         NewTargetShotFixtures.cleanUp()
+        ModulesShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil
         UserDefaults().removePersistentDomain(forName: defaultsSuite)

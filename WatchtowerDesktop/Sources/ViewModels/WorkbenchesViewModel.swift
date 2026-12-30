@@ -623,7 +623,7 @@ final class WorkbenchesViewModel {
     /// committed when the window ends or the app quits. Here, on the
     /// AppState-owned view model, so the toast and its Undo survive
     /// navigating away. A change of the hidden ids is reported to
-    /// `onPendingDeletesChanged` (the phone's session slice).
+    /// `onPendingDeletesChanged`.
     var pendingDeletes = PendingSessionDeletes() {
         didSet {
             if oldValue.ids != pendingDeletes.ids {
@@ -632,8 +632,8 @@ final class WorkbenchesViewModel {
             }
         }
     }
-    /// The hidden ids changed (MobileHub: the `terminal_session` slice
-    /// leaves them out until Undo or the commit).
+    /// The hidden ids changed: a refused Remove of the Workbench module
+    /// asks again (`AppState.removalBlocker`).
     @ObservationIgnored var onPendingDeletesChanged: ((Set<Int64>) -> Void)?
     /// The same change for the Go hub's `desktop_view` (`HubCenter.follow`).
     @ObservationIgnored var onHiddenSessionsChanged: ((Set<Int64>) -> Void)?
