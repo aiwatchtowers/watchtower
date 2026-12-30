@@ -1569,6 +1569,14 @@ final class WatchmanCenter {
         }
     }
 
+    /// Writes the owner's merge rule of the goal on `target`; false: not known to be saved, logged. The panel reads the
+    /// rule from the database after it either way.
+    func setMergeCap(target: Int64, _ cap: WatchmanMergeCap) async -> Bool {
+        let (failure, _, _) = await call(WatchmanGoalMerge.arguments(target: target, cap: cap), timeout: Self.editTimeout)
+        if let failure { NSLog("WatchmanCenter: the merge rule of target %lld was not saved: %@", target, failure) }
+        return failure == nil
+    }
+
     // MARK: - Blocked tasks (spec 2026-12-25-watchman-fewer-handoffs, part 3)
 
     /// Runs one button of a blocked task or a stopped command. The runner registers the command as the owner's own

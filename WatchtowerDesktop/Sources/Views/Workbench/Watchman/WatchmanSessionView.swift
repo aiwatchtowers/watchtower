@@ -161,6 +161,7 @@ struct WatchmanSessionView: View {
                 journal.know([item])
                 journal.beginCorrect(item.id, origin: session)
             },
+            setMergeCap: { [weak center] target, cap in await center?.setMergeCap(target: target, cap) ?? false },
             item: center.readItem ?? { _ in nil }
         )
     }

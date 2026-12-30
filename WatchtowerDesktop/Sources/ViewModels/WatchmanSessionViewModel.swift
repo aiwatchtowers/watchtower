@@ -38,6 +38,8 @@ final class WatchmanSessionViewModel {
         /// OK on a decision; nil once stored, else the line to show.
         var ok: @MainActor (_ item: WatchmanItem) async -> String?
         var correct: @MainActor (_ item: WatchmanItem) -> Void
+        /// Writes the merge rule of the goal on a target; false: not known to be saved.
+        var setMergeCap: @MainActor (_ target: Int64, _ cap: WatchmanMergeCap) async -> Bool = { _, _ in false }
         /// One item by id: a decision clicked in the chat can be older than the panel's list.
         var item: @Sendable (_ id: Int64) async throws -> WatchmanItem? = { _ in nil }
         var tick: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -64,6 +66,10 @@ final class WatchmanSessionViewModel {
     var focusMessage: Int64?
     /// A decision's OK refused or not saved, by item.
     private(set) var feedbackLines: [Int64: String] = [:]
+    /// The last choice in the merging menu was not saved, on the goal shown.
+    private(set) var mergeError: String?
+    /// A choice is being saved: the menu takes no other until the rule was read again.
+    private(set) var isSavingMerge = false
     /// Decisions OK'd in this view, from the press on: the chat and the panel hold their own copies of a decision,
     /// and a copy not reread yet must not offer OK again. A refused or failed save takes the id out; a stored OK is
     /// never taken back, so it stays.
@@ -189,6 +195,7 @@ final class WatchmanSessionViewModel {
     private func apply(_ read: WatchmanSessionSnapshot?) {
         guard let read else {
             snapshot = nil
+            mergeError = nil
             route = .status
             showsProgress = false
             phase = .legacy
@@ -198,6 +205,7 @@ final class WatchmanSessionViewModel {
             // Another goal on screen (an ancestor's reached, the session moved): the old one's tasks are not its.
             progress = nil
             progressError = nil
+            mergeError = nil
         }
         if read != snapshot { snapshot = read }
         phase = .ready
@@ -318,6 +326,25 @@ final class WatchmanSessionViewModel {
     }
 
     func closeProgress() { showsProgress = false }
+
+    // MARK: - Merging
+
+    /// Saves the owner's choice for the goal shown. The row says only what the database holds, never the choice before
+    /// it: Watchman may have narrowed the rule meanwhile.
+    func setMergeCap(_ cap: WatchmanMergeCap) async {
+        guard let target = panel?.targetID, !isSavingMerge else { return }
+        isSavingMerge = true
+        mergeError = nil
+        let saved = await deps.setMergeCap(target, cap)
+        await load()
+        isSavingMerge = false
+        // A lost reply of a rule that was stored is no failure; another goal on screen has none to show.
+        if !saved, let panel, panel.targetID == target, panel.mergeCap != cap {
+            mergeError = WatchmanSessionCopy.mergingNotSaved
+        }
+    }
+
+    func dismissMergeError() { mergeError = nil }
 
     // MARK: - Feedback
 

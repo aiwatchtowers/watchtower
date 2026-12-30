@@ -22,6 +22,11 @@ extension TestDatabase {
         }
     }
 
+    /// Stores `cap` as the merge rule of `target`'s goal, as Go's `watchman goal merge-cap` does.
+    package static func setMergeCap(_ db: Database, target: Int64, _ cap: String) throws {
+        try db.execute(sql: "UPDATE watchman_goals SET merge_cap = ? WHERE target_id = ?", arguments: [cap, target])
+    }
+
     /// Puts `session` on `target`.
     package static func setSessionTarget(_ db: Database, session: Int64, target: Int64?) throws {
         try db.execute(sql: "UPDATE terminal_sessions SET target_id = ? WHERE id = ?", arguments: [target, session])
