@@ -177,7 +177,8 @@ answer is opt-in:
 with the last record it got, `starting: true`, for as long as the hub is away. So the phone counts the flag only
 while the record is fresh: `now − createdAt < StartStage.recordWait` (the existing constant; it equals the hub's
 finish budget, so a hub that is alive has cleared the flag by then). Call that "starting, fresh". Past the limit
-the record reads as today's `notStarted`. `createdAt` is the tower's clock and `now` the phone's; a skew between
+the start is unconfirmed, not ended: the phone cannot know whether it still runs, so the sheet and the card both
+say "check it on the tower" and neither offers a new session. `createdAt` is the tower's clock and `now` the phone's; a skew between
 them moves the limit by the skew and nothing else.
 
 **Stage rules (`StartStage.of`).** For a new start that is applied, with a session id and a record that is not live:
@@ -226,8 +227,10 @@ a layout the card already has.
 └──────────────────────────────────────────┘
 ```
 
-- Not live, `notStarted`, starting and fresh → the first card (past the limit: today's "Not running" card with
-  "New session"). It reads the record only, so it is the same after the
+- Not live, `notStarted`, `starting` true, past the limit → the same layout (a title and one line, no buttons):
+  "Starting" / "Your tower has not confirmed the start — check it on the tower." No "New session": the start may
+  still be alive, and a second start without a target would give a second session.
+- Not live, `notStarted`, starting and fresh → the first card. It reads the record only, so it is the same after the
   app is relaunched and on a second phone, and it offers no "New session" while the start is in flight.
 - Not live, `failed`, a non-empty `agentError` → the second card. This holds for every such session, not only for
   one whose start just failed: `agent_error` is the reason of the row's present failed state (a launch failure
@@ -239,7 +242,8 @@ a layout the card already has.
 `agentError` (from the `ended` stage above) with today's "Start a new one". A refusal from before the row is
 unchanged: the `failed` row, its message, "Try again".
 
-**New texts, all of them.** "Starting" and "Your tower is setting the session up." (the card); "The start did not
+**New texts, all of them.** "Starting", "Your tower is setting the session up." and "Your tower has not confirmed
+the start — check it on the tower." (the card); "The start did not
 finish — start it again" and "The tower restarted before this session started" (reasons on the row; both fit the
 60-rune limit of `agent_error`).
 
@@ -259,7 +263,7 @@ Each row is a promise; §Promises ties it to a test.
 | F8 | The phone sends the same action again (lost echo, retry of the outbox) | The ledger answers the stored `applied` echo; the handler does not run. Exactly one row, one launch. |
 | F9 | A second, different start of the same target while the first is placing (another phone, the app relaunched) | `conflict` (`ErrStartInProgress`): the guard is held until the finish ends. The session's card says "Starting" and offers no new session. A start without a target has no such guard by design: it asks for one more session each time, as today. |
 | F10 | The session is closed (deleted) while the finish runs | `finish` reads the row right before the launch (`NotDeletingSQL`): a row marked for deletion or gone is not launched. The wrapper's fallback then writes "The start did not finish — start it again" on a marked row (so a row brought back by Undo is not left in "Starting") and skips a gone one. A delete after the launch stops the run through the existing delete path. A delete that lands between that read and the launch is the window the CLI's detached finish has today; it is not widened. |
-| F12 | The hub goes away mid-start and does not come back soon (the Mac sleeps, the link drops) | The phone keeps the last record. "Starting" in the card and the sheet lasts at most `recordWait` from the session's creation; then the sheet says "check it on the tower" and the card is today's "Not running". When the hub is back, the record (or F6) says what happened. |
+| F12 | The hub goes away mid-start and does not come back soon (the Mac sleeps, the link drops) | The phone keeps the last record. "Starting" in the card and the sheet lasts at most `recordWait` from the session's creation; then the sheet says "check it on the tower" and the card says the same, with no "New session". When the hub is back, the record (or F6) says what happened. |
 | F11 | The hub's handler deadline passes before `begin` returns (a slow database) | Today's path: `withLateOutcome` answers `held` and echoes the real outcome late. `Started` and `Finished` work the same; the marker lives in its own table, so the late echo's cleanup of `running_actions` does not touch it. |
 
 **The start marker and the recovery of F6.** The marker is one row in a new table of the hub's sidecar,
@@ -350,7 +354,7 @@ Task numbers are the plan's; the plan keeps this table.
 | Stage table, F12 | T4 | `StartSheetWiringTests` with an injected `now`: `notStarted` + `starting`, fresh → `starting`; past `recordWait` → `unconfirmed`; `notStarted` without the flag → `ended`; `failed` → `ended` with the error. |
 | G3: the sheet opens the session once, only for its own start, only with a record | T4 | `StartSheetWiringTests` (model level): the open decision is true once for the sending sheet, false with no record, false for a sheet opened later. |
 | `tappedAt` | T4 | `StartSheetWiringTests`: it is the starter's clock at `start` and does not change on a resend. |
-| G4, F12: the two cards; no "New session" while starting and fresh; today's card past the limit | T5 | `WorkchatStateCardTests` with an injected `now`. |
+| G4, F12: the cards; no "New session" while `starting` is true, fresh or past the limit; the "check it on the tower" line past the limit | T5 | `WorkchatStateCardTests` with an injected `now`. |
 | G5: Mac, CLI, Watchman, orchestrator unchanged | T1–T3 | New: the `handlers` test that `watchman_start` sets no `Early`, and a `sessionstart` test that `Start` without `Early` makes `Close` wait for nothing. Existing, run unchanged: `sessionstart`, `cmd` (`TestRunStarted…`, workbench session start/finish), `handlers` (`watchman_start`). |
 | Docs | T6 | `docs/features/go-hub.md`, `mobile-companion.md` (Stages), `workbench.md`, the guide's page of the phone's session start; `go test ./docs/guide`. |
 
