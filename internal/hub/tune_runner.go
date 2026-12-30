@@ -73,6 +73,10 @@ type tuneRunnerConfig struct {
 	Publish                        func()
 	Now                            func() time.Time
 	Devices                        deviceReader
+	// Ended (nil = none) runs after a child is reaped: its chat is free.
+	Ended func()
+	// Latency (nil = none) stores the timing samples of a taken message.
+	Latency func([]state.LatencySample) error
 }
 
 // deviceReader reads one device record (state.Store.Device).
@@ -153,6 +157,7 @@ type tuneChild struct {
 	conv    int64
 	turn    string
 	device  string
+	takenAt time.Time // a taken message's (handlers.TuneTurn.TakenAt)
 	cmd     *exec.Cmd
 	stdout  io.ReadCloser
 	started bool
@@ -239,6 +244,10 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 		// RFC3339Nano: a send time cut to the second ages the turn (TurnOrigin
 		// parses both forms).
 		args = append(args, "--turn-sent-at", t.SentAt.UTC().Format(time.RFC3339Nano))
+	}
+	// The child takes the message out of chat_taken_turns by --turn.
+	if t.Taken() {
+		args = append(args, "--taken")
 	}
 	for _, id := range t.AttachmentIDs {
 		args = append(args, "--attachment", strconv.FormatInt(id, 10))
@@ -351,7 +360,7 @@ func (r *tuneRunner) Start(ctx context.Context, t handlers.TuneTurn) (handlers.T
 		return handlers.TuneStart{}, err
 	}
 	key := tuneKey{conv: t.ConversationID, turn: t.TurnID}
-	child := &tuneChild{conv: t.ConversationID, turn: t.TurnID, device: t.Device, forked: make(chan struct{}), done: make(chan struct{})}
+	child := &tuneChild{conv: t.ConversationID, turn: t.TurnID, device: t.Device, takenAt: t.TakenAt, forked: make(chan struct{}), done: make(chan struct{})}
 	r.mu.Lock()
 	switch {
 	case r.stopping:
@@ -424,6 +433,7 @@ func (r *tuneRunner) Start(ctx context.Context, t handlers.TuneTurn) (handlers.T
 // notice. Then it reaps the child and nudges once more.
 func (r *tuneRunner) read(key tuneKey, c *tuneChild, res chan<- startResult) {
 	answered := false
+	var startedAt time.Time // of a taken message whose first text is to come
 	answer := func(st handlers.TuneStart) {
 		if !answered {
 			answered = true
@@ -444,6 +454,15 @@ func (r *tuneRunner) read(key tuneKey, c *tuneChild, res chan<- startResult) {
 			delete(r.notices, c.conv)
 			r.mu.Unlock()
 			answer(handlers.TuneStart{Started: true, OwnerMessageID: ev.OwnerMessageID})
+			if !c.takenAt.IsZero() {
+				startedAt = r.c.Now()
+				r.sample(state.StepTakenStarted, c.takenAt, startedAt)
+			}
+		case chat.EventTextDelta:
+			if !startedAt.IsZero() {
+				r.sample(state.StepStartedText, startedAt, r.c.Now())
+				startedAt = time.Time{}
+			}
 		case chat.EventError:
 			answer(handlers.TuneStart{Errored: true, Reason: ev.Reason, Message: ev.Message})
 		case chat.EventSaveError:
@@ -459,13 +478,42 @@ func (r *tuneRunner) read(key tuneKey, c *tuneChild, res chan<- startResult) {
 	if err := c.cmd.Wait(); err != nil && !answered {
 		log.Printf("hub tune: a turn's child ended before its start (%s)", errClass(err))
 	}
-	answer(handlers.TuneStart{})
+	last := startResult{}
+	if !c.takenAt.IsZero() && r.isStopping() {
+		// The hub's stop ended it: no failed start of the message, which
+		// waits for the next hub.
+		last.err = handlers.ErrTuneStopping
+	}
+	if !answered {
+		res <- last
+	}
 	if w, ok := c.cmd.Stderr.(*tuneStderr); ok {
 		w.report()
 	}
 	r.forget(key, c)
 	close(c.done)
 	r.nudge(true)
+	if r.c.Ended != nil {
+		r.c.Ended()
+	}
+}
+
+func (r *tuneRunner) isStopping() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stopping
+}
+
+// sample stores how long step of a taken message took; a failed write costs
+// only the number.
+func (r *tuneRunner) sample(step string, from, to time.Time) {
+	if r.c.Latency == nil {
+		return
+	}
+	s := state.LatencySample{At: to, Transport: state.TransportMac, Step: step, Kind: "tune_turn", MS: max(0, to.Sub(from).Milliseconds())}
+	if err := r.c.Latency([]state.LatencySample{s}); err != nil {
+		log.Printf("hub tune: storing a timing sample failed (%s)", errClass(err))
+	}
 }
 
 // nudge publishes tune_feed: always when force, else at most once a
@@ -600,6 +648,13 @@ func (r *tuneRunner) HubTurn(conv int64) (turn, device string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// Runs says whether the hub's child of turnID in conv lives, started or not.
+func (r *tuneRunner) Runs(conv int64, turnID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.children[tuneKey{conv: conv, turn: turnID}] != nil
 }
 
 // Notice is the last save_error line a child of the hub's wrote for conv

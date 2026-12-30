@@ -255,6 +255,7 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/embedded.go:checkinKeyOfQ":                "an owner's Retry or Regenerate reads whether the owner row it reruns is a Watchman check-in trigger (its client_key, #3048 §3); no text",
 	"chatstore/embedded.go:insertCheckinTriggerTx":       "a Watchman check-in inserts its slot's trigger row (a Watchman note) into its goal chat and links it into the tree (LinkChatRowTx)",
 	"chatstore/embedded.go:claimTakenTurnTx":             "the goal id of the Watchman chat whose taken message (chat_taken_turns) becomes an owner row; no text",
+	"chatstore/taken_turn.go:TakeTurn":                   "the model pick (provider, model) of the Watchman chat a phone's message is taken into; no text",
 	"chatstore/embedded.go:removeOrphanConversationDirs": "after a Watchman turn: an existence probe per chat files folder's id (gone chat → its folder removed); no text",
 	"chatstore/model.go:SetEmbeddedModel":                "writes a Watchman chat's model pick (provider and model columns); no text",
 	"chatstore/model.go:ReadModelPick":                   "reads a Watchman chat's context_type and model pick (provider and model columns); no text",

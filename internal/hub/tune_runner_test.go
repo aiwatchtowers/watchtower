@@ -660,6 +660,19 @@ func TestChat04_TuneTurnArgvCarriesNoContent(t *testing.T) {
 	if err := json.Unmarshal(stdin, &q); err != nil || q.Prompt != text || q.OwnerText == nil || *q.OwnerText != text {
 		t.Fatalf("stdin %s (%v)", stdin, err)
 	}
+	// A message the Mac took and stored: its child gets the ids, a flag and
+	// the text on stdin, as any other.
+	cmd, stdin, err = g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "7", TurnID: "hub-K", Text: text,
+		TakenAt: time.Unix(1_800_000_000, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if argv := strings.Join(cmd.Args, "\x00"); strings.Contains(argv, "private") || !strings.Contains(argv, "--taken") {
+		t.Fatalf("a taken message's argv: %q", cmd.Args)
+	}
+	if err := json.Unmarshal(stdin, &q); err != nil || q.Prompt != text {
+		t.Fatalf("a taken message's stdin %s (%v)", stdin, err)
+	}
 }
 
 func TestTuneTurn_DraftOnlyOnARuntimeBProvider(t *testing.T) {
