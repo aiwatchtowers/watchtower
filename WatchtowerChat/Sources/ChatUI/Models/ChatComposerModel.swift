@@ -403,10 +403,7 @@ public final class ChatComposerModel {
         let request = Self.turnRequest(conversationID: conversationID, content: content, text: text, routing: routing,
                                        screenContext: screenContext, clientKey: clientKey,
                                        projectID: createsOnTurn ? projectID : nil)
-        // An edit's words stay in the field: no bubble shows them.
-        if hidesSentDraft, editing == nil {
-            sentPart = ChatSentPart(key: clientKey, text: sentDraft, quoteIDs: Set(sentQuotes.map(\.id)))
-        }
+        hideOwnSend(key: clientKey, draft: sentDraft, quotes: sentQuotes)
         unanswered = (clientKey, content)
         inFlightKey = clientKey
         conversation.countOwnSend()
@@ -462,6 +459,12 @@ public final class ChatComposerModel {
             showSentPart()
             return false
         }
+    }
+
+    /// Hides what goes now, where the shell asks for it. An edit's words stay in the field: no bubble shows them.
+    private func hideOwnSend(key: String, draft: String, quotes: [ChatQuoteDraft]) {
+        guard hidesSentDraft, editing == nil else { return }
+        sentPart = ChatSentPart(key: key, text: draft, quoteIDs: Set(quotes.map(\.id)))
     }
 
     /// The send did not go through: its text is in the field again, ahead of what was typed meanwhile. With such text

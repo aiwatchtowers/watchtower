@@ -560,7 +560,10 @@ final class ChatsCenter {
     /// the screen is away; the notice a relaunch left goes with the next edit. `carried` is the message on its way the
     /// text starts with, at the place the composer knows.
     func keepDraft(
-        _ conversation: Int64, text: String, quotes: [ChatQuoteDraft], clientKey: String? = nil,
+        _ conversation: Int64,
+        text: String,
+        quotes: [ChatQuoteDraft],
+        clientKey: String? = nil,
         carried: ChatDraftAside.Carried? = nil
     ) {
         drafts.update(conversation) { draft in
