@@ -427,6 +427,12 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         public let changes: Changes
         /// A line to its agent that waits or did not go in; nil: none.
         public let line: Line?
+        /// When the tool call in `now` started; nil: no open call.
+        public let nowSince: Date?
+        /// Parked by the stall watch: the only thing that says "stalled".
+        public let stalled: Bool
+        /// Its open call already has a card for the owner.
+        public let longCall: Bool
 
         public var id: Int64 { targetID }
 
@@ -442,7 +448,10 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             rounds: [Round] = [],
             serves: [Int64] = [],
             changes: Changes = Changes(),
-            line: Line? = nil
+            line: Line? = nil,
+            nowSince: Date? = nil,
+            stalled: Bool = false,
+            longCall: Bool = false
         ) {
             self.targetID = targetID
             self.title = title
@@ -456,13 +465,16 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             self.serves = serves
             self.changes = changes
             self.line = line
+            self.nowSince = nowSince
+            self.stalled = stalled
+            self.longCall = longCall
         }
 
         enum CodingKeys: String, CodingKey {
             case targetID = "targetId"
             case title, stage, blocked, snoozedUntil, now, changedAt
             case sessionID = "sessionId"
-            case rounds, serves, changes, line
+            case rounds, serves, changes, line, nowSince, stalled, longCall
         }
 
         public init(from decoder: Decoder) throws {
@@ -479,6 +491,9 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             serves = try values.decodeIfPresent([Int64].self, forKey: .serves) ?? []
             changes = try values.decodeIfPresent(Changes.self, forKey: .changes) ?? Changes()
             line = try values.decodeIfPresent(Line.self, forKey: .line)
+            nowSince = try values.decodeIfPresent(Date.self, forKey: .nowSince)
+            stalled = try values.decodeIfPresent(Bool.self, forKey: .stalled) ?? false
+            longCall = try values.decodeIfPresent(Bool.self, forKey: .longCall) ?? false
         }
     }
 

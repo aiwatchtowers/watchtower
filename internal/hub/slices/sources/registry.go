@@ -188,6 +188,8 @@ var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Ki
 	"watchman_criteria":         {slices.KindWatchmanSession},
 	"watchman_criterion_events": {slices.KindWatchmanSession},
 	"watchman_items":            {slices.KindWatchmanSession},
+	"watchman_stalls":           {slices.KindWatchmanSession}, // a task's parked stall
+	"watchman_long_calls":       {slices.KindWatchmanSession}, // the card about a task's long call
 	"watchman_instructions":     {slices.KindWatchmanSession},
 	"session_decisions":         {slices.KindWatchmanSession}, // what the owner decided in the goal chat
 	"watchman_project_settings": {slices.KindWatchmanSession},
@@ -321,7 +323,7 @@ func All(c Config) (*Set, error) {
 		WorkbenchTargets(c.DB, now),
 		WorkbenchComments(c.DB, now),
 		sessions,
-		WatchmanSession(c.DB, sessions, WatchmanSessionOptions{Activity: c.Activity, Active: c.Active, Now: now, Location: c.Location}),
+		WatchmanSession(c.DB, sessions, WatchmanSessionOptions{Activity: c.Activity, Active: c.Active, Live: c.Live, Now: now, Location: c.Location}),
 		timeline,
 		OwnerAsk(c.DB, now),
 		PermissionRequest(c.DB, c.Live, now),

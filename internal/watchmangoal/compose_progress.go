@@ -64,8 +64,9 @@ func (data *goalData) addProgress(p Progress, working map[int64]bool, loc *time.
 	}
 }
 
-// addNow fills Now of the working sessions, then of the shown tasks with a
-// working agent. One read is a git call and a transcript's tail, so each agent
+// addNow fills Now of the working sessions and of the parked ones with a call
+// open (work wins over the parked row), then of the shown tasks with a working
+// agent. One read is a git call and a transcript's tail, so each agent
 // is read once, at most maxChatActivity of them and none after
 // chatActivityFor. An agent that left its target since the snapshot (onTarget
 // is false) works on something else and gets no Now. Only a done ctx is an
@@ -76,29 +77,60 @@ func (data *goalData) addNow(ctx context.Context, activity ActivityFunc, onTarge
 	}
 	reads, cancel := context.WithTimeout(ctx, chatActivityFor)
 	defer cancel()
-	seen := map[int64]string{}
-	now := func(session, target int64) string {
-		text, ok := seen[session]
+	seen := map[int64]Activity{}
+	now := func(session, target int64) Activity {
+		a, ok := seen[session]
 		if !ok && len(seen) < maxChatActivity && reads.Err() == nil {
 			// The check follows the read: what was read before a move is ours.
-			if text = activity(reads, session).forPrompt(); text != "" && !onTarget(session, target) {
-				text = ""
+			if a = activity(reads, session); a.forPrompt() != "" && !onTarget(session, target) {
+				a = Activity{}
 			}
-			seen[session] = text
+			seen[session] = a
 		}
-		return text
+		return a
 	}
 	for i := range data.Sessions {
-		if s := &data.Sessions[i]; s.Working {
-			s.Now = now(s.ID, s.target)
+		s := &data.Sessions[i]
+		if !s.Working && !s.Stalled {
+			continue
+		}
+		// A parked session with no call open is stalled, and does nothing now.
+		if a := now(s.ID, s.target); s.Working || !a.Since.IsZero() {
+			// The minutes are of the turn's time and in no digest.
+			s.Now, s.NowForMin, s.LongCall, s.Stalled = a.forPrompt(), CallMinutes(a, data.CurrentTime), s.mark.longCall(a), false
 		}
 	}
 	for i := range data.Tasks {
 		if t := &data.Tasks[i]; t.Working {
-			t.Now = now(t.SessionID, t.TargetID)
+			t.Now = now(t.SessionID, t.TargetID).forPrompt()
 		}
 	}
 	return ctx.Err()
+}
+
+// settleStalled leaves Stalled as addNow does, and nothing else, for a digest:
+// only a parked session is read, at the same place under the cap. Reads that
+// ran out of their time are an error, not a session that turned stalled.
+func (data *goalData) settleStalled(ctx context.Context, activity ActivityFunc, onTarget func(session, target int64) bool) error {
+	if activity == nil {
+		return ctx.Err()
+	}
+	reads, cancel := context.WithTimeout(ctx, chatActivityFor)
+	defer cancel()
+	n := 0
+	for i := range data.Sessions {
+		s := &data.Sessions[i]
+		if !s.Working && !s.Stalled {
+			continue
+		}
+		if n++; n > maxChatActivity {
+			break
+		}
+		if s.Stalled {
+			s.Stalled = activity(reads, s.ID).Since.IsZero() || !onTarget(s.ID, s.target)
+		}
+	}
+	return reads.Err()
 }
 
 // forPrompt is the activity for a model, which can be another provider's than
@@ -115,7 +147,8 @@ func (a Activity) forPrompt() string {
 // gets, never a raw shell command.
 func (f ActivityFunc) Redacted() ActivityFunc {
 	return func(ctx context.Context, sessionID int64) Activity {
-		return Activity{Text: f(ctx, sessionID).forPrompt()}
+		a := f(ctx, sessionID)
+		return Activity{Text: a.forPrompt(), Since: a.Since, Known: a.Known}
 	}
 }
 

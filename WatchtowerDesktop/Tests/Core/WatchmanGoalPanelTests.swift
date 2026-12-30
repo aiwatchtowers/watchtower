@@ -280,5 +280,8 @@ final class WatchmanGoalPanelTests: XCTestCase {
         XCTAssertEqual([line.state, line.reason], ["queued", "agent_busy"])
         XCTAssertEqual(line.queuedAt, AutomationDates.parse("2026-12-10T08:00:00Z"))
         XCTAssertNil(progress.items.last?.line, "absent: none")
+        XCTAssertNotNil(task.nowSince)
+        XCTAssertTrue(task.stalled)
+        XCTAssertTrue(task.longCall)
     }
 }

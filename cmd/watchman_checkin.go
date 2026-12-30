@@ -56,6 +56,9 @@ type checkinHost struct {
 	// runs (checkinRuns).
 	pr   checkinPRReader
 	live func(context.Context) (map[int64]bool, error)
+	// starts is when each of those runs started (checkinRunStarts); nil = no
+	// session's log is read, and a parked stall is one by its row.
+	starts func(context.Context) (map[int64]time.Time, error)
 }
 
 // checkinOwnerAskFence opens the reply's owner-ask block (§5).
@@ -586,10 +589,18 @@ func checkinRuns(ctx context.Context, cfg *config.Config) (map[int64]bool, error
 	return boundedRuns(ctx, liveSessions(p))
 }
 
+// checkinRunStarts is checkinRuns with when each run started, for
+// liveActivity.
+func checkinRunStarts(ctx context.Context, cfg *config.Config) (map[int64]time.Time, error) {
+	p := sessionstart.NewPort(sessionStartDeps(cfg, nil), nil)
+	defer func() { _ = p.Close() }()
+	return boundedRuns(ctx, liveRunStarts(p))
+}
+
 // boundedRuns is read under HostRunsTimeout: a silent host is given up on. Its
 // error may name the host's socket, so a log line shows only its class and a
 // fingerprint (FILES-01).
-func boundedRuns(ctx context.Context, read func(context.Context) (map[int64]bool, error)) (map[int64]bool, error) {
+func boundedRuns[T any](ctx context.Context, read func(context.Context) (map[int64]T, error)) (map[int64]T, error) {
 	ctx, cancel := context.WithTimeout(ctx, sessionstart.HostRunsTimeout)
 	defer cancel()
 	runs, err := read(ctx)
@@ -608,6 +619,7 @@ func watchmanCheckinHost(cfg *config.Config, exe string, provider func() string)
 		logf:      log.Printf,
 		pr:        readCheckinPR,
 		live:      func(ctx context.Context) (map[int64]bool, error) { return checkinRuns(ctx, cfg) },
+		starts:    func(ctx context.Context) (map[int64]time.Time, error) { return checkinRunStarts(ctx, cfg) },
 	}
 }
 

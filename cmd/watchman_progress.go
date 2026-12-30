@@ -31,6 +31,9 @@ var (
 // day.
 var watchmanProgressClock = time.Now
 
+// watchmanProgressRuns is the command's reader of the live runs.
+var watchmanProgressRuns = checkinRunStarts
+
 func init() {
 	c := &cobra.Command{
 		Use:   "progress",
@@ -87,7 +90,8 @@ func runWatchmanProgress(cmd *cobra.Command, _ []string) error {
 
 // sessionActivity reads what a session's agent does at the moment in its
 // current conversation: the open tool call; in a turn without one, the last
-// completed call, else "thinking"; nothing once the turn ended. It is a hint,
+// completed call, else "thinking"; nothing once the turn ended. Since is the
+// open call's start in the transcript. It is a hint,
 // never a failure: empty when it cannot be read, and the class of an error
 // other than "not found" goes to errOut, never its text (FILES-01).
 func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFunc {
@@ -96,18 +100,51 @@ func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFun
 		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, db.ErrTerminalSessionNotFound) {
 			fmt.Fprintf(errOut, "watchtower: activity of session %d: %s\n", sessionID, diagnostics.ErrorClass(err.Error()))
 		}
+		if err != nil || live == nil {
+			return watchmangoal.Activity{} // no log was read: nobody may say that a call ended
+		}
+		// A tail that holds no record of the turn does not say whether a call
+		// is open.
+		known := !live.TurnAt.IsZero() || live.LastCompleted() != nil
 		summary := func(a *sessionfeed.LiveAction) string { return cmp.Or(strings.TrimSpace(a.Summary), a.Tool) }
 		switch {
-		case live == nil || !live.TurnActive:
-			return watchmangoal.Activity{}
+		case !live.TurnActive:
+			return watchmangoal.Activity{Known: known}
 		case live.Current != nil:
-			return watchmangoal.Activity{Text: summary(live.Current), Tool: live.Current.Tool, Detail: live.Current.Detail}
+			return watchmangoal.Activity{Text: summary(live.Current), Tool: live.Current.Tool, Detail: live.Current.Detail,
+				Since: live.Current.StartedAt, CallID: live.Current.ID, Others: otherCalls(live), Known: true}
 		case live.Latest != nil:
-			return watchmangoal.Activity{Text: "last: " + summary(live.Latest), Tool: live.Latest.Tool, Last: true}
+			return watchmangoal.Activity{Text: "last: " + summary(live.Latest), Tool: live.Latest.Tool, Last: true, Known: true}
 		}
 		// As the tool too: a prompt and the phone never get Text.
-		return watchmangoal.Activity{Text: "thinking", Tool: "thinking"}
+		return watchmangoal.Activity{Text: "thinking", Tool: "thinking", Known: known}
 	}
+}
+
+// liveActivity is sessionActivity by the live runs only (ActivityFunc.OfRuns).
+// The session host is asked here, once, and not inside the reads' own time. Its
+// failure goes to errOut (starts redacts it): then no call counts as open.
+func liveActivity(ctx context.Context, database *db.DB, errOut io.Writer,
+	starts func(context.Context) (map[int64]time.Time, error)) watchmangoal.ActivityFunc {
+	var runs map[int64]time.Time
+	if starts != nil {
+		var err error
+		if runs, err = starts(ctx); err != nil {
+			fmt.Fprintf(errOut, "watchtower: %v\n", err)
+		}
+	}
+	return sessionActivity(database, errOut).OfRuns(runs)
+}
+
+// otherCalls are the calls open beside live.Current: Steps keeps every open one.
+func otherCalls(live *sessionfeed.Live) []watchmangoal.OpenCall {
+	var out []watchmangoal.OpenCall
+	for _, s := range live.Steps {
+		if s.CompletedAt.IsZero() && s.ID != live.Current.ID {
+			out = append(out, watchmangoal.OpenCall{ID: s.ID, Since: s.StartedAt})
+		}
+	}
+	return out
 }
 
 // sessionCurrentAction is the live state of the session's current
@@ -156,7 +193,9 @@ func loadWatchmanProgress(cmd *cobra.Command) (*watchmangoal.Progress, error) {
 	var activity watchmangoal.ActivityFunc // the text output does not show it
 	if watchmanProgressFlagJSON {
 		// Never a raw shell command: the Desktop prints it as it is.
-		activity = sessionActivity(database, cmd.ErrOrStderr()).Redacted()
+		activity = liveActivity(cmd.Context(), database, cmd.ErrOrStderr(), func(ctx context.Context) (map[int64]time.Time, error) {
+			return watchmanProgressRuns(ctx, cfg)
+		}).Redacted()
 	}
 	var p watchmangoal.Progress
 	if watchmanProgressFlagTarget != 0 {

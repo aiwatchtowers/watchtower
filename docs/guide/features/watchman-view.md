@@ -64,6 +64,8 @@ since: 0.36.0
 
 A press on either bar under the goal opens the whole picture: the counters, a table of tasks by stage (plan, code, review, merged) with each task's review rounds, and today's timeline (status changes, criteria, Watchman's decisions, merges). **‹ Chat** goes back.
 
+A long tool call, such as a test run, counts as work. When one call runs for 2 hours, Watchman asks once in the goal's chat on the Mac: "#421: tests run 2 h 10 min. Restart?". **Approve** stops that session and starts a new one on the same task. If the call ends first, the card closes and nothing restarts.
+
 ### Goal reached
 When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (for example, merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows how it got there. The view stays as it is after a restart, so you can read the report before you go back to the terminal.
 

@@ -107,6 +107,10 @@ func orchestratorTurnAccess() db.OrchestratorTurnAccess {
 // the session states are unknown.
 var composeLive func(context.Context) (map[int64]bool, error)
 
+// composeStarts is when each of those runs started (checkinRunStarts), for
+// liveActivity; nil, or a host that does not answer: no call counts as open.
+var composeStarts func(context.Context) (map[int64]time.Time, error)
+
 // orchestratorTurnClock is the one clock reading a goal chat turn's age is
 // judged on: the turn's row records it as created_at (beginQueryPersist),
 // and the MCP child judges the stored access at that time. Zero until a
@@ -157,7 +161,7 @@ func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text
 		}
 	}
 	system, prompt, workbench, anchor, err := watchmangoal.Compose(ctx, d, conv, turnID, text, from, !ownerRow, withTools,
-		sessionActivity(d, os.Stderr), composeLive, logf)
+		liveActivity(ctx, d, os.Stderr, composeStarts), composeLive, logf)
 	if err != nil {
 		return system, prompt, err
 	}
@@ -200,7 +204,7 @@ func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 	// rerun is the owner's turn and keeps theirs.
 	var workbench int64
 	var anchor db.ChatAnchor
-	activity := sessionActivity(d, os.Stderr)
+	activity := liveActivity(ctx, d, os.Stderr, composeStarts)
 	if ownerRerun {
 		system, prompt, workbench, anchor, err = watchmangoal.ComposeCheckinRerun(ctx, d, conv, turnID, trigger,
 			withTools, activity, composeLive, logf)

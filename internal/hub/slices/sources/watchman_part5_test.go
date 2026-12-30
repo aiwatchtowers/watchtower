@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/db"
 	hubslices "watchtower/internal/hub/slices"
+	"watchtower/internal/watchmangoal"
 )
 
 // TestWatchmanProgressSlice_CarriesPart5Fields: what Part 5 of the plan
@@ -37,6 +38,49 @@ func TestWatchmanProgressSlice_CarriesPart5Fields(t *testing.T) {
 	require.NotNil(t, line)
 	assert.Equal(t, []any{id, agent, "queued", "agent_busy"}, []any{line.MessageID, line.SessionID, line.State, line.Reason})
 	assert.True(t, line.QueuedAt.Equal(time.Date(2026, 12, 9, 11, 50, 0, 0, time.UTC)))
+
+	assert.Nil(t, r.record().Progress.Items[0].NowSince)
+	started, parked := r.now.Add(-150*time.Minute), r.now
+	r.doing[agent] = watchmangoal.Activity{Tool: "Bash", Since: started, Known: true}
+	r.changed("watchman_long_calls", func() {
+		exec(t, r.d, `INSERT INTO watchman_long_calls (session_id, call_started_at, card_at) VALUES (?, ?, ?)`,
+			agent, db.WatchmanLongCallTime(started), db.WatchmanLongCallTime(r.now))
+	})
+	r.changed("watchman_stalls", func() {
+		require.NoError(t, r.d.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: agent, StoppedAt: started, ParkedAt: &parked}))
+	})
+	r.now = r.now.Add(nowReadEvery)
+	for _, what := range []string{"read", "out of the cache"} {
+		it := r.record().Progress.Items[0]
+		require.NotNil(t, it.NowSince, what)
+		assert.True(t, it.NowSince.Equal(started), what)
+		assert.False(t, it.Stalled, "parked once, works again: %s", what)
+		assert.True(t, it.LongCall, what)
+	}
+	// The agent died and started again: the log still has the call open, and the
+	// cache does not hide that it is no run's.
+	r.changed("terminal_sessions", func() {
+		exec(t, r.d, `UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, agent)
+	})
+	for what, runs := range map[string]map[int64]time.Time{
+		"no run": {}, "a later run": {agent: started.Add(time.Second)},
+	} {
+		live := r.runs
+		r.runs = func() map[int64]time.Time { return runs }
+		it := r.record().Progress.Items[0]
+		assert.True(t, it.Stalled, what)
+		assert.Nil(t, it.NowSince, what)
+		r.runs = live
+	}
+	assert.False(t, r.record().Progress.Items[0].Stalled, "the live run's call")
+	delete(r.doing, agent)
+	r.changed("terminal_sessions", func() {
+		exec(t, r.d, `UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, agent)
+	})
+	r.now = r.now.Add(nowReadEvery)
+	it := r.record().Progress.Items[0]
+	assert.True(t, it.Stalled)
+	assert.Nil(t, it.NowSince)
 
 	assert.Contains(t, ChangeTables["session_messages"], hubslices.KindChatFeed, "the card of a line shows its state")
 }

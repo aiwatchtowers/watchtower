@@ -2729,7 +2729,6 @@
     "type": "object"
   },
   "restart_session": {
-    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"

@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
+	"watchtower/internal/watchmangoal"
 )
 
 // The twin worker's limits (spec 2026-11-16-watchman-design §§4, 7): at most
@@ -70,6 +71,9 @@ type TwinDeps struct {
 	// Live reads a session's live run from the session host (the same port
 	// the Answerer delivers through); nil turns the stall watch off.
 	Live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error)
+	// Activity reads the tool call a session has open and its start, for the
+	// long-call pass of the stall watch; nil = no pass.
+	Activity watchmangoal.ActivityFunc
 	// Head reads the HEAD commit of a session's worktree folder for the
 	// stall watch's progress check; nil = GitHead over Run.
 	Head func(ctx context.Context, folder string) (string, error)
@@ -159,6 +163,9 @@ type StartPlace struct {
 	// Dir and before its agent is launched, so the agent starts already handed
 	// over; its error starts no agent.
 	HandOver func(ctx context.Context, sessionID int64) error
+	// BriefTail, when set, is asked once after HandOver let the start go on;
+	// what it returns is added to Brief as it is.
+	BriefTail func() string
 	// BeforeLaunch, when set, is asked last, right before the host launches the
 	// agent (the session's files and its launch are prepared by then): its error
 	// starts no agent and takes the brief back off the row.

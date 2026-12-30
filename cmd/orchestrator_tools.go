@@ -67,6 +67,7 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		// (#3014 F1).
 		ChatsGone: func(ids []int64) { removeChatFolders(cfg, ids, os.Stderr) },
 		Run:       run,
+		Activity:  sessionActivity(database, os.Stderr),
 		Start: func(ctx context.Context, r orchestrator.StartRequest) (orchestrator.StartResult, error) {
 			// The Watchman chat's model starts it: Watchman's start.
 			res, err := portOf().Start(sessionstart.WithWatchmanStart(ctx), orchestratorStartRequest(r))

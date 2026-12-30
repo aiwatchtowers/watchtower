@@ -123,6 +123,7 @@ func (t *Twin) CheckStalls(ctx context.Context) {
 		}
 		t.checkStall(ctx, s)
 	}
+	t.checkLongCalls(ctx, sessions)
 }
 
 // liveChildren is Row.LiveChildren for session id from the session host

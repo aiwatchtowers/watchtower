@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -10,7 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/watchmangoal"
 )
 
 // TestWatchmanProgressJSON_CarriesPart5Fields: `watchman progress --json`
@@ -50,4 +54,76 @@ func TestWatchmanProgressJSON_CarriesPart5Fields(t *testing.T) {
 	want, err := json.Marshal(map[string]any{"message_id": id, "session_id": agent, "state": "queued", "reason": "agent_busy", "queued_at": "2026-12-10T08:50:00Z"})
 	require.NoError(t, err)
 	assert.JSONEq(t, string(want), string(r.Progress.Items[0]["line"]))
+	for _, key := range []string{"now_since", "stalled", "long_call"} {
+		assert.NotContains(t, r.Progress.Items[0], key)
+	}
+
+	t.Run("a stalled session and a long call", progressCarriesTheLongCall)
+}
+
+func progressCarriesTheLongCall(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	root, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb)
+	lead, _ := armSession(t, fx.wb, "claude", root, false)
+	_, err := fx.database.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, task)
+	require.NoError(t, err)
+	_, err = fx.database.Exec(`UPDATE terminal_sessions SET target_id = ?, agent_state = 'working' WHERE id = ?`, task, fx.session)
+	require.NoError(t, err)
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make lint"}))
+	started := time.Date(2026, 10, 1, 10, 0, 9, 0, time.UTC) // feedToolUse's
+	_, err = fx.database.Exec(`INSERT INTO watchman_long_calls (session_id, call_started_at, card_at) VALUES (?, ?, ?)`,
+		fx.session, db.WatchmanLongCallTime(started), db.WatchmanLongCallTime(started.Add(2*time.Hour)))
+	require.NoError(t, err)
+	parked := started.Add(3 * time.Hour)
+	require.NoError(t, fx.database.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: fx.session, StoppedAt: started, ParkedAt: &parked}))
+
+	item := func() watchmangoal.TaskProgress {
+		t.Helper()
+		out, err := progressCLI(t, "--workbench", strconv.FormatInt(fx.wb, 10), "--session", strconv.FormatInt(lead, 10), "--json")
+		require.NoError(t, err, out)
+		assert.NotContains(t, out, "make lint")
+		var r watchmanProgressJSON
+		require.NoError(t, json.Unmarshal([]byte(out), &r))
+		require.Len(t, r.Progress.Items, 1)
+		return r.Progress.Items[0]
+	}
+	var runs map[int64]time.Time
+	var hostErr error
+	prev := watchmanProgressRuns
+	watchmanProgressRuns = func(context.Context, *config.Config) (map[int64]time.Time, error) { return runs, hostErr }
+	t.Cleanup(func() { watchmanProgressRuns = prev })
+
+	// A call no live run has open is a dead agent's: the parked stall stands.
+	setState := func(state string) {
+		t.Helper()
+		_, err := fx.database.Exec(`UPDATE terminal_sessions SET agent_state = ? WHERE id = ?`, state, fx.session)
+		require.NoError(t, err)
+	}
+	setState("waiting")
+	for what, set := range map[string]func(){
+		"no run":                  func() { runs, hostErr = map[int64]time.Time{}, nil },
+		"a later run":             func() { runs, hostErr = map[int64]time.Time{fx.session: started.Add(time.Minute)}, nil },
+		"the host did not answer": func() { runs, hostErr = nil, errors.New("host down") },
+	} {
+		set()
+		it := item()
+		assert.True(t, it.Stalled, what)
+		assert.True(t, it.NowSince.IsZero(), what)
+	}
+	runs, hostErr = map[int64]time.Time{fx.session: started.Add(-time.Minute)}, nil
+	assert.False(t, item().Stalled, "its own call")
+	setState("working")
+
+	it := item()
+	assert.True(t, it.NowSince.Equal(started), "%v", it.NowSince)
+	assert.False(t, it.Stalled, "parked once, works again")
+	assert.True(t, it.LongCall)
+
+	fx.transcript(t, "conv-1", feedUser("u1", "go"))
+	_, err = fx.database.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, fx.session)
+	require.NoError(t, err)
+	it = item()
+	assert.True(t, it.Stalled)
+	assert.True(t, it.NowSince.IsZero())
+	assert.False(t, it.LongCall)
 }

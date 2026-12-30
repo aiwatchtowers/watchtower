@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/watchmangoal"
 )
@@ -25,6 +27,17 @@ func progressCLI(t *testing.T, args ...string) (string, error) {
 	reset()
 	t.Cleanup(reset)
 	return runWatchman(t, append([]string{"progress"}, args...)...)
+}
+
+// progressHostRuns has the session host run session from before its first call;
+// with no host nothing runs, and progress shows no agent's doing.
+func progressHostRuns(t *testing.T, session int64) {
+	t.Helper()
+	prev := watchmanProgressRuns
+	watchmanProgressRuns = func(context.Context, *config.Config) (map[int64]time.Time, error) {
+		return map[int64]time.Time{session: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)}, nil
+	}
+	t.Cleanup(func() { watchmanProgressRuns = prev })
 }
 
 // Reading is open under an agent.
@@ -99,6 +112,7 @@ func TestWatchmanProgress_JSON(t *testing.T) {
 // rest as it is.
 func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	progressHostRuns(t, fx.session)
 	root, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb)
 	lead, _ := armSession(t, fx.wb, "claude", root, false)
 	set := func(query string, args ...any) {
@@ -177,6 +191,7 @@ func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
 // that target itself is no task, but what its agent does is root_now.
 func TestWatchmanProgress_TargetAndRootNow(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1")
+	progressHostRuns(t, fx.session)
 	goal, child, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb), plainTarget(t, fx.wb)
 	lead, _ := armSession(t, fx.wb, "claude", child, false)
 	set := func(query string, args ...any) {
@@ -245,6 +260,7 @@ func TestWatchmanProgress_TargetIsTheSessionsOwnOrAnAncestor(t *testing.T) {
 // The text output shows no activity, so it reads no transcript.
 func TestWatchmanProgress_TextReadsNoTranscript(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1")
+	progressHostRuns(t, fx.session)
 	root, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb)
 	lead, _ := armSession(t, fx.wb, "claude", root, false)
 	_, err := fx.database.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, task)
@@ -320,18 +336,22 @@ func TestSessionActivity(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1")
 	call := feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make lint"})
 	read := sessionActivity(fx.database, t.Output())
+	since := time.Date(2026, 10, 1, 10, 0, 9, 0, time.UTC) // feedToolUse's
 	for name, tc := range map[string]struct {
 		lines []string
 		want  watchmangoal.Activity
 	}{
-		"open call": {[]string{call}, watchmangoal.Activity{Text: "make lint", Tool: "Bash"}},
+		"open call": {[]string{call}, watchmangoal.Activity{Text: "make lint", Tool: "Bash", Since: since, CallID: "toolu_b", Known: true}},
+		"parallel calls": {[]string{call, feedToolUse("a3", "toolu_c", "Read", map[string]any{"file_path": "plan.md"})},
+			watchmangoal.Activity{Text: "plan.md", Tool: "Read", Detail: "plan.md", Since: since, CallID: "toolu_c",
+				Others: []watchmangoal.OpenCall{{ID: "toolu_b", Since: since}}, Known: true}},
 		"open call after a completed one": {[]string{call, feedToolResult("toolu_b"),
 			feedToolUse("a3", "toolu_c", "Read", map[string]any{"file_path": "plan.md"})},
-			watchmangoal.Activity{Text: "plan.md", Tool: "Read", Detail: "plan.md"}},
+			watchmangoal.Activity{Text: "plan.md", Tool: "Read", Detail: "plan.md", Since: since, CallID: "toolu_c", Known: true}},
 		"completed call": {[]string{call, feedToolResult("toolu_b")},
-			watchmangoal.Activity{Text: "last: make lint", Tool: "Bash", Last: true}},
-		"no call yet": {nil, watchmangoal.Activity{Text: "thinking", Tool: "thinking"}},
-		"ended turn":  {[]string{call, feedToolResult("toolu_b"), feedTurnEnd()}, watchmangoal.Activity{}},
+			watchmangoal.Activity{Text: "last: make lint", Tool: "Bash", Last: true, Known: true}},
+		"no call yet": {nil, watchmangoal.Activity{Text: "thinking", Tool: "thinking", Known: true}},
+		"ended turn":  {[]string{call, feedToolResult("toolu_b"), feedTurnEnd()}, watchmangoal.Activity{Known: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fx.transcript(t, "conv-1", append([]string{feedUser("u1", "go")}, tc.lines...)...)
@@ -344,6 +364,7 @@ func TestSessionActivity(t *testing.T) {
 // the tool's name, never the command; before the first call, "thinking".
 func TestWatchmanProgress_PrintsTheLastAction(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1")
+	progressHostRuns(t, fx.session)
 	root, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb)
 	lead, _ := armSession(t, fx.wb, "claude", root, false)
 	_, err := fx.database.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, task)

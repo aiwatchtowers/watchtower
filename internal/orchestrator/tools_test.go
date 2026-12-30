@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/logcanary"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -104,6 +105,8 @@ type fakeSessions struct {
 	// launched are the sessions whose agent StartIn started.
 	launchErr error
 	launched  []int64
+	// activity is Activity's answer, nil = not readable.
+	activity watchmangoal.ActivityFunc
 	// closeReadyErr is CloseReady's answer, closeReady its calls.
 	closeReadyErr error
 	closeReady    []int64
@@ -157,6 +160,12 @@ func (f *fakeSessions) deps() ToolDeps {
 	return ToolDeps{
 		Workspace: f.workspace,
 		Now:       f.clock(),
+		Activity: func(ctx context.Context, id int64) watchmangoal.Activity {
+			if f.activity == nil {
+				return watchmangoal.Activity{}
+			}
+			return f.activity(ctx, id)
+		},
 		Run: func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
 			f.hit("run")
 			if f.runPanic {
@@ -220,6 +229,9 @@ func (f *fakeSessions) deps() ToolDeps {
 			err := f.d.WithTx(func(tx *sql.Tx) error { return db.LinkWatchmanStartTx(ctx, tx, id) })
 			if err == nil && p.HandOver != nil {
 				err = p.HandOver(ctx, id)
+			}
+			if err == nil && p.BriefTail != nil {
+				f.startIns[len(f.startIns)-1].Brief += p.BriefTail()
 			}
 			if err == nil {
 				f.hit("launch")

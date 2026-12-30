@@ -43,12 +43,19 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         package let changes: Changes
         /// A line to its agent that waits or did not go in; nil: none.
         package let line: Line?
+        /// When the tool call in `now` started; nil: no open call.
+        package let nowSince: Date?
+        /// Parked by the stall watch: the only thing that says "stalled".
+        package let stalled: Bool
+        /// Its open call already has a card for the owner.
+        package let longCall: Bool
 
         package var id: Int64 { targetID }
 
         private enum CodingKeys: String, CodingKey {
             case targetID = "target_id", title, stage, blocked, block, snoozedUntil = "snoozed_until", now
             case sinceChange = "since_change_ns", sessionID = "session_id", rounds, serves, changes, line
+            case nowSince = "now_since", stalled, longCall = "long_call"
         }
 
         package init(from decoder: Decoder) throws {
@@ -66,6 +73,9 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
             serves = try box.decodeIfPresent([Int64].self, forKey: .serves) ?? []
             changes = try box.decodeIfPresent(Changes.self, forKey: .changes) ?? Changes()
             line = try box.decodeIfPresent(Line.self, forKey: .line)
+            nowSince = try box.decodeIfPresent(String.self, forKey: .nowSince).flatMap(AutomationDates.parse)
+            stalled = try box.decodeIfPresent(Bool.self, forKey: .stalled) ?? false
+            longCall = try box.decodeIfPresent(Bool.self, forKey: .longCall) ?? false
         }
 
         /// The goal's own target as a row: it is held, and has no tasks.
@@ -83,6 +93,9 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
             serves = []
             changes = Changes()
             line = nil
+            nowSince = nil
+            stalled = false
+            longCall = false
         }
     }
 

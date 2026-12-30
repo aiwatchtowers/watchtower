@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 )
 
 // fakeTwin counts the worker's passes.
@@ -455,7 +456,8 @@ func TestWatchmanTwinDeps_Wired(t *testing.T) {
 	checkAgent := func(context.Context, string) error { return nil }
 	feed := func(context.Context, int64, int) ([]string, error) { return nil, nil }
 	d.SetWatchmanClose(func(context.Context, watchmanact.CloseRequest) error { return nil })
-	deps := d.watchmanTwinDeps(nil, live, start, stop, startIn, checkAgent, feed)
+	deps := d.watchmanTwinDeps(nil, live, start, stop, startIn, checkAgent, feed,
+		func(context.Context, int64) watchmangoal.Activity { return watchmangoal.Activity{} })
 	for name, wired := range map[string]bool{
 		"CloseSession": deps.CloseSession != nil,
 		"ReadRun":      deps.ReadRun != nil, "BranchWorktree": deps.BranchWorktree != nil, "PRBase": deps.PRBase != nil,
@@ -463,7 +465,7 @@ func TestWatchmanTwinDeps_Wired(t *testing.T) {
 		"Relevance": deps.Relevance != nil, "WakeRelevance": deps.WakeRelevance != nil, "Wake": deps.Wake != nil,
 		"StartSession": deps.StartSession != nil, "StartSessionIn": deps.StartSessionIn != nil,
 		"CheckAgent":  deps.CheckAgent != nil,
-		"StopSession": deps.StopSession != nil, "Feed": deps.Feed != nil, "AIAllowed": deps.AIAllowed != nil,
+		"StopSession": deps.StopSession != nil, "Feed": deps.Feed != nil, "Activity": deps.Activity != nil, "AIAllowed": deps.AIAllowed != nil,
 	} {
 		require.True(t, wired, name)
 	}

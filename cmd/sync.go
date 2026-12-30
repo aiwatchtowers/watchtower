@@ -1725,7 +1725,8 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (cl
 	// CheckWatchmanStart and the starts must come from the same port: were the
 	// check to pass an agent the start refuses, a refused fix would restart its
 	// deadline on every pass.
-	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, port.CheckWatchmanStart, watchmanSessionFeed(database))
+	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, port.CheckWatchmanStart, watchmanSessionFeed(database),
+		sessionActivity(database, log.Writer()))
 	d.SetWatchmanJudge(watchmanJudgeDeps(cfg, database))
 	d.SetWatchmanCheckin(watchmanCheckinDeps(cfg, database))
 	return func() { _ = port.Close() }
@@ -1798,6 +1799,9 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 		ctx = sessionstart.WithWatchmanStart(ctx)
 		if p.HandOver != nil {
 			ctx = sessionstart.WithHandOver(ctx, p.HandOver)
+		}
+		if p.BriefTail != nil {
+			ctx = sessionstart.WithBriefTail(ctx, p.BriefTail)
 		}
 		if p.BeforeLaunch != nil {
 			ctx = sessionstart.WithLaunchCheck(ctx, p.BeforeLaunch)
@@ -3119,6 +3123,22 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 func liveSessions(port *sessionstart.Port) func(context.Context) (map[int64]bool, error) {
 	return func(ctx context.Context) (map[int64]bool, error) {
 		return sessioncleanup.LiveRows(port.Runs(ctx))
+	}
+}
+
+// liveRunStarts is liveSessions with when each run started. It is empty and
+// never nil when the host does not run: nil runs are a host that did not answer
+// (watchmangoal.ActivityFunc.OfRuns).
+func liveRunStarts(port *sessionstart.Port) func(context.Context) (map[int64]time.Time, error) {
+	return func(ctx context.Context) (map[int64]time.Time, error) {
+		runs, err := port.Runs(ctx)
+		if _, err := sessioncleanup.LiveRows(runs, err); err != nil {
+			return nil, err
+		}
+		if runs == nil {
+			runs = map[int64]time.Time{}
+		}
+		return runs, nil
 	}
 }
 

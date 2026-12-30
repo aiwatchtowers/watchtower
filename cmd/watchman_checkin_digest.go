@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"strings"
@@ -100,7 +101,15 @@ type checkinHead struct{ dir, branch, head string }
 // SetWatchmanCheckinPRSeen); checkin_digest is the caller's to store, under its
 // claim (SetWatchmanCheckinDigest). git and gh run outside any transaction.
 func checkinDigest(ctx context.Context, d *db.DB, h checkinHost, targetID int64, now time.Time) (string, error) {
-	data, sessions, err := watchmangoal.CheckinDigestData(ctx, d, targetID, now, h.live)
+	var activity watchmangoal.ActivityFunc
+	if h.starts != nil {
+		runs, err := h.starts(ctx)
+		if err != nil {
+			return "", err
+		}
+		activity = sessionActivity(d, log.Writer()).OfRuns(runs)
+	}
+	data, sessions, err := watchmangoal.CheckinDigestData(ctx, d, targetID, now, activity, h.live)
 	if err != nil {
 		return "", err
 	}

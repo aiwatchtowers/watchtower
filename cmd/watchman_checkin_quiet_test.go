@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
+	"watchtower/internal/watchmangoal"
 )
 
 // A quiet slot (spec 2026-12-29-watchman-manager-design §2.3, D12): the digest
@@ -431,6 +433,22 @@ func serveSessionHost(t *testing.T, serve func(net.Conn)) {
 
 func hangUp(c net.Conn) { _ = c.Close() }
 
+// serveRuns is a session host's socket that answers every List with runs.
+func serveRuns(t *testing.T, runs ...sessionhost.SessionInfo) {
+	t.Helper()
+	listed, err := json.Marshal(sessionhost.ListResp{Sessions: runs})
+	require.NoError(t, err)
+	serveSessionHost(t, func(c net.Conn) {
+		defer func() { _ = c.Close() }()
+		if !answerHello(c) {
+			return
+		}
+		if ft, _, err := sessionhost.ReadFrame(c); err == nil && ft == sessionhost.List {
+			_ = sessionhost.WriteFrame(c, sessionhost.Listed, listed)
+		}
+	})
+}
+
 // A host that takes the connection and never answers is given up on after
 // HostRunsTimeout, on synctest's clock.
 func TestCheckinRuns_HungHostIsAnError(t *testing.T) {
@@ -465,6 +483,23 @@ func TestCheckinRuns_SilentHostIsAnError(t *testing.T) {
 	assert.Nil(t, runs)
 }
 
+// With no session host nothing runs, which is known: an empty map, not the nil
+// of a host that did not answer, so a dead agent's log is not read for its call.
+func TestCheckinRunStarts_AbsentHostRunsNothing(t *testing.T) {
+	t.Setenv(sessionhost.SocketEnv, filepath.Join(shortTempDir(t), "h.sock"))
+	runs, err := checkinRunStarts(context.Background(), &config.Config{ActiveWorkspace: "acme"})
+	require.NoError(t, err)
+	assert.NotNil(t, runs)
+	assert.Empty(t, runs)
+	read := false
+	activity := watchmangoal.ActivityFunc(func(context.Context, int64) watchmangoal.Activity {
+		read = true
+		return watchmangoal.Activity{Known: true, Text: "running tests"}
+	})
+	assert.Equal(t, watchmangoal.Activity{}, activity.OfRuns(runs)(context.Background(), 1))
+	assert.False(t, read)
+}
+
 // checkinRuns ends with its caller: a context cancelled before the call is
 // "cancelled" at once. One it did not pass down would end as "timeout".
 func TestCheckinRuns_EndsWithItsCaller(t *testing.T) {
@@ -483,6 +518,9 @@ func TestWatchmanCheckinHost_ReadsTheSessionHost(t *testing.T) {
 	h := watchmanCheckinHost(&config.Config{ActiveWorkspace: "acme"}, "/usr/bin/false", func() string { return "claude" })
 	require.NotNil(t, h.live)
 	_, err := h.live(context.Background())
+	require.Error(t, err)
+	require.NotNil(t, h.starts)
+	_, err = h.starts(context.Background())
 	require.Error(t, err)
 	assert.NotNil(t, h.pr)
 	assert.NotNil(t, h.spawn)

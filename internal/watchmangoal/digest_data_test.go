@@ -22,7 +22,7 @@ func TestCheckinDigestData_LivenessOverlay(t *testing.T) {
 	s := newSession(t, d, wb, "claude", goal)
 	working(t, d, s)
 	read := func(running map[int64]bool) string {
-		body, _, err := CheckinDigestData(context.Background(), d, goal, testNow,
+		body, _, err := CheckinDigestData(context.Background(), d, goal, testNow, nil,
 			func(context.Context) (map[int64]bool, error) { return running, nil })
 		require.NoError(t, err)
 		return string(body)
@@ -31,16 +31,21 @@ func TestCheckinDigestData_LivenessOverlay(t *testing.T) {
 	assert.Contains(t, read(map[int64]bool{}), `"state":"stopped"`)
 
 	down := errors.New("host down")
-	_, _, err := CheckinDigestData(context.Background(), d, goal, testNow,
+	_, _, err := CheckinDigestData(context.Background(), d, goal, testNow, nil,
 		func(context.Context) (map[int64]bool, error) { return nil, down })
 	require.ErrorIs(t, err, down)
-	_, _, err = CheckinDigestData(context.Background(), d, goal, testNow, nil)
+	_, _, err = CheckinDigestData(context.Background(), d, goal, testNow, nil, nil)
 	require.ErrorIs(t, err, errNoSessionHost)
 }
 
 func digestBody(t *testing.T, d *db.DB, goal int64, now time.Time) string {
 	t.Helper()
-	body, _, err := CheckinDigestData(context.Background(), d, goal, now,
+	return digestWith(t, d, goal, now, nil)
+}
+
+func digestWith(t *testing.T, d *db.DB, goal int64, now time.Time, activity ActivityFunc) string {
+	t.Helper()
+	body, _, err := CheckinDigestData(context.Background(), d, goal, now, activity,
 		func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil })
 	require.NoError(t, err)
 	return string(body)
@@ -300,7 +305,7 @@ func TestCheckinDigestData_LiveSlackChatIsAnError(t *testing.T) {
 	}
 	digestBody(t, d, goal, testNow)
 	exec(t, d, `UPDATE chat_conversations SET live_slack_since = ? WHERE id = ?`, live, conv)
-	_, _, err := CheckinDigestData(context.Background(), d, goal, testNow,
+	_, _, err := CheckinDigestData(context.Background(), d, goal, testNow, nil,
 		func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil })
 	require.ErrorIs(t, err, errLiveSlackChat)
 }
@@ -311,7 +316,7 @@ func TestCheckinDigestData_ProgressFailureIsAnError(t *testing.T) {
 	goal := newTarget(t, d, wb, 0)
 	task, _ := busyTask(t, d, wb, goal, "task")
 	exec(t, d, `UPDATE target_status_history SET changed_at = 'not a time' WHERE target_id = ?`, task)
-	_, _, err := CheckinDigestData(context.Background(), d, goal, testNow,
+	_, _, err := CheckinDigestData(context.Background(), d, goal, testNow, nil,
 		func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil })
 	require.ErrorIs(t, err, errNoProgress)
 }
