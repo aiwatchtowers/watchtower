@@ -29,17 +29,20 @@ import (
 // and the start of a review (NoteHeldReview), before there is an approval:
 // the parent may go while the twin decides, and the Approve then still knows
 // whose the branch was. That note has no branch and ends with the review's
-// outcome, which overwrites it.
+// outcome, which overwrites it. It keeps the arming row only while the
+// review's lease runs (helperMergeHoldsSQL): a review whose process died and
+// whose session finished is never leased again, and its note would keep the
+// row for ever.
 
 // helperMergeOwedSQL is true for a watchman_items row (alias wi) that is an
 // approved review whose merge still waits.
 const helperMergeOwedSQL = `wi.kind = 'review_code' AND wi.state = 'done' AND wi.outcome = 'approved' AND wi.error LIKE '` + helperMergeWaits + `%'`
 
-// heldThroughMarkSQL is true when an approved branch that waits, or a review
-// being decided (NoteHeldReview), names session, an SQL expression, as the one
-// Watchman has its sub-session through.
-func heldThroughMarkSQL(session string) string {
-	return `EXISTS (SELECT 1 FROM watchman_items wi WHERE (` + helperMergeNotedSQL + `)
+// heldThroughMarkSQL is true when a mark that marked selects
+// (helperMergeNotedSQL or helperMergeHoldsSQL) names session, an SQL
+// expression, as the one Watchman has its sub-session through.
+func heldThroughMarkSQL(marked, session string) string {
+	return `EXISTS (SELECT 1 FROM watchman_items wi WHERE (` + marked + `)
 		AND wi.error LIKE '%` + helperMergeVia + `' || ` + session + ` || '` + helperMergeTarget + `%')`
 }
 
@@ -48,11 +51,16 @@ func heldThroughMarkSQL(session string) string {
 const helperMergeNotedSQL = `(` + helperMergeOwedSQL + `)
 	OR (wi.kind = 'review_code' AND wi.state = 'deciding' AND wi.error LIKE '` + helperMergeWaits + `%')`
 
+// helperMergeHoldsSQL is helperMergeNotedSQL with the review's lease still
+// running. It binds one positional ?: the time now (wmTime). A lease is over
+// from the second LeaseArmedWatchmanItem may take the item again.
+const helperMergeHoldsSQL = `(` + helperMergeNotedSQL + `) AND (wi.state <> 'deciding' OR wi.lease_until >= ?)`
+
 // NoteHeldReview writes on a leased review through which session Watchman has
 // its sub-session, when it has it through the parent only, and clears the note
 // of an attempt that died when it no longer does. covered is whether Watchman
-// has the session at all. The arming row the note names stays until the
-// review ends (watchmanSessionArmingPrunedSQL). With the lease lost nothing is
+// has the session at all. The arming row the note names stays while the
+// review's lease runs (watchmanSessionArmingPrunedSQL). With the lease lost nothing is
 // written.
 func (db *DB) NoteHeldReview(ctx context.Context, it WatchmanItem) (covered bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
@@ -109,20 +117,20 @@ func WatchmanHeldThrough(ctx context.Context, q Querier, sessionID int64) (via, 
 // HelperMergeHeld reports whether the session m names as the cover still has
 // Watchman's arming, though the sub-session is no longer below it: a session
 // between them, or that one, was deleted. One no longer listed counts with
-// the target it had; its own row and that target's go only with a Take back
-// or a reached goal.
+// the target it had, unless that is deleted too; its own row and that
+// target's go only with a Take back or a reached goal.
 func HelperMergeHeld(ctx context.Context, q Querier, m HelperMergeMark) (bool, error) {
 	if m.Via == 0 {
 		return false, nil
 	}
-	var listed bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL+`)`,
-		m.Via).Scan(&listed); err != nil {
+	var listed, targetGone bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL+`),
+		NOT EXISTS (SELECT 1 FROM targets WHERE id = ?)`, m.Via, m.Target).Scan(&listed, &targetGone); err != nil {
 		return false, fmt.Errorf("reading session %d: %w", m.Via, err)
 	}
 	target := m.Target
-	if listed {
-		target = 0 // the one it has now
+	if listed || targetGone {
+		target = 0 // the one it has now; its own row counts either way
 	}
 	return watchmanItemArmed(func(query string, args ...any) *sql.Row { return q.QueryRowContext(ctx, query, args...) }, m.Via, target)
 }

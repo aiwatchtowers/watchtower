@@ -259,6 +259,37 @@ func TestWatchmanUpkeep_DeletedCoverHoldsNothing(t *testing.T) {
 	assert.Equal(t, 1, n, "the row waits for the owner's card")
 }
 
+// A review whose Watchman died keeps the finished parent's row, and the Mac
+// awake, no longer than its lease by the daemon's clock.
+func TestWatchmanUpkeep_DeadReviewHoldsNothing(t *testing.T) {
+	d, database, _, clk := newUpkeepDaemon(t)
+	awake := &fakeAwake{}
+	d.SetWatchmanAwake(awake.hold)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	cover := upkeepSession(t, database, wb, t.TempDir())
+	armUpkeepSession(t, database, cover)
+	sub := upkeepSession(t, database, wb, t.TempDir())
+	_, err = database.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-18T01:00:00.000Z' WHERE id IN (?, ?)`, cover, sub)
+	require.NoError(t, err)
+	_, err = database.Exec(`INSERT INTO watchman_items (session_id, workbench_id, kind, ref_kind, ref_id, state, lease_until, error, created_at)
+		VALUES (?, ?, 'review_code', 'session', ?, 'deciding', ?, ?, '2026-11-18T01:00:00Z')`, sub, wb, sub,
+		clk.wall.UTC().Format(time.RFC3339), db.HelperMergeMark{Parent: cover, Via: cover}.String())
+	require.NoError(t, err)
+	left := func() (n int) {
+		require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM watchman_arming`).Scan(&n))
+		return n
+	}
+
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Equal(t, 1, left(), "the lease runs")
+	assert.Equal(t, []string{WatchmanAwakeReason}, awake.holds)
+	clk.advance(time.Second, time.Second)
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Zero(t, left())
+	assert.Equal(t, 1, awake.releases, "the Mac may sleep")
+}
+
 // upkeepGoalSession is an armed live session on a target with a goal.
 func upkeepGoalSession(t *testing.T, database *db.DB) (goal, session int64) {
 	t.Helper()

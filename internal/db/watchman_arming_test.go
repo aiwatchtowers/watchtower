@@ -31,6 +31,8 @@ func wmTarget(t *testing.T, d *DB, id int64, parent any) {
 
 func TestWatchmanArming_UpsertLastWriteWins(t *testing.T) {
 	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	wmSession(t, d, 7, 1, "claude", nil, false)
 	t0 := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: 7, ArmedAt: t0, ArmedBy: "cli"}))
 	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: 7, ArmedAt: t0.Add(time.Hour), ArmedBy: "desktop"}))
@@ -86,6 +88,9 @@ func TestWatchmanArmedSessions_TargetSubtree(t *testing.T) {
 
 func TestWatchmanArming_ListOrdersWithinOneSecond(t *testing.T) {
 	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	wmSession(t, d, 1, 1, "claude", nil, false)
+	wmSession(t, d, 2, 1, "claude", nil, false)
 	t0 := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	// .05 s sorts after .005 s as a time, but a trimmed fraction would sort it before.
 	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: 1, ArmedAt: t0.Add(50 * time.Millisecond), ArmedBy: "cli"}))
@@ -174,6 +179,8 @@ func TestPruneWatchmanArming_DropsWhatCannotBeDecided(t *testing.T) {
 
 func TestArmWatchman_KeepsExistingRow(t *testing.T) {
 	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	wmSession(t, d, 7, 1, "claude", nil, false)
 	t0 := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	ok, err := d.ArmWatchman(WatchmanArming{Scope: "session", RefID: 7, ArmedAt: t0, ArmedBy: "desktop"})
 	require.NoError(t, err)

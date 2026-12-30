@@ -113,7 +113,7 @@ func RestoreReplacedSessionsTx(tx *sql.Tx, replaced []WatchmanReplaced, now time
 	rows, err := tx.Query(`DELETE FROM watchman_arming WHERE scope = 'session'
 		AND `+watchmanSessionArmingPrunedSQL()+`
 		AND ref_id IN (SELECT value FROM json_each(?)) RETURNING ref_id`,
-		WatchmanStartPending, WatchmanStartClaimed, string(ids))
+		WatchmanStartPending, WatchmanStartClaimed, wmTime(now), string(ids))
 	if err != nil {
 		return nil, fmt.Errorf("putting back the replaced sessions: %w", err)
 	}

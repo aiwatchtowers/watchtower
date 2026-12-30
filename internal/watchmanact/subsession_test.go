@@ -734,7 +734,7 @@ func (e *helperEnv) during(late bool, do func()) {
 
 func (e *helperEnv) upkeep() {
 	e.t.Helper()
-	_, err := e.db.PruneWatchmanArming()
+	_, err := e.db.PruneWatchmanArmingAt(e.clock)
 	e.must(err)
 }
 
@@ -765,6 +765,10 @@ func TestSubSession_ParentGoneDuringTheDecision(t *testing.T) {
 				for range 4 {
 					e.upkeep()
 					e.passAfter(time.Hour)
+					// Right after the card too, before the upkeep that drops the row.
+					rows, err := e.db.ListWatchmanArming()
+					e.must(err)
+					assert.Empty(t, rows, "no hand-over is shown")
 				}
 				assert.Empty(t, e.gh.mergeCalls())
 				if !tc.card {
@@ -775,9 +779,7 @@ func TestSubSession_ParentGoneDuringTheDecision(t *testing.T) {
 				wantOutcome(t, it, OutcomeParked)
 				assert.Contains(t, it.ParkReason, "task/export")
 				e.upkeep()
-				rows, err := e.db.ListWatchmanArming()
-				e.must(err)
-				assert.Empty(t, rows, "the card ends the hold")
+				assert.Zero(t, e.armingRows(), "the card ends the hold")
 			})
 		}
 	}
@@ -788,6 +790,31 @@ func TestSubSession_ParentGoneDuringTheDecision(t *testing.T) {
 		e.run()
 		assert.Equal(t, 1, e.mergeItems(), "Watchman's to merge")
 	})
+	// The target it was handed over by went with it: nothing is left to hold
+	// the branch, whether the upkeep dropped that target's row yet or not.
+	for _, upkeep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deleted with its armed target, upkeep %v", upkeep), func(t *testing.T) {
+			e := newThroughEnv(t)
+			_, err := e.db.DeleteWatchmanArming("session", e.parent)
+			e.must(err)
+			goal := e.newTarget(0)
+			e.armTargetRow(goal)
+			e.setSession(e.parent, "target_id", goal)
+			e.during(false, func() {
+				e.deleteParent()
+				_, err := e.db.Exec(`DELETE FROM targets WHERE id = ?`, goal)
+				e.must(err)
+				if upkeep {
+					e.upkeep()
+				}
+			})
+			e.queueReview()
+			e.run()
+			e.passAfter(time.Hour)
+			assert.Zero(t, e.mergeItems())
+			assert.Empty(t, e.gh.mergeCalls())
+		})
+	}
 	// What the start of an attempt noted is no reason to show the owner.
 	t.Run("every attempt died", func(t *testing.T) {
 		e := newThroughEnv(t)
@@ -800,6 +827,72 @@ func TestSubSession_ParentGoneDuringTheDecision(t *testing.T) {
 		wantOutcome(t, it, OutcomeParked)
 		assert.NotContains(t, it.ParkReason, "the merge waits")
 	})
+}
+
+func (e *helperEnv) armingRows() (n int) {
+	e.t.Helper()
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_arming`).Scan(&n))
+	return n
+}
+
+// Watchman stopped in the middle of a review whose session finished after it:
+// nobody takes that review again, so its note holds the parent's row no longer
+// than its lease.
+func TestSubSession_NoteOfADeadReviewHoldsNothing(t *testing.T) {
+	for name, gone := range map[string]func(e *helperEnv){
+		"the parent finished":    func(e *helperEnv) { e.finishParent() },
+		"the parent was deleted": func(e *helperEnv) { e.deleteParent() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newThroughEnv(t)
+			review := e.queueReview()
+			it, err := e.db.LeaseArmedWatchmanItem(e.clock, LeaseFor, func(it db.WatchmanItem) bool { return it.ID == review })
+			e.must(err)
+			require.NotNil(t, it)
+			covered, err := e.db.NoteHeldReview(context.Background(), *it)
+			e.must(err)
+			require.True(t, covered)
+			// The daemon died here.
+			e.setSession(e.session, "finished_at", "2026-12-01T00:00:00Z")
+			gone(e)
+
+			e.clock = *it.LeaseUntil
+			e.upkeep()
+			assert.Equal(t, 1, e.armingRows(), "the lease still runs: so may the review")
+			e.clock = e.clock.Add(time.Second)
+			e.upkeep()
+			assert.Zero(t, e.armingRows())
+			st, err := watchman.Status(context.Background(), e.db, 0, watchman.StatusOptions{Git: func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("not a repository") }})
+			e.must(err)
+			assert.Empty(t, st.Armed)
+			e.passAfter(time.Hour)
+			assert.Zero(t, e.mergeItems(), "nothing was approved: no card")
+			assert.Empty(t, e.gh.mergeCalls())
+		})
+	}
+}
+
+// A Mac that slept in the middle of a review ends it after its lease, when the
+// upkeep dropped the row its note named. It approves nothing then: the pass
+// would read the deleted parent as a Take back and tell nobody.
+func TestSubSession_ApprovePastTheLeaseOfADroppedCover(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("late %v", late), func(t *testing.T) {
+			e := newThroughEnv(t)
+			e.during(late, func() {
+				e.deleteParent()
+				e.clock = e.clock.Add(LeaseFor + time.Second)
+				e.upkeep()
+			})
+			review := e.queueReview()
+			e.run()
+			assert.Equal(t, "deciding", e.item(review).State)
+			rounds := e.rounds()
+			require.Len(t, rounds, 1)
+			assert.Empty(t, rounds[0].Outcome, "the round stays open for the owner")
+			assert.Zero(t, e.mergeItems())
+		})
+	}
 }
 
 // The parent that is gone was not the one handed over, and that one is

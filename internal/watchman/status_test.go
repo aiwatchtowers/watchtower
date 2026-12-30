@@ -195,7 +195,10 @@ func TestStatus_SleepWindow(t *testing.T) {
 // while anything is armed, off otherwise.
 func TestStatus_ModeFollowsArming(t *testing.T) {
 	d := openWatchmanDB(t)
-	addWorkbench(t, d, "/tmp/acme-app")
+	wb := addWorkbench(t, d, "/tmp/acme-app")
+	_, err := d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id)
+		VALUES (9, ?, 'claude', 'acme', '/tmp/acme-app', 'sid-9')`, wb)
+	require.NoError(t, err)
 	rep, err := Status(context.Background(), d, 0, StatusOptions{Git: noGit})
 	require.NoError(t, err)
 	assert.Equal(t, ModeOff, rep.Mode)

@@ -768,7 +768,9 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 // went while the twin decided. What the review's start noted
 // (db.NoteHeldReview) then tells a deleted parent, whose mark leads to the
 // owner's card, from a Take back, whose mark names no cover and leads to
-// nothing. nil = the merge is Watchman's.
+// nothing. Past the item's lease (a Mac that slept) the upkeep may have dropped
+// the row the note named, and the two look the same: errLeaseLost, so nothing
+// is approved. nil = the merge is Watchman's.
 func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*db.HelperMergeMark, error) {
 	above, err := db.ParentSessionID(ctx, tx, j.it.SessionID)
 	if err != nil {
@@ -796,6 +798,8 @@ func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*d
 		}
 		if held {
 			mark.Via, mark.Target = note.Via, note.Target
+		} else if j.now().Truncate(time.Second).After(j.lease) {
+			return nil, errLeaseLost
 		}
 		return mark, nil
 	}

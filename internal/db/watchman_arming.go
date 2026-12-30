@@ -143,14 +143,14 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 // that queues the merge item, so no moment is without either) or a live
 // sub-session, at any depth, is covered through it, or a finished one with
 // work still open (coversWorkSQL) — or, whatever became of the session, an
-// approved branch waits, or a review is being decided, under its name
-// (heldThroughMarkSQL): the row is then how the next pass knows that a deleted
+// approved branch waits, or a review is being decided under a running lease,
+// under its name (heldThroughMarkSQL): the row is then how the next pass knows that a deleted
 // parent was not taken back, and the owner's card ends the mark. A session whose
 // close after its merge is due (watchmanCloseDueSQL, the condition of
 // WatchmanClosableSessions) keeps its row until it is deleted, marked by a
 // close under way or not: the close re-reads the row at each step, and a row
-// gone means the owner took the session back. It binds two positional ?:
-// WatchmanStartPending, WatchmanStartClaimed. PruneWatchmanArming deletes
+// gone means the owner took the session back. It binds three positional ?:
+// WatchmanStartPending, WatchmanStartClaimed, wmTime(now). PruneWatchmanArming deletes
 // these rows, and an Undo puts back none of them
 // (RestoreReplacedSessionsTx). A function, as armedSessionsFrom.
 func watchmanSessionArmingPrunedSQL() string {
@@ -164,7 +164,7 @@ func watchmanSessionArmingPrunedSQL() string {
 				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))
 				    OR (` + helperMergeOwedSQL + `))))
 		 AND watchman_arming.ref_id NOT IN (` + coversWorkSQL() + `)
-		 AND NOT ` + heldThroughMarkSQL("watchman_arming.ref_id") + `
+		 AND NOT ` + heldThroughMarkSQL(helperMergeHoldsSQL, "watchman_arming.ref_id") + `
 		 AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts JOIN targets ON targets.id = ts.target_id
 				WHERE ts.id = watchman_arming.ref_id AND ` + watchmanCloseDueSQL + `)`
 }
@@ -181,10 +181,15 @@ func watchmanSessionArmingPrunedSQL() string {
 // writer took first is not counted. A sub-session whose row is written after
 // it is not covered: the parent's row was gone first.
 func (db *DB) PruneWatchmanArming() (n int64, err error) {
+	return db.PruneWatchmanArmingAt(time.Now())
+}
+
+// PruneWatchmanArmingAt is PruneWatchmanArming at now.
+func (db *DB) PruneWatchmanArmingAt(now time.Time) (n int64, err error) {
 	res, err := db.Exec(`DELETE FROM watchman_arming WHERE
 		(scope = 'session' AND `+watchmanSessionArmingPrunedSQL()+`)
 		OR (scope = 'target' AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.id = watchman_arming.ref_id))`,
-		WatchmanStartPending, WatchmanStartClaimed)
+		WatchmanStartPending, WatchmanStartClaimed, wmTime(now))
 	if err != nil {
 		return 0, fmt.Errorf("pruning watchman arming: %w", err)
 	}
@@ -192,9 +197,10 @@ func (db *DB) PruneWatchmanArming() (n int64, err error) {
 }
 
 // ListWatchmanArming returns the arming in force, oldest first. The row of a
-// session gone from the list that stays only for the owner's card of an
-// approved branch (heldThroughMarkSQL) is left out: it hands nothing over, so
-// it is not shown and keeps no Mac awake.
+// session that is deleted or being deleted is left out, whether it waits for
+// the upkeep or for the owner's card of an approved branch
+// (heldThroughMarkSQL): it hands nothing over, so it is not shown and keeps no
+// Mac awake.
 func (db *DB) ListWatchmanArming() ([]WatchmanArming, error) {
 	return db.ListWatchmanArmingContext(context.Background())
 }
@@ -202,8 +208,7 @@ func (db *DB) ListWatchmanArming() ([]WatchmanArming, error) {
 // ListWatchmanArmingContext is ListWatchmanArming under ctx.
 func (db *DB) ListWatchmanArmingContext(ctx context.Context) ([]WatchmanArming, error) {
 	rows, err := db.QueryContext(ctx, `SELECT scope, ref_id, armed_at, armed_by, replaced_by_session_id FROM watchman_arming
-		WHERE NOT (scope = 'session' AND `+heldThroughMarkSQL("watchman_arming.ref_id")+`
-			AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.id = watchman_arming.ref_id AND ts.`+NotDeletingSQL+`))
+		WHERE scope <> 'session' OR EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.id = watchman_arming.ref_id AND ts.`+NotDeletingSQL+`)
 		ORDER BY armed_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman arming: %w", err)
