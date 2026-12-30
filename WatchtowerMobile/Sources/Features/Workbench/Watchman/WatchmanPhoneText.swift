@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerInterface
 import WatchtowerKit
 
 /// The Watchman mode's words on the phone (watchman-mode mockup 7); the sheet's own sentences are the Kit's
@@ -69,7 +70,7 @@ enum WatchmanPhoneText {
     static let reload = "Reload"
     static let add = "Add"
     static let remove = "Remove"
-    static let doneWhen = "Done when"
+    static let doneWhen = WatchmanGoalProgress.doneWhen
     static let goal = "Goal"
     static let criterionPlaceholder = "What must be true"
     static let instructionTitle = "Instruction"
@@ -105,7 +106,7 @@ enum WatchmanPhoneText {
 
     static func criteriaOf(met: Int, total: Int) -> String { "\(met) of \(total) criteria" }
 
-    static func tasksOf(merged: Int, total: Int) -> String { "\(merged) of \(total) tasks" }
+    static func tasksOf(merged: Int, total: Int) -> String { WatchmanGoalProgress.tasksCount(merged: merged, total: total) }
 
     static func tasksValue(merged: Int, total: Int) -> String { "\(tasksOf(merged: merged, total: total)) merged" }
 
@@ -129,10 +130,10 @@ enum WatchmanPhoneText {
         // Merged wins over blocked, as on the Mac.
         if item.blocked, item.stage != .merged { return "waits" }
         switch item.stage {
-        case .review: return "in review"
-        case .code: return "coding"
-        case .plan: return "planned"
-        case .merged: return "merged"
+        case .review: return WatchmanGoalProgress.Stage.review.word
+        case .code: return WatchmanGoalProgress.Stage.coding.word
+        case .plan: return WatchmanGoalProgress.Stage.planned.word
+        case .merged: return WatchmanGoalProgress.Stage.merged.word
         default: return item.stage.rawValue
         }
     }

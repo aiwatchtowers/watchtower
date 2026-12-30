@@ -1,3 +1,4 @@
+import WatchtowerInterface
 import WatchtowerKit
 import XCTest
 @testable import WatchtowerMobile
@@ -15,7 +16,21 @@ final class WatchmanProgressRowsTests: XCTestCase {
                 sessionID: 12, targetID: 120, armed: armed, since: armed ? ago(600) : nil,
                 goal: .init(targetID: 120, text: "Export recordings", revision: 1, criteria: criteria),
                 merging: .stored(.umbrella), progress: progress),
-            progress: progress, now: now)
+            progress: progress, now: now, calendar: utc)
+    }
+
+    private var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }
+
+    private func row(_ item: WatchmanProgress.Item) -> WatchmanProgressRow? {
+        rows(.init(met: 0, total: 3, merged: 0, tasks: 1, items: [item])).tasks.first
+    }
+
+    private func line(_ state: String, _ reason: String, _ minutes: Double) -> WatchmanProgress.Line {
+        .init(messageID: 1, sessionID: 13, state: state, reason: reason, queuedAt: ago(minutes))
     }
 
     private func texts(_ row: WatchmanProgressRow?) -> [String?] { [row?.title, row?.meta, row?.note] }
@@ -64,7 +79,7 @@ final class WatchmanProgressRowsTests: XCTestCase {
             ["2 · Start from the menu", "coding · #12", "Running tests · 14 min"],
             ["3 · Table of sent items", "in review · #13", "Watchman’s line waits 11 min: the agent is busy"],
             ["4 · Docs", "planned", nil],
-            // The tower sends no time of a stall: the row stays without its second line.
+            // An older tower sends no start of a stall: the row stays without its second line.
             ["5 · Retry", "coding · #14", nil],
             ["6 · Upload", "coding · #15", "Running tests · 2 h 10 min · Watchman asked you whether to restart"],
             ["7 · Guide", "waits", nil]
@@ -114,13 +129,64 @@ final class WatchmanProgressRowsTests: XCTestCase {
         }
     }
 
-    /// The Mac's rule: a held row says what holds it, never a line or a run; the tower does not send that reason here.
-    func testABlockedTaskSaysNothingOfItsLine() {
-        let line = WatchmanProgress.Line(messageID: 1, sessionID: 13, state: "queued", reason: "agent_busy", queuedAt: ago(11))
-        let row = rows(.init(met: 0, total: 3, merged: 0, tasks: 1, items: [
-            .init(targetID: 201, title: "Guide", stage: .code, blocked: true, now: "Running tests", sessionID: 13, line: line, nowSince: ago(14))
-        ])).tasks.first
-        XCTAssertEqual(texts(row), ["1 · Guide", "waits · #13", nil])
+    /// A blocked task runs nothing worth a line, but Watchman's own line to it can be stuck.
+    func testABlockedTaskSaysItsStuckLineOnly() {
+        func note(_ line: WatchmanProgress.Line?) -> String? {
+            row(.init(targetID: 201, title: "Guide", stage: .code, blocked: true, now: "Running tests", sessionID: 13,
+                      line: line, nowSince: ago(14)))?.note
+        }
+        XCTAssertEqual(note(line("queued", "agent_busy", 11)), "Watchman’s line waits 11 min: the agent is busy")
+        XCTAssertEqual(note(line("failed", "not_running", 1)), "Watchman’s line was not delivered: the session is not running")
+        XCTAssertNil(note(line("queued", "agent_busy", 2)), "not stuck yet: the run is not said")
+        XCTAssertNil(note(nil))
+    }
+
+    /// The row says what `WatchmanGoalProgress` says, whatever the task's facts are. The Mac has the same cases
+    /// (`WatchmanPanelPlanTests.testARowSaysTheSharedWords`).
+    func testARowSaysTheSharedWords() {
+        struct Case {
+            var doing = "", since: Double?, long = false, stalled = false, stood: Double?, restarted: Double?
+            var line: WatchmanProgress.Line?
+            let says: String?
+        }
+        let cases = [
+            Case(doing: "Running tests\n -v", since: 120, says: "Running tests · 2 h"),
+            Case(doing: "Running tests", since: 130, long: true, says: "Running tests · 2 h 10 min · Watchman asked you whether to restart"),
+            Case(doing: "Running tests", since: 50, stalled: true, stood: 21, says: "Stalled: no step for 21 min"),
+            // `now` is 00:53:20 UTC.
+            Case(stalled: true, stood: 45, restarted: 20, says: "Stalled: no step for 45 min · restarted at 00:33"),
+            Case(doing: "Running tests", since: 50, stalled: true, says: nil),
+            Case(stalled: true, stood: 21, line: line("queued", "prompt_has_text", 60),
+                 says: "Watchman’s line waits 1 h: the session’s input holds unsent text"),
+            Case(line: line("failed", "delivery_unknown", 1), says: "Watchman’s line: delivery not confirmed")
+        ]
+        for one in cases {
+            let item = WatchmanProgress.Item(
+                targetID: 201, title: "Guide", stage: .code, now: one.doing, sessionID: 13, line: one.line, nowSince: one.since.map(ago),
+                stalled: one.stalled, longCall: one.long, stalledSince: one.stood.map(ago), restartedAt: one.restarted.map(ago))
+            XCTAssertEqual(row(item)?.note, one.says)
+        }
+        let stages: [(WatchmanProgress.Stage, WatchmanGoalProgress.Stage)] = [
+            (.merged, .merged), (.review, .review), (.code, .coding), (.plan, .planned)
+        ]
+        for (stage, shared) in stages {
+            XCTAssertEqual(row(.init(targetID: 201, title: "Guide", stage: stage))?.meta, shared.word)
+        }
+    }
+
+    /// The tower cuts a long plan: the numbers stay those of the whole plan, the Mac's, and a cut blocker is named by
+    /// its number alone.
+    func testTheNumbersAreOfTheWholePlan() {
+        let items: [WatchmanProgress.Item] = [
+            .init(targetID: 205, title: "Retry", stage: .code, number: 5), .init(targetID: 263, title: "Docs", stage: .plan, number: 63)
+        ]
+        let rows = rows(.init(met: 0, total: 3, merged: 0, tasks: 65, items: items, criteria: [
+            .init(id: 1, tasks: 1, waitsFor: [263], waitsForNumbers: [63]),
+            .init(id: 2, tasks: 1, waitsFor: [264], waitsForNumbers: [64]),
+            .init(id: 3, tasks: 2, waitsFor: [205, 264], waitsForNumbers: [5, 64])
+        ]), criteria: (1...3).map { .init(id: $0, text: "c", verdict: .open) })
+        XCTAssertEqual(rows.tasks.map(\.title), ["5 · Retry", "63 · Docs"])
+        XCTAssertEqual(rows.criteria.map(\.note), ["Waits for 63 · Docs", "Waits for 64", "Waits for 5, 64"])
     }
 
     /// Merged wins over a stale blocked flag, in the words as in the mark.

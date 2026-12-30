@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerInterface
 
 /// Every string of Watchman's arming controls (spec
 /// `docs/superpowers/specs/2026-11-16-watchman-design.md` §2, §5, D21, D47):
@@ -147,7 +148,7 @@ package enum WatchmanArmingCopy {
     package static let menuGoal = "Goal and criteria…"
     package static let goalTitle = "Goal and criteria"
     package static let goalLabel = "Goal"
-    package static let criteriaLabel = "Done when"
+    package static let criteriaLabel = WatchmanGoalProgress.doneWhen
     package static let addCriterion = "Add"
     package static let removeCriterion = "Remove"
     package static let criterionPlaceholder = "What must be true"

@@ -6,6 +6,32 @@ import Foundation
 public enum WatchmanGoalProgress {
     public static let noTasks = "No tasks under the goal yet"
     public static let elsewhereTitle = "The tasks are elsewhere"
+    public static let doneWhen = "Done when"
+
+    /// A task's stage, in the legend and on its row.
+    public enum Stage: String, CaseIterable, Sendable {
+        case merged
+        case review = "in review"
+        case coding
+        case needsYou = "needs you"
+        case waiting
+        case planned
+
+        public var word: String { rawValue }
+    }
+
+    /// "7 of 10 tasks".
+    public static func tasksCount(merged: Int, total: Int) -> String { "\(merged) of \(total) tasks" }
+
+    /// "Done when · 1 of 3".
+    public static func doneWhen(met: Int, total: Int) -> String { "\(doneWhen) · \(met) of \(total)" }
+
+    /// The first line that is not blank: a row has room for one. nil for a blank text.
+    public static func firstLine(_ text: String) -> String? {
+        text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
+    }
 
     // MARK: The top line
 
@@ -33,32 +59,90 @@ public enum WatchmanGoalProgress {
     /// How long a line waits before it shows.
     public static let lineShowsAfter: TimeInterval = 5 * 60
 
+    /// A line Watchman sent to the task's agent. `reason`: why it failed, or what holds it.
+    public struct Line: Sendable {
+        let state: String
+        let reason: String
+        /// nil: not known.
+        let queuedAt: Date?
+
+        public init(state: String, reason: String, queuedAt: Date?) {
+            self.state = state
+            self.reason = reason
+            self.queuedAt = queuedAt
+        }
+    }
+
+    /// What a task's second line is made of.
+    public struct TaskFacts: Sendable {
+        let doing: String
+        let since: Date?
+        let longCall: Bool
+        let stalled: Bool
+        let stalledSince: Date?
+        let restartedAt: Date?
+        let line: Line?
+
+        public init(
+            doing: String,
+            since: Date?,
+            longCall: Bool,
+            stalled: Bool,
+            stalledSince: Date?,
+            restartedAt: Date?,
+            line: Line?
+        ) {
+            self.doing = doing
+            self.since = since
+            self.longCall = longCall
+            self.stalled = stalled
+            self.stalledSince = stalledSince
+            self.restartedAt = restartedAt
+            self.line = line
+        }
+    }
+
+    /// The line that is stuck, else since when the agent stands, else what it runs and since when; nil when none is
+    /// known.
+    public static func taskNote(_ task: TaskFacts, at now: Date, calendar: Calendar) -> String? {
+        if let stuck = task.line.flatMap({ lineNote($0, at: now) }) { return stuck }
+        if task.stalled { return stallNote(since: task.stalledSince, restartedAt: task.restartedAt, at: now, calendar: calendar) }
+        return runNote(doing: task.doing, since: task.since, longCall: task.longCall, at: now)
+    }
+
     /// "Running tests · 14 min", a long call with "Watchman asked you whether to restart"; nil without an open call.
     /// Under a minute it has no time.
-    public static func runNote(doing: String, since: Date?, longCall: Bool, at now: Date) -> String? {
-        guard !doing.isEmpty, let since else { return nil }
-        var parts = [doing]
-        if now.timeIntervalSince(since) >= 60 { parts.append(duration(from: since, to: now)) }
-        if longCall { parts.append("Watchman asked you whether to restart") }
-        return parts.joined(separator: " · ")
+    private static func runNote(doing: String, since: Date?, longCall: Bool, at now: Date) -> String? {
+        guard let since, let call = firstLine(doing) else { return nil }
+        return [call, duration(from: since, to: now), longCall ? "Watchman asked you whether to restart" : nil]
+            .compactMap(\.self).joined(separator: " · ")
+    }
+
+    /// "Stalled: no step for 21 min · restarted at 14:02"; nil without the stall's start (an older tower) or under a
+    /// minute. A restart that failed is not in the payload, so it is not said here.
+    private static func stallNote(since: Date?, restartedAt: Date?, at now: Date, calendar: Calendar) -> String? {
+        guard let since, let stood = duration(from: since, to: now) else { return nil }
+        let stall = "Stalled: no step for \(stood)"
+        return restartedAt.map { "\(stall) · restarted at \(clock($0, calendar))" } ?? stall
     }
 
     /// "Watchman’s line waits 11 min: the agent is busy", "Watchman’s line was not delivered: the session is closed";
-    /// nil for one that waits less than five minutes or arrived. `reason` is the row's own: why it failed, or what
-    /// holds it.
-    public static func lineNote(state: String, reason: String, queuedAt: Date, at now: Date) -> String? {
-        switch state {
+    /// nil for one that waits less than five minutes or arrived.
+    public static func lineNote(_ line: Line, at now: Date) -> String? {
+        switch line.state {
         case "failed":
-            return failure(reason).map { "Watchman’s line was not delivered: \($0)" } ?? "Watchman’s line: delivery not confirmed"
+            return failure(line.reason).map { "Watchman’s line was not delivered: \($0)" } ?? "Watchman’s line: delivery not confirmed"
         case "queued", "delivering":
-            guard now.timeIntervalSince(queuedAt) >= lineShowsAfter else { return nil }
-            let waits = "Watchman’s line waits \(duration(from: queuedAt, to: now))"
-            return hold(reason).map { "\(waits): \($0)" } ?? waits
+            guard let queued = line.queuedAt, now.timeIntervalSince(queued) >= lineShowsAfter,
+                  let waited = duration(from: queued, to: now) else { return nil }
+            let waits = "Watchman’s line waits \(waited)"
+            return hold(line.reason).map { "\(waits): \($0)" } ?? waits
         default: return nil
         }
     }
 
-    /// The words of `AgentLineState` (the Mac's chat card) and of Go's `internal/chatengine/line_state.go`.
+    /// The words of `AgentLineState` (the Mac's chat card, whose test compares the two) and of Go's
+    /// `internal/chatengine/line_state.go`.
     private static func hold(_ reason: String) -> String? {
         switch reason {
         case "agent_busy": "the agent is busy"
@@ -83,10 +167,18 @@ public enum WatchmanGoalProgress {
         }
     }
 
-    /// "14 min", "2 h 10 min".
-    private static func duration(from start: Date, to end: Date) -> String {
-        let minutes = max(0, Int(end.timeIntervalSince(start) / 60))
-        return minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
+    /// "14 min", "2 h", "2 h 10 min"; nil under a minute.
+    private static func duration(from start: Date, to end: Date) -> String? {
+        let minutes = Int(end.timeIntervalSince(start) / 60)
+        guard minutes > 0 else { return nil }
+        if minutes < 60 { return "\(minutes) min" }
+        return minutes.isMultiple(of: 60) ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
+    }
+
+    /// "14:02" in the calendar's zone.
+    private static func clock(_ date: Date, _ calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
     }
 
     // MARK: A criterion of "Done when"
@@ -100,7 +192,7 @@ public enum WatchmanGoalProgress {
     }
 
     /// `waitsFor`: its unmerged tasks by their number in the task list, in the list's order. `judgedAfterMerge`: the
-    /// judge read it after the last of its tasks was merged.
+    /// judge read it after the last of its tasks was merged. Of `why` only the first line is said.
     public static func criterion(
         _ verdict: Verdict,
         why: String,
@@ -110,9 +202,10 @@ public enum WatchmanGoalProgress {
         uncheckable: Bool,
         judgedAfterMerge: Bool
     ) -> CriterionLine {
+        let why = firstLine(why)
         switch verdict {
         case .met: return CriterionLine(meta: "met", note: nil)
-        case .notMet: return CriterionLine(meta: "not met", note: why.isEmpty ? nil : why)
+        case .notMet: return CriterionLine(meta: "not met", note: why)
         case .open: break
         }
         if uncheckable {
@@ -121,16 +214,16 @@ public enum WatchmanGoalProgress {
         }
         guard tasks > 0 else { return CriterionLine(meta: "open", note: nil) }
         guard merged >= tasks else {
-            return CriterionLine(meta: "\(merged) of \(tasks) tasks", note: waits(waitsFor))
+            return CriterionLine(meta: tasksCount(merged: merged, total: tasks), note: waits(waitsFor))
         }
         guard judgedAfterMerge else { return CriterionLine(meta: "all tasks merged", note: "Being checked now") }
-        return CriterionLine(meta: "all tasks merged", note: why.isEmpty ? nil : "Not shown yet: \(why)")
+        return CriterionLine(meta: "all tasks merged", note: why.map { "Not shown yet: \($0)" })
     }
 
-    /// "Waits for 8 · Table of sent items", "Waits for 8, 9".
+    /// "Waits for 8 · Table of sent items", "Waits for 8, 9"; "Waits for 8" for one whose title did not arrive.
     private static func waits(_ tasks: [(number: Int, title: String)]) -> String? {
         guard let first = tasks.first else { return nil }
-        guard tasks.count > 1 else { return "Waits for \(first.number) · \(first.title)" }
+        if tasks.count == 1, !first.title.isEmpty { return "Waits for \(first.number) · \(first.title)" }
         return "Waits for " + tasks.map { String($0.number) }.joined(separator: ", ")
     }
 }

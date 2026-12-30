@@ -37,14 +37,68 @@ final class WatchmanGoalProgressTests: XCTestCase {
         XCTAssertEqual(Progress.elsewhere(target: 88, title: "Export pipeline", tasks: 1), "#88 Export pipeline · 1 task")
     }
 
+    func testTheCountsAndTheStages() {
+        XCTAssertEqual(Progress.tasksCount(merged: 7, total: 10), "7 of 10 tasks")
+        XCTAssertEqual(Progress.doneWhen(met: 1, total: 3), "Done when · 1 of 3")
+        XCTAssertEqual(Progress.Stage.allCases.map(\.word), ["merged", "in review", "coding", "needs you", "waiting", "planned"])
+        XCTAssertEqual(Progress.firstLine("\n  \n  Running tests \n -v"), "Running tests")
+        XCTAssertNil(Progress.firstLine(" \n "))
+    }
+
+    private var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }
+
+    private func note(
+        doing: String = "",
+        since: Date? = nil,
+        longCall: Bool = false,
+        stalled: Bool = false,
+        stalledSince: Date? = nil,
+        restartedAt: Date? = nil,
+        line: Progress.Line? = nil
+    ) -> String? {
+        Progress.taskNote(
+            .init(doing: doing, since: since, longCall: longCall, stalled: stalled, stalledSince: stalledSince,
+                  restartedAt: restartedAt, line: line),
+            at: now, calendar: utc)
+    }
+
+    func testAStalledTaskSaysSinceWhen() {
+        XCTAssertEqual(note(stalled: true, stalledSince: ago(21)), "Stalled: no step for 21 min")
+        XCTAssertEqual(note(stalled: true, stalledSince: ago(120)), "Stalled: no step for 2 h")
+        // 1_796_000_000 is 00:53:20 UTC.
+        XCTAssertEqual(
+            note(stalled: true, stalledSince: ago(45), restartedAt: ago(20)), "Stalled: no step for 45 min · restarted at 00:33")
+        XCTAssertNil(note(doing: "Running tests", since: ago(50), stalled: true), "an older tower: no start, and it does not run")
+        XCTAssertNil(note(stalled: true, stalledSince: ago(0.5), restartedAt: ago(1)))
+    }
+
+    /// One second line: a stuck line, then a stall, then the run.
+    func testWhatATaskSaysFirst() {
+        let stuck = Progress.Line(state: "queued", reason: "agent_busy", queuedAt: ago(11))
+        let fresh = Progress.Line(state: "queued", reason: "agent_busy", queuedAt: ago(2))
+        func said(_ line: Progress.Line?, stalled: Bool) -> String? {
+            note(doing: "Running tests", since: ago(14), stalled: stalled, stalledSince: ago(21), line: line)
+        }
+        XCTAssertEqual(said(stuck, stalled: true), "Watchman’s line waits 11 min: the agent is busy")
+        XCTAssertEqual(said(fresh, stalled: true), "Stalled: no step for 21 min")
+        XCTAssertEqual(said(fresh, stalled: false), "Running tests · 14 min")
+        XCTAssertNil(note())
+    }
+
     func testARunSaysHowLongItsCallIsOpen() {
         func note(_ minutes: Double?, doing: String = "Running tests", long: Bool = false) -> String? {
-            Progress.runNote(doing: doing, since: minutes.map(ago), longCall: long, at: now)
+            self.note(doing: doing, since: minutes.map(ago), longCall: long)
         }
         XCTAssertEqual(note(14), "Running tests · 14 min")
         XCTAssertEqual(note(0.5), "Running tests", "no \"0 min\"")
         XCTAssertEqual(note(-3), "Running tests", "a tower's clock ahead of this one")
         XCTAssertEqual(note(130, long: true), "Running tests · 2 h 10 min · Watchman asked you whether to restart")
+        XCTAssertEqual(note(120), "Running tests · 2 h", "no \"0 min\"")
+        XCTAssertEqual(note(14, doing: "go test ./... \\\n  -run TestExport"), "go test ./... \\ · 14 min", "one line")
         XCTAssertNil(note(nil), "no open call")
         XCTAssertNil(note(14, doing: ""))
     }
@@ -52,7 +106,7 @@ final class WatchmanGoalProgressTests: XCTestCase {
     /// A line shows once it waits five minutes, or failed.
     func testALineSaysWhatItWaitsFor() {
         func note(_ state: String, _ reason: String = "", _ minutes: Double = 11) -> String? {
-            Progress.lineNote(state: state, reason: reason, queuedAt: ago(minutes), at: now)
+            Progress.lineNote(.init(state: state, reason: reason, queuedAt: ago(minutes)), at: now)
         }
         XCTAssertEqual(note("queued", "agent_busy"), "Watchman’s line waits 11 min: the agent is busy")
         XCTAssertEqual(note("delivering", "needs_approval"), "Watchman’s line waits 11 min: the agent asks for a permission")
@@ -60,6 +114,8 @@ final class WatchmanGoalProgressTests: XCTestCase {
         XCTAssertEqual(note("queued", "prompt_has_text"), "Watchman’s line waits 11 min: the session’s input holds unsent text")
         XCTAssertEqual(note("queued", "", 5), "Watchman’s line waits 5 min")
         XCTAssertNil(note("queued", "agent_busy", 4.9))
+        XCTAssertEqual(note("queued", "agent_busy", 60), "Watchman’s line waits 1 h: the agent is busy")
+        XCTAssertNil(Progress.lineNote(.init(state: "queued", reason: "", queuedAt: nil), at: now), "no time, no wait")
         XCTAssertNil(note("delivered"))
         XCTAssertEqual(note("failed", "not_found", 0), "Watchman’s line was not delivered: the session is closed")
         XCTAssertEqual(note("failed", "not_a_peer"), "Watchman’s line was not delivered: the session is closed")
@@ -94,6 +150,7 @@ final class WatchmanGoalProgressTests: XCTestCase {
         XCTAssertEqual(line(.open, tasks: 3, merged: 2, waits: [table]), ["2 of 3 tasks", "Waits for 8 · Table of sent items"])
         XCTAssertEqual(line(.open, tasks: 2, waits: [table, (9, "Docs")]), ["0 of 2 tasks", "Waits for 8, 9"])
         XCTAssertEqual(line(.open, tasks: 2, merged: 1), ["1 of 2 tasks", nil], "the task is not in the list")
+        XCTAssertEqual(line(.open, tasks: 2, merged: 1, waits: [(61, "")]), ["1 of 2 tasks", "Waits for 61"], "it came without its title")
         XCTAssertEqual(line(.open, tasks: 2, merged: 2), ["all tasks merged", "Being checked now"])
         XCTAssertEqual(
             line(.open, why: "no test runs over the local network", tasks: 2, merged: 2, judged: true),
@@ -101,6 +158,7 @@ final class WatchmanGoalProgressTests: XCTestCase {
         XCTAssertEqual(line(.open, tasks: 2, merged: 2, judged: true), ["all tasks merged", nil])
         XCTAssertEqual(line(.notMet, why: "It writes first.", tasks: 2, merged: 1, waits: [table]), ["not met", "It writes first."])
         XCTAssertEqual(line(.notMet), ["not met", nil])
+        XCTAssertEqual(line(.notMet, why: "\nIt writes first.\nSecond."), ["not met", "It writes first."], "one line")
         XCTAssertEqual(
             line(.open, tasks: 2, merged: 2, uncheckable: true),
             ["rewrite", "No test, review or task can show this. Watchman proposes a wording."])

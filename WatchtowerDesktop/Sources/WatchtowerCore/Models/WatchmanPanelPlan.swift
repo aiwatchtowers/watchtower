@@ -1,10 +1,9 @@
 import Foundation
+import WatchtowerInterface
 
 /// Where a plan task stands for the side panel (spec 2026-12-25-watchman-fewer-handoffs, part 2), in the order of the
 /// task bar's parts and its legend.
-package enum WatchmanPanelStage: CaseIterable, Sendable {
-    case merged, review, coding, needsYou, waiting, planned
-}
+package typealias WatchmanPanelStage = WatchmanGoalProgress.Stage
 
 /// The goal's tasks as the side panel lists them: in work, next and merged, each in plan order within its stage.
 package struct WatchmanPanelPlan: Equatable, Sendable {
@@ -182,44 +181,36 @@ extension WatchmanPanelPlan {
     package func top(_ criteria: [WatchmanGoalPanel.Criterion], isReached: Bool) -> Top {
         let state = Self.chip(isReached: isReached)
         guard total > 0 else { return Top(title: WatchmanSessionCopy.noTasks, state: state) }
-        // `heldByRewrite` can stay set after a merged task went back to review: the panel's own count has to agree.
-        let rewrites = criteria.count { needsRewrite($0) }
-        if heldByRewrite, !isReached, merged.count == total, rewrites > 0 {
-            return Top(title: WatchmanSessionCopy.heldByRewrite(rewrites), state: nil)
+        if !isReached, let held = WatchmanGoalProgress.heldLine(
+            held: heldByRewrite, merged: merged.count, tasks: total, rewrites: criteria.count { needsRewrite($0) }) {
+            return Top(title: held, state: nil)
         }
         return Top(title: WatchmanSessionCopy.tasksCount(merged: merged.count, total: total), state: state)
     }
 
     package func line(of criterion: WatchmanGoalPanel.Criterion) -> CriterionLine {
-        if needsRewrite(criterion) {
-            return CriterionLine(mark: .rewrite, meta: WatchmanSessionCopy.rewriteMeta, note: WatchmanSessionCopy.rewriteNote)
-        }
         let progress = criteria.first { $0.id == criterion.id }
-        let why = WatchmanSessionCopy.firstLine(criterion.why)
-        let mark = CriterionLine.Mark.verdict(criterion.verdict)
-        let verdict = WatchmanSessionCopy.criterionMeta(criterion) + " ›"
-        switch criterion.verdict {
-        case .met: return CriterionLine(mark: mark, meta: verdict, note: nil)
-        case .notMet: return CriterionLine(mark: mark, meta: verdict, note: why)
-        case .open: break
+        let verdict: WatchmanGoalProgress.Verdict = switch criterion.verdict {
+        case .met: .met
+        case .notMet: .notMet
+        case .open: .open
         }
-        guard let progress, progress.tasks > 0 else { return CriterionLine(mark: mark, meta: verdict, note: nil) }
-        guard progress.merged >= progress.tasks else {
-            return CriterionLine(mark: mark,
-                                 meta: WatchmanSessionCopy.tasksCount(merged: progress.merged, total: progress.tasks) + " ›",
-                                 note: WatchmanSessionCopy.waitsFor(progress.waitsFor.compactMap(task)))
-        }
-        let note = progress.judgedAfterMerge ? why.map(WatchmanSessionCopy.notShownYet) : WatchmanSessionCopy.beingChecked
-        return CriterionLine(mark: mark, meta: WatchmanSessionCopy.allTasksMerged, note: note)
+        let line = WatchmanGoalProgress.criterion(
+            verdict, why: criterion.why, tasks: progress?.tasks ?? 0, merged: progress?.merged ?? 0,
+            waitsFor: (progress?.waitsFor ?? []).compactMap(task),
+            uncheckable: progress?.uncheckable ?? false, judgedAfterMerge: progress?.judgedAfterMerge ?? false)
+        return CriterionLine(
+            mark: needsRewrite(criterion) ? .rewrite : .verdict(criterion.verdict), meta: line.meta + " ›", note: line.note)
     }
 
     private func needsRewrite(_ criterion: WatchmanGoalPanel.Criterion) -> Bool {
         criterion.verdict == .open && criteria.contains { $0.id == criterion.id && $0.uncheckable }
     }
 
-    /// The row of a task of the plan; nil: it is not in it.
-    private func task(_ id: Int64) -> Row? {
+    /// A task of the plan by its number and title; nil: it is not in it.
+    private func task(_ id: Int64) -> (number: Int, title: String)? {
         [inWork, next, merged].joined().first { $0.id == id && $0.number != nil }
+            .flatMap { row in row.number.map { ($0, row.item.title) } }
     }
 }
 

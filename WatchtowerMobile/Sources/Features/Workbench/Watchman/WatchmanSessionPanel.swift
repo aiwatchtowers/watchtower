@@ -165,11 +165,11 @@ struct WatchmanTasksBarModel: Equatable {
         total = progress.tasks
         // One part per stage, as the mockup's legend names them. A task sent back from review is coded again, so it is
         // one of the coding ones.
-        let moving: [(stage: WatchmanProgress.Stage, word: String, tone: PhoneTone)] = [
-            (.review, "in review", .blue), (.code, "coding", .purple), (.plan, "planned", .gray)
+        let moving: [(stage: WatchmanProgress.Stage, name: WatchmanGoalProgress.Stage, tone: PhoneTone)] = [
+            (.review, .review, .blue), (.code, .coding, .purple), (.plan, .planned, .gray)
         ]
-        let counts = [("merged", PhoneTone.green, progress.merged)] + moving.map { part in
-            (part.word, part.tone, progress.items.count { !$0.blocked && $0.stage == part.stage })
+        let counts = [(WatchmanGoalProgress.Stage.merged.word, PhoneTone.green, progress.merged)] + moving.map { part in
+            (part.name.word, part.tone, progress.items.count { !$0.blocked && $0.stage == part.stage })
         }
         parts = counts.filter { $0.2 > 0 }.map { Part(text: "\($0.2) \($0.0)", tone: $0.1, count: $0.2) }
         rest = max(0, progress.tasks - parts.reduce(0) { $0 + $1.count })

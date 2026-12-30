@@ -31,7 +31,7 @@ struct WatchmanProgressRows: Equatable {
     let doneWhen: String
     let criteria: [WatchmanProgressRow]
 
-    init(_ record: WatchmanSession, progress: WatchmanProgress, now: Date) {
+    init(_ record: WatchmanSession, progress: WatchmanProgress, now: Date, calendar: Calendar = .current) {
         if let held = Self.heldLine(progress) {
             top = .held(held)
         } else if progress.tasks > 0 {
@@ -45,8 +45,8 @@ struct WatchmanProgressRows: Equatable {
                 symbol: WatchmanShield.symbol, tone: .gray,
                 title: WatchmanGoalProgress.elsewhere(target: $0.targetID, title: $0.title, tasks: $0.openLeaves))
         }
-        tasks = progress.items.enumerated().map { Self.task($0.element, number: $0.offset + 1, now: now) }
-        doneWhen = "\(WatchmanPhoneText.doneWhen) · \(progress.met) of \(progress.total)"
+        tasks = progress.items.enumerated().map { Self.task($0.element, number: $0.element.number ?? $0.offset + 1, now: now, calendar: calendar) }
+        doneWhen = WatchmanGoalProgress.doneWhen(met: progress.met, total: progress.total)
         criteria = (record.goal?.criteria ?? []).map { Self.criterion($0, in: progress) }
     }
 
@@ -57,39 +57,50 @@ struct WatchmanProgressRows: Equatable {
             rewrites: progress.criteria.filter(\.uncheckable).count)
     }
 
-    /// "7 · Start the export from the menu", numbered by its place in the list. A line that waits or failed goes
-    /// before what the agent does: the row has one second line.
-    private static func task(_ item: WatchmanProgress.Item, number: Int, now: Date) -> WatchmanProgressRow {
+    /// "7 · Start the export from the menu", numbered by its place in the whole plan (in the list, from a tower that
+    /// sends no number).
+    private static func task(_ item: WatchmanProgress.Item, number: Int, now: Date, calendar: Calendar) -> WatchmanProgressRow {
         let mark = WatchmanMark.symbol(item)
         let stage = WatchmanPhoneText.stage(item)
         return WatchmanProgressRow(
             symbol: mark.0, tone: mark.1, title: "\(number) · \(item.title)",
             meta: item.sessionID == 0 ? stage : "\(stage) · #\(item.sessionID)",
-            note: note(item, now: now), route: .item(item.targetID))
+            note: note(item, now: now, calendar: calendar), route: .item(item.targetID))
     }
 
-    /// Nothing on a merged task. A blocked one says only what holds it on the Mac, and the phone gets no such reason.
-    private static func note(_ item: WatchmanProgress.Item, now: Date) -> String? {
-        guard item.stage != .merged, !item.blocked else { return nil }
-        let line = item.line.flatMap {
-            WatchmanGoalProgress.lineNote(state: $0.state, reason: $0.reason, queuedAt: $0.queuedAt, at: now)
+    /// Nothing on a merged task. A blocked one does not say what its agent runs.
+    private static func note(_ item: WatchmanProgress.Item, now: Date, calendar: Calendar) -> String? {
+        guard item.stage != .merged else { return nil }
+        return WatchmanGoalProgress.taskNote(
+            .init(
+                doing: item.blocked ? "" : item.now, since: item.nowSince, longCall: item.longCall, stalled: item.stalled,
+                stalledSince: item.stalledSince, restartedAt: item.restartedAt,
+                line: item.line.map { .init(state: $0.state, reason: $0.reason, queuedAt: $0.queuedAt) }),
+            at: now, calendar: calendar)
+    }
+
+    /// The tasks a criterion waits for. The tower's numbers also name a task that `items` leaves out, without a title;
+    /// a tower that sends none leaves the places in the list.
+    private static func waits(_ links: WatchmanProgress.Criterion, in progress: WatchmanProgress) -> [(number: Int, title: String)] {
+        if let numbers = links.waitsForNumbers {
+            return numbers.map { number in (number, progress.items.first { $0.number == number }?.title ?? "") }
         }
-        return line ?? WatchmanGoalProgress.runNote(doing: item.now, since: item.nowSince, longCall: item.longCall, at: now)
+        return links.waitsFor.compactMap { id in
+            progress.items.firstIndex { $0.targetID == id }.map { ($0 + 1, progress.items[$0].title) }
+        }
     }
 
     private static func criterion(_ criterion: WatchmanSession.Criterion, in progress: WatchmanProgress) -> WatchmanProgressRow {
         // Nil from a tower that sends no links.
         let links = progress.criteria.first { $0.id == criterion.id }
-        let waits = (links?.waitsFor ?? []).compactMap { id in
-            progress.items.firstIndex { $0.targetID == id }.map { (number: $0 + 1, title: progress.items[$0].title) }
-        }
         let verdict: WatchmanGoalProgress.Verdict = switch criterion.verdict {
         case .met: .met
         case .notMet: .notMet
         default: .open
         }
         let line = WatchmanGoalProgress.criterion(
-            verdict, why: criterion.why, tasks: links?.tasks ?? 0, merged: links?.merged ?? 0, waitsFor: waits,
+            verdict, why: criterion.why, tasks: links?.tasks ?? 0, merged: links?.merged ?? 0,
+            waitsFor: links.map { waits($0, in: progress) } ?? [],
             uncheckable: links?.uncheckable ?? false, judgedAfterMerge: links?.judgedAfterMerge ?? false)
         let needsRewrite = verdict == .open && links?.uncheckable == true
         return WatchmanProgressRow(

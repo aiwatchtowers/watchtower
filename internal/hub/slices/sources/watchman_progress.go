@@ -64,6 +64,9 @@ type watchmanCriterionProgress struct {
 	WaitsFor         []int64 `json:"waits_for"` // its tasks not merged
 	Uncheckable      bool    `json:"uncheckable,omitempty"`
 	JudgedAfterMerge bool    `json:"judged_after_merge,omitempty"`
+	// WaitsForNumbers is the Number of each task in WaitsFor, also of one that
+	// Items leaves out.
+	WaitsForNumbers []int `json:"waits_for_numbers"`
 }
 
 type watchmanElsewhere struct {
@@ -104,6 +107,9 @@ type watchmanTask struct {
 	// session replaced a stalled one; absent = not stalled, or not known.
 	StalledSince *wire.Time `json:"stalled_since,omitempty"`
 	RestartedAt  *wire.Time `json:"restarted_at,omitempty"`
+	// Number is the task's place in the whole plan, from 1, as the Mac counts;
+	// its place in Items can be another.
+	Number int `json:"number"`
 }
 
 // watchmanLine is watchmangoal.LineState.
@@ -271,9 +277,19 @@ func phoneProgress(p watchmangoal.Progress, now time.Time) *watchmanProgress {
 		Items: []watchmanTask{}, Timeline: make([]watchmanEvent, 0, len(p.Timeline)),
 		Criteria: make([]watchmanCriterionProgress, 0, len(p.Criteria)), HeldByRewrite: p.HeldByRewrite,
 		Elsewhere: make([]watchmanElsewhere, 0, len(p.Elsewhere)), RootLine: phoneLine(p.RootLine)}
+	numbers := make(map[int64]int, len(p.Items)) // before Items is cut
+	for i, it := range p.Items {
+		numbers[it.TargetID] = i + 1
+	}
 	for _, c := range p.Criteria {
+		waits := []int{}
+		for _, id := range c.WaitsFor {
+			if n := numbers[id]; n > 0 {
+				waits = append(waits, n)
+			}
+		}
 		out.Criteria = append(out.Criteria, watchmanCriterionProgress{ID: c.ID, Tasks: c.Tasks, Merged: c.Merged,
-			WaitsFor: append([]int64{}, c.WaitsFor...), Uncheckable: c.Uncheckable, JudgedAfterMerge: c.JudgedAfterMerge})
+			WaitsFor: append([]int64{}, c.WaitsFor...), Uncheckable: c.Uncheckable, JudgedAfterMerge: c.JudgedAfterMerge, WaitsForNumbers: waits})
 	}
 	for _, e := range p.Elsewhere {
 		title, _ := clipText(e.Title, watchmanEvidenceLimit)
@@ -289,7 +305,7 @@ func phoneProgress(p watchmangoal.Progress, now time.Time) *watchmanProgress {
 	})
 	p.Items, _ = clipList(p.Items, watchmanTasksMax)
 	for _, it := range p.Items {
-		t := watchmanTask{TargetID: it.TargetID, Stage: it.Stage, Blocked: it.Blocked, Now: it.Now, Stalled: it.Stalled, LongCall: it.LongCall, SessionID: it.SessionID, Rounds: []watchmanRound{},
+		t := watchmanTask{TargetID: it.TargetID, Stage: it.Stage, Blocked: it.Blocked, Now: it.Now, Stalled: it.Stalled, LongCall: it.LongCall, SessionID: it.SessionID, Number: numbers[it.TargetID], Rounds: []watchmanRound{},
 			Serves: append([]int64{}, it.Serves...), Changes: watchmanChanges{PR: it.Changes.PR, PRState: it.Changes.PRState,
 				Additions: it.Changes.Additions, Deletions: it.Changes.Deletions, Commits: append([]string{}, it.Changes.Commits...)}}
 		t.Title, _ = clipText(it.Title, watchmanEvidenceLimit)
