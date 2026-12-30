@@ -233,3 +233,154 @@ func TestPlanHolds_AnUnreadablePlanIsLogged(t *testing.T) {
 	assert.Contains(t, out.String(), fmt.Sprintf("the plan of #%d, #%d cannot be read", ids[0], ids[1]))
 	assert.NotContains(t, out.String(), planRel)
 }
+
+// TestPlanHolds_AReleaseMeanwhileWinsOverAnotherCopy (#4038): the owner's
+// release commits between the pass's read and its write, and the pass read
+// another copy of the plan than the one whose line he released the task from.
+func TestPlanHolds_AReleaseMeanwhileWinsOverAnotherCopy(t *testing.T) {
+	for name, release := range ownersReleases {
+		for _, hidden := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/hidden %v", name, hidden), func(t *testing.T) {
+				e, first, second := heldPair(t, hidden)
+				third := e.leaf("Part 3", "todo")
+				e.exec(`UPDATE targets SET intent = ? WHERE id = ?`, planIntent(3), third)
+				e.sessionWithPlan(third, "none", "Task 3", "none") // nearer than the workbench's folder
+				waits := e.readWaits()
+				release(e, second)
+
+				_, open, err := waits.write(e.db, e.now(), waits.order...)
+				e.must(err)
+				assert.Equal(t, notHeld, e.hold(second))
+				assert.Contains(t, open, second, "nothing starts it on the word of that read")
+				assert.Zero(t, e.pass())
+				e.restart()
+				assert.Zero(t, e.pass())
+				assert.Equal(t, notHeld, e.hold(second))
+
+				writePlan(t, e.benchFolder(), planText("none", "Tasks 1 and 3", "none"))
+				assert.Equal(t, 1, e.pass(), "no copy has the released line any more")
+				assert.Equal(t, heldOnAs(hidden, third), e.hold(second))
+				assert.Equal(t, notHeld, e.hold(first))
+			})
+		}
+	}
+}
+
+// heldOnAs is heldOn on a board whose `blocked` may be hidden.
+func heldOnAs(hidden bool, id int64) planHold {
+	h := heldOn(id)
+	if hidden {
+		h.Status = "todo"
+	}
+	return h
+}
+
+// TestPlanHolds_AReleaseOfAnothersBlockAfterTheRead (#4038) is from the line
+// of the plan as it is after the release, not from the older one the pass read.
+func TestPlanHolds_AReleaseOfAnothersBlockAfterTheRead(t *testing.T) {
+	e, first, second := heldPair(t, false)
+	waits := e.readWaits()
+	writePlan(t, e.benchFolder(), planText("none", "Tasks 1 and 3"))
+	e.agentBlocks(second, first, "Merge the parser", "It needs it")
+	e.press(BlockUnblock, second)
+	e.write(waits, waits.order...)
+	assert.Zero(t, e.pass())
+	assert.Equal(t, notHeld, e.hold(second))
+}
+
+// TestPlanHolds_AnOlderReadLeavesANewerHold (#4038): two processes hold the
+// tasks, and the one that read the plan first writes last. Its line would be
+// the one the owner releases, and the plan's own would hold the task again.
+func TestPlanHolds_AnOlderReadLeavesANewerHold(t *testing.T) {
+	e := newPlanEnv(t)
+	writePlan(t, e.benchFolder(), planText("none", "Task 1", "none"))
+	ids := e.tasks(3)
+	older := e.readWaits()
+	writePlan(t, e.benchFolder(), planText("none", "Task 3", "none"))
+	require.Equal(t, 1, e.pass())
+	assert.Zero(t, e.write(older, older.order...))
+	assert.Equal(t, heldOn(ids[2]), e.hold(ids[1]))
+	e.press(BlockUnblock, ids[1])
+	assert.Zero(t, e.pass())
+	assert.Equal(t, notHeld, e.hold(ids[1]))
+}
+
+// TestPlanHolds_AnIntentChangedAfterTheRead (#4038): the task names another
+// plan task, or none, by the write, so the line that was read is not its own.
+func TestPlanHolds_AnIntentChangedAfterTheRead(t *testing.T) {
+	for name, c := range map[string]struct {
+		intent string
+		held   bool
+	}{
+		"another plan task":     {planIntent(3), false},
+		"none":                  {"By hand", false},
+		"the same in new words": {planIntent(2) + ", the parser", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newPlanEnv(t)
+			writePlan(t, e.benchFolder(), planText("none", "Task 1", "none"))
+			ids := e.tasks(2)
+			waits := e.readWaits()
+			e.exec(`UPDATE targets SET intent = ? WHERE id = ?`, c.intent, ids[1])
+			e.write(waits, waits.order...)
+			want := notHeld
+			if c.held {
+				want = heldOn(ids[0])
+			}
+			assert.Equal(t, want, e.hold(ids[1]))
+		})
+	}
+}
+
+// TestPlanHolds_ATurnedRoundDependencyMeanwhile (#4038): an older read holds
+// the first task on the second while the plan is turned round. That hold is
+// not this look's to end, so the second one's wait looks like a circle: it is
+// not judged, and nothing starts it before the first.
+func TestPlanHolds_ATurnedRoundDependencyMeanwhile(t *testing.T) {
+	e := newPlanEnv(t)
+	writePlan(t, e.benchFolder(), planText("Task 2", "none"))
+	ids := e.tasks(2)
+	older := e.readWaits()
+	writePlan(t, e.benchFolder(), planText("none", "Task 1"))
+	newer := e.readWaits()
+	require.Equal(t, 1, e.write(older, older.order...))
+	require.Equal(t, heldOn(ids[1]), e.hold(ids[0]))
+
+	_, open, err := newer.write(e.db, e.now(), newer.order...)
+	e.must(err)
+	assert.Contains(t, open, ids[1])
+
+	assert.Equal(t, 1, e.pass(), "the next look turns it round")
+	assert.Equal(t, []planHold{notHeld, heldOn(ids[0])}, []planHold{e.hold(ids[0]), e.hold(ids[1])})
+}
+
+// TestPlanHolds_AnOlderBatchLeavesANewerHold (#4038): the older read has a hold
+// to write before it comes to the task that a newer one holds, so its write
+// transaction opens.
+func TestPlanHolds_AnOlderBatchLeavesANewerHold(t *testing.T) {
+	stored := func(e *planEnv, id int64) (s string) {
+		e.must(e.db.QueryRow(`SELECT COALESCE(blocked_on, 0) || '|' || blocked_by_plan || '|' || blocked_plan_line || '|' || blocked_step FROM targets WHERE id = ?`, id).Scan(&s))
+		return s
+	}
+	e := newPlanEnv(t)
+	writePlan(t, e.benchFolder(), planText("Task 3", "Task 3", "none", "none"))
+	ids := e.tasks(4)
+	older := e.readWaits()
+	writePlan(t, e.benchFolder(), planText("Task 3", "Task 4", "none", "none"))
+	require.Equal(t, 1, e.write(e.readWaits(), ids[1]))
+	held := stored(e, ids[1])
+	due, _, err := e.db.PlanHoldsDue(context.Background(), []db.PlanTask{older.by[ids[0]], older.by[ids[1]]}, e.now())
+	e.must(err)
+	require.True(t, due, "the transaction opens")
+
+	n, open, err := older.write(e.db, e.now(), older.order...)
+	e.must(err)
+	assert.Equal(t, held, stored(e, ids[1]))
+	assert.Zero(t, n, "the whole look is put off")
+	assert.ElementsMatch(t, older.order, open)
+	assert.Equal(t, notHeld, e.hold(ids[0]), "the older read writes no hold beside the newer one")
+
+	e.pass()
+	assert.Equal(t, held, stored(e, ids[1]))
+	assert.Equal(t, heldOn(ids[2]), e.hold(ids[0]))
+}

@@ -34,7 +34,8 @@ const planLineMax = 200
 // (WATCHMAN-04). A hold of an agent or of the owner is never touched, and a
 // task the owner released from its line stays free until that line changes
 // (db.SetPlanHoldsTx). The plans are read before the write transaction, each in
-// the folder nearest to the task that has it (planCopies); one that no folder
+// the folder nearest to the task that has it (planCopies), and a task that was
+// released or held by another line since is left to the next look; one that no folder
 // has changes nothing and is logged. set counts the holds made or moved.
 func SetPlanHolds(ctx context.Context, d *db.DB, rootID int64) (set int, err error) {
 	root, err := d.PlanRoot(ctx, rootID)
@@ -227,7 +228,7 @@ func readPlanWaits(ctx context.Context, d *db.DB, rootID int64) (planWaits, erro
 		named, ok := planOf(t.Intent)
 		if !ok { // the hold or the release is of a plan its intent does not name any more
 			waits.order = append(waits.order, t.ID)
-			waits.by[t.ID] = db.PlanTask{ID: t.ID}
+			waits.by[t.ID] = db.PlanTask{ID: t.ID, Read: t.Mark}
 			continue
 		}
 		waits.judged[t.ID] = t.Intent
@@ -247,7 +248,7 @@ func readPlanWaits(ctx context.Context, d *db.DB, rootID int64) (planWaits, erro
 		}
 		waits.order = append(waits.order, t.ID)
 		waits.by[t.ID] = db.PlanTask{ID: t.ID, Plan: named.plan, Task: named.n,
-			Line: plan.line(named), Waits: plan.waits(named.plan, task, of), Circles: circles}
+			Line: plan.line(named), Read: t.Mark, Waits: plan.waits(named.plan, task, of), Circles: circles}
 	}
 	for _, plan := range slices.Sorted(maps.Keys(unread)) {
 		waits.gaps = append(waits.gaps, fmt.Sprintf("watchman: the plan of %s cannot be read: the holds of these tasks stay as they are", strings.Join(unread[plan], ", ")))
