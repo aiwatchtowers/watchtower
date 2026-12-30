@@ -108,11 +108,11 @@ The fixed wait leaves the answer; the launch (one host call) stays in it.
 - A failed finish calls `tellParentOfFailedStart` as the synchronous path does.
 - **Every way out of the finish leaves the row either launched or with a reason.** `finish` already records a reason
   on most paths. The background wrapper adds the last line of defence: if `finish` returned an error other than
-  `ErrAlreadyLaunched`, it records "The start did not finish — start it again" with the guarded write
-  `SetSessionLaunchError`, on the launch generation the insert wrote. The guard is the database's own: a row that was
-  launched (by this finish or by the Mac) is on a later generation and keeps its state; a row that already carries a
-  reason of this generation is written over with the same kind of state; a row that is gone is skipped. The write
-  needs no session-host call, so it works after `Close` has closed the host connections.
+  `ErrAlreadyLaunched`, **and this finish did not put a run into the host**, it records "The start did not finish —
+  start it again" with one guarded statement: only on a row that still has no agent state. So a row that already
+  carries a reason keeps it, a row the Mac launched is not touched (that finish ended with `ErrAlreadyLaunched` or
+  `ErrRowRunning`), a row whose run this finish launched is left to the watch and the run's hooks, and a row that is
+  gone is skipped. The write needs no session-host call, so it works after `Close` has closed the host connections.
 - **Parallel finishes.** Two early starts of different targets run their finishes at the same time on the port's one
   control connection. That is safe and already happens today (a start past the handler's deadline runs on while the
   next action is handled; Watchman's starts use the same port): `sessionhost.Client` runs one exchange at a time
@@ -228,7 +228,7 @@ Each row is a promise; §Promises ties it to a test.
 | F2 | Placement fails (host down, lock timeout, worktree not created) | The row leaves "Starting" with the reason in `agent_error`; `Finished` nudges the slice; the phone's session shows the reason, the sheet shows it with "Start a new one". |
 | F3 | The agent exits 127 inside the launch watch (new or reopened session) | The row carries the agent's "was not found" reason; shown as F2. The echo stays `applied` — the contract change the owner allowed. |
 | F4 | The run never marks itself | The row carries `RunNotMarkedReason`; shown as F2. |
-| F5 | The hub stops in order while a finish runs (`Port.Close`) | The finish is cancelled; within the bound it records its reason; past the bound it records it without the host, or F6 does at the next start. `Close` returns within the bound. |
+| F5 | The hub stops in order while a finish runs (`Port.Close`) | The finish is cancelled; within the bound it records its reason; past the bound it records it without the host (when it had not launched), or F6 does at the next start. `Close` returns within the bound. |
 | F6 | The hub process dies between the marker and the end of the finish | Recovered at the next hub start, see below. |
 | F7 | The hub process dies between the row insert and the marker's transaction | Two adjacent statements with no call between them. The action was claimed as begun, so the next hub start answers `outcome_unknown`, as today; the row stays in "Starting" without a reason. This is today's behaviour for the whole length of a start; it shrinks to this one gap and stays a known limit. |
 | F8 | The phone sends the same action again (lost echo, retry of the outbox) | The ledger answers the stored `applied` echo; the handler does not run. Exactly one row, one launch. |
@@ -248,10 +248,11 @@ emptied by its late echo.
 - `Finished` removes the marker.
 - `StartRunning` (every hub start, also a second hub in the same process) reads the markers. A marker whose session
   is in the process's registry (`sessionstart.Starting(id)`) belongs to a finish that is running: it is left alone.
-  Any other marker belongs to a process that is gone: the port is asked to fail the interrupted start — the guarded
-  write records "The tower restarted before this session started" only on a row still on its insert's launch
-  generation with no agent state — and the marker is removed. A start that did launch before the process died keeps
-  its state. If the write fails, the marker stays for the next start.
+  Any other marker belongs to a process that is gone: the port is asked to fail the interrupted start. It lists the
+  session host; a row with a run there is left alone, and a row with no run and no agent state gets "The tower
+  restarted before this session started" (the same guarded statement). Then the marker is removed. A start that did
+  launch before the process died keeps its state. If the host cannot be read or the write fails, the marker stays
+  for the next start.
 
 ## Writers of the session row, and who wins
 
@@ -260,11 +261,11 @@ emptied by its late echo.
 | `newStart.insert` | The row | Runs first, in its own transaction, before the goroutine exists. |
 | Background finish: `place` | Folder path, worktree, start notice | The only writer of placement for a new row; under the workbench's placement lock, as today. |
 | Background finish: launch | Launch generation, run mark | The host refuses a second run of the row (`ErrRowRunning`); the finish then records nothing. |
-| Background finish: failure writes (`markFailed`, `recordFailure`, the wrapper's fallback) | `agent_state`, `agent_failed_at`, `agent_error` | The watch's and the wrapper's writes are guarded by the launch generation: a row launched again since keeps its state. |
+| Background finish: failure writes (`markFailed`, `recordFailure`, the wrapper's fallback) | `agent_state`, `agent_failed_at`, `agent_error` | The watch's write is guarded by the launch generation (a row launched again since keeps its state); the wrapper's fallback writes only a row with no agent state that this finish did not launch. |
 | Session-host hooks of the run | `agent_state` and its stamp | A hook of a run writes over a launch failure, as today ("a hook of a later run writes over it"). |
 | The Mac app | Title, delete mark, a launch of the row from its own window | See "The Mac during an early start": the host admits one run; the loser records nothing. |
 | `NameSession` (AI title) | Title | Independent column; last write wins, as today. |
-| The restart recovery (F6) | The failure fields | Guarded by the launch generation and "no agent state". It never runs for a marker whose finish is alive in this process (the registry check), so it cannot write over a start that is still placing. |
+| The restart recovery (F6) | The failure fields | Writes only a row with no agent state and no run in the host. It never runs for a marker whose finish is alive in this process (the registry check), so it cannot write over a start that is still placing. |
 | `session_close` from the phone | Delete mark, then the row | F10. |
 
 Writers of the marker: `Started` (insert), `Finished` and the recovery (delete). A `Finished` that runs before the
@@ -303,7 +304,7 @@ Task numbers are the plan's; the plan keeps this table.
 | The same `newStart` is finished (brief, images, title reach the launch) | T1 | `sessionstart`: an early start with a brief and images launches with them. |
 | Reopen with `Early`: refusals in the call, answer after the launch, watch in the background, a running session answered with no callbacks | T1 | `sessionstart` (`resume_test.go`): one case each. |
 | F2, F3, F4: the reason lands on the row and `Finished` is called once | T1 | `sessionstart`: one case per failure (host down, exit 127 under the fake clock for new and reopened, never marked). |
-| The wrapper's fallback and its guard | T1 | `sessionstart`: a finish error with no reason → the fallback text; a row launched meanwhile keeps its state; a gone row is skipped. |
+| The wrapper's fallback and its guard | T1 | `sessionstart`: a finish error with no reason → the fallback text; a row with a reason keeps it; a finish that launched and was then cancelled writes nothing; a gone row is skipped. |
 | F5: `Close` cancels, waits at most the bound, then closes | T1 | `sessionstart`: (a) `Close` while the finish is blocked before placement → reason on the row, `Close` returned after the goroutine; (b) `Close` while blocked in the launch (`beforeHost`) with a finish that ignores the cancel → `Close` returns when the test's bound fires, the row gets the fallback once the finish is released. |
 | Parallel finishes | T1 | `sessionstart`: two early starts of different targets with both finishes blocked, released in the opposite order; both rows launched. Run under `-race` once. |
 | F9: the guard is held until the finish ends; `Starting(id)` follows it | T1 | `sessionstart`: a second start of the target during a blocked finish is `ErrStartInProgress`; after the finish it is admitted; `Starting` is true then false. |
@@ -314,7 +315,7 @@ Task numbers are the plan's; the plan keeps this table.
 | `Finished` nudges the slice | T2 | `handlers`: the nudge is recorded after `Finished`. |
 | F8: a repeated action starts nothing | T2 | `hub/actions`: the same action processed twice; the port saw one `Start`, the second answer is the stored echo. |
 | The handler no longer holds the pass; the `read_applied` sample excludes the finish | T2 | `hub/actions`: with a port whose finish is blocked, the start's `applied` sample is recorded and a following action of the same phone is applied. |
-| F6: marker written with the ledger note, removed by `Finished`, recovered at start | T3 | `handlers`: marker and ledger id after `Started`; gone after `Finished`; `StartRunning` with a marker not in the registry → the port's fail call and no marker; with one in the registry → untouched (the same-process hub change); a failed write keeps the marker. `sessionstart`: the fail call writes a never-launched row and leaves a launched one. |
+| F6: marker written with the ledger note, removed by `Finished`, recovered at start | T3 | `handlers`: marker and ledger id after `Started`; gone after `Finished`; `StartRunning` with a marker not in the registry → the port's fail call and no marker; with one in the registry → untouched (the same-process hub change); a failed write keeps the marker. `sessionstart`: the fail call writes a row with no run and no state, leaves a row with a run, and reports an unreadable host as an error. |
 | F7, F11 | T3 | `handlers`: a begun `session_start` with a marker at start is `outcome_unknown` carrying the session id; a start past the deadline (`withLateOutcome`) keeps its marker until `Finished`. |
 | The record's `starting` | T3 | `slices/sources`: true while the registry holds the row, false after, false for a row of another process. |
 | Phone sends `early: true`; the Kit decodes `starting`, missing = false | T4 | `StartSheetWiringTests` wire-param tests; a Kit decoding test. |
