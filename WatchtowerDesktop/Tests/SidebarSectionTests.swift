@@ -498,8 +498,8 @@ final class SidebarSectionTests: XCTestCase {
 
         /// The tabs and section labels down to Chats, in the menu's order.
         func texts() throws -> [String] {
-            let all = try view().findAll(ViewType.Text.self).map { try $0.string() }
-            return Array(all.prefix { $0 != "Chats" })
+            // The first of the two layouts: the other is the same tabs in a scroll view.
+            try view().find(ViewType.ViewThatFits.self).vStack(0).findAll(ViewType.Text.self).map { try $0.string() }
         }
 
         func press(_ title: String) throws { try view().find(button: title).tap() }
@@ -670,6 +670,30 @@ final class SidebarSectionTests: XCTestCase {
         }
         let labels = try menu.view(folded: true).findAll(ViewType.Text.self).map { try $0.string() }
         XCTAssertFalse(labels.contains { $0.hasPrefix("HIDDEN") }, "\(labels)")
+    }
+
+    /// In a window lower than the open menu the tabs scroll, and what stands
+    /// under them is not pushed out.
+    @MainActor
+    func testMenuScrollsInALowWindow() throws {
+        let menu = try menu(removed: [.workbench, .people], hidden: ["statistics"], isListOpen: true, connected: .none)
+        @Bindable var state = menu.app
+        let column = VStack(spacing: 0) {
+            SidebarTopRow(showMenu: .constant(true))
+            SidebarView(selection: $state.selectedDestination, defaults: menu.defaults)
+        }
+        func hosted(height: CGFloat) -> NSHostingController<some View> {
+            let host = NSHostingController(rootView: column.frame(width: 180).environment(menu.app))
+            host.view.frame = NSRect(x: 0, y: 0, width: 180, height: height)
+            host.view.layoutSubtreeIfNeeded()
+            return host
+        }
+        func scrolls(_ view: NSView) -> Bool { view is NSScrollView || view.subviews.contains(where: scrolls) }
+
+        let low = hosted(height: 500)
+        XCTAssertLessThanOrEqual(low.sizeThatFits(in: CGSize(width: 180, height: 500)).height, 500)
+        XCTAssertTrue(scrolls(low.view))
+        XCTAssertFalse(scrolls(hosted(height: 800).view), "with room it is the plain menu")
     }
 
     @MainActor

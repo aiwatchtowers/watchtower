@@ -136,15 +136,14 @@ struct SidebarView: View {
 
     private var menuBody: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(SidebarDestination.rootItems.filter(isShown)) { item in
-                sidebarButton(item)
+            // Scrolls only in a window too low for it, so Chats and the tools
+            // below stay in reach. The priority is over the Spacer, which
+            // would else take half of the free height.
+            ViewThatFits(in: .vertical) {
+                menuTabs
+                ScrollView { menuTabs }
             }
-
-            ForEach(SidebarSection.ordered.filter { !visibleItems(in: $0).isEmpty }) { section in
-                sectionView(section)
-            }
-
-            hiddenListView
+            .layoutPriority(1)
 
             ForEach(SidebarDestination.mainTrailingItems.filter(isShown)) { item in
                 sidebarButton(item)
@@ -191,6 +190,20 @@ struct SidebarView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+
+    private var menuTabs: some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            ForEach(SidebarDestination.rootItems.filter(isShown)) { item in
+                sidebarButton(item)
+            }
+
+            ForEach(SidebarSection.ordered.filter { !visibleItems(in: $0).isEmpty }) { section in
+                sectionView(section)
+            }
+
+            hiddenListView
         }
     }
 
