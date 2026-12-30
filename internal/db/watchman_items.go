@@ -872,7 +872,9 @@ var errWatchmanStepOver = errors.New("the owed step is over")
 // session's row or an armed target covering the destination) in the same
 // statement; claimed false when the
 // error was no longer was or the item is no longer armed. A handover whose ask
-// is gone is not claimed; one once
+// is gone is not claimed. One that starts alone (WatchmanStartAlone) is not
+// claimed on a closed target: the owner's or an agent's close that commits
+// first wins, one after it leaves the start to go on. One once
 // refused for an unguarded agent is also not claimed when its start is over
 // (watchmanStartOverTx) or another handover's start on its target is under way.
 func (db *DB) ClaimWatchmanItemStep(id int64, was, errText string) (tries int, claimed bool, err error) {
@@ -893,6 +895,19 @@ func (db *DB) ClaimWatchmanItemStep(id int64, was, errText string) (tries int, c
 		}
 		if over == WatchmanOverHandoverGone {
 			return errWatchmanStepOver // rolls the claim back
+		}
+		if over == WatchmanOverTargetClosed {
+			var session int64
+			if err := tx.QueryRow(`SELECT COALESCE(session_id, 0) FROM watchman_items WHERE id = ?`, id).Scan(&session); err != nil {
+				return err
+			}
+			alone, err := WatchmanStartAlone(context.Background(), tx, session)
+			if err != nil {
+				return err
+			}
+			if alone {
+				return errWatchmanStepOver
+			}
 		}
 		if refused {
 			var other bool

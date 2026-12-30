@@ -608,6 +608,11 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		if t.overStart(ctx, it) {
 			return
 		}
+		if helper { // the claim refuses a target closed since the look above
+			if _, ok := t.helperStart(ctx, it); !ok {
+				return
+			}
+		}
 		if armed, err := t.d.DB.WatchmanStartArmed(it.SessionID, it.TargetID); err == nil && !armed {
 			t.endStart(ctx, it, pendingStart, startTakenBack)
 		}
@@ -621,15 +626,18 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 }
 
 // helperStart reports whether it is the hand-over of a helper, a sub-session on
-// the target its parent gave it, whose next session starts only while no other
+// the target its parent gave it (or a session whose row is gone, which may have
+// been one: db.WatchmanStartAlone), whose next session starts only while no other
 // session works there: no main session (StartReq.Alone) and, as this start is a
 // hand-over's, no sub-session but the helper itself (db.WatchmanStart.Alone). A
 // live one that only idles holds it too, with no limit. The wait may be long, so a target
 // finished or dismissed meanwhile, by the parent or the owner, ends the owed
 // start: ok is false then, and when the reads failed (still owed). The end is a
-// compare-and-set on the owed step, so a start claimed meanwhile stays.
+// compare-and-set on the owed step, so a start claimed meanwhile stays. A
+// target closed after this look is refused by the step's claim
+// (db.ClaimWatchmanItemStep).
 func (t *Twin) helperStart(ctx context.Context, it db.WatchmanItem) (helper, ok bool) {
-	helper, err := db.SessionTargetInherited(ctx, t.d.DB, it.SessionID)
+	helper, err := db.WatchmanStartAlone(ctx, t.d.DB, it.SessionID)
 	if err != nil {
 		log.Printf("watchman twin: item %d: %v", it.ID, err)
 		return false, false

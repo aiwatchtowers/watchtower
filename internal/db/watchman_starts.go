@@ -663,6 +663,9 @@ var ErrWatchmanStartMoved = errors.New("the start's target changed after it was 
 // The claim of a leaf saw nobody on it, so any session that holds it now came
 // later. A target armed itself may have old ones (helpers of its session, a
 // session whose run is gone), so there only a main session bound since counts.
+// The rule is chosen for the umbrella's session. Limit: a leaf armed in its own
+// right gets it too, so a sub-session bound to it between the claim and this
+// row is not seen, and both run.
 // The other starts are not asked: a fix, a restart and a hand-over's next
 // session start beside a session on purpose, or are held by its live run.
 func watchmanStartOvertakenTx(ctx context.Context, tx *sql.Tx, claim, sessionID int64) error {

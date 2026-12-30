@@ -138,6 +138,23 @@ func SessionTargetInherited(ctx context.Context, q Querier, sessionID int64) (bo
 	return true, nil
 }
 
+// WatchmanStartAlone reports whether the next session of a hand-over of session
+// sessionID starts only while no other session works on its target: the target
+// came from its parent (target_inherited 1, the parent there or not), or the
+// row is gone or being deleted, so nobody can say any more that it did not. The
+// owed start outlives the row: watchman_items.session_id has no foreign key.
+func WatchmanStartAlone(ctx context.Context, q Querier, sessionID int64) (bool, error) {
+	var inherited sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT target_inherited FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, sessionID).Scan(&inherited)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading whether session %d inherited its target: %w", sessionID, err)
+	}
+	return inherited.Int64 == targetInherited, nil
+}
+
 // HelperLiveParent is the nearest session above sessionID that still works and
 // that Watchman has in its own right (ownArmedSessionsFrom), going up while the
 // target is inherited; a parent Watchman restarted counts as the session that
