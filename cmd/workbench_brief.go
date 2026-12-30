@@ -26,6 +26,7 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/instructions"
 	"watchtower/internal/kb"
+	"watchtower/internal/logredact"
 	"watchtower/internal/reviewdiff"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
@@ -485,7 +486,12 @@ func briefMergeClaim(ctx context.Context, database *db.DB, row *db.TerminalSessi
 	ctx, cancel := context.WithTimeout(ctx, briefHintBudget)
 	defer cancel()
 	if repo, err := reviewdiff.Open(row.FolderPath, nil); err == nil {
-		if def, err := repo.DefaultBranch(ctx); err == nil && def != "" {
+		def, err := repo.DefaultBranch(ctx)
+		switch {
+		case err != nil:
+			// The class only: git's error may quote the repository's files.
+			fmt.Fprintf(stderr, "watchtower: workbench %d brief: merge claim: default branch: %s\n", row.WorkbenchID.Int64, logredact.Class(err))
+		case def != "":
 			defaults = []string{def}
 		}
 	}

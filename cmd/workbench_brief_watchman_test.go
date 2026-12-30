@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -180,6 +182,23 @@ func TestBriefWatchmanLine_DefaultBranchOfTheSessionFolderIsNoUmbrella(t *testin
 	out, _ := runBriefHook(t, pid, "")
 	require.Contains(t, out, watchmanBriefLine)
 	require.NotContains(t, out, "claim `merge:")
+}
+
+// A folder whose git cannot name the default branch keeps main and master, and
+// the hook says so on stderr without git's own text.
+func TestBriefWatchmanLine_UnreadDefaultBranchIsLogged(t *testing.T) {
+	repo := gitBranchRepo(t)
+	database, pid, row := claudeRowFixture(t)
+	_, err := database.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, repo, row)
+	require.NoError(t, err)
+	armBriefSession(t, database, row)
+	setBriefSessionTarget(t, database, row, branchTarget(t, database, pid, branchTarget(t, database, pid, 0, "feature/acme"), "wt/task"))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "config"), []byte("[canary\n"), 0o600))
+
+	out, errOut := runBriefHook(t, pid, "")
+	require.Contains(t, out, mergeClaimLine("feature/acme"))
+	require.Contains(t, errOut, "brief: merge claim: default branch: ")
+	require.NotContains(t, errOut, "canary")
 }
 
 // The claim names the branch the merge goes to: a parent's branch in another
