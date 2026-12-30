@@ -353,12 +353,15 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   "Getting ready", used but empty, and "not known yet" keep the empty state.
   `ModuleStateStore` (`AppState.modules`) is the one place that knows, and the
   only writer of `module_state` after migration 00277.
+- **No workbench yet** (same spec, §2.5). The Workbench tab does not use
+  `TabEmptyState`: it draws `FirstWorkbenchView` whenever the list was read and
+  is empty, also after the last workbench was deleted; see `workbench.md`.
 - **The one button** (`FeatureEmptyState.visibleAction`, `:103`): Turn on while
   `off` — for **any** off feature with a registry id, hiding the tab's own
   action while off (R13); Connect <source> while `needsSource`; otherwise the
   table's action ("Change the hour" for the hours, which since C2 opens
   Automations on the Morning brief row, `EmptyStateAction.openBuiltin` —
-  Settings → Features until then, owner, ask #299 —, "Build a recap", "New target", "Add a folder"). Turn on and Connect
+  Settings → Features until then, owner, ask #299 —, "Build a recap", "New target"). Turn on and Connect
   never show in a state that doesn't call for them.
 - **Turn on** goes through `AppState.turnOnFeatureFromEmptyState`
   (`WatchtowerDesktop/Sources/App/AppState.swift:1215`, plan correction 6): `FeatureManagerService.enableNow`

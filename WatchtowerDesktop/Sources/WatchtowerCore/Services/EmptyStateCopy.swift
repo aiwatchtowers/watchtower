@@ -88,7 +88,7 @@ package enum EmptyStateCopyTable {
     /// Raw values with intentionally no shared empty state (usage,
     /// mcpServer, chat keep theirs; home is never empty; connections always
     /// shows a card per service; notifications always lists the catalog).
-    package static let exempt: Set<String> = ["usage", "mcpServer", "chat", "home", "connections", "notifications"]
+    package static let exempt: Set<String> = ["usage", "mcpServer", "chat", "home", "connections", "notifications", "projects"]
 
     private static let rows: [String: EmptyStateCopy] = [
         "catchUp": EmptyStateCopy(
@@ -145,10 +145,6 @@ package enum EmptyStateCopyTable {
             icon: "binoculars", title: "No tracks yet",
             landsHere: "Ongoing topics Watchtower follows across channels.",
             feature: .tracks, primaryAction: nil),
-        "projects": EmptyStateCopy(
-            icon: "folder.badge.gearshape", title: "No workbenches yet",
-            landsHere: "Boards bound to a folder, where Claude Code or Codex works.",
-            feature: nil, primaryAction: .tabAction(label: "Add a folder")),
         "automations": EmptyStateCopy(
             icon: "gearshape.2", title: "No automations yet",
             landsHere: "Recipes the assistant runs for you on a schedule, on an event or at a click.",

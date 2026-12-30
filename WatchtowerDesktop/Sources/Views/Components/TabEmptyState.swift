@@ -72,7 +72,7 @@ struct TabEmptyState<Extra: View>: View {
     var body: some View {
         if let copy = shownCopy, let modules = context.modules, let module = moduleNotSetUp {
             VStack(spacing: Spacing.medium) {
-                ModuleNotSetUpView(row: module, store: modules, size: .full, icon: copy.icon, ownAction: ownAction(copy))
+                ModuleNotSetUpView(row: module, store: modules, size: .full, icon: copy.icon)
                 // The tab's own content offers to connect or turn on, which
                 // the organization does not allow for a closed module.
                 if modules.presence(module.id) == .notSetUp { extra }
@@ -113,11 +113,6 @@ struct TabEmptyState<Extra: View>: View {
         guard let row = ModuleTable.row(tab: copyKey), let presence = context.modules?.presence(row.id),
               presence == .notSetUp || presence == .closedByOrganization else { return nil }
         return row
-    }
-
-    private func ownAction(_ copy: EmptyStateCopy) -> (label: String, run: () -> Void)? {
-        guard case .tabAction(let label) = copy.primaryAction else { return nil }
-        return (label, onTabAction)
     }
 
     private var shownCopy: EmptyStateCopy? {

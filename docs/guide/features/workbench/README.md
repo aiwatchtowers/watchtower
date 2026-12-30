@@ -32,7 +32,7 @@ action: nav:projects
 done_when: workbench.bound
 -->
 
-1. Open the **Workbench** tab and click the folder button next to **Workbenches** (or **Open Folder…** in the workbench switcher). Pick a folder. A folder that already has a workbench opens it; any other becomes a new one.
+1. Open the **Workbench** tab. With no workbench yet, press **Choose Folder…** and pick a folder, or make an empty one. To add another, click the folder button next to **Workbenches** (or **Open Folder…** in the switcher). A folder that already has a workbench opens it; any other becomes a new one. Watchtower adds its setup files there.
 2. The terminal opens with the agent running. It reads the folder's README and docs, fills in the description and proposes a first board. Nothing is created until you agree; the proposal arrives as an ask in **Waiting for you**.
 3. Start work on a target with **Work on It** on its card. The agent takes it from there.
 4. Check back on the board and answer asks as they come.
@@ -67,10 +67,10 @@ The agent writes board text in the language you use with it. Write to it in anot
 
 ## When it's empty or wrong
 
-- **"No workbenches yet".** You have not added a folder. Press **Add a folder** and pick one.
+- **"A workbench is a folder where agents work for you".** You have no workbench. Press **Choose Folder…**; if it fails, the reason is under the button.
 - **A session shows only a green dot, no state caption.** The folder was set up by an older Watchtower. In the title row's **…** menu, **Repair install** adds what is missing, or **Re-run Setup** brings it fully up to date. It only adds: the board, comments, asks and description stay as they are.
 - **An orange install icon next to the workbench name.** Something in the folder install is missing. Hover it for the list, then use **Repair install**.
-- **An orange install icon saying "Set up under the old Projects name".** The folder was set up before the rename to Workbench, and that setup no longer runs: its hooks only tell the agent to ask you for Repair, and its `watchtower-project` connection fails to start. Choose **Repair install** (or **Re-run Setup**) in the **…** menu; it migrates the folder, and keeps your own edited copy of the old skill, which you then delete.
+- **An orange install icon saying "Set up under the old Projects name".** The folder was set up before the rename to Workbench, and that setup no longer works. Choose **Repair install** (or **Re-run Setup**) in the **…** menu: it migrates the folder. If you edited the old skill, your copy is kept; delete it yourself.
 - **A state shows only for sessions started in Watchtower's terminal.** A session in your own terminal app, or in a standalone terminal under **Terminals**, reports no state and has no board tools.
 - **Workbench targets do not show elsewhere.** They live only on their board, not in Targets, the day plan or Catch Up. The daily briefing mentions workbench activity on its own.
 - **Deleting a workbench** (**…** → **Delete…**) removes the board, asks and comments and what Watchtower installed in the folder. Your files stay. It also removes the spare worktree kept ready for the next new session, unless that has changes or a session holds it.

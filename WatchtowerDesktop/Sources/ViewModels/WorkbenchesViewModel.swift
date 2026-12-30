@@ -31,6 +31,10 @@ final class WorkbenchesViewModel {
     let sessionControl: SessionControl?
 
     private(set) var summaries: [WorkbenchSummary] = []
+    /// `summaries` was read at least once, so an empty one means no workbench.
+    private(set) var listWasRead = false
+    /// The explanation was reached from Watchman's Try (`+FirstFolder`).
+    var explainsForWatchman = false
     /// The workbench switcher's rows (board #250), read when its popover opens.
     private(set) var switcherSummaries: [WorkbenchSwitcherSummary] = []
     /// Why the last switcher read failed; the next successful read clears it.
@@ -1098,6 +1102,7 @@ final class WorkbenchesViewModel {
             }
             summaries = read.0
             applyBenchFolders(read.1)
+            if !listWasRead { (listWasRead, errorMessage) = (true, nil) }
         } catch {
             errorMessage = "Could not load workbenches: \(error.localizedDescription)"
             return false

@@ -34,23 +34,29 @@ struct WorkbenchesView: View {
     /// The ⌘K palette (board #252). View state: it closes with the tab.
     @State private var goToOpen = false
 
-    /// No workbench yet: the shared empty state ("Add a folder"); some
-    /// exist but none is picked: the tab's own hint.
+    /// Nothing selected: the explanation while there is no workbench, the
+    /// tab's hint while one waits to be picked, and nothing about workbenches
+    /// before the list was read.
     @ViewBuilder
     static func emptyState(
-        hasWorkbenches: Bool, agentName: String, context: EmptyStateContext, onAddFolder: @escaping () -> Void
+        vm: WorkbenchesViewModel, modules: ModuleStateStore?, chooseFolder: @escaping () -> Void
     ) -> some View {
-        let hint = Text("Pick a folder to start a workbench. \(agentName) sets it up from there.")
-            .foregroundStyle(.secondary)
-        if hasWorkbenches {
+        if vm.explainsFirstWorkbench {
+            FirstWorkbenchView(vm: vm, modules: modules, chooseFolder: chooseFolder)
+        } else if vm.listWasRead {
             VStack(spacing: 8) {
                 Image(systemName: "folder.badge.gearshape").font(.largeTitle).foregroundStyle(.secondary)
-                hint
+                Text("Pick a folder to start a workbench. \(vm.defaultAgent.displayName) sets it up from there.")
+                    .foregroundStyle(.secondary)
             }
+        } else if let error = vm.errorMessage {
+            VStack(spacing: Spacing.medium) {
+                Text(error).foregroundStyle(.red).multilineTextAlignment(.center)
+                Button("Try Again") { Task { await vm.reload() } }.buttonStyle(.kitSecondary)
+            }
+            .padding()
         } else {
-            TabEmptyState(.workbench, context: context, onTabAction: onAddFolder) {
-                hint.font(.caption)
-            }
+            Color.clear
         }
     }
 
@@ -119,6 +125,7 @@ struct WorkbenchesView: View {
             consumeRoute()
             Task { await vm.tabAppeared() }
         }
+        .onDisappear { vm.tabDisappeared() }
         .onChange(of: appState.pendingWorkbenchRoute) { _, _ in consumeRoute() }
         .sensitiveLocationAlert($sensitiveLocation, onConfirm: startPending) { pendingFolder = nil }
         .benchMergeDialogs(vm: vm)
@@ -137,7 +144,7 @@ struct WorkbenchesView: View {
     }
 
     private var switcherActions: WorkbenchSwitcherActions {
-        WorkbenchSwitcherActions(openFolder: chooseFolder, showAll: vm.showAllWorkbenches, putOnBench: putOnBench)
+        WorkbenchSwitcherActions(openFolder: { addWorkbench(from: .openFolder) }, showAll: vm.showAllWorkbenches, putOnBench: putOnBench)
     }
 
     private var sessionActions: SessionRowActions {
@@ -203,7 +210,7 @@ struct WorkbenchesView: View {
             if let watchman = vm.watchman { WatchmanTakeBackBar(center: watchman) }
             SessionDeleteToast(vm: vm)
             WorkbenchDeleteNotice(vm: vm)
-            if let error = vm.errorMessage {
+            if let error = vm.errorMessage, !pageShowsError {
                 Text(error).font(.caption).foregroundStyle(.red).padding(8)
             }
         }
@@ -215,11 +222,12 @@ struct WorkbenchesView: View {
             Text("Workbenches").font(.headline)
             Spacer(minLength: 4)
             if vm.isCreating { ProgressView().controlSize(.small) }
-            Button(action: chooseFolder) {
+            Button { addWorkbench(from: .openFolder) } label: {
                 Image(systemName: "folder.badge.plus")
             }
             .buttonStyle(.borderless)
-            .disabled(vm.isCreating)
+            // The explanation, already on screen, has the button.
+            .disabled(vm.isCreating || pageShowsError)
             .help("Open Folder…")
             .accessibilityLabel("Open Folder…")
         }
@@ -265,13 +273,16 @@ struct WorkbenchesView: View {
     }
 
     private var emptyState: some View {
-        Self.emptyState(
-            hasWorkbenches: !vm.summaries.isEmpty,
-            agentName: vm.defaultAgent.displayName,
-            context: appState.emptyStateContext,
-            onAddFolder: chooseFolder
-        )
+        Self.emptyState(vm: vm, modules: appState.modules) { addWorkbench(from: .chooseFolderButton) }
     }
+
+    /// The one way from a button to the panel of a new workbench.
+    private func addWorkbench(from entry: WorkbenchesViewModel.WorkbenchEntry) {
+        if vm.addWorkbench(from: entry) == .openPanel { chooseFolder() }
+    }
+
+    /// The page says why itself, so the list does not repeat it.
+    private var pageShowsError: Bool { vm.summaries.isEmpty && vm.selectedStandalone == nil }
 
     /// Open Folder… (board #778), the one way to a workbench: any folder —
     /// the panel's New Folder makes a new one — becomes the workbench, or
