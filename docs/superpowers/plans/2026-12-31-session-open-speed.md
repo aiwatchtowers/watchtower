@@ -14,6 +14,7 @@
 
 - Tests never wait on wall-clock time: injected clocks, `synctest`, injected `sleep`. Speed is checked by relative scaling (bytes parsed), never a stopwatch.
 - An implementer runs only its package: `go test ./internal/<pkg>`, `make lint-diff`; Swift: `make mobile-test MOBILE_FILTER=<Class>` with `OS=26.4` in `MOBILE_DEST`, `make kit-test FILTER=<Class>`, `make lint-swift`. No full suites, no `sleep` or polling in the shell.
+- A command that failed is not run again without a change: find the cause first, then re-run only the failing test.
 - Guard tests: only the tests this plan names may change, and only as named. If any other test fails, stop and report; do not edit it. In particular `testAConditionalWriteFlushesQueuedPlainWritesFirst`, `testASwitchReevaluatesTheStaleNoticeWithoutAFetch`, `testAKeptCopyOnScreenGoesWhenItAgesOut`, `KeptChatsTests`, `FetchCadenceWiringTests` and the six serial-pass runner tests (spec, "Outside the permission") stay untouched.
 - Nothing transcript-derived is written to disk or the database.
 - The wire payload, its caps (300 entries, 4000 chars, 600 000 bytes, tail 40), the 5-minute watch, the publisher debounce, the `applyBuffered` gate, the outbox and the socket wake are not changed. No new log or timing field.
@@ -24,7 +25,7 @@
 
 1. A transcript line appended while a read-on is in flight (a half-written last line): the cache must not store a cursor past an incomplete line. Test in Task 1.
 2. Two conversations of one session where the earlier file grows after the later one exists (a resumed conversation): read whole, not a wrong read-on. Test in Task 1.
-3. The phone is unlinked while keep-warm runs: `dropAll` empties the cache and the round in flight must not put an entry back. Test in Task 3.
+3. The phone is unlinked while a cache read is in flight — a keep-warm read or an ordinary read for a watch, with or without an open watch: the cache ends empty and the read in flight does not put an entry back. Tests in Task 2 (cache level) and Task 3 (source level).
 4. A partial record whose first entry id appears in the kept copy more than once, or whose tail is empty: the join must not crash or duplicate rows. Test in Task 6.
 5. The user opens chat A, then chat B within the series window, then A's record arrives: the series for B goes on. Test in Task 8.
 
@@ -89,7 +90,7 @@ func (c *FeedCache) DropAll()
 func (c *FeedCache) Len() int // sessions held, for tests
 ```
 
-- If re-applying late data needs an exported entry point in `sessionfeed`, add the smallest one (a function over a whole entry list) and keep `Build`'s behaviour byte for byte; `sessionfeed`'s existing tests must pass unchanged.
+- `sessionfeed`: the late-data fills (`fillAskAnswers`, `fillTaskResultsOf`, `subagentMarkers`) are unexported, so the cache needs one exported entry point over a whole entry list. This is the only change allowed in that package: additive, no existing function's body or behaviour changes, no existing test file is edited. The spec's "`sessionfeed` is not changed" row means exactly that: `TestBuild_AfterCursorReadsOnlyTail`, `TestBuildTail_MatchesTailPageOfBuild` and `NamesAReplacedConversation` pass untouched. If more than one added function is needed, stop and report.
 
 - [ ] **Step 1: Write the failing tests** in `feedcache_test.go` (fixtures: a `t.TempDir` Claude transcript written by the test; reuse the fixture helpers `feed_test.go` of this package already has):
   - `TestFeedCacheReadOnEqualsReadWhole`: append a fixture transcript one line at a time; after each line `cache.Read` deep-equals `ReadSession(..., "", e)`. The fixture includes: an assistant entry that grows over several lines, an ask answered later, a task whose result comes later, a second conversation added midway.
@@ -130,6 +131,7 @@ func (c *FeedCache) KeepWarm(ctx context.Context, d *db.DB, e harness.Env, stop 
   - `TestFeedCacheByteCap` (cap lowered through an unexported test field): least recently opened goes first; a feed larger than the cap alone is returned correctly and not held.
   - `TestFeedCacheDeletedSession`: a read that gets `db.ErrTerminalSessionNotFound` drops the entry.
   - `TestFeedCacheDropAll`.
+  - `TestFeedCacheDropAllDuringARead` (`synctest`; Review Focus 3): `DropAll` is called while a `Read` is parked inside its parse (a test hook blocks it), and the same for a `KeepWarm` read; the read in flight returns its correct result, `Len() == 0` afterwards, and the next `Read` parses the whole file. The cache counts drops (an epoch) and a read stores its state only if no `DropAll` came since it began.
   - `TestFeedCacheKeepWarmReadsOn`: after appended bytes, `KeepWarm` parses exactly them, and the next `Read` parses zero; `KeepWarm` does not change which session is "least recently opened".
   - `TestFeedCacheKeepWarmFailureKeepsTheEntry`.
   - `TestFeedCacheKeepWarmDropsInsteadOfAWholeRead`: the file is replaced → after `KeepWarm` the entry is gone and zero bytes were parsed.
@@ -159,10 +161,11 @@ func (c *FeedCache) KeepWarm(ctx context.Context, d *db.DB, e harness.Env, stop 
   - Extend `TestSessionChatTailThenFullParsesOnce`: keep every assertion; add that behind the default `Fetch` the transcript bytes are parsed once across the tail pass and the full pass.
   - `TestSessionChatKeepWarmPublishesNothing` (injected `Now`, `Warm` one minute): after the watch ends and the clock passes a minute, appended bytes are parsed by the loop, `Items()` returns nothing, `OnChange` and `OnRead` are not called; before a minute passed nothing is parsed.
   - `TestSessionChatARequestStopsTheKeepWarmRound`: three sessions held; a watch opened during the first keep-warm read → the round reads one session, then the new feed is read.
-  - `TestSessionChatUnlinkEmptiesTheCache` (Review Focus 3): `Active` turns false during a keep-warm read → afterwards the cache is empty.
+  - `TestSessionChatUnlinkEmptiesTheCache` (Review Focus 3), three cases: `Active` turns false (a) during a keep-warm read with no watch open, (b) during an ordinary read for an open watch, (c) with no read in flight and no watch open while the cache holds a feed whose watch ended → in each the cache is empty afterwards. Case (c) fails if the cache is emptied only under `dropAll`'s existing `held` condition.
+  - `TestSessionChatKeepWarmStopsWithTheSource`: `Run`'s `ctx` is cancelled → `Run` returns; a clock advance of several `Warm` periods after that parses nothing; a keep-warm read in flight at the cancel ends with the context and stores nothing.
   - A custom `Fetch` gets no cache and no keep-warm (assert the loop parses nothing).
 - [ ] **Step 2: Run** `go test ./internal/hub/slices/sources -run 'TestSessionChat(DefaultFetch|SubagentFeed|KeepWarm|ARequestStops|UnlinkEmpties|TailThenFull)'` — expected: FAIL.
-- [ ] **Step 3: Implement.** The default `Fetch` calls `cache.Read` for `toolUseID == ""` and `sessionagent.ReadSession` otherwise. `dropAll` also calls `cache.DropAll`. In `Run`, after `RunDue` and only when no run is due, call `KeepWarm` when `Now()` is at least `Warm` past the last round; `stop` reports a pending wake or a due run. The existing `Drop` option is unchanged.
+- [ ] **Step 3: Implement.** The default `Fetch` calls `cache.Read` for `toolUseID == ""` and `sessionagent.ReadSession` otherwise. `dropAll` empties the cache on every call, outside the `held` condition that guards `o.DropAll` (the cache outlives its watches, so "no watch open" does not mean "nothing held"); `o.DropAll` keeps its condition. The two paths that change together: every caller of `dropAll` (`Run` when not `Active`, `Items` when not `Active`, hub stop) empties the cache through it, and nothing else does except the cache's own bound and the deleted-session path. In `Run`, after `RunDue` and only when no run is due, call `KeepWarm` when `Now()` is at least `Warm` past the last round; `stop` reports a pending wake or a due run. The existing `Drop` option is unchanged.
 - [ ] **Step 4: Run** `go test ./internal/hub/slices/sources` — expected: PASS, including every FEED-05 and serial-pass test untouched.
 - [ ] **Step 5: Commit** `feat(hub): session chat reads through the feed cache (#4098)`.
 
@@ -259,7 +262,7 @@ final class ChatAnswerChase {
 **Files:**
 - Modify: `WatchtowerMobile/Sources/App/Hubs/HubSession.swift` (near `chatRequests` at line 619, the leave-foreground and stop paths), `HubSession+Chats.swift`, `WatchtowerMobile/Sources/Features/Workbench/SessionChatViewModel.swift` (`SessionChatRequester`: tell the series of appear, sent, record, close)
 - Create: `WatchtowerMobile/Tests/ChatAnswerChaseWiringTests.swift`
-- Before editing: the controller holds the `claim` on `HubSession.swift`.
+- Before dispatch: the controller takes the `claim` on `HubSession.swift` and tells sessions #651 and #653 with `send_to_session` (which file, which lines, when it will be merged into the umbrella); the claim is released after the merge.
 
 **Interfaces:**
 - Consumes: Task 8's `ChatAnswerChase`; `HostedRelayTransport.pull(only: [.data])`.
@@ -270,6 +273,7 @@ final class ChatAnswerChase {
   - CloudKit transport: `chase == nil`, no pull.
   - `testTheGateStaysOpenDuringTheSeries`: `fetchesAwaitingRemote` is unchanged while a series pull is in flight and a buffered apply still runs.
   - leaving the foreground and stopping the session stop the series.
+  - through the real `SessionChatRequester` and `SessionChatViewModel` (not the series alone): `testARecordThroughTheModelStopsTheSeries` (the replica delivers the chat's record → no further pull), `testClosingTheScreenStopsTheSeries` (`disappeared()` → no further pull), `testTheSixtySecondRepeatStartsNoSeries` (after the record arrived the requester's tick sends the repeat request and it leaves the outbox → zero pulls), `testAReopenedScreenStartsANewSeries` (close, open again, request sent → pulls again). Each fails if its one call from the requester or the model into the series is removed.
 - [ ] **Step 2: Run** `make mobile-test MOBILE_FILTER=ChatAnswerChaseWiringTests` — expected: FAIL.
 - [ ] **Step 3: Implement.** `socketLive` reads the relay connection's existing state for a socket with the data zone subscribed; add a read-only accessor in `WatchtowerKit` only if none exists. `isRefusal` is true for the transport's rate-limit and held-transport errors. The series never touches the outbox, `performFetch` or `applyBuffered`.
 - [ ] **Step 4: Run** `make mobile-test MOBILE_FILTER='ChatAnswerChaseWiringTests|FetchCadenceWiringTests|SessionChatWiringTests'`, `make lint-swift`, and `make kit-test FILTER=HostedRelay` if the Kit was touched — expected: PASS.
@@ -286,6 +290,11 @@ final class ChatAnswerChase {
 - [ ] **Step 2: Run** `go test ./docs/...` — expected: PASS.
 - [ ] **Step 3: Commit** `docs: session open speed (#4098)`.
 
-## Gate (controller, once)
+## Review (controller)
+
+- Per task: after the implementer hands back, one Claude reviewer (`review-prosecutor`; for Swift tasks also `style-guardian`) and the `codex-review` agent run in parallel on that task's commit range, with this plan's task text, the spec and `docs/review/review-rules.md`. Findings of both are triaged together; a fix round goes to `implementer` (a local finding on sonnet, a design or contract finding on opus; the same finding failing two reviews in a row goes to opus). The task is `done` on the board only when both come back with nothing open.
+- Whole branch, before the gate: the same pair on `origin/feature/session-speed..feature/session-speed-open`. The gate below starts only when this review has converged.
+
+## Gate (controller, once, after the whole-branch review converged)
 
 Read `.github/workflows/*.yml`, run every job's command locally (`make test`, `make test-swift`, `make lint-all`, `make mobile-test`, `go test ./cmd/... -timeout 20m`, `scripts/leak-check.sh`, the rest as found), then `git merge` into `feature/session-speed` and push it. No GitHub PR, never `main`. A job that cannot run locally is named in the finish report.
