@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -34,6 +35,14 @@ const HelloTimeout = 5 * time.Second
 // while the owner has it, before it answers owner_wheel (spec §8). It comes
 // on top of the command's Budget.
 const WheelWait = 60 * time.Second
+
+// ConnectWheelWait is WheelWait for a connect run's key (`connect:<run>`).
+// Its commands run inside an MCP tool call that ends at
+// connectwire.CallTimeout, so the owner_wheel answer has to come well before
+// that. The Desktop must hold a connect run's command no longer than this
+// (Swift BrowserCommands.wheelWait is the other keys' time):
+// testdata/waits.json pins it for both sides.
+const ConnectWheelWait = 10 * time.Second
 
 // EvalWait is how long the Desktop waits for the owner to answer the
 // question an eval opens ("Run once" or "Do not run") before it takes no
@@ -69,15 +78,23 @@ func Budget(cmd string) time.Duration {
 	return 15 * time.Second
 }
 
-// callTimeout is the client's deadline for one call: its budget plus 5 s,
-// and WheelWait before that for the commands that take the wheel, so the
-// Desktop's owner_wheel answer arrives before the client gives up. An eval
-// waits EvalWait more for the owner's answer to its question.
-func callTimeout(cmd string) time.Duration {
+// wheelWait is how long a command of key may be held for the wheel.
+func wheelWait(key string) time.Duration {
+	if strings.HasPrefix(key, "connect:") {
+		return ConnectWheelWait
+	}
+	return WheelWait
+}
+
+// callTimeout is the client's deadline for one call of key: its budget plus
+// 5 s, and the wheel wait before that for the commands that take the wheel,
+// so the Desktop's owner_wheel answer arrives before the client gives up. An
+// eval waits EvalWait more for the owner's answer to its question.
+func callTimeout(key, cmd string) time.Duration {
 	d := Budget(cmd) + callSlack
 	switch cmd {
 	case CmdOpen, CmdAct, CmdLoginOpen:
-		d += WheelWait
+		d += wheelWait(key)
 	case CmdEval:
 		d += EvalWait
 	}
@@ -100,13 +117,16 @@ func GrantDir(dbPath string, grantID int64) string {
 }
 
 // Hello is the connection's first line, from the CLI: the protocol
-// version, the caller's key (`session:<id>` or `chat:<id>`), its working
-// folder (the Desktop repeats the identity check) and its pid.
+// version, the caller's key (`session:<id>`, `chat:<id>` or `connect:<run>`),
+// its working folder (the Desktop repeats the identity check) and its pid.
+// Token is the secret of a connect run, whose number is not one; the other
+// keys never carry it. It goes nowhere but this line.
 type Hello struct {
-	Cwd string `json:"cwd"`
-	Key string `json:"key"`
-	PID int    `json:"pid"`
-	V   int    `json:"v"`
+	Cwd   string `json:"cwd"`
+	Key   string `json:"key"`
+	PID   int    `json:"pid"`
+	Token string `json:"token,omitempty"`
+	V     int    `json:"v"`
 }
 
 // HelloReply answers a Hello: {"ok":true}, or {"ok":false,"error":{…}}

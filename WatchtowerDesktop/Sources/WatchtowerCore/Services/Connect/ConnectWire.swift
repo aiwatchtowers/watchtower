@@ -11,6 +11,8 @@ package enum ConnectWire {
     /// through its environment, never its argv (Go `SocketEnv`, `TokenEnv`).
     package static let socketEnv = "WATCHTOWER_CONNECT_SOCKET"
     package static let tokenEnv = "WATCHTOWER_CONNECT_TOKEN"
+    /// The number of the run's browser, the same way (Go `connectBrowserEnv`).
+    package static let browserEnv = "WATCHTOWER_CONNECT_BROWSER"
     /// `ConnectWireHello.v` (Go `ProtocolVersion`).
     package static let protocolVersion = 1
     /// How long the Desktop holds a call that waits on the customer or a

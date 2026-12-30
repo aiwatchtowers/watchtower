@@ -9,19 +9,24 @@ struct BrowserPanelView<Expand: View>: View {
     let model: BrowserPanelModel
     /// The session or chat, for the start page.
     let title: String
+    /// Whom the lines and buttons name: a connect run has a harness.
+    var agentName = BrowserPanelModel.theAgent
+    /// A connect run ends with its assistant, not here.
+    var showsStop = true
+    var closeHelp = "Close the panel; the browser keeps running"
     var onClose: () -> Void
     @ViewBuilder let expand: () -> Expand
 
     var body: some View {
         VStack(spacing: 0) {
-            BrowserAddressBar(model: model) {
+            BrowserAddressBar(model: model, agentName: agentName) {
                 expand().buttonStyle(.borderless)
                 Button("Close", systemImage: "xmark", action: onClose)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
-                    .help("Close the panel; the browser keeps running")
+                    .help(closeHelp)
             }
-            if let line = model.grantLine {
+            if let line = model.grantLine(agent: agentName) {
                 Text(line)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -32,7 +37,9 @@ struct BrowserPanelView<Expand: View>: View {
                     .padding(.horizontal, Spacing.cozy)
                     .padding(.bottom, Spacing.compact)
             }
-            if let status = model.status { BrowserStatusRow(model: model, status: status) }
+            if let status = model.status {
+                BrowserStatusRow(model: model, status: status, agentName: agentName, showsStop: showsStop)
+            }
             if let question = model.question {
                 BrowserQuestionView(model: model, question: question).id(question.id)
             }
@@ -61,7 +68,12 @@ struct BrowserPanelView<Expand: View>: View {
     @ViewBuilder private var pageContent: some View {
         if model.hasPage, let browser = model.browser {
             BrowserPageView(webView: browser.webView, placement: browser.placement)
-                .overlay { BrowserActMarker(act: model.lastAct) }
+                .overlay {
+                    BrowserActMarker(act: model.lastAct, name: agentName == BrowserPanelModel.theAgent ? "agent" : agentName)
+                }
+        } else if model.key.connectRun != nil {
+            // The start page is about a session's browser and its Stop.
+            Color.clear
         } else {
             SandboxedHTMLView(content: .page(BrowserStartPage.html(session: title)))
         }
@@ -92,6 +104,7 @@ enum BrowserStartPage {
 /// after a click.
 private struct BrowserAddressBar<Trailing: View>: View {
     let model: BrowserPanelModel
+    let agentName: String
     @ViewBuilder let trailing: () -> Trailing
     /// What the owner types; nil while he does not.
     @State private var draft: String?
@@ -147,7 +160,7 @@ private struct BrowserAddressBar<Trailing: View>: View {
             }
             .buttonStyle(.plain)
             .disabled(!model.canNavigate)
-            .help(model.canNavigate ? "Type an address" : "The agent has no site to open yet")
+            .help(model.canNavigate ? "Type an address" : "\(BrowserPanelModel.atStart(agentName)) has no site to open yet")
             .accessibilityLabel("Address")
             .accessibilityValue(model.address?.absoluteString ?? "")
         }
@@ -181,9 +194,11 @@ private struct BrowserAddressBar<Trailing: View>: View {
 private struct BrowserStatusRow: View {
     let model: BrowserPanelModel
     let status: BrowserPanelModel.Status
+    let agentName: String
+    let showsStop: Bool
 
     var body: some View {
-        let lines = model.statusLines
+        let lines = model.statusLines(agent: agentName)
         VStack(alignment: .leading, spacing: Spacing.small) {
             HStack(spacing: Spacing.regular) {
                 Text(lines.first ?? "").font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -209,10 +224,10 @@ private struct BrowserStatusRow: View {
         switch status {
         case .agent:
             Button("Take over", action: model.takeOver).buttonStyle(.kitSecondary)
-            stop
+            if showsStop { stop }
         case .owner:
-            Button("Give back to agent", action: model.giveBack).buttonStyle(.kitPrimary)
-            stop
+            Button(giveBack, action: model.giveBack).buttonStyle(.kitPrimary).disabled(model.isSealed)
+            if showsStop { stop }
         case let .signin(host):
             Button("Open the sign-in page again", systemImage: "arrow.uturn.backward", action: model.loadSigninAgain)
                 .labelStyle(.iconOnly)
@@ -221,6 +236,10 @@ private struct BrowserStatusRow: View {
             Button("Cancel") { model.signinCancel() }.buttonStyle(.kitSecondary)
             Button("Done") { model.signinDone() }.buttonStyle(.kitPrimary)
         }
+    }
+
+    private var giveBack: String {
+        "Give back to " + (agentName == BrowserPanelModel.theAgent ? "agent" : agentName)
     }
 
     private var stop: some View {
@@ -280,6 +299,7 @@ final class BrowserPageContainer: NSView {
 /// would be beside what was clicked.
 struct BrowserActMarker: View {
     let act: BrowserPageFacts.Act?
+    var name = "agent"
     private static let side: CGFloat = 22
 
     var body: some View {
@@ -290,7 +310,7 @@ struct BrowserActMarker: View {
                     .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: Stroke.selection))
                     .frame(width: Self.side, height: Self.side)
                     .overlay(alignment: .leading) {
-                        Text("agent: \(act.label)")
+                        Text("\(name): \(act.label)")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.white)
                             .padding(.horizontal, Spacing.compact)

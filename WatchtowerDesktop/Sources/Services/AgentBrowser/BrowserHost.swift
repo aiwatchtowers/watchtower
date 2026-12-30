@@ -17,13 +17,17 @@ protocol BrowserCommandHandler: AnyObject {
 }
 
 /// The agent browsers of this workspace: the socket the `watchtower browser`
-/// CLI talks to, one `BrowserInstance` per session or chat, and the end of
-/// their grants.
+/// CLI talks to, one `BrowserInstance` per session, chat or connect run, and the end
+/// of their grants.
 ///
 /// A grant lives only as long as the browser it was filed for. The app alone
 /// ends grants: when a browser closes (Stop, its session or chat is gone, its
 /// switch went off, it crashed twice) and, at start, for every browser that no
 /// longer exists. An end the database refused stays owed and is tried again.
+///
+/// A connect run has no row that says whether it is live: the app registers it here and
+/// ends it here (`registerConnectRun`). Its browser is its only one: when that closes,
+/// the run is ended too.
 @MainActor
 final class BrowserHost {
     /// How often the database is read again: other processes write it, and this
@@ -58,6 +62,15 @@ final class BrowserHost {
     private let dbPath: String
     private let store: BrowserGrantStore
     private let identity: BrowserIdentity
+    let connectRuns = BrowserConnectRuns()
+    /// The browser of a connect run closed although nobody called `endConnectRun`: the
+    /// owner closed it or gave a retired one back, it crashed twice, or its sealed page
+    /// could not be ended. The run is ended by then, its grant's row soon after.
+    ///
+    /// Called right where the browser closes: before `unsealConnectRun`, the wheel's
+    /// give-back, the crash delegate or Stop returns. The receiver must not assume that a
+    /// call of its own has finished.
+    var onConnectRunEnded: ((Int64) -> Void)?
     private let clock: () -> Date
     private let parts: Parts
     private var server: BrowserSocketServer?
@@ -79,7 +92,7 @@ final class BrowserHost {
         self.store = store
         self.clock = clock
         self.parts = parts
-        identity = BrowserIdentity(pool: store.pool, dbPath: dbPath)
+        identity = BrowserIdentity(pool: store.pool, dbPath: dbPath, connectRuns: connectRuns)
         folders = BrowserGrantFolders(dbPath: dbPath)
     }
 
@@ -116,6 +129,7 @@ final class BrowserHost {
     /// go here: the rows are ended by the next start's sweep, so that a busy
     /// database cannot hold the quit up.
     func stop() {
+        connectRuns.endAll()
         guard let server else { return }
         self.server = nil
         starting?.cancel()
@@ -154,8 +168,9 @@ final class BrowserHost {
 
     func instance(for key: BrowserKey) -> BrowserInstance? { instances[key] }
 
-    /// Fires when a browser opens, closes or gets a grant. Each read is a new
-    /// stream; changes a slow reader missed arrive as one.
+    /// Fires when a browser opens, closes or gets a grant, and when a connect run
+    /// ends with no browser to close: its panel waits for that too. Each read is a
+    /// new stream; changes a slow reader missed arrive as one.
     var instancesChanged: AsyncStream<Void> {
         let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         let id = UUID()
@@ -171,7 +186,7 @@ final class BrowserHost {
     /// The owner's Stop: closes the browser and ends its grant. The next request
     /// of the same session or chat gets a new browser and needs a new grant.
     func stopBrowser(_ key: BrowserKey) async {
-        close(key, .init(.closed, "the owner stopped the browser"))
+        if close(key, .init(.closed, "the owner stopped the browser")) { reportEnd(key) }
         await settle()
     }
 
@@ -186,14 +201,80 @@ final class BrowserHost {
         }
     }
 
-    private func close(_ key: BrowserKey, _ reason: BrowserWire.Failure) {
-        guard let instance = instances.removeValue(forKey: key) else { return }
+    /// Whether there was one to close. A connect run gets no second browser.
+    @discardableResult
+    private func close(_ key: BrowserKey, _ reason: BrowserWire.Failure) -> Bool {
+        guard let instance = instances.removeValue(forKey: key) else { return false }
+        if let run = key.connectRun { connectRuns.end(run) }
         instance.close(reason)
         owed[instance.id.uuidString] = .max
         if let grant = instance.grant { over.insert(grant.id) }
         changed()
         scheduleTick()
+        return true
     }
+
+    private func reportEnd(_ key: BrowserKey) {
+        if let run = key.connectRun { onConnectRunEnded?(run) }
+    }
+
+    // MARK: - Connect runs
+
+    /// Lets the helper of run `run` in, when it says `token`. Only the app calls this: no
+    /// command of the socket reaches it. Call it before the helper starts.
+    /// A live run keeps its first token. `agent` is the name of who works in its browser.
+    func registerConnectRun(_ run: Int64, token: String, agent: String? = nil) {
+        guard !connectRuns.register(run, token: token, agent: agent) else { return }
+        Self.log.error("agent browser: connect run \(run) not registered: it is over, or its token is empty or another one")
+    }
+
+    /// The run is over; its browser stays for the owner alone, until he gives it back or
+    /// closes it. Commands are refused from here on.
+    func retireConnectRun(_ run: Int64) {
+        connectRuns.retire(run)
+        let key = BrowserKey.connect(run)
+        instances[key]?.retire(Self.notLive(key))
+    }
+
+    /// The run is over with its browser and its grant, whatever it was doing.
+    func endConnectRun(_ run: Int64) {
+        connectRuns.end(run)
+        if close(.connect(run), .init(.closed, "the connect run has ended")) {
+            Task { await settle() }
+        } else {
+            changed()  // nothing to close, but the run's panel has to go
+        }
+    }
+
+    /// Whether nothing of the run is left, a browser for the owner alone included.
+    func isConnectRunOver(_ run: Int64) -> Bool { connectRuns.isEnded(run) }
+
+    /// The owner does a step only he can do: see `BrowserInstance.seal`. The seal is kept
+    /// for a live run without a browser, which gets a sealed one then. A run that is not
+    /// live has no agent to hold back.
+    func sealConnectRun(_ run: Int64) {
+        guard connectRuns.setSealed(run, true) else { return }
+        instances[.connect(run)]?.seal()
+    }
+
+    /// His step is over: its page ends and the wheel returns. A page that cannot be ended
+    /// takes its browser with it.
+    func unsealConnectRun(_ run: Int64) {
+        connectRuns.setSealed(run, false)
+        let key = BrowserKey.connect(run)
+        guard let instance = instances[key], !instance.unseal() else { return }
+        closeAndReport(key, .init(.closed, "the page of the owner's step could not be ended, so the browser was closed"))
+    }
+
+    func connectRunHasBrowser(_ run: Int64) -> Bool { instances[.connect(run)] != nil }
+
+    private func closeAndReport(_ key: BrowserKey, _ reason: BrowserWire.Failure) {
+        guard close(key, reason) else { return }
+        reportEnd(key)
+        Task { await settle() }
+    }
+
+    // MARK: - The end of a grant
 
     /// Ends the rows of closed browsers and those a newer grant left behind, then removes their
     /// folders. What fails stays owed.
@@ -252,7 +333,8 @@ final class BrowserHost {
     /// gone and ends rows no open browser stands for. Call it after changing a
     /// switch to have it act at once. A failed read closes nothing.
     func recheck() async {
-        let asked = instances.mapValues(\.id)
+        // A connect run ends through this host alone: the database knows nothing of it.
+        let asked = instances.filter { $0.key.connectRun == nil }.mapValues(\.id)
         let identity = identity, store = store
         do {
             let reading = try await Task.detached {
@@ -319,7 +401,7 @@ final class BrowserHost {
     private func events() -> BrowserSocketServer.Events {
         let identity = identity
         return .init(
-            refusal: { key, hello in identity.refusal(of: key, cwd: hello.cwd) },
+            refusal: { key, hello in identity.refusal(of: key, cwd: hello.cwd, token: hello.token) },
             received: { [weak self] connection, request in
                 // The main queue keeps the order of arrival.
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(request, from: connection) } }
@@ -345,6 +427,26 @@ final class BrowserHost {
     }
 
     private func answer(_ request: BrowserWire.Request, for key: BrowserKey) async -> BrowserWire.Response {
+        guard let run = key.connectRun else { return await perform(request, for: key) }
+        // The hello was checked when the connection opened, which may be long ago.
+        guard connectRuns.isLive(run) else { return .failure(request.id, Self.notLive(key)) }
+        if [BrowserWire.Command.eval, BrowserWire.Command.screenshot].contains(request.cmd) {
+            // As the Go client says it, for a helper that is not that client.
+            return .failure(request.id, .init(.badArgs, "this connection's browser has no \(request.cmd)"))
+        }
+        let instance = instances[key], cuts = instance?.cuts
+        if instance?.isSealed == true { return .failure(request.id, BrowserInstance.sealed) }
+        let response = await perform(request, for: key)
+        // What it found meanwhile is not for the agent.
+        if let instance, instance.closed == nil, instance.cuts != cuts, let why = instance.cutReason {
+            return .failure(request.id, why)
+        }
+        return response.error == nil && !connectRuns.isLive(run) ? .failure(request.id, Self.notLive(key)) : response
+    }
+
+    private static func notLive(_ key: BrowserKey) -> BrowserWire.Failure { .init(.unknownKey, "\(key.wire) is not live") }
+
+    private func perform(_ request: BrowserWire.Request, for key: BrowserKey) async -> BrowserWire.Response {
         do {
             switch request.cmd {
             case BrowserWire.Command.ensure:
@@ -381,9 +483,11 @@ final class BrowserHost {
     /// The key's browser, created when there is none. The hello was checked when
     /// the connection opened, which may be long ago, so the key is checked again.
     private func ensure(_ key: BrowserKey) async throws -> BrowserInstance {
-        let identity = identity
-        let standing = try await store.pool.read { db in try identity.standing(of: key, db) }
-        if let refusal = BrowserIdentity.refusal(standing, key) { throw refusal }
+        if key.connectRun == nil {
+            let identity = identity
+            let standing = try await store.pool.read { db in try identity.standing(of: key, db) }
+            if let refusal = BrowserIdentity.refusal(standing, key) { throw refusal }
+        }
         guard server != nil else { throw BrowserWire.Failure(.closed, "Watchtower is quitting") }
         try Task.checkCancellation()
         if let instance = instances[key] { return instance }
@@ -392,6 +496,13 @@ final class BrowserHost {
         instance.placement = parts.placement
         let id = instance.id
         instance.onCrashedAgain = { [weak self] in self?.crashed(key, id) }
+        instance.wheel.onRetiredReturn = { [weak self] in
+            self?.closeAndReport(key, .init(.closed, "the owner is done with the browser"))
+        }
+        if let run = key.connectRun {
+            instance.agentName = connectRuns.agent(of: run)
+            if connectRuns.isSealed(run) { instance.seal() }
+        }
         instances[key] = instance
         changed()
         scheduleTick()
@@ -400,8 +511,9 @@ final class BrowserHost {
 
     private func crashed(_ key: BrowserKey, _ id: UUID) {
         guard instances[key]?.id == id else { return }
-        close(key, .init(.crashed, "the page crashed twice in a minute and the browser was closed; call browser_request again"))
-        Task { await settle() }
+        closeAndReport(
+            key, .init(.crashed, "the page crashed twice in a minute and the browser was closed; call browser_request again")
+        )
     }
 
     private func status(_ instance: BrowserInstance) -> BrowserWire.JSON {
@@ -443,7 +555,7 @@ final class BrowserHost {
         } catch {
             throw BrowserWire.Failure(.badArgs, "install_grant takes grant_id and cookies")
         }
-        let store = store, folders = folders
+        let store = store, folders = folders, cuts = instance.cuts
         return try await instance.enqueue {
             let id = arguments.grantID, owner = instance.id.uuidString
             // Only calls of this queue change the grant, so this holds to the end. It
@@ -458,6 +570,7 @@ final class BrowserHost {
             }
             let grant = LiveGrant(id: id, domains: domains, folder: folders.path(id))
             if let closed = instance.closed { throw closed }
+            try instance.checkCut(cuts)
             // The CLI may write into it after every answer.
             try folders.create(id)
             if id == current { return .object([:]) }
@@ -470,6 +583,7 @@ final class BrowserHost {
                 putInForce = try await boundary.prepare(grant, for: view)
                 await self.installCookies(arguments.cookies ?? [], of: grant, in: view.configuration.websiteDataStore)
                 if let closed = instance.closed { throw closed }
+                try instance.checkCut(cuts)
             } catch {
                 Self.remove(id, folders)
                 throw error

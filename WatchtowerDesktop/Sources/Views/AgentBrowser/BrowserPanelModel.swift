@@ -20,6 +20,8 @@ final class BrowserPanelModel {
         case blocked(String)
         /// The page of this host was closed when the wheel returned.
         case closed(host: String)
+        /// The page of an owner's step was closed when the step ended.
+        case closedAfterStep
     }
 
     /// Who may act, as the line above the page tells it.
@@ -42,6 +44,9 @@ final class BrowserPanelModel {
     @ObservationIgnored var answer: (@MainActor (_ ref: String, _ end: BrowserSignin.State) async -> String?)?
     /// The panel closed, by the owner or with its browser.
     @ObservationIgnored var onClose: (@MainActor () -> Void)?
+
+    /// The connect run of this browser is over: nothing comes in here any more.
+    @ObservationIgnored var onRunOver: (@MainActor () -> Void)?
 
     /// The panel is there: the owner opened it or it opened by itself.
     private(set) var isOpen = false
@@ -99,6 +104,7 @@ final class BrowserPanelModel {
         // The boundary is not observed; what it has for a page changes with these.
         _ = (browser.facts.shows, browser.facts.url)
         if let blocked = boundary.blockedURL { return .blocked(Self.host(of: blocked)) }
+        if boundary.isAfterOwnersStep { return .closedAfterStep }
         if let closed = boundary.closedURL { return .closed(host: Self.host(of: closed)) }
         guard let url = pageURL else { return .start }
         return .page(url: url, title: browser.facts.title)
@@ -138,33 +144,52 @@ final class BrowserPanelModel {
         return browser.wheel.holder == .owner ? .owner : .agent
     }
 
-    /// Where the agent works, under the address. The owner may go anywhere else.
-    var grantLine: String? {
-        guard let grant = browser?.grant, let status else { return nil }
-        let allowed = "The agent works on: " + grant.domains.joined(separator: ", ")
-        switch status {
-        case .signin, .owner: return allowed
-        case .agent:
-            guard let cookies, cookies.grant == grant.id, let name = Self.cookieNames[cookies.source] else { return allowed }
-            return allowed + " · cookies: " + name
-        }
+    /// What the lines call the agent where it has no name of its own.
+    static let theAgent = "the agent"
+
+    static func atStart(_ agent: String) -> String { agent.prefix(1).uppercased() + agent.dropFirst() }
+
+    /// The page is the owner's until his step is done: no Give back.
+    var isSealed: Bool { wheel?.isSealed == true }
+
+    /// The run of this browser is over; giving it back closes it.
+    var isRetired: Bool { wheel?.isRetired == true }
+
+    /// There is a page or a sign-in the owner does not see now, or a browser kept
+    /// for him alone, which only he can close.
+    var canShow: Bool {
+        guard !isOpen, let browser else { return false }
+        return browser.facts.hasOpened || browser.signin?.state == .open || isRetired
     }
 
+    var grantLine: String? { grantLine(agent: Self.theAgent) }
+
+    /// Where the agent works, under the address. The owner may go anywhere else.
+    func grantLine(agent: String) -> String? {
+        guard let grant = browser?.grant, let status else { return nil }
+        let allowed = "\(Self.atStart(agent)) works on: " + grant.domains.joined(separator: ", ")
+        guard status == .agent || (status == .owner && isSealed),
+              let cookies, cookies.grant == grant.id, let name = Self.cookieNames[cookies.source] else { return allowed }
+        return allowed + " · cookies: " + name
+    }
+
+    var statusLines: [String] { statusLines(agent: Self.theAgent) }
+
     /// The row above the page: who uses the browser, then a warning if there is one.
-    var statusLines: [String] {
+    func statusLines(agent: String) -> [String] {
         guard let browser, let status else { return [] }
         switch status {
-        case .agent: return ["● The agent is using the browser"]
+        case .agent: return ["● \(Self.atStart(agent)) is using the browser"]
         case let .signin(host): return ["🔑 Sign in to \(host), then press Done"]
         case .owner:
             // The boundary is not observed; what it has for a page changes with this.
             _ = browser.facts.shows
             let boundary = boundary
-            let line = boundary?.isOnForeignPage == true
-                ? "✋ You are using the browser · hidden from the agent"
-                : "✋ You are using the browser · the agent waits"
+            let line = isSealed || boundary?.isOnForeignPage == true
+                ? "✋ You are using the browser · hidden from \(agent)"
+                : "✋ You are using the browser · \(agent) waits"
             guard boundary?.scriptRan == true else { return [line] }
-            return [line, "An agent's script ran on this page · reload it before you type a password"]
+            return [line, (agent == Self.theAgent ? "An agent" : agent) + "'s script ran on this page · reload it before you type a password"]
         }
     }
 
@@ -194,6 +219,12 @@ final class BrowserPanelModel {
     func close() {
         (isOpen, isInFront, isExpanded) = (false, false, false)
         onClose?()
+    }
+
+    /// The owner's ✕ on a connect run's browser: it goes on out of sight, or
+    /// closes when no agent is left to use it, under a secret card too.
+    func dismiss() {
+        if let wheel, wheel.isRetired { wheel.discard() } else { close() }
     }
 
     /// Another tab of the same place is in front now.
@@ -354,6 +385,7 @@ final class BrowserPanelModel {
             if let next {
                 (autoOpened, notice) = (false, nil)
                 openOnFirstPage(of: next)
+                openForOwnersStep(of: next)
             } else if !isStopping, let reason = old?.closed {
                 if reason.code == .crashed {
                     notice = "The page crashed twice in a minute, so the browser was closed."
@@ -363,6 +395,23 @@ final class BrowserPanelModel {
             }
         }
         readCookies()
+        if let run = key.connectRun, host.isConnectRunOver(run) { onRunOver?() }
+    }
+
+    /// A connect run waits for a step of the owner's on the page: the page
+    /// comes back in sight, each time such a step starts.
+    private func openForOwnersStep(of browser: BrowserInstance) {
+        guard key.connectRun != nil, instance === browser else { return }
+        let isSealed = withObservationTracking {
+            browser.wheel.isSealed
+        } onChange: { [weak self, weak browser] in
+            // It tells before the value is there.
+            Task { @MainActor in
+                guard let self, let browser else { return }
+                self.openForOwnersStep(of: browser)
+            }
+        }
+        if isSealed, browser.facts.hasOpened { open() }
     }
 
     /// The panel opens by itself on the first page the agent opened, once for a browser, and

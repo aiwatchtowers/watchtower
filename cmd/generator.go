@@ -25,7 +25,6 @@ import (
 	"watchtower/internal/netsec"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
-	"watchtower/internal/providers/caps"
 	"watchtower/internal/providers/transport"
 	"watchtower/internal/secretstore"
 	"watchtower/internal/sessions"
@@ -231,31 +230,22 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 		return nil, noop, err
 	}
 	model := aiFlagModel
-	if toolSet == toolsConnect && connectProbing() {
-		// The S1 probe: Claude in Chrome's list_connected_browsers only, and
-		// no MCP server of ours — no connect tool, no socket, no token.
-		if err := connectProbeCheck(cfg.AI.Provider); err != nil {
+	if toolSet == toolsConnect {
+		// A connect run: only the tools of `mcp --connect <service>`, never a
+		// built-in, the Quick Connections nor runtime B; the browser comes
+		// from the row's Connect capability, never a provider name
+		// (LLMTRANSPORT-01).
+		mode, err := connectRunMode(cfg.AI.Provider)
+		if err != nil {
 			return nil, noop, err
 		}
-		opts.DBPath, opts.Model = childDBPath(dbPath), model
-		opts.BrowserProbe = true
-		// Nor does the probe's child inherit them from this process.
-		opts.ChildEnv = connectProbeEnv(os.Environ())
-		return buildQuerier(cfg, opts), noop, nil
-	}
-	if toolSet == toolsConnect {
-		// A connect run: only `mcp --connect <service>`, never the Quick
-		// Connections nor runtime B; the browser comes from the row's
-		// Connect capability, never a provider name (LLMTRANSPORT-01).
-		c := providers.CapsOf(cfg.AI.Provider)
-		if !connectGuides(c) {
-			return nil, noop, providers.CapabilityError(cfg.AI.Provider, providers.ToolPreflight,
-				errors.New("this provider cannot guide a connection"))
-		}
-		opts.DBPath, opts.Model = childDBPath(dbPath), model
+		opts.DBPath, opts.Model, opts.NoBuiltinTools = childDBPath(dbPath), model, true
 		opts.MCPArgs = []string{"--connect", aiFlagConnectService}
 		opts.MCPEnvVars = []string{connectwire.SocketEnv, connectwire.TokenEnv}
-		opts.Browser = connectplay.Mode(aiFlagConnectMode) == connectplay.ModeBrowser && c.Connect == caps.ConnectBrowser
+		if mode == connectplay.ModeBrowser {
+			opts.MCPArgs = append(opts.MCPArgs, "--connect-browser")
+			opts.MCPEnvVars = append(opts.MCPEnvVars, connectBrowserEnv)
+		}
 		return buildQuerier(cfg, opts), noop, nil
 	}
 	// Runtime B: a provider with no MCP child on a tool-bearing chat surface

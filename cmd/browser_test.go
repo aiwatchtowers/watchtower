@@ -180,6 +180,15 @@ func TestBrowserLogPrintsAuditRowsOnly(t *testing.T) {
 	assert.Equal(t, []string{"2026-12-12", "10:00:02", "read", "-", "0", "unfinished"}, strings.Fields(lines[2]))
 	assert.NotContains(t, out, "7001", "the ask id is not printed")
 	assert.NotContains(t, out, "acme.example.com", "another session's rows are not printed")
+
+	// A connect run's row is in no session's log, only in --connect's.
+	require.NoError(t, database.InsertBrowserAudit(ctx, db.BrowserAuditRow{ConnectRun: 42, Tool: "open", Host: "connect.example.com", OK: new(true), CreatedAt: at}))
+	out, err = runBrowserCmd(t, "log", "--session", "42")
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "connect.example.com")
+	out, err = runBrowserCmd(t, "log", "--connect")
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"2026-12-12", "10:00:00", "open", "connect.example.com", "0", "ok"}, strings.Fields(out))
 }
 
 // A call whose CLI died before it finished (ok NULL) prints as unfinished,

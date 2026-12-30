@@ -4,68 +4,47 @@ import XCTest
 import WatchtowerTestSupport
 
 /// The connect assistant's session (agent connect spec §5.2, §8): the argv
-/// and environment of a connect turn, the S1 probe and mid-run fallback,
-/// failures, run ends (close, quit, switch, retry) and resuming from status.
+/// and environment of a connect turn, failures, run ends (close, quit,
+/// switch, retry) and resuming from status. The Start line and the run's
+/// browser are in `ConnectAssistantSessionTests+Browser.swift`.
 @MainActor
 final class ConnectAssistantSessionTests: XCTestCase {
-    private let browserHarness = ConnectHarness(id: "harness-b", name: "Agent B", capability: .browser)
-    private let wordsHarness = ConnectHarness(id: "harness-w", name: "Agent W", capability: .words)
-    private var ai = ScriptedAIService()
-    private var driver = FakeConnectDriver()
+    let browserHarness = ConnectHarness(id: "harness-b", name: "Agent B", capability: .browser)
+    let wordsHarness = ConnectHarness(id: "harness-w", name: "Agent W", capability: .words)
+    var ai = ScriptedAIService()
+    var driver = FakeConnectDriver()
+    var browsers = FakeConnectBrowserRuns()
+    var clock = ConnectTestClock()
 
     override func setUp() async throws {
         ai = ScriptedAIService()
         driver = FakeConnectDriver()
+        browsers = FakeConnectBrowserRuns()
+        clock = ConnectTestClock()
     }
 
     // MARK: - Fixtures
 
-    private func make(_ initial: ConnectHarness) -> ConnectAssistantSession {
+    func make(_ initial: ConnectHarness) -> ConnectAssistantSession {
         let session = ConnectAssistantSession(
             service: "slack", displayName: "Slack", harnesses: [browserHarness, wordsHarness], initial: initial,
-            driver: driver, aiService: ai, probe: ConnectBrowserProbe(aiService: ai), gate: EmbeddedStreamGate())
+            driver: driver, aiService: ai, browsers: browsers, gate: EmbeddedStreamGate(), clock: clock)
         addTeardownBlock { @MainActor in session.close() }
         return session
     }
 
-    /// Starts a run and returns the index of its first turn's call. A
-    /// browser run's probe (the call before it) answers `probe`.
-    private func startRun(_ session: ConnectAssistantSession, probe: String? = nil) async -> Int {
-        let before = ai.calls.count
+    /// Opens the panel, waits for the Start line's hosts and presses Start;
+    /// returns the index of the run's first turn's call.
+    func startRun(_ session: ConnectAssistantSession) async -> Int {
+        session.opened()
+        await session.hostsAnswered()
         session.start()
-        if let probe {
-            await ai.untilCalls(before + 1)
-            ai.emit(.toolStart(ChatToolStart(turnID: "p", id: "probe",
-                                             name: "claude-in-chrome:list_connected_browsers", argsJSON: "{}")),
-                    .toolEnd(ChatToolEnd(turnID: "p", id: "probe", ok: true, summary: probe, sources: [])),
-                    call: before)
-        }
         await session.prepared()
         await session.engine?.started()
         return ai.calls.count - 1
     }
 
-    /// Answers the probe turn at `call` with `result` as the list tool's;
-    /// false when that turn's stream was already torn down (nothing reads it).
-    @discardableResult
-    private func answerProbe(_ result: String, call: Int) -> Bool {
-        ai.emit(.toolStart(ChatToolStart(turnID: "p", id: "probe\(call)",
-                                         name: "claude-in-chrome:list_connected_browsers", argsJSON: "{}")),
-                .toolEnd(ChatToolEnd(turnID: "p", id: "probe\(call)", ok: true, summary: result, sources: [])),
-                call: call)
-    }
-
-    /// A browser run whose probe found no browser: paused before its first turn.
-    private func pausedRun() async -> ConnectAssistantSession {
-        let session = make(browserHarness)
-        session.start()
-        await ai.untilCalls(1)
-        answerProbe("[]", call: 0)
-        await session.prepared()
-        return session
-    }
-
-    private func request(_ tool: String, _ args: String = "{}") -> ConnectWireRequest {
+    func request(_ tool: String, _ args: String = "{}") -> ConnectWireRequest {
         ConnectWireRequest(id: 3, tool: tool, args: Data(args.utf8))
     }
 
@@ -107,20 +86,21 @@ final class ConnectAssistantSessionTests: XCTestCase {
             with: WatchtowerAIService.stdinPayload(prompt: call.prompt, systemPrompt: call.systemPrompt)) as? [String: String])
         XCTAssertEqual(Set(payload.keys), ["prompt", "system_prompt"])
 
-        // A browser harness whose probe finds a browser runs in browser mode.
+        // A browser run names its mode in argv and its browser's number in the environment.
         let browser = ConnectAssistantSession(
             service: "jira", displayName: "Jira", harnesses: [browserHarness], initial: browserHarness,
             driver: FakeConnectDriver(service: "jira", secretKinds: []), aiService: ai,
-            probe: ConnectBrowserProbe(aiService: ai), gate: EmbeddedStreamGate())
+            browsers: browsers, gate: EmbeddedStreamGate(), clock: clock)
         addTeardownBlock { @MainActor in browser.close() }
-        let browserTurn = await startRun(browser, probe: #"[{"id":"b1","name":"Chrome"}]"#)
-        XCTAssertEqual(ai.calls[browserTurn - 1].prompt, ConnectBrowserProbe.prompt)
-        XCTAssertEqual(ai.calls[browserTurn - 1].connectArgs,
-                       ["--tools", "connect", "--connect-service", "jira", "--connect-mode", "probe"])
-        XCTAssertEqual(ai.calls[browserTurn - 1].extraEnvironment, [:], "the probe gets no socket and no token")
+        let browserTurn = await startRun(browser)
+        let run = try XCTUnwrap(browsers.registered.first)
+        XCTAssertEqual(browserTurn, turn + 1, "no turn before the first one")
         XCTAssertEqual(ai.calls[browserTurn].connectArgs,
                        ["--tools", "connect", "--connect-service", "jira", "--connect-mode", "browser"])
-        XCTAssertEqual(browser.presentation.modeLine, "Using Agent B in Chrome")
+        XCTAssertEqual(Set(ai.calls[browserTurn].extraEnvironment.keys),
+                       [ConnectWire.socketEnv, ConnectWire.tokenEnv, "WATCHTOWER_CONNECT_BROWSER"])
+        XCTAssertEqual(ai.calls[browserTurn].extraEnvironment["WATCHTOWER_CONNECT_BROWSER"], String(run))
+        XCTAssertEqual(browser.presentation.modeLine, "Using the browser in Watchtower")
     }
 
     func testPersistenceIsMemoryAndNoOwnerInstructions() async throws {
@@ -137,431 +117,6 @@ final class ConnectAssistantSessionTests: XCTestCase {
         let conversation = EmbeddedChatKey(contextType: "connect", contextID: "slack", conversationID: 42)
         XCTAssertNil(spec.toolAccess.toolMode(key: conversation, turnID: "t", provider: "claude"), "connect is no chat surface (AGENT-04)")
         XCTAssertEqual(ai.calls[turn].prompt, ConnectAssistantSession.startPrompt)
-    }
-
-    // MARK: - Browser
-
-    func testBrowserToolErrorSwitchesToWords() async {
-        let session = make(browserHarness)
-        let turn = await startRun(session, probe: #"[{"id":"b1"}]"#)
-        XCTAssertEqual(session.mode, .browser)
-
-        // A refused navigation is no lost extension.
-        ai.emit(.toolStart(ChatToolStart(turnID: "t", id: "n0", name: "claude-in-chrome:navigate", argsJSON: "{}")),
-                .toolEnd(ChatToolEnd(turnID: "t", id: "n0", ok: false, summary: "hook error: host not allowed",
-                                     sources: [])),
-                .toolStart(ChatToolStart(turnID: "t", id: "n1", name: "claude-in-chrome:navigate", argsJSON: "{}")),
-                .toolEnd(ChatToolEnd(turnID: "t", id: "n1", ok: true,
-                                     summary: "Browser extension is not connected. Ask the user to connect it.",
-                                     sources: [])),
-                call: turn)
-        await untilObserved { session.mode == .words }
-        XCTAssertEqual(session.presentation.modeLine, "I'll tell you each step")
-        XCTAssertTrue(session.presentation.wordsOnly)
-
-        ai.emit(.text("The browser is gone; let's continue in words."), call: turn)
-        ai.finish(call: turn)
-        await ai.untilCalls(turn + 2)
-        let followUp = ai.calls[turn + 1]
-        XCTAssertTrue(followUp.prompt.contains(ConnectBrowserProbe.lostFollowUp))
-        XCTAssertEqual(followUp.connectArgs?.last, "words")
-        XCTAssertEqual(session.state, .thinking, "not an error state")
-    }
-
-    /// A browser lost mid-run leaves no dead end: the guide and Check again
-    /// stay beside the run in words, and a browser found again switches back.
-    func testBrowserLostMidRunOffersCheckAgain() async {
-        let session = make(browserHarness)
-        let turn = await startRun(session, probe: #"[{"id":"b1"}]"#)
-        ai.emit(.toolStart(ChatToolStart(turnID: "t", id: "n1", name: "claude-in-chrome:navigate", argsJSON: "{}")),
-                .toolEnd(ChatToolEnd(turnID: "t", id: "n1", ok: true, summary: ConnectBrowserProbe.lostMarker,
-                                     sources: [])),
-                call: turn)
-        await untilObserved { session.mode == .words }
-        XCTAssertEqual(session.state, .thinking)
-        XCTAssertEqual(session.presentation.actions, [.cancel, .checkBrowser])
-        XCTAssertNotNil(session.presentation.browserGuide?.lead)
-
-        // Still none: the guide says so.
-        session.checkBrowser()
-        XCTAssertEqual(session.presentation.actions, [.cancel], "one check at a time")
-        await ai.untilCalls(turn + 2)
-        XCTAssertEqual(ai.calls[turn + 1].prompt, ConnectBrowserProbe.prompt)
-        answerProbe("[]", call: turn + 1)
-        await session.browserChecked()
-        XCTAssertEqual(session.presentation.browserGuide?.note, "Still not connected.")
-        XCTAssertEqual(session.mode, .words)
-
-        // Found: back to the browser, told in a hidden turn after the current one.
-        session.checkBrowser()
-        await ai.untilCalls(turn + 3)
-        answerProbe(#"[{"id":"b1"}]"#, call: turn + 2)
-        await session.browserChecked()
-        XCTAssertEqual(session.mode, .browser)
-        XCTAssertNil(session.presentation.browserGuide)
-        XCTAssertEqual(session.presentation.actions, [.cancel])
-        // A turn that ends with no text counts as failed and holds its follow-ups.
-        ai.emit(.text("Continuing in words for now."), call: turn)
-        ai.finish(call: turn)
-        await ai.untilCalls(turn + 4)
-        XCTAssertTrue(ai.calls[turn + 3].prompt.contains(ConnectBrowserProbe.foundFollowUp))
-        XCTAssertEqual(ai.calls[turn + 3].connectArgs?.last, "browser")
-    }
-
-    func testProbeWithNoBrowserOffersToConnect() async {
-        let session = await pausedRun()
-        XCTAssertEqual(session.state, .browserMissing, "the choice comes before the agent's first turn")
-        XCTAssertNil(session.engine)
-        XCTAssertEqual(ai.calls.count, 1, "only the probe ran")
-        XCTAssertTrue(ai.terminated[0], "the probe's process ends once it answered")
-        XCTAssertFalse(session.browserAvailable)
-        let presentation = session.presentation
-        XCTAssertEqual(presentation.actions, [.checkBrowser, .continueWithoutBrowser, .setUpByHand])
-        XCTAssertEqual(presentation.browserGuide?.note, nil)
-        XCTAssertEqual(presentation.browserGuide?.link.absoluteString, "https://claude.ai/chrome")
-        let refused = await session.handle(request("connect_status"))
-        XCTAssertEqual(refused.error?.message, ConnectAssistantSession.probingMessage, "no call before the first turn")
-
-        // A words harness and Guide me in words never probe.
-        let words = make(wordsHarness)
-        let wordsTurn = await startRun(words)
-        XCTAssertEqual(ai.calls[wordsTurn].prompt, ConnectAssistantSession.startPrompt)
-        let chosen = make(browserHarness)
-        let before = ai.calls.count
-        chosen.guideInWords()
-        await chosen.prepared()
-        await chosen.engine?.started()
-        XCTAssertEqual(ai.calls.count, before + 1)
-        XCTAssertEqual(ai.calls[before].connectArgs?.last, "words")
-        XCTAssertTrue(chosen.browserAvailable)
-        XCTAssertNil(chosen.presentation.browserGuide)
-    }
-
-    func testCheckAgainFindsTheBrowser() async throws {
-        let session = await pausedRun()
-        let controller = try XCTUnwrap(session.controller)
-        session.checkBrowser()
-        XCTAssertEqual(session.browserCheck, .checking)
-        XCTAssertEqual(session.presentation.actions, [.cancel])
-        XCTAssertEqual(session.presentation.browserGuide?.note, "Checking for Agent B in Chrome…")
-        await ai.untilCalls(2)
-        XCTAssertEqual(ai.calls[1].prompt, ConnectBrowserProbe.prompt, "Check again is a probe, not a run")
-        XCTAssertTrue(session.controller === controller, "the same run")
-        answerProbe(#"[{"id":"b1","name":"Chrome"}]"#, call: 1)
-        await session.prepared()
-        await session.engine?.started()
-        XCTAssertEqual(ai.calls.count, 3)
-        XCTAssertEqual(ai.calls[2].prompt, ConnectAssistantSession.startPrompt)
-        XCTAssertEqual(ai.calls[2].connectArgs?.last, "browser")
-        XCTAssertEqual(session.mode, .browser)
-        XCTAssertEqual(session.presentation.modeLine, "Using Agent B in Chrome")
-        XCTAssertNil(session.presentation.browserGuide)
-        let status = await session.handle(request("connect_status"))
-        XCTAssertNil(status.error, "the run's first turn started: its calls reach the controller")
-    }
-
-    func testCheckAgainStillMissing() async {
-        let session = await pausedRun()
-        session.checkBrowser()
-        await ai.untilCalls(2)
-        answerProbe("[]", call: 1)
-        await session.prepared()
-        XCTAssertEqual(session.state, .browserMissing)
-        XCTAssertEqual(session.browserCheck, .stillMissing)
-        XCTAssertEqual(session.presentation.browserGuide?.note, "Still not connected.")
-        XCTAssertEqual(session.presentation.actions, [.checkBrowser, .continueWithoutBrowser, .setUpByHand])
-        XCTAssertNil(session.engine)
-        XCTAssertEqual(ai.calls.count, 2, "no turn started")
-
-        // A failed probe says nothing about the browser: its own note.
-        session.checkBrowser()
-        await ai.untilCalls(3)
-        ai.finish(call: 2, throwing: WatchtowerAIError.exitCode(1, "probe failed"))
-        await session.prepared()
-        XCTAssertEqual(session.browserCheck, .failed)
-        XCTAssertEqual(session.presentation.browserGuide?.note, "Couldn't check the browser — try again.")
-        XCTAssertEqual(session.state, .browserMissing)
-        XCTAssertEqual(session.presentation.actions, [.checkBrowser, .continueWithoutBrowser, .setUpByHand])
-    }
-
-    /// A mid-run Check again whose probe fails is not "still not connected".
-    func testMidRunCheckAgainProbeFailure() async {
-        let session = make(browserHarness)
-        let turn = await startRun(session, probe: #"[{"id":"b1"}]"#)
-        ai.emit(.toolStart(ChatToolStart(turnID: "t", id: "n1", name: "claude-in-chrome:navigate", argsJSON: "{}")),
-                .toolEnd(ChatToolEnd(turnID: "t", id: "n1", ok: true, summary: ConnectBrowserProbe.lostMarker,
-                                     sources: [])),
-                call: turn)
-        await untilObserved { session.mode == .words }
-        session.checkBrowser()
-        await ai.untilCalls(turn + 2)
-        ai.finish(call: turn + 1, throwing: WatchtowerAIError.exitCode(1, "probe failed"))
-        await session.browserChecked()
-        XCTAssertEqual(session.browserCheck, .failed)
-        XCTAssertEqual(session.presentation.browserGuide?.note, "Couldn't check the browser — try again.")
-        XCTAssertEqual(session.mode, .words)
-        XCTAssertEqual(session.presentation.actions, [.cancel, .checkBrowser])
-    }
-
-    /// Once the run failed, Check again is neither offered nor run.
-    func testCheckAgainIgnoredAfterTheRunFailed() async {
-        let session = make(browserHarness)
-        let turn = await startRun(session, probe: #"[{"id":"b1"}]"#)
-        ai.emit(.toolStart(ChatToolStart(turnID: "t", id: "n1", name: "claude-in-chrome:navigate", argsJSON: "{}")),
-                .toolEnd(ChatToolEnd(turnID: "t", id: "n1", ok: true, summary: ConnectBrowserProbe.lostMarker,
-                                     sources: [])),
-                .failure(ChatSessionError(turnID: "t", code: .rateLimit, message: "You've hit your usage limit",
-                                          retryable: false, reason: "quota_exhausted")),
-                call: turn)
-        ai.finish(call: turn)
-        await untilObserved { session.state == .failed(.quota) }
-        XCTAssertFalse(session.presentation.actions.contains(.checkBrowser))
-        let calls = ai.calls.count
-        session.checkBrowser()
-        XCTAssertEqual(session.browserCheck, .notChecked, "ignored")
-        XCTAssertEqual(ai.calls.count, calls, "no probe")
-    }
-
-    /// A list tool step that ends with an error is an answer: no browser.
-    func testProbeListToolErrorIsMissing() async {
-        let session = make(browserHarness)
-        session.start()
-        await ai.untilCalls(1)
-        ai.emit(.toolStart(ChatToolStart(turnID: "p", id: "probe", name: "claude-in-chrome:list_connected_browsers",
-                                         argsJSON: "{}")),
-                .toolEnd(ChatToolEnd(turnID: "p", id: "probe", ok: false, summary: "MCP error: server not running",
-                                     sources: [])),
-                call: 0)
-        await session.prepared()
-        XCTAssertEqual(session.state, .browserMissing)
-        XCTAssertNotNil(session.presentation.browserGuide)
-    }
-
-    func testContinueWithoutTheBrowserStartsInWords() async {
-        let session = await pausedRun()
-        session.continueWithoutBrowser()
-        await session.prepared()
-        await session.engine?.started()
-        XCTAssertEqual(ai.calls.count, 2)
-        XCTAssertEqual(ai.calls[1].prompt, ConnectAssistantSession.startPrompt)
-        XCTAssertEqual(ai.calls[1].connectArgs?.last, "words")
-        XCTAssertEqual(session.state, .thinking)
-        XCTAssertEqual(session.presentation.modeLine, "I'll tell you each step")
-        XCTAssertNil(session.presentation.browserGuide, "declined: no guide during the run")
-        XCTAssertEqual(session.presentation.actions, [.cancel])
-    }
-
-    func testCancelWhilePausedEndsTheRun() async {
-        let session = await pausedRun()
-        session.checkBrowser()
-        await ai.untilCalls(2)
-        session.cancel()
-        XCTAssertEqual(session.state, .empty)
-        XCTAssertNil(session.controller)
-        answerProbe(#"[{"id":"b1"}]"#, call: 1)
-        await session.prepared()
-        XCTAssertEqual(session.state, .empty, "a late answer of the cancelled check starts nothing")
-        XCTAssertNil(session.engine)
-        XCTAssertEqual(ai.calls.count, 2)
-    }
-
-    /// Defence in depth behind `--connect-mode probe`: a connect tool call
-    /// that reaches the socket while the probe runs never gets to the controller.
-    func testProbeNeverReachesTheController() async {
-        let session = make(browserHarness)
-        session.start()
-        await ai.untilCalls(1)
-        XCTAssertEqual(ai.calls[0].connectArgs, ConnectBrowserProbe.connectArgs(service: "slack"))
-        XCTAssertEqual(ai.calls[0].extraEnvironment, [:])
-
-        for tool in ["connect_start", "request_secret", "connect_status"] {
-            let answer = await session.handle(request(tool, #"{"kind":"slack_config_token","label":"Token"}"#))
-            XCTAssertEqual(answer.error?.code, .closed, tool)
-            XCTAssertEqual(answer.error?.message, ConnectAssistantSession.probingMessage, tool)
-        }
-        XCTAssertTrue(driver.starts.isEmpty)
-        XCTAssertNil(session.controller?.pendingCard)
-        XCTAssertEqual(session.state, .thinking)
-
-        answerProbe(#"[{"id":"b1"}]"#, call: 0)
-        await session.prepared()
-        let status = await session.handle(request("connect_status"))
-        XCTAssertNil(status.error, "after the probe the run's calls reach the controller")
-    }
-
-    /// The probe's answer holds for one run only: closed with no browser,
-    /// reopened once the extension is connected, the run drives the browser.
-    func testEveryRunProbesAgain() async {
-        let session = await pausedRun()
-        XCTAssertEqual(session.mode, .words)
-
-        session.close()
-        XCTAssertTrue(session.browserAvailable)
-        let second = await startRun(session, probe: #"[{"id":"b1"}]"#)
-        XCTAssertEqual(ai.calls[second - 1].prompt, ConnectBrowserProbe.prompt, "the reopened run probed")
-        XCTAssertEqual(session.mode, .browser)
-        XCTAssertEqual(ai.calls[second].connectArgs?.last, "browser")
-
-        // Retry probes again too.
-        session.retry()
-        await ai.untilCalls(second + 2)
-        XCTAssertEqual(ai.calls[second + 1].prompt, ConnectBrowserProbe.prompt)
-    }
-
-    func testProbeReadsResultDefensively() {
-        XCTAssertEqual(ConnectBrowserProbe.mode(fromResult: "[]"), .words)
-        XCTAssertEqual(ConnectBrowserProbe.mode(fromResult: " [ ] "), .words)
-        XCTAssertEqual(ConnectBrowserProbe.mode(fromResult: #"[{"id":"b1","name":"Chrome"}]"#), .browser)
-        XCTAssertEqual(ConnectBrowserProbe.mode(fromResult: #"{"browsers":[{"id":"b1"}]}"#), .browser)
-        XCTAssertEqual(ConnectBrowserProbe.mode(fromResult: #"{"browsers":[]}"#), .words)
-        XCTAssertEqual(ConnectBrowserProbe.mode(fromResult: #"[{"id":"b1","name":"Chr"#), .browser, "a cut summary")
-        XCTAssertEqual(ConnectBrowserProbe.mode(fromResult: "["), .words)
-        XCTAssertEqual(ConnectBrowserProbe.mode(fromResult: "Browser extension is not connected."), .words)
-        XCTAssertEqual(ConnectBrowserProbe.mode(fromResult: "No browsers found"), .words)
-        XCTAssertEqual(ConnectBrowserProbe.mode(fromResult: ""), .words)
-        XCTAssertTrue(ConnectBrowserProbe.isBrowserTool("mcp__claude-in-chrome__navigate"))
-        XCTAssertTrue(ConnectBrowserProbe.isBrowserTool("claude-in-chrome:list_connected_browsers",
-                                                        named: ConnectBrowserProbe.listTool))
-        XCTAssertFalse(ConnectBrowserProbe.isBrowserTool("claude-in-chrome:navigate", named: ConnectBrowserProbe.listTool))
-        XCTAssertFalse(ConnectBrowserProbe.isBrowserTool("connect_start"))
-    }
-
-    func testProbeFailureIsWords() async {
-        let session = make(browserHarness)
-        session.start()
-        await ai.untilCalls(1)
-        ai.finish(call: 0, throwing: WatchtowerAIError.exitCode(1, "probe failed"))
-        await session.prepared()
-        await session.engine?.started()
-        XCTAssertEqual(session.mode, .words)
-        XCTAssertEqual(ai.calls[1].connectArgs?.last, "words")
-        XCTAssertNotEqual(session.state, .browserMissing, "no answer is no pause")
-        XCTAssertNil(session.presentation.browserGuide, "no answer offers no guide")
-    }
-
-    // MARK: - Probe timeout (#2352)
-
-    /// A browser session whose probe runs on `clock`.
-    private func makeTimed(_ clock: ConnectTestClock) -> ConnectAssistantSession {
-        let session = ConnectAssistantSession(
-            service: "slack", displayName: "Slack", harnesses: [browserHarness, wordsHarness], initial: browserHarness,
-            driver: driver, aiService: ai, probe: ConnectBrowserProbe(aiService: ai, clock: clock),
-            gate: EmbeddedStreamGate())
-        addTeardownBlock { @MainActor in session.close() }
-        return session
-    }
-
-    /// Runs the probe at `call` out of time: its timer registered, then due.
-    private func timeOut(_ clock: ConnectTestClock, call: Int) async {
-        await ai.untilCalls(call + 1)
-        _ = await clock.sleepers(1, orAnswer: [Task<Void, Never>]())
-        clock.advance(by: ConnectBrowserProbe.answerTimeout)
-    }
-
-    /// No answer before the first turn: the run goes on in words, as for a
-    /// failed probe, and the probe's late answer changes nothing.
-    func testProbeTimeoutBeforeFirstTurnGoesOnInWords() async {
-        let clock = ConnectTestClock()
-        let session = makeTimed(clock)
-        session.start()
-        XCTAssertEqual(session.state, .thinking)
-        await timeOut(clock, call: 0)
-        await session.prepared()
-        await session.engine?.started()
-        XCTAssertTrue(ai.terminated[0], "the probe's turn ended at the timeout")
-        XCTAssertEqual(session.mode, .words)
-        XCTAssertEqual(ai.calls[1].connectArgs?.last, "words")
-        XCTAssertNil(session.presentation.browserGuide, "no answer offers no guide")
-
-        // The late answer finds the stream torn down: nothing is enqueued, so
-        // nothing can reach the session after these checks either.
-        XCTAssertFalse(answerProbe(#"[{"id":"b1"}]"#, call: 0), "a late answer is never read")
-        XCTAssertEqual(session.mode, .words)
-        XCTAssertEqual(ai.calls.count, 2)
-    }
-
-    /// Check again while paused gets no answer: the pause stays with
-    /// "Couldn't check the browser", and a second Check again probes afresh.
-    func testCheckAgainTimeoutKeepsThePause() async {
-        let clock = ConnectTestClock()
-        let session = makeTimed(clock)
-        session.start()
-        await ai.untilCalls(1)
-        answerProbe("[]", call: 0)
-        await session.prepared()
-        XCTAssertEqual(session.state, .browserMissing)
-
-        session.checkBrowser()
-        await timeOut(clock, call: 1)
-        await session.prepared()
-        XCTAssertTrue(ai.terminated[1])
-        XCTAssertEqual(session.browserCheck, .failed)
-        XCTAssertEqual(session.state, .browserMissing)
-        XCTAssertEqual(session.presentation.browserGuide?.note, "Couldn't check the browser — try again.")
-        XCTAssertEqual(session.presentation.actions, [.checkBrowser, .continueWithoutBrowser, .setUpByHand])
-        XCTAssertFalse(answerProbe(#"[{"id":"b1"}]"#, call: 1), "the timed-out check's late answer is never read")
-        XCTAssertEqual(session.state, .browserMissing)
-        XCTAssertNil(session.engine)
-
-        session.checkBrowser()
-        await ai.untilCalls(3)
-        answerProbe(#"[{"id":"b1"}]"#, call: 2)
-        await session.prepared()
-        await session.engine?.started()
-        XCTAssertEqual(session.mode, .browser, "the next check is its own probe")
-        XCTAssertEqual(ai.calls[3].connectArgs?.last, "browser")
-    }
-
-    /// Check again mid-run gets no answer: the run stays in words with the
-    /// guide, and no follow-up turn is sent.
-    func testMidRunCheckAgainTimeout() async {
-        let clock = ConnectTestClock()
-        let session = makeTimed(clock)
-        session.start()
-        await ai.untilCalls(1)
-        answerProbe(#"[{"id":"b1"}]"#, call: 0)
-        await session.prepared()
-        await session.engine?.started()
-        let turn = ai.calls.count - 1
-        ai.emit(.toolStart(ChatToolStart(turnID: "t", id: "n1", name: "claude-in-chrome:navigate", argsJSON: "{}")),
-                .toolEnd(ChatToolEnd(turnID: "t", id: "n1", ok: true, summary: ConnectBrowserProbe.lostMarker,
-                                     sources: [])),
-                call: turn)
-        await untilObserved { session.mode == .words }
-        session.checkBrowser()
-        await timeOut(clock, call: turn + 1)
-        await session.browserChecked()
-        XCTAssertTrue(ai.terminated[turn + 1])
-        XCTAssertEqual(session.browserCheck, .failed)
-        XCTAssertEqual(session.mode, .words)
-        XCTAssertEqual(session.presentation.actions, [.cancel, .checkBrowser])
-        XCTAssertFalse(answerProbe(#"[{"id":"b1"}]"#, call: turn + 1), "a late answer is never read")
-        XCTAssertEqual(session.mode, .words)
-        // Follow-ups wait for the open turn: end it and read what goes out.
-        ai.emit(.text("Continuing in words."), call: turn)
-        ai.finish(call: turn)
-        await ai.untilCalls(turn + 3)
-        let followUp = ai.calls[turn + 2]
-        XCTAssertTrue(followUp.prompt.contains(ConnectBrowserProbe.lostFollowUp))
-        XCTAssertFalse(followUp.prompt.contains(ConnectBrowserProbe.foundFollowUp), "a timed-out check finds nothing")
-        XCTAssertEqual(followUp.connectArgs?.last, "words")
-    }
-
-    /// Cancel while the probe waits wins over the timeout: the probe ends
-    /// at once, and the timer it leaves behind is gone with it.
-    func testCancelDuringProbeBeatsTheTimeout() async {
-        let clock = ConnectTestClock()
-        let session = makeTimed(clock)
-        session.start()
-        await ai.untilCalls(1)
-        _ = await clock.sleepers(1, orAnswer: [Task<Void, Never>]())
-        session.cancel()
-        XCTAssertEqual(session.state, .empty)
-        await untilTurn { self.ai.terminated[0] && clock.sleeperCount == 0 }
-        clock.advance(by: ConnectBrowserProbe.answerTimeout)
-        XCTAssertEqual(session.state, .empty)
-        XCTAssertNil(session.engine)
-        XCTAssertEqual(ai.calls.count, 1)
     }
 
     // MARK: - Failures
@@ -721,7 +276,7 @@ final class ConnectAssistantSessionTests: XCTestCase {
             return ConnectAssistantSession(
                 service: service, displayName: service, harnesses: [wordsHarness], initial: wordsHarness,
                 driver: FakeConnectDriver(service: service, secretKinds: []), aiService: ai,
-                probe: ConnectBrowserProbe(aiService: ai), gate: EmbeddedStreamGate())
+                browsers: browsers, gate: EmbeddedStreamGate())
         }
         let slack = center.session(for: "slack")
         XCTAssertNotNil(slack)

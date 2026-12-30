@@ -4,7 +4,8 @@
 // arguments the playbooks do not allow (a secret kind outside the playbook,
 // a label over 80 characters, a secret-looking set_fields key) before
 // anything reaches the Desktop; everything else — limits, policy, confirm
-// cards, the one-flow rule — is the Desktop's.
+// cards, the one-flow rule — is the Desktop's. A run with the browser in
+// Watchtower also gets the tools of MountBrowser.
 package connectmcp
 
 import (
@@ -18,6 +19,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"watchtower/internal/browserwire"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 )
@@ -40,25 +42,47 @@ type Caller interface {
 // Server wraps the SDK server.
 type Server struct {
 	s *mcpsdk.Server
+	c Caller
+}
+
+// Option changes NewServer's server.
+type Option func(*mcpsdk.ServerOptions)
+
+// WithoutBrowser is the server of a run that was to have the browser and has
+// none: its instructions tell the model so.
+func WithoutBrowser() Option {
+	return func(o *mcpsdk.ServerOptions) {
+		o.Instructions = "the browser is not available in this run; guide in words"
+	}
 }
 
 // NewServer mounts Tools of the union of pbs (one service's playbooks; for
 // "company" every vendor's) and forwards every call to c.
-func NewServer(c Caller, pbs []connectplay.Playbook) *Server {
-	s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "watchtower", Title: "Watchtower connect", Version: version}, nil)
-	for _, t := range setOf(pbs...).mcpTools() {
-		res, err := t.InputSchema.(*jsonschema.Schema).Resolve(&jsonschema.ResolveOptions{})
-		if err != nil {
-			panic(fmt.Sprintf("connectmcp: schema of %s: %v", t.Name, err))
-		}
-		s.AddTool(t, handler(c, t.Name, res))
+func NewServer(c Caller, pbs []connectplay.Playbook, opts ...Option) *Server {
+	var o mcpsdk.ServerOptions
+	for _, opt := range opts {
+		opt(&o)
 	}
-	return &Server{s: s}
+	s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "watchtower", Title: "Watchtower connect", Version: version}, &o)
+	for _, t := range setOf(pbs...).mcpTools() {
+		s.AddTool(t, handler(c, t.Name, resolved(t)))
+	}
+	return &Server{s: s, c: c}
 }
 
-// ServeStdio runs the server over stdio until ctx ends or the client leaves.
-func (srv *Server) ServeStdio(ctx context.Context) error {
-	return srv.s.Run(ctx, &mcpsdk.StdioTransport{})
+// resolved is t's input schema, ready to validate with.
+func resolved(t *mcpsdk.Tool) *jsonschema.Resolved {
+	res, err := t.InputSchema.(*jsonschema.Schema).Resolve(&jsonschema.ResolveOptions{})
+	if err != nil {
+		panic(fmt.Sprintf("connectmcp: schema of %s: %v", t.Name, err))
+	}
+	return res
+}
+
+// Serve runs the server over t until ctx ends or the client leaves, and
+// returns once the calls in flight did.
+func (srv *Server) Serve(ctx context.Context, t mcpsdk.Transport) error {
+	return srv.s.Run(ctx, t)
 }
 
 // toolSet is what one or more playbooks allow: tools (KnownTools order),
@@ -209,7 +233,7 @@ func handler(c Caller, name string, schema *jsonschema.Resolved) mcpsdk.ToolHand
 		if err != nil {
 			return errResult(err), nil
 		}
-		return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: string(res)}}}, nil
+		return textResult(string(res)), nil
 	}
 }
 
@@ -238,11 +262,17 @@ func validate(name string, schema *jsonschema.Resolved, args json.RawMessage) er
 	return nil
 }
 
-// errResult is a tool error: "<code>: <message>" for a wire error.
+func textResult(text string) *mcpsdk.CallToolResult {
+	return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: text}}}
+}
+
+// errResult is a tool error: "<code>: <message>" for a wire error of either
+// socket.
 func errResult(err error) *mcpsdk.CallToolResult {
 	msg := err.Error()
 	var we *connectwire.Error
-	if !errors.As(err, &we) {
+	var be *browserwire.Error
+	if !errors.As(err, &we) && !errors.As(err, &be) {
 		msg = connectwire.CodeFailed + ": " + msg
 	}
 	return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: msg}}}

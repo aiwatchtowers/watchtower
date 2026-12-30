@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"watchtower/internal/browserwire"
 	"watchtower/internal/db"
 )
 
@@ -192,9 +193,12 @@ func (c CardChat) card(conversationID int64, key string, hosts []string, reason 
 // restarted under it, or of another call at this moment.
 func ChatSigninCard(d *db.DB) SigninFiler {
 	return func(_ context.Context, key, host string) (string, bool, error) {
-		_, id, err := parseKey(key)
+		_, id, connectRun, err := parseKey(key)
 		if err != nil {
 			return "", false, err
+		}
+		if connectRun > 0 { // no chat to put a card in
+			return "", false, &browserwire.Error{Code: browserwire.CodeUnknownKey, Message: MsgNoIdentity}
 		}
 		chat, err := d.GetChatConversation(id)
 		if err != nil {

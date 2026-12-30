@@ -47,19 +47,26 @@ const MsgBigChatOnly = "the agent browser works only in the main AI Chat and in 
 const (
 	sessionKeyPrefix = "session:"
 	chatKeyPrefix    = "chat:"
+	connectKeyPrefix = "connect:"
 )
 
-// parseKey splits an instance key: exactly one of the ids is set.
-func parseKey(key string) (sessionID, conversationID int64, err error) {
+// parseKey splits an instance key: exactly one of the ids is set. A connect
+// key is believed no more than the others: the Desktop checks its token.
+func parseKey(key string) (sessionID, conversationID, connectRun int64, err error) {
+	if raw, ok := strings.CutPrefix(key, connectKeyPrefix); ok {
+		if n, ok := ParseConnectRun(raw); ok {
+			return 0, 0, n, nil
+		}
+	}
 	for prefix, id := range map[string]*int64{sessionKeyPrefix: &sessionID, chatKeyPrefix: &conversationID} {
 		if raw, ok := strings.CutPrefix(key, prefix); ok {
 			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
 				*id = n
-				return sessionID, conversationID, nil
+				return sessionID, conversationID, 0, nil
 			}
 		}
 	}
-	return 0, 0, &browserwire.Error{Code: browserwire.CodeUnknownKey, Message: MsgNoIdentity}
+	return 0, 0, 0, &browserwire.Error{Code: browserwire.CodeUnknownKey, Message: MsgNoIdentity}
 }
 
 // ResolveKey is the caller's browser key, "session:N" (the terminal session

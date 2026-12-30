@@ -10,22 +10,26 @@ struct OnboardingV2View: View {
     let onRetry: () -> Void
 
     @Environment(AppState.self) private var appState
+    /// Tests pass their own, for a screen of their own.
+    @State var width = OnboardingBrowserWidth()
     /// Back from the consent step: Connect, unless this route skips it.
     private var consentBackStep: OnboardingV2Step {
         appState.onboardingRoute.skips(.connect) ? .purpose : .connect
     }
 
     var body: some View {
+        let isConnect = appState.onboarding.currentStep == .connect
         HStack(spacing: 0) {
-            steps
+            ConnectBrowserSlot(isOffered: isConnect) { steps }
             // The connect assistant (agent connect #2133 §7) beside the
             // Connect step. Leaving the step only hides it: its run goes on
             // and shows again on the way back; only Close ends it.
-            if appState.onboarding.currentStep == .connect, let session = appState.connectAssistantPanelSession {
+            if isConnect, let session = appState.connectAssistantPanelSession {
                 Rectangle().fill(Stroke.hairlineColor).frame(width: Stroke.hairline)
                 ConnectAssistantHost(session: session)
             }
         }
+        .onboardingWidth(width, browserShown: isConnect && appState.connectBrowserPanel?.isOpen == true)
     }
 
     private var steps: some View {

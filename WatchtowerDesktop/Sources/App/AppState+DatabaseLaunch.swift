@@ -92,6 +92,7 @@ extension AppState {
             case .success(let manager):
                 databaseKeyFailure = nil
                 await wireOnboardingDatabase(manager)
+                startAgentBrowser(dbPool: manager.dbPool)
                 // A fresh install now has the workspace its launch lacked:
                 // the daemon starts, without sync until onboarding finishes.
                 // An open inside the finish leaves it to the finish's start.
@@ -285,6 +286,10 @@ extension AppState {
             if !needsOnboarding {
                 wireAppDatabase(manager)
                 autoDownloadTranscriptionModel()
+            } else {
+                // An onboarding the last launch did not finish: its connect
+                // assistant needs the browser as well.
+                startAgentBrowser(dbPool: manager.dbPool)
             }
             // The daemon's cycle generates everything itself: a launch needs
             // nothing more than a fresh daemon of the current binary.

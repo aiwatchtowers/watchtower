@@ -22,7 +22,7 @@ type dialog struct {
 func (c *call) send(ctx context.Context, cmd string, args, out any) error {
 	var raw json.RawMessage
 	if err := c.client.Call(ctx, cmd, args, &raw); err != nil {
-		return err
+		return c.connectRefusal(err)
 	}
 	c.keepDialogs(cmd, raw)
 	if out == nil {

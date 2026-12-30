@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -22,7 +23,6 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
-	"watchtower/internal/connectmcp"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
@@ -60,7 +60,8 @@ as watchtower-targets.
 
 --connect <service> is the Watchtower app's connect assistant: it mounts only
 that service's connect tools and works only inside a connect run the app
-started.
+started. With --connect-browser it adds the tools of that run's browser in
+Watchtower.
 
 --read-folder <path> adds folder_list, folder_search and folder_read for one
 folder's files to the plain read tools; with --folder-only it serves those
@@ -94,22 +95,36 @@ func mcpPreRun(cmd *cobra.Command, args []string) error {
 	}
 	if cmd.Flags().Changed("connect") {
 		// The connect mode opens no database and reads no config: no
-		// schema hook either.
+		// schema hook either. With --connect-browser it runs that check
+		// itself (connectBrowserDeps), since a failed one must not stop it.
 		return checkMCPConnectFlags(cmd)
+	}
+	if err := checkMCPConnectBrowserFlag(); err != nil {
+		return err
 	}
 	return ensureSchemaFormat(cmd, args)
 }
 
+// checkMCPConnectBrowserFlag refuses --connect-browser in every mode but
+// --connect.
+func checkMCPConnectBrowserFlag() error {
+	if mcpFlagConnectBrowser && mcpFlagConnect == "" {
+		return errors.New("--connect-browser requires --connect")
+	}
+	return nil
+}
+
 // checkMCPConnectFlags refuses every mcp flag next to --connect but
-// --db-path, which both mount paths (ai.ChatMCPConfig,
-// codex.WatchtowerServerTOML) append and the connect mode ignores.
+// --connect-browser and --db-path, which both mount paths
+// (ai.ChatMCPConfig, codex.WatchtowerServerTOML) append and which the
+// connect mode ignores without --connect-browser.
 func checkMCPConnectFlags(cmd *cobra.Command) error {
 	if strings.TrimSpace(mcpFlagConnect) == "" {
 		return errors.New("--connect needs a service")
 	}
 	var others []string
 	cmd.LocalNonPersistentFlags().VisitAll(func(f *pflag.Flag) {
-		if f.Changed && f.Name != "connect" && f.Name != "db-path" {
+		if f.Changed && f.Name != "connect" && f.Name != "connect-browser" && f.Name != "db-path" {
 			others = append(others, "--"+f.Name)
 		}
 	})
@@ -122,8 +137,8 @@ func checkMCPConnectFlags(cmd *cobra.Command) error {
 // runMCPConnect is `watchtower mcp --connect <service>` (agent connect spec
 // §5.3): the connect tools of the service's playbooks, each call forwarded
 // to the Desktop's run socket. The socket and the run token come from the
-// environment (connectwire.SocketEnv, TokenEnv), never argv. No database is
-// opened.
+// environment (connectwire.SocketEnv, TokenEnv), never argv. A database is
+// opened only with --connect-browser (connectServer).
 func runMCPConnect(ctx context.Context, service string, getenv func(string) string) error {
 	pbs, err := connectplay.ForService(service, "")
 	if err != nil {
@@ -138,8 +153,13 @@ func runMCPConnect(ctx context.Context, service string, getenv func(string) stri
 		return fmt.Errorf("--connect %s: %w", service, err)
 	}
 	defer func() { _ = client.Close() }()
-	return connectmcp.NewServer(client, pbs).ServeStdio(ctx)
+	srv, done := connectServer(ctx, client, pbs, getenv, os.Stderr)
+	defer done()
+	return srv.Serve(ctx, mcpConnectTransport())
 }
+
+// mcpConnectTransport is a seam: tests serve a client in memory.
+var mcpConnectTransport = func() mcpsdk.Transport { return &mcpsdk.StdioTransport{} }
 
 var (
 	mcpFlagDBPath       string
@@ -177,6 +197,9 @@ var (
 	// mcpFlagConnect is `--connect <service>`: the connect assistant's
 	// tools only (runMCPConnect).
 	mcpFlagConnect string
+	// mcpFlagConnectBrowser is `--connect-browser`: the connect run has a
+	// browser in Watchtower (connectServer).
+	mcpFlagConnectBrowser bool
 	// mcpFlagTargets is `--targets`: the plain read tools plus the personal
 	// target proposals (mcpTargetsOptions).
 	mcpFlagTargets bool
@@ -201,6 +224,7 @@ func init() {
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
 	mcpCmd.Flags().StringVar(&mcpFlagAgent, "agent", "", "workbench mode: the coding agent of the session ("+agentkind.LaunchChoices("|")+"); labels its comments when no terminal session names it")
 	mcpCmd.Flags().StringVar(&mcpFlagConnect, "connect", "", "connect assistant mode: only the connect tools of this service's playbooks, forwarded to the Watchtower app's connect run (never for external clients)")
+	mcpCmd.Flags().BoolVar(&mcpFlagConnectBrowser, "connect-browser", false, "offer --connect's assistant the browser of its connect run in the Watchtower app")
 	mcpCmd.Flags().BoolVar(&mcpFlagTargets, "targets", false, "personal targets mode: the read tools plus proposals to create, change or delete the owner's personal targets, each waiting for the owner's Approve (installed by 'integrate claude-code')")
 	mcpCmd.Flags().Int64Var(&mcpFlagWorkbench, workbenchFlag, 0, "workbench mode: bind to workbench N and apply its workbench tools directly (installed by 'integrate claude-code --workbench N')")
 }
@@ -267,6 +291,9 @@ func checkChatWorkbenchFlag(id int64) error {
 
 func checkMCPModeFlags() error {
 	if err := checkMCPTargetsFlags(); err != nil {
+		return err
+	}
+	if err := checkMCPConnectBrowserFlag(); err != nil {
 		return err
 	}
 	if mcpFlagChatProject != 0 && !mcpFlagChat {
@@ -336,6 +363,7 @@ func checkMCPTargetsFlags() error {
 		{"--automation-run", mcpFlagAutomationRun != 0},
 		{"--automation-tools", mcpFlagAutomationTools != nil},
 		{"--automation-ready-file", mcpFlagAutomationReadyFile != ""},
+		{"--connect-browser", mcpFlagConnectBrowser},
 	} {
 		if f.set {
 			others = append(others, f.name)

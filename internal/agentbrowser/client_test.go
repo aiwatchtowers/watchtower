@@ -1443,6 +1443,7 @@ func TestFILES01_AgentBrowser(t *testing.T) {
 	require.NoError(t, f.d.WithTx(func(tx *sql.Tx) error { return db.RecordOrchestratorAnswerTx(tx, id, 1, "2026-12-12T00:00:00Z") }))
 	_, err = f.run(t, VerbRead, VerbArgs{})
 	require.Error(t, err)
+	files01Connect(t, f, c("page.text"), c("eval.js"))
 	log := sink.String()
 	require.Contains(t, log, "agentbrowser: ")
 	sink.AssertClean(t)

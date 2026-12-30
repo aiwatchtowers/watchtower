@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect assistant in the Watchtower browser</title>
+<meta name="claude:search" content="Layout mockup of the Watchtower connect assistant using the app's own browser instead of a Chrome extension. Seven states show the assistant panel beside the Connections list and the onboarding step, the browser taking the place of the list during a run, a sign-in, a secret step and a refused sign-in. Sample data only.">
+<style>
+  :root { --bg:#f5f5f7; --pane:#ffffff; --line:#d9d9de; --muted:#6e6e73; --accent:#0a66d8; --warn:#b25e00; --ok:#1f8a3b; --card:#ededf0; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:20px 16px; background:#e9e9ee; color:#1d1d1f; color-scheme:light; font:13px -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif; }
+  h1 { font-size:15px; margin:0 0 4px; }
+  p.note { margin:0 0 20px; color:var(--muted); max-width:900px; line-height:1.45; }
+  .state { margin:0 0 34px; max-width:1000px; }
+  .state > h2 { font-size:14px; margin:0 0 8px; }
+  .state > p { margin:8px 0 0; color:#4a4a4f; line-height:1.45; max-width:900px; }
+  .scroll { overflow-x:auto; }
+  .win { width:1000px; height:500px; display:flex; background:var(--bg); border:1px solid var(--line); border-radius:10px; overflow:hidden; box-shadow:0 6px 24px rgba(0,0,0,.08); }
+  .win.onb { width:800px; }
+  .left { flex:1; min-width:0; display:flex; flex-direction:column; background:var(--bg); }
+  .list { padding:18px 20px; }
+  .list h3 { margin:0 0 12px; font-size:17px; }
+  .lbl { font-size:11px; color:var(--muted); letter-spacing:.04em; margin:12px 0 6px; }
+  .cards { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .src { background:var(--card); border-radius:8px; padding:10px 12px; }
+  .src b { display:block; }
+  .src small { color:var(--muted); display:block; margin:2px 0 6px; }
+  .pill { display:inline-block; background:#dfdfe4; border-radius:6px; padding:3px 9px; font-size:12px; }
+  .lnk { color:var(--accent); font-size:12px; margin-left:10px; }
+  .steps { display:flex; gap:26px; justify-content:center; padding:14px 0 6px; font-size:12px; color:var(--muted); }
+  .steps b { color:#1d1d1f; }
+  .orow { background:var(--card); border-radius:8px; padding:9px 12px; margin-bottom:8px; display:flex; align-items:center; gap:10px; }
+  .orow .t { flex:1; min-width:0; }
+  .orow small { color:var(--muted); display:block; }
+  .panel { width:380px; flex:none; border-left:1px solid var(--line); background:var(--pane); display:flex; flex-direction:column; padding:14px 14px 12px; }
+  .ph1 { display:flex; align-items:center; gap:6px; font-weight:600; font-size:14px; }
+  .ph1 .sp { flex:1; }
+  .hpick { font-weight:400; font-size:12px; background:var(--card); border-radius:10px; padding:2px 9px; }
+  .x { color:var(--muted); font-weight:400; margin-left:8px; }
+  .mode { color:var(--muted); font-size:12px; margin:8px 0 10px; }
+  .msg { margin:0 0 10px; line-height:1.45; }
+  .msg.dim { color:var(--muted); font-size:12px; }
+  .acts { display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+  .btn { padding:3px 10px; border-radius:6px; border:1px solid var(--line); background:#fff; font-size:12px; white-space:nowrap; }
+  .btn.pri { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .tl { color:var(--accent); font-size:12px; }
+  .wait { color:var(--muted); font-size:12px; margin-bottom:10px; }
+  .grow { flex:1; }
+  .comp { border:1px solid var(--line); border-radius:6px; padding:5px 8px; color:var(--muted); font-size:12px; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:10px; }
+  .card .h { font-weight:600; margin-bottom:4px; }
+  .card .d { color:var(--muted); font-size:12px; margin-bottom:8px; line-height:1.4; }
+  .field { border:1px solid var(--line); border-radius:6px; height:26px; margin-bottom:8px; background:#fafafa; }
+  .bar { display:flex; align-items:center; gap:6px; padding:8px 10px; background:var(--pane); }
+  .nav { width:24px; height:24px; display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:13px; }
+  .url { flex:1; min-width:0; height:26px; border-radius:6px; padding:4px 8px; background:var(--card); white-space:nowrap; overflow:hidden; }
+  .url .host { font-weight:600; }
+  .url .path { color:var(--muted); }
+  .grant { font-size:11px; color:var(--muted); padding:0 10px 6px; background:var(--pane); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .who { display:flex; align-items:center; gap:8px; padding:6px 10px; font-size:12px; flex-wrap:wrap; }
+  .who.agent { background:#eef3fd; }
+  .who.owner, .who.signin { background:#fff4e5; }
+  .who .sp { flex:1; }
+  .page { flex:1; position:relative; background:#fff; overflow:hidden; padding:16px 20px; border-top:1px solid var(--line); }
+  .page h3 { margin:0 0 10px; font-size:17px; }
+  .bone { height:10px; background:#ececf0; border-radius:4px; margin:8px 0; }
+  .bone.s { width:55%; } .bone.m { width:78%; }
+  .mark { position:absolute; left:210px; top:150px; width:22px; height:22px; border:2px solid var(--accent); border-radius:11px; background:rgba(10,102,216,.12); }
+  .form { max-width:260px; margin:30px auto 0; }
+  .form .f { height:30px; border:1px solid #cfcfd6; border-radius:6px; margin:10px 0; }
+  .form .b { height:30px; border-radius:6px; background:#2b2b2f; }
+  .blocked { max-width:340px; margin:70px auto 0; text-align:center; color:var(--muted); line-height:1.45; }
+  .blocked b { color:#1d1d1f; display:block; font-size:15px; margin-bottom:6px; }
+  .secret { margin-top:14px; border:1px solid #e3e3e8; border-radius:6px; padding:10px; display:flex; gap:10px; align-items:center; max-width:360px; }
+  .secret span { flex:1; height:10px; background:#d8d8de; border-radius:4px; }
+  .new { background:#fff3bf; border-radius:3px; padding:0 2px; }
+  table.diff { border-collapse:collapse; max-width:900px; margin-bottom:26px; }
+  table.diff th, table.diff td { border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top; background:var(--pane); line-height:1.4; }
+  table.diff th { background:var(--card); }
+</style>
+</head>
+<body>
+<h1>Connect assistant in the Watchtower browser</h1>
+<p class="note">Layout to agree on before the spec. Sample data only. The assistant panel, the Connections list, the onboarding step and the browser's bars are today's. <span class="new">Yellow</span> marks what is new. The assistant no longer uses the Claude extension for Chrome: it works in the browser inside Watchtower, for Claude and for Codex alike.</p>
+
+<table class="diff">
+<tr><th>Today</th><th>New</th></tr>
+<tr><td>Claude clicks in your own Chrome through the extension. You install it and sign in to claude.ai first.</td><td>The assistant clicks in Watchtower's browser. Nothing to install.</td></tr>
+<tr><td>Codex only tells each step in words.</td><td>Codex uses the browser too.</td></tr>
+<tr><td>The panel can pause on "the browser isn't connected", with a guide and <b>Check again</b>.</td><td>That state is gone.</td></tr>
+<tr><td>You are already signed in to the vendor's site in Chrome.</td><td><b>Start</b> copies your Chrome logins into the browser. Without them you sign in in the browser once.</td></tr>
+<tr><td>The assistant may be led to another site by a click or a redirect.</td><td>The assistant stays on the playbook's sites. Another site is closed to it.</td></tr>
+</table>
+
+<section class="state"><h2>1 · Before Start (Connections tab)</h2><div class="scroll"><div class="win">
+  <div class="left"><div class="list"><h3>Connections</h3><div class="lbl">SOURCES</div><div class="cards">
+    <div class="src"><b>Slack</b><small>Not connected</small><span class="pill">✦ Connect with Claude</span><span class="lnk">Connect</span></div>
+    <div class="src"><b>Google</b><small>Not connected</small><span class="pill">✦ Connect with Claude</span><span class="lnk">Connect</span></div>
+    <div class="src"><b>Email</b><small>Not connected</small><span class="pill">✦ Connect with Claude</span><span class="lnk">Connect</span></div>
+    <div class="src"><b>Calendar</b><small>1 account · Connected</small></div>
+  </div></div></div>
+  <div class="panel">
+    <div class="ph1">✦ Connect Slack<span class="sp"></span><span class="hpick">Claude ⌄</span><span class="x">✕</span></div>
+    <div class="mode">◍ <span class="new">Using the browser in Watchtower</span></div>
+    <p class="msg">I'll connect Slack with you. Start?</p>
+    <div class="acts"><span class="btn pri">Start</span><span class="tl">Guide me in words</span><span class="tl">Set up by hand</span></div>
+    <p class="msg dim"><span class="new">Start lets Claude work on api.slack.com and app.slack.com in Watchtower's browser, signed in with your Chrome logins. macOS may ask for your password once.</span></p>
+    <div class="grow"></div><div class="comp">Ask a question…</div>
+  </div>
+</div></div><p>The panel is today's. The mode line names Watchtower's browser. One new line under the buttons says what Start allows: the sites come from the playbook, the logins from Chrome. There is no separate permission card: Start is the permission.</p></section>
+
+<section class="state"><h2>2 · The assistant works in the browser</h2><div class="scroll"><div class="win">
+  <div class="left">
+    <div class="bar"><span class="nav">‹</span><span class="nav">›</span><span class="nav">↻</span><div class="url"><span class="host">api.slack.com</span><span class="path">/apps</span></div><span class="nav new" title="Back to Connections">✕</span></div>
+    <div class="grant">The agent works on: api.slack.com, app.slack.com · cookies: Chrome</div>
+    <div class="who agent">Claude is using the browser<span class="sp"></span><span class="btn">Take over</span></div>
+    <div class="page"><h3>Your Apps</h3><div class="bone m"></div><div class="bone s"></div><div class="bone m"></div><div class="mark"></div></div>
+  </div>
+  <div class="panel">
+    <div class="ph1">✦ Connect Slack<span class="sp"></span><span class="hpick">Claude ⌄</span><span class="x">✕</span></div>
+    <div class="mode">◍ Using the browser in Watchtower</div>
+    <p class="msg">I'm opening your Slack apps to create the Watchtower app.</p>
+    <div class="wait">Working… <span class="tl">Cancel</span></div>
+    <div class="grow"></div><div class="comp">Ask a question…</div>
+  </div>
+</div></div><p><span class="new">The browser takes the place of the list</span> for as long as the run has a page; the assistant panel stays where it is. The bars are the agent browser's own (address, the sites line, who has the wheel). ✕ on the address bar returns to the list and keeps the run going; a <b>Show the browser</b> link in the panel brings it back. There is no <b>Stop</b> here: the panel's <b>Cancel</b> and its ✕ end the run and the browser with it.</p></section>
+
+<section class="state"><h2>3 · The same in onboarding, at the smallest window</h2><div class="scroll"><div class="win onb">
+  <div class="left">
+    <div class="bar"><span class="nav">‹</span><span class="nav">›</span><span class="nav">↻</span><div class="url"><span class="host">api.slack.com</span><span class="path">/apps</span></div><span class="nav">✕</span></div>
+    <div class="grant">The agent works on: api.slack.com, app.slack.com · cookies: Chrome</div>
+    <div class="who agent">Claude is using the browser<span class="sp"></span><span class="btn">Take over</span></div>
+    <div class="page"><h3>Your Apps</h3><div class="bone m"></div><div class="bone s"></div></div>
+  </div>
+  <div class="panel">
+    <div class="ph1">✦ Connect Slack<span class="sp"></span><span class="hpick">Claude ⌄</span><span class="x">✕</span></div>
+    <div class="mode">◍ Using the browser in Watchtower</div>
+    <p class="msg">I'm opening your Slack apps to create the Watchtower app.</p>
+    <div class="wait">Working… <span class="tl">Cancel</span></div>
+    <div class="grow"></div><div class="comp">Ask a question…</div>
+  </div>
+</div></div><p>On the onboarding Connect step the browser covers the step's rows the same way. At the 800 pt minimum the page gets 420 pt, which is narrow for a vendor console, so <span class="new">the onboarding window grows to 1100 pt wide when the browser opens</span> (where the screen allows) and returns when it closes.</p></section>
+
+<section class="state"><h2>4 · You need to sign in</h2><div class="scroll"><div class="win">
+  <div class="left">
+    <div class="bar"><span class="nav">‹</span><span class="nav">›</span><span class="nav">↻</span><div class="url"><span class="host">app.slack.com</span><span class="path">/signin</span></div><span class="nav">✕</span></div>
+    <div class="grant">The agent works on: api.slack.com, app.slack.com</div>
+    <div class="who signin">Sign in to app.slack.com, then press Done<span class="sp"></span><span class="btn">Cancel</span><span class="btn pri">Done</span></div>
+    <div class="page"><div class="form"><div class="f"></div><div class="f"></div><div class="b"></div></div></div>
+  </div>
+  <div class="panel">
+    <div class="ph1">✦ Connect Slack<span class="sp"></span><span class="hpick">Claude ⌄</span><span class="x">✕</span></div>
+    <div class="mode">◍ Using the browser in Watchtower</div>
+    <p class="msg">Slack asks you to sign in. Sign in on the left, then press <b>Done</b>.</p>
+    <div class="wait">Waiting for you to sign in… <span class="tl">Cancel</span></div>
+    <div class="grow"></div><div class="comp">Ask a question…</div>
+  </div>
+</div></div><p>When Chrome has no login for the site, Chrome is not installed, or macOS refused the read, the assistant opens the browser's sign-in (today's sign-in row). The assistant does not see what you type. The login is saved for the next run. If the Chrome read failed, the panel says so in one line: <span class="new">"Couldn't use your Chrome logins: sign in here when a site asks."</span></p></section>
+
+<section class="state"><h2>5 · A step only you may do (a page that shows a secret)</h2><div class="scroll"><div class="win">
+  <div class="left">
+    <div class="bar"><span class="nav">‹</span><span class="nav">›</span><span class="nav">↻</span><div class="url"><span class="host">api.slack.com</span><span class="path">/apps/A000/general</span></div><span class="nav">✕</span></div>
+    <div class="grant">The agent works on: api.slack.com, app.slack.com · cookies: Chrome</div>
+    <div class="who owner"><span class="new">You are using the browser · hidden from Claude</span><span class="sp"></span><span class="btn pri">Give back to Claude</span></div>
+    <div class="page"><h3>App Credentials</h3><div class="bone s"></div><div class="secret">Client Secret<span></span><span class="btn">Show</span></div></div>
+  </div>
+  <div class="panel">
+    <div class="ph1">✦ Connect Slack<span class="sp"></span><span class="hpick">Claude ⌄</span><span class="x">✕</span></div>
+    <div class="mode">◍ Using the browser in Watchtower</div>
+    <p class="msg">Copy the <b>Client Secret</b> from the page on the left and paste it here.</p>
+    <div class="card"><div class="h">Client Secret</div><div class="d">It goes straight to Watchtower. Claude never sees it.</div><div class="field"></div><div class="acts" style="margin:0"><span class="btn pri">Send</span><span class="btn">Don't send</span></div></div>
+    <div class="grow"></div><div class="comp">Ask a question…</div>
+  </div>
+</div></div><p>While a secret card is open, <span class="new">the browser is yours and the assistant cannot read the page</span>, on the playbook's own site too. Today the card only asks you to close the page first and nothing enforces it. After <b>Send</b> or <b>Don't send</b> the page the secret was on is closed before the assistant gets the browser back.</p></section>
+
+<section class="state"><h2>6 · A site does not let this browser in</h2><div class="scroll"><div class="win">
+  <div class="left">
+    <div class="bar"><span class="nav">‹</span><span class="nav">›</span><span class="nav">↻</span><div class="url"><span class="host">console.cloud.google.com</span></div><span class="nav">✕</span></div>
+    <div class="grant">The agent works on: console.cloud.google.com</div>
+    <div class="who owner">You are using the browser · the agent waits<span class="sp"></span><span class="btn pri">Give back to Claude</span></div>
+    <div class="page"><div class="blocked"><b>Couldn't sign you in</b>This browser or app may not be secure.</div></div>
+  </div>
+  <div class="panel">
+    <div class="ph1">✦ Connect your Google project<span class="sp"></span><span class="hpick">Claude ⌄</span><span class="x">✕</span></div>
+    <div class="mode">◍ <span class="new">I'll tell you each step</span></div>
+    <p class="msg"><span class="new">Google didn't let Watchtower's browser sign in. I'll tell you each step instead: do them in your own browser.</span></p>
+    <p class="msg">1. Open <span class="tl">https://console.cloud.google.com/apis/credentials</span></p>
+    <div class="grow"></div><div class="comp">Ask a question…</div>
+  </div>
+</div></div><p>Google can refuse a sign-in in an app's browser; with your Chrome logins it usually never asks. When it does refuse, the run goes on in words, as it does today when the extension is lost. Links then open in your default browser.</p></section>
+
+<section class="state"><h2>7 · Words mode and by hand: unchanged</h2><p><b>Guide me in words</b> and <b>Set up by hand</b> work as today and open no browser. The states <i>thinking</i>, <i>waiting</i>, <i>failed</i>, <i>busy</i>, the confirm card and <i>done</i> keep today's look. When the run ends or is cancelled, the browser closes and the list returns.</p></section>
+</body>
+</html>

@@ -62,7 +62,7 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			// merged ideas (00273), ai_local_outage with ai_local_sent
 			// (00274), the sign-ins (00270) and the
 			// transcripts' prefix index (00269) go first, by hand; then the
-			// harness rebuilds (00262-00265), 00268, 00271, 00275 and 00276 go
+			// harness rebuilds (00262-00265), 00268, 00271, 00275, 00276 and 00277 go
 			// back by their own Down, so the reopen runs them over the
 			// installed triggers too.
 			for _, stmt := range []string{

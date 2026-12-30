@@ -37,6 +37,9 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// says so is shown.
     private(set) var closedURL: URL?
 
+    /// The page of an owner's step was closed, and the page that says so is shown.
+    private(set) var isAfterOwnersStep = false
+
     /// The address of the page that is there; nil before the first.
     private(set) var shown: URL?
 
@@ -119,6 +122,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         let url: URL
         /// Asked for a second time already.
         let isAgain: Bool
+        /// Asked for while only the agent may move the page.
+        let isAgents: Bool
         /// Nil until it is let through.
         var course: Course?
         var hasStarted = false
@@ -194,6 +199,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     private let endPageSelector: Selector
     /// The domains of the grant in force.
     private var domains: [String]?
+    /// What the views of that grant get.
+    private var inForce: (rules: WKContentRuleList, script: WKUserScript)?
     /// What `load` asks for, until WebKit does, and the page it is asked from.
     private var asked: (url: URL, page: URL?)?
     /// The last page WebKit asked for.
@@ -203,9 +210,12 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// The page asked for last, when it can be asked for again: a plain GET. A form that is
     /// sent, say, is not, for nobody asked for the same address without its content.
     private var repeatable: URL?
+    /// The owner's step stopped a page on its way. WebKit may still ask about a redirect
+    /// of it: refused, for the wheel is the owner's by then and the page is not his.
+    private var refusesRedirects = false
     /// The app's own page on its way, and the address it stands for.
     private var notice: (page: WKNavigation?, kind: Notice, url: URL)?
-    private enum Notice { case blocked, closed }
+    private enum Notice { case blocked, closed, afterStep }
     /// `endPage` runs: the end of the page's process is no crash.
     private var isEndingPage = false
     private var moves: NSKeyValueObservation?
@@ -240,13 +250,20 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             (frames, scriptRan) = ([], false)
             ends(.lost)
             scripts = (0, scripts.pages + 1)
-            view.configuration.userContentController.add(rules)
-            view.configuration.userContentController.addUserScript(script)
-            view.navigationDelegate = self
-            view.uiDelegate = self
-            moves = view.observe(\.url) { [weak self] view, _ in
-                MainActor.assumeIsolated { self?.didMove(to: view.url) }
-            }
+            inForce = (rules, script)
+            takeOver(view)
+        }
+    }
+
+    /// Puts the grant in force in `view`. Without one its own delegate goes on refusing.
+    private func takeOver(_ view: WKWebView) {
+        guard let inForce else { return }
+        view.configuration.userContentController.add(inForce.rules)
+        view.configuration.userContentController.addUserScript(inForce.script)
+        view.navigationDelegate = self
+        view.uiDelegate = self
+        moves = view.observe(\.url) { [weak self] view, _ in
+            MainActor.assumeIsolated { self?.didMove(to: view.url) }
         }
     }
 
@@ -290,6 +307,57 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         if let next { load(next) } else { showClosed(foreign, in: view) }
     }
 
+    /// The owner's step is about to begin; call it before he gets the wheel. A page that a
+    /// script of the agent's ran in gives way to an empty one. Otherwise the page stays,
+    /// and what the agent has on its way is stopped; what the owner has on its way goes on.
+    ///
+    /// Known gap: with the wheel already the owner's, a load that the page itself began
+    /// after a click of the agent's looks like one of the owner's, and goes on.
+    func startOwnersStep() {
+        guard let instance, instance.closed == nil else { return }
+        let view = instance.webView
+        let hasLoad = coming != nil || underWay != nil || loads.starting != nil
+        if scriptRan {
+            view.stopLoading()
+            endPage(of: view)
+            ends(.lost)
+            forgetPage()
+            // Not anew: the page could lead to another site by itself, with the owner's wheel.
+            if let blank = URL(string: "about:blank") { load(blank) }
+        } else if hasLoad, !ownerMayRoam || coming.map({ $0.isAgents && !$0.hasRival }) == true {
+            view.stopLoading()
+            ends(.lost)
+            (asked, underWay, repeatable, loads.starting) = (nil, nil, nil, nil)
+            refusesRedirects = true
+            ownerGestureAt = nil // Only a press since then is behind a page of his.
+        }
+    }
+
+    /// The owner's step in a sealed browser is over: whatever page is there ends before
+    /// this returns, with all that ran in it, and a text takes its place, in a fresh view:
+    /// ending a page leaves the history, which would lead a later page of the agent's back
+    /// to it. The cookies stay. False, and nothing happened, where this WebKit cannot end
+    /// a page.
+    func endOwnersStep() -> Bool {
+        guard canEndPage, let instance, instance.closed == nil else { return false }
+        let old = instance.webView
+        replacements += 1
+        old.stopLoading()
+        // Before a grant the instance listens itself, and would take this end for a crash.
+        old.navigationDelegate = nil
+        endPage(of: old)
+        instance.renewView { takeOver($0) }
+        let view = instance.webView
+        lastMain = nil
+        ends(.lost)
+        forgetPage()
+        isAfterOwnersStep = true
+        if let blank = URL(string: "about:blank") {
+            notice = (view.loadHTMLString(Self.afterStepPage(), baseURL: nil), .afterStep, blank)
+        }
+        return true
+    }
+
     /// Ends a page that came although it may not be shown.
     private func block(_ url: URL, in view: WKWebView) {
         view.stopLoading()
@@ -301,6 +369,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     private func forgetPage() {
         (asked, underWay, repeatable, notice) = (nil, nil, nil, nil)
         (shown, foreign, blockedURL, closedURL) = (nil, nil, nil, nil)
+        isAfterOwnersStep = false
     }
 
     /// What `restartPage` did.
@@ -380,7 +449,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     @discardableResult
     func load(_ url: URL) -> Int {
         loads.asked = (loads.asked.id + 1, .coming)
-        load(url, isAgain: false)
+        load(url, isAgain: false, isAgents: !ownerMayRoam)
         return loads.asked.id
     }
 
@@ -396,7 +465,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         instance?.webView.stopLoading()
     }
 
-    private func load(_ url: URL, isAgain: Bool) {
+    private func load(_ url: URL, isAgain: Bool, isAgents: Bool) {
         guard let instance, instance.closed == nil, domains != nil else { return }
         let view = instance.webView
         guard mayLoad(url, inMainFrame: true) else {
@@ -405,7 +474,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             return showBlocked(url, in: view)
         }
         let page = view.url
-        coming = view.load(URLRequest(url: url)).map { Coming(page: $0, url: url, isAgain: isAgain) }
+        coming = view.load(URLRequest(url: url)).map { Coming(page: $0, url: url, isAgain: isAgain, isAgents: isAgents) }
         // As WebKit spells it, which is how the delegate gets it.
         asked = (view.url ?? url, page)
         repeatable = asked?.url
@@ -449,11 +518,13 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             }
             return true
         }
-        let isRedirect = redirect(action) == .yes
-        // A download leaves the page as it is, and the load that may be on its way.
-        if action.shouldPerformDownload { return false }
+        let redirected = redirect(action)
+        let isRedirect = redirected == .yes
         // The view has the address `load` asked for already.
         let isAsked = !isWindow && asked?.url == url
+        // A download leaves the page as it is, and the load that may be on its way.
+        if action.shouldPerformDownload { return false }
+        if refusesRedirects, !isNew(action, redirected, isAsked: isAsked) { return false }
         let page = isAsked ? asked?.page : view.url
         if !isWindow {
             if isAsked { asked = nil }
@@ -474,9 +545,25 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         return false
     }
 
+    /// Whether `action` is no redirect of the load that the owner's step stopped. Where
+    /// WebKit does not tell, only what is surely the owner's is new: an address that `load`
+    /// asked for since, or a link, a form or the history with a press of his since behind
+    /// it. The type alone does not do: a redirect of a link the agent clicked says "link".
+    private func isNew(_ action: WKNavigationAction, _ redirected: Redirect, isAsked: Bool) -> Bool {
+        switch redirected {
+        case .yes: false
+        case .no: true
+        case .unknown:
+            // A window is no redirect, and opens on a press of the owner's alone.
+            isAsked || action.targetFrame == nil
+                || action.navigationType != .other && instance?.ownerJustPressed == true
+        }
+    }
+
     /// Writes down the page that WebKit may now load.
     private func letThrough(_ action: WKNavigationAction, _ url: URL, from page: URL?, isAsked: Bool, isRedirect: Bool) {
         loads.begun += 1
+        if !isRedirect { refusesRedirects = false }
         if isForeign(url) { foreignLoads += 1 }
         let course = Self.course(action, from: page)
         if course != .move { (underWay, repeatable) = (url, Self.isPlain(action.request) ? url : nil) }
@@ -537,25 +624,31 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         loads.blocked += 1
         ends(.lost)
         underWay = nil
-        (blockedURL, closedURL) = (url, nil)
+        (blockedURL, closedURL, isAfterOwnersStep) = (url, nil, false)
         notice = (view.loadHTMLString(Self.blockedPage(Self.name(url), because: reason(url)), baseURL: nil), .blocked, url)
     }
 
     private func showClosed(_ url: URL, in view: WKWebView) {
-        closedURL = url
-        notice = (view.loadHTMLString(Self.closedPage(Self.name(url), domains: domains ?? []), baseURL: nil), .closed, url)
+        (closedURL, isAfterOwnersStep) = (url, false)
+        let page = Self.closedPage(Self.name(url), domains: domains ?? [], agent: instance?.agentName)
+        notice = (view.loadHTMLString(page, baseURL: nil), .closed, url)
     }
 
     func reason(_ url: URL) -> String {
         guard isForeign(url) else { return Self.closedAddress }
-        return ownerMayRoam ? Self.cannotClose : Self.notAllowed
+        return ownerMayRoam ? Self.cannotClose(for: instance?.agentName) : Self.notAllowed
     }
 
     static let notAllowed = "This browser opens only the sites you allowed, and this one is not among them."
     static let closedAddress
         = "This browser opens public sites only: no addresses on this Mac or your network, no other ports."
-    static let cannotClose = "This macOS does not let Watchtower close pages of other sites, "
-        + "so this browser opens only the sites the agent works on."
+    static let cannotClose = cannotClose(for: nil)
+
+    /// `agent`: the name of who works in the browser; nil without one.
+    static func cannotClose(for agent: String?) -> String {
+        "This macOS does not let Watchtower close pages of other sites, "
+            + "so this browser opens only the sites \(agent ?? "the agent") works on."
+    }
 
     /// The host, with a port that is in the way; the scheme of an address without one.
     static func name(_ url: URL) -> String {
@@ -567,9 +660,13 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         page("blocked", ["host": host, "reason": reason]) ?? "<!doctype html><p>Blocked: \(escaped(host))</p>"
     }
 
-    static func closedPage(_ host: String, domains: [String]) -> String {
-        page("closed", ["host": host, "domains": domains.joined(separator: ", ")])
+    static func closedPage(_ host: String, domains: [String], agent: String? = nil) -> String {
+        page("closed", ["agent": agent ?? "The agent", "host": host, "domains": domains.joined(separator: ", ")])
             ?? "<!doctype html><p>This page is closed: \(escaped(host))</p>"
+    }
+
+    static func afterStepPage() -> String {
+        page("after-step", [:]) ?? "<!doctype html><p id=\"closed\">This page was closed after your step.</p>"
     }
 
     /// A page of the app's, with `values` put in as text.
@@ -656,6 +753,7 @@ extension BrowserBoundary: WKNavigationDelegate {
         if isForeign(shown) { foreign = shown } else if notice != nil || shown.map(Self.isWeb) == true { foreign = nil }
         blockedURL = notice?.kind == .blocked ? notice?.url : nil
         closedURL = notice?.kind == .closed ? notice?.url : nil
+        isAfterOwnersStep = notice?.kind == .afterStep
         if let shown, Self.isWeb(shown), !mayLoad(shown, inMainFrame: true) {
             // Let through while the owner had the wheel, and come after it returned; or no
             // longer to be opened though he has it.
@@ -668,7 +766,7 @@ extension BrowserBoundary: WKNavigationDelegate {
         // and tells nobody. One more try: a second drop is the end of it.
         guard coming.isOvertaken else { return }
         if coming.isAgain { return ends(.lost) }
-        load(coming.url, isAgain: true)
+        load(coming.url, isAgain: true, isAgents: coming.isAgents)
     }
 
     /// The address of the page that has just committed. `url` of the view is not it when

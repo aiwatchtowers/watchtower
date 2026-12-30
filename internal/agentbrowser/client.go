@@ -70,7 +70,7 @@ type Result struct {
 	TotalChars int      `json:"total_chars,omitempty"` // read, eval: of the whole result
 	NextOffset *int     `json:"next_offset,omitempty"` // read: where the next page starts
 	Path       string   `json:"path,omitempty"`        // a result or a screenshot in the grant's folder
-	State      string   `json:"state,omitempty"`       // login: pending, done or cancelled
+	State      string   `json:"state,omitempty"`       // login: pending, waiting (a connect run), done or cancelled
 	Ref        string   `json:"ref,omitempty"`         // login: "ask:N" or "action:N" while pending
 	Notes      []string `json:"notes,omitempty"`       // what the grant started without (F15)
 }
@@ -99,10 +99,29 @@ type Deps struct {
 	// SigninCard files a chat's sign-in; nil refuses one.
 	SigninCard SigninFiler
 
+	// ConnectToken is the secret of a connect run: the hello of a
+	// "connect:N" key carries it, nothing else does.
+	ConnectToken string
+	// LoginWait is how long one login of a connect key takes at most, the
+	// Desktop's own answers included; 0 looks at the sign-in once. The other
+	// keys never wait: their owner answers an ask or a card.
+	LoginWait time.Duration
+	// LoginClock waits between two looks at a connect key's sign-in; nil is
+	// a real timer. A test's fake clock fakes it, as RequestDeps.Clock.
+	LoginClock func(ctx context.Context, d time.Duration) error
+	// InlineOnly refuses a result that would be a file, and removes the file.
+	InlineOnly bool
+
 	// Test seams of the cookie import; nil is the real one.
 	keychain      Keychain
 	importChrome  func(ctx context.Context, k Keychain, domains []string) (StorageState, error)
 	importFirefox func(ctx context.Context, domains []string) (StorageState, error)
+
+	// Test seams of a connect key; nil is the real one.
+	hasChrome func() bool // a Chrome profile folder exists
+	// loginBudget is the context the commands of one login run on, which ends
+	// after d (context.WithTimeout).
+	loginBudget func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (d Deps) withDefaults() Deps {
@@ -114,6 +133,15 @@ func (d Deps) withDefaults() Deps {
 	}
 	if d.Logf == nil {
 		d.Logf = log.Printf
+	}
+	if d.hasChrome == nil {
+		d.hasChrome = ChromePresent
+	}
+	if d.LoginClock == nil {
+		d.LoginClock = waitTimer
+	}
+	if d.loginBudget == nil {
+		d.loginBudget = context.WithTimeout
 	}
 	return d
 }
@@ -150,24 +178,32 @@ type call struct {
 	deps                      Deps
 	key, verb                 string
 	sessionID, conversationID int64 // one of them
+	connectRun                int64 // instead of them: the run of a connect key
 	workbenchID               int64 // of the session
 	args                      VerbArgs
 	host                      string // the audit row's
 	dbPath                    string
 	client                    *browserwire.Client
 	installed                 int64 // the grant this call installed itself
+	signinOpen                bool  // a connect login: its sign-in was open at the last look
+	cut                       bool  // a connect login: LoginWait ended a command under way
 	dialogs                   []dialog
 }
 
-// Run runs verb for the caller key ("session:N" or "chat:N", ResolveKey):
-// the switch, the Desktop's browser instance, its grant (the first call
-// after the owner's answer also installs it), then the verb. One audit row
-// per call of a known verb. Every refusal is an *browserwire.Error; a
-// cancelled ctx returns its error.
+// Run runs verb for the caller key ("session:N" or "chat:N", ResolveKey, or
+// "connect:N", ConnectKey): the switch, the Desktop's browser instance, its
+// grant (the first call after the owner's answer also installs it), then the
+// verb. One audit row per call of a known verb, refused ones included; a
+// connect run's only once the Desktop has accepted its hello, whose token
+// alone says that the caller is the run. So a connect call says hello before
+// anything of it is checked, and one whose hello was not accepted (no
+// Desktop, an ended run, a wrong token) writes nothing, whatever its
+// arguments. Every refusal is an *browserwire.Error; a cancelled ctx returns
+// its error.
 func Run(ctx context.Context, deps Deps, key, verb string, args VerbArgs) (Result, error) {
 	c := &call{deps: deps.withDefaults(), key: key, verb: verb, args: args}
 	var err error
-	if c.sessionID, c.conversationID, err = parseKey(key); err != nil {
+	if c.sessionID, c.conversationID, c.connectRun, err = parseKey(key); err != nil {
 		return Result{}, err
 	}
 	run, ok := map[string]func(context.Context, db.BrowserGrant) (Result, error){
@@ -181,7 +217,9 @@ func Run(ctx context.Context, deps Deps, key, verb string, args VerbArgs) (Resul
 		defer func() { _ = c.client.Close() }()
 	}
 	if err != nil {
-		c.auditRefusal(ctx, g.AskID, err)
+		if c.connectRun == 0 || c.client != nil { // non-nil: the hello was accepted
+			c.auditRefusal(ctx, g.AskID, err)
+		}
 		return Result{}, err
 	}
 	row, err := c.startAudit(ctx, g.AskID)
@@ -197,8 +235,14 @@ func Run(ctx context.Context, deps Deps, key, verb string, args VerbArgs) (Resul
 }
 
 // reach is everything before the grant is used: the arguments, the switch,
-// the connection, and the grant of the Desktop's current instance.
+// the connection, and the grant of the Desktop's current instance. The hello
+// of a connect key comes before them all (Run).
 func (c *call) reach(ctx context.Context) (db.BrowserGrant, error) {
+	if c.connectRun > 0 {
+		if err := c.dial(ctx); err != nil {
+			return db.BrowserGrant{}, err
+		}
+	}
 	if err := c.check(); err != nil {
 		return db.BrowserGrant{}, err
 	}
@@ -225,24 +269,47 @@ func (c *call) connect(ctx context.Context) (instance string, err error) {
 // connectFor is connect with cmd naming the instance: ensure, or status,
 // which opens none and answers "" when there is none.
 func (c *call) connectFor(ctx context.Context, cmd string) (instance string, err error) {
-	if c.dbPath, err = chatdir.DatabaseFile(c.deps.DB); err != nil {
-		return "", failed("the workspace's folder could not be read: %v", err)
-	}
-	c.client, err = c.deps.Dial(ctx, browserwire.SocketPath(c.dbPath),
-		browserwire.Hello{Cwd: c.deps.Cwd, Key: c.key, PID: c.deps.PID, V: browserwire.Version})
-	if err != nil {
-		c.client = nil
-		return "", err
+	if c.client == nil {
+		if err := c.dial(ctx); err != nil {
+			return "", err
+		}
 	}
 	var in struct {
 		InstanceID string `json:"instance_id"`
 	}
 	err = c.client.Call(ctx, cmd, nil, &in)
-	return in.InstanceID, err
+	return in.InstanceID, c.connectRefusal(err)
 }
 
-// check reads the verb's arguments; what it finds wrong reaches no browser.
+// dial opens c.client, whose hello the Desktop has accepted; after an error
+// it stays nil.
+func (c *call) dial(ctx context.Context) (err error) {
+	if c.dbPath, err = chatdir.DatabaseFile(c.deps.DB); err != nil {
+		return failed("the workspace's folder could not be read: %v", err)
+	}
+	cl, err := c.deps.Dial(ctx, browserwire.SocketPath(c.dbPath), c.hello())
+	if err != nil {
+		return err
+	}
+	c.client = cl
+	return nil
+}
+
+// hello is the caller's. Only a connect key's carries the token.
+func (c *call) hello() browserwire.Hello {
+	h := browserwire.Hello{Cwd: c.deps.Cwd, Key: c.key, PID: c.deps.PID, V: browserwire.Version}
+	if c.connectRun > 0 {
+		h.Token = c.deps.ConnectToken
+	}
+	return h
+}
+
+// check reads the verb and its arguments; what it finds wrong reaches no
+// browser.
 func (c *call) check() error {
+	if c.connectRun > 0 && (c.verb == VerbEval || c.verb == VerbScreenshot) {
+		return badArgs("this connection's browser has no %s", c.verb)
+	}
 	a := &c.args
 	switch c.verb {
 	case VerbOpen:
@@ -263,9 +330,9 @@ func (c *call) check() error {
 		case !slices.Contains(ReadModes, a.Mode):
 			return badArgs("unknown read mode %q: one of %s", a.Mode, strings.Join(ReadModes, ", "))
 		case a.Offset < 0:
-			return badArgs("--offset must not be negative")
+			return badArgs("%s must not be negative", c.flag("offset"))
 		case a.MaxChars < 0:
-			return badArgs("--max-chars must be positive")
+			return badArgs("%s must be positive", c.flag("max-chars"))
 		}
 	case VerbAct:
 		switch {
@@ -294,8 +361,12 @@ func (c *call) check() error {
 
 // switchOn refuses a call whose one switch is off (spec §11): a session's
 // workbench, or what db.ChatSwitchFor decides for a chat. One that cannot be
-// read is off.
+// read is off. A connect run has none: the owner's Start is its switch, and
+// the Desktop's run list says whether it is still on.
 func (c *call) switchOn(ctx context.Context) error {
+	if c.connectRun > 0 {
+		return nil
+	}
 	on, err := c.switchState(ctx)
 	if err != nil {
 		c.deps.Logf("agentbrowser: reading the switch of %s failed (%s)", c.key, errKind(err))
@@ -388,6 +459,9 @@ func isGranted(g db.BrowserGrant) bool { return g.GrantedAt != "" }
 // whyNone says why the caller has no live grant for the browser named
 // instance.
 func (c *call) whyNone(ctx context.Context, instance string) error {
+	if c.connectRun > 0 {
+		return noGrant(msgOwnSites)
+	}
 	last, ok, err := c.deps.DB.LatestBrowserGrant(ctx, c.key)
 	switch {
 	case err != nil:
@@ -481,9 +555,11 @@ func (c *call) decide(ctx context.Context, g db.BrowserGrant) (_ db.BrowserGrant
 		return g, nil, failed("the owner's decision could not be stored; try again")
 	}
 	if won {
-		if notes, err = c.install(ctx, g.ID, dec); err != nil {
+		out, err := c.install(ctx, g.ID, dec)
+		if err != nil {
 			return g, nil, err
 		}
+		notes = out.Notes
 	}
 	g, err = c.stillGranted(ctx, g)
 	return g, notes, err
@@ -545,7 +621,9 @@ func (c *call) ownersAnswer(ctx context.Context, g db.BrowserGrant) (decision, e
 var installWindow = keychainDeadline + browserwire.Budget(browserwire.CmdInstallGrant) + 5*time.Second
 
 // installAgain installs g, decided by a call that never did. Inside
-// installWindow that call may still be at it, so this one says to wait.
+// installWindow that call may still be at it, so this one says to wait. The
+// grant of a connect run is installed by GrantConnect alone, so an agent's
+// call never reads the owner's Chrome.
 func (c *call) installAgain(ctx context.Context, g db.BrowserGrant) ([]string, error) {
 	g, err := c.stillGranted(ctx, g) // ended meanwhile: nothing to wait for
 	if err != nil {
@@ -556,7 +634,11 @@ func (c *call) installAgain(ctx context.Context, g db.BrowserGrant) ([]string, e
 			return nil, noGrant(msgSettingUp)
 		}
 	}
-	return c.install(ctx, g.ID, decision{domains: g.GrantedDomains, cookies: cookieSourceOf(g.CookieSource)})
+	if c.connectRun > 0 {
+		return nil, noGrant(msgOwnSites)
+	}
+	out, err := c.install(ctx, g.ID, decision{domains: g.GrantedDomains, cookies: cookieSourceOf(g.CookieSource)})
+	return out.Notes, err
 }
 
 func isSettingUp(err error) bool {
@@ -564,29 +646,38 @@ func isSettingUp(err error) bool {
 	return errors.As(err, &we) && we.Message == msgSettingUp
 }
 
+// InstallOutcome is what an installed grant starts without.
+type InstallOutcome struct {
+	Notes          []string // each part that is missing, in words for the caller
+	ChromeFailed   bool     // Chrome was to be read and could not be
+	CookiesDropped int      // the cookies, all of them, too large for one message
+}
+
 // install hands the Desktop grant id and its starting cookies; the domains
-// it reads from the row itself. The notes name what the grant starts
-// without.
-func (c *call) install(ctx context.Context, id int64, dec decision) ([]string, error) {
-	st, _, notes := c.deps.cookieReader().grantState(ctx, dec)
+// it reads from the row itself.
+func (c *call) install(ctx context.Context, id int64, dec decision) (InstallOutcome, error) {
+	st, _, notes, importFailed := c.deps.cookieReader().grantState(ctx, dec)
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return InstallOutcome{}, err
 	}
+	out := InstallOutcome{ChromeFailed: importFailed && dec.cookies == cookiesChrome}
 	if size, fit := cookiesFit(st.Cookies); !fit {
 		c.deps.Logf("agentbrowser: grant #%d: %d cookies (%d bytes) do not fit one message", id, len(st.Cookies), size)
+		out.CookiesDropped = len(st.Cookies)
 		st.Cookies = []Cookie{}
 		notes = append(notes, "The cookies are too large to hand to the browser; it starts without them.")
 	}
+	out.Notes = notes
 	err := c.client.Call(ctx, browserwire.CmdInstallGrant, struct {
 		Cookies []Cookie `json:"cookies"`
 		GrantID int64    `json:"grant_id"`
 	}{st.Cookies, id}, nil)
 	if err != nil {
-		return nil, err
+		return InstallOutcome{}, err
 	}
 	c.installed = id
 	c.deps.Logf("agentbrowser: grant #%d installed with %d cookies", id, len(st.Cookies))
-	return notes, nil
+	return out, nil
 }
 
 // cookiesFit reports whether one install_grant can carry cookies, and their
@@ -654,7 +745,7 @@ func (p place) String() string {
 
 func (c *call) open(ctx context.Context, g db.BrowserGrant) (Result, error) {
 	if !urlAllowed(c.args.URL, g.GrantedDomains) {
-		return Result{}, outside(shownHost(c.args.URL), g)
+		return Result{}, c.outside(shownHost(c.args.URL), g)
 	}
 	var p place
 	err := c.replyInto(ctx, g, browserwire.CmdOpen, struct {
@@ -663,7 +754,11 @@ func (c *call) open(ctx context.Context, g db.BrowserGrant) (Result, error) {
 	return Result{Text: p.String()}, err
 }
 
-func outside(host string, g db.BrowserGrant) error {
+func (c *call) outside(host string, g db.BrowserGrant) error {
+	if c.connectRun > 0 {
+		return &browserwire.Error{Code: browserwire.CodeOutsideGrant, Message: fmt.Sprintf(
+			"%s is not one of them: %s (%s, on the default ports)", host, msgOwnSites, strings.Join(g.GrantedDomains, ", "))}
+	}
 	return &browserwire.Error{Code: browserwire.CodeOutsideGrant, Message: fmt.Sprintf(
 		"%s is outside the domains the owner granted (%s, on the default ports); call browser_request to ask for it",
 		host, strings.Join(g.GrantedDomains, ", "))}
@@ -685,11 +780,11 @@ func (c *call) read(ctx context.Context, g db.BrowserGrant) (Result, error) {
 		return Result{}, err
 	}
 	if file.Path != "" {
-		return fileResult(file)
+		return c.fileResult(file)
 	}
 	res := Result{Text: wrapPage(newNonce(), out.Text), TotalChars: out.TotalChars, NextOffset: out.NextOffset}
 	if out.NextOffset != nil {
-		res.Text += fmt.Sprintf("\n%d chars in all; the rest starts at --offset %d", out.TotalChars, *out.NextOffset)
+		res.Text += fmt.Sprintf("\n%d chars in all; the rest starts at %s %d", out.TotalChars, c.flag("offset"), *out.NextOffset)
 	}
 	return res, nil
 }
@@ -732,11 +827,14 @@ func (c *call) eval(ctx context.Context, g db.BrowserGrant) (Result, error) {
 		return Result{}, err
 	}
 	if file.Path != "" {
-		return fileResult(file)
+		return c.fileResult(file)
 	}
 	total := utf8.RuneCountInString(out.JSON)
 	if total <= inlineLimit {
 		return Result{Text: wrapPage(newNonce(), out.JSON), TotalChars: total}, nil
+	}
+	if c.deps.InlineOnly {
+		return Result{}, failed(msgTooLarge)
 	}
 	path, err := c.writeOutput(ctx, g, out.JSON)
 	if err != nil {
@@ -749,6 +847,9 @@ func (c *call) screenshot(ctx context.Context, g db.BrowserGrant) (Result, error
 	out, err := c.reply(ctx, g, browserwire.CmdScreenshot, nil, &struct{}{})
 	if err == nil && out.Path == "" {
 		err = failed("Watchtower named no file for the screenshot")
+	}
+	if err == nil && c.deps.InlineOnly {
+		err = c.tooLarge(out)
 	}
 	if err != nil {
 		return Result{}, err
@@ -780,8 +881,20 @@ func fileText(path string, size int64, first string) string {
 		path, size, utf8.RuneCountInString(first), wrapPage(newNonce(), first))
 }
 
+// tooLarge removes the file out names, from reply, and refuses the result.
+// The grant's folder stays: the Desktop makes it only in install_grant.
+func (c *call) tooLarge(out output) error {
+	if err := os.Remove(out.Path); err != nil {
+		c.deps.Logf("agentbrowser: removing a result file of %s failed (%s)", c.key, errKind(err))
+	}
+	return failed(msgTooLarge)
+}
+
 // fileResult is a result the Desktop wrote to a file, from reply.
-func fileResult(out output) (Result, error) {
+func (c *call) fileResult(out output) (Result, error) {
+	if c.deps.InlineOnly {
+		return Result{}, c.tooLarge(out)
+	}
 	data, size, err := readChildFile(out.Path, int64(inlineLimit*utf8.UTFMax))
 	if err != nil {
 		return Result{}, failed("Watchtower's result file could not be read: %v", err)

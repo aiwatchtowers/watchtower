@@ -23,6 +23,8 @@ final class ConnectAssistantWiring {
     /// One session per service; their drivers live as long as the app state.
     @ObservationIgnored lazy var center = ConnectAssistantCenter { [weak self] in self?.app?.makeConnectSession($0) }
     @ObservationIgnored var drivers: [String: any ConnectServiceDriving] = [:]
+    /// The browsers' panels, the same as beside a session; tests pass their own.
+    @ObservationIgnored var browserPanels = AgentBrowserHome.panels
     @ObservationIgnored private weak var app: AppState?
 
     init(app: AppState) {
@@ -63,6 +65,16 @@ extension AppState {
     var connectAssistantPanelSession: ConnectAssistantSession? {
         _ = connectAssistant.generation
         return connectAssistantService.flatMap(connectAssistants.loaded)
+    }
+
+    /// The browser of the panel's run: while the run is live, and after a site
+    /// refused the sign-in until the owner closes it. nil in words.
+    var connectBrowserPanel: BrowserPanelModel? {
+        guard let session = connectAssistantPanelSession else { return nil }
+        switch session.browser {
+        case .none: return nil
+        case .live(let run), .refused(let run, _): return connectAssistant.browserPanels.model(for: .connect(run))
+        }
     }
 
     /// Drops a service's session (closing it) and tells the panel.
@@ -157,8 +169,7 @@ extension AppState {
         return connectAssistants.session(for: service)
     }
 
-    /// The panel's Start, Guide me in words, Retry, Check again and Continue
-    /// without the browser: a run (or its probe) starts only on
+    /// The panel's Start, Guide me in words and Retry: a run starts only on
     /// a harness the current offer still holds. A session whose harness was
     /// taken away (the policy, the CLI gone) is made again and shows its
     /// empty state on the current initial harness; with none offered the
@@ -175,8 +186,6 @@ extension AppState {
         case .start: cached.start()
         case .guideInWords: cached.guideInWords()
         case .retry: cached.retry()
-        case .checkBrowser: cached.checkBrowser()
-        case .continueWithoutBrowser: cached.continueWithoutBrowser()
         case .setUpByHand, .openIt, .cancel: break
         }
     }
@@ -229,7 +238,7 @@ extension AppState {
     /// not after it failed, ended in another window's favour or finished.
     static func runUnderWay(_ state: ConnectAssistantState) -> Bool {
         switch state {
-        case .thinking, .listening, .waiting, .secret, .confirm, .browserMissing: true
+        case .thinking, .listening, .waiting, .secret, .confirm: true
         case .empty, .failed, .busy, .done: false
         }
     }
@@ -294,7 +303,7 @@ extension AppState {
         return ConnectAssistantSession(
             service: service, displayName: Self.connectServiceName(service), harnesses: offered.harnesses,
             initial: initial, driver: driver, aiService: WatchtowerAIService(),
-            probe: ConnectBrowserProbe(aiService: WatchtowerAIService()), gate: embeddedChatCenter.gate)
+            browsers: AgentBrowserConnectRuns.shared, gate: embeddedChatCenter.gate)
     }
 
     /// One driver per service for the life of this state: a flow a run
