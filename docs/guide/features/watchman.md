@@ -110,15 +110,15 @@ Per project, a design, spec or plan review goes to you (your asks) or Watchman: 
 
 ### Get progress reports
 <!-- learn
-id: watchman-first-report
+id: watchman-report-half-hour
 title: Get a progress report from Watchman
 text: Get a **Progress report** about 5 minutes after you hand over a new goal, then every 30 minutes if something changed.
 area: development
 level: power
 kind: feature
-since: 0.37.1
-replaces: [watchman-progress-report]
-changed: The first report now comes about 5 minutes after a goal's hand-over.
+since: next
+replaces: [watchman-first-report]
+changed: Reports now come every 30 minutes, when something changed, not every two hours.
 -->
 
 A handed-over session's Watchman view (iPhone: session screen) reports what moved, what is stuck, what Watchman did. With reports on, the first comes 5 min after a goal's hand-over, or sooner when the session stops: Watchman may rewrite the goal and **Done when** once, showing old and new; ask in the chat to restore. Then every 30 min if something changed; set 15 min to 6 h, or off, under **Progress report** in **Project Setup…** or `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A later change to the goal or instruction is a card you approve. If it needs you, it asks; your answer speeds the next. Away, your phone alerts you ([iPhone alerts](iphone-alerts.md)). They stop at a reached goal or Take back.
