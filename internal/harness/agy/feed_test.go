@@ -668,3 +668,18 @@ func TestAgyOwnerText(t *testing.T) {
 	_, err := adapter{}.Transcript(sessionagent.Row{SessionID: parentID, TranscriptPath: moved}).OwnerText(10)
 	assert.ErrorIs(t, err, terminal.ErrNoTranscript)
 }
+
+// A main-thread read opens the parent's transcript only: a child named by a
+// message alone is not looked up in its own file, which here cannot be opened.
+func TestAgyFeedMainReadOpensNoChild(t *testing.T) {
+	brain, path := brainWith(t)
+	require.NoError(t, os.WriteFile(path, []byte(messageLine(kidID, "pear")), 0o600))
+	child := filepath.Join(brain, kidID, ".system_generated", "logs", "transcript_full.jsonl")
+	require.NoError(t, os.Chmod(child, 0))
+	full := readFeed(t, convAt(path), nil)
+	require.True(t, full.Partial, "the full read opens it")
+
+	entries, err := sessionfeed.ReadMain(context.Background(), convAt(path))
+	require.NoError(t, err)
+	assert.Equal(t, []shown{{"event", "Message from another agent", "pear"}}, shownIn(entries))
+}

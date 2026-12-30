@@ -154,7 +154,9 @@ func readChat(ctx context.Context, c sessionfeed.Conversation, f io.ReaderAt, si
 	}
 	m := newMapper(c.AgentSessionID)
 	m.told, m.lost, m.tail = from.format, from.lost, tail
-	m.started = func(child string) (time.Time, bool, error) { return startedBy(c, child) }
+	if !c.MainOnly { // it opens the child's transcript
+		m.started = func(child string) (time.Time, bool, error) { return startedBy(c, child) }
+	}
 	if from.off > 0 {
 		m.earlier = func() (*mapper, error) {
 			e := newMapper(c.AgentSessionID)

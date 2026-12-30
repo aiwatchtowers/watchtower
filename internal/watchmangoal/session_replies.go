@@ -32,8 +32,11 @@ const (
 	maxReplies     = 5
 	maxReplyRunes  = 2000 // one reply of session_replies
 	lastReplyRunes = 300  // last_reply
-	// RepliesFor is the limit of all the reads of one turn, digest or call:
-	// after it none starts and a late result is dropped. A reader that ignores
+	// RepliesFor is the limit the reads of one group share: after it none
+	// starts and a late result is dropped. The groups, each with its own limit:
+	// the last_reply reads of one turn, those of one digest, the start turn's
+	// session_reply reads (every conversation of each asked session), and one
+	// call of session_replies. So a start turn has two. A reader that ignores
 	// its ctx is not interrupted, so the wait itself can be longer.
 	RepliesFor = 5 * time.Second
 )
@@ -79,7 +82,7 @@ func LastReplies(ctx context.Context, read RepliesFunc, sessions []int64, within
 	reads, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
 	for _, id := range sessions {
-		all, err := readReplies(reads, read, id)
+		all, err := readWithin(reads, func(ctx context.Context) ([]Reply, error) { return read(ctx, id) })
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
@@ -97,18 +100,19 @@ func LastReplies(ctx context.Context, read RepliesFunc, sessions []int64, within
 	return last, unread, ctx.Err()
 }
 
-// readReplies is one read under a limit: none starts after its end, and one
+// readWithin is one read under ctx's limit: none starts after its end, and one
 // that ends later is that error, whatever it brings. Its text may name a file:
 // log its class only (FILES-01).
-func readReplies(ctx context.Context, read RepliesFunc, session int64) ([]Reply, error) {
+func readWithin[T any](ctx context.Context, read func(context.Context) (T, error)) (T, error) {
+	var none T
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return none, ctx.Err()
 	}
-	all, err := read(ctx, session)
+	got, err := read(ctx)
 	if err = cmp.Or(ctx.Err(), err); err != nil {
-		return nil, err
+		return none, err
 	}
-	return all, nil
+	return got, nil
 }
 
 // addLastReplies fills last_reply of the block's sessions, after the snapshot.
@@ -205,7 +209,7 @@ func ReadTools(deps ChatDeps) []*tools.Tool {
 			if deps.Replies != nil {
 				reads, cancel := context.WithTimeout(ctx, RepliesFor)
 				defer cancel()
-				all, err := readReplies(reads, deps.Replies, in.SessionID)
+				all, err := readWithin(reads, func(ctx context.Context) ([]Reply, error) { return deps.Replies(ctx, in.SessionID) })
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}

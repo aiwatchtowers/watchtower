@@ -159,12 +159,15 @@ func sessionReplyList(database *db.DB) watchmangoal.RepliesFunc {
 // sessionReplies is what the session's agent wrote after a moment, in every
 // conversation of the session, for the start turn
 // (watchmangoal.SessionReplyText): an answer given before a restart counts.
+// Oldest first by time: the ledger is in order of first use, so after a resume
+// of an older conversation its order is not the order of what was said.
 func sessionReplies(database *db.DB) func(context.Context, int64, time.Time) (string, error) {
 	return func(ctx context.Context, sessionID int64, since time.Time) (string, error) {
 		all, err := agentReplies(ctx, database, sessionID, false)
 		if err != nil {
 			return "", err
 		}
+		slices.SortStableFunc(all, func(a, b watchmangoal.Reply) int { return a.At.Compare(b.At) })
 		var texts []string
 		for _, r := range all {
 			if r.At.After(since) {

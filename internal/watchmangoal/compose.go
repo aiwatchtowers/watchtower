@@ -124,6 +124,9 @@ type goalData struct {
 	// SessionReply is the end of what the goal's sessions wrote since they read
 	// the hand-over, in the start turn only (startTurn).
 	SessionReply string `json:"session_reply,omitempty"`
+	// SessionReplyUnread are the asked sessions whose text was not read: it
+	// failed or did not end in time. Whether they answered is not known.
+	SessionReplyUnread []int64 `json:"session_reply_unread,omitempty"`
 	// Plan is the tasks of the plan files the goal's targets name, in the
 	// start turn only (goalPlan).
 	Plan *planData `json:"plan,omitempty"`
@@ -262,13 +265,12 @@ func ComposeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 	if err != nil {
 		return "", "", 0, db.ChatAnchor{}, ErrNotAGoalChat
 	}
-	starting, reply, err := startTurn(ctx, d, goal, logf)
+	starting, start, err := startTurn(ctx, d, goal, logf)
 	if err != nil {
 		return "", "", 0, db.ChatAnchor{}, err
 	}
-	var plan *planData
 	if starting {
-		if plan, err = goalPlan(ctx, d, goal, logf); err != nil {
+		if start.plan, err = goalPlan(ctx, d, goal, logf); err != nil {
 			return "", "", 0, db.ChatAnchor{}, err
 		}
 	}
@@ -276,7 +278,7 @@ func ComposeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 	if withTools {
 		rules, startRules = checkinToolRules, StartTurnRules
 	}
-	if system, prompt, workbench, anchor, err = composeTurn(ctx, d, conv, turnID, db.CheckinTriggerText, trigger, false, rules, false, startData{reply, plan},
+	if system, prompt, workbench, anchor, err = composeTurn(ctx, d, conv, turnID, db.CheckinTriggerText, trigger, false, rules, false, start,
 		time.Now(), activity, live, logf); err != nil || !starting {
 		return system, prompt, workbench, anchor, err
 	}
@@ -336,7 +338,7 @@ func composeTurn(ctx context.Context, d *db.DB, conv int64, turnID, text string,
 	if ctx.Err() != nil {
 		return "", "", 0, db.ChatAnchor{}, ctx.Err()
 	}
-	data.SessionReply, data.Plan = start.reply, start.plan
+	data.SessionReply, data.SessionReplyUnread, data.Plan = start.reply, start.unread, start.plan
 	data.SessionTree, data.SessionTreeNote = renderTree(data.tree, running, liveErr, now)
 	body, err := json.Marshal(data)
 	if err != nil {

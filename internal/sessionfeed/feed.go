@@ -37,6 +37,9 @@ type Conversation struct {
 	// FollowUp tells a PulledFeed that the caller has shown entries of this
 	// chat that the last answer lacked (BuildTailContext).
 	FollowUp bool
+	// MainOnly tells a PulledFeed that no sub-agent's transcript may be
+	// opened, also not to learn whose it is (ReadMain).
+	MainOnly bool
 }
 
 // Rollout reports that c is read with a harness module's rollout dialect
@@ -471,6 +474,12 @@ func parseFile(ctx context.Context, c Conversation, start int64) (*Result, error
 	return Parse(ctxReader{ctx, f}, start, c.AgentSessionID)
 }
 
+// The Unknown keys of a compressed rollout that gave no entries.
+const (
+	unreadZstd   = "<zstd>"
+	tooLargeZstd = "<zstd-too-large>"
+)
+
 // parseCodexFile parses a rollout, plain or zstd-compressed, from byte offset
 // start. A compressed rollout's offsets count decompressed bytes; one that
 // does not decode yields no entries and is counted under Unknown "<zstd>",
@@ -510,9 +519,9 @@ func parseCodexFile(ctx context.Context, c Conversation, start int64) (*Result, 
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	key := "<zstd>"
+	key := unreadZstd
 	if errors.Is(err, rollout.ErrTooLarge) {
-		key = "<zstd-too-large>"
+		key = tooLargeZstd
 	}
 	return &Result{Offset: start, Unknown: map[string]int{key: 1}}, nil
 }

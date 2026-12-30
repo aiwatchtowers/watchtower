@@ -3,14 +3,18 @@ package sessionfeed
 import (
 	"bytes"
 	"context"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/rollout"
 )
 
 // endsAfter is a ctx that ends once its error was asked for n times.
@@ -71,4 +75,39 @@ func TestReadConversation_EndsWithItsCtx(t *testing.T) {
 			require.ErrorIs(t, err, context.DeadlineExceeded, "half-way")
 		})
 	}
+}
+
+// A compressed rollout that cannot be read is an error, never a conversation
+// with nothing in it; the feed still counts it.
+func TestReadMain_UnreadableCompressedRollout(t *testing.T) {
+	broken := codexRolloutFile(t, []byte("\x28\xb5\x2f\xfdnot a frame"))
+	huge := codexRolloutFile(t, nil)
+	f, err := os.Create(huge.Path)
+	require.NoError(t, err)
+	enc, err := zstd.NewWriter(f)
+	require.NoError(t, err)
+	_, err = io.CopyN(enc, zeros{}, rollout.MaxDecompressed+1)
+	require.NoError(t, err)
+	require.NoError(t, enc.Close())
+	require.NoError(t, f.Close())
+
+	_, err = ReadMain(context.Background(), broken)
+	require.ErrorIs(t, err, errCompressed)
+	assert.NotContains(t, err.Error(), filepath.Base(broken.Path))
+	_, err = ReadMain(context.Background(), huge)
+	require.ErrorIs(t, err, rollout.ErrTooLarge)
+
+	whole := codexRolloutFile(t, readFixture(t, "mixed.jsonl"))
+	compressInPlace(t, whole.Path)
+	entries, err := ReadMain(context.Background(), whole)
+	require.NoError(t, err)
+	assert.NotEmpty(t, entries)
+}
+
+// zeros is an endless run of zero bytes.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }

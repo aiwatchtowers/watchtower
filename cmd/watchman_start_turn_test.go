@@ -507,6 +507,21 @@ func TestStartTurn_ReplyBeforeARestart(t *testing.T) {
 	assert.Equal(t, "Done means the export ships.\n\nLeft: the CSV import.", read(), "a start whose conversation is not known yet")
 }
 
+// The ledger is in order of first use: after a resume of the older conversation
+// its newer answer still comes last, as the start turn keeps the end.
+func TestStartTurn_ReplyAfterAResumeComesLast(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	said := func(id, at, text string) string {
+		return jsonRec(map[string]any{"type": "assistant", "uuid": id, "timestamp": at,
+			"message": map[string]any{"id": "m-" + id, "role": "assistant", "content": []map[string]any{{"type": "text", "text": text}}}})
+	}
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), said("a1", "2026-10-01T10:01:00Z", "first"), said("a3", "2026-10-01T10:03:00Z", "newest"))
+	fx.transcript(t, "conv-2", feedUser("u2", "go on"), said("a2", "2026-10-01T10:02:00Z", "second"))
+	got, err := sessionReplies(fx.database)(context.Background(), fx.session, time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	assert.Equal(t, "first\n\nsecond\n\nnewest", got)
+}
+
 // A transcript whose last record is cut mid-write gives the whole records.
 func TestSessionReplies_TranscriptCutMidWrite(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1")

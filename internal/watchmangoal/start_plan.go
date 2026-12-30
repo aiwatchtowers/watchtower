@@ -37,8 +37,9 @@ const (
 
 // startData is what only the start turn's data holds.
 type startData struct {
-	reply string
-	plan  *planData
+	reply  string
+	unread []int64 // the asked sessions whose text was not read
+	plan   *planData
 }
 
 // planData is the plans that the targets of a goal name. Note says why there is none.

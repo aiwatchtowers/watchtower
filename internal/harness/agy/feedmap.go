@@ -343,7 +343,7 @@ type mapper struct {
 	// refsOnly: only calls and subagents are kept, no entries.
 	refsOnly bool
 	// started tells from a subagent's own transcript that this conversation
-	// started it, and when. nil in a subagent's chat.
+	// started it, and when. nil in a subagent's chat and in a main-only read.
 	started func(child string) (at time.Time, ok bool, err error)
 }
 
