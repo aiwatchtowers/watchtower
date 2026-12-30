@@ -58,6 +58,7 @@ struct ActionStripView: View {
                     onOpenConnections: { appState.openConnections() },
                     ownerKnown: appState.owner.isKnown,
                     learnedRulesDB: appState.databaseManager?.dbPool,
+                    inboxRulesTower: appState.inboxSetup.rulesTower,
                     profile: appState.secretaryProfileViewModel,
                     tracks: appState.tracksViewModel,
                     trackControls: appState.customTrackControls,
@@ -251,6 +252,8 @@ struct ActionStripActionsView: View {
     var ownerKnown = true
     /// Learned Rules' database and Assistant Profile's view model (the ⋯ menu).
     var learnedRulesDB: DatabasePool?
+    /// Learned Rules' Inbox section (`InboxSetupCenter.rulesTower`); nil draws none.
+    var inboxRulesTower: (any InboxSetupTower)?
     var profile: SecretaryProfileViewModel?
     /// The track card's view model and a custom track's controls.
     var tracks: TracksViewModel?
@@ -928,7 +931,7 @@ struct ActionStripActionsView: View {
 
     private func auxPane(_ pane: InboxAuxPane) -> some View {
         InboxAuxPaneView(pane: pane, cheatSheet: cheatSheet, learnedRulesDB: learnedRulesDB,
-                         profile: profile) { aux = nil }
+                         inboxRulesTower: inboxRulesTower, setup: setup, profile: profile) { aux = nil }
     }
 
     /// The reaction cheat sheet with the feature's enable/status line.
