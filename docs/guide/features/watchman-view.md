@@ -40,7 +40,18 @@ It sees the goal's sessions, including sub-sessions and finished ones, and can *
 On the iPhone the chat needs the phone's grants. Messaging, stopping, closing a session and sending the agent a line need typing. Starting or restarting needs starting sessions and typing. Answering a question, and changing the goal or the instruction, need permissions. Without the grant that step is refused.
 
 ### Decisions in the chat
+<!-- learn
+id: watchman-view-live-log
+title: Follow the work in the goal chat
+text: After a hand-over the Watchman chat logs commands, task statuses and sessions that finish, fail or wait for you.
+area: development
+level: power
+kind: feature
+since: 0.37.1
+-->
 Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. Press **OK** and the line reads **✓ OK'd** at once. The line under the chat says what the agent is doing now.
+
+The chat also logs the work about once a minute: how many commands Watchman checked and what it refused, each task's status change, and each session that finished, failed or has waited for a few minutes.
 
 ### The side panel
 - **Goal**, with its target's link. Under it are two bars, and a press on either opens Progress. The first has one step per criterion: green met, red not met, grey open. The second has all tasks, coloured by stage, with the counts below: merged, in review, coding, needs you, waiting and planned.

@@ -71,6 +71,15 @@ since: 0.31.0
 replaces: [watchman-hand-over-instruction, watchman-hand-over]
 changed: A hand-over now takes a goal and a **Done when** list, and Watchman's own view replaces the terminal.
 -->
+<!-- learn
+id: watchman-accept-unprotected
+title: Accept a main branch without protection
+text: Press **Accept for this repository** on Watchman's warning and hand-overs stop checking that repository on GitHub.
+area: development
+level: power
+kind: tip
+since: 0.37.1
+-->
 
 **Watchman** on a session's strip hands it over (a shield in a split), on a target's panel every session under it, later ones too, and **Hand all running sessions to Watchman** in the menu bar, all with a goal, merging and approvers chosen. Until **Take back**, Watchman answers their asks, spec reviews and Claude Code permission prompts (not reviews with questions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first); with a goal, the [Watchman view](watchman-view.md) replaces the terminal.
 
@@ -105,7 +114,7 @@ text: Watchman reports about 5 minutes after you hand over a new goal, then ever
 area: development
 level: power
 kind: feature
-since: next
+since: 0.37.1
 replaces: [watchman-progress-report]
 changed: The first report now comes about 5 minutes after a goal's hand-over.
 -->
