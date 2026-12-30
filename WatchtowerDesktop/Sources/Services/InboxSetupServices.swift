@@ -53,6 +53,12 @@ struct InboxSetupTowerLive: InboxSetupTower {
     }
 }
 
+extension InboxSetupTowerLive {
+    init(client: TowerClient) {
+        self.init(tower: client) { await client.readAsideResult(.inboxSetupGet, params: InboxSetupGetRequest()) }
+    }
+}
+
 /// The rules the AI made of the words, and a line for each wish that did not
 /// become one.
 struct InboxSetupDraft: Decodable, Equatable, Sendable {

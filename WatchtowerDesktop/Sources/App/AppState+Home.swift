@@ -53,6 +53,11 @@ extension AppState {
         return allowed
     }
 
+    /// A first run of onboarding opens Home, whatever the goals.
+    func landOnHome() {
+        if !showPendingSlackConnect() { selectedDestination = .home }
+    }
+
     /// Opens the Automations tab, with automation `id`'s row selected when given.
     func navigateToAutomations(select id: Int64? = nil) {
         selectedDestination = .automations

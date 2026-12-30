@@ -39,11 +39,7 @@ extension AppState {
 
     /// The Inbox setup's read and save. Nil in a test run, as `screenTower`.
     func makeInboxSetupTower() -> (any InboxSetupTower)? {
-        guard let screenTower else { return nil }
-        let client = towerClient
-        return InboxSetupTowerLive(tower: screenTower) {
-            await client.readAsideResult(.inboxSetupGet, params: InboxSetupGetRequest())
-        }
+        screenTower == nil ? nil : InboxSetupTowerLive(client: towerClient)
     }
 
     /// The Notifications rail item's model (`notificationsViewModel`, built
