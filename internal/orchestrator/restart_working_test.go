@@ -376,10 +376,126 @@ func TestLongCallCard_YesAfterATakeBackIsTheOwnersRestart(t *testing.T) {
 	}
 }
 
-// TestLongCallCard_YesBesideACheckinsRestart: the yes takes no start claim, so
-// a check-in may claim a restart of the stopped session while the yes places
-// its own. One agent at most gets the work: the claim's, unless the yes took
-// the work first.
+// byTarget hands fx.in to Watchman through its target and not by itself: a
+// hand-over takes nothing from it, so every one of them succeeds.
+func (fx *checkinFx) byTarget() {
+	fx.t.Helper()
+	exec(fx.t, fx.d, `DELETE FROM watchman_arming`)
+	arm(fx.t, fx.d, "target", int64(fx.count(fmt.Sprintf(`SELECT target_id FROM terminal_sessions WHERE id = %d`, fx.in))))
+}
+
+// TestLongCallCard_YesAndACheckinUnderAnArmedTarget: a whole restart of a
+// check-in, by its own path, gets in beside the yes. The first claim has the
+// restart, whichever it is, and one agent runs. The check-in is another goal
+// chat's: the apply lock keeps the writes of one chat apart, so it runs here
+// without this chat's lock.
+func TestLongCallCard_YesAndACheckinUnderAnArmedTarget(t *testing.T) {
+	for name, at := range map[string]string{"the check-in first": "stop", "the yes first": "start_in", "the yes about to launch": "launch"} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			fx.byTarget()
+			exec(t, fx.d, `UPDATE projects SET folder_path = '/repo/acme-web' WHERE id = ?`, fx.wb)
+			delete(fx.fake.runs, fx.idle)
+			var checkin error
+			row, res := fx.yesOn(func() {
+				fx.fake.probe = func(got string) {
+					if got != at {
+						return
+					}
+					fx.fake.probe = nil
+					fx.calls(watchmangoal.Activity{}) // stopped: no call is open
+					delete(fx.fake.runs, fx.in)
+					b := fx.checkin()
+					b.GoalTargetID = fx.goal
+					_, checkin = runRestart(context.Background(), fx.d, fx.fake.deps(),
+						restartArgs{sessionArgs: sessionArgs{SessionID: fx.in}}, tools.Call{Binding: b})
+					for _, id := range fx.fake.launched {
+						fx.running(id, 7)
+					}
+				}
+			})
+			require.Len(t, fx.fake.launched, 1, "one agent for one work")
+			if at == "stop" {
+				assert.Equal(t, "failed", row.Status)
+				assert.Contains(t, row.Error, fmt.Sprintf("#%d stopped, not started again: #%d runs in its worktree already", fx.in, fx.fake.launched[0]))
+				return
+			}
+			require.Equal(t, "applied", row.Status, row.Error)
+			assert.Equal(t, res.SessionID, fx.fake.launched[0])
+			assert.ErrorContains(t, checkin, "less than 10 minutes ago")
+			assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM watchman_starts WHERE cause = 'restart' AND ok = 1
+				AND replaces_session_id = ? AND session_id = ?`, fx.in, res.SessionID))
+		})
+	}
+}
+
+// TestLongCallCard_YesGivesWayBeforeTheHandOver: another restart was claimed
+// first, or the owner opened the stopped session: the yes makes no session, so
+// the asks and the work stay with the stopped one, also when it stays handed
+// over for its open work.
+func TestLongCallCard_YesGivesWayBeforeTheHandOver(t *testing.T) {
+	for name, tc := range map[string]struct {
+		other func(fx *checkinFx)
+		why   string
+	}{
+		"a claimed restart": {func(fx *checkinFx) { fx.claimedRestart(fx.in) }, "another session of its chain of restarts is starting"},
+		"it runs again":     {func(fx *checkinFx) { fx.running(fx.in, 9) }, "runs again"},
+		"the claims cannot be read": {func(fx *checkinFx) {
+			exec(fx.t, fx.d, `ALTER TABLE watchman_starts RENAME TO starts_away`)
+		}, "could not be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			ask := heldHandover(t, fx)
+			row, _ := fx.yesOn(func() {
+				stop := false
+				fx.fake.probe = func(at string) {
+					switch {
+					case at == "stop":
+						stop = true
+						if name == "a claimed restart" {
+							tc.other(fx)
+						}
+					case stop && at == "run" && name == "it runs again":
+						tc.other(fx)
+					}
+				}
+				if name == "the claims cannot be read" {
+					tc.other(fx)
+				}
+			})
+			assert.Equal(t, "failed", row.Status)
+			assert.Contains(t, row.Error, tc.why)
+			assert.Empty(t, fx.fake.startIns)
+			assert.Equal(t, 1, fx.armedItself(fx.in))
+			assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM owner_asks WHERE id = ? AND session_id = ?`, ask, fx.in))
+		})
+	}
+}
+
+// TestLongCallCard_YesPastADeadClaimAfterATakeBack: a claim was made, then the
+// owner took the session back, so the claim's hand-over is refused, or its
+// process died. The yes does not wait for it, and leaves no claim of its own:
+// it is the owner's restart.
+func TestLongCallCard_YesPastADeadClaimAfterATakeBack(t *testing.T) {
+	fx := newCheckinFx(t)
+	row, res := fx.yesOn(func() {
+		fx.fake.probe = func(at string) {
+			if at == "stop" {
+				fx.claimedRestart(fx.in)
+				exec(t, fx.d, `DELETE FROM watchman_arming`)
+			}
+		}
+	})
+	require.Equal(t, "applied", row.Status, row.Error)
+	assert.Equal(t, []int64{res.SessionID}, fx.fake.launched)
+	assert.Zero(t, fx.armedItself(res.SessionID))
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM watchman_starts`), "only the other writer's claim")
+}
+
+// TestLongCallCard_YesBesideACheckinsRestart: a check-in claimed its restart of
+// the stopped session before the yes did, and its replacement has the work: the
+// yes starts nothing beside it.
 func TestLongCallCard_YesBesideACheckinsRestart(t *testing.T) {
 	const starting = "another session of its chain of restarts is starting"
 	// checkinTook is the check-in's replacement: a row that has the work now.
@@ -391,45 +507,33 @@ func TestLongCallCard_YesBesideACheckinsRestart(t *testing.T) {
 		return id
 	}
 	for name, tc := range map[string]struct {
-		at       string // where the other restart gets in
-		other    func(fx *checkinFx)
-		launched bool
-		why      string
+		at    string // where the other restart gets in
+		other func(fx *checkinFx)
+		why   string
 	}{
-		"it took the work and starts": {"start_in", func(fx *checkinFx) {
+		"it took the work and starts": {"stop", func(fx *checkinFx) {
 			fx.claimedRestart(fx.in)
 			checkinTook(fx)
-		}, false, starting},
-		"it took the work and runs": {"start_in", func(fx *checkinFx) {
+		}, starting},
+		"it took the work and runs": {"stop", func(fx *checkinFx) {
 			fx.claimedRestart(fx.in)
 			fx.running(checkinTook(fx), 5)
 			exec(fx.t, fx.d, `UPDATE watchman_starts SET ok = 1`)
-		}, false, "runs in its worktree already"},
-		// Its hand-over finds the work gone, so the yes must not yield too.
-		"claimed after the yes took the work": {"launch", func(fx *checkinFx) {
-			fx.claimedRestart(fx.in)
-		}, true, ""},
+		}, "runs in its worktree already"},
 		"the host cannot be read": {"start_in", func(fx *checkinFx) {
 			exec(fx.t, fx.d, `DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, fx.in)
 			fx.fake.runErr = errors.New("the host is closed")
-		}, false, "could not be read"},
+		}, "could not be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fx := newCheckinFx(t)
-			row, res := fx.yesOn(func() {
+			row, _ := fx.yesOn(func() {
 				fx.fake.probe = func(at string) {
 					if at == tc.at {
 						tc.other(fx)
 					}
 				}
 			})
-			if tc.launched {
-				require.Equal(t, "applied", row.Status, row.Error)
-				assert.Equal(t, []int64{res.SessionID}, fx.fake.launched)
-				_, err := fx.d.HandOverCheckinRestart(fx.in, fx.idle)
-				assert.ErrorIs(t, err, db.ErrWatchmanTakenBack, "the claim's own hand-over")
-				return
-			}
 			assert.Empty(t, fx.fake.launched, "no second agent for one work")
 			assert.Equal(t, "failed", row.Status)
 			assert.Contains(t, row.Error, fmt.Sprintf("#%d stopped, not started again", fx.in))
@@ -439,26 +543,28 @@ func TestLongCallCard_YesBesideACheckinsRestart(t *testing.T) {
 	}
 }
 
-// TestLongCallCard_YesBesideAClaimForAKeptSession: the stopped session stays
-// handed over for its open work, so the claim's hand-over succeeds after the
-// yes's too: the yes starts no agent beside it.
-func TestLongCallCard_YesBesideAClaimForAKeptSession(t *testing.T) {
+// TestLongCallCard_YesOfAKeptSessionLaunchFails: the stopped session stays
+// handed over for its open work and the owner opens it again just before the
+// launch: no agent starts beside it, and the claim ends as failed, naming the
+// session that has the work.
+func TestLongCallCard_YesOfAKeptSessionLaunchFails(t *testing.T) {
 	fx := newCheckinFx(t)
 	exec(t, fx.d, `INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, created_at)
 		VALUES (?, ?, 'merge', 'round', 1, 'waiting_fix', ?)`, fx.wb, fx.in, stamp(time.Now()))
 	row, res := fx.yesOn(func() {
 		fx.fake.probe = func(at string) {
 			if at == "launch" {
-				fx.claimedRestart(fx.in)
+				fx.running(fx.in, 9)
 			}
 		}
 	})
 	require.Equal(t, "applied", row.Status, row.Error)
 	assert.Empty(t, fx.fake.launched)
-	assert.Contains(t, res.Line, "which did not start: another session of its chain of restarts is starting")
+	assert.Contains(t, res.Line, fmt.Sprintf("which did not start: #%d runs again", fx.in))
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM watchman_starts WHERE failed = 1 AND session_id = ?`, res.SessionID))
 }
 
-// TestLongCallCard_YesAnotherClientLaunchedIt:another client launched the new
+// TestLongCallCard_YesAnotherClientLaunchedIt: another client launched the new
 // session's row after the hand-over: it runs, so the restart is made.
 func TestLongCallCard_YesAnotherClientLaunchedIt(t *testing.T) {
 	fx := newCheckinFx(t)
@@ -468,7 +574,7 @@ func TestLongCallCard_YesAnotherClientLaunchedIt(t *testing.T) {
 	assert.NotContains(t, res.Line, "did not start")
 }
 
-// TestLongCallCard_CallEndsJustBeforeTheStop:the call the yes is for ends
+// TestLongCallCard_CallEndsJustBeforeTheStop: the call the yes is for ends
 // while the restart is prepared, after its first check: nothing is stopped.
 func TestLongCallCard_CallEndsJustBeforeTheStop(t *testing.T) {
 	fx := newCheckinFx(t)

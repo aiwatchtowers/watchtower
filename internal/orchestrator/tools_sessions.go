@@ -645,7 +645,7 @@ func startReplacement(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 	place.BeforeLaunch = func(ctx context.Context, newID int64) error {
 		busy, err := chainBusy(ctx, d, deps, old, newID)
 		if err != nil {
-			refused = inWords("whether a session of its chain of restarts runs could not be read", err)
+			refused = inWords(chainUnread, err)
 			return refused
 		}
 		if busy != "" {
@@ -688,6 +688,33 @@ func startOnYes(ctx context.Context, d *db.DB, deps ToolDeps, old int64, place w
 	if rootsErr != nil {
 		log.Printf("orchestrator: restart_session: the armed worktrees could not be read (%T)", rootsErr)
 	}
+	// The claim that a check-in's and the stall watch's restart take too: the
+	// first has the restart and the other starts nothing. Taken before the new
+	// session's row, so a yes that gives way hands nothing over.
+	claim, busy, err := d.ClaimWatchmanOwnerRestart(ctx, old, place.TargetID, deps.now())
+	if err != nil {
+		return 0, 0, false, inWords(chainUnread, err)
+	}
+	if busy {
+		return 0, 0, false, inWords(chainStarting, errors.New("another restart of the chain is claimed"))
+	}
+	defer func() { settleYes(ctx, d, claim, id, handedTo, place.Agent) }()
+	// A run no pending claim tells of: a restart just made, or a session the
+	// owner opened himself. The second look, right before the launch, is for the
+	// latter: he takes no claim.
+	noOtherRuns := func(ctx context.Context, starting int64) error {
+		runs, err := chainRuns(ctx, d, deps, old, starting, true)
+		if err != nil {
+			return inWords(chainUnread, err)
+		}
+		if runs != "" {
+			return inWords(runs, errors.New("another session of the chain of restarts runs"))
+		}
+		return nil
+	}
+	if err := noOtherRuns(ctx, 0); err != nil {
+		return 0, 0, false, err
+	}
 	var refused error // in words
 	place.HandOver = func(ctx context.Context, newID int64) error {
 		handedKept, err := handOverCheckin(d, old, newID)
@@ -706,25 +733,11 @@ func startOnYes(ctx context.Context, d *db.DB, deps ToolDeps, old int64, place w
 		}
 		return "\n" + watchmanact.InheritLine(carried)
 	}
-	// The yes takes no start claim, so a check-in may restart old while this
-	// start is placed. The hand-over is what decides: whoever makes it has the
-	// work, and the claim's hand-over then finds old not handed to Watchman, so
-	// the launch goes on. The claim wins when it was first (which reads like a
-	// Take back here), and when old stays handed over for its open work, where
-	// both hand-overs succeed.
 	place.BeforeLaunch = func(ctx context.Context, newID int64) error {
-		if handedTo != 0 && !kept {
-			return nil
-		}
-		busy, err := chainBusy(ctx, d, deps, old, newID)
-		if err != nil {
-			refused = inWords("whether a session of its chain of restarts runs could not be read", err)
-		} else if busy != "" {
-			refused = inWords(busy, errors.New("another session of the chain of restarts runs"))
-		}
+		refused = noOtherRuns(ctx, newID)
 		return refused
 	}
-	id, err = deps.StartIn(ctx, place)
+	id, err = deps.StartIn(db.WithWatchmanStartClaim(ctx, claim), place)
 	syncHandedOver(ctx, d, deps.Workspace, before, handedTo)
 	if handedTo != 0 && errors.Is(err, watchmanact.ErrAlreadyRuns) {
 		id, err = handedTo, nil // another client launched its row: it runs
@@ -737,6 +750,28 @@ func startOnYes(ctx context.Context, d *db.DB, deps ToolDeps, old int64, place w
 		why = lineWords(refused)
 	}
 	return 0, handedTo, kept, inWords(why, err)
+}
+
+// settleYes ends the start claim of the yes's restart: made when session id
+// runs, failed when the work went to handedTo and its agent did not start. With
+// nothing handed over it is dropped: nothing started, or the start is the
+// owner's own restart of a session taken back. A claim not settled, as when the
+// process dies, holds Watchman's restarts of the session for
+// db.WatchmanStartInFlight.
+func settleYes(ctx context.Context, d *db.DB, claim, id, handedTo int64, agent string) {
+	ctx = context.WithoutCancel(ctx)
+	var err error
+	switch {
+	case handedTo == 0:
+		err = d.DropWatchmanStart(ctx, claim)
+	case id == 0:
+		err = d.FailWatchmanStart(claim, handedTo)
+	default:
+		err = d.MarkWatchmanStartMade(ctx, claim, id, agent)
+	}
+	if err != nil {
+		log.Printf("orchestrator: restart_session: the start claim %d was not settled (%T)", claim, err)
+	}
 }
 
 // syncHandedOver installs the git hooks of session handedTo's worktree (0 =
@@ -828,7 +863,11 @@ func noneRunsAt(ctx context.Context, d *db.DB, deps ToolDeps, p watchmanact.Star
 	return runs(at, runsInWorktree)
 }
 
-const runsInWorktree = "#%d runs in its worktree already"
+const (
+	runsInWorktree = "#%d runs in its worktree already"
+	chainStarting  = "another session of its chain of restarts is starting"
+	chainUnread    = "whether a session of its chain of restarts runs could not be read"
+)
 
 // chainBusy says in the owner's words which other session of id's chain of
 // Watchman's restarts runs, by the session host, or is being started; "" = none.
@@ -843,13 +882,19 @@ func chainBusy(ctx context.Context, d *db.DB, deps ToolDeps, id, starting int64)
 		return "", err //nolint:wrapcheck // names the session
 	}
 	if pending && (replaced != id || starting != 0) {
-		return "another session of its chain of restarts is starting", nil
+		return chainStarting, nil
 	}
+	return chainRuns(ctx, d, deps, id, starting, starting != 0)
+}
+
+// chainRuns is chainBusy's look at the session host alone: which session of
+// id's chain but starting runs, and with self id too.
+func chainRuns(ctx context.Context, d *db.DB, deps ToolDeps, id, starting int64, self bool) (string, error) {
 	chain, err := db.WatchmanRestartChainIn(ctx, d, id)
 	if err != nil {
 		return "", err //nolint:wrapcheck // names the session
 	}
-	if starting != 0 {
+	if self {
 		chain = append([]int64{id}, chain...)
 	}
 	for _, o := range chain {

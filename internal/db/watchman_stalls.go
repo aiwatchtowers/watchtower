@@ -212,6 +212,48 @@ func WatchmanChainStartingIn(ctx context.Context, q Querier, sessionID, except i
 	return replaced, true, nil
 }
 
+// ClaimWatchmanOwnerRestart claims the owner's restart of session oldID, on
+// target, as a start of cause restart: from then on a check-in's or the stall
+// watch's claim to restart oldID is WatchmanClaimTaken. No cap and no hold
+// refuses the owner. busy, with nothing claimed, while another start of oldID's
+// chain of restarts may still get its agent: an unsettled claim within
+// WatchmanStartInFlight whose session, or the one it replaces, Watchman acts
+// for. A claim of a session taken back is refused its hand-over, so it does not
+// count. The look and the insert are one write transaction: of two claims the
+// first has the restart.
+func (db *DB) ClaimWatchmanOwnerRestart(ctx context.Context, oldID, target int64, now time.Time) (id int64, busy bool, err error) {
+	fail := func(err error) (int64, bool, error) {
+		return 0, false, fmt.Errorf("claiming the owner's restart of session %d: %w", oldID, err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := tx.QueryRowContext(ctx, watchmanChainSQL+` SELECT EXISTS (SELECT 1 FROM watchman_starts s
+			WHERE s.ok = 0 AND s.failed = 0 AND s.started_at > ?2 AND s.session_id <> ?1
+				AND (s.replaces_session_id IN (SELECT id FROM r) OR s.session_id IN (SELECT id FROM r))
+				AND EXISTS (SELECT 1 FROM (`+armedSessionsFrom()+`) a WHERE a.id IN (s.session_id, s.replaces_session_id)))`,
+		oldID, wmTime(now.Add(-WatchmanStartInFlight))).Scan(&busy); err != nil {
+		return fail(err)
+	}
+	if busy {
+		return 0, true, nil
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO watchman_starts (target_id, cause, started_at, replaces_session_id) VALUES (?, ?, ?, ?)`,
+		target, WatchmanStartRestart, wmTime(now), oldID)
+	if err != nil {
+		return fail(err)
+	}
+	if id, err = res.LastInsertId(); err != nil {
+		return fail(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(err)
+	}
+	return id, false, nil
+}
+
 // WatchmanReplacementsIn lists the sessions Watchman's restarts put in the
 // place of sessionID, and in the place of those: the part of its chain
 // (WatchmanRestartChainIn) that came after it.
