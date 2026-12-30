@@ -269,6 +269,38 @@ func TestStartTurn_SessionReplyIsBounded(t *testing.T) {
 	assert.NotContains(t, strings.Join(logged, "\n"), "secret")
 }
 
+// The start turn's twin of TestSessionReplies_SecretsAreRedactedBeforeTheCut:
+// the cut keeps a reply's end, so it would leave the tail of a token.
+func TestStartTurn_SecretsAreRedactedBeforeTheCut(t *testing.T) {
+	d, _, _, _, conv := startEnv(t)
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	replies(t, func(int64, time.Time) (string, error) {
+		return strings.Repeat("y", 500) + token + " " + strings.Repeat("x", maxSessionReply-22), nil
+	})
+	_, data := checkinPrompt(t, d, conv, true)
+	assert.True(t, strings.HasSuffix(data.SessionReply, "xxx"))
+	assert.NotContains(t, data.SessionReply, "a1B2")
+}
+
+// A session taken back while its answer was read is not Watchman's to quote;
+// the other's answer is.
+func TestStartTurn_ASessionTakenBackDuringTheReadIsNotQuoted(t *testing.T) {
+	d, wb, goal, first, conv := startEnv(t)
+	second := newSession(t, d, wb, "claude", goal)
+	arm(t, d, second, "desktop")
+	answered(t, d, wb, goal, second, testNow.Add(time.Minute))
+	exec(t, d, `DELETE FROM watchman_arming WHERE scope = 'target'`)
+	replies(t, func(id int64, _ time.Time) (string, error) {
+		if id == first {
+			exec(t, d, `DELETE FROM watchman_arming WHERE ref_id = ? AND scope = 'session'`, first)
+		}
+		return fmt.Sprintf("answer of %d", id), nil
+	})
+	_, data := checkinPrompt(t, d, conv, true)
+	assert.NotContains(t, data.SessionReply, fmt.Sprintf("answer of %d", first))
+	assert.Contains(t, data.SessionReply, fmt.Sprintf("answer of %d", second))
+}
+
 // The start turn's reads share one limit: none starts after it, a late text is
 // dropped, and a session not read is named as that, never as one that did not
 // answer. An ended turn is an error.

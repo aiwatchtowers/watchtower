@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"watchtower/internal/db"
 	"watchtower/internal/sessionmsg"
+	"watchtower/internal/watchman"
 )
 
 // The start turn (spec 2026-12-29-watchman-manager §3.2, D20): a goal's first
@@ -120,8 +122,30 @@ func startTurn(ctx context.Context, d *db.DB, goal int64, logf func(string, ...a
 				logf("watchman start turn of goal %d: a part of what session %d wrote was not read", goal, a.SessionID)
 			}
 		}
-		if text = strings.TrimSpace(text); text != "" {
+		// Redacted before the cut below, which could leave the tail of a token.
+		if text = strings.TrimSpace(watchman.Redact(text)); text != "" {
 			answers = append(answers, answer{a.SessionID, []rune(text)})
+		}
+	}
+	if len(answers) > 0 {
+		// A session taken back while its answer was read is not Watchman's to
+		// quote (as addLastReplies).
+		held, err := heldSessions(ctx, d, goal)
+		if ctx.Err() != nil {
+			return false, startData{}, ctx.Err()
+		}
+		if err != nil {
+			for _, a := range answers {
+				if !slices.Contains(start.unread, a.session) {
+					start.unread = append(start.unread, a.session)
+				}
+			}
+			answers = nil
+			if logf != nil {
+				logf("watchman start turn of goal %d: its sessions were not read again; the turn goes without their answers", goal)
+			}
+		} else {
+			answers = slices.DeleteFunc(answers, func(a answer) bool { return !slices.Contains(held, a.session) })
 		}
 	}
 	parts := make([]string, 0, len(answers))
