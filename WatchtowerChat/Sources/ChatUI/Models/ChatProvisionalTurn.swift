@@ -6,7 +6,7 @@ import WatchtowerChatText
 /// feed draws it as a provisional owner bubble with its stage under it. Memory only; the engine writes the real row.
 public struct ChatProvisionalTurn: Equatable {
     public static let sendingLine = "Sending…"
-    public static let receivedLine = "Tower picked it up"
+    public static let receivedLine = "Received"
 
     public let clientKey: String
     public let text: String

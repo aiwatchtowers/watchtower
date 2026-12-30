@@ -683,7 +683,11 @@ Tests: `WatchmanChatScreenTests` (new, phone): `testSessionScreenShowsCardRowAnd
 
 **The rule.** The draft stays in the model until the send is `applied`; that is CHAT-01 and it does not change. Only the view changes: in the iPhone's Watchman chat the field shows the draft without the part that is on its way. Text typed during a send shows and stays. An edit in the field is written back after the hidden part, so the hidden part cannot be changed and the cut on `applied` (`remainder`) is always exact.
 
-A send that fails shows its text in the field again, once, with "Couldn't send that. Try again." and the Mac's reason when it gave one. If something was typed meanwhile, the failed text comes first, joined as `putAhead` joins today.
+A send that fails shows its text in the field again, once, with one line: the Mac's reason when it gave one, otherwise "Couldn't send that. Try again." If something was typed meanwhile, the failed text comes first, joined as `putAhead` joins today.
+
+Files sent with a text are hidden together with it while the message is on its way, since its bubble stands for the message, and come back with the text on a refusal. Files sent with no text have no bubble: they stay in the tray, cannot be removed, and Send is held, until the message is applied (they go) or refused (they can be edited again). So the owner always sees the message somewhere, also in a chat opened again and after a relaunch (controller's ruling).
+
+A chat opened again, or a relaunch, while a message is on its way shows its bubble too, once: it goes when the feed has the message, or when the text is back in the field.
 
 | Writer of the draft | When | Who wins |
 |---|---|---|
@@ -700,7 +704,11 @@ A send that fails shows its text in the field again, once, with "Couldn't send t
 | Typed during the send | stays through `applied` and through a refusal | `testTypedTextStaysOnApplied`, `testRefusalPutsTheSentTextBeforeTheTypedOne` |
 | Refused | back once, with the reason | `testRefusedSendComesBackOnceWithTheReason` |
 | The app is killed before `applied` | `chat_outgoing` has the text; the relaunch sends it again under the same key, or gives it back if the Mac never saw it (`recover`). Hidden while it is on its way | `testRelaunchHidesARecoveredSendUntilItSettles` |
-| The answer to the send is lost | one resend under the same key; the Mac answers with the first message | `testLostAnswerResendsOnceUnderTheSameKey` |
+| The answer to the send is lost | one resend under the same key; the Mac answers with the first message | `testLostAnswerResendsOnceUnderTheSameKey`; in a chat opened again `testALostTryNeverOpensTheReopenedChat`, `testALostTryWithNoResendGivesTheTextBack` |
+| The chat is opened again, or the app relaunched, before the end | one bubble, the field empty and held | `testAReopenedChatShowsTheBubbleUntilTheMessageShows`, `testARefusalTakesTheReopenedChatsBubble`, `testRelaunchKeepsTheBubbleOfAnAppliedSendUntilItsMessage` |
+| Text sent with files | hidden with the text, back with it | `testFilesAreHiddenWithTheirMessage`, `testARelaunchHidesTheFilesOfAMessageWithText` |
+| Files sent with no text | they wait in the tray, not removable | `testFilesAloneWaitInTheTrayUntilApplied`, `testRefusedFilesAloneAreEditableAgain`, `testFilesAloneWaitInTheReopenedChatsTray`, `testFilesAloneWaitInTheTrayAfterARelaunch` |
+| The same words sent twice, the first one's row late | the row does not take the second one's bubble | `testTheFirstSendsLateRowLeavesTheSecondsBubble` |
 
 ### 6.3 The Mac takes a message at once (D36)
 

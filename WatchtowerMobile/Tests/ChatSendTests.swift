@@ -1199,7 +1199,7 @@ final class ChatKeptDraftTests: XCTestCase {
     }
 }
 
-/// The provisional bubble's stage on the phone (spec 2026-12-13-phone-live-feedback §5): "Tower picked it up" once
+/// The provisional bubble's stage on the phone (spec 2026-12-13-phone-live-feedback §5): "Received" once
 /// the hub's `received` echo is on the queued turn of this send's client key.
 @MainActor
 final class ChatsCenterTests: XCTestCase {

@@ -189,7 +189,7 @@ final class ChatComposerProvisionalTests: XCTestCase {
 
     func testCaptionPerStage() {
         XCTAssertEqual(ChatProvisionalTurn.caption(.sending, waitingLine: nil), "Sending…")
-        XCTAssertEqual(ChatProvisionalTurn.caption(.received, waitingLine: nil), "Tower picked it up")
+        XCTAssertEqual(ChatProvisionalTurn.caption(.received, waitingLine: nil), "Received")
         XCTAssertEqual(ChatProvisionalTurn.caption(.waitingForHost, waitingLine: "Waiting for the host"),
                        "Waiting for the host", "the shell's line names its host")
         XCTAssertEqual(ChatProvisionalTurn.caption(.waitingForHost, waitingLine: nil), "Sending…")

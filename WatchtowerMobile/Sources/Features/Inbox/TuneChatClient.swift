@@ -343,7 +343,16 @@ final class TuneChatClient: ChatClient {
 
     // MARK: - Operations
 
+    /// A turn answered here (not lost) is over: a wait its lost first try left open ends with it.
     func send(_ op: ChatOperation) async throws -> ChatEcho {
+        let echo = try await perform(op)
+        if case let .turn(request) = op { turnGivenUp(clientKey: request.clientKey) }
+        return echo
+    }
+
+    func turnGivenUp(clientKey: String) { sender.resendEnded(clientKey: clientKey) }
+
+    private func perform(_ op: ChatOperation) async throws -> ChatEcho {
         switch op {
         case .new:
             guard isConnected else { return offlineRefusal }
@@ -439,7 +448,9 @@ final class TuneChatClient: ChatClient {
             text: mode == .regenerate ? "" : request.text, attachments: files,
             routing: routing, draft: draft,
             attachmentIDs: takesFiles ? request.attachmentIDs : [], restoresDraft: false, tune: true,
-            watchman: watchman != nil, queued: request.draft?.queued ?? false
+            watchman: watchman != nil,
+            ownerMessageFloor: ownerMessageFloor(request.conversationID),
+            queued: request.draft?.queued ?? false
         )
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
         case let .applied(_, result):
@@ -459,6 +470,13 @@ final class TuneChatClient: ChatClient {
             return RelayChatClient.refusal(reason, message)
         case .lost: throw RelayAnswerLost()
         }
+    }
+
+    /// The newest owner message before a send goes: the feed's, or the last one the Mac named while its row is not in
+    /// the feed yet (as `ChatComposerModel.startProvisional` floors its own bubble).
+    private func ownerMessageFloor(_ conversation: Int64) -> Int64? {
+        let shown = tuneFeed(conversation)?.feed.messages.last { $0.role == "user" }?.id
+        return [shown, sender.lastOwnerMessages[conversation]].compactMap { $0 }.max()
     }
 
     static let filesExpiredLine = "Attached files expired — attach them again"

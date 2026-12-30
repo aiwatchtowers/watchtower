@@ -32,6 +32,8 @@ struct ChatOutgoingSend: Codable, Equatable, Sendable {
     let createdAt: Date
     /// An Inbox Tune send (`tune_turn`); absent on a main-chat send and on a row an older build kept.
     var tune: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    /// The newest owner message the phone had when a Tune send went (`ChatProvisionalTurn.ownerMessageFloor`).
+    var ownerMessageFloor: Int64?
 }
 
 /// One chat as the phone holds it offline: the last feed it decoded and every page under it.

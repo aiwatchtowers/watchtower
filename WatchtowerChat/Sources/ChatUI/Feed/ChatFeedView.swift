@@ -186,7 +186,7 @@ public struct ChatFeedContext {
 /// A provisional owner bubble as the feed draws it (`ChatFeedContext.provisional`).
 public struct ChatFeedProvisional: Equatable {
     public let turn: ChatProvisionalTurn
-    /// The send's stage: "Sending…", "Tower picked it up", or the shell's waiting line.
+    /// The send's stage: "Sending…", "Received", or the shell's waiting line.
     public let caption: String
 
     public init(turn: ChatProvisionalTurn, caption: String) {

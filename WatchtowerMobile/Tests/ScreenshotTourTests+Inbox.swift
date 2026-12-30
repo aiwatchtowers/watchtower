@@ -258,7 +258,7 @@ extension ScreenshotTourTests {
         return InboxTuneSheet(session: session, chats: chats, inbox: inbox, shot: InboxTuneShot(gate: tuneGate(at: at), inbox: inputs))
     }
 
-    /// A session's Watchman chat (`WatchmanChatView.pane`), without its status card.
+    /// A session's Watchman chat (`WatchmanChatView.pane`), without its goal line.
     @MainActor
     static func watchmanChat(inbox: InboxCenter, inputs: InboxInputs) -> some View {
         let chats = ChatsCenter(sender: ChatSender { _, _, _ in "tour" })

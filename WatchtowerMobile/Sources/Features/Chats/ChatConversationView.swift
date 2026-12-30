@@ -249,11 +249,16 @@ struct ChatConversationView: View {
 
     /// The draft's files as the shared chips: their upload state (an upload in flight shows progress and cannot be
     /// removed), Retry on a refused one. A chip's id is the file's place in the draft. Nil without files.
-    static func draftFiles(_ files: [ComposerAttachment], center: ChatsCenter, conversation key: Int64) -> ChatComposerShellFiles? {
+    /// `waiting`: the ids of pills on their way with a message, which cannot be removed (`InboxTuneSession.waitingFiles`).
+    static func draftFiles(
+        _ files: [ComposerAttachment], waiting: Set<String> = [], center: ChatsCenter, conversation key: Int64
+    ) -> ChatComposerShellFiles? {
         guard !files.isEmpty else { return nil }
         var uploading: Set<Int64> = []
         var failed: Set<Int64> = []
+        var held: Set<Int64> = []
         for (index, file) in files.enumerated() {
+            if waiting.contains(file.id) { held.insert(Int64(index)) }
             switch file.state {
             case .uploading: uploading.insert(Int64(index))
             case .failed: failed.insert(Int64(index))
@@ -266,8 +271,8 @@ struct ChatConversationView: View {
         let fileID: (Int64) -> String? = { index in files.indices.contains(Int(index)) ? files[Int(index)].id : nil }
         return ChatComposerShellFiles(
             attachments: chips,
-            progress: AttachmentProgress(failed: failed, uploading: uploading),
-            onRemove: { index in if let id = fileID(index) { center.removeAttachment(id, conversation: key) } },
+            progress: AttachmentProgress(removing: held, failed: failed, uploading: uploading),
+            onRemove: { index in if let id = fileID(index), !waiting.contains(id) { center.removeAttachment(id, conversation: key) } },
             onRetry: { index in if let id = fileID(index) { center.retryAttachment(id, conversation: key) } }
         )
     }

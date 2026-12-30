@@ -234,6 +234,8 @@ final class ChatsCenter {
     ]
 
     private(set) var snapshot = ChatsSnapshot()
+    /// The sends (by client key) whose queued row carried the hub's `received` echo in this run (`stage(clientKey:)`).
+    private var receivedKeys: Set<String> = []
     /// Off in the demo: its hub answers each open at once from memory, and a prefetch would only write feeds nobody asked for.
     @ObservationIgnored var prefetches = true
     /// `createdAt` (the phone's clock, like `ChatsSnapshot.refusalAt`) of the newest chat action applied this run.
@@ -555,12 +557,19 @@ final class ChatsCenter {
     }
 
     /// The composer's text and quotes (and the key of an unanswered send they are exactly), kept per conversation while
-    /// the screen is away; the notice a relaunch left goes with the next edit.
-    func keepDraft(_ conversation: Int64, text: String, quotes: [ChatQuoteDraft], clientKey: String? = nil) {
+    /// the screen is away; the notice a relaunch left goes with the next edit. `carried` is the message on its way the
+    /// text starts with, at the place the composer knows.
+    func keepDraft(
+        _ conversation: Int64,
+        text: String,
+        quotes: [ChatQuoteDraft],
+        clientKey: String? = nil,
+        carried: ChatDraftAside.Carried? = nil
+    ) {
         drafts.update(conversation) { draft in
             if draft.text != text || draft.quotes != quotes { draft.notice = nil }
             // A message the draft carries keeps its place only while the text is the same (`Carried.kept`).
-            draft.carried = draft.carried?.kept(from: draft.text, as: text)
+            draft.carried = carried ?? draft.carried?.kept(from: draft.text, as: text)
             draft.text = text
             draft.quotes = quotes
             draft.clientKey = clientKey
@@ -639,24 +648,26 @@ final class ChatsCenter {
 
     /// Where the composer's send of `clientKey` stands (the provisional bubble's line); it never goes back:
     /// - received once its turn is applied (the outbox row is gone, the feed may still be behind), or once the hub's
-    ///   `received` echo is on its queued turn;
+    ///   `received` echo was on its queued turn (`receivedKeys`), whatever its row or its answer does after that;
     /// - waiting for the host while its turn (a first send's included: conversation 0) is stalled or kept from a
     ///   previous run;
     /// - else sending.
     func stage(clientKey: String) -> ChatSendStage {
-        if let turn = sending.pending.values.first(where: { $0.clientKey == clientKey }) {
-            if turn.isApplied { return .received }
-            if turn.isStalled || turn.isRecovered { return .waitingForHost }
-        }
-        let received = snapshot.queued.values.contains { action in
-            guard action.echoStatus == .received else { return false }
+        let turn = sending.pending.values.first { $0.clientKey == clientKey }
+        if turn?.isApplied == true || receivedKeys.contains(clientKey) { return .received }
+        return turn.map { $0.isStalled || $0.isRecovered } == true ? .waitingForHost : .sending
+    }
+
+    /// The client keys of the turns in `queued` the hub said it has.
+    private static func receivedKeys(_ queued: [String: QueuedChatAction]) -> Set<String> {
+        Set(queued.values.compactMap { action in
+            guard action.echoStatus == .received else { return nil }
             switch action.kind {
-            case .chatTurn: return (try? ChatTurnParams(wireParams: action.params))?.clientKey == clientKey
-            case .tuneTurn: return (try? TuneTurnParams(wireParams: action.params))?.clientKey == clientKey
-            default: return false
+            case .chatTurn: return (try? ChatTurnParams(wireParams: action.params))?.clientKey
+            case .tuneTurn: return (try? TuneTurnParams(wireParams: action.params))?.clientKey
+            default: return nil
             }
-        }
-        return received ? .received : .sending
+        })
     }
 
     /// The Chats tab's gate as the screen on top computes it: whether the hub answers, and the copy the chat shows
@@ -693,6 +704,8 @@ final class ChatsCenter {
         guard value != snapshot else { return }
         let previous = snapshot
         snapshot = value
+        let received = Self.receivedKeys(value.queued)
+        if !received.isSubset(of: receivedKeys) { receivedKeys.formUnion(received) }
         if value.list != previous.list {
             let catalog = value.list.map(ChatRoutingCatalog.init(list:))
             routings.removeAll { $0.model == nil }

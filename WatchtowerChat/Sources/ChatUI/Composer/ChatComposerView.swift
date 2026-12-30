@@ -90,7 +90,7 @@ public struct ChatComposerView: View {
             }
             if picker.isOpen {
                 ComposerPickerList(items: picker.items, selectedIndex: picker.selectedIndex) { index in
-                    if let edit = picker.accept(index: index, text: model.draft, cursor: lastCursor) {
+                    if let edit = picker.accept(index: index, text: model.typedDraft, cursor: lastCursor) {
                         model.typedDraft = edit.text
                         lastCursor = edit.cursor
                     }
@@ -103,9 +103,9 @@ public struct ChatComposerView: View {
             } else if ComposerMetrics.accessoryAboveField {
                 accessorySlot
             }
-            if !model.quotes.isEmpty {
+            if !model.shownQuotes.isEmpty {
                 QuoteBatchView(
-                    quotes: model.quotes,
+                    quotes: model.shownQuotes,
                     onEditComment: { id, comment in
                         if let index = model.quotes.firstIndex(where: { $0.id == id }) { model.quotes[index].comment = comment }
                     },
@@ -149,7 +149,7 @@ public struct ChatComposerView: View {
     /// its queue, and whether the message Send would carry (quotes and all) is over the limit.
     static func fieldConfig(_ field: ChatComposerFieldConfig, model: ChatComposerModel) -> ChatComposerFieldConfig {
         var config = field
-        config.hasPendingContent = config.hasPendingContent || !model.quotes.isEmpty
+        config.hasPendingContent = config.hasPendingContent || !model.shownQuotes.isEmpty
             || (model.editing != nil && model.editKeepsFiles)
         config.sendBlocked = config.sendBlocked || !model.canSend
         config.filesNeedText = config.filesNeedText || model.filesNeedText

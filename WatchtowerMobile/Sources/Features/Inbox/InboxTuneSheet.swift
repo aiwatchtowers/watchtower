@@ -164,8 +164,8 @@ struct InboxTuneSheet: View {
     }
 }
 
-/// The Tune chat's feed, notices, proposals and composer, inside the Tune sheet or under a session's Watchman status
-/// card (`header`). It marks the session visible while it is on screen.
+/// The Tune chat's feed, notices, proposals and composer, inside the Tune sheet or under the Watchman chat's goal
+/// line (`header`). It marks the session visible while it is on screen.
 struct TuneChatPane<Header: View>: View {
     private var style: any ChatUIStyle { PhoneChatStyle(look: look) }
 
@@ -178,7 +178,7 @@ struct TuneChatPane<Header: View>: View {
     /// What a message is drawn in (the Watchman chat's shield, name and time beside its text, OK / Correct… under a
     /// decision); nil, or nil for a message, draws the message alone.
     var messageFrame: ((ChatFeed.Message, AnyView) -> AnyView?)?
-    /// What stands in the feed's place before the first message (the Watchman chat's journal lines); nil: the empty feed.
+    /// What stands in the feed's place before the first message (the Watchman chat's hint); nil: the empty feed.
     var intro: AnyView?
     /// `.watchman`: the Watchman chat's Send in its colour, its messages from the top.
     var look = PhoneChatStyle.Look.chat
@@ -220,7 +220,7 @@ struct TuneChatPane<Header: View>: View {
 
     @ViewBuilder
     private func screen(gateInputs: ChatsGateInputs, inbox inputs: InboxInputs) -> some View {
-        // The header is outside the gate: a session's status card and its Progress link stay when the chat is shut.
+        // The header is outside the gate: the Watchman chat's goal line stays when the chat is shut.
         VStack(spacing: 0) {
             header()
             content(gateInputs: gateInputs, inbox: inputs)
@@ -305,7 +305,7 @@ struct TuneChatPane<Header: View>: View {
         .onChange(of: session.composer.quotes) { session.keepDraft() }
         .onChange(of: session.currentHold) { session.updateHold() }
         .onChange(of: files.isEmpty, initial: true) { _, empty in session.composer.hasShellAttachments = takesFiles && !empty }
-        .onChange(of: ChatConversationView.imageRoom(files)) { _, room in if room > 0 { capRefused = false } }
+        .onChange(of: ChatConversationView.imageRoom(stagedFiles)) { _, room in if room > 0 { capRefused = false } }
     }
 
     /// Nothing said, on its way or to report yet: the feed would be blank, so the intro may stand in its place.
@@ -316,14 +316,17 @@ struct TuneChatPane<Header: View>: View {
 
     // MARK: - Files (the Watchman chat only)
 
-    /// The files staged in the chat's draft. A chat not started yet has no draft to stage into: the + menu waits.
-    private var files: [ComposerAttachment] {
+    /// The files the composer shows. A chat not started yet has no draft to stage into: the + menu waits.
+    private var files: [ComposerAttachment] { takesFiles ? session.shownFiles : [] }
+
+    /// Every file of the draft, those on their way included: they count for the room, as they come back on a refusal.
+    private var stagedFiles: [ComposerAttachment] {
         guard takesFiles, let id = session.conversation.conversationID else { return [] }
         return chats.drafts.draft(id).attachments
     }
 
     private var attachButton: AnyView {
-        let room = session.conversation.conversationID == nil ? 0 : ChatConversationView.imageRoom(files)
+        let room = session.conversation.conversationID == nil ? 0 : ChatConversationView.imageRoom(stagedFiles)
         return AnyView(ImageAddMenu(remaining: room, allowsFiles: true, cameraShown: $camera) { pick in
             guard let id = session.conversation.conversationID else { return }
             ChatConversationView.stage(pick, center: chats, conversation: id).forEach(show)
@@ -332,7 +335,7 @@ struct TuneChatPane<Header: View>: View {
 
     private var draftFiles: ChatComposerShellFiles? {
         guard let id = session.conversation.conversationID else { return nil }
-        return ChatConversationView.draftFiles(files, center: chats, conversation: id)
+        return ChatConversationView.draftFiles(files, waiting: session.waitingFiles, center: chats, conversation: id)
     }
 
     private func stage(_ data: Data, _ name: String) -> Bool {
@@ -348,7 +351,7 @@ struct TuneChatPane<Header: View>: View {
 
     /// A refused pick's line, or "Up to 4 images" while the draft stays full.
     private var fileLine: String? {
-        attachNotice ?? ChatConversationView.capNotice(refused: capRefused, files: files)
+        attachNotice ?? ChatConversationView.capNotice(refused: capRefused, files: stagedFiles)
     }
 
     @ViewBuilder
