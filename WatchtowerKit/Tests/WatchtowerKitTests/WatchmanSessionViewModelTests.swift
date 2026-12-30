@@ -716,6 +716,26 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         }
     }
 
+    /// The record's own words replace the tower's cover line, not the line that names the sessions released with it.
+    func testTakeBackStillCoveredKeepsTheReleasedLine() async {
+        for recordFirst in [false, true] {
+            let phone = Phone()
+            phone.model.receive(record: Phone.record(armed: true, revision: 1))
+            phone.model.takeBack()
+            await phone.model.sending?.value
+            let covered = Phone.record(armed: true, armedSessionID: 12, revision: 1)
+            if recordFirst { phone.model.receive(record: covered) }
+            phone.model.receiveApplied(phone.action(result: [
+                "taken_at": .string("2026-12-10T09:30:00Z"),
+                "warning": .string("Session 12 still covers it\nReleased with it: session 7"),
+            ]))
+            if !recordFirst { phone.model.receive(record: covered) }
+            XCTAssertEqual(
+                phone.model.notice,
+                WatchmanText.stillHandedOver(session: 12) + "\nReleased with it: session 7", "record first: \(recordFirst)")
+        }
+    }
+
     /// The tower keeps a Take back for its undo 38 s (`db.WatchmanTakebackKeep`): a record that comes late never offers
     /// an Undo the tower would refuse as too late. The toast always shows its 8 s; only its Undo ends `undoWait` after
     /// the applied echo, and past that window the toast comes without Undo.

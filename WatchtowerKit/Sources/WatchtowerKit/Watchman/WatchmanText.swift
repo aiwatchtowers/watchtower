@@ -42,6 +42,12 @@ public enum WatchmanText {
         "Session \(session) is still handed over: take it back there too, or Watchman keeps working on it"
     }
 
+    /// The lines of a Take back's `warning` that name the sessions released with it (Go's `watchmangoal.ReleasedLine`);
+    /// each starts on a new line, "" when there is none.
+    static func releasedLines(of warning: String?) -> String {
+        (warning ?? "").split(separator: "\n").filter { $0.hasPrefix("Released with it: ") }.map { "\n" + $0 }.joined()
+    }
+
     // MARK: Who approves (the Mac's `WatchmanSetupCopy` and `WatchmanArmingCopy`)
 
     public static let reviewsQuestion = "Who approves before work goes on?"
