@@ -91,8 +91,8 @@ func runWatchmanProgress(cmd *cobra.Command, _ []string) error {
 // sessionActivity reads what a session's agent does at the moment in its
 // current conversation: the open tool call; in a turn without one, the last
 // completed call, else "thinking"; nothing once the turn ended. Since is the
-// open call's start in the transcript, TurnAt the running turn's last record
-// without one. It is a hint,
+// open call's start in the transcript, TurnAt, in a turn without one, the
+// later of the turn's start and the end of its last call. It is a hint,
 // never a failure: empty when it cannot be read, and the class of an error
 // other than "not found" goes to errOut, never its text (FILES-01).
 func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFunc {

@@ -369,16 +369,17 @@ func (fx *checkinFx) owedRestart(id int64) {
 
 // TestCheckin_RestartWhileOneOfItsChainIsOwed: the stall watch stopped another
 // session of the chain and will start its replacement: a check-in gives way to
-// it. Taken back, that restart is owed no more.
+// it. Taken back or being deleted, it is owed no restart.
 func TestCheckin_RestartWhileOneOfItsChainIsOwed(t *testing.T) {
 	const starting = "another session of its chain of restarts is starting"
 	for name, tc := range map[string]struct {
-		running, takenBack bool
-		want               string
+		running, takenBack, deleting bool
+		want                         string
 	}{
-		"stopped":    {false, false, "#%d was not running and " + starting + "; nothing was started"},
-		"running":    {true, false, "#%d is not restarted: " + starting + "; nothing was stopped"},
-		"taken back": {false, true, ""},
+		"stopped":    {false, false, false, "#%d was not running and " + starting + "; nothing was started"},
+		"running":    {true, false, false, "#%d is not restarted: " + starting + "; nothing was stopped"},
+		"taken back": {false, true, false, ""},
+		"deleted":    {false, false, true, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fx := newCheckinFx(t)
@@ -386,6 +387,9 @@ func TestCheckin_RestartWhileOneOfItsChainIsOwed(t *testing.T) {
 			fx.owedRestart(fx.in)
 			if tc.takenBack {
 				exec(t, fx.d, `DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, fx.in)
+			}
+			if tc.deleting {
+				exec(t, fx.d, `UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, "2026-12-01T09:00:00Z", fx.in)
 			}
 			if tc.running {
 				fx.running(next, 2)
