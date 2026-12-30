@@ -418,6 +418,16 @@ final class InboxSetupViewModel {
         await load()
     }
 
+    /// Tune on the words, for those a chat has just added. The rules behind ‹
+    /// were not shown, so a draft made now replaces none of them.
+    func openWords() async {
+        await openEdit()
+        guard screen == .check, !isSaving else { return }
+        if list?.isUnsaved == false { list?.wasShown = false }
+        // The lines stay: Edit has left only those not told yet.
+        screen = .words
+    }
+
     /// Words from a chat, on a line of their own; those that already end the
     /// field are not added again.
     func receive(words new: String) {

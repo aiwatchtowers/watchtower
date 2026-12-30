@@ -18,6 +18,8 @@ final class InboxSetupCenter {
     fileprivate(set) var openedByItself = false
     /// Counts the requests to open the setup in Tune.
     var tuneRequests = 0
+    /// The request the Inbox tab has followed.
+    @ObservationIgnored private var tuneRequestTaken = 0
     /// The models before this one, still writing their last words.
     @ObservationIgnored private var leaving: Task<Void, Never>?
 
@@ -39,6 +41,13 @@ final class InboxSetupCenter {
         return model?.wasRefused == true || (feed?.setup?.isNew == true && model?.isDone != true)
     }
 
+    /// True once for each request, also one from before the tab was there.
+    func takeTuneRequest() -> Bool {
+        guard tuneRequestTaken != tuneRequests else { return false }
+        tuneRequestTaken = tuneRequests
+        return true
+    }
+
     /// Another database's model. The one before ends at once, but for the
     /// words it has not written: they go out on its own, to its own
     /// workspace's tower, and nothing here waits for them.
@@ -46,6 +55,7 @@ final class InboxSetupCenter {
         guard next !== model else { return }
         let old = model
         model = next
+        tuneRequestTaken = tuneRequests // its words were for the model before
         guard let old else { return }
         old.stop()
         leaving = Task { [leaving] in

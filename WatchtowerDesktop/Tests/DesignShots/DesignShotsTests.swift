@@ -106,6 +106,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxSetupShotFixtures.shots)
     }
 
+    /// "What matters to you" in Tune alone (the same spec).
+    func testInboxTuneSetupShotsRender() throws {
+        try renderShots(InboxTuneSetupShotFixtures.shots)
+    }
+
     /// Jira board search and filters alone (spec 2026-12-01 §2).
     func testJiraBoardSearchShotsRender() throws {
         try renderShots(JiraBoardSearchShotFixtures.shots)

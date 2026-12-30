@@ -15,6 +15,9 @@ struct InboxSetupCheckView: View {
         + "Everything else stays as it is."
     static let noRules = "No rules. The Inbox shows everything as it is."
     static let unreadableRule = "This rule can't be read and does nothing"
+    /// The least a rule gets between its action and Remove; in a narrower pane
+    /// it goes under them.
+    private static let labelWidth: CGFloat = 150
 
     var body: some View {
         ViewThatFits(in: .vertical) {
@@ -53,10 +56,27 @@ struct InboxSetupCheckView: View {
     private var list: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
             if !model.rules.isEmpty {
-                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Spacing.cozy, verticalSpacing: Spacing.medium) {
-                    // Two rules not saved yet have the same empty key.
-                    ForEach(Array(model.rules.enumerated()), id: \.offset) { _, rule in
-                        row(rule)
+                ViewThatFits(in: .horizontal) {
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Spacing.cozy, verticalSpacing: Spacing.medium) {
+                        rows { rule in
+                            GridRow {
+                                action(rule)
+                                label(rule).frame(idealWidth: Self.labelWidth, maxWidth: .infinity, alignment: .leading)
+                                removal(rule)
+                            }
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: Spacing.medium) {
+                        rows { rule in
+                            VStack(alignment: .leading, spacing: Spacing.tight) {
+                                HStack(alignment: .firstTextBaseline) {
+                                    action(rule)
+                                    Spacer(minLength: 0)
+                                    removal(rule)
+                                }
+                                label(rule)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, Spacing.large)
@@ -73,21 +93,29 @@ struct InboxSetupCheckView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func row(_ rule: InboxRule) -> some View {
-        GridRow {
-            Text(rule.action == "fold" ? "Folded" : "On top").fontWeight(.semibold)
-            VStack(alignment: .leading, spacing: Spacing.tight) {
-                Text(rule.label)
-                if rule.unreadable { Text(Self.unreadableRule) }
-            }
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Remove") { model.remove(rule) }
-                .buttonStyle(KitQuietButtonStyle(label: .secondary))
-                .disabled(model.isSaving)
-                .accessibilityLabel("Remove, \(rule.label)")
+    private func rows(@ViewBuilder _ row: @escaping (InboxRule) -> some View) -> some View {
+        // Two rules not saved yet have the same empty key.
+        ForEach(Array(model.rules.enumerated()), id: \.offset) { _, rule in row(rule) }
+    }
+
+    private func action(_ rule: InboxRule) -> some View {
+        Text(rule.action == "fold" ? "Folded" : "On top").fontWeight(.semibold)
+    }
+
+    private func label(_ rule: InboxRule) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            Text(rule.label)
+            if rule.unreadable { Text(Self.unreadableRule) }
         }
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func removal(_ rule: InboxRule) -> some View {
+        Button("Remove") { model.remove(rule) }
+            .buttonStyle(KitQuietButtonStyle(label: .secondary))
+            .disabled(model.isSaving)
+            .accessibilityLabel("Remove, \(rule.label)")
     }
 
     private func looksRight() {

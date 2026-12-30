@@ -88,7 +88,9 @@ struct ActionStripView: View {
                     setup: appState.inboxSetup.model,
                     showsSetup: appState.inboxSetup.showsSetup(vm.towerFeed),
                     onSetUp: { appState.openInboxByItself() },
-                    onShowInbox: { appState.selectedDestination = .inbox }
+                    onShowInbox: { appState.selectedDestination = .inbox },
+                    tuneRequests: appState.inboxSetup.tuneRequests,
+                    takeTuneRequest: appState.inboxSetup.takeTuneRequest
                 )
                 // ⌥⌘S (the Workbench menu's panel item) hides or shows the list here.
                 .focusedSceneValue(\.inboxMenu, InboxMenuContext(vm: vm))
@@ -298,6 +300,9 @@ struct ActionStripActionsView: View {
     var onSetUp: () -> Void = {}
     /// Leaves the setup for the usual Inbox.
     var onShowInbox: () -> Void = {}
+    /// Counts the requests to open the setup in Tune; each is taken once.
+    var tuneRequests = 0
+    var takeTuneRequest: () -> Bool = { false }
 
     /// What the header or the "?" card opened in the reading pane, and the Idea finder's
     /// open row; settable at init so a design shot can open one.
@@ -306,6 +311,8 @@ struct ActionStripActionsView: View {
     /// The Tune panel is open in the card pane's place (spec §2, §4);
     /// settable at init so a design shot can open it.
     @State var tuneOpen = false
+    /// Tune shows the Inbox's setup in its chat's place.
+    @State var tuneSetupOpen = false
     @State private var newIdea = InboxNewIdeaDraft()
     @Environment(\.inboxCardNavScreens) private var navScreens
     @State private var backfillRange = InboxIdeaBackfillRange(from: Date(), to: Date())
@@ -349,6 +356,10 @@ struct ActionStripActionsView: View {
             if showsSetup { onShowInbox() }
             openAux(.reactionCommands)
         }
+        .onChange(of: tuneOpen) { _, isOpen in
+            if !isOpen { tuneSetupOpen = false }
+        }
+        .onChange(of: tuneRequests, initial: true) { _, _ in openTuneOnWords() }
         .task(id: setupRead) { if setupRead != nil { await setup?.load() } }
     }
 
@@ -391,6 +402,17 @@ struct ActionStripActionsView: View {
         }
     }
 
+    /// A chat has added words: Tune shows them in the setup's field. One that
+    /// is open already just has them.
+    private func openTuneOnWords() {
+        guard let setup, makeTuneChat != nil, takeTuneRequest() else { return }
+        guard !(tuneOpen && tuneSetupOpen && setup.screen == .words) else { return }
+        Task {
+            (tuneOpen, tuneSetupOpen) = (true, true)
+            await setup.openWords()
+        }
+    }
+
     /// The setup over the whole tab, the feed's line and the approvals above it.
     @ViewBuilder
     private func setupScreen(_ setup: InboxSetupViewModel) -> some View {
@@ -425,7 +447,7 @@ struct ActionStripActionsView: View {
         closedClearing = closes
     }
 
-    /// Looks Right or Just show what waits for me went through.
+    /// Looks Right, here or in Tune, or Just show what waits for me went through.
     private func setupSaved() {
         closeClearing()
         vm.feedLoader?.reload()
@@ -463,7 +485,8 @@ struct ActionStripActionsView: View {
                              onClose: { tuneOpen = false }, onOpenSaveDraft: onOpenSaveDraft,
                              onOpenSettings: onOpenAISettings,
                              sharedCardHooks: .init(onOpen: onOpen, onReconnectSlack: onReconnectSlack,
-                                                    reconnectSlackWait: reconnectSlackWait))
+                                                    reconnectSlackWait: reconnectSlackWait),
+                             setup: setup, isSetupOpen: $tuneSetupOpen, onSetupSaved: setupSaved)
             .detailBackground()
     }
 

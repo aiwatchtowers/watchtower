@@ -828,6 +828,7 @@ enum DesignShotCatalog {
         } + ProviderFallbackShotFixtures.runtimeShots + InboxBuilderAShotFixtures.shots + InboxBuilderBShotFixtures.shots
             + InboxListShotFixtures.shots // The Inbox list and card pane (#2427).
             + InboxSetupShotFixtures.shots // The Inbox's first setup (spec 2026-12-30-inbox-setup-mac).
+            + InboxTuneSetupShotFixtures.shots // "What matters to you" in Tune (the same spec).
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
             + SplitDrawerShotFixtures.shots // An ask in the other pane's place (#1435).
@@ -932,6 +933,7 @@ enum DesignShotFixtures {
         InboxShotFixtures.cleanUp()
         InboxListShotFixtures.cleanUp()
         InboxSetupShotFixtures.cleanUp()
+        InboxTuneSetupShotFixtures.cleanUp()
         InboxTuneShotFixtures.cleanUp()
         OneInboxShotFixtures.cleanUp()
         AutomationShotFixtures.cleanUp()

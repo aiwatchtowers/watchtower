@@ -135,6 +135,26 @@ final class ComposedTextRedrawTests: XCTestCase {
         }
     }
 
+    /// In Tune ‹ and ✕ take it too; ‹ goes back to a list made of other words.
+    func testLeavingTheSetupInTuneTakesThePhraseStillComposed() async throws {
+        for (label, isBack) in [("Back", true), ("Close", false)] {
+            let sample = try await InboxSetupSample.on(.check)
+            sample.model.editWords()
+            sample.model.words = "less of"
+            var closes = 0
+            let (window, _) = host(Box(), height: 700) { _ in
+                AnyView(InboxTuneSetupPane(model: sample.model, onBack: {}, onClose: { closes += 1 }, onSaved: {}))
+            }
+            defer { window.close() }
+            _ = try composing(" milk", in: window)
+            try press(label, in: window)
+            XCTAssertEqual(sample.model.words, "less of milk", label)
+            XCTAssertEqual(sample.model.screen, isBack ? .check : .words)
+            XCTAssertEqual(closes, isBack ? 0 : 1)
+            if isBack { XCTAssertNotNil(sample.model.wordsChangedLine) }
+        }
+    }
+
     /// Another tab, or Open in the approvals line, takes the field away.
     func testLeavingTheInboxSetupKeepsThePhraseStillComposed() async throws {
         let sample = try await InboxSetupSample.on(.words)

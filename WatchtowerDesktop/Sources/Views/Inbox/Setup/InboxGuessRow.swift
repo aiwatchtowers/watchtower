@@ -10,14 +10,36 @@ struct InboxGuessRow: View {
     /// true Important, false Not really, nil no mark.
     let onMark: (Bool?) -> Void // swiftlint:disable:this discouraged_optional_boolean
 
+    /// The least the name and the reason get beside the buttons; in a narrower
+    /// pane the buttons go under them.
+    private static let wordsWidth: CGFloat = 150
+
     var body: some View {
-        HStack(spacing: Spacing.medium) {
-            VStack(alignment: .leading, spacing: Spacing.tight) {
-                Text(Self.title(guess)).fontWeight(.semibold)
-                Text(Self.reason(guess)).foregroundStyle(.secondary)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.medium) {
+                words.frame(idealWidth: Self.wordsWidth, maxWidth: .infinity, alignment: .leading)
+                buttons
             }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: Spacing.compact) {
+                words.frame(maxWidth: .infinity, alignment: .leading)
+                buttons
+            }
+        }
+        .padding(.vertical, Spacing.compact)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Self.title(guess))
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            Text(Self.title(guess)).fontWeight(.semibold)
+            Text(Self.reason(guess)).foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var buttons: some View {
+        HStack(spacing: Spacing.medium) {
             Button(isImportant ? "Important ✓" : "Important") { onMark(isImportant ? nil : true) }
                 .buttonStyle(.kitSecondary)
                 .overlay {
@@ -31,9 +53,7 @@ struct InboxGuessRow: View {
             Button("Not really") { onMark(false) }
                 .buttonStyle(KitQuietButtonStyle(label: .secondary))
         }
-        .padding(.vertical, Spacing.compact)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Self.title(guess))
+        .fixedSize()
     }
 
     static func title(_ guess: InboxGuess) -> String {
