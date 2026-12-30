@@ -75,6 +75,13 @@ Task 13 was given 90 and up.
 90. **The entries of Task 13 are two, not five.** With no workbench, Home has no workbench block and no menu has an item for adding one; the tab, Home's Try and Watchman only open the Workbench tab. What could open the panel was the empty state's button and the folder button over the list. So `WorkbenchEntry` is `openFolder` and `chooseFolderButton`, and `Views/Home` is not touched.
 91. **The Workbench tab has its own view, `FirstWorkbenchView`**, not `TabEmptyState`: it follows the list of workbenches, not the module's state, which never goes back after the last workbench is deleted. `ModuleRemoveButton`, taken out of `ModuleNotSetUpView`, is shared by both.
 
+Task 12 was given 120 and up.
+
+120. **Tabs are decided by one value, `ModuleTabs`**, built in `AppState+Modules`. The menu, the icons, the links and the way back to Home take it as a parameter, so none of them can forget a removed module.
+121. **The marks are read when the database opens**, apart from `presence`, which stays unknown until all four reads (spec C32). Otherwise a removed tab would flash at every launch.
+122. **A switch that is on brings a removed module back only after the features list was read again.** A list that was on its way while Remove ran still says "on". Of a shared switch it counts only when every module that has it is removed.
+123. **The unfolded state of Home's card lives in the view**, which goes away with the tab.
+
 ## Review Focus
 
 - **An item is snoozed, the rules change, then the snooze ends:** it follows the rules of now, not of then (T2 `TestSnoozeEnds_FollowsCurrentRules`).
@@ -853,20 +860,71 @@ If `SidebarDestination` cannot be seen from Core, `tab` is its raw value. Words 
 
 ### Task 12: Modules on Home, in the sidebar and in Settings
 
-**Depends on:** T11. **Weight:** hard. **Covers:** §2.3, §2.4 (Home, sidebar, tab), P19, P22 (Home), `MODULE-01`.
+**Depends on:** T11, T13, T14, T18. **Weight:** hard. **Covers:** §2.3, §2.4 (Home, sidebar, tab), P19, P22 (Home), `MODULE-01`.
 
-**Files:**
-- Modify: `Views/Home/{HomeView.swift:269-323,HomeGridLayout.swift}`, `Views/Sidebar/SidebarView.swift:55-66,420-441`, `Views/Settings/{FeatureManagerSection,FeaturesSettings}.swift`, `App/Navigation.swift:517` (`fallbackDestination`), the module tabs' callers of `TabEmptyState`, `docs/inventory/features.md`
-- Test: `HomeViewTests*.swift`, `SidebarSectionTests.swift`, `HomeLinkTests.swift`, a new `Tests/ModuleSurfacesTests.swift`
+**Spec:** [2026-12-30-module-surfaces-design.md](../specs/2026-12-30-module-surfaces-design.md) (ask #1721): its decisions D120–D123 and C120–C131, its rules, its failures table and its test names bind every part below. Plan decisions 120–123.
 
-**Interfaces — Consumes:** `ModuleStateStore`. **Produces:** `HomeModuleRows(rows: [ModuleRow], isUnfolded: Bool) -> (shown: [ModuleRow], more: Int)`; `HiddenItems.merged(userHidden:removed:) -> [HiddenItem]`; `HomeGridHeights.watchman` becomes `CGFloat?`, and nil closes the gap.
+12a comes first. 12b, 12c and 12d share no file and may run side by side, each in its own worktree. 12e is last.
 
-- [ ] **Step 1: Write the failing tests:** `testHomeShowsTwoRowsThenMore` (5 → 2 and "3 more"; unfolded → 5; leaving Home folds it), `testRemovedModuleIsGoneEverywhere` and `testBringBackShowsItEverywhere` (Home, sidebar, tab, Settings from one store), `testOpenTabOfARemovedModuleGoesHome`, `testHiddenListHasEachItemOnce` (hidden by the user and removed), `testBringBackFromHiddenListKeepsTheUserHiding`, `testGridClosesTheGapWithoutWatchman`, `testHomeSuggestionsTakeAtMost15Percent` (default window size, Inbox set up, all 12 modules not set up), `testClosedModuleIsNotOnHomeAndItsTabSaysWhy` (screen 30), `testUsedModuleHasNoRemove`.
-- [ ] **Step 2:** Run `make test-swift FILTER='ModuleSurfacesTests|HomeViewTests|SidebarSectionTests|HomeLinkTests'`. Expected: FAIL.
-- [ ] **Step 3:** Implement; "Removed modules" in Settings appears only when there is one (screen 12). **Step 4:** the same filter: PASS.
-- [ ] **Step 5:** Compare shots with screens 4, 5, 12, 30 and 31. Write `MODULE-01`. Commit `feat(desktop): try, remove and bring back modules`.
+#### 12a: One rule for tabs, and the store
 
-**Failure and restart:** every surface reads the store, which reads the table; nothing is kept in a view except whether Home is unfolded.
+**Files:** Modify `App/SidebarDestination.swift`, `App/AppState+Modules.swift`, `App/AppState+Home.swift` (`homeLinksAllowed`), `App/AppState+WelcomeTour.swift`, `App/Navigation.swift` (`applyFeatureFallback` only), `Services/ModuleStateStore.swift`, `WatchtowerCore/Services/SidebarVisibility.swift` (one reason). Test: create `Tests/ModuleTabsTests.swift`; modify `ModuleStateStoreTests.swift`.
+
+**Produces:**
+
+```swift
+struct ModuleTabs: Equatable { // a tab that is not listed follows today's rule
+    enum Mode { case shown, hidden }
+    var modes: [SidebarDestination: Mode] = [:]
+    static let none = Self()
+}
+extension SidebarDestination {
+    func isVisible(disabledFeatures: Set<String>, connected: ConnectedSources, modules: ModuleTabs) -> Bool
+    static func fallbackDestination(current:disabled:connected:modules:) -> SidebarDestination?
+}
+extension AppState { var moduleTabs: ModuleTabs { get } } // C126, C128 included
+extension ModuleStateStore {
+    func isRemoved(_ id: ModuleID) -> Bool      // from the marks, known before `presence` is
+    var holdsDecisions: Bool { get }
+    func tryNote(_ id: ModuleID) -> String?     // "Try also brings back Digests."
+}
+// Environment gains `removalBlocker: (ModuleRow) -> String?` (C127)
+// SidebarHiddenReason gains `.removed`: "You removed it. Bring it back in Settings → Features."
+```
+
+- [ ] Failing tests: `testOffTabIsShownOnlyWhileNeverUsed`, `testLinksToARemovedTabGoHome`, `testUnreadMarksKeepTodaysMenu`, `testRemovedAfterRelaunch`, `testFirstFolderKeepsTheRemovedWorkbenchOpen`, `testRemovedDigestsKeepsTheTabForDecisions`, `testWorkbenchWithATerminalIsNotRemoved`, `testTurningOnBringsBack`, `testSharedSwitchBringsBackOnlyBoth`, `testSwitchOnAfterRemoveBringsItBack`, `testAStaleFeaturesListDoesNotBringBack`, `testFailedReturnIsTriedAgain`, `testTryThatNeedsDigestsBringsItBack`, `testTourSaysAModuleWasRemoved`.
+- [ ] Implement, `make test-swift FILTER='ModuleTabsTests|ModuleStateStoreTests|SidebarSectionTests|HomeLinkTests|WelcomeTour'` passes, commit `feat(desktop): one rule for the tabs of modules`.
+
+#### 12b: The menu
+
+**Files:** Modify `Views/Sidebar/SidebarView.swift`, `App/SidebarSection.swift`. Test `SidebarSectionTests.swift`.
+
+**Consumes:** `appState.moduleTabs`, `ModuleStateStore.{removed, isRemoved, bringBack}`. **Produces:** `HiddenItems.merged(userHidden: Set<String>, removed: Set<SidebarDestination>, isShown: (SidebarDestination) -> Bool) -> [HiddenItem]`, each tab once, in the menu's order; `HiddenItem { destination, isRemoved }`.
+
+- [ ] Failing tests: `testHiddenListHasEachItemOnce`, `testBringBackFromHiddenListKeepsTheUserHiding`, `testHiddenIsClosedAtFirstAndKeepsItsState`, `testIconsFollowTheMenuWithoutHidden`, `testSectionWithNoVisibleTabHasNoHeader`, `testFailedBringBackSaysWhy` (Hidden). Implement, the filter `SidebarSectionTests|SidebarAutomationsVisibilityTests` passes, commit `feat(desktop): one Hidden list in the menu`.
+
+#### 12c: Home
+
+**Files:** Create `Views/Home/HomeModuleRows.swift` (the pure rule), `Views/Home/HomeModulesCard.swift`. Modify `Views/Home/{HomeView,HomeGridLayout}.swift`. Test: create `Tests/HomeModuleRowsTests.swift`, `Tests/HomeViewTests+Modules.swift`; modify `HomeViewTests+Grid.swift`.
+
+**Produces:** `HomeGridSlot.modules`, the whole width under row 2; `HomeGridHeights.watchman: CGFloat?`, nil closes the gap (with Learn hidden too, Numbers takes the width); `HomeModuleRows.make(...) -> HomeModuleRows?` with `connect`, `modules`, `shown(isUnfolded:)`, `more`.
+
+- [ ] Failing tests: `testHomeRowsByState` (six states), `testHomeShowsTwoRowsThenMore`, `testRowsLeaveOutWhatGettingReadyNames`, `testRowsLeaveOutWhatTheConsentCardAsks`, `testConnectRow`, `testWatchmanWaitsForAWorkbench`, `testWatchmanIsOfferedAfterTheFirstWorkbench`, `testUnknownStateDrawsNoCard`, `testGridClosesTheGapWithoutWatchman`, `testHomeSuggestionsTakeAtMost15Percent` (1200 × 800). Implement, the filter `HomeViewTests|HomeModuleRowsTests|HomeLinkTests|WatchmanHomeRowTests` passes, commit `feat(home): what is not set up, in one card`.
+
+#### 12d: Tabs that hold something, and Settings
+
+**Files:** Modify `Views/Components/{ModuleNotSetUpView,TabEmptyState}.swift`, `Views/Memory/MemoryView.swift`, `Views/People/PeopleListView.swift`, `Views/Digests/DigestListView.swift`, `Views/Settings/{FeatureManagerSection,FeaturesSettings}.swift`. Test: create `Tests/ModuleSurfacesTests.swift`.
+
+- [ ] Failing tests: `testTabWithLeftoversShowsTheRow`, `testRemovedDigestsOffersBringBackInItsTab`, `testTheRowSaysTryBringsDigestsBack`, `testClosedModuleIsNotOnHomeAndItsTabSaysWhy`, `testUsedModuleHasNoRemove`, `testRemovedModulesInSettings` (absent when none; name, sentence, Bring Back), `testFailedBringBackSaysWhy` (Settings). Implement, the filter `ModuleSurfacesTests|EmptyState|FeatureEmptyStateViewTests` passes, commit `feat(desktop): removed modules in Settings, Try over what a tab holds`.
+
+#### 12e: Together
+
+- [ ] `testRemovedModuleIsGoneEverywhere`, `testBringBackShowsItEverywhere`, `testOpenTabOfARemovedModuleGoesHome` in `ModuleSurfacesTests`.
+- [ ] Shots of screens 1–9 in light and dark (`Tests/DesignShots/DesignShotFixtures+Modules.swift`), compared with the mockup.
+- [ ] `MODULE-01` and the `FEAT-02` sentences in `docs/inventory/features.md`; Home's layout in `docs/design/desktop-style-guide.md`.
+- [ ] `visibleHelpScreenIDs` in `App/AppState+HelpChat.swift`, a commit of its own, after #1478 is in the umbrella.
+
+**Failure and restart:** every surface reads the store, which reads the table; nothing is kept in a view except whether Home's card is unfolded.
 
 ---
 
