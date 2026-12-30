@@ -11,7 +11,7 @@ import (
 // A goal that exists at the update had its chat already: its start turn counts
 // as done and its tasks as asked about, so no old goal is rewritten by itself.
 // The rebuild keeps every row, the criteria that reference it included.
-func TestMigration280_FillsEveryExistingRow(t *testing.T) {
+func TestMigration281_FillsEveryExistingRow(t *testing.T) {
 	t.Parallel()
 	raw := openRawDBAtVersion(t, 280)
 	tcExec(t, raw, `INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`)

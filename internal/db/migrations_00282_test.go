@@ -19,7 +19,7 @@ func planFlag(t *testing.T, d *DB, id int64) (by bool) {
 	return by
 }
 
-func TestMigration281_StatusChangeClearsTheFlag(t *testing.T) {
+func TestMigration282_StatusChangeClearsTheFlag(t *testing.T) {
 	d := openTestDB(t)
 	id := SeedTestWorkbenchTarget(t, d, newTestWorkbench(t, d), sql.NullInt64{}, "importer")
 	setTargetStatusRaw(t, d, id, "blocked")
@@ -37,7 +37,7 @@ func TestMigration281_StatusChangeClearsTheFlag(t *testing.T) {
 	assert.False(t, planFlag(t, d, id), "a flag alone goes too")
 }
 
-func TestMigration281_OldRowsKeepAndDownRestoresTheTrigger(t *testing.T) {
+func TestMigration282_OldRowsKeepAndDownRestoresTheTrigger(t *testing.T) {
 	raw := openRawDBAtVersion(t, 278)
 	tcExec(t, raw, `INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`)
 	tcExec(t, raw, `INSERT INTO targets (id, text, level, custom_label, period_start, period_end, source_type, project_id, status)
@@ -62,7 +62,7 @@ func TestMigration281_OldRowsKeepAndDownRestoresTheTrigger(t *testing.T) {
 // The line of a plan's hold outlives it only when the owner ended the hold: it
 // is the mark that he released the task from that line. The end he makes of a
 // block that is not the plan's leaves the mark with no line yet.
-func TestMigration281_TheLineStaysOnlyAfterTheOwnersRelease(t *testing.T) {
+func TestMigration282_TheLineStaysOnlyAfterTheOwnersRelease(t *testing.T) {
 	const line = "plan.md#5: 2"
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)

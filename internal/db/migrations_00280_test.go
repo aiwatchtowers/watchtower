@@ -12,7 +12,7 @@ import (
 // goals of a workbench that never chose an interval come forward, a chosen
 // interval and a slot in flight stay, and so does a due time nearer than the
 // new interval.
-func TestMigration279_MovesOnlyUnsetWorkbenches(t *testing.T) {
+func TestMigration280_MovesOnlyUnsetWorkbenches(t *testing.T) {
 	t.Parallel()
 	raw := openRawDBAtVersion(t, 279)
 	tcExec(t, raw, `INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme'), (2, 'example', '/tmp/example')`)
