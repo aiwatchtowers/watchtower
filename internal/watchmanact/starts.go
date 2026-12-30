@@ -683,7 +683,8 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	// driver of the repository's but git-lfs's standard one (spec
 	// 2026-12-02 §2a). The start links its claim to the session's row as it
 	// writes it (db.LinkWatchmanStartTx).
-	var stale error // the last look's errStartStale: no agent was launched
+	var stale error  // the last look's errStartStale: no agent was launched
+	var unused int64 // the session it refused
 	startCtx := db.WithWatchmanStartClaim(workbenchgit.WithUnattendedCheckout(ctx), id)
 	if r.placed() {
 		place := StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent,
@@ -692,7 +693,7 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 			place.BeforeLaunch = func(ctx context.Context, newID int64) error {
 				err := r.BeforeLaunch(ctx, newID)
 				if errors.Is(err, errStartStale) {
-					stale = err
+					stale, unused = err, newID
 				}
 				return err
 			}
@@ -728,8 +729,10 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	}
 	if err != nil && stale != nil {
 		// The start gave way at its last look: no try is spent, and the claim
-		// goes. A daemon that dies before the drop leaves it as above.
-		return false, 0, errors.Join(stale, t.dropClaim(context.WithoutCancel(ctx), id))
+		// goes with the session, which never ran: the next pass makes its own. A
+		// daemon that dies before the drop leaves both; the claim then reads as
+		// one that may have started.
+		return false, 0, errors.Join(stale, t.d.DB.DropWatchmanStartSession(context.WithoutCancel(ctx), id, unused))
 	}
 	if err != nil {
 		// The agent changed since canStart asked (or nothing asks there): the

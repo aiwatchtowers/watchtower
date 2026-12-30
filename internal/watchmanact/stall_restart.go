@@ -360,7 +360,8 @@ var errChainRuns = errors.New("another session of its chain of restarts runs")
 // The other writers of those claims are a check-in's restart and the owner's
 // yes. This side looks at claims and runs only, so an owed restart waits for no
 // other owed one; a check-in also gives way to an owed restart of the chain
-// (orchestrator.chainBusy); the yes looks at runs alone, so it wins.
+// (orchestrator.chainBusy); the yes waits for a pending claim too
+// (db.ClaimWatchmanOwnerRestart), but not for an owed restart: it wins over that.
 func (t *Twin) chainRestartBusy(ctx context.Context, id, starting int64) (busy bool, err error) {
 	_, pending, err := db.WatchmanChainStartingIn(ctx, t.d.DB, id, starting, t.d.Clock())
 	if err != nil {
@@ -390,8 +391,8 @@ func (t *Twin) chainRestartBusy(ctx context.Context, id, starting int64) (busy b
 // stopped id: id is still handed over by itself (a Take back since the claim
 // wins, and the owner may have restarted id), it does not run again, and
 // nothing of its chain runs or starts. Every refusal, a failed read too, is
-// errStartStale: the claim goes, the marker stays, and the next tick decides
-// what became of the restart.
+// errStartStale: the claim and newID go, the marker stays, and the next tick
+// decides what became of the restart.
 func (t *Twin) stillOwed(ctx context.Context, id, newID int64) error {
 	own, err := t.d.DB.WatchmanSessionOwnArmed(ctx, id)
 	if err != nil {

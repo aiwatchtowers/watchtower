@@ -173,6 +173,9 @@ func TestStall_LastLookBeforeTheReplacement(t *testing.T) {
 			var mine int
 			e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_starts WHERE replaces_session_id = ? AND session_id <> ?`, e.session, member).Scan(&mine))
 			require.Zero(t, mine, "its claim goes with it")
+			var unused int
+			e.must(e.db.QueryRow(`SELECT COUNT(*) FROM terminal_sessions WHERE agent_error <> ''`).Scan(&unused))
+			require.Zero(t, unused, "so does the session that never ran")
 			require.Zero(t, e.stallItemCount())
 			require.Equal(t, stallRestarting, e.row().LastDelivery, "the restart stays owed")
 			e.onStart = nil

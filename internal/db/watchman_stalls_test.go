@@ -1325,3 +1325,76 @@ func TestHandOverCheckinRestart_EndsTheOwedRestart(t *testing.T) {
 		assert.Equal(t, WatchmanStallRestarting, marker(oldID))
 	})
 }
+
+// An owed restart of a session of the chain counts, but not one of a session
+// being deleted: that one gets no replacement.
+func TestWatchmanChainRestartOwedIn(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	target := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "Ship it")
+	oldID, id := newTestSession(t, d, wb), newTestSession(t, d, wb)
+	_, err := d.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at, ok, session_id, replaces_session_id) VALUES (?, 'restart', ?, 1, ?, ?)`,
+		target, wmTime(at), id, oldID)
+	require.NoError(t, err)
+	owed := func() bool {
+		t.Helper()
+		got, err := WatchmanChainRestartOwedIn(context.Background(), d, id)
+		require.NoError(t, err)
+		return got
+	}
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: oldID, ArmedAt: at, ArmedBy: "cli"}))
+	assert.False(t, owed())
+	require.NoError(t, d.UpsertWatchmanStall(WatchmanStallRow{SessionID: oldID, StoppedAt: at, Pings: 3, LastDelivery: WatchmanStallRestarting}))
+	assert.True(t, owed())
+	_, err = d.Exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, wmTime(at), oldID)
+	require.NoError(t, err)
+	assert.False(t, owed())
+}
+
+// The session of a start that gave way goes with its claim, unless somebody
+// launched it meanwhile or deletes it; an owner's line that its unsent prompt
+// held waits again.
+func TestDropWatchmanStartSession(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change string
+		kept   bool
+	}{
+		"never launched":   {"", false},
+		"launched since":   {`UPDATE terminal_sessions SET launch_gen = 1`, true},
+		"is being deleted": {`UPDATE terminal_sessions SET delete_requested_at = '2026-12-01T09:00:00Z'`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			wb := newTestWorkbench(t, d)
+			id := newTestSession(t, d, wb)
+			target := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "Ship it")
+			now := wmTime(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+			const line = "The owner did it: Sign in."
+			for _, q := range []struct {
+				sql  string
+				args []any
+			}{
+				{`UPDATE terminal_sessions SET held_prompt = ?`, []any{"Go. " + line}},
+				{`INSERT INTO watchman_lines (session_id, line, created_at, delivered_at, delivery) VALUES (?, ?, ?, ?, ?)`,
+					[]any{id, line, now, now, WatchmanLineOpened}},
+				{`INSERT INTO watchman_starts (id, target_id, cause, started_at, session_id) VALUES (5, ?, 'restart', ?, ?)`, []any{target, now, id}},
+			} {
+				_, err := d.Exec(q.sql, q.args...)
+				require.NoError(t, err)
+			}
+			if tc.change != "" {
+				_, err := d.Exec(tc.change)
+				require.NoError(t, err)
+			}
+			require.NoError(t, d.DropWatchmanStartSession(context.Background(), 5, id))
+			var rows, claims int
+			var waits bool
+			require.NoError(t, d.QueryRow(`SELECT (SELECT COUNT(*) FROM terminal_sessions), (SELECT COUNT(*) FROM watchman_starts),
+				(SELECT delivered_at IS NULL FROM watchman_lines)`).Scan(&rows, &claims, &waits))
+			assert.Zero(t, claims)
+			assert.Equal(t, tc.kept, rows == 1)
+			assert.Equal(t, tc.kept, !waits)
+		})
+	}
+}

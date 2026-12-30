@@ -215,10 +215,10 @@ func WatchmanChainStartingIn(ctx context.Context, q Querier, sessionID, except i
 // WatchmanChainRestartOwedIn reports whether the stall watch owes a restart
 // (WatchmanStallRestarting) of another session of sessionID's chain of restarts
 // (WatchmanRestartChainIn): it will start one once it can. As the stall watch,
-// it counts a session Watchman has in its own right only.
+// it counts a session Watchman has in its own right only, and none being deleted.
 func WatchmanChainRestartOwedIn(ctx context.Context, q Querier, sessionID int64) (owed bool, err error) {
 	if err := q.QueryRowContext(ctx, watchmanChainSQL+` SELECT EXISTS (SELECT 1 FROM terminal_sessions ts
-			WHERE ts.id <> ?1 AND ts.id IN (SELECT id FROM r) AND `+watchmanRestartOwedSQL()+`)`, sessionID).Scan(&owed); err != nil {
+			WHERE ts.id <> ?1 AND ts.`+NotDeletingSQL+` AND ts.id IN (SELECT id FROM r) AND `+watchmanRestartOwedSQL()+`)`, sessionID).Scan(&owed); err != nil {
 		return false, fmt.Errorf("reading the owed restarts of session %d: %w", sessionID, err)
 	}
 	return owed, nil
