@@ -12,7 +12,8 @@ extension ActionStripViewModel {
     /// without overwriting the owner's saved filter; then, after the answer
     /// of a read asked for after the press, the card's row selected by the
     /// owner and, for a Reply, that row's own inline composer open and
-    /// empty (an older row opens the Older fold on itself). `openOlder`
+    /// empty (an older row opens the Older fold on itself, one behind the
+    /// card's "▸ N more threads" opens that fold). `openOlder`
     /// (Older's "N more in Inbox ›") opens the Older fold. `message` selects
     /// that message's row on the card, with no composer. The owner's next
     /// filter or row pick, or leaving the Inbox, cancels what is still pending.
@@ -80,6 +81,8 @@ extension ActionStripViewModel {
     private func showGoneHomeCard(_ cardID: String) {
         clearHomeOpen()
         selectListEntryNow(cardID, byOwner: true)
+        // The row it was pressed from is not the one that is gone: no title of it over the pane.
+        if paneEntry == nil { lastSelectedEntry = nil }
     }
 
     /// The owner picked a filter or a row, Home opened again, or the Inbox

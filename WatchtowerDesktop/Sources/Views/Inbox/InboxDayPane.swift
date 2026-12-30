@@ -53,6 +53,8 @@ struct InboxDayPane: View {
     var timeZone: TimeZone = .current
     /// A line's button (`AppState.openBriefLine`).
     var onOpenLine: (BriefLine) -> Void = { _ in }
+    /// Waits for the meeting's start; false when the wait was cancelled. A test hands in its own.
+    var waitForStart: (Date) async -> Bool = { await InboxBriefWait.until($0) }
     /// The shown meeting has started: the feed is read again.
     var onMeetingStart: () async -> Void = {}
 
@@ -76,7 +78,7 @@ struct InboxDayPane: View {
         }
         // One wait, gone with the pane or with the meeting it waits for.
         .task(id: meetingStart) {
-            guard let meetingStart, await InboxBriefWait.until(meetingStart) else { return }
+            guard let meetingStart, await waitForStart(meetingStart) else { return }
             await onMeetingStart()
         }
     }

@@ -229,6 +229,8 @@ enum HomeInboxDestination: Equatable {
     case all
     case allOlder
     case card(String)
+    /// Whole brief ›: a day's card with "What else happened" open.
+    case brief(cardID: String)
     case reply(cardID: String, itemID: Int)
 }
 

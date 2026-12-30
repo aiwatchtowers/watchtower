@@ -4,6 +4,7 @@ import SwiftUI
 import ViewInspector
 @testable import WatchtowerDesktop
 @testable import WatchtowerCore
+import WatchtowerChatText
 import WatchtowerInterface
 import WatchtowerTestSupport
 
@@ -256,10 +257,102 @@ final class InboxShortBriefTests: XCTestCase {
         vm.receiveTowerFeed(try briefFeed(short(restOpen: true), date: "2026-12-09"))
         XCTAssertTrue(vm.isBriefRestOpen("2026-12-09"), "another day starts as Go says")
 
+        vm.receiveTowerFeed(try briefFeed(short(restOpen: true)))
+        XCTAssertFalse(vm.isBriefRestOpen(Self.today), "today is as the owner left it")
         vm.setBriefRestOpen(true, of: Self.today)
         vm.receiveTowerFeed(try briefFeed(short([line("target", "4")])))
         XCTAssertTrue(vm.isBriefRestOpen(Self.today), "the owner opened it")
         await vm.refresh()
+    }
+
+    /// The owner looked at the rest and closed it; later the lines are done
+    /// and something high-priority is left (C86): it opens again.
+    func testAChangeToOpenOpensTheRestTheOwnerClosed() async throws {
+        let lines = try briefFeed(short([line("target", "4")]))
+        let tower = FeedCaseTransport(serving: lines, pool: manager.dbPool)
+        try tower.seedFolders()
+        let vm = await strip(tower)
+        vm.setBriefRestOpen(true, of: Self.today)
+        vm.setBriefRestOpen(false, of: Self.today)
+        XCTAssertFalse(vm.isBriefRestOpen(Self.today))
+        vm.receiveTowerFeed(try briefFeed(short(restOpen: true)))
+        XCTAssertTrue(vm.isBriefRestOpen(Self.today))
+        vm.receiveTowerFeed(lines)
+        XCTAssertTrue(vm.isBriefRestOpen(Self.today), "a new feed never closes what is being read")
+        await vm.refresh()
+    }
+
+    /// Neither a line nor a sentence, and `rest_open` false: the rest is all there is.
+    func testABriefWithNothingToSayShowsTheRest() async throws {
+        let tower = FeedCaseTransport(serving: try briefFeed(short()), pool: manager.dbPool)
+        try tower.seedFolders()
+        let vm = await strip(tower)
+        XCTAssertTrue(vm.isBriefRestOpen(Self.today))
+        vm.setBriefRestOpen(false, of: Self.today)
+        XCTAssertFalse(vm.isBriefRestOpen(Self.today))
+    }
+
+    // MARK: - The ways in
+
+    /// Home's Whole brief › and Day plan and `nav:dayPlan` promise the full
+    /// brief or the plan: the rest opens with the card. The Briefing link,
+    /// `nav:briefings` and the row itself leave it as it is.
+    func testTheWaysInToTheFullDayOpenTheRest() async throws {
+        let day = AppState.inboxToday()
+        let ways: [(String, Bool, (AppState) -> Void)] = [
+            ("Whole brief", true, { $0.openInboxFromHome(.brief(cardID: "brief-\(day)")) }),
+            ("Day plan", true, { $0.openHomeLink(.feature(.dayPlan)) }),
+            ("nav:dayPlan", true, { $0.openNavLink(NavLink.url("dayPlan")) }),
+            ("nav:day-plan", true, { $0.openNavLink(NavLink.url("day-plan")) }),
+            ("nav:briefings", false, { $0.openNavLink(NavLink.url("briefings")) }),
+            ("Briefing", false, { $0.openHomeLink(.briefing(id: 99_999)) })
+        ]
+        let tower = FeedCaseTransport(serving: try briefFeed(short([line("target", "4")]), date: day), pool: manager.dbPool)
+        try tower.seedFolders()
+        for (name, opens, go) in ways {
+            let state = appState()
+            let vm = try XCTUnwrap(state.actionStripViewModel)
+            await vm.follow(tower)
+            await vm.selectListEntry(nil, byOwner: false)
+            go(state)
+            await untilObserved { vm.selectedEntryID == "brief-\(day)" }
+            XCTAssertEqual(vm.isBriefRestOpen(day), opens, name)
+        }
+    }
+
+    /// The Inbox tab as the app builds it: the feed's `short` reaches the
+    /// card, a line's button opens its record, "What else happened" opens
+    /// and closes, and the meeting's start reads the feed.
+    func testTheInboxTabWiresTheShortBrief() async throws {
+        let day = AppState.inboxToday()
+        try await manager.dbPool.write { db in
+            _ = try TestDatabase.insertSlackAccount(db, currentUserID: "1:U1")
+            try TestDatabase.insertBriefing(db, date: day, attention: Self.attention)
+        }
+        let tower = FeedCaseTransport(serving: try briefFeed(short([line("target", "4")]), date: day), pool: manager.dbPool)
+        try tower.seedFolders()
+        let state = appState()
+        state.initDayPlan(dbPool: manager.dbPool, runner: FakeCLIRunner())
+        let vm = try XCTUnwrap(state.actionStripViewModel)
+        await vm.follow(tower)
+        await vm.selectListEntry("brief-\(day)", byOwner: false)
+        let sut = ActionStripView().environment(state)
+        func dayPane() throws -> InspectableView<ViewType.View<InboxDayPane>> { try sut.inspect().find(InboxDayPane.self) }
+
+        XCTAssertNoThrow(try dayPane().find(text: "Finish the budget draft"))
+        XCTAssertThrowsError(try dayPane().find(text: "Reply to the release thread"), "the rest starts closed")
+        try dayPane().find(viewWithAccessibilityIdentifier: "inbox.briefRest").button().tap()
+        XCTAssertNoThrow(try dayPane().find(text: "Reply to the release thread"))
+        try dayPane().find(viewWithAccessibilityIdentifier: "inbox.briefRest").button().tap()
+        XCTAssertThrowsError(try dayPane().find(text: "Reply to the release thread"))
+
+        let before = tower.feedReads
+        await (try dayPane().actualView()).onMeetingStart()
+        XCTAssertEqual(tower.feedReads, before + 1)
+
+        try dayPane().find(button: "Open").tap()
+        XCTAssertEqual(state.selectedDestination, .targets)
+        XCTAssertEqual(state.pendingTargetID, 4)
     }
 
     func testAnOlderTowersFeedHasNoShortBrief() async throws {
@@ -392,6 +485,58 @@ final class InboxShortBriefTests: XCTestCase {
         XCTAssertNil(vm.replyState(1))
     }
 
+    /// "This card is gone" is about the message: the brief it was pressed on
+    /// is still there, so its title does not stand over it.
+    func testAGoneMessageIsNotTitledMorningBrief() async throws {
+        let tower = FeedCaseTransport(serving: InboxListFeeds.feed(cards: [
+            try InboxListFeeds.threads(n: 2), try InboxListFeeds.brief(history: 0)
+        ]), pool: manager.dbPool)
+        try tower.seedFolders()
+        try await seedThreads(2)
+        let state = appState()
+        let vm = try XCTUnwrap(state.actionStripViewModel)
+        await vm.follow(tower)
+        await vm.selectListEntry("brief-2025-11-16", byOwner: true)
+        XCTAssertEqual(vm.paneEntry?.title, "Morning brief")
+        tower.feedOverride = InboxListFeeds.feed(cards: [try InboxListFeeds.brief(history: 0)])
+        await state.openBriefLine(line("inbox_item", "2", action: "reply"))?.value
+        XCTAssertTrue(vm.selectedCardGone)
+        let inbox = ActionStripActionsView(
+            vm: vm, cheatSheetRows: [], feature: .on(lastCheck: nil), isEnabling: false, featureError: nil,
+            onEnable: {}, onOpenSettings: {}, onOpen: { _ in })
+        let title = try inbox.inspect().find(InboxCardHeader.self).actualView().title
+        XCTAssertEqual(title, vm.listModel?.title)
+        XCTAssertNotEqual(title, "Morning brief")
+    }
+
+    /// Reply still waits for its read when the owner opens a thread: the
+    /// thread stays, and the late answer opens no reply over it.
+    func testAThreadOpenedMeanwhileCancelsTheWaitingReply() async throws {
+        let caseNow = try XCTUnwrap(AutomationDates.parse("2026-11-16T12:00:00Z"))
+        AppState.inboxNow = { caseNow }
+        try await manager.dbPool.write { db in _ = try TestDatabase.insertSlackAccount(db, currentUserID: "1:U1") }
+        let tower = try FeedCaseTransport.seeded("desktop_route_navigate_helpers", pool: manager.dbPool)
+        try await seedThreads(2)
+        var feed = tower.current().feed
+        feed.cards.append(try InboxListFeeds.threads(n: 2))
+        tower.feedOverride = feed
+        let state = appState()
+        let vm = try XCTUnwrap(state.actionStripViewModel)
+        await vm.follow(tower)
+
+        tower.feedRefusal = "internal"
+        await state.openBriefLine(line("inbox_item", "2", action: "reply"))?.value
+        XCTAssertEqual(vm.pendingReply, 2, "the read failed: the reply still waits")
+        await state.openBriefLine(line("track", "7"))?.value
+        XCTAssertEqual(vm.selection, .track(7))
+        XCTAssertNil(vm.pendingReply)
+        tower.feedRefusal = nil
+        await vm.rereadBrief()
+        await vm.refresh()
+        XCTAssertEqual(vm.selection, .track(7))
+        XCTAssertNil(vm.replyState(2))
+    }
+
     /// A waiting message no list shows (Waiting for me is off, or its folder
     /// is hidden): the button opens the message where it was written.
     func testAMessageNoListShowsOpensAtItsSource() async throws {
@@ -447,53 +592,103 @@ final class InboxShortBriefTests: XCTestCase {
         return (window, view)
     }
 
-    private func meeting(in seconds: TimeInterval) -> ShortBrief {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let start = formatter.string(from: Date().addingTimeInterval(seconds))
-        return short([line("event", "e1", action: "prepare", reason: "You run it", start: start)])
+    /// The pane's wait in a test's hands: it ends when the test says the
+    /// meeting started, or with the pane's own task. No clock.
+    @MainActor
+    private final class StartGate {
+        private(set) var starts: [Date] = []
+        private(set) var cancelled = 0
+        private var held: CheckedContinuation<Bool, Never>?
+        var onChange: () -> Void = {}
+
+        func wait(_ start: Date) async -> Bool {
+            let started = await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    held = continuation
+                    starts.append(start)
+                    onChange()
+                }
+            } onCancel: {
+                Task { @MainActor in self.end(false) }
+            }
+            if !started {
+                cancelled += 1
+                onChange()
+            }
+            return started
+        }
+
+        func end(_ started: Bool) {
+            held?.resume(returning: started)
+            held = nil
+        }
+    }
+
+    /// Fulfilled once `condition` holds after a change of `gate`.
+    private func reached(_ gate: StartGate, _ name: String, _ condition: @escaping () -> Bool) -> XCTestExpectation {
+        let reached = expectation(description: name)
+        var isDone = false
+        gate.onChange = {
+            guard !isDone, condition() else { return }
+            isDone = true
+            reached.fulfill()
+        }
+        gate.onChange()
+        return reached
+    }
+
+    private static let startStamp = "2026-12-08T10:00:00Z"
+
+    private func meetingBrief() -> ShortBrief {
+        short([line("event", "e1", action: "prepare", reason: "You run it", start: Self.startStamp)])
     }
 
     func testTheFeedIsReadAgainOnceAtTheMeetingsStart() async throws {
+        let gate = StartGate()
         let read = expectation(description: "read again")
         var reads = 0
-        var sut = try await pane(meeting(in: 0.5))
+        var sut = try await pane(meetingBrief())
+        sut.waitForStart = { await gate.wait($0) }
         sut.onMeetingStart = {
             reads += 1
             read.fulfill()
         }
         let (window, _) = host(sut)
         defer { window.close() }
-        await fulfillment(of: [read], timeout: 10)
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(reads, 1, "one read, no polling")
+        await fulfillment(of: [reached(gate, "waiting") { gate.starts.count == 1 }], timeout: 30)
+        XCTAssertEqual(gate.starts, [try XCTUnwrap(ISO8601DateFormatter().date(from: Self.startStamp))])
+        XCTAssertEqual(reads, 0, "nothing is read before the start")
+        gate.end(true)
+        await fulfillment(of: [read], timeout: 30)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(gate.starts.count, 1, "the same start is not waited for again")
     }
 
     /// The brief lost its meeting, or the pane went: the wait goes with it.
     func testTheWaitEndsWithTheMeetingOrThePane() async throws {
-        for (gone, expected) in [("nothing", 1), ("the meeting", 0), ("the pane", 0)] {
+        for paneGoes in [false, true] {
+            let name = paneGoes ? "the pane" : "the meeting"
+            let gate = StartGate()
             var reads = 0
-            var sut = try await pane(meeting(in: 1))
+            var sut = try await pane(meetingBrief())
+            sut.waitForStart = { await gate.wait($0) }
             sut.onMeetingStart = { reads += 1 }
             let (window, view) = host(sut)
             defer { window.close() }
-            try await Task.sleep(for: .milliseconds(200))
-            XCTAssertEqual(reads, 0, "\(gone): still waiting")
-            if gone == "the meeting" {
-                sut.short = short([line("target", "4")])
-                view.rootView = AnyView(sut)
-            } else if gone == "the pane" {
-                view.rootView = AnyView(EmptyView())
-            }
+            await fulfillment(of: [reached(gate, "\(name): waiting") { gate.starts.count == 1 }], timeout: 30)
+            sut.short = short([line("target", "4")])
+            view.rootView = paneGoes ? AnyView(EmptyView()) : AnyView(sut)
             view.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(1_300))
-            XCTAssertEqual(reads, expected, gone)
+            await fulfillment(of: [reached(gate, "\(name): cancelled") { gate.cancelled == 1 }], timeout: 30)
+            for _ in 0..<10 { await Task.yield() }
+            XCTAssertEqual(reads, 0, name)
+            XCTAssertEqual(gate.starts.count, 1, name)
         }
     }
 
     /// What the app does at the start: one more read of the feed.
     func testTheRereadAsksTheTowerOnce() async throws {
-        let tower = FeedCaseTransport(serving: try briefFeed(meeting(in: 60)), pool: manager.dbPool)
+        let tower = FeedCaseTransport(serving: try briefFeed(meetingBrief()), pool: manager.dbPool)
         try tower.seedFolders()
         let vm = await strip(tower)
         let before = tower.feedReads

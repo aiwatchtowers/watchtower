@@ -428,9 +428,9 @@ struct ActionStripActionsView: View {
     }
 
     /// The header's title: the shown card's (the gone card's as it was
-    /// listed), else the list's.
+    /// listed, if it was), else the list's.
     private var paneTitle: String {
-        if aux == nil, vm.selectedCardGone { return vm.lastSelectedEntry?.title ?? "" }
+        if aux == nil, vm.selectedCardGone, let last = vm.lastSelectedEntry { return last.title }
         if aux == nil, let entry = vm.paneEntry { return entry.title }
         return vm.listModel?.title ?? vm.folderMenu.tree.root.title
     }

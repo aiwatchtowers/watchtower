@@ -123,8 +123,8 @@ final class InboxRouteTests: XCTestCase {
     func testOldNavHostsRouteToTheRootsEntries() async throws {
         let cases: [(String, InboxRoute, Landing)] = [
             ("briefings", .card(.day(Self.today)), .day(Self.today)),
-            ("dayPlan", .card(.day(Self.today)), .day(Self.today)),
-            ("day-plan", .card(.day(Self.today)), .day(Self.today)),
+            ("dayPlan", .fullDay(Self.today), .day(Self.today)),
+            ("day-plan", .fullDay(Self.today), .day(Self.today)),
             ("tracks", .legacy(.tracks), .legacy(.tracks)),
             ("ideas", .legacy(.ideas), .legacy(.ideas))
         ]
@@ -147,7 +147,7 @@ final class InboxRouteTests: XCTestCase {
     /// the Inbox's entry instead — it never crashes or lands on a ghost tab.
     func testPersistedOldDestinationDecodesToTheInbox() async throws {
         let expected: [String: InboxRoute] = [
-            "briefings": .card(.day(Self.today)), "dayPlan": .card(.day(Self.today)),
+            "briefings": .card(.day(Self.today)), "dayPlan": .fullDay(Self.today),
             "ideas": .legacy(.ideas), "tracks": .legacy(.tracks)
         ]
         for (raw, route) in expected {
@@ -264,7 +264,7 @@ final class InboxRouteTests: XCTestCase {
     func testGettingReadyOpenForTheFourFeatures() async throws {
         let cases: [(ReadinessFeature, InboxRoute, Landing)] = [
             (.briefing, .card(.day(Self.today)), .day(Self.today)),
-            (.dayPlan, .card(.day(Self.today)), .day(Self.today)),
+            (.dayPlan, .fullDay(Self.today), .day(Self.today)),
             (.tracks, .legacy(.tracks), .legacy(.tracks)),
             (.ideas, .legacy(.ideas), .legacy(.ideas))
         ]

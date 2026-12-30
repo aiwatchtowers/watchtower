@@ -13,14 +13,39 @@ extension ActionStripViewModel {
         feedCard(BriefID.of(date))?.legacy?.short
     }
 
-    /// "What else happened" is open for day `date`: as the owner left it,
-    /// else as Go starts it.
+    /// "What else happened" is open for day `date` (`ShortBriefRest`, the
+    /// rule the phone follows too).
     package func isBriefRestOpen(_ date: String) -> Bool {
-        briefRest[date] ?? shortBrief(of: date)?.restOpen ?? false
+        guard let short = shortBrief(of: date) else { return false }
+        return (briefRest[date] ?? ShortBriefRest()).isOpen(short, emptied: Self.isEmptied(short))
     }
 
+    /// The owner's press on it.
     package func setBriefRestOpen(_ isOpen: Bool, of date: String) {
-        briefRest[date] = isOpen
+        guard let short = shortBrief(of: date), isOpen != isBriefRestOpen(date) else { return }
+        briefRest[date, default: ShortBriefRest()].toggle(short, emptied: Self.isEmptied(short))
+    }
+
+    /// Home's Whole brief › or Day plan, `nav:dayPlan`: the day opens with
+    /// its full brief and plan shown, also when no feed lists it yet.
+    package func openBriefRest(of date: String) {
+        briefRest[date, default: ShortBriefRest()].open()
+    }
+
+    /// Each day's fold takes in a new feed's `rest_open`.
+    func followBriefRests(_ feed: Feed) {
+        for card in feed.cards {
+            guard let date = InboxCardCrumbs.briefDate(card.id), let short = card.legacy?.short else { continue }
+            var rest = briefRest[date] ?? ShortBriefRest()
+            rest.follow(short)
+            if !Self.isEmptied(short) { rest.emptiedChanged() }
+            if rest != briefRest[date] { briefRest[date] = rest }
+        }
+    }
+
+    /// The Mac draws every line Go sends.
+    private static func isEmptied(_ short: ShortBrief) -> Bool {
+        ShortBriefRest.isEmptied(short, drawnLines: short.lines.count)
     }
 
     /// The shown meeting has started: one more read of the feed.
@@ -39,7 +64,6 @@ extension ActionStripViewModel {
             await openFromHome(cardID: card.id, replyTo: reply ? id : nil, message: id)
             return true
         }
-        cancelHomeOpen()
         await open(folder: nil, select: .card(.message(id)))
         if reply, selection == .message(id) { startReply(id) }
         return true
