@@ -170,39 +170,36 @@ final class ChatViewModel {
     /// discarded (deleted only while untouched) when the landing leaves it. Kept per workspace, so one abandoned by
     /// quitting goes at the next launch.
     private(set) var landingDraftID: Int64? {
+        didSet { if savedLandingDraft?.id != landingDraftID { savedLandingDraft = nil } }
+    }
+    /// `landingDraftID` as it is saved; nil until the database told when the chat was created (`saveLandingDraft`).
+    @ObservationIgnored private var savedLandingDraft: SavedChat? {
         didSet {
-            if let landingDraftID {
-                defaults.set(Int(landingDraftID), forKey: landingDraftKey)
+            if let savedLandingDraft {
+                defaults.set(savedLandingDraft.defaultsValue, forKey: landingDraftKey)
             } else {
                 defaults.removeObject(forKey: landingDraftKey)
             }
-            noteDraft(was: oldValue)
         }
     }
+    /// Landing drafts left before they were saved.
+    @ObservationIgnored private var draftsLeftUnsaved: Set<Int64> = []
     @ObservationIgnored private var makingLandingDraft = false
     @ObservationIgnored private var engineCalls: [Task<Void, Never>] = []
     @ObservationIgnored private var turnIDLoad: Task<Void, Never>?
     @ObservationIgnored private let defaults: UserDefaults
     private var landingDraftKey: String { Self.savedKey("landingDraft.engine", role: role, dbPool) }
     /// Draft chats left behind whose discard the engine has not answered yet (kept per workspace, so neither a
-    /// quit nor a crash leaves an empty chat): sent again on every `.connected` and at the next start.
-    private(set) var draftsToDiscard: Set<Int64> {
-        get { Set((defaults.array(forKey: draftsToDiscardKey) as? [Int] ?? []).map(Int64.init)) }
+    /// quit nor a crash leaves an empty chat): sent again on every `.connected` and at the next start, each only while
+    /// it is still the same chat.
+    private(set) var draftsToDiscard: Set<SavedChat> {
+        get { Set((defaults.array(forKey: draftsToDiscardKey) ?? []).compactMap(SavedChat.init(defaultsValue:))) }
         set {
             if newValue.isEmpty {
                 defaults.removeObject(forKey: draftsToDiscardKey)
             } else {
-                defaults.set(newValue.sorted().map(Int.init), forKey: draftsToDiscardKey)
+                defaults.set(newValue.map(\.defaultsValue), forKey: draftsToDiscardKey)
             }
-        }
-    }
-    /// Help's draft chats and when each was noted. A saved id alone may name another chat after Start fresh, which puts a
-    /// new database at the same path: its chat of that id was made later than the note.
-    private var draftNotes: [String: Double] {
-        get { defaults.dictionary(forKey: Self.savedKey("landingDraftNotes", role: role, dbPool)) as? [String: Double] ?? [:] }
-        set {
-            let key = Self.savedKey("landingDraftNotes", role: role, dbPool)
-            if newValue.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(newValue, forKey: key) }
         }
     }
     private var draftsToDiscardKey: String { Self.savedKey("landingDraftsToDiscard.engine", role: role, dbPool) }
@@ -353,13 +350,12 @@ final class ChatViewModel {
     func start() {
         list.start()
         conversation.start()
-        // A landing draft abandoned by quitting: gone, unless a message or a file was added since.
         // A landing draft left by a quit or a crash: discarded first (the engine deletes it only while it has no
-        // message and no attachment); its id is dropped only once the engine answered.
-        if let stale = defaults.object(forKey: landingDraftKey) as? Int {
-            defaults.removeObject(forKey: landingDraftKey)
-            draftsToDiscard.insert(Int64(stale))
-        }
+        // message and no attachment); it is dropped only once the engine answered. The bare ids an earlier version saved
+        // are dropped, from both keys: their chats stay.
+        draftsToDiscard = draftsToDiscard
+        if let left = SavedChat(defaultsValue: defaults.object(forKey: landingDraftKey)) { draftsToDiscard.insert(left) }
+        defaults.removeObject(forKey: landingDraftKey)
         let reachability = client.reachability
         reachabilityWatch?.cancel()
         reachabilityWatch = Task { [weak self] in
@@ -387,8 +383,33 @@ final class ChatViewModel {
         composer.projectID = landingProjectID
         composer.routing = routing.request
         guard let id = await composer.prepareConversation() else { return }
-        landingDraftID = id
+        landingMade(draft: id)
         warm(id)
+    }
+
+    private func landingMade(draft id: Int64) {
+        landingDraftID = id
+        engineCalls.append(Task { [weak self] in await self?.saveLandingDraft(id) })
+    }
+
+    /// Saves the landing's new draft with when it was created. One that cannot be read now is read again when the landing
+    /// leaves it; failing that too, it is never discarded, only left empty.
+    private func saveLandingDraft(_ id: Int64) async {
+        let saved: SavedChat?
+        do {
+            saved = try await dbPool.read { try SavedChat.read($0, id: id) }
+        } catch {
+            NSLog("[Watchtower] the new chat's draft was not saved: %@", error.localizedDescription)
+            return
+        }
+        let wasLeft = draftsLeftUnsaved.remove(id) != nil
+        guard let saved else { return }
+        if landingDraftID == id {
+            savedLandingDraft = saved
+        } else if wasLeft {
+            draftsToDiscard.insert(saved)
+            await flushDiscards()
+        }
     }
 
     private func warm(_ id: Int64) {
@@ -399,13 +420,19 @@ final class ChatViewModel {
     /// The landing's draft chat, left without a send: discarded by the engine while it is untouched.
     private func discardLandingDraft(except keep: Int64? = nil) {
         guard let draft = landingDraftID, draft != keep else { return }
-        draftsToDiscard.insert(draft)
+        if let savedLandingDraft {
+            draftsToDiscard.insert(savedLandingDraft)
+        } else {
+            draftsLeftUnsaved.insert(draft)
+            engineCalls.append(Task { [weak self] in await self?.saveLandingDraft(draft) })
+        }
         landingDraftID = nil
         engineCalls.append(Task { [weak self] in await self?.flushDiscards() })
     }
 
-    /// Sends every pending discard; an id leaves the list once the engine answered it (applied, or the chat is
-    /// gone already). A lost connection keeps it for the next `.connected`. A pass already under way is awaited
+    /// Sends every pending discard; a chat leaves the list once the engine answered it (applied, or the chat is
+    /// gone already), or the database has another chat or none under its id. A lost connection, or a database that
+    /// cannot be read now, keeps it for the next `.connected`. A pass already under way is awaited
     /// first, then this one runs over what is still pending: returning means every earlier pass has finished.
     func flushDiscards() async {
         let previous = discardFlush
@@ -417,41 +444,20 @@ final class ChatViewModel {
         await pass.value
     }
 
-    /// A draft that was sent needs no note; one waiting for its discard keeps it.
-    private func noteDraft(was old: Int64?) {
-        guard role == .help else { return }
-        if let old, old != landingDraftID, !draftsToDiscard.contains(old) { draftNotes[String(old)] = nil }
-        if let landingDraftID, landingDraftID != old { draftNotes[String(landingDraftID)] = Date().timeIntervalSince1970 }
-    }
-
-    /// Whether draft `id` is still the chat help noted; throws when the database cannot tell now.
-    private func isNotedDraft(_ id: Int64) async throws -> Bool {
-        guard let notedAt = draftNotes[String(id)] else { return false }
-        let chat = try await dbPool.read { try ChatConversationQueries.fetchByID($0, id: id) }
-        return chat.map { $0.createdAt <= notedAt } ?? false
-    }
-
     private func sendDiscards() async {
-        for id in draftsToDiscard.sorted() {
-            if role == .help {
-                guard let isNoted = try? await isNotedDraft(id) else { continue }
-                guard isNoted else {
-                    forgetDiscard(id)
-                    continue
-                }
+        for draft in draftsToDiscard.sorted(by: { $0.id < $1.id }) {
+            guard let isCurrent = try? await dbPool.read({ try draft.isCurrent($0) }) else { continue }
+            guard isCurrent else {
+                draftsToDiscard.remove(draft)
+                continue
             }
-            switch try? await client.send(.manage(conversationID: id, op: .discard, title: nil, projectID: nil)) {
+            switch try? await client.send(.manage(conversationID: draft.id, op: .discard, title: nil, projectID: nil)) {
             case .applied?, .refused("not_found", _)?:
-                forgetDiscard(id)
+                draftsToDiscard.remove(draft)
             case .refused?, nil:
                 continue
             }
         }
-    }
-
-    private func forgetDiscard(_ id: Int64) {
-        draftsToDiscard.remove(id)
-        if role == .help { draftNotes[String(id)] = nil }
     }
 
     /// An engine operation nobody waits for (a warm-up, a draft's discard); a failure changes nothing on screen.
@@ -557,13 +563,16 @@ final class ChatViewModel {
 
     /// Entering the Chat tab (owner decision 2026-09-28): reopen the last conversation when `ChatLandingPolicy` says
     /// so, otherwise the landing. An open project page, and a landing with unsent input, stay.
-    func enterTab(rememberedConversationID: Int64?, lastViewedAt: Date?, now: Date) {
+    /// `rememberedCreatedAt` is when the remembered chat was created, if that was saved.
+    func enterTab(rememberedConversationID: Int64?, rememberedCreatedAt: Double? = nil, lastViewedAt: Date?, now: Date) {
         defer { openedFromElsewhere = nil }
         if let opened = openedFromElsewhere, isShowing(conversationID: opened) { return }
         guard openProjectID == nil else { return }
         let unsent = hasUnsentInput
         if isOnLanding, unsent { return }
-        let id = conversationID ?? rememberedConversationID
+        let id = conversationID ?? rememberedConversationID.flatMap {
+            isRemembered($0, createdAt: rememberedCreatedAt, viewedAt: lastViewedAt) ? $0 : nil
+        }
         let viewedAt = id == rememberedConversationID ? lastViewedAt : nil
         let last = id.flatMap { id in
             list.store.list?.conversations.first { $0.id == id }.map {
@@ -576,11 +585,27 @@ final class ChatViewModel {
         }
     }
 
+    /// Whether chat `id` is still the remembered one: another database at this path has another chat under that id. Without
+    /// a saved creation time (an earlier version's note) it must at least be older than its last view, which no chat made
+    /// after Start fresh is. One that cannot be read is not opened.
+    private func isRemembered(_ id: Int64, createdAt: Double?, viewedAt: Date?) -> Bool {
+        guard let chat = try? dbPool.read({ try SavedChat.read($0, id: id) }) else { return false }
+        if let createdAt { return chat.createdAt == createdAt }
+        return viewedAt.map { chat.createdAt <= $0.timeIntervalSince1970 } ?? false
+    }
+
+    /// The chat on screen, to be remembered with when it was created; nil on the landing, or when it cannot be read.
+    func shownChat() async -> SavedChat? {
+        guard !isOnLanding, let id = conversationID else { return nil }
+        return try? await dbPool.read { try SavedChat.read($0, id: id) }
+    }
+
     /// The ⌘/ popup opens over this chat: outside any project, then the tab's resume decision.
-    func enterHelpPopup(rememberedConversationID: Int64?, lastViewedAt: Date?, now: Date) {
+    func enterHelpPopup(rememberedConversationID: Int64?, rememberedCreatedAt: Double? = nil, lastViewedAt: Date?, now: Date) {
         if isOnLanding, landingProjectID != nil { showLanding(inProject: nil) }
         guard conversationID == nil else { return }
-        enterTab(rememberedConversationID: rememberedConversationID, lastViewedAt: lastViewedAt, now: now)
+        enterTab(rememberedConversationID: rememberedConversationID, rememberedCreatedAt: rememberedCreatedAt,
+                 lastViewedAt: lastViewedAt, now: now)
     }
 
     /// A conversation was deleted or archived: stop showing it (the landing takes its place).
@@ -628,9 +653,10 @@ final class ChatViewModel {
         let before = conversation
         if await composer.ask(question, screenContext: screen?.block, clientKey: key) {
             sendApplied(wasLanding: wasLanding, before: before)
-        } else if wasLanding, before === conversation, landingDraftID == nil, !composer.isSending, composer.queued.isEmpty {
+        } else if wasLanding, before === conversation, landingDraftID == nil, !composer.isSending, composer.queued.isEmpty,
+                  let id = conversationID {
             // A chat made for a question that did not go is a new chat's draft like any other.
-            landingDraftID = conversationID
+            landingMade(draft: id)
         }
     }
 
