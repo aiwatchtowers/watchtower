@@ -103,9 +103,9 @@ func ensureArmedHooks(ctx context.Context, workspace string, d *db.DB, res *watc
 	res.HooksWarning = strings.Join(warnings, "\n")
 }
 
-// GuardFolder is what a session covered through its parent needs before its
-// agent runs in folder: the sidecar with the session in it, and Watchman's git
-// hooks in folder's worktree. One failing does not stop the other; the
+// GuardFolder is what a session of Watchman's needs before its agent runs in
+// folder: the sidecar with the session in it, and Watchman's git hooks in
+// folder's worktree. One failing does not stop the other; the
 // daemon's upkeep does both again. A folder outside any git repository has no
 // hooks to install.
 func GuardFolder(ctx context.Context, workspace string, d *db.DB, folder string) error {

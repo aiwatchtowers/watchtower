@@ -36,6 +36,7 @@ func TestSubSession_StartRefreshesSidecar(t *testing.T) {
 		// handOver is a restart's hand-over, which arms the new session itself
 		// when armed is set.
 		handOver bool
+		onGoal   bool // it starts on a target that is handed to Watchman
 		place    string
 		broken   string // a table the read of the cover needs, gone
 		fail     error
@@ -48,6 +49,7 @@ func TestSubSession_StartRefreshesSidecar(t *testing.T) {
 		{name: "its parent is not handed over", child: true, place: "folder"},
 		{name: "a session without a parent", armed: true, place: "folder"},
 		{name: "a root session handed over as it starts", handOver: true, armed: true, place: "folder", want: true},
+		{name: "a root session on a goal handed to Watchman", onGoal: true, place: "folder", want: true},
 		{name: "a root session whose hand-over leaves it to the owner", handOver: true, place: "folder"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -64,6 +66,11 @@ func TestSubSession_StartRefreshesSidecar(t *testing.T) {
 			r := handlers.StartRequest{Workbench: w.wb}
 			if c.child {
 				r.ParentSessionID = parent
+			}
+			if c.onGoal {
+				tid := w.target("Ship it")
+				w.armTarget(tid)
+				r.Target = ptr(tid)
 			}
 			id := w.begin(r)
 			var guarded []string
