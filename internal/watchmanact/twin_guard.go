@@ -71,7 +71,7 @@ func (j *job) guardCheck(ctx context.Context) {
 		return
 	}
 	dec, err := j.t.d.Decide(ctx, watchman.Item{
-		WorkbenchID: j.it.WorkbenchID, ItemID: j.it.ID, SessionID: j.it.SessionID, Category: watchman.CategoryPermission,
+		WorkbenchID: j.it.WorkbenchID, ItemID: j.it.ID, SessionID: j.it.SessionID, TargetID: j.it.TargetID, Category: watchman.CategoryPermission,
 		Options: permissionOptions, Situation: guardSituation(j.it.ParkReason, call), DecidedBefore: j.now(),
 	})
 	if err != nil {

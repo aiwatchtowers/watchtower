@@ -191,7 +191,7 @@ func TestTwin_ReviewCodeApproveOnFeatureBase(t *testing.T) {
 	got := e.decided[0]
 	if got.Category != watchman.CategoryReviewCode || strings.Join(got.Options, ",") != "approve,changes" ||
 		!strings.Contains(got.Situation, "Adds the export button.") || !strings.Contains(got.Situation, "internal/x/x.go +1 -1") ||
-		!strings.Contains(got.Situation, "The export is done.") {
+		!strings.Contains(got.Situation, "The export is done.") || got.TargetID != e.target {
 		t.Fatalf("Decide item = %+v", got)
 	}
 }

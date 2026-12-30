@@ -194,10 +194,22 @@ public enum ActionSummaryLines {
             return ["Goal: \(value("goal"))", "Done when:"] + criteria.map { "• \($0)" }
         case "watchman_instruction_set":
             let place = "\(value("scope")) #\(value("ref_id"))"
-            guard let text = ChatAgentAction.stringValue(args["text"]), !text.isEmpty else {
-                return ["Remove the instruction for \(place)"]
+            let rule = ChatAgentAction.stringValue(args["merge_cap"]) ?? ""
+            var lines: [String] = []
+            if let text = ChatAgentAction.stringValue(args["text"]), !text.isEmpty {
+                lines = ["Instruction for \(place):", text]
+            } else if rule.isEmpty { // with a merge rule, an empty text leaves the instruction
+                lines = ["Remove the instruction for \(place)"]
             }
-            return ["Instruction for \(place):", text]
+            switch rule {
+            case "": break
+            case "umbrella":
+                lines.append("Merges for \(place): at most Watchman merges tasks and you merge into main; "
+                    + "the project's setting still applies")
+            case "off": lines.append("Merges for \(place): you merge everything")
+            default: lines.append("Merges for \(place): \(rule)")
+            }
+            return lines
         case "watchman_agent_line":
             return ["To the agent of session #\(value("session_id")):", ChatAgentAction.stringValue(args["text"]) ?? ""]
         case "watchman_channel_post":

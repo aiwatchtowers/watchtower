@@ -197,7 +197,8 @@ func (t *Twin) decidePermission(ctx context.Context, it db.WatchmanItem, req *db
 		return o, line, nil
 	}
 	dec, err := t.d.Decide(ctx, watchman.Item{
-		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, Category: watchman.CategoryPermission, Options: permissionOptions,
+		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, TargetID: it.TargetID, Category: watchman.CategoryPermission,
+		Options:   permissionOptions,
 		Situation: permissionSituation(verdict, req), DecidedBefore: now,
 	})
 	if err != nil {

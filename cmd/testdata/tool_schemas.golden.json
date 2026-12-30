@@ -3492,6 +3492,12 @@
   "watchman_instruction_set": {
     "additionalProperties": false,
     "properties": {
+      "merge_cap": {
+        "type": [
+          "null",
+          "string"
+        ]
+      },
       "reason": {
         "type": "string"
       },

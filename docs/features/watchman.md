@@ -124,7 +124,6 @@ Phase 1 hid every candidate and graded each; phase 1b makes the measurement fair
   - Undo refuses a finished session. Take back of a target, `disarm --all` and a reached goal have no Undo.
   - `HandOver` and its guard-hook warnings check the session handed over, not the plugins or git hooks of the sub-sessions that already run. Only the warning is missing: the guard hook reads the database, so it protects them at once; the session host's watch and the upkeep check the rest later.
   - A parent deleted together with the armed target that covered it leaves no trace of the hand-over, so a branch approved before that gets no card, as after a Take back.
-  - `merge_cap` of a goal is not read here yet (§5.8, Task 34).
 
 ### Hard limits in layers (spec §5; Tasks 1, 6, 7, 10)
 
@@ -283,6 +282,19 @@ Spec `docs/superpowers/specs/2026-12-08-watchman-settings-design.md`. Each workb
 - `db.WatchmanEffectiveSettings` gives each value with its source (`project` or `default`), whether the workbench has armed work, and the pre-fill the setup card used (the card is gone, #3058): `all` when armed with no row, else the last value saved on any project, else `umbrella`.
 - A workbench merge keeps the stricter value of the two, with its own `updated_at` (`stricterWatchmanSettings`, `TestMergeWorkbench_WatchmanSettingsStricterWins`).
 
+### A goal's own merge rule (`watchman_goals.merge_cap`, migration 00285)
+
+Spec `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` §5.8, D32. `''` follows the project, `umbrella` leaves merges into main to the owner, `off` leaves him every merge. What is in force is the narrower of the project's `auto_merge` and the narrowest cap of the goals up the tree: every goal at or above the target counts, and an empty cap changes nothing, so it never hides a stricter goal above. A tree deeper than the walk reads (64 parents) gives `off` (`internal/db/watchman_merge_cap.go`).
+
+- **One reader.** `db.WatchmanMergeRuleOn` (`WatchmanMergeRuleFor` on its own snapshot, `WatchmanEffectiveMerge` for a target alone) serves the merge gate, `NoteWatchmanMergeCall`, the check of the agent's own merge, the guard hook, the twin's instruction line and the judge (each task that is not done, and the goal). `TestMergeMode_OneReader` keeps a second reader out.
+- **A session** also counts the goals over its own target and over each session above it, up to the one it is covered through, so a sub-session never has a wider rule than its parent. A goal that cannot be read gives `off`.
+- **Writers.** The owner, `SetWatchmanMergeCap` (CLI below): anything the project allows, last write wins. Watchman, `NarrowWatchmanMergeCapTx` through `watchman_instruction_set`'s `merge_cap`: only narrower, in one conditional UPDATE, so a race never ends wider than the owner's own write. It runs in the owner's turn; from a check-in it is a card.
+- **The pass** of a merge is used in a transaction that reads the rule again (`TakeMergeGuardPass` for the guard hook, `AnswerPromptByWatchmansMergePass` for the permission prompt). A rule narrowed before it leaves the pass unused and the merge to the owner; one narrowed after it is for the next merge.
+- **The judge asks per task**, as the merge step does: a converged review finishes a task only where the rule over that task is `off`, so a goal between the judged one and the task counts too.
+- **A changed cap** makes the judge due, in the same transaction, for the goals at or above it and the open ones below it: the rule says what finishes a goal.
+- **A project narrowed later** applies at once; the stored cap stays. A deleted goal leaves the project's rule.
+- **A merge held by the cap** goes the way of any merge that is the owner's: the card below, or the guard's stop. Nothing is dropped. A reached goal's report says `by your rule for this goal you merge everything`.
+
 ### The merge gate (`merge.go`, `merge_owner.go`)
 
 The setting is read when the merge is due, and again in the UPDATE that marks the merge call (`NoteWatchmanMergeCall`), so a choice saved mid-pass still stops it (`MergeCallRefused` → the owner's card). Reviews, fix requests for a conflict or red CI, and the landing check run in every mode.
@@ -302,7 +314,7 @@ A task under an umbrella goes through these steps:
 
 ### The owner-merge card
 
-A merge that is the owner's stays one `queued` `merge` item, marked by `owner_merge_since`. `owner_merge_card` is JSON: `pr` (0 = a task), `base`, `branch`, `title`, `has_ci`, `not_landed_at`, `settle_held`. A PR reaches the card when its CI is green, or when no CI reported within 30 min (`has_ci` false); a mergeability GitHub has not computed delays it up to 10 min. For a task, the sessions working on it are told once: `Watchman: Merging into <umbrella> is the owner's on this project: do not merge it; the owner will.`
+A merge that is the owner's stays one `queued` `merge` item, marked by `owner_merge_since`. `owner_merge_card` is JSON: `pr` (0 = a task), `base`, `branch`, `title`, `has_ci`, `not_landed_at`, `settle_held`. A PR reaches the card when its CI is green, or when no CI reported within 30 min (`has_ci` false); a mergeability GitHub has not computed delays it up to 10 min. For a task, the sessions working on it are told once: `Watchman: Merging into <umbrella> is the owner's on this project: do not merge it; the owner will.` (`for this goal` when the goal's own rule sets it).
 
 Each later pass (every 10 min) looks for the landing by itself, in `origin/<umbrella>` for a task, so an unpushed merge is not found. Two gestures ask for more; both only write `owner_merge_ask`, and the leased merge pass is the only code that settles:
 
@@ -316,8 +328,9 @@ Both are refused when the item is not at the gate or its work was taken back. Wi
 - `watchtower watchman settings get --workbench N [--json]` — `workbench_id`, `auto_merge`, `sources`, `last_saved`, `armed`, `pre_fill` (`auto_merge`, `hint`), `learning_line`, `reviews` and `review_pre_fill` (who approves the design, the spec and the plan; `hint`).
 - `watchtower watchman settings set --workbench N [--key auto_merge (--value off|umbrella|all [--if-unset] | --inherit)] [--set KEY=VALUE]... [--goal TEXT]` — the settings, the goal or both in one transaction (`--set` takes `review_design|review_spec|review_plan=me|watchman` and repeats; `--if-unset` applies per key); prints the previous values. `--inherit` deletes the row. `--if-unset` (a target's sheet uses it; not with `--goal`) stores the value only while the workbench has none of its own, read and written in one transaction; else it writes nothing, exits 0 and prints what stays. A goal is clipped to 2000 characters.
 - `watchtower watchman merged --item N [--anyway]` — the card's two gestures.
+- `watchtower watchman goal merge-cap --target N [--mode project|umbrella|off] [--json]` — the goal's own merge rule; without `--mode` it only reads. JSON: `ok`, `target_id`, `cap` (stored, `project` for none), `project`, `mode` (in force), `allowed` (the modes the project permits, in menu order), `error`. A mode wider than the project's is refused and nothing is written.
 
-`set` and `merged` are owner verbs, refused under an AI agent's markers.
+`set`, `merged` and `goal merge-cap` are owner verbs, refused under an AI agent's markers.
 
 ### Tower commands and the phone
 
@@ -683,7 +696,7 @@ Only the owner gives it, by a press in the app or a verb in a terminal (refused 
 
 ### The agent's own merge under `auto_merge: all` (`twin_guard_merge.go`)
 
-With `all` the owner has left merges to Watchman, so the hook does not park a merge of a named pull request (WATCHMAN-01, ask #3232). It queues one check per pull request and session, and answers `Watchman is checking pull request #N and its CI …`. A command with no number still parks; a merge beside a push or another action of the owner's is sent back to be split.
+With `all`, and no goal's merge rule that narrows it, the owner has left merges to Watchman, so the hook does not park a merge of a named pull request (WATCHMAN-01, ask #3232). It queues one check per pull request and session, and answers `Watchman is checking pull request #N and its CI …`. A command with no number still parks; a merge beside a push or another action of the owner's is sent back to be split.
 
 The daemon checks it without a model: the setting again, the repository against the workbench's folders, then state, CI and conflicts through `gh`.
 

@@ -64,6 +64,10 @@ type Item struct {
 	// session; 0 = none) for LiveDecide's read and log. Never sent to the
 	// model.
 	ItemID, SessionID int64
+	// TargetID is the target the live item is on (0 = none), with ItemID: the
+	// merge rule over it counts beside the session's own. Never sent to the
+	// model.
+	TargetID int64
 	// Findings are the spec review's findings of a review_doc item, by key:
 	// what the reply's marks may name.
 	Findings []Finding

@@ -400,7 +400,7 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact
 	it.Situation += situation
 	it.WorkbenchID, it.DecidedBefore = j.it.WorkbenchID, j.now()
 	it.Fact, it.Contract = fact, fact != ""
-	it.ItemID, it.SessionID = j.it.ID, j.it.SessionID
+	it.ItemID, it.SessionID, it.TargetID = j.it.ID, j.it.SessionID, j.it.TargetID
 	dec, err := j.t.d.Decide(ctx, it)
 	if err != nil {
 		j.decideFailed(ctx, err)

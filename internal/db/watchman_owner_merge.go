@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -54,8 +53,8 @@ const (
 	MergeCallMarked MergeCallResult = iota
 	// MergeCallLeaseLost: the pass no longer holds the item; nothing written.
 	MergeCallLeaseLost
-	// MergeCallRefused: the project's auto_merge (read in the same statement)
-	// does not allow this merge; nothing written.
+	// MergeCallRefused: the project's auto_merge or the goal's merge_cap (read
+	// in the same transaction) does not allow this merge; nothing written.
 	MergeCallRefused
 )
 
@@ -113,46 +112,38 @@ const dropOwnerMerge = `owner_merge_since = NULL, owner_merge_card = NULL, owner
 const watchmanLeaseHeld = `id = ? AND state = 'deciding' AND lease_until = ?`
 
 // NoteWatchmanMergeCall writes the call mark into the item's error column
-// (and drops the owner-merge marker and card: the merge goes) in one UPDATE
-// that holds only while the pass holds the lease and the project's auto_merge
-// is in allowed — no row reads as all, an unlisted value as none of them
-// (allowed is cut to the listed values first, so an unlisted one there
-// matches nothing either). On no write it re-reads the lease to tell
-// LeaseLost from Refused.
+// (and drops the owner-merge marker and card: the merge goes) only while the
+// pass holds the lease and who merges this work, WatchmanMergeRuleOn, is in
+// allowed. The rule is read in the transaction that writes the mark, so one
+// narrowed after the pass read it stops the call. off never allows a call.
 func (db *DB) NoteWatchmanMergeCall(item int64, lease time.Time, mark string, allowed []string) (MergeCallResult, error) {
-	allowed = slices.DeleteFunc(slices.Clone(allowed), func(a string) bool {
-		return !slices.Contains(WatchmanProjectSettingKeys["auto_merge"], a)
-	})
-	cond := "0"
-	args := []any{mark}
-	if len(allowed) > 0 {
-		cond = `COALESCE((SELECT s.value FROM watchman_project_settings s
-			WHERE s.workbench_id = watchman_items.workbench_id AND s.key = 'auto_merge'), 'all') IN (` +
-			strings.TrimSuffix(strings.Repeat("?, ", len(allowed)), ", ") + `)`
-		for _, a := range allowed {
-			args = append(args, a)
+	result := MergeCallLeaseLost
+	err := db.WithTx(func(tx *sql.Tx) error {
+		var workbench, session, target int64
+		switch err := tx.QueryRow(`SELECT workbench_id, COALESCE(session_id, 0), COALESCE(target_id, 0)
+			FROM watchman_items WHERE `+watchmanLeaseHeld, item, wmTime(lease)).Scan(&workbench, &session, &target); {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return err
 		}
-	}
-	args = append(args, item, wmTime(lease))
-	res, err := db.Exec(`UPDATE watchman_items SET error = ?, `+dropOwnerMerge+`
-		WHERE `+cond+` AND `+watchmanLeaseHeld, args...)
+		rule, err := WatchmanMergeRuleOn(context.Background(), tx, workbench, session, target)
+		if err != nil {
+			return err
+		}
+		if rule.Mode == "off" || !slices.Contains(allowed, rule.Mode) {
+			result = MergeCallRefused
+			return nil
+		}
+		result = MergeCallMarked
+		_, err = tx.Exec(`UPDATE watchman_items SET error = ?, `+dropOwnerMerge+` WHERE `+watchmanLeaseHeld,
+			mark, item, wmTime(lease))
+		return err
+	})
 	if err != nil {
 		return 0, fmt.Errorf("noting the merge call of watchman item %d: %w", item, err)
 	}
-	if n, err := res.RowsAffected(); err != nil {
-		return 0, fmt.Errorf("noting the merge call of watchman item %d: %w", item, err)
-	} else if n > 0 {
-		return MergeCallMarked, nil
-	}
-	var held bool
-	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_items WHERE `+watchmanLeaseHeld+`)`,
-		item, wmTime(lease)).Scan(&held); err != nil {
-		return 0, fmt.Errorf("re-reading the lease of watchman item %d: %w", item, err)
-	}
-	if held {
-		return MergeCallRefused, nil
-	}
-	return MergeCallLeaseLost, nil
+	return result, nil
 }
 
 // NoteWatchmanOwnerMerge records that the merge waits for the owner: the

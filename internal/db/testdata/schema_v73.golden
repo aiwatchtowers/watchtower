@@ -4534,7 +4534,7 @@ checkin_pr_seen TEXT NOT NULL DEFAULT '',
 start_done_at TEXT NOT NULL DEFAULT '',
 start_wrote_at TEXT NOT NULL DEFAULT '',
 start_tasks_state TEXT NOT NULL DEFAULT '' CHECK (start_tasks_state IN ('','reminded','closed'))
-)
+, merge_cap TEXT NOT NULL DEFAULT '' CHECK (merge_cap IN ('', 'umbrella', 'off')))
 
 table	watchman_instructions
 CREATE TABLE "watchman_instructions" (
@@ -8813,6 +8813,7 @@ GROUP BY up.ancestor
 20	start_done_at	TEXT	notnull=1	dflt=''	pk=0
 21	start_wrote_at	TEXT	notnull=1	dflt=''	pk=0
 22	start_tasks_state	TEXT	notnull=1	dflt=''	pk=0
+23	merge_cap	TEXT	notnull=1	dflt=''	pk=0
 
 ## watchman_instructions
 0	scope	TEXT	notnull=1	dflt=NULL	pk=1
