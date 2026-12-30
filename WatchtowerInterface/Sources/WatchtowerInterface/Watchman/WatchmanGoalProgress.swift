@@ -191,7 +191,7 @@ public enum WatchmanGoalProgress {
         public let note: String?
     }
 
-    /// `waitsFor`: its unmerged tasks by their number in the task list, in the list's order. `judgedAfterMerge`: the
+    /// `waitsFor`: its unmerged tasks by their number in the task list, in the board's order. `judgedAfterMerge`: the
     /// judge read it after the last of its tasks was merged. Of `why` only the first line is said.
     public static func criterion(
         _ verdict: Verdict,

@@ -33,7 +33,7 @@ type planState struct {
 	workbench int64
 	mode      string // who merges for the goal: off | umbrella | all
 	goalRule  bool   // mode comes from a goal's merge rule, not the project's
-	ruleAbove bool   // that rule is only a goal's above this one
+	ruleAbove bool   // that rule is only another goal's over this work
 	tasks     []db.Target
 	sessions  []db.WatchmanGoalWorker // the newest judgeSessionsMax
 	workers   []db.WatchmanGoalWorker // all of them
