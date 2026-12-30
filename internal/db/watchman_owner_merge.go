@@ -53,6 +53,8 @@ const (
 	MergeCallMarked MergeCallResult = iota
 	// MergeCallLeaseLost: the pass no longer holds the item; nothing written.
 	MergeCallLeaseLost
+	// MergeCallTakenBack: the owner took the work back; nothing written.
+	MergeCallTakenBack
 	// MergeCallRefused: the project's auto_merge or the goal's merge_cap (read
 	// in the same transaction) does not allow this merge; nothing written.
 	MergeCallRefused
@@ -113,9 +115,10 @@ const watchmanLeaseHeld = `id = ? AND state = 'deciding' AND lease_until = ?`
 
 // NoteWatchmanMergeCall writes the call mark into the item's error column
 // (and drops the owner-merge marker and card: the merge goes) only while the
-// pass holds the lease and who merges this work, WatchmanMergeRuleOn, is in
-// allowed. The rule is read in the transaction that writes the mark, so one
-// narrowed after the pass read it stops the call. off never allows a call.
+// pass holds the lease, the work is still handed over in its own right
+// (WatchmanItemArmedTx) and who merges it, WatchmanMergeRuleOn, is in allowed.
+// Both are read in the transaction that writes the mark, so a Take back, or a
+// rule narrowed after the pass read it, stops the call. off never allows a call.
 func (db *DB) NoteWatchmanMergeCall(item int64, lease time.Time, mark string, allowed []string) (MergeCallResult, error) {
 	result := MergeCallLeaseLost
 	err := db.WithTx(func(tx *sql.Tx) error {
@@ -126,6 +129,14 @@ func (db *DB) NoteWatchmanMergeCall(item int64, lease time.Time, mark string, al
 			return nil
 		case err != nil:
 			return err
+		}
+		armed, err := WatchmanItemArmedTx(tx, session, target)
+		if err != nil {
+			return err
+		}
+		if !armed {
+			result = MergeCallTakenBack
+			return nil
 		}
 		rule, err := WatchmanMergeRuleOn(context.Background(), tx, workbench, session, target)
 		if err != nil {

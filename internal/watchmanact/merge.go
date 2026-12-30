@@ -930,11 +930,15 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	}
 	beforeMergeCall()
 	// Marked first, so a pass after a restart knows this merge was Watchman's.
-	// The mark reads the setting again in its own statement.
+	// The mark reads the arming and the setting again in its transaction.
 	mark := mergeMark(pr.Number, j.now())
 	marked, err := j.t.d.DB.NoteWatchmanMergeCall(j.it.ID, j.lease, mark, p.mergeCase().allowedModes())
 	if err == nil && marked == db.MergeCallRefused {
 		j.stopPRForOwner(ctx, p, pr)
+		return
+	}
+	if err == nil && marked == db.MergeCallTakenBack {
+		j.finishMerge(ctx, p, j.supersede(), "")
 		return
 	}
 	if err == nil && marked == db.MergeCallLeaseLost {

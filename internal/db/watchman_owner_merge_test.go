@@ -118,6 +118,20 @@ func TestNoteWatchmanMergeCall_LeaseLostVsRefused(t *testing.T) {
 	assert.Equal(t, mark, readItem(t, d, it.ID).Error)
 }
 
+// A Take back committed before the mark: nothing is written, so no merge
+// follows. Coverage through the target counts as the session's own.
+func TestNoteWatchmanMergeCall_TakenBack(t *testing.T) {
+	d := openTestDB(t)
+	_, it := leasedMergeItem(t, d)
+	mark := WatchmanMergeCallPrefix + "#7 at 2026-12-09T10:00:00Z"
+	_, err := d.ClearWatchmanArming()
+	require.NoError(t, err)
+	res, err := d.NoteWatchmanMergeCall(it.ID, *it.LeaseUntil, mark, []string{"all"})
+	require.NoError(t, err)
+	assert.Equal(t, MergeCallTakenBack, res)
+	assert.Empty(t, readItem(t, d, it.ID).Error)
+}
+
 func TestNoteWatchmanMergeCall_UnknownValueRefused(t *testing.T) {
 	d := openTestDB(t)
 	wb, it := leasedMergeItem(t, d)

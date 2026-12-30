@@ -199,6 +199,20 @@ func TestWatchmanMerge_OffAtCallMarkMakesNoCall(t *testing.T) {
 	assert.Equal(t, 7, e.wantAtGate().OwnerMergeCard.PR)
 }
 
+// The owner takes the work back between the pass's last look and the call mark:
+// no merge is called and the item ends.
+func TestWatchmanMerge_TakenBackAtTheCallMark(t *testing.T) {
+	e := newMergeEnv(t)
+	prev := beforeMergeCall
+	beforeMergeCall = func() { _, err := e.db.ClearWatchmanArming(); e.must(err) }
+	t.Cleanup(func() { beforeMergeCall = prev })
+	e.run()
+	e.wantNoMerge()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeSuperseded)
+	assert.Empty(t, it.Error)
+}
+
 // off → on → off between two passes: the marker stayed, so the agent is not
 // told a second time.
 func TestWatchmanMerge_OnAgainMidWaitNoSecondLine(t *testing.T) {
