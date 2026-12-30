@@ -56,19 +56,19 @@
 **Weight:** mechanical. **Depends on:** none.
 
 **Files:**
-- Modify: `internal/hub/slices/sources/session_chat.go`
-- Test: `internal/hub/slices/sources/session_chat_test.go`
+- Modify: `internal/hub/slices/sources/session_chat.go`, `internal/hub/slices/publisher.go` (the one field)
+- Test: `internal/hub/slices/sources/session_chat_test.go`, `internal/hub/slices` (the hash case)
 
 **Interfaces:**
-- Produces: `func (s *SessionChatSource) ItemReadAt(id string) time.Time`; `SessionChatOptions.OnRead func(id string, readAt time.Time, changed bool)`. `id` is the record id (`chatKey.id()`: `"<session>"` or `"<session>-<agent>"`).
-- Deviation from the spec's H3, asked by package D (its consumer) after its own spec review: the hooks are per record, not over all feeds (`ItemsReadAt()`) and not per session id — one session can have several records, and a measure matched by session alone could be closed by another record's read. The meaning of each value is the spec's.
+- Produces: `slices.Item.ReadAt time.Time` (new field in `internal/hub/slices/publisher.go`, comment: "ReadAt: when the read behind Payload began; zero = read in this Items call. Not part of the payload or its hash."), set by `SessionChatSource.Items`; `SessionChatOptions.OnRead func(id string, readAt time.Time, changed bool)`. `id` is the record id (`chatKey.id()`: `"<session>"` or `"<session>-<agent>"`).
+- Deviation from the spec's H3, asked by package D (its consumer) after its own spec review: the read time travels with each item instead of a separate `ItemsReadAt()` method (a method read after `Items()` can name a newer read than the payload it is matched with), and `OnRead` carries the record id, not the session id (one session has several records). The meaning of each value is the spec's. Package D adds the same field in its own Task 1; the line and comment here are the agreed ones, so the merge conflict is trivial.
 
-- [ ] **Step 1: Write the failing tests** `TestSessionChatItemReadAt` and `TestSessionChatOnRead`:
-  - unknown id → `ItemReadAt(id).IsZero()`; a watch never read → zero; two records read at t1 and t2 (injected `Now`) → each returns its own; a read in flight does not count: during the second read of a record the value is still the first read's start; after the record's payload is dropped → zero.
+- [ ] **Step 1: Write the failing tests** `TestSessionChatItemsCarryReadAt` and `TestSessionChatOnRead`:
+  - each item `Items()` returns carries `ReadAt` = the start (injected `Now`) of the read whose payload it carries, taken under the same lock as the payload copy; two records read at t1 and t2 → each its own; while a second read of a record is in flight, `Items()` still returns the first payload with the first read's start; an item with `Keep` set has a zero `ReadAt`. A test that fails if the field were part of the published hash: two `Items()` results that differ only in `ReadAt` cause no second save (existing publisher test helper).
   - `OnRead` is called once per successful read with the record's id, that read's start time and `changed` equal to "the stored payload differs from the previous one"; on a cold open with a tail it is called once, after the full payload is stored, not after the tail, with `changed` true; a failing `Fetch` does not call it; it is called without the source's mutex held (the callback calls `s.Items(ctx)` and must not deadlock).
-- [ ] **Step 2: Run** `go test ./internal/hub/slices/sources -run 'TestSessionChatItemReadAt|TestSessionChatOnRead'` — expected: FAIL (undefined).
+- [ ] **Step 2: Run** `go test ./internal/hub/slices/sources -run 'TestSessionChatItemsCarryReadAt|TestSessionChatOnRead'` — expected: FAIL (undefined).
 - [ ] **Step 3: Implement** both. The read start is the `readStart` the run already records.
-- [ ] **Step 4: Run** `go test ./internal/hub/slices/sources` — expected: PASS.
+- [ ] **Step 4: Run** `go test ./internal/hub/slices/...` — expected: PASS.
 - [ ] **Step 5: Commit** `feat(hub): session chat read hooks for the open-time measure (#4098)`.
 
 ### Task 1: FeedCache — read on, read whole, reset
