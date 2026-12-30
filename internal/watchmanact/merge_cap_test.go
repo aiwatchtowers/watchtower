@@ -330,7 +330,7 @@ func TestGoalReached_FollowsTheRuleOverEachTask(t *testing.T) {
 		if nested == "umbrella" {
 			mode, err := mergeModeFor(e.db, e.wb, e.session, task)
 			require.NoError(t, err)
-			require.Equal(t, mergeModeUmbrella, mode, "Watchman merges the task into its umbrella")
+			require.Equal(t, mergeModeUmbrella, mode, "the rule leaves the task to Watchman")
 		} else {
 			merges, err := watchmanMerges(context.Background(), e.db, watchman.Item{WorkbenchID: e.wb, SessionID: e.session, TargetID: task})
 			require.NoError(t, err)

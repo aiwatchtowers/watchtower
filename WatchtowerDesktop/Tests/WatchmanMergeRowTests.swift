@@ -104,7 +104,7 @@ final class WatchmanMergeRowTests: XCTestCase {
         let model = model(center)
         await model.load()
         XCTAssertEqual(text(model), "Watchman merges everything, main included")
-        await model.setMergeCap(.umbrella)
+        await model.setMergeCap(.umbrella, on: goal)
         XCTAssertEqual(runner.invocations, [WatchmanGoalMerge.arguments(target: goal, cap: .umbrella)])
         XCTAssertEqual(text(model), "Watchman merges tasks, I merge into main")
         XCTAssertNil(model.mergeError)
@@ -125,10 +125,10 @@ final class WatchmanMergeRowTests: XCTestCase {
             let center = WatchmanCenter(runner: Runner(answer))
             let model = model(center)
             await model.load()
-            await model.setMergeCap(.off)
+            await model.setMergeCap(.off, on: goal)
             XCTAssertEqual(text(model), "Watchman merges tasks, I merge into main")
             XCTAssertEqual(model.mergeError, "Couldn't save who merges.")
-            let row = try WatchmanMergeRow(model: model, menu: XCTUnwrap(model.panel).merge).inspect()
+            let row = try WatchmanMergeRow(model: model, target: goal, menu: XCTUnwrap(model.panel).merge).inspect()
             XCTAssertNoThrow(try row.find(text: "Couldn't save who merges."))
             model.dismissMergeError()
             XCTAssertNil(model.mergeError)
@@ -144,7 +144,7 @@ final class WatchmanMergeRowTests: XCTestCase {
         })
         let model = model(center)
         await model.load()
-        await model.setMergeCap(.off)
+        await model.setMergeCap(.off, on: goal)
         XCTAssertEqual(text(model), "I merge everything")
         XCTAssertNil(model.mergeError)
     }
@@ -161,11 +161,11 @@ final class WatchmanMergeRowTests: XCTestCase {
         let center = WatchmanCenter(runner: runner)
         let model = model(center)
         await model.load()
-        let write = Task { await model.setMergeCap(.umbrella) }
+        let write = Task { [goal] in await model.setMergeCap(.umbrella, on: goal) }
         await runner.untilCalled(by: write)
         XCTAssertTrue(model.isSavingMerge)
         XCTAssertEqual(text(model), "Watchman merges everything, main included", "not before it is stored")
-        await model.setMergeCap(.project)
+        await model.setMergeCap(.project, on: goal)
         XCTAssertEqual(runner.invocations.count, 1, "one choice at a time")
         try await store("off")
         gate.release()
@@ -186,7 +186,7 @@ final class WatchmanMergeRowTests: XCTestCase {
         let center = WatchmanCenter(runner: runner)
         var closed: WatchmanSessionViewModel? = model(center)
         await closed?.load()
-        let write: Task<Void, Never> = Task { [closed] in await closed?.setMergeCap(.umbrella) }
+        let write: Task<Void, Never> = Task { [closed, goal] in await closed?.setMergeCap(.umbrella, on: goal) }
         await runner.untilCalled(by: write)
         closed = nil
         gate.release()
@@ -195,6 +195,120 @@ final class WatchmanMergeRowTests: XCTestCase {
         await reopened.load()
         XCTAssertEqual(text(reopened), "Watchman merges tasks, I merge into main")
         XCTAssertNil(reopened.mergeError)
+    }
+
+    /// The panel moved to another goal with the menu open: the menu closes, and a press already made writes the goal it
+    /// was made for.
+    func testAChoiceIsForTheGoalTheMenuWasOpenedFor() async throws {
+        let other = try await pool.write { [session] db in
+            let project: Int64 = try XCTUnwrap(Int64.fetchOne(
+                db, sql: "SELECT project_id FROM terminal_sessions WHERE id = ?", arguments: [session]))
+            let other = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: other)
+            return other
+        }
+        let saved = saved
+        let runner = Runner { saved }
+        let center = WatchmanCenter(runner: runner)
+        let model = model(center)
+        await model.load()
+        model.openMergeMenu(on: goal)
+        await model.load()
+        let opened = try XCTUnwrap(model.mergeMenu, "a reread of the same goal leaves it open")
+        try await pool.write { [session] in try TestDatabase.setSessionTarget($0, session: session, target: other) }
+        await model.load()
+        XCTAssertEqual(model.panel?.targetID, other)
+        XCTAssertNil(model.mergeMenu)
+        await model.setMergeCap(.off, on: opened.id)
+        XCTAssertEqual(runner.invocations, [WatchmanGoalMerge.arguments(target: goal, cap: .off)])
+        model.openMergeMenu(on: goal)
+        XCTAssertNil(model.mergeMenu, "a row drawn before the move opens nothing")
+    }
+
+    /// The view left and opened again, or another session on the goal, while the command runs: no second one that the
+    /// first could overwrite.
+    func testOneChoiceAtATimeForAGoalInEveryView() async throws {
+        let gate = AsyncGate()
+        let saved = saved
+        let runner = Runner {
+            await gate.wait()
+            return saved
+        }
+        let center = WatchmanCenter(runner: runner)
+        let (first, second) = (model(center), model(center))
+        await first.load()
+        await second.load()
+        let write = Task { [goal] in await first.setMergeCap(.umbrella, on: goal) }
+        await runner.untilCalled(by: write)
+        XCTAssertTrue(second.isSavingMerge)
+        await second.setMergeCap(.off, on: goal)
+        XCTAssertEqual(runner.invocations, [WatchmanGoalMerge.arguments(target: goal, cap: .umbrella)])
+        XCTAssertNil(second.mergeError, "refused, not failed")
+        gate.release()
+        await write.value
+        XCTAssertFalse(first.isSavingMerge)
+        XCTAssertFalse(second.isSavingMerge)
+    }
+
+    /// The reply was lost and the reread overtaken by the panel's own: the line goes once a read shows the rule stored.
+    func testAnOvertakenRereadLeavesNoFalseError() async throws {
+        let (pool, goal) = (try XCTUnwrap(pool), goal)
+        let center = WatchmanCenter(runner: Runner {
+            try await pool.write { try TestDatabase.setMergeCap($0, target: goal, "off") }
+            return CLICapturedResult(stdout: Data(), exitCode: -1)
+        })
+        let reads = HeldReads()
+        let session = session
+        var deps = WatchmanSessionView.deps(center, session: session)
+        deps.read = { session in
+            await reads.next()
+            return try await pool.read { try WatchmanSessionSnapshot.read($0, session: session) }
+        }
+        let model = WatchmanSessionViewModel(sessionID: session, deps: deps)
+        await model.load()
+        let write = Task { await model.setMergeCap(.off, on: goal) }
+        await reads.reread.untilStarted(by: write)
+        let poll = Task { await model.load() }
+        await reads.poll.untilStarted(by: poll)
+        reads.reread.end.release()
+        await write.value
+        XCTAssertNotNil(model.mergeError, "not known yet")
+        reads.poll.end.release()
+        await poll.value
+        XCTAssertEqual(text(model), "I merge everything")
+        XCTAssertNil(model.mergeError)
+    }
+
+    /// The first read goes through; the reread after the write and the panel's own wait until they are let go.
+    private final class HeldReads: @unchecked Sendable {
+        struct Held {
+            let start = AsyncGate()
+            let end = AsyncGate()
+
+            /// Ends with `task` too, so a read that never comes fails the test and does not hang it.
+            func untilStarted(by task: Task<Void, Never>) async {
+                Task {
+                    await task.value
+                    start.release()
+                }
+                await start.wait()
+            }
+        }
+
+        let reread = Held()
+        let poll = Held()
+        private let lock = NSLock()
+        private var count = 0
+
+        func next() async {
+            let number = lock.withLock { () -> Int in
+                count += 1
+                return count
+            }
+            guard let held = [2: reread, 3: poll][number] else { return }
+            held.start.release()
+            await held.end.wait()
+        }
     }
 
     /// The goal went away in between: the verb refuses, and there is no row and no line left behind.
@@ -206,7 +320,7 @@ final class WatchmanMergeRowTests: XCTestCase {
         })
         let model = model(center)
         await model.load()
-        await model.setMergeCap(.off)
+        await model.setMergeCap(.off, on: goal)
         XCTAssertNil(model.panel)
         XCTAssertNil(model.mergeError)
         XCTAssertFalse(model.isSavingMerge)
@@ -225,7 +339,7 @@ final class WatchmanMergeRowTests: XCTestCase {
         })
         let model = model(center)
         await model.load()
-        await model.setMergeCap(.off)
+        await model.setMergeCap(.off, on: goal)
         XCTAssertTrue(model.isReached)
         XCTAssertEqual(text(model), "I merge everything")
     }

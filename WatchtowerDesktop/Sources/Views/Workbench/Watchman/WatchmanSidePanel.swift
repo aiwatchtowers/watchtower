@@ -79,7 +79,7 @@ struct WatchmanSidePanel: View {
             decisions
             WatchmanPanelHeader(title: WatchmanSessionCopy.merging, link: WatchmanSessionCopy.project,
                                 action: actions.openProject)
-            WatchmanMergeRow(model: model, menu: panel.merge)
+            WatchmanMergeRow(model: model, target: panel.targetID, menu: panel.merge)
         }
     }
 

@@ -56,6 +56,8 @@ final class WatchmanCenter {
     private(set) var lastStatus: WatchmanStatus?
     /// Arming scopes whose `arm`/`disarm` (or its check) this app runs now.
     private(set) var armingHere: Set<WatchmanArmScope> = []
+    /// Targets whose goal's merge rule is being saved. Here, not in the panel's model: a save outlives its view.
+    private(set) var savingMergeCaps: Set<Int64> = []
     /// What the last command of a scope said: a failed arm or take back, a
     /// warning. The control shows `armNotice`.
     private(set) var armNotices: [WatchmanArmScope: String] = [:]
@@ -1569,12 +1571,17 @@ final class WatchmanCenter {
         }
     }
 
-    /// Writes the owner's merge rule of the goal on `target`; false: not known to be saved, logged. The panel reads the
-    /// rule from the database after it either way.
-    func setMergeCap(target: Int64, _ cap: WatchmanMergeCap) async -> Bool {
+    enum MergeSave { case saved, notSaved, busy }
+
+    /// Writes the owner's merge rule of the goal on `target`, one at a time for each goal, so of two choices the later
+    /// is never overwritten by the earlier (`busy`: refused, nothing ran). `notSaved`: not known to be saved, logged.
+    /// The panel reads the rule from the database after it either way.
+    func setMergeCap(target: Int64, _ cap: WatchmanMergeCap) async -> MergeSave {
+        guard savingMergeCaps.insert(target).inserted else { return .busy }
+        defer { savingMergeCaps.remove(target) }
         let (failure, _, _) = await call(WatchmanGoalMerge.arguments(target: target, cap: cap), timeout: Self.editTimeout)
         if let failure { NSLog("WatchmanCenter: the merge rule of target %lld was not saved: %@", target, failure) }
-        return failure == nil
+        return failure == nil ? .saved : .notSaved
     }
 
     // MARK: - Blocked tasks (spec 2026-12-25-watchman-fewer-handoffs, part 3)

@@ -4,26 +4,28 @@ import WatchtowerCore
 
 /// The panel's merging row: who merges for this goal; a press opens the owner's choices.
 struct WatchmanMergeRow: View {
-    let model: WatchmanSessionViewModel
+    @Bindable var model: WatchmanSessionViewModel
+    /// The goal the row is about.
+    let target: Int64
     let menu: WatchmanGoalMerge
-
-    @State private var showsMenu = false
 
     var body: some View {
         WatchmanPanelRow(mark: "→", tone: WatchmanMarks.stage(.planned).1, text: menu.text, meta: "⌄", note: menu.note) {
-            showsMenu = true
+            model.openMergeMenu(on: target)
         }
         // A narrow panel cuts the end, which is what tells two rules apart.
         .help(menu.text)
         .disabled(model.isSavingMerge)
-        .popover(isPresented: $showsMenu, arrowEdge: .bottom) {
+        .popover(item: $model.mergeMenu, arrowEdge: .bottom) { opened in
             WatchmanMergeChoices(menu: menu) { cap in
-                showsMenu = false
+                model.mergeMenu = nil
                 // Not tied to the view: the panel may close while the rule is saved.
-                Task { await model.setMergeCap(cap) }
+                Task { await model.setMergeCap(cap, on: opened.id) }
             }
+            .disabled(model.isSavingMerge)
             .popoverSurface()
         }
+        .onDisappear { model.mergeMenu = nil }
         if let error = model.mergeError {
             WriteErrorBanner(message: error, onClose: model.dismissMergeError)
                 .padding(.horizontal, Spacing.regular)
