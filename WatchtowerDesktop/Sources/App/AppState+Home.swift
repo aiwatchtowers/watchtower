@@ -106,7 +106,7 @@ extension AppState {
     }
 
     /// Home's Watchman tile Turn On: Project setup at Watchman of the most recently
-    /// used workbench, or the plain Workbench tab, where one is created. An
+    /// used workbench, or the Workbench tab's explanation with Watchman's line. An
     /// owner who left Home during the read stays where they went.
     /// The tile turns from Turn On to its night on Home's next 30 s tick:
     /// `watchman_workbenches` is written by the CLI, which no observation sees.
@@ -117,6 +117,7 @@ extension AppState {
         if let workbenchID {
             navigateToWorkbench(WorkbenchRoute(projectID: workbenchID, pane: .watchman))
         } else {
+            workbenchesViewModel?.showFirstWorkbenchExplanation(forWatchman: true)
             selectedDestination = .workbench
         }
     }

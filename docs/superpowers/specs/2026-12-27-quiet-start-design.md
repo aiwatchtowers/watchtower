@@ -43,6 +43,9 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D50 | A person the owner names who is not among those who wrote in the last 14 days is looked for among everyone in the connected Slack workspaces, on this Mac | ask #1662 |
 | D51 | A name that fits several people makes no rule. The check screen names them and asks for a last name | ask #1667 |
 | D70 | A new occurrence of an old, unanswered meeting series still arrives after the fresh start, as it does today | ask #1671 |
+| D90 | The explanation of the first workbench says what happens: Watchtower adds its setup files to the folder and starts an agent, which suggests the first tasks. The promise that nothing in the folder changes is gone | ask #1700 |
+| D91 | After the last workbench is deleted the tab shows the same explanation, without Remove | ask #1700 |
+| D92 | Try of Watchman with no workbench opens the same explanation with one line about Watchman | ask #1700 |
 
 Asks #3261, #3264 and #3265 do not open on this workbench's board (checked 2026-12-29). What they decided is recorded in the approved design, [design.md](../../design/mockups/quiet-start/design.md).
 
@@ -98,6 +101,9 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C72 | An attention reaction on the owner's own message is not checked against `T` | Reactions are stored without a time. A few old ones, on messages past the watermark, may come back once |
 | C73 | What was seen of an event follows the event, not its account | A Google calendar can lose its account and be taken by another one, while its events stay (an event with a recording always does). The event id alone is unique |
 | C74 | An event whose time was seen to change after `T` arrives even when it is back at its old time | Moved and moved back, it has the remembered version again, and the second move would be lost |
+| C90 | Before the list of workbenches was read, the Workbench tab says nothing about them; a failed read shows its reason with **Try Again** | An empty list that was not read looks like "no workbench", and the explanation would flash for an owner who has some |
+| C91 | While the explanation is on screen, the folder button over the list is disabled. When a terminal covers the explanation, the button brings it back instead of opening the panel | One way to the panel, and no press that does nothing |
+| C92 | A terminal in a folder (**Shell in Folder…** and the agents' own) still opens its panel with no workbench | It is not a workbench, and its name says what the panel is for |
 
 ## Part 1. Inbox
 
@@ -396,7 +402,13 @@ At the default window size with Inbox set up, rows and lines about modules that 
 
 ### 2.5 First workbench
 
-With no workbench, the tab, Home's Try and the empty state all lead to the full-size explanation. Only **Choose Folder…** there opens the macOS panel. Cancelling the panel returns to the explanation. With one workbench or more, adding another works as today.
+With no workbench, the tab, Home's Try and the folder button over the list all lead to the full-size explanation (screen 5), whether there never was one or the last one was deleted (D91). Only **Choose Folder…** there opens the macOS panel. Cancelling the panel, or the warning about a folder such as Documents, returns to the explanation. A create that failed says why there. With one workbench or more, adding another works as today.
+
+The words are "Choose a folder with your project, or make an empty one. Watchtower adds its setup files there, keeps a board of tasks and starts an agent. The agent reads the folder and suggests the first tasks. It creates them only after you agree." (D90)
+
+**Remove** is there only while the module is not set up: not after a deleted workbench, and not when Workbench was removed and is reached through Watchman. A first folder brings a removed Workbench back.
+
+Reached from Watchman's Try or its Turn On on Home, the explanation also says "Watchman answers agents in a workbench. Make one first, then turn Watchman on from Home." The line goes when the explanation leaves the screen or the tab is left (D92).
 
 ### 2.6 Onboarding goals
 

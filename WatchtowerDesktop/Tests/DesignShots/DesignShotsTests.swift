@@ -784,4 +784,31 @@ extension DesignShotsTests {
     func testAutoCleanupShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("auto-cleanup-") })
     }
+
+    /// The first workbench's explanation (quiet start, screen 5): as it opens,
+    /// from Watchman's Try, and after a create that failed.
+    func testFirstWorkbenchShotsRender() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let app = AppState.isolated()
+        let store = ModuleStateStore(
+            manager: app.featureManager,
+            environment: ModuleStateStore.Environment(
+                featuresRead: { true }, sourcesRead: { true }, inputs: { ReadinessInputs(now: Date()) },
+                policy: { .none }, turnOn: { _ in nil }, restart: {}, open: { _, _ in }))
+        store.start(pool: pool)
+        await store.outputsChanged([])
+        var shots: [DesignShot] = []
+        for state in ["empty", "watchman", "failed"] {
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: "first-workbench-\(UUID().uuidString)"))
+            let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
+            await vm.reload()
+            if state == "watchman" { vm.showFirstWorkbenchExplanation(forWatchman: true) }
+            if state == "failed" { vm.errorMessage = "Could not create the workbench: permission denied: /Users/owner/acme" }
+            shots.append(DesignShot(name: "first-workbench-\(state)", size: NSSize(width: 760, height: 420)) {
+                AnyView(FirstWorkbenchView(vm: vm, modules: store) {}.detailBackground())
+            })
+        }
+        try renderShots(shots)
+    }
 }
