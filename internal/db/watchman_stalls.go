@@ -431,16 +431,21 @@ var ErrWatchmanTakenBack = errors.New("the session is no longer handed to Watchm
 //
 // The twin acts on an item only under the arming of the item's own session
 // (watchmanItemArmed), and an approved round's merge names the round's
-// session. So while oldID has an open item or a handover start still owed,
-// its arming stays with it as well (kept), and that work goes on; the owner
-// then has two sessions to take back.
+// session. So while oldID has an open item or a handover start still owed, or
+// a live sub-session is covered through it, or an approved branch waits under
+// its name, its arming stays with it as well (kept), and that work goes on.
+// The copy names newID, so one Take back of newID releases both
+// (ReleaseReplacedSessionsTx).
+//
+// A session covered only through its parent is not restarted, so it reads as
+// taken back here.
 func (db *DB) HandOverCheckinRestart(oldID, newID int64) (kept bool, err error) {
 	err = db.handOverSession(oldID, newID, func(tx *sql.Tx) error {
-		var armed int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+armedSessionsFrom()+` AND ts.id = ?)`, oldID).Scan(&armed); err != nil {
-			return fmt.Errorf("checking the arming of session %d: %w", oldID, err)
+		armed, err := watchmanSessionOwnArmed(context.Background(), tx, oldID)
+		if err != nil {
+			return err
 		}
-		if armed == 0 {
+		if !armed {
 			return ErrWatchmanTakenBack
 		}
 		if err := moveHeldHandoversTx(tx, oldID, newID); err != nil {
@@ -463,8 +468,22 @@ func (db *DB) HandOverCheckinRestart(oldID, newID int64) (kept bool, err error) 
 }
 
 // moveSessionArmingTx gives newID oldID's own arming; kept is true when oldID
-// keeps it too, for its open work. No row is nothing to do.
+// keeps it too, for its open work, for a sub-session it covers that is live or
+// has work left (coversWorkSQL), or for a branch whose mark names it
+// (heldThroughMarkSQL), as the prune does: without the row the next pass would
+// read a deleted parent as a Take back. The sessions oldID had replaced point
+// to newID from here on, also when oldID has no row of its own. No row is
+// nothing to move.
 func moveSessionArmingTx(tx *sql.Tx, oldID, newID int64) (kept bool, err error) {
+	// Read before the row goes: it is what covers the sub-session.
+	var covers bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM (`+coversWorkSQL()+` AND covered.via = ? AND covered.id <> ?)) OR `+heldThroughMarkSQL(helperMergeNotedSQL, "?"),
+		oldID, newID, oldID).Scan(&covers); err != nil {
+		return false, fmt.Errorf("reading the sub-sessions of session %d: %w", oldID, err)
+	}
+	if err := linkReplacedSessionsTx(tx, oldID, newID); err != nil {
+		return false, err
+	}
 	a, err := DeleteWatchmanArmingTx(tx, "session", oldID)
 	if err != nil || a == nil {
 		return false, err
@@ -474,12 +493,14 @@ func moveSessionArmingTx(tx *sql.Tx, oldID, newID int64) (kept bool, err error) 
 		oldID, WatchmanStartPending, WatchmanStartClaimed).Scan(&kept); err != nil {
 		return false, fmt.Errorf("reading the open work of session %d: %w", oldID, err)
 	}
+	kept = kept || covers
 	if kept {
+		a.ReplacedBy = newID
 		if _, err := armWatchman(tx, *a); err != nil {
 			return false, err
 		}
 	}
-	a.RefID = newID
+	a.RefID, a.ReplacedBy = newID, 0
 	_, err = armWatchman(tx, *a)
 	return kept, err
 }

@@ -635,6 +635,28 @@ final class WatchmanArmingTests: XCTestCase {
                        "Takes back only this session's own hand-over; #4 still hands it to Watchman")
     }
 
+    /// A sub-session covered through its parent: the tooltip names the parent
+    /// and Take back is not here; with its own row too it is, and the menu
+    /// says what still covers the session.
+    func testSubSessionThroughParentHasNoTakeBack() async throws {
+        let center = await center(ArmingRunner(status: #"""
+            {"ok":true,"workbenches":[],"mode":"sleep","armed":[{"scope":"session","id":12}],
+             "armed_sessions":[{"id":12},{"id":14,"session":12},{"id":15,"session":13,"target":4}],"daemon_running":true}
+            """#))
+        XCTAssertEqual(WatchmanArmControl.arming(.session(14), in: center.lastStatus), .viaSession)
+        XCTAssertEqual(WatchmanArmControl.viaTargetHelp(.session(14), in: center.lastStatus),
+                       "Handed over through session 12 — take it back there")
+        XCTAssertEqual(WatchmanArmControl.viaTargetHelp(.session(15), in: center.lastStatus),
+                       "Handed over through session 13, under #4 — take #4 back on its panel")
+        let control = WatchmanArmControl(center: center, scope: .session(14), workbench: "acme", style: .strip)
+        XCTAssertThrowsError(try control.inspect().find(button: Copy.takeBack))
+
+        let both = WatchmanArmedState(arming: .direct(since: nil), ownRow: true, through: .init(session: 12))
+        XCTAssertEqual(WatchmanArmControl.alsoThrough(both), "Also handed over through session 12: take it back there too")
+        XCTAssertEqual(WatchmanArmControl.takeBackHelp(both), Copy.takeBackDirectHelp(session: 12))
+        XCTAssertNil(WatchmanArmControl.alsoThrough(.init(arming: .direct(since: nil), ownRow: true)))
+    }
+
     /// The CLI's real `arm --session N --check --json` reply
     /// (`cmd/testdata/watchman_arm_check_session.golden.json`, written by
     /// `TestWatchmanArm_CheckFixture`).
@@ -1337,6 +1359,40 @@ final class WatchmanArmingTests: XCTestCase {
         }
         XCTAssertEqual(h.center.heldSessions, [h.session])
         XCTAssertNoThrow(try WatchmanTakeBackBar(center: h.center).inspect().find(text: "Already with Watchman"))
+    }
+
+    /// The sessions a check-in had replaced go back with this one, and Undo
+    /// hands them over again: the strip names them both times.
+    func testTakeBackAndUndoNameTheReplacedSessions() async throws {
+        let h = try await held()
+        h.runner.reply("disarm", #"{"ok":true,"taken_at":"\#(Self.takenAt)","released":[12,13]}"#)
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.armNotice(.session(h.session)), "Released with it: session 12, session 13")
+        h.runner.reply("arm", #"{"ok":true,"armed":[],"restored":[12,13]}"#)
+        try await h.center.undoTakeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.armNotice(.session(h.session)), "Back with Watchman too: session 12, session 13")
+    }
+
+    /// Taken back here while the session above still hands it over: it is not
+    /// the owner's, so no toast says so.
+    func testTakeBackUnderACoveredParentOffersNoToast() async throws {
+        let h = try await held()
+        let parent = try await h.pool.write { db -> Int64 in
+            let project = try XCTUnwrap(try Int64.fetchOne(db, sql: "SELECT project_id FROM targets WHERE id = ?",
+                                                           arguments: [h.target]))
+            let parent = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "main", folderPath: "/tmp/acme",
+                agentSessionID: UUID().uuidString.lowercased())).id
+            try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [parent, h.session])
+            try TestDatabase.armWatchman(db, "session", parent)
+            return parent
+        }
+        await untilObserved { h.center.armedState(sessionID: h.session).through?.session == parent }
+        XCTAssertNoThrow(try control(h).inspect().find(text: Copy.alsoThroughSession(parent)))
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertTrue(h.center.armedState(sessionID: h.session).isArmed)
+        XCTAssertNil(h.center.takeBackToast)
+        XCTAssertThrowsError(try control(h).inspect().find(button: Copy.takeBack))
     }
 
     /// Undo armed the session again but its guard may be missing: the strip

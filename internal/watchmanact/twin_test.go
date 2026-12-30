@@ -494,6 +494,48 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		// no line into the chat of a goal that is not armed.
 		t.Run(c.name+"/no feed line", func(t *testing.T) { feedUnarmed(t, c.unarm) })
 	}
+	// A sub-session is covered through its parent (spec
+	// 2026-12-29-watchman-manager 4.3a) only while that one is: under a parent
+	// never armed, or taken back, nothing answers, allows or pings it.
+	for name, c := range map[string]struct {
+		deep  bool // a sub-session of the sub-session
+		unarm func(e *twinEnv, sub int64)
+	}{
+		"sub-session of a never armed session": {unarm: func(e *twinEnv, _ int64) { e.disarm() }},
+		"sub-session of a session taken back":  {unarm: func(e *twinEnv, _ int64) { e.disarm(); e.arm(); e.disarm() }},
+		"depth 2 under a session taken back":   {deep: true, unarm: func(e *twinEnv, _ int64) { e.disarm() }},
+		"sub-session in another workbench": {unarm: func(e *twinEnv, sub int64) {
+			other, err := e.db.CreateWorkbench("other", t.TempDir())
+			e.must(err)
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET project_id = ? WHERE id = ?`, other, sub)
+			e.must(err)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTwinEnv(t)
+			main := e.session
+			sub := e.addSession("claude", 0, main)
+			if c.deep {
+				sub = e.addSession("claude", 0, sub)
+			}
+			e.session = sub
+			ask, item := e.question("Which store?")
+			e.session = main
+			c.unarm(e, sub)
+			e.stallTwin().CheckStalls(context.Background())
+			if n := e.run(); n != 0 || e.decideCalls() != 0 || e.port.delivered() != 0 {
+				t.Fatalf("RunOnce = %d, %d decisions, %d lines, want nothing done", n, e.decideCalls(), e.port.delivered())
+			}
+			e.wantUntouched(ask, item)
+			for _, command := range []string{"go test ./...", "git push origin main"} {
+				got, _, err := EvaluatePermission(context.Background(), e.db, sub, PermissionQuestion{Tool: "Bash", Summary: command},
+					func(context.Context, string) string { return "feature/x" }, nil, time.Now())
+				if err != nil || got != "" {
+					t.Fatalf("%s: %q, %v, want no opinion", command, got, err)
+				}
+			}
+		})
+	}
 	// The merge gate's owed check (spec 2026-12-01-watchman-autofinish §3):
 	// the relevance pass neither fetches nor calls the model for a request
 	// whose merge item's session is not armed, and drops the request.
@@ -705,6 +747,21 @@ func TestTwin_DecidingItemFinishesAfterDisarm(t *testing.T) {
 	}
 	e.run()
 	wantOutcome(t, e.item(itemID), OutcomeAnswered)
+
+	// The same for a sub-session when its parent is taken back.
+	e = newTwinEnv(t)
+	sub, _ := e.throughParent("claude")
+	_, itemID = e.askOf(sub, "Which store?")
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		e.disarm()
+		return decision("SQLite"), nil
+	}
+	e.run()
+	wantOutcome(t, e.item(itemID), OutcomeAnswered)
+	covered, err := e.db.WatchmanSessionArmed(sub)
+	if err != nil || covered {
+		t.Fatalf("the sub-session after the Take back of its parent: covered %v, err %v", covered, err)
+	}
 }
 
 func TestTwin_LeaseExpiryRetakenThenParked(t *testing.T) {

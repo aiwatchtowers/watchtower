@@ -1377,7 +1377,7 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 
 - **`watchman_session-<session>` record** (`internal/hub/slices/sources/watchman_session.go`), one per unfinished
   session of the `terminal_session` window, handed over or not: `{session_id, target_id, armed, since, armed_by,
-  armed_target_id, instruction, goal{target_id, text, revision, reached_at, criteria[{id, text, verdict, why,
+  armed_target_id, armed_session_id, instruction, goal{target_id, text, revision, reached_at, criteria[{id, text, verdict, why,
   evidence, history[{at, verdict, why, by, drafted_from}]}], drafted_from, decisions[{item_id, message_id, session_id,
   kind, outcome, question, choice, decided_at, feedback, feedback_text, judgeable}]}, merging{value, source},
   reviews{design, spec, plan}, reviews_hint, progress, journal}`. Each `reviews`
@@ -1513,6 +1513,11 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   approves the design, the spec and the plan, and `reviews` does not bring the missing ones), `reviews_changed` (a
   choice sent differs from one stored since the phone read it: read again; WATCHMAN-09). A refused hand-over
   writes nothing, the first-time turn-on of Watchman included.
+- **Sub-sessions** ([watchman.md](watchman.md), "Sub-sessions of a handed session"). `armed_session_id` in the record
+  is the session a sub-session is armed through; it is set only when the session is not armed in its own right, and the
+  phone then offers no Take back. An older phone still offers it: the hub refuses with `through_target`, "This session
+  was handed to Watchman with session 12 — take that session back". A Take back that released replaced sessions names
+  them in `warning` ("Released with it: session 12"), its Undo too ("Back with Watchman too: session 12").
 - **After the commit.** A sidecar or git hook failure does not undo a hand-over: the echo is `applied` with a
   `warning` sentence, and the daemon's upkeep repairs both at its next cycle, as it does when the hub stops between
   the commit and the effects (`TestHubWatchmanHandOver_WarnsWhenEffectsFail`). The effects cover every armed session;

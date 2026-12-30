@@ -38,7 +38,8 @@ const (
 )
 
 // restartOrPark is the decision after StallMaxPings pings, in order: a
-// session that is itself a restart, one with no target, or a twin without a
+// session covered through its parent alone (a restart is a start, spec 4.3a),
+// one that is itself a restart, one with no target, or a twin without a
 // stop or a placed start parks with StallReason; with background AI paused
 // nothing happens (the decision comes again next tick); a start that is not
 // allowed now parks with StallReason without stopping anything — except at
@@ -50,6 +51,13 @@ const (
 // parking at once so a stopped agent never goes without a card.
 func (t *Twin) restartOrPark(ctx context.Context, s db.ArmedSession, st *db.WatchmanStallRow, live askanswer.LiveRun, now time.Time) {
 	if t.d.StopSession == nil || t.d.StartSessionIn == nil || s.TargetID == 0 || s.Folder == "" || st.RestartedFrom != 0 {
+		t.parkStall(s, st, StallReason, now)
+		return
+	}
+	if own, err := t.d.DB.WatchmanSessionOwnArmed(ctx, s.SessionID); err != nil {
+		log.Printf("watchman stall: %v", err)
+		return
+	} else if !own {
 		t.parkStall(s, st, StallReason, now)
 		return
 	}
@@ -138,12 +146,12 @@ func (t *Twin) closeStall(st *db.WatchmanStallRow, now time.Time) {
 }
 
 // stillStalled re-reads, right before the stop, what the decision rested on:
-// the session armed, its run the one observed and not exited, no new ask, no
+// the session armed in its own right, its run the one observed and not exited, no new ask, no
 // Watchman item pending, no sub-session live, and stopped since the same stop
 // (not resumed and stopped again).
 func (t *Twin) stillStalled(ctx context.Context, s db.ArmedSession, st *db.WatchmanStallRow, seen askanswer.LiveRun) bool {
 	id := s.SessionID
-	if armed, err := t.d.DB.WatchmanSessionArmed(id); err != nil || !armed {
+	if armed, err := t.d.DB.WatchmanSessionOwnArmed(ctx, id); err != nil || !armed {
 		if err != nil {
 			log.Printf("watchman stall: %v", err)
 		}
@@ -181,6 +189,10 @@ func (t *Twin) stillStalled(ctx context.Context, s db.ArmedSession, st *db.Watch
 
 // errTargetRemoved is why an owed restart parks once its target is gone.
 var errTargetRemoved = errors.New("its target was removed")
+
+// errThroughParent is why an owed restart parks once the session is covered
+// through its parent alone.
+var errThroughParent = errors.New("Watchman has it through its parent session only") //nolint:staticcheck // the owner reads it: Watchman is a name
 
 // reconcileRestart finishes or settles a restart the daemon left half done,
 // by the claim made for this very session (never by time, never by what runs
@@ -235,9 +247,16 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 		t.parkStall(s, st, "The agent stalled and the restart failed: "+unconfirmedStart, now)
 		return true
 	}
+	// A session left to its parent's cover meanwhile gets no replacement
+	// either: a restart is a start (spec 4.3a).
+	own, err := t.d.DB.WatchmanSessionOwnArmed(ctx, s.SessionID)
+	if err != nil {
+		log.Printf("watchman stall: %v", err)
+		return true
+	}
 	if hostOK && !live.Exited { // no claim: the stop may not have happened
 		t.memo(s.SessionID).restartFailing = time.Time{}
-		if s.TargetID == 0 {
+		if s.TargetID == 0 || !own {
 			if err := t.d.DB.ClearWatchmanStallRestarting(*st); err != nil { // tried again next tick
 				log.Printf("watchman stall: %v", err)
 				return true
@@ -247,6 +266,10 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 	}
 	if s.TargetID == 0 {
 		t.parkRestart(s, st, errTargetRemoved, now)
+		return true
+	}
+	if !own {
+		t.parkRestart(s, st, errThroughParent, now)
 		return true
 	}
 	if !t.aiAllowed() { // nothing is tried, so nothing fails (off since checkStall looked, too)

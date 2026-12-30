@@ -4321,6 +4321,7 @@ CREATE TABLE IF NOT EXISTS watchman_arming (
     ref_id   INTEGER NOT NULL,            -- session or target id
     armed_at TEXT NOT NULL,               -- RFC 3339 UTC
     armed_by TEXT NOT NULL,               -- desktop | cli | phone | orchestrator | watchman
+    replaced_by_session_id INTEGER NOT NULL DEFAULT 0,  -- the session a check-in restarted this one as; 0 = none (00287)
     UNIQUE (scope, ref_id)
 );
 
@@ -4558,7 +4559,8 @@ CREATE TABLE IF NOT EXISTS watchman_takebacks (
     scope      TEXT NOT NULL,                  -- the deleted watchman_arming row
     ref_id     INTEGER NOT NULL,
     armed_by   TEXT NOT NULL,
-    taken_at   TEXT NOT NULL                   -- UTC, fixed-width nanoseconds (sorts as text)
+    taken_at   TEXT NOT NULL,                  -- UTC, fixed-width nanoseconds (sorts as text)
+    replaced   TEXT NOT NULL DEFAULT '[]'      -- JSON: the removed rows of the sessions this one replaced (00287)
 );
 
 -- The trigger below runs for every deleted target.

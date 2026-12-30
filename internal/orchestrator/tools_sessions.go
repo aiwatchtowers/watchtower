@@ -384,18 +384,20 @@ func restartSessionTool(deps ToolDeps) *tools.Tool {
 			if _, err := sessionIn(ctx, d, wb, a.SessionID); err != nil {
 				return cmp.Or(longCallGone(a, err), err)
 			}
+			return nil
+		},
+		func(ctx context.Context, d *db.DB, a restartArgs, b tools.Binding) error {
+			// The goal's scope first: a check-in that may not restart it at all
+			// is told so, not to start a new one.
+			if err := goalSession(ctx, d, a.sessionArgs, b); err != nil {
+				return err
+			}
 			target, err := d.SessionTicket(a.SessionID)
 			if err != nil {
 				return err //nolint:wrapcheck // SessionTicket names the session
 			}
 			if target == 0 {
 				return &tools.ValidationError{Msg: fmt.Sprintf("#%d has no target to restart on; start a new session instead", a.SessionID)}
-			}
-			return nil
-		},
-		func(ctx context.Context, d *db.DB, a restartArgs, b tools.Binding) error {
-			if err := goalSession(ctx, d, a.sessionArgs, b); err != nil {
-				return err
 			}
 			return notWorking(ctx, d, deps, b, a.SessionID)
 		},
@@ -562,7 +564,13 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 	}
 	stays := ""
 	if kept {
-		stays = fmt.Sprintf("; #%d stays handed to Watchman too, for its open work (a review, merge or handover)", a.SessionID)
+		why := "its open work (a review, merge or handover)"
+		if covers, err := d.WatchmanCoversLiveSubSession(ctx, a.SessionID); err != nil {
+			log.Printf("orchestrator: restart_session: %v", err) // the line names the other reason only
+		} else if covers {
+			why = "its live sub-session or " + why
+		}
+		stays = fmt.Sprintf("; #%d stays handed to Watchman too, for %s", a.SessionID, why)
 	}
 	if err != nil {
 		if handedTo != 0 {
@@ -659,7 +667,7 @@ func startReplacement(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 			refused = inWords(busy, errors.New("another session of the chain of restarts runs"))
 			return refused
 		}
-		armed, err := d.WatchmanSessionArmed(newID)
+		armed, err := d.WatchmanSessionOwnArmed(ctx, newID)
 		if err != nil {
 			refused = inWords("whether it is still handed to Watchman could not be read", err)
 		} else if !armed {
@@ -989,7 +997,7 @@ func messageSessionTool(deps ToolDeps) *tools.Tool {
 			return err
 		},
 		func(ctx context.Context, d *db.DB, a messageArgs, b tools.Binding) error {
-			return goalSessionIn(ctx, d, b, a.SessionID)
+			return speakSessionIn(ctx, d, b, a.SessionID)
 		},
 		func(ctx context.Context, d *db.DB, deps ToolDeps, a messageArgs, call tools.Call) (any, error) {
 			id, err := queueLine(ctx, d, deps, call.Binding, a.SessionID, a.Text, call.Binding.UnattendedTurnRuns)
@@ -1211,7 +1219,7 @@ func goalAskTx(tx *sql.Tx, b tools.Binding, askID int64) error {
 	if err != nil {
 		return err
 	}
-	return armedScope(tx, b, session.Int64)
+	return speakScope(tx, b, session.Int64)
 }
 
 func answerAskTool(deps ToolDeps) *tools.Tool {

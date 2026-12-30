@@ -363,6 +363,91 @@ func TestQueueFinishedAndStartFailure(t *testing.T) {
 	assert.False(t, queued, "a session with no parent tells no one")
 }
 
+// The finish line of a sub-session Watchman has through its parent only tells
+// the parent whose turn it is to take the approved branch.
+func TestQueueFinished_NamesTheBranchLeftToTheParent(t *testing.T) {
+	b := newBench(t)
+	parent := b.session(t, b.wb, "claude", "Lead", 0)
+	child := b.session(t, b.wb, "claude", "API", parent)
+	_, err := b.d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, error, created_at)
+		VALUES (?, ?, 'review_code', 'session', ?, 'done', 'approved', ?, '2026-12-13T10:00:00Z')`,
+		b.wb, child, child, db.HelperMergeWaits(parent, "feature/api"))
+	require.NoError(t, err)
+	row, ok, err := LoadSession(t.Context(), b.d, child)
+	require.NoError(t, err)
+	require.True(t, ok)
+	last := func() string {
+		_, queued, err := QueueFinished(t.Context(), b.d, row, "all green")
+		require.NoError(t, err)
+		require.True(t, queued)
+		rows, err := b.d.QueuedSessionMessages(t.Context())
+		require.NoError(t, err)
+		return rows[len(rows)-1].Text
+	}
+	line := FinishLine(child, "API", folderName(t, b), "all green")
+	assert.Equal(t, line+"\n(Watchman approved its branch feature/api and does not merge it: take the branch into your work.)", last())
+
+	// The branch cannot be read: the parent hears of the finish all the same.
+	_, err = b.d.Exec(`ALTER TABLE watchman_items RENAME TO watchman_items_gone`)
+	require.NoError(t, err)
+	assert.Equal(t, line, last())
+}
+
+// A restarted parent takes no branch any more: the live session that replaced
+// it is told to, and the parent gets the plain finish line.
+func TestQueueFinished_NamesTheBranchToTheParentsReplacement(t *testing.T) {
+	b := newBench(t)
+	parent := b.session(t, b.wb, "claude", "Lead", 0)
+	child := b.session(t, b.wb, "claude", "API", parent)
+	fresh := b.session(t, b.wb, "claude", "Lead again", 0)
+	for _, q := range []string{
+		`UPDATE terminal_sessions SET finished_at = '2026-12-13T09:00:00Z' WHERE id = ` + strconv.FormatInt(parent, 10),
+		`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by, replaced_by_session_id)
+			VALUES ('session', ` + strconv.FormatInt(parent, 10) + `, '2026-12-13T08:00:00Z', 'desktop', ` + strconv.FormatInt(fresh, 10) + `)`,
+	} {
+		_, err := b.d.Exec(q)
+		require.NoError(t, err)
+	}
+	row, ok, err := LoadSession(t.Context(), b.d, child)
+	require.NoError(t, err)
+	require.True(t, ok)
+	line := FinishLine(child, "API", folderName(t, b), "all green")
+	type sent struct {
+		to   int64
+		text string
+	}
+	finish := func() []sent {
+		t.Helper()
+		_, err := b.d.Exec(`DELETE FROM session_messages`)
+		require.NoError(t, err)
+		id, queued, err := QueueFinished(t.Context(), b.d, row, "all green")
+		require.NoError(t, err)
+		require.True(t, queued)
+		rows, err := b.d.QueuedSessionMessages(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, id, rows[0].ID, "the parent's line is the one named")
+		var out []sent
+		for _, r := range rows {
+			require.Equal(t, KindFinished, r.Kind)
+			require.Equal(t, child, r.FromSessionID.Int64)
+			out = append(out, sent{r.ToSessionID.Int64, r.Text})
+		}
+		return out
+	}
+	assert.Equal(t, []sent{{parent, line}}, finish(), "an ordinary finish goes to the parent only")
+
+	_, err = b.d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, error, created_at)
+		VALUES (?, ?, 'review_code', 'session', ?, 'done', 'approved', ?, '2026-12-13T10:00:00Z')`,
+		b.wb, child, child, db.HelperMergeWaits(parent, "feature/api"))
+	require.NoError(t, err)
+	hand := line + "\n(Watchman approved its branch feature/api and does not merge it: take the branch into your work.)"
+	assert.Equal(t, []sent{{parent, line}, {fresh, hand}}, finish())
+
+	_, err = b.d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-13T11:00:00Z' WHERE id = ?`, fresh)
+	require.NoError(t, err)
+	assert.Equal(t, []sent{{parent, hand}}, finish(), "no live one: the parent's line keeps it")
+}
+
 func folderName(t *testing.T, b *bench) string {
 	t.Helper()
 	f, err := b.d.WorkbenchFolderByID(t.Context(), b.home)

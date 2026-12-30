@@ -464,3 +464,29 @@ func TestGoalShownTarget_OwnRowAfterAMove(t *testing.T) {
 	assert.Equal(t, goal, shown(mine), "reached: as before")
 	assert.Equal(t, goal, shown(other), "reached: as before")
 }
+
+// A sub-session on a task under the goal, covered by its parent's own row
+// alone (the goal's target is not armed), shows the goal above.
+// testSubSessionShowsTheGoalAboveItsTask in WatchmanGoalPanelTests.swift takes
+// the same steps.
+func TestGoalShownTarget_ThroughTheParent(t *testing.T) {
+	ctx := context.Background()
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	task := newTarget(t, d, wb, goal)
+	mustSet(t, d, goal, 0, "a")
+	parent := newSession(t, d, wb, "claude", goal)
+	arm(t, d, parent, "desktop")
+	sub, other := newSubSession(t, d, wb, parent, task), newSession(t, d, wb, "claude", task)
+	shown := func(session int64) int64 {
+		t.Helper()
+		got, err := ShownGoalTarget(ctx, d, session, task)
+		require.NoError(t, err)
+		return got
+	}
+
+	assert.Equal(t, goal, shown(sub), "with its parent: the goal above")
+	assert.Equal(t, task, shown(other), "not handed over: the own target")
+	exec(t, d, `DELETE FROM watchman_arming`)
+	assert.Equal(t, task, shown(sub), "the parent taken back: the own target")
+}

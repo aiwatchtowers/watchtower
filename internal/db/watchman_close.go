@@ -17,7 +17,7 @@ import (
 // close: the target is a done leaf, and the last of its WatchmanTargetMerges
 // landed and was not settled by the owner without a check. The close pass
 // (WatchmanClosableSessionsOn) and the prune that must not drop a session
-// still waiting for that pass (WatchmanSessionArmingPrunedSQL) share it. It is
+// still waiting for that pass (watchmanSessionArmingPrunedSQL) share it. It is
 // the rule of watchmanact.MergedHeads, the judge of the merge: one that
 // MergedHeads refuses must not be due here, or its row would never be pruned.
 var watchmanCloseDueSQL = `targets.status = 'done' AND ` + watchmanLeafSQL + `

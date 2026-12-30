@@ -103,8 +103,8 @@ func setBriefSessionTarget(t *testing.T, database *db.DB, row, target int64) {
 	require.NoError(t, err)
 }
 
-// A helper session has the line once it is on its covered parent's target, and
-// not through the parent alone.
+// A helper session has the line through its covered parent alone, and keeps it
+// once it is on the parent's target (Watchman manager D34).
 func TestBriefWatchmanLine_ChildOfArmed(t *testing.T) {
 	database, pid, row := claudeRowFixture(t)
 	target := branchTarget(t, database, pid, 0, "")
@@ -115,7 +115,7 @@ func TestBriefWatchmanLine_ChildOfArmed(t *testing.T) {
 	require.NoError(t, err)
 
 	out, _ := runBriefHook(t, pid, "")
-	require.NotContains(t, out, watchmanBriefLine)
+	require.Contains(t, out, watchmanBriefLine)
 
 	n, err := database.BindArmedChildren(context.Background())
 	require.NoError(t, err)

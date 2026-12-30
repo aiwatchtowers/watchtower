@@ -381,20 +381,25 @@ package enum WatchmanJournalQueries {
         """
 
     /// Go's `armedSessionsFrom` (its ids): the live sessions, of a kind
-    /// Watchman takes, armed directly or under an armed target. Computed: the
-    /// registry's answer may change which kinds those are while the app runs.
+    /// Watchman takes, armed directly, under an armed target or through a
+    /// parent session. Computed: the registry's answer may change which kinds
+    /// those are while the app runs.
     private static var armedSessions: String {
+        """
+        \(coveredSessions) SELECT ts.id FROM terminal_sessions ts JOIN covered ON covered.id = ts.id
+        JOIN projects p ON p.id = ts.project_id WHERE ts.finished_at IS NULL
+        """
+    }
+
+    /// Opens a statement with `covered`: the sessions Watchman has, finished
+    /// ones included (Go's `watchmanItemCoveredOn` asks it of a handover).
+    private static var coveredSessions: String {
         """
         WITH RECURSIVE sub(id) AS (
             SELECT ref_id FROM watchman_arming WHERE scope = 'target'
             UNION
             SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id
-        )
-        SELECT ts.id FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
-        WHERE ts.finished_at IS NULL AND ts.delete_requested_at IS NULL
-          AND ts.kind <> 'shell' AND ts.kind NOT IN \(AgentKind.sqlUnguardedKinds)
-          AND (EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'session' AND a.ref_id = ts.id)
-               OR ts.target_id IN (SELECT id FROM sub))
+        ), \(WatchmanArmingQueries.coveredCTE)
         """
     }
 
@@ -420,7 +425,8 @@ package enum WatchmanJournalQueries {
                    OR watchman_items.target_id IN (\(armedTargets))
                    OR (SELECT ts.target_id FROM terminal_sessions ts
                        WHERE ts.id = watchman_items.session_id AND ts.delete_requested_at IS NULL)
-                      IN (\(armedTargets)), 0)
+                      IN (\(armedTargets))
+                   OR watchman_items.session_id IN (\(coveredSessions) SELECT id FROM covered), 0)
                ELSE watchman_items.session_id IN (SELECT id FROM (\(armedSessions))) END)
         """
     }

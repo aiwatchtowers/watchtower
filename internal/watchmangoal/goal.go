@@ -115,21 +115,20 @@ func GetTx(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 
 // ShownGoalTarget is the target whose goal session sessionID on targetID
 // works under, as the Mac and the phone show it: the nearest target with a
-// goal from targetID up when the session is handed over by its own row, an
-// armed target (targetID itself or an ancestor) covers it, or that goal is
-// reached (reaching it deletes the arming, and its card stays shown);
-// otherwise targetID. The own row is the arming db.WatchmanSessionArmings
-// counts, so a session that moved to a task under its goal keeps it, and
-// another session's row covers nobody; sessionID 0 has none. It mirrors shownGoalTarget in
+// goal from targetID up when the session is handed over by its own row or
+// with its parent (db.WatchmanSessionRowCovers), an armed target (targetID
+// itself or an ancestor) covers it, or that goal is reached (reaching it
+// deletes the arming, and its card stays shown); otherwise targetID. A
+// session that moved to a task under its goal keeps it, and a session that is
+// no parent of it covers it never; sessionID 0 has none. It mirrors shownGoalTarget in
 // WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/WatchmanGoalQueries.swift
 // step for step; a parent cycle ends the walk.
 func ShownGoalTarget(ctx context.Context, q db.Querier, sessionID, targetID int64) (int64, error) {
 	visited := map[int64]bool{}
 	var nearest int64
-	var covered bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?)`,
-		sessionID).Scan(&covered); err != nil {
-		return 0, fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
+	covered, err := db.WatchmanSessionRowCovers(ctx, q, sessionID)
+	if err != nil {
+		return 0, err //nolint:wrapcheck // wrapped in db
 	}
 	for id, ok := targetID, true; ok && !visited[id]; {
 		visited[id] = true

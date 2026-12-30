@@ -260,14 +260,25 @@ func GoalTools(deps ToolDeps) []*tools.Tool {
 		tools.RequireWorkbench(readGoalChannelTool()), tools.RequireWorkbench(channelPostTool(deps))}
 }
 
-// goalScope is a session tool's scope on a Watchman goal chat (spec
+// goalScope is the scope of a tool that acts on a session's life (stop,
+// close, restart) on a Watchman goal chat (spec
 // 2026-12-13-watchman-chat-session-control §3.3): the session must be in the
-// goal's session tree, and on a check-in's turn handed to Watchman too.
+// goal's session tree, and on a check-in's turn handed to Watchman in its own
+// right too (spec 2026-12-29-watchman-manager §4.3a).
 func goalScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
 	if err := inGoalTree(tx, b, sessionID); err != nil {
 		return err
 	}
 	return armedScope(tx, b, sessionID)
+}
+
+// goalSpeakScope is goalScope for a tool that reads the session or speaks to
+// it: on a check-in's turn the hand-over of its parent is enough.
+func goalSpeakScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
+	if err := inGoalTree(tx, b, sessionID); err != nil {
+		return err
+	}
+	return speakScope(tx, b, sessionID)
 }
 
 func inGoalTree(tx *sql.Tx, b tools.Binding, sessionID int64) error {
@@ -286,8 +297,13 @@ func goalSessionIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int
 	return readGoalScope(ctx, d, b, sessionID, goalScope)
 }
 
+// speakSessionIn is goalSpeakScope in its own read-only transaction.
+func speakSessionIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
+	return readGoalScope(ctx, d, b, sessionID, goalSpeakScope)
+}
+
 // goalScopeFunc is a session tool's scope on a goal chat, read in tx: goalScope,
-// or closeScope.
+// goalSpeakScope or closeScope.
 type goalScopeFunc func(tx *sql.Tx, b tools.Binding, sessionID int64) error
 
 // readGoalScope is scope in its own read-only transaction.

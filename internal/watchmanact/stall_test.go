@@ -666,8 +666,9 @@ func TestStall_HeldTicksNeverExceedThreePings(t *testing.T) {
 
 // PROJ-11: a parent resting while a sub-session runs waits on it, not on
 // the owner — no ping; once the child ends, the ping comes 3 minutes after
-// it was last seen running.
-func TestStall_LiveSubSessionNotPinged(t *testing.T) {
+// it was last seen running. The sub-session itself has a ping of its own
+// (TestStall_SubSessionThroughParentPinged).
+func TestStall_ParentOfLiveSubSessionNotPinged(t *testing.T) {
 	e := newStallEnv(t)
 	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, parent_session_id)
 		VALUES (?, 'claude', 'Sub', '/tmp/acme', 'uuid-child', ?)`, e.wb, e.session)
@@ -697,8 +698,9 @@ func TestStall_LiveSubSessionNotPinged(t *testing.T) {
 	}
 }
 
-// Watchman manager D16: a helper session its parent started without a target
-// is bound by the daemon's twin pass, and the stall watch then sees it.
+// Watchman manager D16 and D34: a helper session its parent started without a
+// target is seen by the stall watch at once, through its parent; the daemon's
+// twin pass then binds it to the parent's target, and it stays seen.
 func TestChildOfArmed_IsCovered(t *testing.T) {
 	e := newStallEnv(t)
 	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: stallT0.Add(-2 * time.Hour), ArmedBy: "cli"}))
@@ -709,8 +711,8 @@ func TestChildOfArmed_IsCovered(t *testing.T) {
 	e.port.mu.Lock()
 	e.port.live[child] = true
 	e.port.mu.Unlock()
-	if n := e.check(stallT0.Add(StallAfter)); n != 0 {
-		t.Fatalf("pings = %d before the pass, want 0: the child has no target", n)
+	if n := e.check(stallT0.Add(StallAfter)); n != 1 {
+		t.Fatalf("pings = %d before the pass, want 1: covered through its parent", n)
 	}
 
 	for range 2 { // the pass is repeatable
@@ -722,13 +724,17 @@ func TestChildOfArmed_IsCovered(t *testing.T) {
 	if ticket != e.target {
 		t.Fatalf("child's target = %d, want the parent's %d", ticket, e.target)
 	}
-	if n := e.check(stallT0.Add(2 * StallAfter)); n != 1 {
-		t.Fatalf("pings = %d, want 1 to the stopped child", n)
+	// It answered the first ping and stopped again.
+	stopped := stallT0.Add(StallAfter + time.Second)
+	_, err = e.db.Exec(`UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, db.AgentStateStamp(stopped), child)
+	e.must(err)
+	if n := e.check(stopped.Add(StallAfter)); n != 2 {
+		t.Fatalf("pings = %d, want 2 to the stopped child", n)
 	}
 	st, err := e.db.WatchmanStall(child)
 	e.must(err)
-	if st == nil || st.Pings != 1 {
-		t.Fatalf("child's stall row = %+v, want one ping", st)
+	if st == nil || st.Pings != 2 {
+		t.Fatalf("child's stall row = %+v, want two pings", st)
 	}
 }
 

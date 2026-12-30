@@ -161,7 +161,7 @@ func (db *DB) holdStopsTaskTx(tx *sql.Tx, session, task int64, step string, now 
 	if task == 0 {
 		return nil
 	}
-	if armed, err := WatchmanItemArmedTx(tx, session, task); err != nil || !armed {
+	if armed, err := WatchmanItemCoveredTx(tx, session, task); err != nil || !armed {
 		return err
 	}
 	return db.holdTargetAgainTx(tx, task, step, now)
@@ -213,7 +213,7 @@ func (db *DB) WithdrawMergePassTx(tx *sql.Tx, it WatchmanItem, fresh GuardPR, st
 	if n, err := res.RowsAffected(); err != nil || n > 0 {
 		return err == nil, err
 	}
-	if armed, err := WatchmanItemArmedTx(tx, session, 0); err != nil || !armed {
+	if armed, err := WatchmanItemCoveredTx(tx, session, 0); err != nil || !armed {
 		return err == nil, err
 	}
 	_, err = db.AddWatchmanOwnLineTx(tx, session, it.ID, told, now)

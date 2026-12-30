@@ -4395,7 +4395,7 @@ id INTEGER PRIMARY KEY AUTOINCREMENT,
 scope TEXT NOT NULL CHECK (scope IN ('session','target')),
 ref_id INTEGER NOT NULL, -- session or target id
 armed_at TEXT NOT NULL, -- RFC 3339 UTC
-armed_by TEXT NOT NULL, -- 'desktop' | 'cli'
+armed_by TEXT NOT NULL, replaced_by_session_id INTEGER NOT NULL DEFAULT 0, -- 'desktop' | 'cli'
 UNIQUE (scope, ref_id)
 )
 
@@ -4689,7 +4689,7 @@ scope TEXT NOT NULL, -- the deleted watchman_arming row
 ref_id INTEGER NOT NULL,
 armed_by TEXT NOT NULL,
 taken_at TEXT NOT NULL -- UTC, fixed-width nanoseconds (sorts as text)
-)
+, replaced TEXT NOT NULL DEFAULT '[]')
 
 table	watchman_workbenches
 CREATE TABLE watchman_workbenches (
@@ -8680,6 +8680,7 @@ GROUP BY up.ancestor
 2	ref_id	INTEGER	notnull=1	dflt=NULL	pk=0
 3	armed_at	TEXT	notnull=1	dflt=NULL	pk=0
 4	armed_by	TEXT	notnull=1	dflt=NULL	pk=0
+5	replaced_by_session_id	INTEGER	notnull=1	dflt=0	pk=0
 
 ## watchman_backtest_rows
 0	backtest_id	INTEGER	notnull=1	dflt=NULL	pk=1
@@ -8952,6 +8953,7 @@ GROUP BY up.ancestor
 2	ref_id	INTEGER	notnull=1	dflt=NULL	pk=0
 3	armed_by	TEXT	notnull=1	dflt=NULL	pk=0
 4	taken_at	TEXT	notnull=1	dflt=NULL	pk=0
+5	replaced	TEXT	notnull=1	dflt='[]'	pk=0
 
 ## watchman_workbenches
 0	workbench_id	INTEGER	notnull=0	dflt=NULL	pk=1

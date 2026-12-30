@@ -256,6 +256,9 @@ public struct WatchmanSession: SliceMirror, Identifiable {
     public let since: Date?
     /// The armed target the session is held through when it has no arming of its own; 0 otherwise.
     public let armedTargetID: Int64
+    /// The session above that hands over a sub-session Watchman has only through it; 0 otherwise, and from an older
+    /// tower. `armedTargetID` is then the target that session is held through, if any.
+    public let armedSessionID: Int64
     /// The session's own instruction, whole.
     public let instruction: String
     public let goal: Goal?
@@ -273,8 +276,8 @@ public struct WatchmanSession: SliceMirror, Identifiable {
     public let journal: [WatchmanProgress.Event]?
 
     public var id: Int64 { sessionID }
-    /// Handed over itself, not through a target above it: only this can be taken back here.
-    public var hasOwnArming: Bool { armed && armedTargetID == 0 }
+    /// Handed over itself, not through a target or a session above it: only this can be taken back here.
+    public var hasOwnArming: Bool { armed && armedTargetID == 0 && armedSessionID == 0 }
 
     public init(
         sessionID: Int64,
@@ -282,6 +285,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         armed: Bool = false,
         since: Date? = nil,
         armedTargetID: Int64 = 0,
+        armedSessionID: Int64 = 0,
         instruction: String = "",
         goal: Goal? = nil,
         merging: Merging = .unknown,
@@ -295,6 +299,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         self.armed = armed
         self.since = since
         self.armedTargetID = armedTargetID
+        self.armedSessionID = armedSessionID
         self.instruction = instruction
         self.goal = goal
         self.merging = merging
@@ -309,6 +314,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         case targetID = "targetId"
         case armed, since
         case armedTargetID = "armedTargetId"
+        case armedSessionID = "armedSessionId"
         case instruction, goal, merging, reviews, reviewsHint, progress, journal
     }
 
@@ -345,6 +351,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         armed = try values.decode(Bool.self, forKey: .armed)
         since = try values.decodeIfPresent(Date.self, forKey: .since)
         armedTargetID = try values.decodeIfPresent(Int64.self, forKey: .armedTargetID) ?? 0
+        armedSessionID = try values.decodeIfPresent(Int64.self, forKey: .armedSessionID) ?? 0
         instruction = try values.decodeIfPresent(String.self, forKey: .instruction) ?? ""
         goal = try values.decodeIfPresent(Goal.self, forKey: .goal)
         merging = Self.merging(try? values.decode(WireMerging.self, forKey: .merging))

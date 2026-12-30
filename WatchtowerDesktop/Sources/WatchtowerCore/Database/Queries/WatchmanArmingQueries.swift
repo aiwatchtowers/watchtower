@@ -8,7 +8,9 @@ import GRDB
 /// row wins. The session rules are those of Go's
 /// `internal/db/watchman_arming.go`: an agent session with its own row, or a
 /// live one under an armed target at any depth (the oldest arming gives the
-/// time; every one is named, as each authorizes by itself). A finished
+/// time; every one is named, as each authorizes by itself), or a live
+/// sub-session, at any depth on one workbench, of a session so held (Go's
+/// `coveredCTE`; the nearest one is named as `through`). A finished
 /// session's own row stays while Watchman has its handover or its merge
 /// (`PruneWatchmanArming`): it can be taken back, but has no Watchman view,
 /// so it comes without a goal. An armed target above it still authorizes that
@@ -27,7 +29,61 @@ package enum WatchmanArmingQueries {
     /// The kinds Watchman takes: no shell, and no agent whose tool calls
     /// nothing checks (Go's `agentkind.SQLGuarded`), under an armed target
     /// either.
-    private static var takenKinds: String { "ts.kind <> 'shell' AND ts.kind NOT IN \(AgentKind.sqlUnguardedKinds)" }
+    private static var takenKinds: String { taken("ts") }
+
+    private static func taken(_ session: String) -> String {
+        "\(session).kind <> 'shell' AND \(session).kind NOT IN \(AgentKind.sqlUnguardedKinds)"
+    }
+
+    /// Go's `coveredCTE`, after a CTE `sub` with the column `id`: the sessions,
+    /// finished ones included, held in their own right (`own`), and with them
+    /// their sub-sessions on the same workbench at any depth (`covered`);
+    /// `via` is the nearest session of `own` at or above. UNION ends a loop of
+    /// parents.
+    static var coveredCTE: String {
+        """
+        own(id, project_id) AS (
+          SELECT o.id, o.project_id FROM terminal_sessions o
+          WHERE o.delete_requested_at IS NULL AND \(taken("o"))
+            AND (o.id IN (SELECT ref_id FROM watchman_arming WHERE scope = 'session') OR o.target_id IN (SELECT id FROM sub))
+        ), covered(id, project_id, via) AS (
+          SELECT id, project_id, id FROM own
+          UNION
+          SELECT c.id, c.project_id, covered.via FROM covered
+          JOIN terminal_sessions c ON c.parent_session_id = covered.id AND c.project_id = covered.project_id
+          WHERE c.id NOT IN (SELECT id FROM own) AND c.delete_requested_at IS NULL AND \(taken("c"))
+        )
+        """
+    }
+
+    /// Whether `session`, live or finished, has an arming row of its own or is
+    /// covered through its parents (Go's `WatchmanSessionRowCovers`): the part
+    /// of the cover its own target does not show.
+    static func rowCovers(_ db: Database, session: Int64) throws -> Bool {
+        try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?1)
+              OR ?1 IN (\(armedSubtrees), \(coveredCTE) SELECT id FROM covered WHERE via <> id)
+            """, arguments: [session]) == true
+    }
+
+    /// Every live session with the session above it that covers it, one row
+    /// per armed target of that one (none when it has a row of its own),
+    /// the oldest arming first.
+    private static func throughParents(_ db: Database) throws -> [Int64: [Row]] {
+        let rows = try Row.fetchAll(db, sql: """
+            \(armedSubtrees), \(coveredCTE)
+            SELECT ts.id, ts.target_id, p.via, sub.root, COALESCE(mine.armed_at, a.armed_at) AS armed_at
+            FROM terminal_sessions ts
+            JOIN covered p ON p.id = ts.parent_session_id AND p.project_id = ts.project_id AND p.via <> ts.id
+            JOIN terminal_sessions v ON v.id = p.via
+            LEFT JOIN watchman_arming mine ON mine.scope = 'session' AND mine.ref_id = v.id
+            LEFT JOIN sub ON mine.ref_id IS NULL AND sub.id = v.target_id
+            LEFT JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
+            WHERE ts.finished_at IS NULL AND ts.delete_requested_at IS NULL AND \(takenKinds)
+            ORDER BY ts.id, a.armed_at, sub.root
+            """)
+        return Dictionary(grouping: rows) { row -> Int64 in row["id"] }
+    }
 
     /// Every session Watchman has, by id.
     package static func armedSessions(_ db: Database) throws -> [Int64: WatchmanArmedState] {
@@ -46,17 +102,27 @@ package enum WatchmanArmingQueries {
               SELECT 1 FROM watchman_arming own WHERE own.scope = 'session' AND own.ref_id = ts.id))
             ORDER BY ts.id, a.armed_at, sub.root
             """)
-        guard !direct.isEmpty || !covered.isEmpty else { return [:] }
+        // Alone when the parent finished: under an armed target it is in neither list above.
+        let parents = try throughParents(db)
+        guard !direct.isEmpty || !covered.isEmpty || !parents.isEmpty else { return [:] }
 
         let goals = try self.goals(db)
         var states: [Int64: WatchmanArmedState] = [:]
+        for (id, rows) in parents {
+            guard let row = rows.first else { continue }
+            states[id] = WatchmanArmedState(
+                arming: .viaSession(since: AutomationDates.parse(row["armed_at"])), through: through(rows),
+                goal: try nearestGoal(db, from: row["target_id"], goals: goals)
+            )
+        }
         for row in direct {
+            let id: Int64 = row["id"]
             let target: Int64? = row["target_id"]
             let finished: Bool = row["finished"]
             let goal = try finished ? nil : nearestGoal(db, from: target, goals: goals)
-            states[row["id"]] = WatchmanArmedState(
+            states[id] = WatchmanArmedState(
                 arming: .direct(since: AutomationDates.parse(row["armed_at"])), ownRow: true,
-                goal: goal, isFinished: finished
+                through: through(parents[id] ?? []), goal: goal, isFinished: finished
             )
         }
         // One row per covering target, the session's oldest first.
@@ -66,11 +132,17 @@ package enum WatchmanArmingQueries {
             let finished: Bool = row["finished"]
             let goal = try finished ? nil : nearestGoal(db, from: row["target_id"], goals: goals)
             states[id] = WatchmanArmedState(
-                arming: .viaTarget(since: AutomationDates.parse(row["armed_at"])), ownRow: states[id] != nil,
+                arming: .viaTarget(since: AutomationDates.parse(row["armed_at"])), ownRow: states[id]?.ownRow == true,
                 targets: rows.map { row -> Int64 in row["root"] }, goal: goal, isFinished: finished
             )
         }
         return states
+    }
+
+    /// The covering session of one session's `throughParents` rows.
+    private static func through(_ rows: [Row]) -> WatchmanArmedState.Through? {
+        guard let first = rows.first else { return nil }
+        return .init(session: first["via"], targets: rows.compactMap { row -> Int64? in row["root"] })
     }
 
     /// The session whose Watchman view lists `target`: of those Watchman has with a goal, the one on the target or on

@@ -101,6 +101,8 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/workbench_agent_analytics.go:DB.AgentTerminalSessionIDs":      {1, "agent analytics: a log's session id to its row (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.WorkbenchAgentSessions":       {1, "agent analytics ingest: a deleting row's spend is still real (spec §4)"},
 	"internal/db/watchman_autofinish.go:watchmanMergeFolderTx":                 {1, "a new merge item's own session's folder by id, stored on the item at queue time: a deleting session's approved branch still lives in its folder"},
+	"internal/db/watchman_left_branch.go:ParentSessionID":                      {1, "one row's parent by id: the review item's own session"},
+	"internal/db/watchman_replaced.go:WatchmanSessionsUnderTargetTx":           {1, "a Take back of a target: a deleting session's replaced sessions are released with it, or their own arming would outlive the Take back"},
 	// sessionstart: a session folder's own row by id; a deleting row still
 	// owns its folder, which goes only once the row is gone.
 	"internal/sessionstart/sweep.go:sessionDirs": {1, "one folder's row by id: a deleting row keeps its folder until the cascade"},

@@ -2037,7 +2037,7 @@ check or several decisions left as text that is not the named ask is sent back
 passes only when the owner is present in this session (its pane on screen in
 the key window of the active app, the screen awake and unlocked:
 `owner_presence` names the session with a write at most 90 s old), the session is not
-handed to Watchman (armed directly or via a target; read from the database, the arm
+handed to Watchman (armed directly, via a target or through its parent session; read from the database, the arm
 sidecar only when that read fails, and an unreadable arming keeps the presence;
 in such a session the ask tool's denial uses the away reason), the folder
 has the core state hooks, the finish check passes, and the question is
@@ -3573,6 +3573,7 @@ owner never saw.
 
 ## Changelog
 
+- 2026-12-29 (Watchman, sub-sessions, spec `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` §4.3a, **owner approved in ask #3445**): **PROJ-13 amended** — "handed to Watchman (armed directly or via a target" becomes "(armed directly, via a target or through its parent session", so a short text question of a sub-session of a handed session is sent back too. No guard relaxed or renamed; supporting `cmd/watchman_subsession_test.go::TestSubSession_MeetsFinishGateAndStopGuard`. **PROJ-14** keeps its text: its third gate now also meets such a sub-session (`internal/tools/workbench_subsession_watchman_test.go::TestSubSession_MeetsFinishGateAndStopGuard`).
 - 2026-12-29 (#3907, the Watchman live hand-over): additive, no guard relaxed or renamed — **PROJ-09** and **PROJ-12**: a handed-over session's `create_targets` nests its new top-level targets under its bound target, the goal's or one under it (a failed session or arming lookup fails it, nothing created), and `set_session_target` warns when the session leaves the goal.
 - 2026-12-28 (Antigravity CLI, board #3033, final review): **PROJ-04** — the Antigravity paragraph says what the install does: our MCP entry is known by its name, as Claude Code's registration is, and an install record is never written over a file that is not one, or through a link. New guard: `TestFolderRecord_WriteKeepsWhatIsNotARecord`.
 - 2026-12-28 (Antigravity CLI, board #3033, final review): **PROJ-12** — an owner's Return pressed while a line's Return is held leaves that line's end unknown in every case, a give-up included: it is never shown as sent, never offered as unsent and never sent again. This replaces fix round 4's "the owner's own Return wins", text of the branch that no release had; no released guard relaxed or renamed.

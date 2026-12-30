@@ -100,6 +100,7 @@ struct WatchmanSidePanel: View {
             ForEach(state.targets, id: \.self) { target in
                 WatchmanPanelRow(mark: "◈", text: WatchmanArmingCopy.openTarget(target)) { actions.showTarget(target) }
             }
+            if let session = WatchmanSessionCopy.throughSession(state) { WatchmanPanelRow(mark: "◈", text: session) }
         }
     }
 

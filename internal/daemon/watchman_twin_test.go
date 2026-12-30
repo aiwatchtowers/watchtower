@@ -203,11 +203,16 @@ func helperWithAsk(t *testing.T, database *db.DB) (helper, askID int64) {
 func TestWatchmanTwinPhase_BindsHelpersBeforeTheScan(t *testing.T) {
 	d, database, _ := newBackfillDaemon(t)
 	d.watchmanTwin = &fakeTwin{}
-	_, askID := helperWithAsk(t, database)
+	helper, askID := helperWithAsk(t, database)
 	d.phaseWatchmanTwin(context.Background())
 	it, err := database.WatchmanItemByRef("ask", askID, "ask")
 	require.NoError(t, err)
 	require.NotNil(t, it, "the ask waits for the next pass")
+	// Through its parent the helper is covered without a target too, so the
+	// item alone no longer shows that the pass binds.
+	ticket, err := database.SessionTicket(helper)
+	require.NoError(t, err)
+	require.NotZero(t, ticket, "the pass did not bind the helper")
 }
 
 // A binding that fails stops nothing else of the pass; the next one makes up

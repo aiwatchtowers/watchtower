@@ -352,14 +352,20 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 			return false
 		}
 		isArmed := armed[it.SessionID]
-		if (it.Kind == "handover" || it.Kind == "merge") && !isArmed {
-			// A handover or a merge outlives its session: its arming row
-			// (kept by the prune while the item is open) or its target's arming.
-			var err error
-			if isArmed, err = t.d.DB.WatchmanItemArmed(it.SessionID, it.TargetID); err != nil {
-				log.Printf("watchman twin: %v", err)
-				return false
-			}
+		// A handover or a merge outlives its session: its arming row (kept by
+		// the prune while the item is open) or its target's arming. A merge acts
+		// on a branch, so a session covered through its parent alone, which the
+		// list has too, is not enough for it (spec 4.3a).
+		var err error
+		switch {
+		case it.Kind == "merge":
+			isArmed, err = t.d.DB.WatchmanItemArmed(it.SessionID, it.TargetID)
+		case it.Kind == "handover" && !isArmed:
+			isArmed, err = t.d.DB.WatchmanItemCovered(it.SessionID, it.TargetID)
+		}
+		if err != nil {
+			log.Printf("watchman twin: %v", err)
+			return false
 		}
 		if mode, _ := watchman.Mode(now, watchman.ModeInputs{Armed: isArmed}); mode != watchman.ModeSleep {
 			return false

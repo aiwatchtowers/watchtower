@@ -51,6 +51,7 @@ final class WatchmanSessionTestPhone {
         targetID: Int64 = targetID,
         armed: Bool = false,
         armedTargetID: Int64 = 0,
+        armedSessionID: Int64 = 0,
         instruction: String = "",
         revision: Int? = nil,
         goal: String = "Export settings",
@@ -64,7 +65,7 @@ final class WatchmanSessionTestPhone {
     ) -> WatchmanSession {
         WatchmanSession(
             sessionID: sessionID, targetID: targetID, armed: armed, since: armed ? Date(timeIntervalSince1970: 1_764_990_000) : nil,
-            armedTargetID: armedTargetID, instruction: instruction,
+            armedTargetID: armedTargetID, armedSessionID: armedSessionID, instruction: instruction,
             goal: revision.map { revision in
                 .init(
                     targetID: goalTargetID ?? targetID, text: goal, revision: revision, reachedAt: reachedAt,

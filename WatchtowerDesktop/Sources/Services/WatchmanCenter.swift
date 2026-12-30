@@ -1342,9 +1342,8 @@ final class WatchmanCenter {
         armingHere.remove(scope)
         if let failure = outcome.failure {
             armNotices[scope] = WatchmanArmingCopy.takeBackFailed(failure)
-        } else if let reply = try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout),
-                  !reply.sidecarError.isEmpty {
-            armNotices[scope] = WatchmanArmingCopy.takeBackSidecarNote
+        } else {
+            armNotices[scope] = (try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout))?.notice
         }
         await load()
     }
@@ -1492,7 +1491,7 @@ final class WatchmanCenter {
             }
         }
         let reply = outcome.failure == nil ? try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout) : nil
-        if reply?.sidecarError.isEmpty == false { armNotices[scope] = WatchmanArmingCopy.takeBackSidecarNote }
+        if let notice = reply?.notice { armNotices[scope] = notice }
         if outcome.refused { return }
         // Its target still has it, or its merge when it finished meanwhile:
         // it is not the owner's yet.

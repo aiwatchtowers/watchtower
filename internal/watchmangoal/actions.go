@@ -433,7 +433,10 @@ func checkLine(in *agentLineInput) error {
 }
 
 // chatScope is what a chat's proposals may touch: its target and the live
-// sessions armed on it, with the goal's revision (0 = no goal).
+// sessions Watchman has under it, with the goal's revision (0 = no goal).
+// sessions holds those covered only through their parent too: the chat's own
+// tools speak to a session (a line, an instruction); the tools that act on a
+// session's life have their own scope (orchestrator's goalScope).
 type chatScope struct {
 	target   int64
 	revision int

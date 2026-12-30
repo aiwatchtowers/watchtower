@@ -255,8 +255,8 @@ struct WatchmanLegacyPane: View {
             VStack(spacing: Spacing.regular) {
                 Label(WatchmanArmingCopy.paneTitle, systemImage: WatchmanStyle.icon)
                     .foregroundStyle(.secondary)
-                if !state.targets.isEmpty {
-                    Text(WatchmanArmingCopy.viaTargetHelp(targets: state.targets, direct: state.ownRow))
+                if let help = WatchmanArmingCopy.throughHelp(state) {
+                    Text(help)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

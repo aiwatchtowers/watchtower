@@ -75,7 +75,7 @@ func (d *Daemon) phaseWatchmanUpkeep(ctx context.Context) {
 	// goal chats' lines: a goal whose last row goes is told nothing more. A
 	// session that ends between the two steps can still lose its line.
 	if d.watchmanFeedWritten(ctx) {
-		if n, err := d.db.PruneWatchmanArming(); err != nil {
+		if n, err := d.db.PruneWatchmanArmingAt(d.watchmanNow()); err != nil {
 			d.logger.Printf("watchman upkeep: %v", err)
 		} else if n > 0 {
 			d.logger.Printf("watchman upkeep: %d arming row(s) of ended sessions or removed targets dropped", n)

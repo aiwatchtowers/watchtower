@@ -49,7 +49,8 @@ const checkinRerunAskRules = "The owner reran this check-in by hand and reads th
 const checkinToolRules = "This turn is the timer's, not the owner's: nobody asked for a change and nobody watches. " +
 	"Act only on what blocks the goal, one action per problem, and only on sessions the data lists as armed (sessions); " +
 	"session_tree may show more of them, and what is not armed you only report. What each tool may do here:\n" +
-	"- message_session, " + agentLineName + ", restart_session, stop_session, close_session: an armed session.\n" +
+	"- message_session, " + agentLineName + ", restart_session, stop_session, close_session: an armed session. " +
+	"One marked \"" + throughParentMark + "\" is Watchman's through another session: send it a message or answer its ask, never restart, stop or close it.\n" +
 	"- start_project_session: a target handed to Watchman, by target_id alone, with no prompt, folder, agent or parent.\n" +
 	"- answer_ask: an open ask you can answer from the goal and the data. One the owner must answer is refused: report it.\n" +
 	"- watchman_channel_post: a post the sessions need to go on.\n" +

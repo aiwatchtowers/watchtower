@@ -410,13 +410,24 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	ctx, cancel := context.WithTimeout(parent, j.lease.Sub(j.now()))
 	defer cancel()
 	if it.Attempts > MaxAttempts {
-		j.park(ctx, failedReason(it.Error))
+		last := it.Error
+		if _, note := db.ReadHelperMergeWaits(last); note {
+			last = "" // NoteHeldReview's, of an attempt that died
+		}
+		j.park(ctx, failedReason(last))
 		return
 	}
 	if !j.retarget(ctx) {
 		return
 	}
 	it = j.it
+	if covered, err := t.d.DB.NoteHeldReview(ctx, it); err != nil {
+		j.fail(ctx, err)
+		return
+	} else if !covered { // taken back since the lease
+		j.release()
+		return
+	}
 	current, err := j.reviewRefCurrent()
 	if err != nil {
 		j.fail(ctx, err)
@@ -656,7 +667,8 @@ func reviewSituation(summary, notMet string, place ReviewPlace) string {
 // in its own transaction (spec 2026-12-01-watchman-autofinish §1): a crash
 // leaves both or neither. A helper working on its parent's branch queues none
 // while that parent works (sharesParentBranch): the branch is the parent's to
-// merge, with what it has not finished yet.
+// merge, with what it has not finished yet. A sub-session Watchman has through
+// its parent only queues none on any branch.
 func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place ReviewPlace) {
 	park, why := protectedPlace(place)
 	if park == "" {
@@ -708,6 +720,15 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		if !ok {
 			return errRoundClosed
 		}
+		if mark, err := j.leftToParentTx(ctx, tx, place.Branch); err != nil {
+			return err
+		} else if mark != nil {
+			// Watchman merges nothing of it. The mark has the pass watch whether
+			// the parent takes the branch (leaveToParent).
+			waits, parent = true, mark.Parent
+			o.Error = mark.String()
+			return j.finishTx(tx, o)
+		}
 		if parent != 0 {
 			// Read again: with the parent finished meanwhile nobody else merges
 			// the branch, so the helper's merge is queued. Otherwise the mark
@@ -736,9 +757,60 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		return j.finishTx(tx, o)
 	})
 	if err == nil && waits {
-		log.Printf("watchman twin: item %d: approved; no merge queued, parent session %d works on branch %s", j.it.ID, parent, place.Branch)
+		log.Printf("watchman twin: item %d: approved; no merge queued, branch %[3]s is parent session %[2]d's to merge", j.it.ID, parent, place.Branch)
 	}
 	j.roundWritten(ctx, err, round.ID, reviewdiff.ApprovedLine(round.ID))
+}
+
+// leftToParentTx is the mark of the item's approved branch when the parent
+// takes it: Watchman has the session through its parent only, by the target
+// the session has now and not the one the item was queued under, or the cover
+// went while the twin decided. What the review's start noted
+// (db.NoteHeldReview) then tells a deleted parent, whose mark leads to the
+// owner's card, from a Take back, whose mark names no cover and leads to
+// nothing. Past the item's lease (a Mac that slept) the upkeep may have dropped
+// the row the note named, and the two look the same: errLeaseLost, so nothing
+// is approved. nil = the merge is Watchman's.
+func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*db.HelperMergeMark, error) {
+	above, err := db.ParentSessionID(ctx, tx, j.it.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	mark := &db.HelperMergeMark{Parent: above, Branch: branch}
+	if mark.Via, mark.Target, err = db.WatchmanHeldThrough(ctx, tx, j.it.SessionID); err != nil || mark.Via != 0 {
+		return mark, err
+	}
+	note, noted, err := db.HeldReviewNoteTx(ctx, tx, j.it.ID)
+	if err != nil {
+		return nil, err
+	}
+	if noted {
+		own, err := db.WatchmanItemArmedTx(tx, j.it.SessionID, 0)
+		if err != nil || own {
+			return nil, err
+		}
+		if above == 0 {
+			mark.Parent = note.Parent
+		}
+		held, err := db.HelperMergeHeld(ctx, tx, note)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			mark.Via, mark.Target = note.Via, note.Target
+		} else if j.now().Truncate(time.Second).After(j.lease) {
+			return nil, errLeaseLost
+		}
+		return mark, nil
+	}
+	if above == 0 {
+		return nil, nil
+	}
+	own, err := db.WatchmanItemArmedTx(tx, j.it.SessionID, j.it.TargetID)
+	if err != nil || own {
+		return nil, err
+	}
+	return mark, nil
 }
 
 // sharesParentBranch is the working, covered parent of a helper (a session

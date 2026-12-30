@@ -79,8 +79,8 @@ package struct WatchmanStatus: Decodable, Equatable, Sendable {
         Dictionary(workbenches.compactMap { row in row.learningPercent.map { (row.workbench, $0) } }) { first, _ in first }
     }
 
-    /// Whether the twin decides for this session now: armed itself or under
-    /// an armed target.
+    /// Whether the twin decides for this session now: armed itself, under
+    /// an armed target or through its parent session.
     package func isArmed(session id: Int64) -> Bool {
         armedSessions[id] != nil || armed.contains { $0.scope == .session && $0.id == id }
     }
@@ -100,23 +100,27 @@ package enum WatchmanMode: String, Equatable, Sendable {
 /// One `armed_sessions` entry: `target` is the armed target whose subtree
 /// holds the session (0 = armed only by its own row; such a session goes
 /// back only with its target), `armedAt` that target's arming time, else
-/// the session row's. `instructions` is the session row's own instruction
+/// the session row's. `session` is the covering session of one covered only
+/// through its parent (0 = covered in its own right, or a CLI that does not
+/// print it); `target` and `armedAt` are then that session's. `instructions` is the session row's own instruction
 /// for Watchman ("" = none, or a CLI that does not print it); the arm and
 /// edit sheets pre-fill it.
 package struct WatchmanArmedSession: Decodable, Equatable, Sendable {
     package let id: Int64
     package let target: Int64
+    package let session: Int64
     package let armedAt: Date?
     package let instructions: String
 
     enum CodingKeys: String, CodingKey {
-        case id, target, instructions
+        case id, target, session, instructions
         case armedAt = "armed_at"
     }
 
-    package init(id: Int64, target: Int64 = 0, armedAt: Date? = nil, instructions: String = "") {
+    package init(id: Int64, target: Int64 = 0, session: Int64 = 0, armedAt: Date? = nil, instructions: String = "") {
         self.id = id
         self.target = target
+        self.session = session
         self.armedAt = armedAt
         self.instructions = instructions
     }
@@ -125,6 +129,7 @@ package struct WatchmanArmedSession: Decodable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(Int64.self, forKey: .id)
         target = try container.decodeIfPresent(Int64.self, forKey: .target) ?? 0
+        session = try container.decodeIfPresent(Int64.self, forKey: .session) ?? 0
         armedAt = AutomationDates.parse(try container.decodeIfPresent(String.self, forKey: .armedAt))
         // Tolerant: a missing or malformed key reads as no instruction.
         instructions = (try? container.decodeIfPresent(String.self, forKey: .instructions)) ?? ""
@@ -253,9 +258,12 @@ package struct WatchmanArmReply: Decodable, Equatable, Sendable {
     /// The rows were written but the arm sidecar was not rewritten (the
     /// daemon rewrites it next cycle).
     package let sidecarError: String
+    /// `--undo-take-back`: the replaced sessions handed over again with this
+    /// one; empty from a CLI that does not print the key.
+    package let restored: [Int64]
 
     enum CodingKeys: String, CodingKey {
-        case ok, error, estimate, sessions, dropped
+        case ok, error, estimate, sessions, dropped, restored
         case firstTime = "first_time"
         case analyticsTurnedOn = "analytics_turned_on"
         case learningStarted = "learning_started"
@@ -275,7 +283,8 @@ package struct WatchmanArmReply: Decodable, Equatable, Sendable {
         dropped: [Int64] = [],
         protectionWarning: String = "",
         hooksWarning: String = "",
-        sidecarError: String = ""
+        sidecarError: String = "",
+        restored: [Int64] = []
     ) {
         self.ok = ok
         self.error = error
@@ -288,6 +297,7 @@ package struct WatchmanArmReply: Decodable, Equatable, Sendable {
         self.protectionWarning = protectionWarning
         self.hooksWarning = hooksWarning
         self.sidecarError = sidecarError
+        self.restored = restored
     }
 
     package init(from decoder: Decoder) throws {
@@ -303,6 +313,7 @@ package struct WatchmanArmReply: Decodable, Equatable, Sendable {
         protectionWarning = try container.decodeIfPresent(String.self, forKey: .protectionWarning) ?? ""
         hooksWarning = try container.decodeIfPresent(String.self, forKey: .hooksWarning) ?? ""
         sidecarError = try container.decodeIfPresent(String.self, forKey: .sidecarError) ?? ""
+        restored = (try? container.decodeIfPresent([Int64].self, forKey: .restored)) ?? []
     }
 
     /// The warning lines the arm sheet shows, protection first.
@@ -323,16 +334,28 @@ package struct WatchmanDisarmReply: Decodable, Equatable, Sendable {
     /// Names this Take back for its Undo, passed back as it came; nil from a
     /// reply without it.
     package let takenAt: String?
+    /// The sessions a check-in had replaced, whose own hand-over went with
+    /// this Take back; empty from a CLI that does not print the key.
+    package let released: [Int64]
 
     enum CodingKeys: String, CodingKey {
         case sidecarError = "sidecar_error"
         case takenAt = "taken_at"
+        case released
     }
 
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         sidecarError = try container.decodeIfPresent(String.self, forKey: .sidecarError) ?? ""
         takenAt = try container.decodeIfPresent(String.self, forKey: .takenAt).flatMap { $0.isEmpty ? nil : $0 }
+        released = (try? container.decodeIfPresent([Int64].self, forKey: .released)) ?? []
+    }
+
+    /// What the control says after this Take back; nil: nothing.
+    package var notice: String? {
+        let lines = (released.isEmpty ? [] : [WatchmanArmingCopy.releasedLine(released)])
+            + (sidecarError.isEmpty ? [] : [WatchmanArmingCopy.takeBackSidecarNote])
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 }
 

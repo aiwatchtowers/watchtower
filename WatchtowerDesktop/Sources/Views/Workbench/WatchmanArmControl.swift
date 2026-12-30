@@ -43,12 +43,15 @@ struct WatchmanArmControl: View {
         case armed
         /// A session under an armed target: taken back on the target.
         case viaTarget
+        /// A sub-session of a session Watchman has: taken back there.
+        case viaSession
 
         init(_ state: WatchmanArmedState) {
             self = switch state.arming {
             case .none: .unarmed
             case .direct: .armed
             case .viaTarget: .viaTarget
+            case .viaSession: .viaSession
             }
         }
     }
@@ -97,14 +100,27 @@ struct WatchmanArmControl: View {
         state.ownRow ? state.targets : []
     }
 
-    /// The via-target tooltip: the covering targets, and whether the session
-    /// also has its own row.
+    /// The tooltip of a session not (only) handed over itself: the covering
+    /// targets or session, and whether the session also has its own row.
     static func viaTargetHelp(_ scope: WatchmanArmScope, in status: WatchmanStatus?) -> String {
         viaTargetHelp(state(scope, in: status))
     }
 
     private static func viaTargetHelp(_ state: WatchmanArmedState) -> String {
-        state.targets.isEmpty ? "" : Copy.viaTargetHelp(targets: state.targets, direct: state.ownRow)
+        Copy.throughHelp(state) ?? ""
+    }
+
+    /// Take back's tooltip: what still hands the session over after it.
+    static func takeBackHelp(_ state: WatchmanArmedState) -> String {
+        if !state.targets.isEmpty { return Copy.takeBackDirectHelp(targets: state.targets) }
+        return state.through.map { Copy.takeBackDirectHelp(session: $0.session) } ?? Copy.takeBackHelp
+    }
+
+    /// The menu's line over Take back; nil when only its own row hands the
+    /// session over.
+    static func alsoThrough(_ state: WatchmanArmedState) -> String? {
+        if !state.targets.isEmpty { return Copy.alsoThroughTargets(state.targets) }
+        return state.through.map { Copy.alsoThroughSession($0.session) }
     }
 
     /// The strip's armed text: `Watchman · learning <p>%` while the workbench
@@ -241,16 +257,15 @@ struct WatchmanArmControl: View {
             Button(Copy.instructionButton, action: editInstruction)
             Button(Copy.menuJournal) { center.openJournal?(id) }
                 .disabled(center.openJournal == nil)
-            // Without a row of its own the session is taken back on its target.
+            // Without a row of its own the session is taken back on its target or its parent.
             if state.ownRow {
                 Divider()
-                let targets = Self.directUnderTargets(state)
-                if !targets.isEmpty { Text(Copy.alsoThroughTargets(targets)) }
+                if let line = Self.alsoThrough(state) { Text(line) }
                 Button(Copy.takeBack) {
                     // A failure is the control's notice.
                     Task { try? await center.takeBack(sessionID: id) }
                 }
-                .help(targets.isEmpty ? Copy.takeBackHelp : Copy.takeBackDirectHelp(targets: targets))
+                .help(Self.takeBackHelp(state))
             }
         }
     }

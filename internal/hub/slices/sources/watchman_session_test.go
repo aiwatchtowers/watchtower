@@ -174,6 +174,33 @@ func TestWatchmanSessionSlice_ArmedThroughTarget(t *testing.T) {
 	wantArmed(t, r.record(), "2026-12-09T12:00:00Z", "phone", 0)
 }
 
+// A sub-session covered through its parent names that session, so the phone
+// shows no Take back; with the parent on an armed target the record names both.
+func TestSubSession_HubRecordNamesTheCoveringSession(t *testing.T) {
+	r := newWatchmanRig(t)
+	child := insertSession(t, r.d, r.bench, sessionSeed{})
+	exec(t, r.d, `UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, r.session, child)
+	record := func() watchmanSessionPayload { return r.records()[strconv.FormatInt(child, 10)] }
+	if p := record(); p.Armed || p.ArmedSessionID != 0 {
+		t.Fatalf("not handed over: %+v", p)
+	}
+	r.changed("watchman_arming", func() { r.arm("target", r.target, armedAt, "desktop") })
+	wantArmed(t, record(), armedAt, "desktop", r.target)
+	if p := record(); p.ArmedSessionID != r.session {
+		t.Errorf("through session %d, want %d", p.ArmedSessionID, r.session)
+	}
+	r.arm("session", r.session, "2026-12-09T11:00:00Z", "phone")
+	wantArmed(t, record(), "2026-12-09T11:00:00Z", "phone", 0)
+	if p := record(); p.ArmedSessionID != r.session {
+		t.Errorf("through session %d, want %d", p.ArmedSessionID, r.session)
+	}
+	r.arm("session", child, "2026-12-09T12:00:00Z", "cli")
+	wantArmed(t, record(), "2026-12-09T12:00:00Z", "cli", 0)
+	if p := record(); p.ArmedSessionID != 0 {
+		t.Errorf("its own row, yet through session %d", p.ArmedSessionID)
+	}
+}
+
 // A session armed through a target above it, whose own target has no goal,
 // shows the nearest goal from its target up, as the Mac does; the goal names
 // that target. Without an armed target on the way up it shows its own

@@ -103,6 +103,20 @@ func ensureArmedHooks(ctx context.Context, workspace string, d *db.DB, res *watc
 	res.HooksWarning = strings.Join(warnings, "\n")
 }
 
+// GuardFolder is what a session covered through its parent needs before its
+// agent runs in folder: the sidecar with the session in it, and Watchman's git
+// hooks in folder's worktree. One failing does not stop the other; the
+// daemon's upkeep does both again. A folder outside any git repository has no
+// hooks to install.
+func GuardFolder(ctx context.Context, workspace string, d *db.DB, folder string) error {
+	_, sidecarErr := RefreshSidecar(ctx, workspace, d)
+	hooksErr := EnsureHooks(ctx, folder, workspace)
+	if hooksErr != nil && outsideGit(folder) {
+		hooksErr = nil
+	}
+	return errors.Join(sidecarErr, hooksErr)
+}
+
 // outsideGit reports whether folder exists and neither it nor a parent holds
 // a .git entry. It asks the file system, not git: git calls a checkout it
 // may not read "not a git repository" too. What cannot be read is not

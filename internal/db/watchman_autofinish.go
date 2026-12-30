@@ -532,10 +532,11 @@ func (db *DB) WatchmanStartRoom(ctx context.Context, s WatchmanStart) (bool, err
 }
 
 // watchmanRestartOwedSQL is a terminal_sessions row ts whose restart is owed
-// (WatchmanStallRestarting) while Watchman still has it. A function, as
+// (WatchmanStallRestarting) while Watchman still has it in its own right (it
+// restarts no other). A function, as
 // armedSessionsFrom.
 func watchmanRestartOwedSQL() string {
-	return `(ts.id IN (SELECT id FROM (` + armedSessionsFrom() + `))
+	return `(ts.id IN (SELECT id FROM (` + ownArmedSessionsFrom() + `))
 		AND EXISTS (SELECT 1 FROM watchman_stalls st WHERE st.session_id = ts.id AND st.last_delivery = '` + WatchmanStallRestarting + `'))`
 }
 
