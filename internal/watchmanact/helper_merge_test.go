@@ -429,8 +429,11 @@ func TestHelperMerge_LandingUnread(t *testing.T) {
 	t.Run("no PR yet", func(t *testing.T) {
 		e := left(t)
 		e.gh.pr = nil
+		out := captureLog(t)
 		e.passAfter(time.Hour)
 		e.passAfter(time.Hour)
+		assert.Contains(t, out.String(), "whether the helper's work landed")
+		assert.NotContains(t, out.String(), "could not read Username", "git's stderr stays out of the log (FILES-01)")
 		assert.Equal(t, 1, e.gh.called(createCall))
 		assert.Zero(t, e.merge().Attempts)
 	})

@@ -980,7 +980,7 @@ func (j *job) openApprovedPR(ctx context.Context, p mergePlace, age time.Duratio
 	switch work, err := j.leftByParent(ctx, p); {
 	case work == workUnread:
 		// Not known is not landed: the approved tip, read through gh, decides.
-		log.Printf("watchman twin: item %d: whether the helper's work landed: %v", j.it.ID, err)
+		log.Printf("watchman twin: item %d: whether the helper's work landed: %s", j.it.ID, loggedFailure(err))
 	case err != nil:
 		j.fail(ctx, err)
 		return
