@@ -1,10 +1,10 @@
 # Watchman
 
-Watchman learns how you decide in a workbench and tests, on your own past decisions, how often a stand-in would have chosen what you chose. It answers only for the sessions you hand it, until you take them back.
+Watchman learns how you decide in a workbench and tests on your past decisions how often a stand-in would choose as you did. It answers only for sessions you hand it, until you take them back.
 
 ## Why use it
 
-A session stops whenever it needs you: an ask, a permission prompt, a review. Before anything answers for you, Watchman checks the idea against your own record.
+A session stops whenever it needs you. Watchman first checks the idea against your record.
 
 ## How it works
 <!-- learn
@@ -19,27 +19,27 @@ replaces: [watchman-learning]
 changed: Learning moved from Settings to the workbench's own **Project setup**.
 -->
 
-Watchman reads your own decisions in one workbench: answered asks, your comments and verdicts in diff and spec reviews, permission prompts you allowed or denied, your lines to agents (needs **Agent analytics**; Start learning turns it on), your commits (by the folder's git email) and merged pull requests. Automations, dismissed asks and others' commits are left out. Secrets are blanked.
+Watchman reads your decisions in one workbench: answered asks, your comments and verdicts in diff and spec reviews, permission prompts you allowed or denied, your lines to agents (needs **Agent analytics**; Start learning turns it on), your commits (by the folder's git email) and merged pull requests. Automations, dismissed asks and others' commits are left out; secrets blanked.
 
-Each decision falls into one of eight categories: design, scope, UX text, tests, code review, document review, permission and finish. A light AI model labels the rest, so learning costs tokens; a decision it cannot place is dropped.
+Each decision is one of eight categories: design, scope, UX text, tests, code review, document review, permission and finish. A light AI model labels the rest, so learning costs tokens; one it cannot place is dropped.
 
-Weekly, the daemon turns each category's recent decisions into a few rules and finds your sleep window: your usual quiet stretch between 20:00 and 12:00 over 28 days (seven active days needed).
+Weekly, the daemon turns recent decisions into rules per category and finds your sleep window: your usual quiet stretch between 20:00 and 12:00 over 28 days (seven active days needed).
 
-Only real decisions are tested: a line that answers nothing, and anything Watchman never does alone (merging, releasing, messaging people), stay examples. Earlier decisions are sorted once first; meanwhile **Project setup** reads "Sorting earlier decisions: N left" and the backtest waits.
+Lines that answer nothing and things Watchman never does alone (merging, releasing, messaging people) stay examples, untested. Earlier decisions are sorted first; meanwhile **Project setup** reads "Sorting earlier decisions: N left" and the backtest waits.
 
-The backtest hides a category's 30 newest such decisions, lets the stand-in decide each from older ones only, and has a strong AI model grade each answer against yours: the same, acceptable (a different path you could live with) or bad (you would have had to undo it), per question of an ask. Code review counts your review comments only. The stand-in may hand an item back only when it needs your hands (a token, a sign-in); an unjustified handoff counts as bad. Each category ends as one of three:
+The backtest hides a category's 30 newest such decisions, lets the stand-in decide each from older ones only, and has a strong AI model grade each answer against yours: the same, acceptable (another path you could live with) or bad (you would have to undo it), per question of an ask. Code review counts your review comments only. The stand-in may hand an item back only for your hands (a token, a sign-in); otherwise that counts as bad. Each category ends as:
 
 - **Strong**: at most 5 % of its decisions are bad, and none of them was taken while it was sure ("high" confidence).
-- **Weak**: measured, and missed that bar.
+- **Weak**: measured, but missed it.
 - **Not measured**: fewer than 30 decisions, or fewer than 20 left to score after the handed ones.
 
-The verdict is **go** when at least three categories are strong and one is permission, design or scope, otherwise **stop**. It gates nothing yet: Watchman answers handed-over sessions either way and marks every decision **Unsure**.
+The verdict is **go** when at least three categories are strong and one is permission, design or scope, else **stop**. It gates nothing yet; every decision is marked **Unsure**.
 
 ## Using it
 
-1. Open the workbench's **…** menu and choose **Project Setup…**. It holds the goal, who approves and [who merges](watchman-finish.md#who-merges). **Learning** estimates the decisions and labelling's token cost.
+1. In the workbench's **…** menu choose **Project Setup…**. It holds the goal, who approves and [who merges](watchman-finish.md#who-merges). **Learning** estimates the decisions and labelling's token cost.
 2. Press **Start learning**. It runs in one go, reading "Learning… N of M".
-3. When learning is done, press **Run backtest** (the daemon reruns it weekly). It shows one line.
+3. Once done, press **Run backtest** (the daemon reruns it weekly). It shows one line.
 4. A failed run shows its error and **Retry**.
 
 ### Edit what it learned and its limits
@@ -55,9 +55,9 @@ replaces: [watchman-settings-editing]
 changed: Rules and limits moved from Settings to the workbench's own **Project setup**.
 -->
 
-In **Project setup**, under **Learned rules**, **Edit** opens a category's rules (one per line, at most 20); **Save** pins them against the weekly rebuild until **Unpin**. **Limits, all projects** lists the limits you added, with **Remove**; built-in ones stay.
+In **Project setup**, under **Learned rules**, **Edit** opens a category's rules (one a line, max 20); **Save** pins them against the weekly rebuild until **Unpin**. **Limits, all projects** lists the limits you added, with **Remove**; built-in ones stay.
 
-From a terminal, with `--workbench N` (the project's workbench id): `watchtower watchman learn` estimates (`--start` begins), `profile` shows what it learned (`profile set` sets the sleep window), `backtest` runs once learning is done (`--force` earlier) and prints each category, the verdict and the cost, and `limits list|add|remove` manages your limits (`limits add --kind command --pattern "terraform apply"`, or `--kind tool`; a match waits for you). From an AI agent's session, `learn --start`, `backtest`, `profile set|unpin`, `limits add|remove`, `settings set`, `instruct`, `merged`, `guard allow|deny|retry`, `block`, `arm` (not `arm --check`) and `disarm` are refused.
+In a terminal, with `--workbench N` (its id): `watchtower watchman learn` estimates (`--start` begins), `profile` shows what it learned (`profile set` sets the sleep window), `backtest` prints verdicts and cost (`--force` before learning ends), and `limits list|add|remove` manages your limits (`limits add --kind command --pattern "terraform apply"`, or `--kind tool`). From an AI agent's session, `learn --start`, `backtest`, `profile set|unpin`, `limits add|remove`, `settings set`, `instruct`, `merged`, `accept-unprotected`, `guard allow|deny|retry`, `block`, `arm` (not `arm --check`) and `disarm` are refused.
 
 ### Hand a session to Watchman
 <!-- learn
@@ -71,16 +71,27 @@ since: 0.31.0
 replaces: [watchman-hand-over-instruction, watchman-hand-over]
 changed: A hand-over now takes a goal and a **Done when** list, and Watchman's own view replaces the terminal.
 -->
+<!-- learn
+id: watchman-accept-unprotected
+title: Accept a main branch without protection
+text: Press **Accept for this repository** on Watchman's warning and hand-overs stop checking that repository on GitHub.
+area: development
+level: power
+kind: tip
+since: 0.37.1
+-->
 
-**Watchman** on a session's strip hands it over (a shield in a split); on a target's panel, every session under it, later ones too; **Hand all running sessions to Watchman** in the menu bar, all with a goal, merging and approvers chosen. Until **Take back**, Watchman answers their asks, spec reviews and Claude Code permission prompts (not reviews with questions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first); with a goal, the [Watchman view](watchman-view.md) replaces the terminal.
+**Watchman** on a session's strip hands it over (a shield in a split), on a target's panel every session under it, later ones too, and **Hand all running sessions to Watchman** in the menu bar, all with a goal, merging and approvers chosen. Until **Take back**, Watchman answers their asks, spec reviews and Claude Code permission prompts (not reviews with questions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first); with a goal, the [Watchman view](watchman-view.md) replaces the terminal.
 
-The sheet drafts the goal and **Done when** list; edit, drag or remove lines. **Hand over** needs the goal and one line, and asks [who approves](#who-approves) and who merges if the project never chose. An optional instruction works within its limits. **Goal and criteria…** and **Instruction…** in the armed button's menu edit them. On "Changed elsewhere", **Reload** shows the newer goal instead of your text.
+The sheet drafts the goal and **Done when** list; edit or drag lines. **Hand over** needs the goal and one line, and asks [who approves](#who-approves) and who merges if the project never chose. An optional instruction works within its limits. The armed button's menu edits them (**Goal and criteria…**, **Instruction…**). On "Changed elsewhere", **Reload** shows the newer goal.
+
+The chat shows **Handed over**; a running session is told the goal. Targets it then creates go under it; a session with no target also brings the open top-level ones it set a status on, unless one holds a goal or others' work; **Take back** leaves them there. It logs commands, task statuses and sessions finished, failed or waiting; **now** shows its latest action.
 
 A stopped agent is nudged after 3 minutes, at most three times, then waits for you or is [restarted once](watchman-finish.md).
 
 **Take back** (**Undo** for 8 seconds) stops new decisions; one under way finishes. If its target is handed over too, only the direct one ends.
 
-The first hand-over on a workbench starts its learning (estimated on the sheet). Until it finishes, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected, the git guard cannot enter a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, releases, messages to people and your own limits stay yours: a guard stops the agent and you press **Allow** or **Don't allow…**. The full list: [Stopped commands and blocked tasks](watchman-blocked.md).
+The first hand-over starts the workbench's learning. Until it finishes, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected on GitHub (**Accept for this repository** ends that), a git guard is missing or a folder lacks Watchman's guard (Repair, restart the session). Pushing to main, releases, messages to people and your own limits stay yours: a guard stops the agent and you press **Allow** or **Don't allow…**. See [Stopped commands and blocked tasks](watchman-blocked.md).
 
 ### Who approves
 <!-- learn
@@ -93,20 +104,22 @@ kind: feature
 since: 0.31.0
 -->
 
-Per project, a design, spec or plan sent for review goes to you (in your asks) or to Watchman: **Project setup → Who approves**, or the first hand-over's sheet. A change counts from the next review; one waiting for you stays yours.
+Per project, a design, spec or plan review goes to you (your asks) or Watchman: **Project setup → Who approves**, or the first hand-over's sheet. A change counts from the next review; a waiting one stays yours.
 
 ### Get progress reports
 <!-- learn
-id: watchman-progress-report
+id: watchman-first-report
 title: Get a progress report from Watchman
-text: While a session is handed over, Watchman reports in its chat every two hours; change it under **Progress report**.
+text: Watchman reports about 5 minutes after you hand over a new goal, then every two hours; see **Progress report**.
 area: development
 level: power
 kind: feature
-since: 0.33.0
+since: 0.37.1
+replaces: [watchman-progress-report]
+changed: The first report now comes about 5 minutes after a goal's hand-over.
 -->
 
-A handed-over session gets a progress report in its Watchman view (Mac) and session screen (iPhone): what moved, what is stuck, what Watchman did about it. It comes every two hours; change or turn it off under **Progress report** in **Project Setup…** (Mac, iPhone) or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A report never acts on a session: a change to the goal, instructions or an agent's line is a card you approve. If it needs you, it asks; your answer brings the next report sooner. When away, your phone gets one notification per report ([iPhone alerts](iphone-alerts.md)). Reports stop when the goal is reached or taken back.
+A handed-over session's Watchman view (Mac) and session screen (iPhone) get a progress report: what moved, what is stuck, what Watchman did. It comes about 5 minutes after a goal's hand-over (later sessions keep its schedule), then every two hours; change or turn it off under **Progress report** in **Project Setup…** (Mac, iPhone) or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A report never acts on a session: a change to the goal, instructions or an agent's line is a card you approve. If it needs you, it asks; your answer brings the next report sooner. Away, your phone gets one notification per report ([iPhone alerts](iphone-alerts.md)). Reports stop at a reached goal or Take back.
 
 ### Read the night's journal
 <!-- learn
@@ -140,7 +153,7 @@ changed: The buttons are back in the Inbox's **Watchman** entry.
 
 ## When it's empty or wrong
 
-- **Nothing in Inbox → Watchman**: no session was handed over yet.
+- **Nothing in Inbox → Watchman**: no session handed over yet.
 - Finish looks thin: handover asks count as questions. An agent's commit without `Co-Authored-By` can count as yours.
 
 ## Related

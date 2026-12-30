@@ -269,6 +269,7 @@ final class ModuleStateStore {
             errors[id] = nil
             return nil
         } catch {
+            errors[id] = error.localizedDescription
             return error.localizedDescription
         }
     }

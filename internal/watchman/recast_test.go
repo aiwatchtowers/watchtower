@@ -583,6 +583,9 @@ func TestClassify_RecastIsBounded(t *testing.T) {
 			Classify(hookAsk(cmd), nil)
 			took := time.Since(start)
 			t.Log(what, took)
+			if raceEnabled {
+				return // the read still runs under the detector; its time there says nothing about the hook
+			}
 			assert.Less(t, took, 3*time.Second, what)
 		})
 	}

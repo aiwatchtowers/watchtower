@@ -486,6 +486,7 @@ var cliNoContentCommands = map[string]bool{
 	"watch add":                       true,
 	"watch list":                      true,
 	"watch remove":                    true,
+	"watchman accept-unprotected":     true, // a status line with the folder's path only
 	"watchman arm":                    true, // arming state and the arm sheet's estimate only
 	"watchman backtest":               true,
 	"watchman disarm":                 true,

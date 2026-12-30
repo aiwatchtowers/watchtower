@@ -24,17 +24,14 @@ struct DigestListView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            if let vm = viewModel {
-                listPanel(vm)
-            } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 0) {
+            if let vm = viewModel, Self.showsModuleRow(
+                tab: activeTab, feedIsEmpty: vm.feedEntries.isEmpty, hasNoDecisions: vm.ledgerDecisions.isEmpty,
+                hasError: vm.errorMessage != nil
+            ) {
+                TabModuleRow(tab: .digests, modules: appState.modules)
             }
-
-            if let vm = viewModel {
-                detailPanel(vm)
-            }
+            columns
         }
         .animation(.easeInOut(duration: 0.25), value: selectedDigestID)
         .animation(.easeInOut(duration: 0.25), value: selectedStreamID)
@@ -49,6 +46,8 @@ struct DigestListView: View {
         .onAppear {
             if let db = appState.databaseManager, viewModel == nil {
                 viewModel = DigestViewModel(dbManager: db, tower: appState.screenTower)
+                // A removed Digests keeps its tab for the decisions alone.
+                if appState.modules.isRemoved(.digests) { activeTab = .decisions }
             }
             // Unconditional (not only on first creation): `.onDisappear`
             // stops the observations, so a re-appearing view holding the same
@@ -96,6 +95,21 @@ struct DigestListView: View {
                let idea = viewModel?.ledgerDecisions.first(where: { $0.id == id }),
                idea.seenAt == nil || idea.needsReview {
                 Task { await viewModel?.markDecisionSeen(id: id) }
+            }
+        }
+    }
+
+    private var columns: some View {
+        HStack(spacing: 0) {
+            if let vm = viewModel {
+                listPanel(vm)
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            if let vm = viewModel {
+                detailPanel(vm)
             }
         }
     }
@@ -188,6 +202,13 @@ struct DigestListView: View {
     static func emptyKind(feedIsEmpty: Bool, visibleIsEmpty: Bool) -> EmptyKind? {
         if feedIsEmpty { return .noData }
         return visibleIsEmpty ? .noMatches : nil
+    }
+
+    /// The tab holds something, and the empty feed's own explanation of the
+    /// module (`emptyFeed`) is not on screen. A failed read shows its error there.
+    static func showsModuleRow(tab: DigestTab, feedIsEmpty: Bool, hasNoDecisions: Bool, hasError: Bool) -> Bool {
+        guard feedIsEmpty else { return true }
+        return !hasNoDecisions && (tab == .decisions || hasError)
     }
 
     @ViewBuilder

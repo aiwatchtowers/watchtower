@@ -25,6 +25,7 @@ import (
 	"watchtower/internal/providers"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/watchman"
+	"watchtower/internal/watchmangoal"
 )
 
 // twinSessions is a session-host with one scripted answer: live sessions
@@ -347,6 +348,31 @@ func silentPluginUnarmed(t *testing.T, unarm func(e *twinEnv)) {
 	}
 }
 
+// feedUnarmed: a goal with a command to tell gets no line once unarm ran.
+func feedUnarmed(t *testing.T, unarm func(*twinEnv)) {
+	t.Helper()
+	e := newTwinEnv(t)
+	now := time.Now().UTC()
+	goal := e.target
+	_, err := e.db.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?, 'Ship it', ?, 'owner_ui')`, goal, now.Format(time.RFC3339))
+	e.must(err)
+	_, err = e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, choice, question, park_reason, created_at, decided_at)
+		VALUES (?, ?, ?, 'guard', 'guard', 1, 'done', 'answered', 'allow', 'tag — Bash: x', 'tag', ?4, ?4)`, e.wb, e.session, goal, now.Add(time.Minute).Format(time.RFC3339))
+	e.must(err)
+	lacking, err := e.db.WatchmanFeed(context.Background(), now, strings.TrimSpace)
+	e.must(err)
+	if len(lacking) != 1 {
+		t.Fatalf("armed: %d goals lack a line, want 1", len(lacking))
+	}
+	unarm(e)
+	written, err := watchmangoal.WriteFeed(context.Background(), e.db, now)
+	var notes int
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM chat_messages`).Scan(&notes))
+	if err != nil || written != 0 || notes != 0 {
+		t.Fatalf("unarmed: %d written, %v, %d in the chat: want no line", written, err, notes)
+	}
+}
+
 func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 	for _, c := range []struct {
 		name        string
@@ -456,6 +482,9 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 				}
 			}
 		})
+		// The minute pass (spec 2026-12-29-watchman-live-handover §2.3) writes
+		// no line into the chat of a goal that is not armed.
+		t.Run(c.name+"/no feed line", func(t *testing.T) { feedUnarmed(t, c.unarm) })
 	}
 	// The merge gate's owed check (spec 2026-12-01-watchman-autofinish §3):
 	// the relevance pass neither fetches nor calls the model for a request

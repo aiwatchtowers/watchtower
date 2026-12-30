@@ -29,8 +29,8 @@ func OpenChat(ctx context.Context, d *db.DB, sessionID, targetID int64) (convID 
 		return 0, ErrStale
 	}
 	// The chat of the goal the session's screen shows: its own target's, or
-	// an armed ancestor's.
-	shown, err := ShownGoalTarget(ctx, tx, s.target.Int64)
+	// the nearest above it for a handed-over session.
+	shown, err := ShownGoalTarget(ctx, tx, sessionID, s.target.Int64)
 	if err != nil {
 		return 0, err
 	}

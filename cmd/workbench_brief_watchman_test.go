@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/watchmangoal"
 )
 
 const watchmanBriefLine = "The owner handed this session to Watchman; asks are answered by his twin; do not wait, keep working."
@@ -78,4 +81,96 @@ func TestProj12_BriefWatchmanReadErrorGoesToStderr(t *testing.T) {
 	out := loadWorkbenchBrief(pid, &stderr, "claude", "")
 	require.NotContains(t, out, watchmanBriefLine)
 	require.Contains(t, stderr.String(), "brief: watchman arming:")
+}
+
+// briefGoalTarget puts row on a task under a workbench goal and returns the
+// goal's id (spec 2026-12-29 §1.4).
+func briefGoalTarget(t *testing.T, database *db.DB, pid, row int64, withGoal bool) int64 {
+	t.Helper()
+	insert := func(parent any) int64 {
+		res, err := database.Exec(`INSERT INTO targets (text, period_start, period_end, project_id, parent_id)
+			VALUES ('acme', '2026-12-29', '2026-12-29', ?, ?)`, pid, parent)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	root := insert(nil)
+	_, err := database.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, insert(root), row)
+	require.NoError(t, err)
+	if withGoal {
+		_, err = database.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by)
+			VALUES (?, 'Ship it', '2026-12-29T09:00:00Z', 'owner_ui')`, root)
+		require.NoError(t, err)
+	}
+	return root
+}
+
+func TestProj12_BriefCarriesWatchmanLineNamingTheGoal(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	goal := briefGoalTarget(t, database, pid, row, true)
+	armBriefSession(t, database, row)
+
+	out, _ := runBriefHook(t, pid, "")
+
+	require.Contains(t, out, fmt.Sprintf("The owner handed this session to Watchman with goal #%d; asks are answered by his twin; "+
+		"do not wait, keep working. Create this goal's tasks under #%d. "+
+		"Break the goal into tasks under #%d (create_targets) and set their statuses as you work.", goal, goal, goal))
+	require.NotContains(t, out, watchmanBriefLine)
+}
+
+func TestProj12_BriefWatchmanLineWithoutAGoalStaysAsItWas(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	briefGoalTarget(t, database, pid, row, false)
+	armBriefSession(t, database, row)
+
+	out, _ := runBriefHook(t, pid, "")
+
+	require.Contains(t, out, watchmanBriefLine)
+}
+
+func TestProj12_BriefWatchmanGoalReadErrorKeepsTheLine(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	briefGoalTarget(t, database, pid, row, true)
+	armBriefSession(t, database, row)
+	_, err := database.Exec(`ALTER TABLE watchman_goals RENAME TO watchman_goals_gone`)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = database.Exec(`ALTER TABLE watchman_goals_gone RENAME TO watchman_goals`) })
+
+	var stderr strings.Builder
+	out := loadWorkbenchBrief(pid, &stderr, "claude", "")
+
+	require.Contains(t, out, watchmanBriefLine)
+	require.Contains(t, out, "Board rules:", "the rest of the brief prints")
+	require.Contains(t, stderr.String(), "brief: watchman goal:")
+}
+
+// A reached goal is no longer judged, so the line does not name it.
+func TestBriefWatchmanLine_ReachedGoalGetsTheGenericLine(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	goal := briefGoalTarget(t, database, pid, row, true)
+	armBriefSession(t, database, row)
+	_, err := database.Exec(`UPDATE watchman_goals SET reached_at = '2026-12-29T10:00:00Z' WHERE target_id = ?`, goal)
+	require.NoError(t, err)
+
+	require.Equal(t, watchmanBriefLine, briefWatchmanLine(database, pid, row, "claude", io.Discard))
+}
+
+// The hand-over's message and the brief of the session's next run say the
+// same: a session with no live run gets only the brief.
+func TestBriefWatchmanLine_SaysWhatTheHandOverMessageSays(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	merge := "all"
+	res, err := watchmangoal.HandOver(context.Background(), watchmangoal.Deps{
+		DB:         database,
+		ArmedRoots: func(context.Context) (map[string]bool, error) { return nil, nil },
+		Sync:       func(context.Context, map[string]bool) watchmangoal.SyncResult { return watchmangoal.SyncResult{} },
+	}, watchmangoal.HandOverRequest{SessionID: row, Goal: "Ship it", Criteria: []string{"a"}, Origin: "owner_ui",
+		AutoMerge: &merge, Reviews: map[string]string{"design": "me", "spec": "me", "plan": "me"}})
+	require.NoError(t, err)
+	require.True(t, res.Told)
+
+	var message string
+	require.NoError(t, database.QueryRow(`SELECT text FROM session_messages WHERE to_session_id = ?`, row).Scan(&message))
+	require.Equal(t, message, "Watchman: "+briefWatchmanLine(database, pid, row, "claude", io.Discard))
 }

@@ -543,7 +543,7 @@ CREATE TABLE IF NOT EXISTS track_events (
                     CHECK(action_status IN ('none','pending','applied','dismissed')),
     read_at         TEXT,
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    source_permalink TEXT NOT NULL DEFAULT '' -- the message link of the Inbox item the event came from, kept when the fresh start deletes that item; '' = read the item's own (00277)
+    source_permalink TEXT NOT NULL DEFAULT '' -- the message link of the Inbox item the event came from, kept when the fresh start deletes that item; '' = read the item's own (00278)
 );
 CREATE INDEX IF NOT EXISTS idx_track_events_track ON track_events(track_id, created_at DESC);
 
@@ -595,9 +595,9 @@ CREATE TABLE IF NOT EXISTS inbox_items (
     mentions        TEXT NOT NULL DEFAULT '[]', -- channel-level Slack items: JSON [{ts,sender,trigger,text,permalink}] of the folded messages, oldest first, the 20 newest
     mentions_earlier INTEGER NOT NULL DEFAULT 0, -- older folded messages that fell off the 20-entry list
     mentioned_at    TEXT NOT NULL DEFAULT '', -- when a fold last added a message ('' = never); Catch-Up windows use MAX(created_at, mentioned_at)
-    rule_action     TEXT NOT NULL DEFAULT '', -- what the owner's inbox_rules decide for this item: '' = no rule, 'top' or 'fold'; Go writes it in the transaction that writes the item or the rules (00277)
-    rule_key        TEXT NOT NULL DEFAULT '', -- inbox_rules.rule_key of the rule that decided rule_action; '' = none (00277)
-    unlisted_messages TEXT NOT NULL DEFAULT '', -- what rule matching needs about the item's messages that mentions does not list: JSON [{sender,kind}], each pair once (a thread item: every message; a channel item: those that fell off the list); '' = written before 00277; a pair with both values empty = messages nobody knows any more; no text, no screen reads it
+    rule_action     TEXT NOT NULL DEFAULT '', -- what the owner's inbox_rules decide for this item: '' = no rule, 'top' or 'fold'; Go writes it in the transaction that writes the item or the rules (00278)
+    rule_key        TEXT NOT NULL DEFAULT '', -- inbox_rules.rule_key of the rule that decided rule_action; '' = none (00278)
+    unlisted_messages TEXT NOT NULL DEFAULT '', -- what rule matching needs about the item's messages that mentions does not list: JSON [{sender,kind}], each pair once (a thread item: every message; a channel item: those that fell off the list); '' = written before 00278; a pair with both values empty = messages nobody knows any more; no text, no screen reads it
     UNIQUE(channel_id, message_ts)
 );
 CREATE INDEX IF NOT EXISTS idx_inbox_items_status ON inbox_items(status);
@@ -622,7 +622,7 @@ CREATE TABLE IF NOT EXISTS inbox_learned_rules (
 );
 CREATE INDEX IF NOT EXISTS idx_inbox_learned_rules_scope ON inbox_learned_rules(rule_type, scope_key);
 
--- Quiet start (00277). inbox_rules: the owner's Inbox rules, written by the
+-- Quiet start (00278). inbox_rules: the owner's Inbox rules, written by the
 -- Inbox setup and by Learned Rules, at most 20. A rule matches an item when
 -- every non-empty array matches, any value of an array being enough; a rule
 -- with all four arrays empty is refused. 'top' beats 'fold'; among equals the
@@ -642,7 +642,7 @@ CREATE TABLE IF NOT EXISTS inbox_rules (
 );
 
 -- inbox_setup: the Inbox setup and the one-time fresh start, one row
--- (00277). The migration inserts it with state 'new', and fresh_start
+-- (00278). The migration inserts it with state 'new', and fresh_start
 -- 'pending' when the database already held an Inbox to clear (an inbox item,
 -- a brief, an automation card of kind inbox, or an owner folder), else
 -- 'none'. The fresh start is a daemon step in one transaction, never a
@@ -660,7 +660,7 @@ CREATE TABLE IF NOT EXISTS inbox_setup (
 
 -- inbox_fresh_seen: what was already stored when the fresh start ran, one
 -- short row per record, so a detector can tell an old record from a new one
--- where a time cannot (00277). A second condition next to the Inbox
+-- where a time cannot (00278). A second condition next to the Inbox
 -- watermark, never instead of it. Written once by the fresh start and never
 -- cleaned up, except with their account: an account purge and the delete of a
 -- Google, mail or calendar account remove its rows.
@@ -2626,7 +2626,7 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     routing_reason         TEXT NOT NULL DEFAULT '',
     live_slack_since       INTEGER,                             -- chat_messages.id of the first Live Slack turn; NULL = never (00188)
     tail_floor             INTEGER,                             -- newest chat_messages.id when the retention sweep last ran: a row at or below it with no parent is a root on purpose, not an older binary's unlinked tail; NULL = none (00238)
-    brainstorm             TEXT NOT NULL DEFAULT '' CHECK (brainstorm IN ('', 'open', 'accepted')) -- the brainstorm mark of a new target's chat: 'open' while its proposals wait for the owner, 'accepted' after the first one was accepted; '' = not a brainstorm (00277)
+    brainstorm             TEXT NOT NULL DEFAULT '' CHECK (brainstorm IN ('', 'open', 'accepted')) -- the brainstorm mark of a new target's chat: 'open' while its proposals wait for the owner, 'accepted' after the first one was accepted; '' = not a brainstorm (00278)
 );
 CREATE INDEX IF NOT EXISTS idx_chat_conversations_project ON chat_conversations(project_id);
 
@@ -2878,7 +2878,8 @@ CREATE TABLE IF NOT EXISTS workbench_folders (
     added_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     added_by     TEXT NOT NULL CHECK (added_by IN ('owner','agent_suggestion')),
     removed_at   TEXT, -- NULL while on the bench
-    name         TEXT NOT NULL -- the folder's short name: its last path component, else <parent>-<last>(-N) (db.UniqueFolderName)
+    name         TEXT NOT NULL, -- the folder's short name: its last path component, else <parent>-<last>(-N) (db.UniqueFolderName)
+    protection_accepted_at TEXT -- when the owner accepted its default branch without protection on GitHub: Watchman stops checking and warning; NULL = it does (00277)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workbench_folders_live_path ON workbench_folders(folder_path COLLATE NOCASE) WHERE removed_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workbench_folders_live_name ON workbench_folders(workbench_id, name COLLATE NOCASE) WHERE removed_at IS NULL;
@@ -5160,7 +5161,7 @@ CREATE TABLE IF NOT EXISTS automation_pushes (
     updated_at      TEXT NOT NULL
 );
 
--- module_state: which modules the owner has used or removed (00277). A row
+-- module_state: which modules the owner has used or removed (00278). A row
 -- per module id: workbench, watchman, meetings, catch-up, digests, people,
 -- memory, statistics, tracks, morning-brief, idea-finder, track-my-threads.
 -- The migration sets set_up_at for every module that already had output;

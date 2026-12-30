@@ -156,7 +156,7 @@ final class PersonalConnectDriverTests: XCTestCase {
         let model = FakeJiraModel()
         let steps = FakeJiraSteps()
         steps.line = "Confluence: Watchtower picked Docs."
-        let driver = JiraConnectDriver(model: model, steps: steps, policy: Self.open, companySlug: Self.acme)
+        let driver = JiraConnectDriver(model: model, steps: steps, policy: Self.open, companySlug: Self.acme, daemon: FakeDaemonRestarter())
         let flowID = try await driver.start(options: ["with_confluence": "true", "site": "acme.atlassian.net"]).get()
         await model.until { model.added != nil }
         XCTAssertEqual(model.added?.withConfluence, true)
@@ -197,7 +197,8 @@ final class PersonalConnectDriverTests: XCTestCase {
 
     func testJiraSiteFieldAnswersTheRunningQuestion() async throws {
         let model = FakeJiraModel()
-        let driver = JiraConnectDriver(model: model, steps: FakeJiraSteps(), policy: Self.open, companySlug: Self.noCompany)
+        let driver = JiraConnectDriver(
+            model: model, steps: FakeJiraSteps(), policy: Self.open, companySlug: Self.noCompany, daemon: FakeDaemonRestarter())
         let flowID = try await driver.start(options: [:]).get()
         await model.until { model.added != nil }
         model.siteChoices = [JiraSiteChoice(url: "https://alpha.atlassian.net", name: "alpha"),
@@ -225,7 +226,7 @@ final class PersonalConnectDriverTests: XCTestCase {
         model.accounts = [JiraAccount(row: ["id": 1, "site_name": "acme", "enabled": true])]
         let steps = FakeJiraSteps()
         steps.boards = [Self.board(1, 10, selected: false), Self.board(1, 20, selected: true)]
-        let driver = JiraConnectDriver(model: model, steps: steps, policy: Self.open, companySlug: Self.noCompany)
+        let driver = JiraConnectDriver(model: model, steps: steps, policy: Self.open, companySlug: Self.noCompany, daemon: FakeDaemonRestarter())
 
         let listed = try await driver.choose(kind: "jira_boards", select: nil).get()
         XCTAssertEqual(listed.map(\.id), ["1:10", "1:20"])
@@ -246,7 +247,7 @@ final class PersonalConnectDriverTests: XCTestCase {
         let steps = FakeJiraSteps()
         steps.spaces = [ConnectChoice(id: "DOC", name: "Docs", selected: true),
                         ConnectChoice(id: "ENG", name: "Engineering", selected: false)]
-        let driver = JiraConnectDriver(model: model, steps: steps, policy: Self.open, companySlug: Self.noCompany)
+        let driver = JiraConnectDriver(model: model, steps: steps, policy: Self.open, companySlug: Self.noCompany, daemon: FakeDaemonRestarter())
         let listed = try await driver.choose(kind: "confluence_spaces", select: nil).get()
         XCTAssertEqual(listed.map(\.id), ["DOC", "ENG"])
         _ = try await driver.choose(kind: "confluence_spaces", select: ["DOC", "ENG"]).get()
@@ -330,7 +331,8 @@ final class PersonalConnectDriverTests: XCTestCase {
             GoogleConnectDriver(model: FakeGoogleModel(), policy: slackPolicy),
             EmailConnectDriver(model: FakeEmailModel(), policy: slackPolicy),
             CalendarConnectDriver(model: FakeCalendarModel(), policy: slackPolicy),
-            JiraConnectDriver(model: FakeJiraModel(), steps: FakeJiraSteps(), policy: slackPolicy, companySlug: Self.noCompany),
+            JiraConnectDriver(
+                model: FakeJiraModel(), steps: FakeJiraSteps(), policy: slackPolicy, companySlug: Self.noCompany, daemon: FakeDaemonRestarter()),
             LinearConnectDriver(model: FakeLinearModel(), policy: slackPolicy)
         ]
         for driver in drivers {
@@ -374,7 +376,8 @@ final class PersonalConnectDriverTests: XCTestCase {
 
         let jira = FakeJiraModel()
         jira.isConnecting = true
-        let jiraStart = await JiraConnectDriver(model: jira, steps: FakeJiraSteps(), policy: Self.open, companySlug: Self.noCompany)
+        let jiraStart = await JiraConnectDriver(
+            model: jira, steps: FakeJiraSteps(), policy: Self.open, companySlug: Self.noCompany, daemon: FakeDaemonRestarter())
             .start(options: [:])
         XCTAssertEqual(jiraStart.failureValue, .busy)
 
@@ -494,7 +497,8 @@ final class PersonalConnectDriverTests: XCTestCase {
 
     func testJiraSiteQuestionListsTheSites() async throws {
         let model = FakeJiraModel()
-        let driver = JiraConnectDriver(model: model, steps: FakeJiraSteps(), policy: Self.open, companySlug: Self.noCompany)
+        let driver = JiraConnectDriver(
+            model: model, steps: FakeJiraSteps(), policy: Self.open, companySlug: Self.noCompany, daemon: FakeDaemonRestarter())
         let flowID = try await driver.start(options: [:]).get()
         await model.until { model.added != nil }
         model.siteChoices = [JiraSiteChoice(url: "https://alpha.atlassian.net", name: "alpha"),
@@ -507,7 +511,8 @@ final class PersonalConnectDriverTests: XCTestCase {
 
     func testJiraPendingSiteDiesWithItsFlow() async throws {
         let model = FakeJiraModel()
-        let driver = JiraConnectDriver(model: model, steps: FakeJiraSteps(), policy: Self.open, companySlug: Self.noCompany)
+        let driver = JiraConnectDriver(
+            model: model, steps: FakeJiraSteps(), policy: Self.open, companySlug: Self.noCompany, daemon: FakeDaemonRestarter())
         let first = try await driver.start(options: [:]).get()
         await model.until { model.added != nil }
         _ = try await driver.setFields(["site": "alpha.atlassian.net"]).get()  // before any question

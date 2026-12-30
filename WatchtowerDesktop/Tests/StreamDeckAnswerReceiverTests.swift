@@ -22,7 +22,7 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
     private var suite = ""
     private var folder: URL!
     private var defaults: UserDefaults!
-    private var keychain: FakeStreamDeckKeychain!
+    private var listener: FakeStreamDeckKeyListener!
     private var keys: StreamDeckKeyStore!
     private var center: TerminalCenter!
     private var process: FakeTerminalSession!
@@ -93,9 +93,9 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         }
         center.start(session, fresh: true)
 
-        keychain = FakeStreamDeckKeychain()
-        keys = StreamDeckKeyStore(defaults: defaults, keychain: keychain) { _ in }
-        try keys.turnOn()
+        listener = FakeStreamDeckKeyListener()
+        keys = StreamDeckKeyStore(defaults: defaults, keychain: FakeStreamDeckKeychain(), listener: listener) { _ in }
+        keys.turnOn()
         mac = FakeMac()
         mac.workbenches = vm
         receiver = StreamDeckAnswerReceiver(keys: keys, environment: mac.environment)
@@ -195,7 +195,7 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         XCTAssertTrue(logLine.contains(expected.rawValue), "\(name): \(logLine)", file: file, line: line)
         XCTAssertEqual(logLine.contains("#"), logged != nil, "\(name): \(logLine)", file: file, line: line)
         if let logged { XCTAssertTrue(logLine.contains("ask #\(logged) "), "\(name): \(logLine)", file: file, line: line) }
-        let keyTexts = keychain.stored.compactMap { String(data: $0, encoding: .utf8) }
+        let keyTexts = try listener.lines().map(\.key)
         XCTAssertFalse(keyTexts.isEmpty, "\(name): no key to look for", file: file, line: line)
         let mac = StreamDeckMessage.parse(raw).map { [$0.mac] } ?? []
         for text in [Self.question] + Self.labels + keyTexts + mac {
@@ -243,14 +243,15 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         try await assertRefused(signed, .off, "off after signing")
         try await assertRefused("garbage", .off, ask: ask, logged: nil, "off, unreadable")
 
-        try keys.turnOn()
+        keys.turnOn()
         try await assertRefused(try press(ask, key: oldKey), .otherKey, "off and on, the old key")
 
         let never = "\(suite)-never"
         let empty = try XCTUnwrap(UserDefaults(suiteName: never))
         defer { empty.removePersistentDomain(forName: never) }
         receiver = StreamDeckAnswerReceiver(
-            keys: StreamDeckKeyStore(defaults: empty, keychain: keychain) { _ in }, environment: mac.environment)
+            keys: StreamDeckKeyStore(defaults: empty, keychain: FakeStreamDeckKeychain(), listener: listener) { _ in },
+            environment: mac.environment)
         try await assertRefused(signed, .off, "never on")
     }
 
@@ -281,20 +282,23 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         try await assertAccepted(good, stores: Self.labels[0])
     }
 
-    /// The owner pressed Always Allow: any program can read this key now, so
-    /// what it signs is not the owner's press any more.
-    func testAgent07_AMessageSignedWithAnOpenedKeyIsRefused() async throws {
+    /// The app started again: the id is the same and the key is new, so what
+    /// the earlier key signed is not accepted.
+    func testAgent07_AMessageSignedWithAnEarlierLaunchsKeyIsRefused() async throws {
         let ask = try await fileAsk()
-        let opened = try currentKey()
+        let earlier = try currentKey()
         let signed = try press(ask)
-        keychain.openToOthers(account: opened.id)
 
-        try await assertRefused(signed, .keyUnreadable, "the key is open")
-        XCTAssertTrue(mac.log.first?.contains("replaced") == true, "\(mac.log)")
-        try await assertRefused(signed, .otherKey, "the same message again")
-        try await assertRefused(try press(ask, key: opened), .otherKey, "a new message under the opened key")
+        keys = StreamDeckKeyStore(defaults: defaults, keychain: FakeStreamDeckKeychain(), listener: listener) { _ in }
+        keys.start()
+        receiver = StreamDeckAnswerReceiver(keys: keys, environment: mac.environment)
+        XCTAssertEqual(keys.keyID, earlier.id)
+        // Both launches' keys are looked for in the log.
+        XCTAssertEqual(try listener.lines().map(\.key).count, 2)
 
-        XCTAssertNotEqual(keys.keyID, opened.id)
+        try await assertRefused(signed, .badMAC, "signed before the restart")
+        try await assertRefused(try press(ask, key: earlier), .badMAC, "a new message under the earlier key")
+
         try await assertAccepted(try press(ask), stores: Self.labels[0])
     }
 
@@ -441,13 +445,27 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         try await assertRefused(try press(ask), .notOpenYet)
     }
 
-    func testAnUnreadableKeyWritesNothing() async throws {
+    /// The id is saved, but this launch has made no key.
+    func testOnWithNoKeyInMemoryIsKeyUnreadable() async throws {
         let ask = try await fileAsk()
         let signed = try press(ask)
-        keychain.readResult = .failure(.keychain(status: errSecAuthFailed))
-        try await assertRefused(signed, .keyUnreadable, "the read throws")
-        keychain.readResult = .success(nil)
-        try await assertRefused(signed, .keyUnreadable, "no item")
+        receiver = StreamDeckAnswerReceiver(
+            keys: StreamDeckKeyStore(defaults: defaults, keychain: FakeStreamDeckKeychain(), listener: listener) { _ in },
+            environment: mac.environment)
+        try await assertRefused(signed, .keyUnreadable)
+        XCTAssertTrue(mac.log.first?.contains("missing") == true, "\(mac.log)")
+    }
+
+    /// The switch in Settings turns on the store the receiver asks: a press
+    /// signed with the key the plugin was given then is accepted.
+    func testTheOneStoreServesTheReceiverAndTheSwitch() async throws {
+        let ask = try await fileAsk()
+        let model = StreamDeckSwitch(keys: keys, fileExists: { _ in true }, readFile: { _ in nil })
+        model.set(false)
+        model.set(true)
+        let given = try XCTUnwrap(try listener.lines().last)
+        let key = Key(id: given.id, bytes: try XCTUnwrap(CompanyBundle.decodeBase64URL(given.key)))
+        try await assertAccepted(try press(ask, key: key), stores: Self.labels[0])
     }
 
     /// A failed read is its own refusal, never "closed"; the broken row's text
@@ -568,19 +586,20 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         XCTAssertGreaterThan(observed.lowerBound, duplicateReturn.upperBound)
     }
 
-    /// The running app asks the real clock, lock, workspace and keychain: the
+    /// The running app asks the real clock, lock, workspace and key: the
     /// other tests replace all of them, so only the text can show it.
     func testTheRunningAppUsesTheRealSurroundings() throws {
         let app = try String(
             contentsOf: Self.desktop.appendingPathComponent("Sources/App/WatchtowerApp.swift"), encoding: .utf8)
-        XCTAssertTrue(app.contains("StreamDeckAnswerReceiver.observe(.live())"))
+        XCTAssertTrue(app.contains(
+            "        StreamDeckKeyStore.live.start()\n        StreamDeckAnswerReceiver.observe(.live())\n"))
         let source = try String(
             contentsOf: Self.desktop.appendingPathComponent("Sources/Services/StreamDeckAnswerReceiver.swift"), encoding: .utf8)
         let start = try XCTUnwrap(source.range(of: "static func live() -> StreamDeckAnswerReceiver {"))
         let end = try XCTUnwrap(source.range(of: "\n    }\n", range: start.upperBound..<source.endIndex))
         let live = source[start.upperBound..<end.lowerBound]
         for wiring in [
-            "keys: StreamDeckKeyStore(defaults: .standard, keychain: LoginKeychain(), log: log)",
+            "keys: StreamDeckKeyStore.live",
             "now: { Date() },",
             "uptime: { ContinuousClock.now - start },",
             "isLocked: OwnerPresenceCenter.sessionScreenIsLocked,",
@@ -588,6 +607,26 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         ] {
             XCTAssertTrue(live.contains(wiring), wiring)
         }
+    }
+
+    /// The key goes only through the real check, from the one store the receiver, the launch and Settings share.
+    func testTheRunningAppGivesTheKeyThroughTheRealCheck() throws {
+        let source = try String(
+            contentsOf: Self.desktop.appendingPathComponent("Sources/WatchtowerCore/Services/StreamDeckKeyStore.swift"),
+            encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "package static let live: StreamDeckKeyStore = {"))
+        let end = try XCTUnwrap(source.range(of: "\n    }()\n", range: start.upperBound..<source.endIndex))
+        let live = source[start.upperBound..<end.lowerBound]
+        for wiring in [
+            "listener: StreamDeckKeySocket(",
+            "path: StreamDeckKeySocket.defaultPath, check: { StreamDeckPeerCheck.live($0) }, log: log)"
+        ] {
+            XCTAssertTrue(live.contains(wiring), wiring)
+        }
+        let section = try String(
+            contentsOf: Self.desktop.appendingPathComponent("Sources/Views/Settings/StreamDeckSection.swift"),
+            encoding: .utf8)
+        XCTAssertTrue(section.contains("    static let live = StreamDeckSwitch(keys: StreamDeckKeyStore.live)\n"))
     }
 
     private static let desktop = URL(fileURLWithPath: #filePath)

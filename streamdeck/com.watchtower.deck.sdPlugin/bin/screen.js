@@ -16,7 +16,7 @@ function page(items, size, turn) {
 class Screen {
   constructor(answers, { now = Date.now } = {}) {
     this.answers = answers; this.now = now; this.t = 0;
-    this.launches = new Launcher({ keys: answers.keys, post: answers.post, now: answers.now, random: answers.random });
+    this.launches = new Launcher({ keys: answers.keys, post: answers.post, now: answers.now, random: answers.random, onRefused: answers.onRefused });
     this.data = null; this.locked = false; this.error = ''; this.level = { claude: null, codex: null };
     this.load = 'off'; // see measured()
     this.seen = new Map(); this.answered = new Set(); this.listed = false; // see compare()
@@ -35,10 +35,12 @@ class Screen {
   // `bench`, `sessions` or `picker`, on its first pages. An open ask stays over it. A wave belongs to the screen it began on.
   // `read`: a read brought it, not the owner, whose finger may be on its way to the second press.
   show(view, { read = false } = {}) {
-    this.view = view; this.fx = null;
+    this.view = view; this.fx = null; this.launches.leave();
     if (read) this.launches.retire(); else this.launches.cancel();
     this.page = this.autoPage = this.sessionPage = this.benchPage = this.pickPage = 0; this.settle();
   }
+  // The keys go away or change their meaning: a press whose key is still being read is not sent. One that was sent keeps its result.
+  leave() { this.answers.leave(); this.launches.leave(); }
   // A view with nothing to show falls back. Every change of the view or the workbench ends here.
   settle() {
     if (this.bench === null) this.view = 'picker';
@@ -108,11 +110,10 @@ class Screen {
   // The requests to look up in the next read: the open one, and those whose result is unknown.
   get requests() { return [...new Set([...(this.open && this.item.request ? [this.item.request] : []), ...this.answers.watchRequests])]; }
   // The open item shows what became of a press. No wave runs over it: a wave's colour would change the result's.
-  result() { return !['allow', undefined].includes(this.answers.state(stateID(this.item))?.name); }
+  result() { return !!this.answers.state(stateID(this.item)); }
   tick() {
     this.t++;
     this.launches.tick();
-    this.answers.allowed(); // the dialog that closed may be one an automation opened
     for (const id of this.answers.tick()) if (this.open && stateID(this.item) === id) this.open = null;
     this.follow(); // Not sent is over: the keys are live again only if the item still waits
   }
@@ -154,7 +155,7 @@ class Screen {
     const p = page(items, size, this[turn]);
     this[turn] = p.turn;
     p.shown.forEach((x, i) => put(first + i, ...key(x, first + i)));
-    if (p.rest) put(first + size - 1, D.more(p.rest), { act: () => { this[turn] = p.next; } });
+    if (p.rest) put(first + size - 1, D.more(p.rest), { act: () => { this[turn] = p.next; this.leave(); } });
   }
   // One workbench: what waits, its sessions, its automations.
   home(d, put, t) {
@@ -209,7 +210,7 @@ class Screen {
     return this.openItem(w);
   }
   // An item of the first row on the deck; returns where the Mac shows it.
-  openItem(w) { this.open = w.key; this.item = w; return this.route(w); }
+  openItem(w) { this.open = w.key; this.item = w; this.launches.leave(); return this.route(w); }
   route(w) {
     const p = { type: 'project', projectId: String(w.bench), pane: w.session ? 'terminal' : 'board' };
     if (w.session) p.subjectId = String(w.session);
@@ -221,7 +222,7 @@ class Screen {
     const go = this.route(w);
     for (let i = 0; i < 32; i++) put(i, D.svg(''));
     if (w.request) this.request(w, go, put); else this.ask(w, go, put);
-    put(23, D.button('Back'), { act: () => { this.open = null; } });
+    put(23, D.button('Back'), { act: () => { this.open = null; this.answers.leave(); } });
     put(31, D.button('On Mac', [D.TONE.blue.a, D.TONE.blue.b]), { go });
   }
   // The tool and the agent's title, the request's own text on the two middle rows, Allow and Deny below.
@@ -231,7 +232,7 @@ class Screen {
     D.tape(w.title, 7).forEach((image, i) => put(1 + i, image, { go }));
     D.request(w.summary).forEach((image, i) => put(8 + i, image));
     if (why) D.tape(why, 4).forEach((image, i) => put(27 + i, image));
-    if (!this.data.keyID && (!s || s.name === 'allow')) put(24, D.state('off'), { go });
+    if (!this.data.keyID && !s) put(24, D.state('off'), { go });
     else if (s) put(s.option === 'deny' ? 26 : 24, D.state(s.name)); // the other key is dark and does nothing
     else {
       if (why) put(24, D.state('open'), { go }); else put(24, D.state('allowOnce'), { act: () => { this.answers.decide(w, 'allow'); } });
@@ -244,14 +245,14 @@ class Screen {
     D.tape(w.kind === 'hand' ? 'Needs approval: ' + w.title : (w.kind !== 'review' && w.question) || w.title, 8).forEach((image, i) => put(i, image, { go }));
     if (w.kind === 'review') this.review(w, s, go, put);
     else if (!w.quick) put(8, D.state('open'), { go });
-    else if (!this.data.keyID && (!s || s.name === 'allow')) put(8, D.state('off'), { go });
+    else if (!this.data.keyID && !s) put(8, D.state('off'), { go });
     else this.options(w, s, put);
   }
   // Key 8 and the text beside it. A press that is on its way keeps its state, whatever the review becomes meanwhile.
   review(w, s, go, put) {
-    const say = (words) => D.tape(words, 6).forEach((x, i) => put(9 + i, x)), pressed = s && s.name !== 'allow';
-    if (!pressed && w.review !== 'ready') { put(8, D.state('open'), { go }); say(REASON[w.review] || LOOK); return; }
-    if (!pressed && !this.data.keyID) { put(8, D.state('off'), { go }); return; }
+    const say = (words) => D.tape(words, 6).forEach((x, i) => put(9 + i, x));
+    if (!s && w.review !== 'ready') { put(8, D.state('open'), { go }); say(REASON[w.review] || LOOK); return; }
+    if (!s && !this.data.keyID) { put(8, D.state('off'), { go }); return; }
     if (s) put(8, D.state(s.name)); else put(8, D.state('approve'), { act: () => { this.answers.approve(w); } });
     say(s?.name === 'failed' ? LOOK : `${DOCUMENT[w.docType] || 'Document'}. Read it on your Mac, then press.`);
   }

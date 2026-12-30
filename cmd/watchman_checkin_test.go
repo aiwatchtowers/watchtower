@@ -58,7 +58,7 @@ func newCheckinFixture(t *testing.T) *checkinFixture {
 	require.NoError(t, err)
 	require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: goal, ArmedAt: checkinRunSlot.Add(-4 * time.Hour), ArmedBy: "cli"}))
 	f := &checkinFixture{d: d, wb: wb, goal: goal, clock: checkinRunNow}
-	got, err := d.ClaimWatchmanCheckins(context.Background(), checkinRunSlot.Add(-2*time.Hour))
+	got, err := d.ClaimWatchmanCheckins(context.Background(), checkinRunSlot.Add(-5*time.Minute))
 	require.NoError(t, err)
 	require.Empty(t, got, "the first pass schedules")
 	f.claimAt(t, checkinRunNow)

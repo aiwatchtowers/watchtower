@@ -6,7 +6,7 @@ import XCTest
 
 /// An automation started from the owner's Stream Deck, from the message to the
 /// quick run (spec 2026-12-27 Stream Deck workbench screens §5). The clock, the
-/// lock, the keychain, the CLI and the start form are the test's; `receive` is
+/// lock, the key, the CLI and the start form are the test's; `receive` is
 /// called directly, so nothing goes on the distributed bus.
 @MainActor
 final class StreamDeckAutomationTests: XCTestCase {
@@ -22,7 +22,6 @@ final class StreamDeckAutomationTests: XCTestCase {
     private var path = ""
     private var suite = ""
     private var defaults: UserDefaults!
-    private var keychain: FakeStreamDeckKeychain!
     private var keys: StreamDeckKeyStore!
     private var runner: FakeCLIRunner!
     private var form: FakeStartForm!
@@ -113,9 +112,9 @@ final class StreamDeckAutomationTests: XCTestCase {
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         runner = FakeCLIRunner(stdout: Data(#"{"run_id":1,"coalesced":false,"daemon_running":true}"#.utf8))
         form = FakeStartForm()
-        keychain = FakeStreamDeckKeychain()
-        keys = StreamDeckKeyStore(defaults: defaults, keychain: keychain) { _ in }
-        try keys.turnOn()
+        keys = StreamDeckKeyStore(
+            defaults: defaults, keychain: FakeStreamDeckKeychain(), listener: FakeStreamDeckKeyListener()) { _ in }
+        keys.turnOn()
         mac = FakeMac()
         useQuickRun(over: runner)
         receiver = StreamDeckAnswerReceiver(keys: keys, environment: mac.environment)
@@ -298,7 +297,7 @@ final class StreamDeckAutomationTests: XCTestCase {
         let oldKey = try currentKey()
         keys.turnOff()
         try await assertRefused(try press(id, key: oldKey), .off, "off")
-        try keys.turnOn()
+        keys.turnOn()
         try await assertRefused(try press(id, key: oldKey), .otherKey, "off and on, the old key")
     }
 
@@ -378,26 +377,12 @@ final class StreamDeckAutomationTests: XCTestCase {
         mac.locked = false
         mac.beforeRead = { [keys] in keys?.turnOff() }
         try await assertRefused(try press(id), .off, "off during the read")
-        try keys.turnOn()
+        keys.turnOn()
         mac.beforeRead = { [keys] in
             keys?.turnOff()
-            do { try keys?.turnOn() } catch { XCTFail("\(error)") }
+            keys?.turnOn()
         }
         try await assertRefused(try press(id), .badMAC, "a new key during the read")
-    }
-
-    /// The owner pressed Always Allow, or the keychain is locked: each is a
-    /// refusal like any other.
-    func testAnOpenedOrUnreadableKeyStartsNothing() async throws {
-        let id = try await insert()
-        let signed = try press(id)
-        keychain.listError = .keychain(status: -25_308)
-        try await assertRefused(signed, .keyUnreadable, detail: "keychain(status: -25308)", "a locked keychain")
-        keychain.listError = nil
-        keychain.openToOthers(account: signed.key)
-        try await assertRefused(signed, .keyUnreadable, detail: "replaced", "an opened key")
-        try await assertRefused(signed, .otherKey, "the same message again")
-        try await assertStarted(try press(id), "under the new key")
     }
 
     /// A copy arrives while the first one is being read: one start, one refusal.

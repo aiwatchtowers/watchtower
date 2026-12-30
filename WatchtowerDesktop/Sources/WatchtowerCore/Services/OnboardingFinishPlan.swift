@@ -39,7 +39,12 @@ package enum OnboardingFinishPlan {
     /// runs every enabled pipeline itself. Returns whether it is up.
     @MainActor
     package static func bringUpDaemon(_ daemon: any DaemonControl) async -> Bool {
-        guard daemon.daemonIsRunning() else { return await daemon.startDetached() }
+        if !daemon.daemonIsRunning() {
+            if await daemon.startDetached() { return true }
+            // Refused because another process started one meanwhile: that one
+            // may predate what the steps wrote, so it is restarted below.
+            guard daemon.daemonIsRunning() else { return false }
+        }
         do {
             try await daemon.restartWaiting()
             return true

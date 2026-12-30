@@ -151,7 +151,7 @@ const dimmed = (label, t) => svg(title(label, t, '#9aa1ae'), DARK);
 // The words that stand on an option's key instead of its label, on Approve's, and on Allow's and Deny's. Amber is a key to press, as an option is.
 // `true`: one word in the middle of the key, as on a button.
 const STATE = {
-  allow: ['Allow on Mac', 'blue'], sending: ['Sending', 'grey'], sent: ['Sent', 'green'], closed: ['Already closed', 'grey'], failed: ['Not sent', 'red'],
+  sending: ['Sending', 'grey'], sent: ['Sent', 'green'], closed: ['Already closed', 'grey'], failed: ['Not sent', 'red'],
   approve: ['Approve', 'amber'], approved: ['Approved', 'green'], off: ['Turn on in Settings', 'blue'], open: ['Open on Mac', 'blue'],
   allowOnce: ['Allow', 'amber', true], deny: ['Deny', 'red', true], allowed: ['Allowed', 'green', true], denied: ['Denied', 'grey', true]
 };
@@ -244,9 +244,9 @@ function states(t) {
   const a = { name, st: '' };
   return [
     waits, auto(a, t), auto({ name, st: 'run' }, t), auto(a, t, 'Personal'), auto(a, t, 'Mobile app'), more(3), svg(''), svg(''),
-    word('Turn on in Settings', 'blue'), word('Allow on Mac', 'blue'), svg(title('Run? Press again', 0, INK), AMBER), word('Sending', 'grey'),
+    word('Turn on in Settings', 'blue'), svg(title('Run? Press again', 0, INK), AMBER), word('Sending', 'grey'),
     word('See Mac', 'blue'), word('Done', 'green'), word('Failed', 'red'), word('Not sent', 'red'),
-    ...Array.from({ length: 16 }, (_, i) => svg('')),
+    ...Array.from({ length: 17 }, () => svg('')),
   ];
 }
 Object.assign(module.exports, { states, logo, benches, others, plan, bench, auto, all, saver });

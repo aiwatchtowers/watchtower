@@ -53,12 +53,14 @@ struct ModuleNotSetUpView: View {
         }
     }
 
-    /// Why Try is absent or where it leads, and why the last press did not land.
+    /// Why Try is absent, where it leads or what else it does, and why the last press did not land.
     @ViewBuilder private var notes: some View {
         if store.presence(row.id) == .closedByOrganization {
             Label(Self.closedLine, systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
         } else if store.tryModule(row.id) == .connectFullSlack {
             Text(FeatureReadiness.line(.needsFullSlack)).font(.caption).foregroundStyle(.secondary)
+        } else if let note = store.tryNote(row.id) {
+            Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
         if let error = store.errors[row.id] {
             Text(error).font(.caption).foregroundStyle(.red)
@@ -112,6 +114,62 @@ struct ModuleRemoveButton: View {
             return ModuleRemovalQuestion(row: row, dependents: dependents, losesJiraComments: losesJiraComments)
         case .failed:
             return nil
+        }
+    }
+}
+
+/// Over what a tab still holds while its module is not set up or was removed
+/// (module surfaces spec C128, C131). Nothing for any other tab or state. An
+/// empty tab has the whole explanation instead (`TabEmptyState`).
+struct TabModuleRow: View {
+    let tab: SidebarDestination
+    let modules: ModuleStateStore?
+
+    var body: some View {
+        if let modules, let row = ModuleTable.row(tab: tab.rawValue) {
+            switch modules.presence(row.id) {
+            case .notSetUp, .closedByOrganization: card { ModuleNotSetUpView(row: row, store: modules, size: .compact) }
+            case .removed: card { ModuleRemovedView(row: row, store: modules, place: .tab) }
+            case .unknown, .gettingReady, .setUp: EmptyView()
+            }
+        }
+    }
+
+    private func card(@ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .padding(Spacing.medium)
+            .card()
+            .padding(Spacing.medium)
+    }
+}
+
+/// A removed module with Bring Back and the reason the last press did not
+/// land: a line in the module's own tab, its name and sentence in Settings.
+struct ModuleRemovedView: View {
+    enum Place { case tab, settings }
+
+    let row: ModuleRow
+    let store: ModuleStateStore
+    let place: Place
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                switch place {
+                case .tab:
+                    Text("You removed \(row.name).").font(.callout)
+                case .settings:
+                    Text(row.name)
+                    Text(row.sentence).font(.caption).foregroundStyle(.secondary)
+                }
+                if let error = store.errors[row.id] {
+                    Text(error).font(.caption).foregroundStyle(Tone.error)
+                }
+            }
+            Spacer(minLength: Spacing.regular)
+            Button("Bring Back") { Task { await store.bringBack(row.id) } }
+                .buttonStyle(.kitSecondary)
+                .controlSize(.small)
         }
     }
 }

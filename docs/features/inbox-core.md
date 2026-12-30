@@ -168,7 +168,7 @@ Each command's `ChangeTables` table is either one the feed reads (in `ChangeTabl
 
 Spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.3. The writers decide and store the result; the readers ("What the readers do with the result", below) only read it. The contract is INBOX-10 (`docs/inventory/inbox-pulse.md`).
 
-**Data** (migration 00277). `inbox_rules`: at most 20 rules (`inboxrules.MaxRules`), each `top` or `fold`, with four JSON lists, `senders`, `channels`, `projects` (`jira:KEY`, `linear:KEY`) and `kinds`; an empty list means "any", and a rule with all four empty is refused. `inbox_setup` is one row: `state`, the owner's `words`, a `revision` for compare-and-set, and the fresh start's fields. `inbox_items` holds the result, `rule_action` (`''`, `top`, `fold`) and `rule_key`, and `unlisted_messages`.
+**Data** (migration 00278). `inbox_rules`: at most 20 rules (`inboxrules.MaxRules`), each `top` or `fold`, with four JSON lists, `senders`, `channels`, `projects` (`jira:KEY`, `linear:KEY`) and `kinds`; an empty list means "any", and a rule with all four empty is refused. `inbox_setup` is one row: `state`, the owner's `words`, a `revision` for compare-and-set, and the fresh start's fields. `inbox_items` holds the result, `rule_action` (`''`, `top`, `fold`) and `rule_key`, and `unlisted_messages`.
 
 **Matching** is `inboxrules.Match(rules, item)` in `internal/inboxrules`, a pure package that imports nothing of Watchtower, so `internal/db` can call it inside its transactions.
 

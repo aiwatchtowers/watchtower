@@ -33,14 +33,25 @@ level: power
 kind: feature
 since: 0.33.0
 -->
-It sees the goal's sessions, including sub-sessions and finished ones, and can **stop**, **restart**, **start**, **close** and message them, and answer their questions. It touches only sessions under this goal, and it does not start a session handed to Watchman: hand it over from its own strip (see [Watchman](watchman.md#hand-a-session-to-watchman)). A line to an agent is typed into the session and sent when the session can take it. Taking the session back from Watchman before then drops the line, or leaves it typed but not sent if the take-back lands during the paste; taking the session back does not cancel a message to a session still under the goal. Such a message is not promised to arrive: it fails if the session is not running when its turn comes, or after 24 hours held, and it can end up typed in the prompt but not sent. The chat is not told: text left in the session's prompt was typed but not sent, while an empty prompt can still mean the line is waiting its turn. A restarted sub-session keeps its parent; one started without a target cannot be restarted, so ask for a new one.
+It sees the goal's sessions, including sub-sessions and finished ones, and can **stop**, **restart**, **start**, **close** and message them, and answer their questions. It touches only sessions under this goal, and it does not start a session handed to Watchman: hand it over from its own strip (see [Watchman](watchman.md#hand-a-session-to-watchman)). A line to an agent is typed into the session and sent when the session can take it. Taking the session back from Watchman before then drops the line, or leaves it typed but not sent if the take-back lands during the paste; taking the session back does not cancel a message to a session still under the goal. Such a message is not promised to arrive: it fails if the session is not running when its turn comes, or after 24 hours held, and it can end up typed in the prompt but not sent. The chat tells you when a line waits over a minute and why, when it did not go in, when it is typed without Return, and when a line that waited is delivered. A restarted sub-session keeps its parent; one started without a target cannot be restarted, so ask for a new one.
 
 **Close** never loses unmerged work: a branch or worktree with unmerged work stays, and so does the session's row until you close it again. A session with sub-sessions keeps its row until they are gone, and a close is refused while one of them is running or still starting.
 
 On the iPhone the chat needs the phone's grants. Messaging, stopping, closing a session and sending the agent a line need typing. Starting or restarting needs starting sessions and typing. Answering a question, and changing the goal or the instruction, need permissions. Without the grant that step is refused.
 
 ### Decisions in the chat
+<!-- learn
+id: watchman-view-live-log
+title: Follow the work in the goal chat
+text: After a hand-over the Watchman chat logs commands, task statuses and sessions that finish, fail or wait for you.
+area: development
+level: power
+kind: feature
+since: 0.37.1
+-->
 Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. Press **OK** and the line reads **✓ OK'd** at once. The line under the chat says what the agent is doing now.
+
+The chat also logs the work about once a minute: how many commands Watchman checked and what it refused, each task's status change, and each session that finished, failed or has waited for a few minutes.
 
 ### The side panel
 - **Goal**, with its target's link. Under it are two bars, and a press on either opens Progress. The first has one step per criterion: green met, red not met, grey open. The second has all tasks, coloured by stage, with the counts below: merged, in review, coding, needs you, waiting and planned.
