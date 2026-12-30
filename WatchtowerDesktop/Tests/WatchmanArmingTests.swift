@@ -1702,6 +1702,34 @@ final class WatchmanArmingTests: XCTestCase {
         await untilObserved { h.center.takeBackToast == nil }
         XCTAssertEqual(h.center.heldSessions, [])
     }
+
+    /// Armed, then reached: the tower stamps the goal and drops the arming rows in one transaction, so the button's
+    /// text comes from the goal. A press does what it does for any session nobody holds: the hand-over.
+    func testTheButtonReadsGoalReachedAfterTheArmingIsGone() async throws {
+        let h = try await held()
+        XCTAssertThrowsError(try control(h).inspect().find(button: Copy.stripReached))
+        try await h.pool.write { db in
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-10T16:05:00Z' WHERE target_id = ?", arguments: [h.target])
+            try db.execute(sql: "DELETE FROM watchman_arming")
+        }
+        await untilObserved { h.center.heldSessions?.isEmpty == true }
+        XCTAssertFalse(h.center.armedState(sessionID: h.session).isArmed)
+
+        h.center.readGoalSnapshot = { scope, _ in
+            WatchmanGoalSnapshot(scope: scope, sessionTarget: 9, goal: "Ship it", criteria: ["Tests pass"], revision: 3)
+        }
+        h.runner.reply("check", "", exitCode: 1, stderr: "error: opening database: locked")
+        let button = try control(h).inspect().find(button: Copy.stripReached)
+        try button.tap()
+        await untilObserved { h.center.armNotices[.session(h.session)] != nil }
+        XCTAssertEqual(h.center.armNotices[.session(h.session)], Copy.armFailed("error: opening database: locked"))
+
+        // The goal is open again (the owner edited it): the plain hand-over button.
+        try await h.pool.write { try $0.execute(sql: "UPDATE watchman_goals SET reached_at = NULL") }
+        await h.time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { h.center.reachedSessions.isEmpty }
+        XCTAssertNoThrow(try control(h).inspect().find(button: Copy.handTo))
+    }
 }
 
 /// How many instruction reads a test's reader served.

@@ -126,7 +126,8 @@ enum WatchmanPhoneText {
     }
 
     static func stage(_ item: WatchmanProgress.Item) -> String {
-        if item.blocked { return "waits" }
+        // Merged wins over blocked, as on the Mac.
+        if item.blocked, item.stage != .merged { return "waits" }
         switch item.stage {
         case .review: return "in review"
         case .code: return "coding"
@@ -135,9 +136,6 @@ enum WatchmanPhoneText {
         default: return item.stage.rawValue
         }
     }
-
-    /// "review 3": the review round the task came back from.
-    static func reviewRound(_ item: WatchmanProgress.Item) -> String { "review \(max(1, item.rounds.count))" }
 
     static func verdict(_ verdict: WatchmanSession.Verdict) -> String {
         switch verdict {

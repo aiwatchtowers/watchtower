@@ -223,27 +223,30 @@ final class WatchmanListBlockTests: XCTestCase {
 
     func testThePanelsBar() {
         let bar = WatchmanTasksBarModel(progress(items: true))
-        XCTAssertEqual(bar.parts.map(\.text), ["1 merged", "1 review 3", "1 coding"])
-        XCTAssertEqual(bar.parts.map(\.tone), [.green, .red, .purple])
+        XCTAssertEqual(bar.parts.map(\.text), ["1 merged", "2 coding"])
+        XCTAssertEqual(bar.parts.map(\.tone), [.green, .purple])
         XCTAssertEqual(bar.rest, 1)
         XCTAssertEqual(bar.percent, "25%")
-        XCTAssertEqual(bar.spoken, "1 of 4 tasks merged, 1 review 3, 1 coding")
+        XCTAssertEqual(bar.spoken, "1 of 4 tasks merged, 2 coding")
+        // The Mac's number: `WatchmanGoalProgress.percent`.
+        XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 1, tasks: 6)).percent, "17%")
         // Rounded towards the truth: some are merged, not all.
         XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 1, tasks: 300)).percent, "1%")
         XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 299, tasks: 300)).percent, "99%")
         XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 0, tasks: 0)).percent, "0%")
     }
 
-    /// A task sent back from review is in code again (the tower's stage): it is its round in red, never the blue coding.
-    func testATaskSentBackIsNamedByItsRound() {
+    /// A task sent back from review is in code again (the tower's stage), and the legend has only the mockup's words: it
+    /// is one of the coding ones. Its rounds are on its own screen.
+    func testATaskSentBackIsCoding() {
         let round = { (sentBack: Bool) in WatchmanProgress.Round(start: self.now, end: self.now, sentBack: sentBack) }
         let bar = WatchmanTasksBarModel(WatchmanProgress(met: 0, total: 1, merged: 0, tasks: 3, items: [
             .init(targetID: 1, title: "Guide", stage: .code),
             .init(targetID: 2, title: "Menu", stage: .review, rounds: [round(false)]),
             .init(targetID: 3, title: "Apply", stage: .code, rounds: [round(true), round(true), round(true)])
         ]))
-        XCTAssertEqual(bar.parts.map(\.text), ["1 review 3", "1 in review", "1 coding"])
-        XCTAssertEqual(bar.parts.map(\.tone), [.red, .blue, .purple])
+        XCTAssertEqual(bar.parts.map(\.text), ["1 in review", "2 coding"])
+        XCTAssertEqual(bar.parts.map(\.tone), [.blue, .purple])
     }
 
     /// The panel's legend (watchman-manager mockup): every task has a word, a planned one too.
@@ -266,7 +269,7 @@ final class WatchmanListBlockTests: XCTestCase {
         }
         let some = panel(progress(items: true))
         XCTAssertEqual(some.line, .tasks("1 of 4 tasks"))
-        XCTAssertEqual(some.spoken, "1 of 4 tasks merged, 1 review 3, 1 coding, Export settings")
+        XCTAssertEqual(some.spoken, "1 of 4 tasks merged, 2 coding, Export settings")
         let none = panel(.init(met: 0, total: 3, merged: 0, tasks: 0))
         XCTAssertEqual(none.line, .noTasks("No tasks under the goal yet"))
         XCTAssertEqual(none.spoken, "No tasks under the goal yet, Export settings")

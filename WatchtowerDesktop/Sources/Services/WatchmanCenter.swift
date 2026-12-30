@@ -210,20 +210,22 @@ final class WatchmanCenter {
     /// its workbench read for the new round.
     @ObservationIgnored private var profileGeneration = 0
 
-    /// `status`, `armings`: ones already read (a design shot draws the
+    /// `status`, `armings`, `reached`: ones already read (a design shot draws the
     /// controls on them); the app reads its own.
     init(
         runner: any CLIRunnerProtocol,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         clock: @escaping () -> Date = { Date() },
         status: WatchmanStatus? = nil,
-        armings: [Int64: WatchmanArmedState]? = nil
+        armings: [Int64: WatchmanArmedState]? = nil,
+        reached: Set<Int64> = []
     ) {
         self.runner = runner
         self.sleep = sleep
         self.clock = clock
         now = clock()
         self.armings = armings
+        reachedSessions = reached
         lastStatus = status
         daemon = status?.daemon ?? .unknown
         if let status { remember(status) }
@@ -1445,14 +1447,12 @@ final class WatchmanCenter {
             }
             let reachedMoved = reached != reachedSessions
             if reachedMoved { reachedSessions = reached }
-            guard read != armings else {
-                if reachedMoved { armingChanged?() }
-                return
-            }
-            let first = armings == nil
-            armings = read
-            armingChanged?()
-            if !first { Task { await load() } }
+            let before = armings
+            if read != before { armings = read }
+            // A merged task or a met criterion moves only the button's count: the panes and the status stay as they are.
+            let isMoved = before?.mapValues(\.withoutCounts) != read.mapValues(\.withoutCounts)
+            if isMoved || reachedMoved { armingChanged?() }
+            if isMoved, before != nil { Task { await load() } }
         } catch {
             // Once per outage: the next read is a second away.
             if !armingReadFailed { NSLog("WatchmanCenter: could not read the arming: %@", error.localizedDescription) }

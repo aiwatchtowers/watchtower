@@ -206,16 +206,26 @@ struct WatchmanArmControl: View {
 
     private var isCompact: Bool { style == .stripCompact }
 
+    /// The session's goal is reached. The tower drops the arming rows as it stamps the goal, so the strip says it
+    /// from the goal.
+    private var isReached: Bool {
+        guard case let .session(id) = scope else { return false }
+        return center.reachedSessions.contains(id)
+    }
+
+    /// The hand-over, also when it reads `Watchman · goal reached`.
     private var stripHandButton: some View {
-        Button(action: handOver) {
+        let text = isReached ? Copy.stripReached : Copy.handTo
+        let fullWidth = isReached ? StripButton.doubleWidth : StripButton.width
+        return Button(action: handOver) {
             HStack(spacing: Spacing.small) {
                 stripIcon
-                if !isCompact { Text(Copy.handTo) }
+                if !isCompact { Text(text) }
             }
         }
-        .buttonStyle(.kitStrip(width: isCompact ? StripButton.iconWidth : StripButton.width))
-        .accessibilityLabel(Copy.handTo)
-        .help(Copy.handHelp)
+        .buttonStyle(.kitStrip(width: isCompact ? StripButton.iconWidth : fullWidth, tint: isReached ? Self.armedTone(text) : nil))
+        .accessibilityLabel(text)
+        .help(isReached ? "\(text)\n\(Copy.handHelp)" : Copy.handHelp)
         .disabled(busy)
     }
 

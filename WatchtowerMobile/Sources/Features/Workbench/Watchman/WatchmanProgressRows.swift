@@ -62,14 +62,19 @@ struct WatchmanProgressRows: Equatable {
     private static func task(_ item: WatchmanProgress.Item, number: Int, now: Date) -> WatchmanProgressRow {
         let mark = WatchmanMark.symbol(item)
         let stage = WatchmanPhoneText.stage(item)
-        let line = item.line.flatMap {
-            WatchmanGoalProgress.lineNote(state: $0.state, reason: $0.reason, queuedAt: $0.queuedAt, at: now)
-        }
         return WatchmanProgressRow(
             symbol: mark.0, tone: mark.1, title: "\(number) · \(item.title)",
             meta: item.sessionID == 0 ? stage : "\(stage) · #\(item.sessionID)",
-            note: line ?? WatchmanGoalProgress.runNote(doing: item.now, since: item.nowSince, longCall: item.longCall, at: now),
-            route: .item(item.targetID))
+            note: note(item, now: now), route: .item(item.targetID))
+    }
+
+    /// Nothing on a merged task. A blocked one says only what holds it on the Mac, and the phone gets no such reason.
+    private static func note(_ item: WatchmanProgress.Item, now: Date) -> String? {
+        guard item.stage != .merged, !item.blocked else { return nil }
+        let line = item.line.flatMap {
+            WatchmanGoalProgress.lineNote(state: $0.state, reason: $0.reason, queuedAt: $0.queuedAt, at: now)
+        }
+        return line ?? WatchmanGoalProgress.runNote(doing: item.now, since: item.nowSince, longCall: item.longCall, at: now)
     }
 
     private static func criterion(_ criterion: WatchmanSession.Criterion, in progress: WatchmanProgress) -> WatchmanProgressRow {

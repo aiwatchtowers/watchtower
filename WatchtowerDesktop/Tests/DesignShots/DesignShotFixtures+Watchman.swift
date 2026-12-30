@@ -107,7 +107,7 @@ enum WatchmanShotFixtures {
             case .stripUnarmed: WatchmanArmingShotFixture.strip(armed: false)
             case .stripArmedDouble: WatchmanArmingShotFixture.strip(armed: true, goal: .init(met: 1, total: 3, merged: 7, tasks: 10))
             case .stripReached:
-                WatchmanArmingShotFixture.strip(armed: true, goal: .init(met: 3, total: 3, merged: 10, tasks: 10, isReached: true))
+                WatchmanArmingShotFixture.strip(armed: false, goal: .init(met: 3, total: 3, merged: 10, tasks: 10, isReached: true))
             case .armFirstTime: ArmSheetShot()
             case .trayMenu: TrayMenuShot()
             case .targetPanelArmed: WatchmanArmingShotFixture.targetPanel(armed: true)
@@ -438,10 +438,12 @@ enum WatchmanArmingShotFixture {
 
     /// A center that holds the status and answers each reread with it.
     /// With `armings` the sessions stand as they say, six hours in.
-    private static func center(_ json: String, armings: [Int64: WatchmanArmedState]? = nil) -> WatchmanCenter {
+    private static func center(
+        _ json: String, armings: [Int64: WatchmanArmedState]? = nil, reached: Set<Int64> = []
+    ) -> WatchmanCenter {
         let now = (armings?.values.compactMap(\.since).first ?? Date()).addingTimeInterval(6 * 3600)
         let center = WatchmanCenter(runner: FakeCLIRunner(stdout: Data(json.utf8)), clock: { now },
-                                    status: WatchmanStatusFixtures.status(json), armings: armings)
+                                    status: WatchmanStatusFixtures.status(json), armings: armings, reached: reached)
         kept.append(center)
         return center
     }
@@ -480,11 +482,12 @@ enum WatchmanArmingShotFixture {
             if goal != nil { vm.gitStatus[project.id] = WorkbenchGitStatus(branch: "fix/login", dirty: true, changes: 3) }
             let armings = goal.map { goal in
                 let since = AutomationDates.parse("2026-11-17T01:40:00Z")
-                return [session.id: WatchmanArmedState(arming: .direct(since: since), ownRow: true, goal: goal)]
+                // Once the goal is reached the arming rows are gone.
+                return armed ? [session.id: WatchmanArmedState(arming: .direct(since: since), ownRow: true, goal: goal)] : [:]
             }
             vm.watchman = center(statusJSON(armed: armed, scope: .session, id: session.id, sessions: [session.id],
                                             instructions: instructions, workbenches: rows),
-                                 armings: armings)
+                                 armings: armings, reached: goal?.isReached == true ? [session.id] : [])
             kept.append(vm)
             return AnyView(VStack(spacing: 0) {
                 WorkbenchSessionStrip(vm: vm, project: project,

@@ -16,6 +16,13 @@ public enum WatchmanGoalProgress {
         return "All tasks merged · " + (rewrites == 1 ? "1 criterion needs a rewrite" : "\(rewrites) criteria need a rewrite")
     }
 
+    /// "17%", rounded: the share of merged tasks. 0% and 100% only when none or every one is.
+    public static func percent(_ merged: Int, of total: Int) -> String {
+        guard total > 0, merged > 0 else { return "0%" }
+        guard merged < total else { return "100%" }
+        return "\(min(99, max(1, Int((Double(merged) / Double(total) * 100).rounded()))))%"
+    }
+
     /// "#88 Export pipeline · 22 tasks": a group its sessions work on under another target.
     public static func elsewhere(target: Int64, title: String, tasks: Int) -> String {
         "#\(target) \(title) · \(tasks == 1 ? "1 task" : "\(tasks) tasks")"
@@ -56,7 +63,7 @@ public enum WatchmanGoalProgress {
         switch reason {
         case "agent_busy": "the agent is busy"
         case "needs_approval", "held_dialog": "the agent asks for a permission"
-        case "prompt_has_text": "the session's input holds unsent text"
+        case "prompt_has_text": "the session’s input holds unsent text"
         default: nil
         }
     }
@@ -68,9 +75,9 @@ public enum WatchmanGoalProgress {
         case "not_running": "the session is not running"
         case "not_found", "not_a_peer": "the session is closed"
         case "left_goal: the session left this goal": "the session left this goal"
-        case "prompt_not_cleared": "the session's input held unsent text"
+        case "prompt_not_cleared": "the session’s input held unsent text"
         case "expired": "the session could not take it in time"
-        case "folder_gone": "the session's folder is gone"
+        case "folder_gone": "the session’s folder is gone"
         case "too_large": "the line is too long"
         default: "the session cannot take typed lines"
         }

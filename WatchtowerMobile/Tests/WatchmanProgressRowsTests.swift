@@ -103,6 +103,35 @@ final class WatchmanProgressRowsTests: XCTestCase {
         XCTAssertEqual(rows.criteria.map(\.route), (1...5).map { .criterion($0) })
     }
 
+    /// A line of a merged task is history, and so is its run: nothing about them is true any more.
+    func testAMergedTaskHasNoSecondLine() {
+        for state in ["queued", "failed"] {
+            let line = WatchmanProgress.Line(messageID: 1, sessionID: 13, state: state, reason: "agent_busy", queuedAt: ago(11))
+            let row = rows(.init(met: 0, total: 3, merged: 1, tasks: 1, items: [
+                .init(targetID: 201, title: "Settings", stage: .merged, now: "Running tests", sessionID: 13, line: line, nowSince: ago(14))
+            ])).tasks.first
+            XCTAssertEqual(texts(row), ["1 · Settings", "merged · #13", nil], state)
+        }
+    }
+
+    /// The Mac's rule: a held row says what holds it, never a line or a run; the tower does not send that reason here.
+    func testABlockedTaskSaysNothingOfItsLine() {
+        let line = WatchmanProgress.Line(messageID: 1, sessionID: 13, state: "queued", reason: "agent_busy", queuedAt: ago(11))
+        let row = rows(.init(met: 0, total: 3, merged: 0, tasks: 1, items: [
+            .init(targetID: 201, title: "Guide", stage: .code, blocked: true, now: "Running tests", sessionID: 13, line: line, nowSince: ago(14))
+        ])).tasks.first
+        XCTAssertEqual(texts(row), ["1 · Guide", "waits · #13", nil])
+    }
+
+    /// Merged wins over a stale blocked flag, in the words as in the mark.
+    func testAMergedTaskThatIsAlsoBlockedReadsMerged() {
+        let row = rows(.init(met: 0, total: 3, merged: 1, tasks: 1, items: [
+            .init(targetID: 201, title: "Guide", stage: .merged, blocked: true)
+        ])).tasks.first
+        XCTAssertEqual(texts(row), ["1 · Guide", "merged", nil])
+        XCTAssertEqual(row?.tone, .green)
+    }
+
     /// What VoiceOver reads for a row.
     func testARowIsSpokenWhole() {
         let row = rows(.init(met: 0, total: 1, merged: 0, tasks: 1, items: [

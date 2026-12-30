@@ -21,6 +21,17 @@ final class WatchmanGoalProgressTests: XCTestCase {
         XCTAssertNil(line(rewrites: 0), "nothing to rewrite")
     }
 
+    /// One rounding for both devices; 0% and 100% only when none or every task is merged.
+    func testThePercentOfMergedTasks() {
+        XCTAssertEqual(Progress.percent(1, of: 6), "17%", "rounded, not cut")
+        XCTAssertEqual(Progress.percent(2, of: 3), "67%")
+        XCTAssertEqual(Progress.percent(0, of: 3), "0%")
+        XCTAssertEqual(Progress.percent(3, of: 3), "100%")
+        XCTAssertEqual(Progress.percent(0, of: 0), "0%")
+        XCTAssertEqual(Progress.percent(1, of: 300), "1%")
+        XCTAssertEqual(Progress.percent(299, of: 300), "99%")
+    }
+
     func testAGroupElsewhereSaysItsTasks() {
         XCTAssertEqual(Progress.elsewhere(target: 88, title: "Export pipeline", tasks: 22), "#88 Export pipeline · 22 tasks")
         XCTAssertEqual(Progress.elsewhere(target: 88, title: "Export pipeline", tasks: 1), "#88 Export pipeline · 1 task")
@@ -46,7 +57,7 @@ final class WatchmanGoalProgressTests: XCTestCase {
         XCTAssertEqual(note("queued", "agent_busy"), "Watchman’s line waits 11 min: the agent is busy")
         XCTAssertEqual(note("delivering", "needs_approval"), "Watchman’s line waits 11 min: the agent asks for a permission")
         XCTAssertEqual(note("queued", "held_dialog", 70), "Watchman’s line waits 1 h 10 min: the agent asks for a permission")
-        XCTAssertEqual(note("queued", "prompt_has_text"), "Watchman’s line waits 11 min: the session's input holds unsent text")
+        XCTAssertEqual(note("queued", "prompt_has_text"), "Watchman’s line waits 11 min: the session’s input holds unsent text")
         XCTAssertEqual(note("queued", "", 5), "Watchman’s line waits 5 min")
         XCTAssertNil(note("queued", "agent_busy", 4.9))
         XCTAssertNil(note("delivered"))
@@ -54,6 +65,8 @@ final class WatchmanGoalProgressTests: XCTestCase {
         XCTAssertEqual(note("failed", "not_a_peer"), "Watchman’s line was not delivered: the session is closed")
         XCTAssertEqual(note("failed", "not_running"), "Watchman’s line was not delivered: the session is not running")
         XCTAssertEqual(note("failed", "expired"), "Watchman’s line was not delivered: the session could not take it in time")
+        XCTAssertEqual(note("failed", "prompt_not_cleared"), "Watchman’s line was not delivered: the session’s input held unsent text")
+        XCTAssertEqual(note("failed", "folder_gone"), "Watchman’s line was not delivered: the session’s folder is gone")
         XCTAssertEqual(note("failed", "from_a_newer_tower"), "Watchman’s line was not delivered: the session cannot take typed lines")
         // It may have gone in.
         for reason in ["delivery_unknown", "unknown_after_restart"] {

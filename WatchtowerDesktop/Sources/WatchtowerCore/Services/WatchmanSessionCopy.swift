@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerInterface
 
 /// The words of a session's Watchman view (spec 2026-12-09-watchman-mode §4,
 /// D6/D7/D12): the side panel, its drill-ins, Progress and the goal-reached
@@ -22,12 +23,8 @@ package enum WatchmanSessionCopy {
     package static func criteriaCount(met: Int, total: Int) -> String { "\(met) of \(total) criteria" }
     package static func tasksCount(merged: Int, total: Int) -> String { "\(merged) of \(total) tasks" }
 
-    /// The share of merged tasks; 0% and 100% only when none or every one is.
-    package static func percent(_ merged: Int, of total: Int) -> String {
-        guard total > 0, merged > 0 else { return "0%" }
-        guard merged < total else { return "100%" }
-        return "\(min(99, max(1, Int((Double(merged) / Double(total) * 100).rounded()))))%"
-    }
+    /// The share of merged tasks, the phone's number.
+    package static func percent(_ merged: Int, of total: Int) -> String { WatchmanGoalProgress.percent(merged, of: total) }
 
     /// A stage in the legend and on a row's chip.
     package static func stageLabel(_ stage: WatchmanPanelStage) -> String {
@@ -305,7 +302,7 @@ package enum WatchmanSessionCopy {
     /// "7/10 tasks merged · 2 running · 3 rounds today · 4 decisions", with the corrections when there are some.
     package static func counters(_ progress: WatchmanProgress) -> String {
         var parts = [
-            "\(progress.merged)/\(progress.tasks) tasks merged",
+            progress.tasks > 0 ? "\(progress.merged)/\(progress.tasks) tasks merged" : WatchmanGoalProgress.noTasks,
             "\(progress.running) running",
             plural(progress.roundsToday, "round") + " today",
             plural(progress.decisions, "decision")

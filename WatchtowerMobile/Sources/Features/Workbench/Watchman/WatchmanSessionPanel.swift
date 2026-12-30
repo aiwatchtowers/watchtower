@@ -163,44 +163,22 @@ struct WatchmanTasksBarModel: Equatable {
     init(_ progress: WatchmanProgress) {
         merged = progress.merged
         total = progress.tasks
-        var parts: [Part] = []
-        if progress.merged > 0 { parts.append(Part(text: "\(progress.merged) merged", tone: .green, count: progress.merged)) }
-        let moving = progress.items.filter { !$0.blocked && [.review, .code, .plan].contains($0.stage) }
-        // A task sent back from review is coded again (the tower's stage), and is named by the round that sent it back.
-        let isSentBack = { (item: WatchmanProgress.Item) in item.rounds.last?.sentBack == true }
-        let inReview = moving.filter { $0.stage == .review || isSentBack($0) }.sorted { $0.rounds.count > $1.rounds.count }
-        // Reviews first, the furthest round first; each stage and round is one part, as the legend names it.
-        let others = [WatchmanProgress.Stage.code, .plan].flatMap { stage in moving.filter { $0.stage == stage && !isSentBack($0) } }
-        for item in inReview + others {
-            let part = isSentBack(item)
-                ? Part(text: WatchmanPhoneText.reviewRound(item), tone: .red, count: 1)
-                : Part(text: WatchmanPhoneText.stage(item), tone: Self.tone(item.stage), count: 1)
-            let same = parts.firstIndex { $0.text == part.text && $0.tone == part.tone }
-            if let same {
-                parts[same] = Part(text: part.text, tone: part.tone, count: parts[same].count + 1)
-            } else {
-                parts.append(part)
-            }
+        // One part per stage, as the mockup's legend names them. A task sent back from review is coded again, so it is
+        // one of the coding ones.
+        let moving: [(stage: WatchmanProgress.Stage, word: String, tone: PhoneTone)] = [
+            (.review, "in review", .blue), (.code, "coding", .purple), (.plan, "planned", .gray)
+        ]
+        let counts = [("merged", PhoneTone.green, progress.merged)] + moving.map { part in
+            (part.word, part.tone, progress.items.count { !$0.blocked && $0.stage == part.stage })
         }
-        self.parts = parts.map { $0.tone == .green ? $0 : Part(text: "\($0.count) \($0.text)", tone: $0.tone, count: $0.count) }
+        parts = counts.filter { $0.2 > 0 }.map { Part(text: "\($0.2) \($0.0)", tone: $0.1, count: $0.2) }
         rest = max(0, progress.tasks - parts.reduce(0) { $0 + $1.count })
     }
 
-    private static func tone(_ stage: WatchmanProgress.Stage) -> PhoneTone {
-        switch stage {
-        case .review: .blue
-        case .code: .purple
-        default: .gray
-        }
-    }
+    /// The Mac's number.
+    var percent: String { WatchmanGoalProgress.percent(merged, of: total) }
 
-    /// 0% only while none is merged, 100% only when all are.
-    var percent: String {
-        guard total > 0, merged > 0 else { return "0%" }
-        return merged >= total ? "100%" : "\(min(99, max(1, merged * 100 / total)))%"
-    }
-
-    /// The bar's value: "1 of 4 tasks merged, 1 review 3, 1 coding".
+    /// The bar's value: "1 of 4 tasks merged, 1 in review, 1 coding".
     var spoken: String {
         ([WatchmanPhoneText.tasksValue(merged: merged, total: total)] + parts.filter { $0.tone != .green }.map(\.text))
             .joined(separator: ", ")
@@ -221,11 +199,7 @@ private struct WatchmanTasksBar: View {
                     WatchmanProgressLink()
                 }
                 VStack(alignment: .leading, spacing: Spacing.small) {
-                    HStack(spacing: Spacing.cozy) { legend }
-                    WatchmanProgressLink().frame(maxWidth: .infinity, alignment: .trailing)
-                }
-                VStack(alignment: .leading, spacing: Spacing.small) {
-                    legend
+                    FlowRow(spacing: Spacing.cozy) { legend }
                     WatchmanProgressLink().frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }

@@ -105,6 +105,12 @@ package struct WatchmanArmedState: Equatable, Sendable {
 
     package var isArmed: Bool { arming != .none }
 
+    /// Who has the session and whether its goal stands, without how far the goal is.
+    package var withoutCounts: Self {
+        Self(arming: arming, ownRow: ownRow, targets: targets, through: through,
+             goal: goal.map { Progress(met: 0, total: 0, isReached: $0.isReached) }, isFinished: isFinished)
+    }
+
     package var since: Date? {
         switch arming {
         case .none: nil

@@ -1,3 +1,4 @@
+import WatchtowerInterface
 import XCTest
 @testable import WatchtowerCore
 
@@ -154,5 +155,21 @@ final class WatchmanPanelPlanTests: XCTestCase {
         XCTAssertEqual(WatchmanSessionCopy.counters(plain), "7/10 tasks merged · 2 running · 3 rounds today · 4 decisions")
         XCTAssertEqual(WatchmanSessionCopy.doneWhenCount(plain), "Done when: 1 of 3")
         XCTAssertTrue(WatchmanSessionCopy.counters(try progress(corrections: 1)).hasSuffix(" · 4 decisions · 1 correction"))
+    }
+
+    /// No "0/0": the panel's and the phone's words.
+    func testCountersWithoutTasks() throws {
+        let progress = try JSONDecoder().decode(WatchmanProgress.self, from: Data("""
+            {"target_id":7,"met":0,"total":3,"merged":0,"tasks":0,"running":1,"rounds_today":0,"decisions":2,
+            "corrections":0,"items":[],"timeline":[]}
+            """.utf8))
+        XCTAssertEqual(WatchmanSessionCopy.counters(progress), "No tasks under the goal yet · 1 running · 0 rounds today · 2 decisions")
+    }
+
+    /// The phone's number (`WatchmanGoalProgress.percent`).
+    func testThePercentIsThePhonesNumber() {
+        for (merged, tasks) in [(1, 6), (2, 3), (0, 3), (3, 3), (0, 0)] {
+            XCTAssertEqual(WatchmanSessionCopy.percent(merged, of: tasks), WatchmanGoalProgress.percent(merged, of: tasks))
+        }
     }
 }
