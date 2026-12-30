@@ -164,10 +164,15 @@ func watchmanSessionArmingPrunedSQL() string {
 				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))
 				    OR (` + helperMergeOwedSQL + `))))
 		 AND watchman_arming.ref_id NOT IN (` + coversWorkSQL() + `)
-		 AND NOT ` + heldThroughMarkSQL(helperMergeHoldsSQL, "watchman_arming.ref_id") + `
+		 AND NOT ` + heldThroughMarkSQL(helperMergeHoldsSQL, "watchman_arming.ref_id") + wmArmingPrunedTail
+}
+
+// wmArmingPrunedTail is the end of watchmanSessionArmingPrunedSQL: no close is
+// due. Its own declaration, as it alone reads a session being deleted on
+// purpose (TestProj17_DeletingRowsLeaveEveryList names it).
+var wmArmingPrunedTail = `
 		 AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts JOIN targets ON targets.id = ts.target_id
 				WHERE ts.id = watchman_arming.ref_id AND ` + watchmanCloseDueSQL + `)`
-}
 
 // PruneWatchmanArming removes arming rows nothing can be decided for any
 // more: a session row upkeep may drop (watchmanSessionArmingPrunedSQL) and
