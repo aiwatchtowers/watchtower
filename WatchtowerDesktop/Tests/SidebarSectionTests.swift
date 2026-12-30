@@ -703,4 +703,25 @@ final class SidebarSectionTests: XCTestCase {
             try menu.texts(),
             ["Home", "Inbox", "Targets", "Workbench", "Automations", "Meetings", "HIDDEN · 5"])
     }
+
+    /// The menu's room in the smallest window: 600 pt less the row above and
+    /// the status bar below. The part above Chats scrolls, so Chats, the tools
+    /// and the next meeting stay on screen, also with a reason under a module.
+    @MainActor
+    func testMenuFitsTheSmallestWindow() async throws {
+        let menu = try menu(removed: [.workbench, .people], hidden: ["statistics"], isListOpen: true) { db in
+            try db.execute(sql: """
+                CREATE TRIGGER no_more BEFORE UPDATE ON module_state
+                BEGIN SELECT RAISE(ABORT, 'The database is busy with a long write of another process'); END
+                """)
+        }
+        for id in [ModuleID.workbench, .people] { _ = await menu.app.modules.bringBack(id) }
+        @Bindable var state = menu.app
+        let sidebar = SidebarView(selection: $state.selectedDestination, defaults: menu.defaults)
+            .environment(menu.app).frame(width: 180)
+        let room: CGFloat = 600 - 27 - 25
+        let controller = NSHostingController(rootView: sidebar)
+        XCTAssertGreaterThan(NSHostingView(rootView: sidebar).fittingSize.height, room, "more than fits")
+        XCTAssertEqual(controller.sizeThatFits(in: CGSize(width: 180, height: room)).height, room)
+    }
 }
