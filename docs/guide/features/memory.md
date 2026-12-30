@@ -83,7 +83,7 @@ requires: feature:memory
 
 ## When it's empty or wrong
 
-- **The tab says "Nothing remembered yet".** Memory is off (use **Turn on**, or **Try** if you never used it), or it has not run yet. Check `watchtower memory status`. With "Waiting for history to load" it waits for a running history backfill (at most a day), and a person needs about 20 recent messages to get a page.
+- **The tab says "Nothing remembered yet".** Memory is off (use **Turn on**), or it has not run yet. A tab you never used shows **Try** instead. Check `watchtower memory status`. With "Waiting for history to load" it waits for a running history backfill (at most a day), and a person needs about 20 recent messages to get a page.
 - **A belief shows "Dispute pending".** The memory marked it unsettled: it keeps flip-flopping or new evidence contradicts something you said. The Memory tab badge counts these marks; nothing else brings them to you. Settle it by editing the page, or pin the right fact with `remember this:` in a target or track chat (see the Chats source).
 - **A note looks wrong.** Open its sources through the links; edit the page if needed. Treat memory as notes the assistant built, possibly out of date, not as your own words.
 - **A switch seems to do nothing.** Reflection, belief revisions and `remember this:` need the Semantic tier. The Day Plan surface needs Targets & Tracks mirrors.
