@@ -65,6 +65,8 @@ final class InboxSetupViewModel {
     private(set) var changedLine: String?
     private(set) var unsavedLine: String?
     private(set) var isSaving = false
+    /// `stop()` was called: the words go nowhere from here on.
+    private(set) var isStopped = false
     private var list: ShownList?
     /// true Important, false Not really. A mark on a guess that is not offered
     /// now stays, unseen, and goes with the next draft: Go answers for it.
@@ -74,7 +76,6 @@ final class InboxSetupViewModel {
     @ObservationIgnored private let draft: any InboxSetupDrafting
     @ObservationIgnored private let store: any InboxSetupWordsStore
     @ObservationIgnored private let clock: any Clock<Duration>
-    @ObservationIgnored private var isStopped = false
 
     // The setup as last read.
     @ObservationIgnored private var savedWords = ""

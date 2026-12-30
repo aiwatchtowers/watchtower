@@ -1,0 +1,352 @@
+import AppKit
+import SwiftUI
+import ViewInspector
+import WatchtowerCore
+import WatchtowerInterface
+import WatchtowerTestSupport
+import XCTest
+import GRDB
+@testable import WatchtowerDesktop
+
+/// The first setup's screens in the Inbox tab (spec
+/// 2026-12-30-inbox-setup-mac): what stands above them, what each offers, and
+/// what the tab does around them.
+@MainActor
+final class InboxSetupViewTests: XCTestCase {
+    private typealias Sample = InboxSetupSample
+
+    private static let cleared: Int64 = 1_763_290_000
+    private static let suite = "InboxSetupViewTests"
+    private var pool: DatabasePool!
+    private var path = ""
+
+    override func setUpWithError() throws {
+        (pool, path) = try TestDatabase.createPool()
+    }
+
+    override func tearDown() {
+        UserDefaults.standard.removeObject(forKey: InboxFreshStartClosed.key(dbPath: pool.path))
+        UserDefaults().removePersistentDomain(forName: Self.suite)
+        pool = nil
+        TestDatabase.cleanup(path: path)
+    }
+
+    // MARK: - Above the setup
+
+    /// APPROVAL-01: on every screen, above everything else on it.
+    func testApprovalsAreAboveTheSetup() async throws {
+        for screen in Sample.Screen.allCases {
+            let model = try await Sample.on(screen).model
+            for (count, line) in [(1, "1 approval waits for you"), (3, "3 approvals wait for you")] {
+                var opened = 0
+                var sut = InboxSetupView(model: model, place: .first, approvals: count)
+                sut.onOpenApprovals = { opened += 1 }
+                XCTAssertEqual(try texts(sut).first, line, "\(screen)")
+                try sut.inspect().find(button: "Open").tap()
+                XCTAssertEqual(opened, 1, "\(screen)")
+            }
+            let none = try texts(InboxSetupView(model: model, place: .first))
+            XCTAssertFalse(none.contains { $0.contains("approval") }, "\(screen)")
+        }
+    }
+
+    func testOpenShowsNeedsApproval() async throws {
+        let vm = try await strip(feed("new", approvals: 1))
+        var leaves = 0
+        var sut = tab(vm, try await Sample.on(.words).model, showsSetup: true)
+        sut.onShowInbox = { leaves += 1 }
+        XCTAssertNoThrow(try sut.inspect().find(text: "1 approval waits for you"))
+        try sut.inspect().find(button: "Open").tap()
+        XCTAssertEqual(vm.listFilter, .needsApproval)
+        XCTAssertEqual(leaves, 1)
+    }
+
+    func testFeedFailureKeepsTheWords() async throws {
+        let vm = try await strip(feed("new"))
+        let sample = try await Sample.on(.words)
+        try XCTUnwrap(vm.feedLoader).showForShots(
+            .ready(stale: Date()), failure: TowerFailure(kind: .down, sentence: Sample.down), reconnectingLine: false)
+        let shown = try texts(tab(vm, sample.model, showsSetup: true))
+        let failure = try XCTUnwrap(shown.firstIndex { $0.contains(Sample.down) })
+        let question = try XCTUnwrap(shown.firstIndex(of: InboxSetupView.question))
+        XCTAssertLessThan(failure, question)
+        XCTAssertEqual(sample.model.words, Sample.words)
+        XCTAssertEqual(sample.model.screen, .words)
+    }
+
+    // MARK: - Which screen
+
+    func testSetUpElsewhereKeepsTheWords() async throws {
+        let app = AppState.isolated()
+        let sample = try await Sample.on(.words)
+        try await wait { sample.clock.hasSleeper(at: .milliseconds(500)) }
+        sample.clock.advance(by: .milliseconds(500))
+        try await wait { sample.store.row != .none }
+        app.inboxSetup.attach(sample.model)
+        app.openInboxByItself()
+        let vm = try await strip(feed("new"))
+        XCTAssertTrue(app.inboxSetup.showsSetup(vm.towerFeed))
+
+        sample.tower.setup.state = "rules"
+        vm.receiveTowerFeed(try feed("rules"))
+        XCTAssertFalse(app.inboxSetup.showsSetup(vm.towerFeed), "the usual Inbox")
+        await sample.model.load()
+        let sut = tab(vm, sample.model, showsSetup: app.inboxSetup.showsSetup(vm.towerFeed))
+        XCTAssertThrowsError(try sut.inspect().find(InboxSetupView.self))
+        XCTAssertThrowsError(try sut.inspect().find(text: InboxSetupLine.notSetUp))
+        XCTAssertEqual(sample.model.words, Sample.words)
+        XCTAssertEqual(sample.store.row, .kept(InboxSetupKept(words: Sample.words, important: [], notReally: [])))
+    }
+
+    func testNotSetUpLineOnlyWhileNew() async throws {
+        for (state, isShown) in [("new", true), ("rules", false), ("skipped", false)] {
+            var presses = 0
+            var sut = tab(try await strip(feed(state)), try await Sample.on(.words).model)
+            sut.onSetUp = { presses += 1 }
+            XCTAssertEqual(try texts(sut).contains(InboxSetupLine.notSetUp), isShown, state)
+            guard isShown else { continue }
+            try sut.inspect().find(button: "Set Up").tap()
+            XCTAssertEqual(presses, 1)
+        }
+        // Saved a moment ago: the feed has not heard yet.
+        let saved = Sample(state: "rules")
+        await saved.model.load()
+        let sut = tab(try await strip(feed("new")), saved.model)
+        XCTAssertThrowsError(try sut.inspect().find(text: InboxSetupLine.notSetUp))
+    }
+
+    func testDefaultsDrawTodaysInbox() async throws {
+        let vm = try await strip(feed("new", freshStart: "done"))
+        let sut = ActionStripActionsView(
+            vm: vm, cheatSheetRows: [], feature: .on(lastCheck: nil), isEnabling: false, featureError: nil,
+            onEnable: {}, onOpenSettings: {}, onOpen: { _ in })
+        XCTAssertThrowsError(try sut.inspect().find(InboxSetupView.self))
+        XCTAssertThrowsError(try sut.inspect().find(InboxSetupLine.self))
+        XCTAssertThrowsError(try sut.inspect().find(InboxFreshStartLine.self))
+        XCTAssertNoThrow(try sut.inspect().find(viewWithAccessibilityIdentifier: InboxCardPane<EmptyView>.identifier))
+    }
+
+    // MARK: - The clearing
+
+    func testClearingLineClosesPerDatabase() async throws {
+        let model = try await Sample.on(.words).model
+        let vm = try await strip(feed("rules", freshStart: "done"))
+        try tab(vm, model).inspect().find(InboxFreshStartLine.self).find(ViewType.Button.self).tap()
+        XCTAssertEqual(InboxFreshStartClosed.at(dbPath: pool.path), Self.cleared)
+        XCTAssertThrowsError(try tab(vm, model).inspect().find(InboxFreshStartLine.self))
+
+        let later = try await strip(feed("rules", freshStart: "done", at: Self.cleared + 1))
+        XCTAssertNoThrow(try tab(later, model).inspect().find(InboxFreshStartLine.self), "a later clearing")
+
+        let (other, otherPath) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: otherPath) }
+        let elsewhere = try await strip(feed("rules", freshStart: "done"), pool: other)
+        XCTAssertNoThrow(try tab(elsewhere, model).inspect().find(InboxFreshStartLine.self), "another database")
+    }
+
+    func testPendingClearingHasNoCloseButton() async throws {
+        let model = try await Sample.on(.words).model
+        let vm = try await strip(feed("rules", freshStart: "pending", error: "the disk is full"))
+        let line = try tab(vm, model).inspect().find(InboxFreshStartLine.self)
+        XCTAssertNoThrow(try line.find(text: "It did not work last time: the disk is full. It tries again when Watchtower starts."))
+        XCTAssertThrowsError(try line.find(ViewType.Button.self))
+
+        // Above the question it has none either, done or not.
+        for state in ["pending", "done"] {
+            let vm = try await strip(feed("new", freshStart: state))
+            let line = try tab(vm, model, showsSetup: true).inspect().find(InboxFreshStartLine.self)
+            XCTAssertThrowsError(try line.find(ViewType.Button.self), state)
+        }
+    }
+
+    func testLooksRightClosesTheDoneClearing() async throws {
+        for (screen, button, state) in [(Sample.Screen.check, "Looks Right", "rules"),
+                                        (.words, "Just show what waits for me", "skipped")] {
+            UserDefaults.standard.removeObject(forKey: InboxFreshStartClosed.key(dbPath: pool.path))
+            let sample = try await Sample.on(screen)
+            let vm = try await strip(feed("new", freshStart: "done"))
+            let asked = try XCTUnwrap(vm.feedLoader).requested
+            try tab(vm, sample.model, showsSetup: true).inspect().find(button: button).tap()
+            try await wait { InboxFreshStartClosed.at(dbPath: self.pool.path) == Self.cleared }
+            XCTAssertEqual(sample.tower.saves.map(\.state), [state])
+            XCTAssertEqual(vm.feedLoader?.requested, asked + 1, "the feed is read again")
+        }
+    }
+
+    func testAFailedSaveClosesNothing() async throws {
+        let sample = try await Sample.on(.check)
+        sample.tower.saveError = TowerWriteError(Sample.down)
+        let vm = try await strip(feed("new", freshStart: "done"))
+        try tab(vm, sample.model, showsSetup: true).inspect().find(button: "Looks Right").tap()
+        try await wait { sample.model.saveError != nil }
+        XCTAssertEqual(InboxFreshStartClosed.at(dbPath: pool.path), 0)
+    }
+
+    // MARK: - The screens
+
+    /// What each screen says and offers, besides its title.
+    func testEachScreenOffersItsOwnButtons() async throws {
+        let first = ["Set Up Inbox", "Just show what waits for me"]
+        let check = ["Looks Right", "Edit My Words"]
+        let expected: [(Sample.Screen, line: String?, buttons: [String])] = [
+            (.empty, nil, first), (.words, nil, first),
+            (.long, "Your words are too long: 4,000 characters at most", first),
+            (.drafting, "Making your rules…", ["Cancel"]),
+            (.failed, "No answer from the AI in 90 seconds. Your words are kept, and nothing is saved yet.",
+             ["Try Again", "Save My Guesses", "Just show what waits for me"]),
+            (.check, InboxSetupSample.wish, check),
+            (.checkEmpty, "No rules. The Inbox shows everything as it is.", check),
+            (.checkMany, "Up to 20 rules. Remove 2 to go on", check),
+            (.checkUnreadable, "This rule can't be read and does nothing", check),
+            (.checkChanged, "The rules changed meanwhile. Look again.", check),
+            (.checkWordsChanged, "Your words changed after this list was made. Edit My Words and Set Up Inbox to use them.", check),
+            (.checkSaveFailed, Sample.down, ["Try Again", "Edit My Words"]),
+            (.skipFailed, "Couldn't save: \(Sample.down)", first),
+            (.wordsChanged, "The rules changed meanwhile. Look again.", first),
+            (.unreadable, "Watchtower sent an answer this app can't read.", ["Try Again"]),
+            (.damaged, "Your unsaved words are damaged and can't be shown.", ["Start Over"]),
+            (.unsaved, "Not saved yet: \(Sample.down)", first)
+        ]
+        for (screen, line, buttons) in expected {
+            let sut = InboxSetupView(model: try await Sample.on(screen).model, place: .first)
+            let shown = try texts(sut)
+            if let line { XCTAssertTrue(shown.contains(line), "\(screen): \(shown)") }
+            let all = ["Set Up Inbox", "Try Again", "Save My Guesses", "Just show what waits for me", "Cancel", "Looks Right",
+                       "Edit My Words", "Start Over"]
+            XCTAssertEqual(all.filter(shown.contains), all.filter(buttons.contains), "\(screen)")
+            XCTAssertEqual(shown.contains("From your last 14 days. Is this important?"),
+                           [.words, .drafting].contains(try model(screen: screen, shown)), "\(screen)")
+        }
+        let tune = InboxSetupView(model: try await Sample.on(.words).model, place: .tune)
+        XCTAssertFalse(try texts(tune).contains("Just show what waits for me"))
+    }
+
+    func testWhatIsOffWhenItCannotGoOn() async throws {
+        for (screen, button, isOff) in [(Sample.Screen.words, "Set Up Inbox", false), (.empty, "Set Up Inbox", true), (.long, "Set Up Inbox", true),
+                                        (.check, "Looks Right", false), (.checkMany, "Looks Right", true),
+                                        (.checkWordsChanged, "Looks Right", false), (.checkEmpty, "Looks Right", false)] {
+            let sut = InboxSetupView(model: try await Sample.on(screen).model, place: .first)
+            XCTAssertEqual(try sut.inspect().find(button: button).isDisabled(), isOff, "\(screen)")
+        }
+    }
+
+    func testAGuessIsMarkedAndDropped() async throws {
+        let sample = try await Sample.on(.words)
+        let sut = InboxSetupView(model: sample.model, place: .first)
+        XCTAssertEqual(try sut.inspect().findAll(InboxGuessRow.self).count, 3)
+        let shown = try texts(sut)
+        for text in ["Colleague B", "You answered them 14 times", "#release", "You were mentioned 9 times", "Project DEMO",
+                     "6 open tickets are assigned to you"] {
+            XCTAssertTrue(shown.contains(text), text)
+        }
+        try sut.inspect().find(button: "Important").tap()
+        XCTAssertEqual(sample.model.mark(of: Sample.guesses[0]), true)
+        try sut.inspect().find(button: "Important ✓").tap()
+        XCTAssertNil(sample.model.mark(of: Sample.guesses[0]))
+        try sut.inspect().find(button: "Not really").tap()
+        XCTAssertEqual(sample.model.mark(of: Sample.guesses[0]), false)
+        XCTAssertFalse(try texts(sut).contains("Colleague B"), "it is dropped from this setup")
+    }
+
+    func testDraftFailureIsOneSentence() {
+        let tail = " Your words are kept, and nothing is saved yet."
+        XCTAssertEqual(InboxSetupView.draftFailure("No answer from the AI in 90 seconds"), "No answer from the AI in 90 seconds." + tail)
+        XCTAssertEqual(InboxSetupView.draftFailure("the AI is not connected."), "The AI is not connected." + tail)
+        XCTAssertEqual(InboxSetupView.draftFailure("Connected?"), "Connected?" + tail)
+    }
+
+    // MARK: - On screen
+
+    /// The tab reads the setup as it opens, and again when the feed says it changed.
+    func testTheTabReadsTheSetup() async throws {
+        let sample = Sample()
+        let vm = try await strip(feed("new"))
+        let window = host(tab(vm, sample.model, showsSetup: true).environment(AppState.isolated()))
+        defer { window.close() }
+        try await wait { sample.model.screen == .words }
+        XCTAssertEqual(sample.tower.reads, 1)
+        sample.tower.setup.waiting = 4
+        vm.receiveTowerFeed(try feed("new", waiting: 4))
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await wait { sample.model.waiting == 4 }
+        XCTAssertEqual(sample.tower.reads, 2)
+    }
+
+    /// The quit writes the last words once: what came after would be lost.
+    func testTheFieldTakesNothingOnceTheAppEnds() async throws {
+        let model = try await Sample.on(.words).model
+        let window = host(InboxSetupView(model: model, place: .first))
+        defer { window.close() }
+        let field = try XCTUnwrap(window.contentView.flatMap(textView))
+        XCTAssertTrue(field.isEditable)
+        await model.finishForQuit()
+        try await wait {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return !field.isEditable
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// Of the screens above, the ones that show the guesses: the words'.
+    private func model(screen: Sample.Screen, _ shown: [String]) throws -> InboxSetupViewModel.Screen {
+        guard shown.contains(InboxSetupView.question), ![.unreadable, .damaged].contains(screen) else { return .check }
+        return .words
+    }
+
+    private func texts(_ view: some View) throws -> [String] {
+        try view.inspect().findAll(ViewType.Text.self).map { try $0.string() }
+    }
+
+    private func feed(
+        _ state: String,
+        approvals: Int = 0,
+        freshStart: String = "none",
+        at: Int64 = InboxSetupViewTests.cleared,
+        error: String = "",
+        waiting: Int = 0
+    ) throws -> Feed {
+        let needsApproval = InboxListFeeds.folder(2, kind: .approvals, title: "Needs approval", waiting: approvals)
+        var feed = InboxListFeeds.feed(folders: [InboxListFeeds.root, needsApproval], cards: [])
+        feed.setup = FeedSetup(state: state, freshStart: freshStart, freshStartAt: at, freshStartError: error, waiting: waiting)
+        return feed
+    }
+
+    private func strip(_ feed: Feed, pool: DatabasePool? = nil) async throws -> ActionStripViewModel {
+        let pool: DatabasePool = pool ?? self.pool
+        let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner(),
+                                      defaults: try XCTUnwrap(UserDefaults(suiteName: Self.suite)))
+        await vm.follow(try FeedCaseTransport.serving(feed, pool: pool))
+        XCTAssertNotNil(vm.towerFeed)
+        return vm
+    }
+
+    private func tab(_ vm: ActionStripViewModel, _ setup: InboxSetupViewModel, showsSetup: Bool = false) -> ActionStripActionsView {
+        var tab = ActionStripActionsView(
+            vm: vm, cheatSheetRows: [], feature: .on(lastCheck: nil), isEnabling: false, featureError: nil,
+            onEnable: {}, onOpenSettings: {}, onOpen: { _ in })
+        tab.setup = setup
+        tab.showsSetup = showsSetup
+        return tab
+    }
+
+    /// In a window that is never put on screen.
+    private func host(_ view: some View) -> NSWindow {
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        return window
+    }
+
+    private func textView(_ view: NSView) -> NSTextView? {
+        view as? NSTextView ?? view.subviews.lazy.compactMap(textView).first
+    }
+
+    private func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
+        let held = await settles(condition)
+        XCTAssertTrue(held, "it never happened", line: line)
+    }
+}

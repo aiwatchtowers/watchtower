@@ -84,7 +84,11 @@ struct ActionStripView: View {
                         appState.openSettingsWindow?()
                     },
                     backgroundAIPaused: !appState.backgroundAI.isAllowed,
-                    cheatSheetRequests: appState.screenHelp.cheatSheetRequests
+                    cheatSheetRequests: appState.screenHelp.cheatSheetRequests,
+                    setup: appState.inboxSetup.model,
+                    showsSetup: appState.inboxSetup.showsSetup(vm.towerFeed),
+                    onSetUp: { appState.openInboxByItself() },
+                    onShowInbox: { appState.selectedDestination = .inbox }
                 )
                 // ⌥⌘S (the Workbench menu's panel item) hides or shows the list here.
                 .focusedSceneValue(\.inboxMenu, InboxMenuContext(vm: vm))
@@ -286,6 +290,14 @@ struct ActionStripActionsView: View {
     var backgroundAIPaused = false
     /// Counts the presses of "Which reactions are commands?" in the "?" card: each opens the cheat sheet in the pane.
     var cheatSheetRequests = 0
+    /// The owner's Inbox setup; nil (tests, shots) draws none of its lines.
+    var setup: InboxSetupViewModel?
+    /// The setup takes the whole tab (`InboxSetupCenter.showsSetup`).
+    var showsSetup = false
+    /// **Set Up** in the "not set up yet" line.
+    var onSetUp: () -> Void = {}
+    /// Leaves the setup for the usual Inbox.
+    var onShowInbox: () -> Void = {}
 
     /// What the header or the "?" card opened in the reading pane, and the Idea finder's
     /// open row; settable at init so a design shot can open one.
@@ -300,6 +312,8 @@ struct ActionStripActionsView: View {
     /// Proposals whose recipe card's **Edit…** was pressed: Needs approval
     /// draws their native card, with its argument editor, in its place.
     @State private var editingActions: Set<Int64> = []
+    /// The clearing whose line was closed while this view is up; before that, the stored one.
+    @State private var closedClearing: Int64?
 
     /// The list panel's width (Inbox redesign: the Workbench's sessions panel's place and look).
     static let listPanelWidth = PanelSplitWidth(key: "inbox.listPanelWidth", range: 280...480, ideal: 340)
@@ -317,24 +331,11 @@ struct ActionStripActionsView: View {
             if let message = vm.lastError {
                 errorBanner(message)
             }
-            HStack(spacing: 0) {
-                if !vm.listPanelHidden {
-                    listPanel
-                        .frame(width: liveListWidth ?? Self.listPanelWidth.clamped(listWidth))
-                        .frame(maxHeight: .infinity)
-                        .panelSurface()
-                    PanelResizeHandle(width: $listWidth, liveWidth: $liveListWidth, range: Self.listPanelWidth.range)
-                }
-                Group {
-                    // Tune takes the card pane's place while open; the
-                    // selection stays, so closing it shows the card again.
-                    if tuneOpen, let makeTuneChat {
-                        tunePanel(makeTuneChat)
-                    } else {
-                        inbox
-                    }
-                }
-                .frame(minWidth: PaneWidth.detailMin, maxWidth: .infinity, maxHeight: .infinity)
+            if showsSetup, let setup {
+                setupScreen(setup)
+            } else {
+                setupLines
+                listAndPane
             }
         }
         // The owner picked a row or a filter (a click, Open, Reply…): the
@@ -344,7 +345,90 @@ struct ActionStripActionsView: View {
             ideasRow = nil
             tuneOpen = false
         }
-        .onChange(of: cheatSheetRequests) { _, _ in openAux(.reactionCommands) }
+        .onChange(of: cheatSheetRequests) { _, _ in
+            if showsSetup { onShowInbox() }
+            openAux(.reactionCommands)
+        }
+        .task(id: setupRead) { if setupRead != nil { await setup?.load() } }
+    }
+
+    private var listAndPane: some View {
+        HStack(spacing: 0) {
+            if !vm.listPanelHidden {
+                listPanel
+                    .frame(width: liveListWidth ?? Self.listPanelWidth.clamped(listWidth))
+                    .frame(maxHeight: .infinity)
+                    .panelSurface()
+                PanelResizeHandle(width: $listWidth, liveWidth: $liveListWidth, range: Self.listPanelWidth.range)
+            }
+            Group {
+                // Tune takes the card pane's place while open; the
+                // selection stays, so closing it shows the card again.
+                if tuneOpen, let makeTuneChat {
+                    tunePanel(makeTuneChat)
+                } else {
+                    inbox
+                }
+            }
+            .frame(minWidth: PaneWidth.detailMin, maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: - The Inbox's setup
+
+    /// When the setup is read: as the tab or its screen opens, and when the
+    /// feed says it changed. What waits is only on its screen.
+    private struct SetupRead: Equatable {
+        let state: String
+        let freshStart: String
+        let isShown: Bool
+        let waiting: Int
+    }
+
+    private var setupRead: SetupRead? {
+        vm.towerFeed?.setup.map {
+            SetupRead(state: $0.state, freshStart: $0.freshStart, isShown: showsSetup, waiting: showsSetup ? $0.waiting : 0)
+        }
+    }
+
+    /// The setup over the whole tab, the feed's line and the approvals above it.
+    @ViewBuilder
+    private func setupScreen(_ setup: InboxSetupViewModel) -> some View {
+        if let status = vm.feedStatus(now: now ?? Date()) {
+            InboxFeedStatusLine(status: status) { Task { await vm.retryFeed() } }
+        }
+        InboxSetupView(model: setup, place: .first, approvals: vm.switcherCounts.needsApproval, onOpenApprovals: {
+            vm.setListFilter(.needsApproval)
+            onShowInbox()
+        }, notice: clearing, onSaved: setupSaved)
+    }
+
+    /// On top of the usual Inbox: "not set up yet", then the clearing.
+    @ViewBuilder
+    private var setupLines: some View {
+        if let setup, !setup.isDone, vm.towerFeed?.setup?.isNew == true {
+            InboxSetupLine(text: InboxSetupLine.notSetUp, button: "Set Up", isBar: true, onPress: onSetUp)
+        }
+        if let clearing {
+            InboxFreshStartLine(notice: clearing, isBar: true, onClose: closeClearing)
+        }
+    }
+
+    private var clearing: InboxFreshStartNotice? {
+        guard setup != nil, let state = vm.towerFeed?.setup else { return nil }
+        return .line(setup: state, closedAt: closedClearing ?? InboxFreshStartClosed.at(dbPath: vm.databasePool.path))
+    }
+
+    private func closeClearing() {
+        guard let closes = clearing?.closes else { return }
+        InboxFreshStartClosed.close(closes, dbPath: vm.databasePool.path)
+        closedClearing = closes
+    }
+
+    /// Looks Right or Just show what waits for me went through.
+    private func setupSaved() {
+        closeClearing()
+        vm.feedLoader?.reload()
     }
 
     /// The list panel, with its keys (`InboxListKeys`: ↑/↓, ⌘↩, Space)

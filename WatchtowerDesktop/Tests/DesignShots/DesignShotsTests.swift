@@ -101,6 +101,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxListShotFixtures.shots)
     }
 
+    /// The Inbox's first setup alone (spec 2026-12-30-inbox-setup-mac).
+    func testInboxSetupShotsRender() throws {
+        try renderShots(InboxSetupShotFixtures.shots)
+    }
+
     /// Jira board search and filters alone (spec 2026-12-01 §2).
     func testJiraBoardSearchShotsRender() throws {
         try renderShots(JiraBoardSearchShotFixtures.shots)
