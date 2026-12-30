@@ -224,6 +224,9 @@ func TestWatchmanCompose_WorkingWithoutAReader(t *testing.T) {
 	assert.Empty(t, data.Tasks[0].Now)
 	assert.True(t, data.Sessions[0].Working)
 	assert.Contains(t, system, "a missing now does not mean idle")
+	// A finished call must not read as running.
+	assert.Contains(t, system, "last: <tool>")
+	assert.Contains(t, system, "thinking")
 }
 
 // A cancelled turn ends with the context's error: nothing more is read and
@@ -288,4 +291,18 @@ func TestWatchmanCompose_TimesAreLocal(t *testing.T) {
 	first, second := strings.Index(prompt, `"at":"2026-12-10T10:00:00+02:00"`), strings.Index(prompt, `"at":"2026-12-10T10:30:00+02:00"`)
 	assert.Positive(t, second)
 	assert.Greater(t, first, second, "newest first")
+}
+
+// A completed call's text can be a raw shell command: a model and the phone
+// get only the tool's name.
+func TestActivity_ForPromptLast(t *testing.T) {
+	a := Activity{Text: "last: deploy --pin canary", Tool: "Bash", Last: true}
+	assert.Equal(t, "last: Bash", a.forPrompt())
+}
+
+func TestActivityFunc_RedactedLast(t *testing.T) {
+	f := ActivityFunc(func(context.Context, int64) Activity {
+		return Activity{Text: "last: deploy --pin canary", Tool: "Bash", Last: true}
+	})
+	assert.Equal(t, Activity{Text: "last: Bash"}, f.Redacted()(context.Background(), 1))
 }

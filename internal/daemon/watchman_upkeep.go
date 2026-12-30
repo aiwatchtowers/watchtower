@@ -71,11 +71,15 @@ func (d *Daemon) phaseWatchmanUpkeep(ctx context.Context) {
 		d.logger.Printf("watchman upkeep: %d open check(s) of ended sessions closed", n)
 	}
 	// Rows nothing can be decided for any more (the session ended or went,
-	// the target went) go first, so they hold nothing awake.
-	if n, err := d.db.PruneWatchmanArming(); err != nil {
-		d.logger.Printf("watchman upkeep: %v", err)
-	} else if n > 0 {
-		d.logger.Printf("watchman upkeep: %d arming row(s) of ended sessions or removed targets dropped", n)
+	// the target went) go first, so they hold nothing awake, but after the
+	// goal chats' lines: a goal whose last row goes is told nothing more. A
+	// session that ends between the two steps can still lose its line.
+	if d.watchmanFeedWritten(ctx) {
+		if n, err := d.db.PruneWatchmanArming(); err != nil {
+			d.logger.Printf("watchman upkeep: %v", err)
+		} else if n > 0 {
+			d.logger.Printf("watchman upkeep: %d arming row(s) of ended sessions or removed targets dropped", n)
+		}
 	}
 	// Instructions outlive Take back (D7) but not their session or target.
 	if n, err := d.db.PruneWatchmanInstructions(); err != nil {
@@ -132,6 +136,33 @@ func (d *Daemon) phaseWatchmanUpkeep(ctx context.Context) {
 			d.logger.Printf("watchman upkeep: git hooks for session %d: %v", s.SessionID, err)
 		}
 	}
+}
+
+// watchmanFeedPasses bounds the feed's passes in one upkeep: a pass writes a
+// goal's first lines only (20 status changes).
+const watchmanFeedPasses = 5
+
+// watchmanFeedWritten writes the lines the goal chats lack and says whether
+// none is left, so the arming rows of ended sessions may go. False (a pass
+// failed, or lines still come) leaves every row to the next cycle, where a
+// row of an ended session costs only the keep-awake hold. The check-in's own
+// goroutine may run the same pass at once: the first write of a line wins.
+// With no feed wired there is nothing to wait for.
+func (d *Daemon) watchmanFeedWritten(ctx context.Context) bool {
+	if d.watchmanCheckin == nil || d.watchmanCheckin.Feed == nil {
+		return true
+	}
+	for range watchmanFeedPasses {
+		n, err := d.watchmanCheckin.Feed(ctx, d.watchmanCheckin.Now())
+		if err != nil {
+			d.logger.Printf("watchman upkeep: arming rows kept, the goal chats' lines failed: %v", err)
+			return false
+		}
+		if n == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // watchmanHold takes the keep-awake hold while armed and releases it when

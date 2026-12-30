@@ -102,6 +102,7 @@ Your Mac shows one notification per block: the task and its question. A click op
 - **"Already settled."** It was answered before your press, for example in the other window.
 - **The question changed as you pressed.** Something else holds the task now. Nothing was done; read it and press again.
 - **"Watchman cannot check commands: …"** Watchman failed five times in a row, and the agent's unclear commands are refused meanwhile. The text says why, often the AI provider's limit.
+- **"main is not protected on GitHub — an agent's gh pr merge cannot be stopped here"** at a hand-over. Click the cut line on the strip to read all of it. Protect main on GitHub, or press **Accept for this repository**: the check and the warning stop for that repository, and Watchman's own guard on this Mac still blocks an agent's merge. To be warned again, run `watchtower watchman accept-unprotected --repo PATH --undo` in a terminal.
 
 **What the guard can't see:** what a script does once it runs, what another agent started from the session's shell does, and a command hidden on purpose. Protect main on GitHub as well.
 

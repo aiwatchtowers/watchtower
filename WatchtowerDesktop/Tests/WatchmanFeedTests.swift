@@ -1,3 +1,4 @@
+import ChatUI
 import ChatWire
 import Foundation
 @testable import WatchtowerDesktop
@@ -39,6 +40,39 @@ final class WatchmanFeedTests: XCTestCase {
         ]
         let shown = WatchmanFeed.messages(messages, marks: [:], reached: nil, checkinTriggers: [1])
         XCTAssertEqual(shown.map(\.id), [2])
+    }
+
+    /// A note this build has no row for is a plain system row: no Regenerate, no buttons. The rest is as before.
+    func testPlainNoteIsASystemRow() throws {
+        let messages = (1...7).map {
+            ChatFeed.Message(id: $0, role: "assistant", text: "note \($0)", createdAt: now)
+        }
+        let keys: [Int64: String] = [
+            1: "watchman:handover:1796895600000000000", 2: "watchman:item:7", 3: "watchman:reached:1:2:3",
+            4: "watchman:reached:2:3:4", 5: "watchman:checkin:42:2026-12-14T10:00:00Z", 6: "watchman:item:x"
+        ]
+        let marks = try keys.mapValues { try XCTUnwrap(WatchmanChatMark(clientKey: $0)) }
+        let shown = WatchmanFeed.messages(messages, marks: marks, reached: 4)
+        let system = ChatMessageRow.systemRole
+        XCTAssertEqual(shown.map(\.role), [system, system, "assistant", system, "assistant", system, "assistant"])
+        XCTAssertEqual(shown.map(\.text), messages.map(\.text))
+    }
+
+    /// The row shows the note's bold, and a title in it can never become a link.
+    func testPlainNoteTextIsStyledWithoutLinks() {
+        let text = WatchmanFeed.noteText("**Handed over** · [Billing](https://example.com) · 2 criteria")
+        XCTAssertEqual(String(text.characters), "Handed over · Billing · 2 criteria")
+        XCTAssertTrue(text.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
+        XCTAssertFalse(text.runs.contains { $0.link != nil })
+    }
+
+    /// Only Watchman's plain note is Markdown; the engine's own system rows keep their raw text.
+    func testOnlyAPlainNoteIsDrawnAsMarkdown() {
+        let raw = "**Stopped** `a_b` \\* [log](https://example.com)"
+        let note = WatchmanFeed.systemText(raw, mark: .note)
+        XCTAssertEqual(note, WatchmanFeed.noteText(raw))
+        XCTAssertTrue(note.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
+        XCTAssertEqual(WatchmanFeed.systemText(raw, mark: nil), AttributedString(raw))
     }
 
     func testCheckinTriggerFromItsRow() {

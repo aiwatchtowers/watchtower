@@ -341,6 +341,7 @@ extension AppState {
             return JiraConnectDriver(
                 model: model, steps: steps, policy: policy,
                 companySlug: { [weak self] in self.flatMap { JiraConnectDriver.companySlug($0.companiesZone.companies) } },
+                daemon: LiveDaemonRestarter(),
                 daemonPolicy: daemonPolicy)
         case .linear:
             return linearAccountsViewModel.map { LinearConnectDriver(model: $0, policy: policy, daemonPolicy: daemonPolicy) }

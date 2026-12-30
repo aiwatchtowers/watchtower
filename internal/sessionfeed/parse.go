@@ -26,10 +26,10 @@ const (
 const (
 	reviewPrefix  = "Review round #"
 	handoffPrefix = "From a Watchtower code question:"
-	// watchmanPrefix opens every line Watchman types into a session (a
+	// WatchmanPrefix opens every line Watchman types into a session (a
 	// stall ping, a fix request, a closed-task note): Watchtower's words,
 	// never the owner's.
-	watchmanPrefix = "Watchman: "
+	WatchmanPrefix = "Watchman: "
 	// OwnerChatPrefix opens a message the project's Watchman chat queues into
 	// a session (sessionmsg.OwnerChatHeader is this line): the chat's relay,
 	// never the owner typing, so never an owner turn or an owner quote.
@@ -684,7 +684,7 @@ var watchtowerMarkers = []marker{
 	newMarker(regexp.QuoteMeta(specReviewQuestionPrefix), ViaReview),
 	newMarker(deliveryNoticePattern, ViaDelivery),
 	newMarker(regexp.QuoteMeta(handoffPrefix), ViaHandoff),
-	newMarker(regexp.QuoteMeta(watchmanPrefix), ViaWatchman),
+	newMarker(regexp.QuoteMeta(WatchmanPrefix), ViaWatchman),
 	newMarker(regexp.QuoteMeta(OwnerChatPrefix), ViaOrchestrator),
 }
 

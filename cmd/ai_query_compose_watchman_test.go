@@ -190,6 +190,31 @@ func TestWatchmanGoalNow_NoSecretReachesThePrompt(t *testing.T) {
 	}
 }
 
+// A completed call is a `last:` line: the data block gets the tool's name and
+// no part of the command.
+func TestCompose_LastActionCarriesNoCommand(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	savedWB, savedClock := aiFlagChatWorkbench, orchestratorTurnClock
+	t.Cleanup(func() { aiFlagChatWorkbench, orchestratorTurnClock = savedWB, savedClock })
+	goal := plainTarget(t, fx.wb)
+	armSessionForGuard(t, fx.database, fx.session)
+	_, err := fx.database.Exec(`UPDATE terminal_sessions SET target_id = ?, agent_state = 'working' WHERE id = ?`, goal, fx.session)
+	require.NoError(t, err)
+	var conv int64
+	require.NoError(t, fx.database.WithTx(func(tx *sql.Tx) (err error) {
+		conv, err = watchmangoal.ConversationFor(tx, goal)
+		return err
+	}))
+	fx.transcript(t, "conv-1", feedUser("u1", "go"),
+		feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "deploy --pin canary"}), feedToolResult("toolu_b"))
+
+	system, prompt, err := composeWatchmanGoal(t.Context(), fx.database, conv, "t1", "Hi", true, true, t.Logf)
+	require.NoError(t, err)
+	assert.Contains(t, prompt, `"now":"last: Bash"`)
+	assert.NotContains(t, system+prompt, "canary")
+	assert.NotContains(t, system+prompt, "deploy")
+}
+
 // TestQueryCompose_WatchmanGoalRetry: --expect-reply works on this kind:
 // the newest reply runs, an older one is stale.
 func TestQueryCompose_WatchmanGoalRetry(t *testing.T) {

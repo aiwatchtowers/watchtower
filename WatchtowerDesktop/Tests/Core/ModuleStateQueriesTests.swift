@@ -31,7 +31,7 @@ final class ModuleStateQueriesTests: XCTestCase {
         return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
     }
 
-    /// The conditions here and in migration 00277 answer the same on every
+    /// The conditions here and in migration 00278 answer the same on every
     /// case (Go: the migration's own test over the same file).
     func testOutputTableMatchesTheMigration() throws {
         let fixture = try fixture()

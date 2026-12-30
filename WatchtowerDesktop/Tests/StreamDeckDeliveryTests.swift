@@ -202,8 +202,9 @@ final class StreamDeckDeliveryTests: XCTestCase {
         var log: [String] = []
         var replies: [String] = []
         let now = now
-        let keys = StreamDeckKeyStore(defaults: defaults, keychain: FakeStreamDeckKeychain()) { _ in }
-        try keys.turnOn()
+        let keys = StreamDeckKeyStore(
+            defaults: defaults, keychain: FakeStreamDeckKeychain(), listener: FakeStreamDeckKeyListener()) { _ in }
+        keys.turnOn()
         let receiver = StreamDeckAnswerReceiver(keys: keys, environment: .init(
             now: { now },
             uptime: { .zero },

@@ -103,7 +103,7 @@ func (r *judgeRun) gather(ctx context.Context, plan planState) (*judgeFacts, err
 		f.input.Criteria = append(f.input.Criteria, judgeCriterion{ID: c.ID, Text: watchman.Redact(c.Text)})
 	}
 	for _, tg := range plan.tasks[:min(len(plan.tasks), judgeTasksMax)] {
-		f.input.Tasks = append(f.input.Tasks, judgeTask{ID: tg.ID, Title: oneLine(tg.Text, judgeTextMax), Status: tg.Status})
+		f.input.Tasks = append(f.input.Tasks, judgeTask{ID: tg.ID, Title: watchman.OneLine(tg.Text, judgeTextMax), Status: tg.Status})
 	}
 	if err := r.gatherCommits(ctx, f, plan); err != nil {
 		return nil, err
@@ -126,7 +126,7 @@ func (r *judgeRun) gatherReviews(ctx context.Context, f *judgeFacts) error {
 		}
 		v := judgeReview{ID: rd.ID, Outcome: rd.Outcome, Branch: rd.Branch, Comments: []string{}}
 		for _, c := range comments[:min(len(comments), judgeCommentsMax)] {
-			v.Comments = append(v.Comments, oneLine(c.Body, judgeTextMax))
+			v.Comments = append(v.Comments, watchman.OneLine(c.Body, judgeTextMax))
 		}
 		f.input.Reviews = append(f.input.Reviews, v)
 	}
@@ -362,7 +362,7 @@ func (r *judgeRun) addCommits(ctx context.Context, f *judgeFacts, dir string, ar
 			continue
 		}
 		f.hashes = append(f.hashes, parts[0])
-		f.input.Commits = append(f.input.Commits, judgeCommit{Hash: parts[0], Date: parts[1], Subject: oneLine(parts[2], judgeTextMax),
+		f.input.Commits = append(f.input.Commits, judgeCommit{Hash: parts[0], Date: parts[1], Subject: watchman.OneLine(parts[2], judgeTextMax),
 			Stat: watchman.Clip(watchman.Redact(strings.TrimSpace(parts[3])), judgeStatMax)})
 	}
 	return nil

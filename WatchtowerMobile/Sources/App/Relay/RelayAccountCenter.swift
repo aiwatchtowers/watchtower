@@ -83,10 +83,11 @@ struct RelayAccountLink {
 }
 
 /// The phone's Relay subscription: the relay's word on the account, and an owner's purchase or restore on its way
-/// from Apple to the relay. Built only while the relay is available (`AppRoot.wireRelayAccount`). A transaction is
-/// finished only on an entitlement answer and comes from StoreKit each time, so a kill, an unreachable relay or a
-/// refusal leaves the row in `Transaction.unfinished` for the next sweep. Nothing here is persisted but `wasPaying` and
-/// `claim`.
+/// from Apple to the relay. Built only while the relay is available (`AppRoot.wireRelayAccount`). A current transaction
+/// is finished only on an entitlement answer and comes from StoreKit each time, so a kill, an unreachable relay or a
+/// refusal leaves the row in `Transaction.unfinished` for the next sweep. An expired or revoked row earns no entitlement;
+/// `buy()` finishes it, as StoreKit answers a buy with an unfinished row instead of selling. Nothing here is persisted
+/// but `wasPaying` and `claim`.
 ///
 /// Only a press moves the subscription. The relay moves it on any fresh submit from the transaction's token's account or
 /// the original one, and StoreKit hands a renewal to every phone on the Apple ID, so the automatic paths send by the claim.
@@ -498,14 +499,18 @@ final class RelayAccountCenter {
         await loadProduct()
     }
 
-    /// `accountID` (the press is the first use) → the App Store → `submit` → `finish` on an entitlement → the read.
+    /// `accountID` (the press is the first use) → `finish` on the expired and revoked rows → the App Store → `submit` →
+    /// `finish` on an entitlement → the read. StoreKit answers a buy with a row it holds unfinished, with no payment
+    /// sheet, so a dead row left there would come back on every press and be refused.
     func buy() async {
         guard !pressRunning else { return }
         lastPress = .buy
         cancelledBuy = nil
         purchase = .buying
         guard let token = await pressAccountID() else { return }
-        let earlierRows = Set(await store.unfinished().map(\.id))
+        let held = await store.unfinished()
+        for row in held where !isCurrent(row) { await store.finish(row) }
+        let earlierRows = Set(held.map(\.id))
         do {
             switch try await store.purchase(accountToken: token) {
             case .purchased(let transaction):

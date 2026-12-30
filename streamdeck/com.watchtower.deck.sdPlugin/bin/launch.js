@@ -9,11 +9,12 @@ const newest = (runs = []) => Math.max(0, ...runs.map((r) => r.id));
 const openRun = (automation, run) => ({ type: 'automation_run', automationId: String(automation), runId: String(run) });
 const same = (a, b) => a.id === b.id && a.hash === b.hash && a.label === b.label;
 class Launcher {
-  constructor({ keys, post, now = Date.now, random = randomUUID }) {
-    Object.assign(this, { keys, post, now, random });
+  // `onRefused`: the app did not give the key.
+  constructor({ keys, post, now = Date.now, random = randomUUID, onRefused = () => {} }) {
+    Object.assign(this, { keys, post, now, random, onRefused });
     this.keyID = null; this.appUp = false;
     this.runs = new Map(); this.running = new Set(); // the last good read: automation id -> its runs; the ids of the active ones
-    this.states = new Map(); // automation id -> { name, until?, nonce?, before?, at? }
+    this.states = new Map(); // automation id -> { name, until, nonce?, before?, at?, reading? }; `reading`: its key is not here yet, so nothing was sent
     this.sent = new Map(); // automation id -> the state of its last press sent, until a run of it is seen, the app refuses it or its time is over
     this.asked = null; // the one pending second press: { at, id, hash, label, until, over? }. It belongs to the key `at`
   }
@@ -39,38 +40,45 @@ class Launcher {
     const { id, hash, label } = automation, second = this.waitsFor(automation, at), held = this.holds(at);
     const run = activeRun(automation.runs) || activeRun(this.runs.get(id)), s = this.states.get(id);
     if (run) return openRun(id, run.id);
-    if (s && s.name !== 'allow') return undefined;
+    if (s) return undefined;
     if (!this.keyID) { this.show(id, 'off'); return {}; }
-    const key = this.keys.busy ? null : this.keys.current(this.keyID);
-    if (!key) { // this press only asks for the key, so no start lands long after its press; tick() ends the state
-      this.states.set(id, { name: 'allow' });
-      if (!this.keys.busy) this.keys.read(this.keyID);
-    } else if (!this.appUp) this.show(id, 'notSent');
+    if (!this.appUp) this.show(id, 'notSent');
     else if (!second && (held || asking || (automation.form === 'none' && automation.asksFirst))) this.asked = { at, id, hash, label, until: this.now() + AGAIN_MS };
-    else { this.cancel(); this.send(automation, key, second ? 1 : 0); }
+    else { this.cancel(); this.send(automation, second ? 1 : 0); }
     return undefined;
   }
-  send({ id, label, hash, runs }, key, confirmed) {
-    const now = this.now(), nonce = this.random();
-    const sent = { name: 'sending', at: now, until: now + WAIT_MS, nonce, before: Math.max(newest(runs), newest(this.runs.get(id))) };
-    this.states.set(id, sent); this.sent.set(id, sent);
-    this.post(automationMessage({ key, keyID: this.keyID, automation: id, label, hash, confirmed, nonce, at: Math.floor(now / 1000) }), 'm' + id).catch(() => {
-      if (this.sent.get(id) === sent) this.sent.delete(id);
-      if (this.states.get(id) === sent) this.show(id, 'notSent');
+  // Each press asks the app for the key, so its message is posted once that came. `at` is the time of the press.
+  send({ id, label, hash, runs }, confirmed) {
+    const now = this.now();
+    const press = { name: 'sending', at: now, until: now + WAIT_MS, before: Math.max(newest(runs), newest(this.runs.get(id))), reading: true };
+    this.states.set(id, press);
+    this.keys.read().then((got) => {
+      if (this.states.get(id) !== press) return; // it runs, the Mac locked or the screen changed meanwhile: nothing is sent for this press
+      if (got === 'refused') { this.show(id, 'seeMac'); this.onRefused(); return; }
+      if (!got) { this.show(id, 'notSent'); return; }
+      press.reading = false; press.nonce = this.random(); this.sent.set(id, press);
+      const json = automationMessage({ key: got.key, keyID: got.id, automation: id, label, hash, confirmed, nonce: press.nonce, at: Math.floor(now / 1000) });
+      got.key.fill(0);
+      this.post(json, 'm' + id).catch(() => {
+        if (this.sent.get(id) === press) this.sent.delete(id);
+        if (this.states.get(id) === press) this.show(id, 'notSent');
+      });
     });
   }
+  // Takes back the presses whose key is still being read.
+  leave() { for (const [id, s] of this.states) if (s.reading) this.states.delete(id); }
   show(id, name) { this.states.set(id, { name, until: this.now() + SHOW_MS }); }
   cancel() { this.asked = null; }
   // Ends the question, but keeps its key until its time is over: the press may still come, on what is there now.
   retire() { if (this.asked) this.asked.over = true; }
   // A read of the database, the app's answer and whether the app runs.
   update(snapshot) {
-    if (snapshot.locked) { // the owner left: a dialog may stay open, everything else is forgotten
-      this.cancel(); this.sent.clear();
-      for (const [id, s] of this.states) if (s.name !== 'allow') this.states.delete(id);
+    if (snapshot.locked) { // the owner left: everything is forgotten
+      this.cancel(); this.sent.clear(); this.states.clear();
       return;
     }
     this.keyID = snapshot.keyID; this.appUp = snapshot.appUp;
+    if (!this.keyID) this.leave();
     if (!snapshot.automations) return; // not read: nothing is known of the runs, so no state ends by it
     const seen = this.running, active = (a) => a.runs.filter((r) => ACTIVE.includes(r.status));
     this.runs = new Map(snapshot.automations.map((a) => [a.id, a.runs]));
@@ -102,8 +110,8 @@ class Launcher {
     if (this.asked && now >= this.asked.until) this.cancel();
     this.forget();
     for (const [id, s] of [...this.states]) {
-      if (s.name === 'allow') { if (!this.keys.busy) this.states.delete(id); } // the dialog closed, with the key or without it
-      else if (now >= s.until) { if (s.name === 'sending') this.show(id, 'notSent'); else this.states.delete(id); }
+      if (now < s.until) continue;
+      if (s.name === 'sending') this.show(id, 'notSent'); else this.states.delete(id);
     }
   }
 }

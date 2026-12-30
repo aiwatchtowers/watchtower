@@ -152,6 +152,12 @@ const wmArmingPrunedTail = ` AND (wi.state IN ('queued', 'deciding') OR (wi.stat
 // more: a session row upkeep may drop (WatchmanSessionArmingPrunedSQL) and
 // a target row whose target is gone. A target with no live session stays
 // armed (a new session under it is handed to the twin). n is how many went.
+//
+// Upkeep calls it after the goal chats' lines, which are only read while a
+// row is left. The other writers are the owner's hand-over and Take back and
+// a goal's reach. One statement decides on the session's state at that
+// moment, so a row written for a live session stays, and a row another
+// writer took first is not counted.
 func (db *DB) PruneWatchmanArming() (n int64, err error) {
 	res, err := db.Exec(`DELETE FROM watchman_arming WHERE
 		(scope = 'session' AND `+WatchmanSessionArmingPrunedSQL+`)
