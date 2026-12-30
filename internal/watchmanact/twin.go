@@ -771,7 +771,9 @@ func (j *job) fail(ctx context.Context, err error) {
 		j.release()
 		return
 	}
-	text := watchman.Clip(logredact.Full(err), errorTextLimit)
+	// Never logredact.Full: the text is stored and told to an agent (the answer
+	// or line of a park, the prompt of the goal chat and the check-in).
+	text := watchman.Clip(err.Error(), errorTextLimit)
 	ownersWait := false
 	switch {
 	case j.it.OwnerMergeSince != nil && j.it.OwnerMergeAsk.Ask == "settle" && errors.Is(err, errSameRepo):

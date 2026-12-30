@@ -188,11 +188,15 @@ func (r StartReq) unwanted() bool { return r.Wanted != nil && !r.Wanted() }
 const placeCardPrefix = "Watchman could not make a place for "
 
 // placeCard is the owner's card text for a place branchCheckout could not
-// make on branch (spec 2026-12-02 §6b): the drive's card, and the reason a
-// fix request's 6 h park shows when its last refusal was a place error. err
-// is branchCheckout's, its errPlaceDeferred lead dropped.
+// make on branch (spec 2026-12-02 §6b): the drive's card, which only the owner
+// reads. err is branchCheckout's, its errPlaceDeferred lead dropped.
 func placeCard(branch string, err error) string {
-	detail := strings.TrimPrefix(logredact.Full(err), errPlaceDeferred.Error()+": ")
+	return placeText(branch, logredact.Full(err))
+}
+
+// placeText is placeCard's text with the error shown as detail.
+func placeText(branch, detail string) string {
+	detail = strings.TrimPrefix(detail, errPlaceDeferred.Error()+": ")
 	return watchman.Clip(placeCardPrefix+branch+": "+detail, errorTextLimit)
 }
 
@@ -208,7 +212,8 @@ func (e checkoutBusyError) Error() string {
 const busyCardPrefix = "Waiting for session #"
 
 // fixWaitText is what the 6 h park of a fix on branch tells the owner when err
-// was its latest refusal: the place error (placeCard) or the session the fix
+// was its latest refusal: the place error (placeText, in its Error() view: the
+// goal chat's prompt has the park's reason) or the session the fix
 // waits for. It does not say where that session works: it may be an earlier
 // start of this fix in another checkout, or have a run the host cannot tell
 // of. "" for any other refusal: the fix's own reason stands.
@@ -216,7 +221,7 @@ func fixWaitText(branch string, err error) string {
 	var busy checkoutBusyError
 	switch {
 	case errors.Is(err, errPlaceDeferred):
-		return placeCard(branch, err)
+		return placeText(branch, err.Error())
 	case errors.As(err, &busy):
 		return watchman.Clip(busyCardPrefix+strconv.FormatInt(busy.Session, 10)+" before a fix of "+branch, errorTextLimit)
 	}
@@ -779,7 +784,11 @@ func (t *Twin) startFailed(ctx context.Context, r StartReq, id int64, startErr e
 	if failed < MaxAttempts {
 		return fmt.Errorf("watchman start on target %d failed (try %d of %d): %w", r.TargetID, failed, MaxAttempts, startErr)
 	}
-	_, err = t.giveUp(ctx, r, id, watchman.Clip(logredact.Full(startErr), errorTextLimit), now)
+	text := logredact.Full(startErr) // the card, which only the owner reads
+	if r.FailPark != "" && r.ItemID != 0 {
+		text = startErr.Error() // the item's park reason: the goal chat's prompt has it
+	}
+	_, err = t.giveUp(ctx, r, id, watchman.Clip(text, errorTextLimit), now)
 	return err
 }
 
@@ -836,7 +845,7 @@ func (t *Twin) settleRefused(ctx context.Context, r StartReq, claim int64, refus
 		if r.Agent == "" {
 			p.KeepItem = true
 		} else {
-			p.ParkItem, p.Reason = true, notStartedReason(r.FailPark, watchman.Clip(logredact.Full(refusal), errorTextLimit))
+			p.ParkItem, p.Reason = true, notStartedReason(r.FailPark, watchman.Clip(refusal.Error(), errorTextLimit))
 		}
 	}
 	if carded, err = t.d.DB.ParkWatchmanRefusal(ctx, p, t.d.Clock()); err != nil {

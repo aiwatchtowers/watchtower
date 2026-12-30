@@ -105,9 +105,10 @@ var sidecarAfterRead func()
 // limits failing still writes the arming with the limits-unavailable
 // marker, and returns that error. ctx covers the lock and the reads.
 func RefreshSidecar(ctx context.Context, workspace string, d *db.DB) (_ []db.WatchmanArming, err error) {
-	defer func() { err = hidePaths(err) }()
 	path := SidecarPath(workspace)
-	unlock, err := fsutil.LockFile(ctx, path+".lock")
+	lock := path + ".lock"
+	defer func() { err = hidePaths(err, lock) }()
+	unlock, err := fsutil.LockFile(ctx, lock)
 	if err != nil {
 		return nil, fmt.Errorf("locking the watchman sidecar: %w", err)
 	}

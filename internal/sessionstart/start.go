@@ -139,7 +139,8 @@ type Deps struct {
 	Reinstall func(ctx context.Context, workbenchID int64, dir string, agent agentkind.Kind, stale []int64) error
 	// GuardFolder rewrites Watchman's sidecar and puts his git hooks in
 	// folder, the one a session of his is about to start in (guardCovered);
-	// nil leaves both to the daemon's upkeep.
+	// nil leaves both to the daemon's upkeep. The start logs its error, so
+	// Error() names no local path.
 	GuardFolder func(ctx context.Context, folder string) error
 	// SkillKnowsGroups reports whether the folder's agent skill knows the
 	// group work-on prompt (`integrate status`); nil = it does (the shipped
@@ -1321,9 +1322,8 @@ func (s *newStart) guardCovered(ctx context.Context, dir string) {
 		defer cancel()
 		err = s.d.GuardFolder(gctx, dir)
 	}
-	if err != nil {
-		log.Printf("sessionstart: session %d: Watchman's guard was not put in its folder (the daemon does it at its next cycle): %s",
-			s.id, logredact.Text(err.Error()))
+	if err != nil { // GuardFolder's errors name paths only in logredact.Full (FILES-01)
+		log.Printf("sessionstart: session %d: Watchman's guard was not put in its folder (the daemon does it at its next cycle): %v", s.id, err)
 	}
 }
 

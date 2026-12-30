@@ -270,7 +270,7 @@ func (t *Twin) permissionVerdict(ctx context.Context, it db.WatchmanItem, req *d
 	ask, err := t.permissionAsk(ctx, req)
 	if err != nil {
 		log.Printf("watchman twin: item %d: %v", it.ID, err)
-		return v, reasonUnreadablePrefix + logredact.Full(err)
+		return v, reasonUnreadablePrefix + err.Error() // the goal chat's prompt has it
 	}
 	extra, err := t.d.DB.WatchmanExtraLimits()
 	if err != nil {

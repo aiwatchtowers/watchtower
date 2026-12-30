@@ -122,12 +122,13 @@ func readRecord(path string) (hooksRecord, error) {
 // lockHooks serialises EnsureHooks and RestoreHooks across processes (the
 // `watchman arm|disarm` CLI and the daemon's upkeep).
 func lockHooks(ctx context.Context, workspace string) (_ func(), err error) {
-	defer func() { err = hidePaths(err) }()
 	dir := filepath.Join(workspace, "watchman")
+	path := filepath.Join(dir, "hooks.lock")
+	defer func() { err = hidePaths(err, path) }()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, logredact.Errorf("creating %s: %w", logredact.Text(dir), err)
 	}
-	unlock, err := fsutil.LockFile(ctx, filepath.Join(dir, "hooks.lock"))
+	unlock, err := fsutil.LockFile(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("locking the watchman hooks: %w", err)
 	}
@@ -292,7 +293,7 @@ func restoreHooksLocked(ctx context.Context, worktree, workspace string) (err er
 	}
 	r, err := readRecord(rec)
 	if err != nil {
-		return logredact.Errorf("%s: %w (%v)", logredact.Text(top), ErrHooksRecordUnreadable, logredact.Text(err.Error()))
+		return logredact.Errorf("%s: %w (%v)", logredact.Text(top), ErrHooksRecordUnreadable, logredact.Text(logredact.Full(err)))
 	}
 	if r.Value != nil {
 		_, err = runGit(ctx, top, "config", "--worktree", "core.hooksPath", *r.Value)

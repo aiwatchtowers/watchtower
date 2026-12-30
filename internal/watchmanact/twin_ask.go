@@ -213,7 +213,7 @@ func (j *job) notBrowserGrant(ctx context.Context) bool {
 		// to finishParked (the ask left open) instead of j.park, which would
 		// answer a possible grant ask with the failure.
 		o := j.outcome(OutcomeParked)
-		o.ParkReason = failedReason(watchman.Clip(logredact.Full(err), errorTextLimit))
+		o.ParkReason = failedReason(watchman.Clip(err.Error(), errorTextLimit)) // as fail's text: an agent reads it
 		j.parked = &o
 		j.keepAskOpen = keepOpen
 		j.fail(ctx, err)

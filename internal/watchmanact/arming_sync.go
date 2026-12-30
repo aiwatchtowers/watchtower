@@ -115,6 +115,10 @@ func GuardFolder(ctx context.Context, workspace string, d *db.DB, folder string)
 	if hooksErr != nil && outsideGit(folder) {
 		hooksErr = nil
 	}
+	var unsupported *GuardUnsupportedError
+	if errors.As(hooksErr, &unsupported) {
+		hooksErr = hidePaths(hooksErr, unsupported.Repo) // the start logs it
+	}
 	return errors.Join(sidecarErr, hooksErr)
 }
 

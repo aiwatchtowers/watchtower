@@ -4,14 +4,21 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/logredact"
+	"watchtower/internal/providers"
+	"watchtower/internal/watchman"
+	"watchtower/internal/watchmangoal"
 )
 
 // TestFILES01_WatchmanRunnerErrorsCarryNoGitText: what git and gh print, and
@@ -65,4 +72,186 @@ func TestFILES01_WatchmanMergeLogsNoGhText(t *testing.T) {
 	e.run()
 	assert.Contains(t, logged.String(), "gh pr merge 7 failed")
 	assert.NotContains(t, logged.String(), "acme-secret")
+}
+
+// TestFILES01_WatchmanRunnerErrorsKeepTheirType: the two views hide words, not
+// what callers branch on.
+func TestFILES01_WatchmanRunnerErrorsKeepTheirType(t *testing.T) {
+	ctx := context.Background()
+	broken := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("not a gitfile\n"), 0o600))
+	late, cancel := context.WithDeadline(ctx, time.Unix(0, 0))
+	defer cancel()
+	runs := map[string]func(context.Context) error{
+		"ExecRun": func(ctx context.Context) error {
+			_, err := ExecRun(ctx, broken, "git", "rev-parse", "HEAD")
+			return err
+		},
+		"GitRead": func(ctx context.Context) error {
+			_, err := GitRead(ctx, broken, "git", "rev-parse", "HEAD")
+			return err
+		},
+		"GroupRun": func(ctx context.Context) error {
+			_, err := GroupRun(ctx, broken, "git", "rev-parse", "HEAD")
+			return err
+		},
+		"runGit": func(ctx context.Context) error {
+			_, err := runGit(ctx, broken, "rev-parse", "HEAD")
+			return err
+		},
+	}
+	for name, run := range runs {
+		var ee *exec.ExitError
+		assert.ErrorAs(t, run(ctx), &ee, name)
+		assert.ErrorIs(t, run(late), context.DeadlineExceeded, name)
+	}
+}
+
+// secretFailure is a judge call's failure whose Error() fingerprints the text.
+func secretFailure() error {
+	return providers.WithFailure("claude", providers.InvalidOutput,
+		logredact.Errorf("claude: unreadable reply: %s", logredact.Text("acme-secret-reply")))
+}
+
+// TestFILES01_WatchmanTellsTheAgentNoRawError: a judge call that keeps failing
+// parks its item, and neither the answer nor the line the agent gets, nor the
+// stored texts a later pass parks with, carry the error's raw text.
+func TestFILES01_WatchmanTellsTheAgentNoRawError(t *testing.T) {
+	const secret, safe = "acme-secret", "claude: unreadable reply"
+	failing := func(context.Context, watchman.Item) (watchman.Decision, error) {
+		return watchman.Decision{}, secretFailure()
+	}
+	// settle runs the item to its park and checks what is stored on the way.
+	settle := func(t *testing.T, e *twinEnv, itemID int64) db.WatchmanItem {
+		t.Helper()
+		base := time.Now()
+		for i := range MaxAttempts {
+			e.twin.d.Clock = func() time.Time { return base.Add(time.Duration(i) * time.Hour) }
+			e.run()
+			it := e.item(itemID)
+			assert.NotContains(t, it.Error, secret)
+			assert.NotContains(t, it.ParkReason, secret)
+			if it.State == "done" {
+				break
+			}
+		}
+		it := e.item(itemID)
+		wantOutcome(t, it, OutcomeParked)
+		assert.Contains(t, it.ParkReason, safe)
+		return it
+	}
+	t.Run("a question's answer", func(t *testing.T) {
+		e := newTwinEnv(t)
+		e.decideFn = failing
+		askID, itemID := e.question("Which store?")
+		it := settle(t, e, itemID)
+		e.wantParked(askID, itemID, safe)
+		_, ans := e.askAnswer(askID)
+		require.Len(t, ans.Answers, 1)
+		assert.Equal(t, ParkedPrefix+it.ParkReason, ans.Answers[0].Other)
+	})
+	t.Run("a document review's line", func(t *testing.T) {
+		e := newTwinEnv(t)
+		e.decideFn = failing
+		askID, itemID := e.reviewAsk(planDoc)
+		e.specReview(askID, "done", "", specResult(t))
+		it := settle(t, e, itemID)
+		assert.Contains(t, strings.Join(e.lines(), "\n"), docParkLine(askID, it.ParkReason))
+	})
+	t.Run("a code review's line", func(t *testing.T) {
+		e := newReviewEnv(t)
+		e.decideFn = failing
+		itemID := e.queueReview()
+		it := settle(t, e.twinEnv, itemID)
+		assert.Contains(t, strings.Join(e.lines(), "\n"), codeParkLine(it.ParkReason))
+	})
+}
+
+// TestFILES01_WatchmanFixParkCarriesNoRawError: a merge item whose fix session
+// has no place or does not start parks without git's words: its reason is in
+// the prompt of the goal chat and the check-in.
+func TestFILES01_WatchmanFixParkCarriesNoRawError(t *testing.T) {
+	raw := logredact.Errorf("exit status 128: %s", logredact.Text("fatal: acme-secret-repo"))
+	for name, broken := range map[string]func(e *fixStartEnv){
+		"no place":      func(e *fixStartEnv) { e.gh.makeErr = raw },
+		"start failing": func(e *fixStartEnv) { e.startErr = raw },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFixStartEnv(t)
+			e.exec(`UPDATE terminal_sessions SET kind = 'gone-agent' WHERE id = ?`, e.session)
+			broken(e)
+			for range MaxAttempts {
+				e.run()
+				e.advance(StartRetryAfter)
+			}
+			e.advance(fixWaitMax)
+			e.run()
+			it := e.full(e.itemID)
+			require.Equal(t, OutcomeParked, it.Outcome)
+			assert.Contains(t, it.ParkReason, "exit status 128")
+			assert.NotContains(t, it.ParkReason, "acme-secret")
+		})
+	}
+}
+
+// TestFILES01_WatchmanGuardErrorsCarryNoPath: the wait for a lock and the
+// refusal of a repository name a local path only for the owner.
+func TestFILES01_WatchmanGuardErrorsCarryNoPath(t *testing.T) {
+	r := newArmingRig(t)
+	require.NoError(t, r.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: r.session, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	hooksLock := filepath.Join(r.ws, "watchman", "hooks.lock")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hooksLock), 0o755))
+	var unlocks []func()
+	for _, path := range []string{SidecarPath(r.ws) + ".lock", hooksLock} {
+		unlock, err := fsutil.LockFile(context.Background(), path)
+		require.NoError(t, err)
+		unlocks = append(unlocks, unlock)
+	}
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := RefreshSidecar(stopped, r.ws, r.d)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotContains(t, err.Error(), r.ws)
+	assert.Contains(t, logredact.Full(err), r.ws)
+	_, err = lockHooks(stopped, r.ws)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotContains(t, err.Error(), r.ws)
+	assert.Contains(t, logredact.Full(err), hooksLock)
+
+	logged := captureLog(t)
+	restoreHooks(stopped, r.ws, r.d, map[string]bool{r.work: true})
+	ensureArmedHooks(stopped, r.ws, r.d, &watchmangoal.SyncResult{})
+	assert.Contains(t, logged.String(), "the git hooks were not restored")
+	assert.Contains(t, logged.String(), "were not installed")
+	assert.NotContains(t, logged.String(), r.ws)
+	for _, unlock := range unlocks {
+		unlock()
+	}
+
+	_, err = runGit(context.Background(), r.work, "config", "core.worktree", r.work)
+	require.NoError(t, err)
+	err = GuardFolder(context.Background(), r.ws, r.d, r.work)
+	var unsupported *GuardUnsupportedError
+	require.ErrorAs(t, err, &unsupported)
+	assert.NotContains(t, err.Error(), unsupported.Repo)
+	assert.Contains(t, logredact.Full(err), unsupported.Repo)
+}
+
+// TestFILES01_WatchmanHooksRecordShowsTheOwner: an unreadable record of a
+// worktree's previous hooks names its file and why for the owner only.
+func TestFILES01_WatchmanHooksRecordShowsTheOwner(t *testing.T) {
+	ctx := context.Background()
+	r := newArmingRig(t)
+	require.NoError(t, EnsureHooks(ctx, r.work, r.ws))
+	top, err := WorktreeRoot(ctx, r.work)
+	require.NoError(t, err)
+	rec, err := filepath.Glob(filepath.Join(r.ws, "watchman", "hooks-prev", "*"))
+	require.NoError(t, err)
+	require.Len(t, rec, 1)
+	require.NoError(t, os.WriteFile(rec[0], []byte("{}"), 0o600))
+	err = restoreHooksLocked(ctx, top, r.ws)
+	require.ErrorIs(t, err, ErrHooksRecordUnreadable)
+	assert.NotContains(t, err.Error(), rec[0])
+	assert.Contains(t, logredact.Full(err), rec[0])
 }
