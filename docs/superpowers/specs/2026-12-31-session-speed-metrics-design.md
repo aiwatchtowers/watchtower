@@ -104,25 +104,23 @@ every source that reads the database or a file inside `Items`. Checked: `tune_fe
 `chat_feed`, `session_report` (reads the stored reports), the board and session slices do. Only
 `SessionChatSource.Items` returns payloads built by an earlier read.
 
-So `tune_feed_request` and `watchman_chat_start` (measured by `tune_feed`) need no `ReadTimer`: every cycle reads
+So `tune_feed_request` and `watchman_chat_start` (measured by `tune_feed`) need no `ReadAt`: every cycle reads
 the Tune feed from the database inside `Items`, and the cycle's clock is the true read time. Their long samples
 today come from point 1 of §1 (the wait for an unrelated later write), which §4.1 removes.
 `TestFreshSliceGivesNoSlowSample` runs with `tune_feed_request` as one of its cases.
 
-An optional interface in `internal/hub/slices`:
+`slices.Item` gets one optional field:
 
 ```go
-// ReadTimer is a source whose Items come from an earlier read.
-type ReadTimer interface {
-	// ItemReadAt is when the read behind the record's current payload began; zero when unknown.
-	ItemReadAt(id string) time.Time
-}
+// ReadAt: when the read behind Payload began; zero = during this Items call.
+ReadAt time.Time
 ```
 
-For a `ReadTimer` source the per-record stamp uses `ItemReadAt(id)` instead of `pr.readAt`. A zero time matches
-no apply. `SessionChatSource` implements it: the start of the read whose payload is stored for that record; a
-read in flight does not count. The kind-level stamp of `session_chat` keeps the cycle's clock; no action is
-measured against the whole kind (§4.4).
+The per-record stamp uses `Item.ReadAt` when it is set, else `pr.readAt`. `ReadAt` is not part of the record's
+hash or payload. `SessionChatSource.Items` fills it under the same mutex hold that copies the payload, so the time
+and the content always belong to one read: a newer read stored after `Items` returned changes neither (it is
+published, with its own time, by the next cycle). A read in flight does not count. The kind-level stamp of
+`session_chat` keeps the cycle's clock; no action is measured against the whole kind (§4.4).
 
 **Known limit:** `session_report_request` closes when the cycle after it handled `session_report`. The cycle reads
 the stored report, which may be the old one while a new one is still being made. Its `nudge_saved` then shows
@@ -137,7 +135,7 @@ The wiring connects it: when `changed` is false it calls `Publisher.NoteRead(Kin
 calls `Latency.Handled(currentTransport, kind, id, readAt, clock(), false)`. When `changed` is true nothing is
 stamped here: the source's `OnChange` already asks for a publish, and that cycle stamps the record with `wrote`.
 
-`session_chat.go` is being rewritten by package B. Session #652 adds `ItemReadAt` and `OnRead` in its branch with
+`session_chat.go` is being rewritten by package B. Session #652 fills `Item.ReadAt` and adds `OnRead` in its branch with
 these signatures (the owner's brief tells the packages to agree on shared code between themselves). A cold open
 stores two payloads from one read (the tail, then the full feed): both carry that read's start, and `OnRead` is
 called once, after the full feed.
@@ -200,7 +198,8 @@ A params value with no usable session id gives an empty item: the apply then mat
 | Slice already fresh, an unrelated write 30 s later | One `nudge_saved` of the handling's length; no `read_saved`. | `TestFreshSliceGivesNoSlowSample` (hub wiring, read through `LatencyStats`, which `hub diagnostics` prints) |
 | Two chats open; the other session's feed is re-read or written | No match for this session's apply. | `TestRecorder_OtherRecordDoesNotClose`, `TestTwoOpenChatsCloseOnlyTheirOwn` (wiring) |
 | `session_input`, feed re-read unchanged, then written with the line | The unchanged read closes nothing; the write gives all three samples. | `TestRecorder_NeedsWriteIgnoresUnchanged`, `TestSessionInputClosesOnFeedWrite` (wiring) |
-| A record's payload read before the apply (`ItemReadAt` old or zero) | No match. | `TestCycleStaleRecordDoesNotCloseApply` (old, fresh, zero) |
+| A record's payload read before the apply (`Item.ReadAt` old) | No match. | `TestCycleStaleRecordDoesNotCloseApply` (old, fresh, unset) |
+| A newer feed read is stored between `Items` and the save | The stamp carries the read time of the payload that was saved, not the newer one. | `TestItemsReadAtBelongsToItsPayload` (`session_chat_test.go`) |
 | The feed read fails | `OnRead` is not called; the wait stays. | `session_chat` source test added with the hook |
 | The transport switches between apply and handling | Transports differ: no match; the wait expires. As today. | the existing switch case in `latency_test.go`, moved to the new call |
 
@@ -220,6 +219,10 @@ table. The tap time is kept in memory.
 The owner's words are "from the tap to the visible result", and the mockup says "to the first content shown". So
 a kept copy on screen is a confirmation, and such an open gives a small number. How fast the tower's record
 arrives after an open stays in the existing open log line (`tap_to_record`), which this package does not change.
+
+The open is counted from `appeared()`, the same start the app's existing open log (`tap_to_record_ms`) uses. The
+tap on the session row is not recorded today; the navigation push between the tap and `appeared()` is not in the
+number. The mockup's "from the tap on the session" means this start.
 
 The three points share one pure helper, `ConfirmInterval.ms(from:to:)`: nil for a missing tap time or a negative
 interval, so each caller records nothing in those cases.
@@ -308,7 +311,7 @@ Ordinary tests that change:
 |---|---|---|
 | T1 Recorder `Handled` (kind and record, `needsWrite`) + the publisher's two stamps | P1, P2, P3, P9 | `measure_test.go`: `TestRecorder_UnchangedHandlingClosesTheWait`, `TestRecorder_WrittenHandlingGivesAllThree`, `TestRecorder_LaterWriteClosesNothing`, `TestRecorder_ExpiredApplyGivesNoSample`, `TestRecorder_NewRecorderHasNoWaits`, `TestRecorder_OtherRecordDoesNotClose`, `TestRecorder_NeedsWriteIgnoresUnchanged`; `latency_test.go`: `TestCycleStampsEachKindAtItsOwnEnd`, `TestCycleStampsEachRecord`, `TestCycleFailedKindStampsNothing`; `latency_wiring_test.go`: `TestFreshSliceGivesNoSlowSample` |
 | T2 `Measure` rule; `session_input` and `session_chat_request` registered with it | P6 | `processor_test.go`: `TestAppliedPassesMeasureRule`; a registration test: both actions measure `session_chat` with their record id, `session_input` needs a write, and `NudgeTable` is unchanged; `nudge_fixture_test.go` green |
-| T3 `ReadTimer`, `Publisher.NoteRead`, wiring of package B's hooks | P4, P5, P6 | `latency_test.go`: `TestCycleStaleRecordDoesNotCloseApply`, `TestNoteReadClosesUnchangedReRead`; `session_chat_test.go` (with B's hooks): `ItemReadAt` is the stored read, not the one in flight; `OnRead` not called on a failed read; wiring: `TestSessionInputClosesOnFeedWrite`, `TestTwoOpenChatsCloseOnlyTheirOwn`, `TestChatRequestOnFreshFeedClosesAtOnce` |
+| T3 `Item.ReadAt`, `Publisher.NoteRead`, wiring of package B's hooks | P4, P5, P6 | `latency_test.go`: `TestCycleStaleRecordDoesNotCloseApply`, `TestNoteReadClosesUnchangedReRead`; `session_chat_test.go` (with B's hooks): `TestItemsReadAtBelongsToItsPayload` (the stored read, not the one in flight, not a later one); `OnRead` not called on a failed read; wiring: `TestSessionInputClosesOnFeedWrite`, `TestTwoOpenChatsCloseOnlyTheirOwn`, `TestChatRequestOnFreshFeedClosesAtOnce` |
 | T4 Phone: `ConfirmInterval`; confirm for `session_input` and `session_chat_request` | P7 | `ConfirmIntervalTests` (nil tap time, negative interval, rounding); view-model tests with a test clock: a sample at the shown line; none after the sent limit; none for a line sent through `SessionInputSender` with no chat model (another screen); a sample at the kept copy; a sample at the first record when there is no copy; none when closed first; a new model after "app killed" holds no tap time and records nothing for an old line |
 | T5 Phone: confirm for `session_start` | P7 | a sheet/starter test: a sample from `tappedAt` to `openStarted`; none on a failed start; none for a restored attempt with no tap time; none when the clock stepped back |
 | T6 Phone: Diagnostics reader, model, view, screenshot frame | P8 | `LatencyDiagnosticsModelTests` (rows, order, merged board kinds, unknown kind hidden, counts, iCloud only, footer place, new cards absent in the empty state); reader test for the error state; `ScreenshotTourTests` S37c |
@@ -338,5 +341,13 @@ No test waits on real time: the recorder, the publisher and the phone models tak
 - Session's own calls (recorded with `record_decision`): an unchanged handling gives `nudge_saved` only (§3); the
   measure rule instead of a nudge change, per record, with "needs a write" for `session_input` (§4.4); no sample
   for a line sent outside the chat (§9); the phone's numbers are not sent to the hub (§6).
-- Agreed between sessions, on the owner's instruction to coordinate (not owner decisions): package B adds the two
-  hooks in `session_chat.go`; package A adds `tappedAt` and `openStarted(_:)`.
+- Session's own calls that narrow the owner's words, for the owner to overrule in this review:
+  - `session_input` closes on a written feed only, not "also with no change": an unchanged read right after the
+    input is an empty read, and closing there would hide the real delay. Cost: no hub sample when the agent
+    writes nothing for 60 s or no phone has the chat open; any agent output closes it.
+  - The chat open starts at the screen's appearance, not at the tap (§5.1).
+  - Samples written before the upgrade are kept, so `hub diagnostics` can show old long rows for up to 7 days;
+    the check on the owner's install waits for a release (§6). Deleting rows would need a migration or a new
+    command, which the brief asks to avoid.
+- Agreed between sessions, on the owner's instruction to coordinate (not owner decisions): package B fills
+  `Item.ReadAt` and adds `OnRead` in `session_chat.go`; package A adds `tappedAt` and `openStarted(_:)`.
