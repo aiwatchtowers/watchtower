@@ -202,15 +202,18 @@ package enum WatchmanJournalQueries {
             """, arguments: StatementArguments(ids))
     }
 
-    /// Items the twin is deciding right now, oldest first (the busy line).
-    package static func liveDeciding(_ db: Database) throws -> [WatchmanItem] {
+    /// Items the twin is deciding right now, oldest first (the busy line):
+    /// the rule of Go's `db.CountDecidingWatchmanItems`, which owns it — the
+    /// lease still runs. Past it Watchman stopped in the middle, and the item
+    /// may stay `deciding` with nobody to take it again.
+    package static func liveDeciding(_ db: Database, now: Date = Date()) throws -> [WatchmanItem] {
         try WatchmanItem.fetchAll(db, sql: """
             SELECT \(itemColumns)
             FROM watchman_items i LEFT JOIN projects p ON p.id = i.workbench_id
             LEFT JOIN terminal_sessions ts ON ts.id = i.session_id AND ts.delete_requested_at IS NULL
-            WHERE i.state = 'deciding'
+            WHERE i.state = 'deciding' AND i.lease_until >= ?
             ORDER BY i.created_at, i.id
-            """)
+            """, arguments: [AutomationDates.format(now)])
     }
 
     /// How many queued items of `workbench` wait for its learning to end
