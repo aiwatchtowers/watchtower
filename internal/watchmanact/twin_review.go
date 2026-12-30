@@ -410,13 +410,24 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	ctx, cancel := context.WithTimeout(parent, j.lease.Sub(j.now()))
 	defer cancel()
 	if it.Attempts > MaxAttempts {
-		j.park(ctx, failedReason(it.Error))
+		last := it.Error
+		if _, note := db.ReadHelperMergeWaits(last); note {
+			last = "" // NoteHeldReview's, of an attempt that died
+		}
+		j.park(ctx, failedReason(last))
 		return
 	}
 	if !j.retarget(ctx) {
 		return
 	}
 	it = j.it
+	if covered, err := t.d.DB.NoteHeldReview(ctx, it); err != nil {
+		j.fail(ctx, err)
+		return
+	} else if !covered { // taken back since the lease
+		j.release()
+		return
+	}
 	current, err := j.reviewRefCurrent()
 	if err != nil {
 		j.fail(ctx, err)
@@ -753,16 +764,43 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 
 // leftToParentTx is the mark of the item's approved branch when the parent
 // takes it: Watchman has the session through its parent only, by the target
-// the session has now and not the one the item was queued under, or it was
-// taken back while the twin decided. nil = the merge is Watchman's.
+// the session has now and not the one the item was queued under, or the cover
+// went while the twin decided. What the review's start noted
+// (db.NoteHeldReview) then tells a deleted parent, whose mark leads to the
+// owner's card, from a Take back, whose mark names no cover and leads to
+// nothing. nil = the merge is Watchman's.
 func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*db.HelperMergeMark, error) {
 	above, err := db.ParentSessionID(ctx, tx, j.it.SessionID)
-	if err != nil || above == 0 {
+	if err != nil {
 		return nil, err
 	}
 	mark := &db.HelperMergeMark{Parent: above, Branch: branch}
 	if mark.Via, mark.Target, err = db.WatchmanHeldThrough(ctx, tx, j.it.SessionID); err != nil || mark.Via != 0 {
 		return mark, err
+	}
+	note, noted, err := db.HeldReviewNoteTx(ctx, tx, j.it.ID)
+	if err != nil {
+		return nil, err
+	}
+	if noted {
+		own, err := db.WatchmanItemArmedTx(tx, j.it.SessionID, 0)
+		if err != nil || own {
+			return nil, err
+		}
+		if above == 0 {
+			mark.Parent = note.Parent
+		}
+		held, err := db.HelperMergeHeld(ctx, tx, note)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			mark.Via, mark.Target = note.Via, note.Target
+		}
+		return mark, nil
+	}
+	if above == 0 {
+		return nil, nil
 	}
 	own, err := db.WatchmanItemArmedTx(tx, j.it.SessionID, j.it.TargetID)
 	if err != nil || own {

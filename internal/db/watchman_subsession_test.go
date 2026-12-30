@@ -249,6 +249,28 @@ func TestPruneWatchmanArming_KeepsTheParentOfAPendingHandover(t *testing.T) {
 	require.EqualValues(t, 1, pruned(t, d))
 }
 
+// A deleted session's row that an approved branch still names stays for the
+// owner's card, and is no hand-over to show.
+func TestListWatchmanArming_LeavesOutADeletedCover(t *testing.T) {
+	d := subLayouts(t)
+	_, err := d.Exec(`INSERT INTO watchman_items (session_id, workbench_id, kind, ref_kind, ref_id, state, outcome, error, created_at)
+		VALUES (32, 1, 'review_code', 'session', 32, 'done', 'approved', ?, '2026-01-02T03:04:05Z')`,
+		HelperMergeMark{Parent: 21, Via: 20, Branch: "task/export"}.String())
+	require.NoError(t, err)
+	require.Equal(t, []int64{20}, armingRows(t, d))
+	setSub(t, d, 20, `delete_requested_at = '2026-12-01T12:30:00Z'`)
+	require.Empty(t, armingRows(t, d), "being deleted")
+	setSub(t, d, 20, `delete_requested_at = NULL`)
+	require.Equal(t, []int64{20}, armingRows(t, d), "the delete was undone")
+	_, err = d.Exec(`DELETE FROM terminal_sessions WHERE id = 20`)
+	require.NoError(t, err)
+	require.Zero(t, pruned(t, d))
+	require.Empty(t, armingRows(t, d))
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM watchman_arming WHERE scope = 'session' AND ref_id = 20`).Scan(&n))
+	require.Equal(t, 1, n, "the row waits for the card")
+}
+
 func TestPruneWatchmanArming_ChildInsertedAfterIsNotCovered(t *testing.T) {
 	d := openTestDB(t)
 	wmTestWorkbench(t, d, 1)

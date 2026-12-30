@@ -234,6 +234,31 @@ func TestWatchmanUpkeep_PrunesStaleArmingBeforeHold(t *testing.T) {
 	assert.Equal(t, []string{WatchmanAwakeReason}, awake.holds)
 }
 
+// The row of a deleted session that an approved branch still names holds
+// nothing awake.
+func TestWatchmanUpkeep_DeletedCoverHoldsNothing(t *testing.T) {
+	d, database, _, _ := newUpkeepDaemon(t)
+	awake := &fakeAwake{}
+	d.SetWatchmanAwake(awake.hold)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	cover := upkeepSession(t, database, wb, t.TempDir())
+	armUpkeepSession(t, database, cover)
+	sub := upkeepSession(t, database, wb, t.TempDir())
+	_, err = database.Exec(`INSERT INTO watchman_items (session_id, workbench_id, kind, ref_kind, ref_id, state, outcome, error, created_at)
+		VALUES (?, ?, 'review_code', 'session', ?, 'done', 'approved', ?, '2026-11-18T01:00:00Z')`, sub, wb, sub,
+		db.HelperMergeMark{Parent: cover, Via: cover, Branch: "task/export"}.String())
+	require.NoError(t, err)
+	_, err = database.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, cover)
+	require.NoError(t, err)
+
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Empty(t, awake.holds)
+	var n int
+	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM watchman_arming`).Scan(&n))
+	assert.Equal(t, 1, n, "the row waits for the owner's card")
+}
+
 // upkeepGoalSession is an armed live session on a target with a goal.
 func upkeepGoalSession(t *testing.T, database *db.DB) (goal, session int64) {
 	t.Helper()

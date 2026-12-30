@@ -131,9 +131,10 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 // that queues the merge item, so no moment is without either) or a live
 // sub-session, at any depth, is covered through it, or a finished one with
 // work still open (coversWorkSQL) — or, whatever became of the session, an
-// approved branch waits under its name (HelperMergeMark.Via): the row is then
-// how the next pass knows that a deleted parent was not taken back, and the
-// owner's card ends the mark. It binds two positional ?:
+// approved branch waits, or a review is being decided, under its name
+// (heldThroughMarkSQL): the row is then how the next pass knows that a deleted
+// parent was not taken back, and the owner's card ends the mark. It binds two
+// positional ?:
 // WatchmanStartPending, WatchmanStartClaimed. PruneWatchmanArming deletes
 // these rows, and an Undo puts back none of them
 // (RestoreReplacedSessionsTx). A function, as armedSessionsFrom.
@@ -148,8 +149,7 @@ func watchmanSessionArmingPrunedSQL() string {
 				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))
 				    OR (` + helperMergeOwedSQL + `))))
 		 AND watchman_arming.ref_id NOT IN (` + coversWorkSQL() + `)
-		 AND NOT EXISTS (SELECT 1 FROM watchman_items wi WHERE ` + helperMergeOwedSQL + `
-			AND wi.error LIKE '%` + helperMergeVia + `' || watchman_arming.ref_id || '` + helperMergeTarget + `%')`
+		 AND NOT ` + heldThroughMarkSQL("watchman_arming.ref_id")
 }
 
 // PruneWatchmanArming removes arming rows nothing can be decided for any
@@ -174,14 +174,20 @@ func (db *DB) PruneWatchmanArming() (n int64, err error) {
 	return res.RowsAffected()
 }
 
-// ListWatchmanArming returns every arming row, oldest first.
+// ListWatchmanArming returns the arming in force, oldest first. The row of a
+// session gone from the list that stays only for the owner's card of an
+// approved branch (heldThroughMarkSQL) is left out: it hands nothing over, so
+// it is not shown and keeps no Mac awake.
 func (db *DB) ListWatchmanArming() ([]WatchmanArming, error) {
 	return db.ListWatchmanArmingContext(context.Background())
 }
 
 // ListWatchmanArmingContext is ListWatchmanArming under ctx.
 func (db *DB) ListWatchmanArmingContext(ctx context.Context) ([]WatchmanArming, error) {
-	rows, err := db.QueryContext(ctx, `SELECT scope, ref_id, armed_at, armed_by, replaced_by_session_id FROM watchman_arming ORDER BY armed_at, id`)
+	rows, err := db.QueryContext(ctx, `SELECT scope, ref_id, armed_at, armed_by, replaced_by_session_id FROM watchman_arming
+		WHERE NOT (scope = 'session' AND `+heldThroughMarkSQL("watchman_arming.ref_id")+`
+			AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.id = watchman_arming.ref_id AND ts.`+NotDeletingSQL+`))
+		ORDER BY armed_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman arming: %w", err)
 	}

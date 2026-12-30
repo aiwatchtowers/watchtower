@@ -23,14 +23,74 @@ import (
 // its arming stays until the upkeep, which leaves the row while a mark names
 // it (watchmanSessionArmingPrunedSQL). So a pass still tells a deleted parent
 // (HelperMergeHeld: one card) from one taken back, whose row the Take back
-// removed (nothing is written). Two more write the held part, both by
-// compare-and-set: the pass, when the cover moved (SetWatchmanItemError), and
-// a Take back of the sub-session itself (ReleaseHeldMergesTx), which drops
-// it.
+// removed (nothing is written). Three more write the held part, all by
+// compare-and-set: the pass, when the cover moved (SetWatchmanItemError), a
+// Take back of the sub-session itself (ReleaseHeldMergesTx), which drops it,
+// and the start of a review (NoteHeldReview), before there is an approval:
+// the parent may go while the twin decides, and the Approve then still knows
+// whose the branch was. That note has no branch and ends with the review's
+// outcome, which overwrites it.
 
 // helperMergeOwedSQL is true for a watchman_items row (alias wi) that is an
 // approved review whose merge still waits.
 const helperMergeOwedSQL = `wi.kind = 'review_code' AND wi.state = 'done' AND wi.outcome = 'approved' AND wi.error LIKE '` + helperMergeWaits + `%'`
+
+// heldThroughMarkSQL is true when an approved branch that waits, or a review
+// being decided (NoteHeldReview), names session, an SQL expression, as the one
+// Watchman has its sub-session through.
+func heldThroughMarkSQL(session string) string {
+	return `EXISTS (SELECT 1 FROM watchman_items wi WHERE (` + helperMergeNotedSQL + `)
+		AND wi.error LIKE '%` + helperMergeVia + `' || ` + session + ` || '` + helperMergeTarget + `%')`
+}
+
+// helperMergeNotedSQL is helperMergeOwedSQL or a review being decided with
+// NoteHeldReview's note.
+const helperMergeNotedSQL = `(` + helperMergeOwedSQL + `)
+	OR (wi.kind = 'review_code' AND wi.state = 'deciding' AND wi.error LIKE '` + helperMergeWaits + `%')`
+
+// NoteHeldReview writes on a leased review through which session Watchman has
+// its sub-session, when it has it through the parent only, and clears the note
+// of an attempt that died when it no longer does. covered is whether Watchman
+// has the session at all. The arming row the note names stays until the
+// review ends (watchmanSessionArmingPrunedSQL). With the lease lost nothing is
+// written.
+func (db *DB) NoteHeldReview(ctx context.Context, it WatchmanItem) (covered bool, err error) {
+	err = db.WithTx(func(tx *sql.Tx) error {
+		if covered, err = WatchmanItemCoveredTx(tx, it.SessionID, it.TargetID); err != nil || !covered {
+			return err
+		}
+		via, target, err := WatchmanHeldThrough(ctx, tx, it.SessionID)
+		if err != nil {
+			return err
+		}
+		note := ""
+		if via != 0 {
+			parent, err := ParentSessionID(ctx, tx, it.SessionID)
+			if err != nil {
+				return err
+			}
+			note = HelperMergeMark{Parent: parent, Via: via, Target: target}.String()
+		} else if _, stale := ReadHelperMergeWaits(it.Error); !stale {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET error = ? WHERE id = ? AND state = 'deciding' AND lease_until = ?`,
+			note, it.ID, wmTime(*it.LeaseUntil)); err != nil {
+			return fmt.Errorf("noting what covers watchman item %d: %w", it.ID, err)
+		}
+		return nil
+	})
+	return covered && err == nil, err
+}
+
+// HeldReviewNoteTx is what NoteHeldReview wrote on item id; ok false = nothing.
+func HeldReviewNoteTx(ctx context.Context, tx *sql.Tx, id int64) (m HelperMergeMark, ok bool, err error) {
+	var note string
+	if err := tx.QueryRowContext(ctx, `SELECT error FROM watchman_items WHERE id = ?`, id).Scan(&note); err != nil {
+		return m, false, fmt.Errorf("reading what covered watchman item %d: %w", id, err)
+	}
+	m, ok = ReadHelperMergeWaits(note)
+	return m, ok, nil
+}
 
 // WatchmanHeldThrough is the session Watchman has sessionID (finished or not)
 // through and that one's target now, when it has it through its parent only;
@@ -95,10 +155,10 @@ func ReleaseHeldMergesTx(ctx context.Context, tx *sql.Tx, sessions []int64) erro
 	return nil
 }
 
-// waitingMarksTx maps sessionID's approved reviews whose merge waits to their
-// marks.
+// waitingMarksTx maps sessionID's approved reviews whose merge waits, and its
+// review being decided, to their marks.
 func waitingMarksTx(tx *sql.Tx, sessionID int64) (map[int64]string, error) {
-	rows, err := tx.Query(`SELECT wi.id, wi.error FROM watchman_items wi WHERE wi.session_id = ? AND `+helperMergeOwedSQL, sessionID)
+	rows, err := tx.Query(`SELECT wi.id, wi.error FROM watchman_items wi WHERE wi.session_id = ? AND (`+helperMergeNotedSQL+`)`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("reading the approved branches of session %d: %w", sessionID, err)
 	}

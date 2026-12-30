@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -705,6 +706,148 @@ func TestSubSession_ApprovedBranchWithoutParentIsACard(t *testing.T) {
 		assert.Empty(t, e.mark(review))
 		assert.Equal(t, 1, e.mergeItems(), "the parent's own")
 	})
+}
+
+// during runs do once while the twin decides the next review, or, with late,
+// when it reads the review place again after the decision.
+func (e *helperEnv) during(late bool, do func()) {
+	decided := false
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		decided = true
+		if !late {
+			do()
+		}
+		return reviewDecision(ReviewApprove), nil
+	}
+	if !late {
+		return
+	}
+	place := e.twin.d.ReviewPlace
+	e.twin.d.ReviewPlace = func(ctx context.Context, wb, session int64) (ReviewPlace, error) {
+		if decided && session == e.session {
+			decided = false
+			do()
+		}
+		return place(ctx, wb, session)
+	}
+}
+
+func (e *helperEnv) upkeep() {
+	e.t.Helper()
+	_, err := e.db.PruneWatchmanArming()
+	e.must(err)
+}
+
+// The parent goes while the twin decides the review: the approved branch still
+// gets its one card, and a Take back at that moment still leaves none.
+func TestSubSession_ParentGoneDuringTheDecision(t *testing.T) {
+	takeBack := func(e *helperEnv) {
+		_, err := e.db.DeleteWatchmanArming("session", e.parent)
+		e.must(err)
+	}
+	for _, late := range []bool{false, true} {
+		for name, tc := range map[string]struct {
+			do   func(e *helperEnv)
+			card bool
+		}{
+			"deleted":                      {func(e *helperEnv) { e.deleteParent() }, true},
+			"deleted, and the upkeep ran":  {func(e *helperEnv) { e.deleteParent(); e.upkeep() }, true},
+			"taken back":                   {takeBack, false},
+			"taken back, then deleted":     {func(e *helperEnv) { takeBack(e); e.deleteParent(); e.upkeep() }, false},
+			"deleted, then taken back too": {func(e *helperEnv) { e.deleteParent(); takeBack(e) }, false},
+		} {
+			t.Run(fmt.Sprintf("%s, late %v", name, late), func(t *testing.T) {
+				e := newThroughEnv(t)
+				e.during(late, func() { tc.do(e) })
+				review := e.queueReview()
+				e.run()
+				wantOutcome(t, e.item(review), OutcomeApproved)
+				for range 4 {
+					e.upkeep()
+					e.passAfter(time.Hour)
+				}
+				assert.Empty(t, e.gh.mergeCalls())
+				if !tc.card {
+					assert.Zero(t, e.mergeItems())
+					return
+				}
+				it := e.merge()
+				wantOutcome(t, it, OutcomeParked)
+				assert.Contains(t, it.ParkReason, "task/export")
+				e.upkeep()
+				rows, err := e.db.ListWatchmanArming()
+				e.must(err)
+				assert.Empty(t, rows, "the card ends the hold")
+			})
+		}
+	}
+	t.Run("deleted, and handed over itself", func(t *testing.T) {
+		e := newThroughEnv(t)
+		e.during(false, func() { e.deleteParent(); e.arm() })
+		e.queueReview()
+		e.run()
+		assert.Equal(t, 1, e.mergeItems(), "Watchman's to merge")
+	})
+	// What the start of an attempt noted is no reason to show the owner.
+	t.Run("every attempt died", func(t *testing.T) {
+		e := newThroughEnv(t)
+		review := e.queueReview()
+		_, err := e.db.Exec(`UPDATE watchman_items SET attempts = ?, error = ? WHERE id = ?`, MaxAttempts,
+			db.HelperMergeMark{Parent: e.parent, Via: e.parent}.String(), review)
+		e.must(err)
+		e.run()
+		it := e.item(review)
+		wantOutcome(t, it, OutcomeParked)
+		assert.NotContains(t, it.ParkReason, "the merge waits")
+	})
+}
+
+// The parent that is gone was not the one handed over, and that one is
+// restarted before the next pass.
+func TestSubSession_CoverRestartedAfterTheParentWent(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restarted %v", restarted), func(t *testing.T) {
+			e := newThroughEnv(t)
+			between := e.addSession("claude", e.newTarget(0), e.parent)
+			e.setSession(e.session, "parent_session_id", between)
+			e.approve()
+			e.setSession(e.session, "finished_at", "2026-12-01T00:00:00Z")
+			_, err := e.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, between)
+			e.must(err)
+			if restarted {
+				again := e.addSession("claude", 0, 0)
+				_, err := e.db.HandOverCheckinRestart(e.parent, again)
+				e.must(err)
+				e.finishParent()
+				e.upkeep()
+			}
+			e.passAfter(time.Hour)
+			wantOutcome(t, e.merge(), OutcomeParked)
+			assert.Empty(t, e.gh.mergeCalls())
+		})
+	}
+}
+
+// The session handed over is deleted while the parent works: the branch waits
+// for the parent, and no hand-over is shown meanwhile.
+func TestSubSession_DeletedCoverIsNotShown(t *testing.T) {
+	e := newThroughEnv(t)
+	between := e.addSession("claude", e.newTarget(0), e.parent)
+	e.setSession(e.session, "parent_session_id", between)
+	e.port.live[between] = true
+	review := e.approve()
+	e.deleteParent()
+	e.upkeep()
+	e.passAfter(time.Hour)
+	assert.Zero(t, e.mergeItems(), "the parent still works")
+	assert.NotEmpty(t, e.mark(review))
+	rows, err := e.db.ListWatchmanArming()
+	e.must(err)
+	assert.Empty(t, rows)
+	e.setSession(between, "finished_at", "2026-12-01T00:00:00Z")
+	e.upkeep()
+	e.passAfter(time.Hour)
+	wantOutcome(t, e.merge(), OutcomeParked)
 }
 
 // Through the parent no session is started for a sub-session's stopped work,
