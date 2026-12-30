@@ -727,7 +727,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             if recordFirst { phone.model.receive(record: covered) }
             phone.model.receiveApplied(phone.action(result: [
                 "taken_at": .string("2026-12-10T09:30:00Z"),
-                "warning": .string("Session 12 still covers it\nReleased with it: session 7"),
+                "warning": .string("Session 12 still covers it\nReleased with it: session 7")
             ]))
             if !recordFirst { phone.model.receive(record: covered) }
             XCTAssertEqual(
