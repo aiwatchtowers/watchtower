@@ -66,12 +66,13 @@ Inside the brief's part: overdue or due today, then attention by priority, then 
 
 **Reasons.** An attention item keeps its own. Without one, or in a past day's brief, the record's due date gives it: "Overdue since Dec 6", "Due today", "Due tomorrow", "Due Friday, Dec 11". A thread says "The next move is yours", a workbench "2 questions wait for you", a meeting "You run it, starts at 11:00". With no reason there is no line. The one exception to the button: a ticket without a web page has nothing to open and keeps its line without one, because hiding a due ticket would be worse.
 
-**One record, one line.** Records linked to each other (a message, its ticket, its thread, the targets made from them) share one line, the first in order, but several threads, several tickets or several targets that would be lines each keep their own: hiding something that waits is worse than two similar lines.
+**One record, one line.** Records linked to each other (a message, its ticket, its thread, the targets made from them) share one line, the first in order, but when the links join several threads, several tickets or several targets, each one that is a line keeps its own: hiding something that waits is worse than two similar lines.
 
-- With several such targets, the first of them stands for the message or ticket they share.
-- A closed target, or one with no reason to be a line, does not count as one of several.
+- With several such targets, the first of them stands for the message, ticket or thread they share.
+- Every linked thread and ticket counts as one of several, also one that is no line itself. A target counts only when it would be a line.
 - A workbench is one line however many questions its agents asked.
 - A key that two accounts have joins nothing: a message does not say which account's ticket it means.
+- Known limit: a message about one ticket, linked to a target made from another, may stand beside its own ticket.
 - Known limit: a closed Jira or Linear message joins the target made from it with its ticket, but not a target only linked to it.
 
 **A meeting the owner runs:** its organizer is one of the owner's connected addresses, someone else is invited, it is not cancelled or all-day, and it has not started. Known limit: a meeting made on a shared calendar has the calendar as its organizer and is missed.
