@@ -33,7 +33,7 @@ func TestProgressJSONGolden(t *testing.T) {
 		TargetID: 4, Met: 1, Total: 2, Merged: 0, Tasks: 9, Running: 1, RoundsToday: 1, Decisions: 2, Corrections: 0,
 		Items: []TaskProgress{{
 			TargetID: 6, Title: "Cache", Stage: "review", Now: "Run tests", SinceChange: time.Hour, SessionID: 9,
-			NowSince: at, Stalled: true, LongCall: true,
+			NowSince: at, Stalled: true, LongCall: true, StalledSince: at, RestartedAt: at.Add(31 * time.Minute),
 			Line:   &LineState{MessageID: 51, SessionID: 9, State: "queued", Reason: "agent_busy", QueuedAt: at},
 			Rounds: []Round{{Start: at}},
 			Serves: []int64{11, 13},
@@ -79,6 +79,7 @@ func TestProgressJSONGolden(t *testing.T) {
 		},
 		HeldByRewrite: true,
 		Elsewhere:     []ElsewhereTarget{{TargetID: 40, Title: "Export pipeline", OpenLeaves: 5, Clean: true}},
+		RootLine:      &LineState{MessageID: 52, SessionID: 9, State: "failed", Reason: "not_running", QueuedAt: at},
 	}
 	got, err := json.Marshal(p)
 	require.NoError(t, err)

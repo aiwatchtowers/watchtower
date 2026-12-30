@@ -154,7 +154,8 @@ package enum WatchmanJournalQueries {
     /// item that names a target by that target, one without by its session
     /// (Go's `ofProgress`), as the journal counts decisions (Go's
     /// `WatchmanDecidedClause`), without the owner's own merges
-    /// (`WatchmanOwnerMergeClause`).
+    /// (`WatchmanOwnerMergeClause`); beside them those the owner said in the
+    /// Watchman chat (Go's `ofOwnerChat`).
     package static func decisions(
         _ db: Database, target: Int64, session: Int64, workbench: Int64?
     ) throws -> WatchmanDecisions {
@@ -170,7 +171,9 @@ package enum WatchmanJournalQueries {
             \(matching) SELECT COUNT(*) AS total, COALESCE(SUM(feedback = '' AND \(WatchmanFeedbackQueries.judgeableSQL)), 0) AS new
             FROM watchman_items WHERE id IN (SELECT id FROM matching)
             """, arguments: arguments)
-        return WatchmanDecisions(items: items, total: counts?["total"] ?? 0, new: counts?["new"] ?? 0)
+        let said = try workbench.map { try SessionDecisionQueries.saidInWatchmanChat(db, target: target, workbench: $0, limit: panelDecisions) }
+        return WatchmanDecisions(items: items, total: (counts?["total"] ?? 0) + (said?.total ?? 0), new: counts?["new"] ?? 0,
+                                 owner: said?.newest ?? [])
     }
 
     /// What under the goal of `target` waits for the owner, newest first, as

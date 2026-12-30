@@ -310,6 +310,11 @@ final class WatchmanGoalPanelTests: XCTestCase {
         XCTAssertNotNil(task.nowSince)
         XCTAssertTrue(task.stalled)
         XCTAssertTrue(task.longCall)
+        XCTAssertEqual(task.stalledSince, AutomationDates.parse("2026-12-10T08:00:00Z"))
+        XCTAssertEqual(task.restartedAt, AutomationDates.parse("2026-12-10T08:31:00Z"))
+        XCTAssertNil(progress.items.last?.stalledSince, "absent: not stalled")
+        XCTAssertEqual(progress.rootLine?.messageID, 52)
+        XCTAssertEqual([progress.rootLine?.state, progress.rootLine?.reason], ["failed", "not_running"])
         XCTAssertEqual(progress.criteria, [
             WatchmanProgress.Criterion(id: 11, tasks: 3, merged: 3, judgedAfterMerge: true),
             WatchmanProgress.Criterion(id: 13, tasks: 2, merged: 1, waitsFor: [6], uncheckable: true)
@@ -323,5 +328,6 @@ final class WatchmanGoalPanelTests: XCTestCase {
         {"target_id":7,"met":0,"total":0,"merged":0,"tasks":0,"running":0,"rounds_today":0,"decisions":0,"corrections":0}
         """.utf8)
         XCTAssertEqual(try JSONDecoder().decode(WatchmanProgress.self, from: old).elsewhere, [], "an older CLI")
+        XCTAssertNil(try JSONDecoder().decode(WatchmanProgress.self, from: old).rootLine, "an older CLI")
     }
 }

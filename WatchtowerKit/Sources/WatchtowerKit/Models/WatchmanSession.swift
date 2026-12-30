@@ -440,6 +440,10 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         public let stalled: Bool
         /// Its open call already has a card for the owner.
         public let longCall: Bool
+        /// Since when a stalled task's agent stands; nil: not stalled, or an older tower.
+        public let stalledSince: Date?
+        /// When a stalled task's session replaced a stalled one; nil: never, or that start failed.
+        public let restartedAt: Date?
 
         public var id: Int64 { targetID }
 
@@ -458,7 +462,9 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             line: Line? = nil,
             nowSince: Date? = nil,
             stalled: Bool = false,
-            longCall: Bool = false
+            longCall: Bool = false,
+            stalledSince: Date? = nil,
+            restartedAt: Date? = nil
         ) {
             self.targetID = targetID
             self.title = title
@@ -475,6 +481,8 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             self.nowSince = nowSince
             self.stalled = stalled
             self.longCall = longCall
+            self.stalledSince = stalledSince
+            self.restartedAt = restartedAt
         }
 
         enum CodingKeys: String, CodingKey {
@@ -482,6 +490,7 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             case title, stage, blocked, snoozedUntil, now, changedAt
             case sessionID = "sessionId"
             case rounds, serves, changes, line, nowSince, stalled, longCall
+            case stalledSince, restartedAt
         }
 
         public init(from decoder: Decoder) throws {
@@ -501,6 +510,8 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             nowSince = try values.decodeIfPresent(Date.self, forKey: .nowSince)
             stalled = try values.decodeIfPresent(Bool.self, forKey: .stalled) ?? false
             longCall = try values.decodeIfPresent(Bool.self, forKey: .longCall) ?? false
+            stalledSince = try values.decodeIfPresent(Date.self, forKey: .stalledSince)
+            restartedAt = try values.decodeIfPresent(Date.self, forKey: .restartedAt)
         }
     }
 
@@ -657,6 +668,8 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
     public let heldByRewrite: Bool
     /// The groups of tasks its sessions work on under another target, the most open first; in no count above.
     public let elsewhere: [Elsewhere]
+    /// A line to the agent on the goal's target itself that waits or did not go in; nil: none.
+    public let rootLine: Line?
 
     public struct Elsewhere: Decodable, Hashable, Identifiable, Sendable {
         public let targetID: Int64
@@ -689,7 +702,8 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         timeline: [Event] = [],
         criteria: [Criterion] = [],
         heldByRewrite: Bool = false,
-        elsewhere: [Elsewhere] = []
+        elsewhere: [Elsewhere] = [],
+        rootLine: Line? = nil
     ) {
         self.met = met
         self.total = total
@@ -700,10 +714,11 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         self.criteria = criteria
         self.heldByRewrite = heldByRewrite
         self.elsewhere = elsewhere
+        self.rootLine = rootLine
     }
 
     enum CodingKeys: String, CodingKey {
-        case met, total, merged, tasks, items, timeline, criteria, heldByRewrite, elsewhere
+        case met, total, merged, tasks, items, timeline, criteria, heldByRewrite, elsewhere, rootLine
     }
 
     public init(from decoder: Decoder) throws {
@@ -718,5 +733,6 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         heldByRewrite = try values.decodeIfPresent(Bool.self, forKey: .heldByRewrite) ?? false
         // Absent from an older tower.
         elsewhere = try values.decodeIfPresent([Elsewhere].self, forKey: .elsewhere) ?? []
+        rootLine = try values.decodeIfPresent(Line.self, forKey: .rootLine)
     }
 }

@@ -19,12 +19,14 @@ struct WatchmanProgressView: View {
                         WriteErrorBanner(message: error, onClose: nil,
                                          action: .init(title: WatchmanSessionCopy.retry) { retry() })
                     }
-                    VStack(alignment: .leading, spacing: Spacing.tight) {
-                        Text(WatchmanSessionCopy.counters(progress))
-                        Text(WatchmanSessionCopy.doneWhenCount(progress))
+                    Text(WatchmanSessionCopy.counters(progress))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    if let doneWhen = WatchmanSessionCopy.doneWhenLine(met: progress.met, total: progress.total) {
+                        Text(doneWhen)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
                     table(progress)
                     timeline(progress)
                 } else if let error = model.progressError {

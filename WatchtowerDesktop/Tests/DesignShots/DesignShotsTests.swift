@@ -119,6 +119,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(WatchmanGoalSheetShotFixtures.shots)
     }
 
+    /// The goal's side panel alone, against docs/design/mockups/watchman-manager.
+    func testWatchmanPanelShotsRender() throws {
+        try renderShots(WatchmanPanelShotFixtures.shots)
+    }
+
     /// A blocked task, opened in the Watchman panel, alone (#1397).
     func testWatchmanBlockShotsRender() throws {
         try renderShots(WatchmanBlockShotFixtures.shots)

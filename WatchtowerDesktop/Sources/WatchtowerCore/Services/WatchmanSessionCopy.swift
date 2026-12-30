@@ -380,3 +380,112 @@ package enum WatchmanSessionCopy {
         "\(count) \(noun)\(count == 1 ? "" : "s")"
     }
 }
+
+/// The panel's words of spec 2026-12-29-watchman-manager, part 5 (mockup `watchman-manager`).
+extension WatchmanSessionCopy {
+    // MARK: The goal
+
+    package static func heldByRewrite(_ criteria: Int) -> String {
+        "All tasks merged · " + (criteria == 1 ? "1 criterion needs a rewrite" : "\(criteria) criteria need a rewrite")
+    }
+
+    // MARK: Done when
+
+    /// "Done when · 1 of 3"; the words alone without criteria.
+    package static func doneWhen(_ criteria: [WatchmanGoalPanel.Criterion]) -> String {
+        guard !criteria.isEmpty else { return WatchmanArmingCopy.criteriaLabel }
+        return "\(WatchmanArmingCopy.criteriaLabel) · \(criteria.count { $0.verdict == .met }) of \(criteria.count)"
+    }
+
+    /// The Progress screen's line under its counters; nil without criteria.
+    package static func doneWhenLine(met: Int, total: Int) -> String? {
+        total > 0 ? "\(WatchmanArmingCopy.criteriaLabel): \(met) of \(total)" : nil
+    }
+
+    package static let rewriteMeta = "rewrite ›"
+    package static let rewriteNote = "No test, review or task can show this. Watchman proposes a wording."
+    package static let allTasksMerged = "all tasks merged ›"
+    package static let beingChecked = "Being checked now"
+    package static func notShownYet(_ why: String) -> String { "Not shown yet: \(why)" }
+
+    /// "Waits for 7 · Start the export" for one task, "Waits for 8, 9" for several; nil for none.
+    package static func waitsFor(_ rows: [WatchmanPanelPlan.Row]) -> String? {
+        guard let first = rows.first, let number = first.number else { return nil }
+        guard rows.count > 1 else { return "Waits for \(number) · \(first.item.title)" }
+        return "Waits for " + rows.compactMap { $0.number.map(String.init) }.joined(separator: ", ")
+    }
+
+    // MARK: The tasks are elsewhere
+
+    package static let tasksElsewhere = "The tasks are elsewhere"
+    package static let elsewhereNote = "The session works there. Watchman moves it under the goal."
+    package static func elsewhere(_ group: WatchmanProgress.Elsewhere) -> String {
+        "#\(group.targetID) \(HiddenCharacters.visible(group.title)) · \(group.openLeaves) \(group.openLeaves == 1 ? "task" : "tasks")"
+    }
+
+    // MARK: A task's second line
+
+    /// A line that waits is said from this long on.
+    package static let lineWaitShown: TimeInterval = 5 * 60
+
+    /// What is stuck, else since when the agent stands, else what it runs and since when; nil when none is known.
+    package static func taskNote(_ item: WatchmanProgress.Item, now: Date, calendar: Calendar) -> String? {
+        if let stuck = item.line.flatMap({ lineNote($0, now: now) }) { return stuck }
+        if item.stalled { return stallNote(item, now: now, calendar: calendar) }
+        guard let since = item.nowSince, let call = firstLine(item.now) else { return nil }
+        let run = [call, minutes(now.timeIntervalSince(since))].compactMap(\.self).joined(separator: " · ")
+        return item.longCall ? "\(run) · Watchman asked you whether to restart" : run
+    }
+
+    /// nil without the stall's start (an older tower) or under a minute. A restart that failed is not in the reply, so
+    /// it is not said here.
+    private static func stallNote(_ item: WatchmanProgress.Item, now: Date, calendar: Calendar) -> String? {
+        guard let since = item.stalledSince, let stood = minutes(now.timeIntervalSince(since)) else { return nil }
+        let stall = "Stalled: no step for \(stood)"
+        guard let restarted = item.restartedAt else { return stall }
+        return "\(stall) · restarted at \(WatchmanJournalCopy.time(restarted, calendar: calendar))"
+    }
+
+    /// The reasons are `AgentLineState`'s, as the chat's card says them. An unconfirmed delivery may have gone in, so
+    /// it is never "not delivered".
+    package static func lineNote(_ line: WatchmanProgress.Line, now: Date) -> String? {
+        switch line.state {
+        case "queued", "delivering":
+            guard let queued = line.queuedAt else { return nil }
+            let waited = now.timeIntervalSince(queued)
+            guard waited >= lineWaitShown, let minutes = minutes(waited) else { return nil }
+            let why = AgentLineState(state: line.state, holdReason: line.reason).text().dropFirst("waiting".count)
+            return "Watchman’s line waits \(minutes)\(why)"
+        case "failed":
+            let state = AgentLineState(state: line.state, reason: line.reason).text()
+            return state.hasPrefix("not delivered") ? "Watchman’s line was \(state)" : "Watchman’s line: \(state)"
+        default: return nil
+        }
+    }
+
+    /// "14 min", "2 h", "2 h 10 min"; nil under a minute.
+    private static func minutes(_ seconds: TimeInterval) -> String? {
+        let minutes = Int(seconds / 60)
+        guard minutes > 0 else { return nil }
+        if minutes < 60 { return "\(minutes) min" }
+        return minutes.isMultiple(of: 60) ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
+    }
+
+    /// nil for a blank text.
+    package static func firstLine(_ text: String) -> String? {
+        text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
+    }
+
+    // MARK: Your decisions
+
+    /// "You: do all tasks, keep task 8": a decision you said in the chat.
+    package static func ownerDecision(_ decision: SessionDecision) -> String {
+        "You: \(firstLine(decision.decision) ?? "")"
+    }
+
+    package static func decisionTitle(at date: Date?, calendar: Calendar) -> String {
+        "Decision · \(date.map { WatchmanJournalCopy.time($0, calendar: calendar) } ?? "—")"
+    }
+}
