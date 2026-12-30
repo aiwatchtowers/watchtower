@@ -195,8 +195,28 @@ final class WatchmanJournalQueriesTests: XCTestCase {
         XCTAssertEqual(night.waiting.first?.parkReason, "the PR was closed")
         XCTAssertEqual(night.decided.map(\.question), ["parked, seen", "answered"])
         XCTAssertEqual(night.pending.map(\.question), ["deciding"])
-        let live = try queue.read { try WatchmanJournalQueries.liveDeciding($0) }
-        XCTAssertEqual(live.map(\.question), ["deciding"])
+    }
+
+    /// The busy line: the rule of Go's `db.CountDecidingWatchmanItems`, a
+    /// deciding item whose lease still runs, its last second included. An
+    /// expired one is nobody's work: Watchman stopped in the middle of it.
+    func testLiveDecidingLeavesOutAnExpiredLease() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let wb = try TestDatabase.insertWorkbench(db)
+            for (question, state, lease) in [
+                ("runs", "deciding", "2026-11-16T01:50:00Z"), ("last second", "deciding", "2026-11-16T01:45:00Z"),
+                ("expired", "deciding", "2026-11-16T01:44:59Z"), ("no lease", "deciding", nil),
+                ("queued", "queued", "2026-11-16T01:50:00Z")
+            ] {
+                let id = try item(db, workbench: wb, created: "2026-11-16T01:40:00Z", state: state, outcome: "",
+                                  question: question)
+                try db.execute(sql: "UPDATE watchman_items SET lease_until = ? WHERE id = ?", arguments: [lease, id])
+            }
+        }
+        let now = date("2026-11-16T01:45:00Z")
+        let live = try queue.read { try WatchmanJournalQueries.liveDeciding($0, now: now) }
+        XCTAssertEqual(live.map(\.question), ["runs", "last second"])
     }
 
     /// What the row of a stopped command needs to be answered in the journal (#1397).

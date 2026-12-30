@@ -895,6 +895,223 @@ func TestSubSession_ApprovePastTheLeaseOfADroppedCover(t *testing.T) {
 	}
 }
 
+// The same sleep, with the rest that may end meanwhile: the parent and the
+// sub-session both finished, or the parent taken back first and gone after. The
+// dropped row tells nobody which it was, so nothing is approved, and no later
+// pass takes the review again, approves, merges or puts a card.
+func TestSubSession_LostLeaseStaysLostOnLaterPasses(t *testing.T) {
+	finishBoth := func(e *helperEnv) {
+		e.finishParent()
+		e.setSession(e.session, "finished_at", "2026-12-01T00:00:00Z")
+	}
+	for name, gone := range map[string]func(e *helperEnv){
+		"both finished":            finishBoth,
+		"taken back, then deleted": func(e *helperEnv) { e.takeBackParent(); e.deleteParent() },
+	} {
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, late %v", name, late), func(t *testing.T) {
+				e := newThroughEnv(t)
+				e.during(late, func() {
+					gone(e)
+					e.clock = e.clock.Add(LeaseFor + time.Second)
+					e.upkeep()
+				})
+				review := e.queueReview()
+				e.run()
+				for range 3 {
+					e.upkeep()
+					e.passAfter(time.Hour)
+				}
+				assert.Equal(t, "deciding", e.item(review).State)
+				rounds := e.rounds()
+				require.Len(t, rounds, 1)
+				assert.Empty(t, rounds[0].Outcome, "the round stays open for the owner")
+				assert.Zero(t, e.mergeItems())
+				assert.Empty(t, e.gh.mergeCalls())
+			})
+		}
+	}
+}
+
+// Only the parent finished: its row stays while the sub-session works, so the
+// review ends as it does without the sleep, with the owner's one card.
+func TestSubSession_FinishedParentPastTheLeaseGivesTheCard(t *testing.T) {
+	e := newThroughEnv(t)
+	e.during(false, func() {
+		e.finishParent()
+		e.clock = e.clock.Add(LeaseFor + time.Second)
+		e.upkeep()
+	})
+	review := e.queueReview()
+	e.run()
+	wantOutcome(t, e.item(review), OutcomeApproved)
+	for range 3 {
+		e.upkeep()
+		e.passAfter(time.Hour)
+	}
+	wantOutcome(t, e.merge(), OutcomeParked)
+	assert.Empty(t, e.gh.mergeCalls())
+}
+
+// takeBackParent is the owner's Take back of the parent. As in
+// watchmangoal.TakeBack, only the parent's row goes: the notes on its
+// sub-sessions' reviews still name it.
+func (e *helperEnv) takeBackParent() {
+	e.t.Helper()
+	_, err := e.db.DeleteWatchmanArming("session", e.parent)
+	e.must(err)
+}
+
+// WATCHMAN-04: the owner takes the working parent back while the twin decides,
+// and the Mac sleeps past the lease. The review finishes as it does without the
+// sleep: approved, with nothing for Watchman to merge.
+func TestSubSession_TakeBackPastTheLeaseKeepsTheApproval(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("late %v", late), func(t *testing.T) {
+			e := newThroughEnv(t)
+			e.during(late, func() {
+				e.takeBackParent()
+				e.clock = e.clock.Add(LeaseFor + time.Second)
+				e.upkeep()
+			})
+			review := e.queueReview()
+			e.run()
+			wantOutcome(t, e.item(review), OutcomeApproved)
+			rounds := e.rounds()
+			require.Len(t, rounds, 1)
+			assert.Equal(t, db.ReviewOutcomeApproved, rounds[0].Outcome)
+			e.finishParent()
+			for range 3 {
+				e.upkeep()
+				e.passAfter(time.Hour)
+			}
+			assert.Zero(t, e.mergeItems(), "the owner took it back: no merge and no card")
+			assert.Empty(t, e.gh.mergeCalls())
+		})
+	}
+}
+
+// The same Take back, and the parent finishes too before the lease runs out. The
+// upkeep keeps a finished parent's row while its sub-session works, so the row
+// that is gone was the owner's to take: the approval stands. A parent a
+// check-in restarted, taken back through its replacement, is the same.
+func TestSubSession_TakeBackOfAParentThatFinishedKeepsTheApproval(t *testing.T) {
+	for name, takeBack := range map[string]func(e *helperEnv){
+		"itself": func(e *helperEnv) { e.takeBackParent(); e.finishParent() },
+		"through its replacement": func(e *helperEnv) {
+			again := e.addSession("claude", 0, 0)
+			kept, err := e.db.HandOverCheckinRestart(e.parent, again)
+			e.must(err)
+			require.True(e.t, kept, "the sub-session is covered through the old one")
+			e.finishParent()
+			_, err = e.db.DeleteWatchmanArming("session", again)
+			e.must(err)
+			e.must(e.db.WithTx(func(tx *sql.Tx) error {
+				_, err := db.ReleaseReplacedSessionsTx(tx, []int64{again})
+				return err
+			}))
+		},
+	} {
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, late %v", name, late), func(t *testing.T) {
+				e := newThroughEnv(t)
+				e.during(late, func() {
+					takeBack(e)
+					require.Zero(t, e.armingRows())
+					e.clock = e.clock.Add(LeaseFor + time.Second)
+					e.upkeep()
+				})
+				review := e.queueReview()
+				e.run()
+				wantOutcome(t, e.item(review), OutcomeApproved)
+				for range 3 {
+					e.upkeep()
+					e.passAfter(time.Hour)
+				}
+				assert.Zero(t, e.mergeItems(), "the owner took it back: no merge and no card")
+				assert.Empty(t, e.gh.mergeCalls())
+			})
+		}
+	}
+}
+
+// A finished parent that is being deleted is not kept by its sub-session: the
+// upkeep may have dropped its row, so nothing is approved.
+func TestSubSession_FinishedParentBeingDeletedPastTheLease(t *testing.T) {
+	e := newThroughEnv(t)
+	e.during(false, func() {
+		e.finishParent()
+		e.setSession(e.parent, "delete_requested_at", "2026-12-01T00:00:00Z")
+		e.clock = e.clock.Add(LeaseFor + time.Second)
+		e.upkeep()
+		require.Zero(t, e.armingRows())
+	})
+	review := e.queueReview()
+	e.run()
+	assert.Equal(t, "deciding", e.item(review).State)
+	assert.Empty(t, e.rounds()[0].Outcome, "the round stays open for the owner")
+	assert.Zero(t, e.mergeItems())
+}
+
+// Another decider took the expired review before this one ended: that one's
+// answer counts, and this one's approval is rolled back, taken back or not.
+func TestSubSession_ApprovalOfATakenOverReviewIsRolledBack(t *testing.T) {
+	for _, takenBack := range []bool{false, true} {
+		t.Run(fmt.Sprintf("taken back %v", takenBack), func(t *testing.T) {
+			e := newThroughEnv(t)
+			var review int64
+			var other *db.WatchmanItem
+			e.during(true, func() {
+				e.clock = e.clock.Add(LeaseFor + time.Second)
+				var err error
+				other, err = e.db.LeaseArmedWatchmanItem(e.clock, LeaseFor, func(it db.WatchmanItem) bool { return it.ID == review })
+				e.must(err)
+				if takenBack {
+					e.takeBackParent()
+				}
+			})
+			review = e.queueReview()
+			e.run()
+			require.NotNil(t, other, "the expired lease is free to take")
+			var state, lease string
+			e.must(e.db.QueryRow(`SELECT state, lease_until FROM watchman_items WHERE id = ?`, review).Scan(&state, &lease))
+			assert.Equal(t, "deciding", state)
+			assert.Equal(t, other.LeaseUntil.UTC().Format(time.RFC3339), lease, "the other decider's")
+			rounds := e.rounds()
+			require.Len(t, rounds, 1)
+			assert.Empty(t, rounds[0].Outcome)
+			assert.Zero(t, e.mergeItems())
+		})
+	}
+}
+
+// Watchman died while it decided, and the owner took the parent back: nothing
+// was approved, so nothing is kept. The review waits for a new hand-over, which
+// decides it once.
+func TestSubSession_TakeBackOfAReviewThatDied(t *testing.T) {
+	e := newThroughEnv(t)
+	review := e.queueReview()
+	it, err := e.db.LeaseArmedWatchmanItem(e.clock, LeaseFor, func(it db.WatchmanItem) bool { return it.ID == review })
+	e.must(err)
+	require.NotNil(t, it)
+	_, err = e.db.NoteHeldReview(context.Background(), *it)
+	e.must(err)
+	e.takeBackParent() // and the daemon starts again
+	for range 3 {
+		e.upkeep()
+		e.passAfter(time.Hour)
+	}
+	assert.Equal(t, "deciding", e.item(review).State)
+	assert.Empty(t, e.rounds(), "nobody decided it")
+	assert.Zero(t, e.mergeItems())
+
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: e.parent, ArmedAt: e.clock, ArmedBy: "cli"}))
+	e.passAfter(time.Hour)
+	wantOutcome(t, e.item(review), OutcomeApproved)
+	assert.Len(t, e.rounds(), 1)
+	assert.Zero(t, e.mergeItems(), "the parent merges the branch")
+}
+
 // The parent that is gone was not the one handed over, and that one is
 // restarted before the next pass.
 func TestSubSession_CoverRestartedAfterTheParentWent(t *testing.T) {

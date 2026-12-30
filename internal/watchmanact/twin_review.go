@@ -769,8 +769,14 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 // (db.NoteHeldReview) then tells a deleted parent, whose mark leads to the
 // owner's card, from a Take back, whose mark names no cover and leads to
 // nothing. Past the item's lease (a Mac that slept) the upkeep may have dropped
-// the row the note named, and the two look the same: errLeaseLost, so nothing
-// is approved. nil = the merge is Watchman's.
+// the row the note named, and the two may look the same: errLeaseLost then,
+// so nothing is approved (coverDropped). nil = the merge is
+// Watchman's.
+//
+// Other writers: a Take back deletes the row, the upkeep prunes it, another
+// decider leases the expired item. The first to commit wins: the first two are
+// read here in the Approve's transaction, and the third fails its finish
+// (finishTx, a compare-and-set on the lease) whatever this returns.
 func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*db.HelperMergeMark, error) {
 	above, err := db.ParentSessionID(ctx, tx, j.it.SessionID)
 	if err != nil {
@@ -798,7 +804,13 @@ func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*d
 		}
 		if held {
 			mark.Via, mark.Target = note.Via, note.Target
-		} else if j.now().Truncate(time.Second).After(j.lease) {
+			return mark, nil
+		}
+		dropped, err := j.coverDropped(ctx, tx, note.Via)
+		if err != nil {
+			return nil, err
+		}
+		if dropped {
 			return nil, errLeaseLost
 		}
 		return mark, nil
@@ -811,6 +823,46 @@ func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*d
 		return nil, err
 	}
 	return mark, nil
+}
+
+// coverDropped reports whether the upkeep, and not the owner, may have dropped
+// the row of via, the session a review's note names. The upkeep keeps that row
+// while the review's lease runs, while via is listed and unfinished, and while
+// via is listed and finished with the item's session, its live sub-session,
+// covered through it (coversWorkSQL in db; read here for a direct child only).
+// A row gone in those cases went by a Take back or a reached goal, and the
+// approval stands (WATCHMAN-04). Any other via, one taken back that then went
+// included, cannot be told from a dropped one: dropped.
+//
+// Known limit. coverDropped reads the sessions as they are at the approval,
+// and the upkeep pruned by what they were then. Past the review's lease the
+// upkeep drops the row of a parent that at that moment is finished, deleted or
+// being deleted, when nothing else keeps the row and no listed sub-session
+// covered through it is unfinished or has work left. For example, the parent's
+// or the sub-session's delete was requested, the sub-session was finished with
+// no work left, or it sat under another armed target. If by the late approval
+// the parent is listed and unfinished, or listed and finished with the
+// sub-session its live direct child, the missing row can read as a Take back
+// that did not happen. The round is then approved with no cover named, so this
+// cover queues no merge by Watchman and files no card. The branch can still be
+// merged by the session directly above the sub-session, if that one is listed,
+// unfinished and merges it itself, or by Watchman, if it has the work in its
+// own right: the sub-session, its target now, or a target above that one is
+// handed over (QueueLeftHelperMerge). Otherwise the branch can stay unmerged,
+// and the owner may not be told.
+func (j *job) coverDropped(ctx context.Context, tx *sql.Tx, via int64) (bool, error) {
+	if via == 0 || !j.now().Truncate(time.Second).After(j.lease) {
+		return false, nil
+	}
+	var kept bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM terminal_sessions v
+		WHERE v.id = ? AND v.`+db.NotDeletingSQL+` AND (v.finished_at IS NULL
+		  OR EXISTS (SELECT 1 FROM terminal_sessions c WHERE c.id = ? AND c.parent_session_id = v.id
+			AND c.project_id = v.project_id AND c.finished_at IS NULL AND c.`+db.NotDeletingSQL+`)))`,
+		via, j.it.SessionID).Scan(&kept); err != nil {
+		return false, fmt.Errorf("reading session %d, which covered item %d: %w", via, j.it.ID, err)
+	}
+	return !kept, nil
 }
 
 // sharesParentBranch is the working, covered parent of a helper (a session
