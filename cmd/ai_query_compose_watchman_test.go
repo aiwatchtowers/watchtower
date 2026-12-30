@@ -139,6 +139,25 @@ func TestQueryCompose_WatchmanGoalNow(t *testing.T) {
 // run start, so `ai query --compose watchman_goal` gives the prompt that read,
 // in the config's workspace whatever --db-path says.
 func TestQueryCompose_WatchmanGoalCallAge(t *testing.T) {
+	call := time.Date(2026, 10, 1, 10, 0, 9, 0, time.UTC) // feedToolUse's
+	t.Run("a call of this run", func(t *testing.T) {
+		prompt := goalCallPrompt(t, call.Add(-9*time.Second))
+		assert.Contains(t, prompt, `"now":"Index the pages"`)
+		assert.Contains(t, prompt, `"now_for_min":`)
+	})
+	// The run started after the call: the call died with the run before.
+	t.Run("a call of an earlier run", func(t *testing.T) {
+		prompt := goalCallPrompt(t, call.Add(time.Minute))
+		assert.Contains(t, prompt, `"working":true`)
+		assert.NotContains(t, prompt, `"now":`)
+		assert.NotContains(t, prompt, `"now_for_min":`)
+	})
+}
+
+// goalCallPrompt is the prompt of a goal turn whose armed lead has an open
+// call and a run the host says started at started.
+func goalCallPrompt(t *testing.T, started time.Time) string {
+	t.Helper()
 	e, goal := newGoalComposeEnv(t)
 	folder, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
@@ -153,7 +172,7 @@ func TestQueryCompose_WatchmanGoalCallAge(t *testing.T) {
 	require.NoError(t, err)
 	armSessionForGuard(t, e.d, lead)
 	serveRuns(t, sessionhost.SessionInfo{Row: lead, Scope: sessionhost.Scope((&config.Config{ActiveWorkspace: "test-ws"}).DBPath()),
-		StartedAtMs: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC).UnixMilli()})
+		StartedAtMs: started.UnixMilli()})
 	path := filepath.Join(agentsClaudeDir(), "projects", agentlog.Slug(folder), "conv-lead.jsonl") // under the test's HOME
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, os.WriteFile(path, []byte(feedUser("u1", "go")+
@@ -164,9 +183,7 @@ func TestQueryCompose_WatchmanGoalCallAge(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, p.stdin.Close())
 	require.NoError(t, p.wait())
-	prompt := e.captured(t, "prompt.txt")
-	assert.Contains(t, prompt, `"now":"Index the pages"`)
-	assert.Contains(t, prompt, `"now_for_min":`)
+	return e.captured(t, "prompt.txt")
 }
 
 // liveActivity asks the host once and counts a call only in the live run; a
