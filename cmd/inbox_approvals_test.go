@@ -168,11 +168,13 @@ func TestApprovalHook_DaemonThatCannotWakeIsNotLogged(t *testing.T) {
 // settles a gone turn's executing actions (internal/orchestrator/settle.go,
 // db.SettleAgentActionsTx): its callers are the daemon (its in-process hook)
 // and `ai query --compose orchestrator`, whose beginCompose installs it
-// (TestOrchestratorTurn_SettleTellsNeedsApproval). The Watchman twin closes a
-// long-call card that waits for nothing any more
-// (internal/watchmanact/long_call.go, db.SettleAgentActionsTx): it runs in the
-// daemon alone, whose Run installs its in-process hook before it starts the
-// twin (TestLongCallCard_CloseTellsNeedsApproval).
+// (TestOrchestratorTurn_SettleTellsNeedsApproval). The Watchman twin files a
+// long-call card and closes it once it waits for nothing any more
+// (internal/watchmanact/long_call.go, db.InsertAgentAction and
+// db.SettleAgentActionsTx): it runs in the daemon alone, whose Run installs
+// its in-process hook before it starts the twin
+// (TestLongCallCard_FilingTellsNeedsApproval,
+// TestLongCallCard_CloseTellsNeedsApproval).
 func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 	writers := map[string]bool{"InsertAgentAction": true, "InsertInboxButtonProposal": true,
 		"TransitionAgentAction": true, "DismissAgentAction": true, "ApproveAgentActionWithArgs": true,
@@ -185,7 +187,7 @@ func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 			return writer == "SettleAgentActionsTx" // the interrupted-action settle only
 		}
 		if path == "internal/watchmanact/long_call.go" {
-			return writer == "SettleAgentActionsTx" // the long-call card's close only
+			return writer == "InsertAgentAction" || writer == "SettleAgentActionsTx" // the long-call card's filing and close only
 		}
 		return strings.HasPrefix(path, "internal/db/") || strings.HasPrefix(path, "internal/tools/") || path == "cmd/actions.go" ||
 			path == "internal/inboxfeed/act.go" || path == "internal/inboxfeed/act_approval.go"
