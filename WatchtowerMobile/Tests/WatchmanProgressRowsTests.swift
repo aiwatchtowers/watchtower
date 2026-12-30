@@ -173,6 +173,55 @@ final class WatchmanProgressRowsTests: XCTestCase {
         ], "with the Mac online the time is live")
     }
 
+    /// The hub stamps its heartbeat every 15 min and publishes a record on its own: a record newer than the heartbeat
+    /// is counted up to its own time, not to a moment before its line was queued.
+    func testARecordNewerThanTheHeartbeatKeepsItsTimes() {
+        let (record, progress) = timed(at: now)
+        func notes(after minutes: Double, asOf: Date?, publishedAt: Date?) -> [String?] {
+            WatchmanProgressRows(
+                record, progress: progress, now: now.addingTimeInterval(minutes * 60), asOf: asOf, publishedAt: publishedAt,
+                calendar: utc).tasks.map(\.note)
+        }
+        XCTAssertEqual(notes(after: 120, asOf: ago(30), publishedAt: now), timedNotes, "the heartbeat is older than all three")
+        XCTAssertEqual(notes(after: 120, asOf: now, publishedAt: ago(5)), timedNotes, "an older record: the data's time")
+        XCTAssertEqual(
+            notes(after: 0, asOf: ago(30), publishedAt: now.addingTimeInterval(600)), timedNotes, "never past the live clock")
+        XCTAssertEqual(notes(after: 10, asOf: nil, publishedAt: now), [
+            "Watchman’s line waits 16 min: the agent is busy", "Running tests · 24 min", "Stalled: no step for 31 min"
+        ], "with the Mac online the time is live")
+    }
+
+    /// Both screens take the record's time from the replica: a line queued a minute after the last heartbeat, in a
+    /// record published at its eighth minute.
+    func testTheScreensReadWhenTheRecordWasPublished() async throws {
+        let (root, publish) = try await WorkbenchHostedDemo.publishing(self)
+        let stamped = try XCTUnwrap(root.env.workbenchReplica.snapshot.heartbeat).dataUpdatedAt
+        let queued = DemoSeed.JSON.stamp(stamped.addingTimeInterval(60))
+        let line: [String: Any] = ["message_id": 1, "session_id": 24, "state": "queued", "reason": "agent_busy", "queued_at": queued]
+        let item: [String: Any] = ["target_id": 442, "title": "Atomic apply", "stage": "code", "session_id": 24, "line": line]
+        try await publish([DemoSeed.record(
+            kind: .watchmanSession, id: 24,
+            json: [
+                "session_id": 24, "target_id": 440, "armed": true, "since": queued,
+                "progress": ["met": 0, "total": 0, "merged": 0, "tasks": 1, "items": [item], "timeline": []]
+            ],
+            modifiedAt: stamped.addingTimeInterval(8 * 60))])
+        let model = root.env.watchmanSessions.model(sessionID: 24)
+        func shown() -> WatchmanSession? { root.env.workbenchReplica.snapshot.watchmanSessions.first { $0.sessionID == 24 } }
+        try await poll({ model.record?.progress?.items.first?.line != nil && shown() == model.record }, "the record arrived")
+
+        let record = try XCTUnwrap(model.record)
+        let progress = try XCTUnwrap(record.progress)
+        let later = stamped.addingTimeInterval(3 * 3600)
+        let asOf = try XCTUnwrap(root.env.macReachability(now: later).asOf, "the Mac is asleep")
+        XCTAssertEqual(
+            WatchmanProgressView.rows(record, progress: progress, env: root.env, now: later).tasks.map(\.note),
+            ["Watchman’s line waits 7 min: the agent is busy"])
+        let menu = try XCTUnwrap(WorkbenchMenuModel(
+            workbenchID: DemoSeed.acmeID, snapshot: root.env.workbenchReplica.snapshot, now: later, asOf: asOf))
+        XCTAssertEqual(menu.watchman.first { $0.id == 24 }?.time, "7 m")
+    }
+
     /// The screen takes the clock from the Mac's heartbeat, as the workbench's list does.
     func testTheScreenAsksWhetherTheMacIsAway() async throws {
         let root = try await WorkbenchHostedDemo.root(self)

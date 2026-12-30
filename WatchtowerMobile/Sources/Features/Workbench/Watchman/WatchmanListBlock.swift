@@ -22,8 +22,8 @@ struct WatchmanListRow: Equatable, Identifiable {
     let time: String?
     private let toneRow: SessionRowModel
 
-    /// `asOf`: the Mac's data's time while it is asleep, so the time stops counting.
-    init(_ record: WatchmanSession, session: TerminalSessionState, now: Date, asOf: Date?) {
+    /// `asOf` and `publishedAt`: see `WatchmanClock`; the time stops counting while the Mac is asleep.
+    init(_ record: WatchmanSession, session: TerminalSessionState, now: Date, asOf: Date?, publishedAt: Date? = nil) {
         let row = SessionRowModel(session, now: now, asOf: asOf)
         id = session.id
         title = session.title
@@ -36,7 +36,8 @@ struct WatchmanListRow: Equatable, Identifiable {
         } ?? ""
         state = Self.stateItems(session, row: row)
         labels = [row.folderLabel, row.fromParent].compactMap { $0 }.map { MetaItem(text: $0, tone: .secondary, role: .info) }
-        time = record.since.map { WatchmanPhoneText.duration((asOf ?? now).timeIntervalSince($0)) }
+        let clock = WatchmanClock.time(now: now, asOf: asOf, publishedAt: publishedAt)
+        time = record.since.map { WatchmanPhoneText.duration(clock.timeIntervalSince($0)) }
         toneRow = row
     }
 

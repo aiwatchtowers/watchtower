@@ -391,8 +391,9 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   words and rules are `WatchmanGoalProgress` in `WatchtowerInterface`, shared with the Mac. "All tasks merged · 1 criterion needs a rewrite"
   needs both `held_by_rewrite` and the payload's own count with every task merged: the tower reads the flag before it
   counts. The stall line ("Stalled: no step for 21 min · restarted at 12:31") needs the published `stalled_since`; an
-  older tower sends none, and the row has no stall line. While the Mac is asleep the rows' times stop at its data's time
-  (`MacReachability.asOf`, as in the With Watchman row).
+  older tower sends none, and the row has no stall line. While the Mac is asleep the rows' times, and the time in
+  the With Watchman row, stop at the later of the Mac's last heartbeat (`MacReachability.asOf`) and the time the record
+  itself was published (`WatchmanClock`): the hub stamps its heartbeat only every 15 min, so a record can be newer.
 - **A start that did not finish** (the session runs without Watchman, the hand-over is unconfirmed, or a session may
   have started) is kept on the phone with its goal and criteria, on its target or in **New session**. Only **Dismiss**,
   an applied hand-over or a record that shows it (an arming of the session's own, or the kept goal), or a new Watchman

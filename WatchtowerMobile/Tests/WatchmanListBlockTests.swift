@@ -73,6 +73,20 @@ final class WatchmanListBlockTests: XCTestCase {
         XCTAssertEqual(goalless.spoken, "Session 10, With Watchman, 1 m")
     }
 
+    /// How long Watchman has had a session handed over 10 min ago, by the clock of the Progress rows.
+    func testTheTimeStopsAtTheLaterOfTheHeartbeatAndTheRecord() throws {
+        let record = WatchmanSession(sessionID: 10, targetID: 430, armed: true, since: now.addingTimeInterval(-600))
+        let session = try session(["state_kind": "working", "state_caption": "Working"])
+        func time(asOf: Double?, publishedAt: Double) -> String? {
+            WatchmanListRow(
+                record, session: session, now: now, asOf: asOf.map { now.addingTimeInterval(-$0 * 60) },
+                publishedAt: now.addingTimeInterval(-publishedAt * 60)).time
+        }
+        XCTAssertEqual(time(asOf: 20, publishedAt: 3), "7 m", "handed over after the last heartbeat")
+        XCTAssertEqual(time(asOf: 4, publishedAt: 9), "6 m", "an older record: the data's time")
+        XCTAssertEqual(time(asOf: nil, publishedAt: 3), "10 m", "the Mac is online: live")
+    }
+
     /// Only the plain word of a working session is left out: what stands beside it, a spec review and a state this app
     /// does not know keep the Mac's words, on the row and for VoiceOver.
     func testOnlyPlainWorkHidesTheStateWords() throws {

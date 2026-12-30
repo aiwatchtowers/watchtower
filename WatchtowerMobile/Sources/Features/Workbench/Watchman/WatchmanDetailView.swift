@@ -68,9 +68,11 @@ struct WatchmanProgressView: View {
     let progress: WatchmanProgress
     let open: (WatchmanRoute) -> Void
 
-    /// The rows at `now`, on the Mac's clock while it is asleep.
+    /// The rows at `now`, on `WatchmanClock`.
     static func rows(_ record: WatchmanSession, progress: WatchmanProgress, env: AppEnvironment, now: Date) -> WatchmanProgressRows {
-        WatchmanProgressRows(record, progress: progress, now: now, asOf: env.macReachability(now: now).asOf)
+        WatchmanProgressRows(
+            record, progress: progress, now: now, asOf: env.macReachability(now: now).asOf,
+            publishedAt: env.workbenchReplica.snapshot.watchmanPublishedAt[record.sessionID])
     }
 
     var body: some View {

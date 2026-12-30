@@ -2,6 +2,17 @@ import Foundation
 import WatchtowerInterface
 import WatchtowerKit
 
+/// The clock the durations of a Watchman record are counted to, on the Progress screen and in the With Watchman row.
+enum WatchmanClock {
+    /// The live clock while the Mac is reachable (`asOf` nil). While it is asleep, the later of its data's time
+    /// (`MacReachability.asOf`) and `publishedAt`, when the hub published the record: the hub stamps its heartbeat
+    /// every 15 min and publishes a record on its own, so the record can be the newer one. Never past the live clock.
+    static func time(now: Date, asOf: Date?, publishedAt: Date?) -> Date {
+        guard let asOf else { return now }
+        return min(now, max(asOf, publishedAt ?? asOf))
+    }
+}
+
 /// One row of the Progress screen: its mark, its words, a second line when there is something to say, and what it opens.
 struct WatchmanProgressRow: Equatable {
     let symbol: String
@@ -31,8 +42,16 @@ struct WatchmanProgressRows: Equatable {
     let doneWhen: String
     let criteria: [WatchmanProgressRow]
 
-    /// `asOf`: the Mac's data's time while it is asleep, so no wait, call or stall grows past what the tower reported.
-    init(_ record: WatchmanSession, progress: WatchmanProgress, now: Date, asOf: Date?, calendar: Calendar = .current) {
+    /// `asOf` and `publishedAt`: see `WatchmanClock`; no wait, call or stall grows past what the tower reported.
+    init(
+        _ record: WatchmanSession,
+        progress: WatchmanProgress,
+        now: Date,
+        asOf: Date?,
+        publishedAt: Date? = nil,
+        calendar: Calendar = .current
+    ) {
+        let clock = WatchmanClock.time(now: now, asOf: asOf, publishedAt: publishedAt)
         if let held = Self.heldLine(progress) {
             top = .held(held)
         } else if progress.tasks > 0 {
@@ -47,7 +66,7 @@ struct WatchmanProgressRows: Equatable {
                 title: WatchmanGoalProgress.elsewhere(target: $0.targetID, title: $0.title, tasks: $0.openLeaves))
         }
         tasks = progress.items.enumerated().map {
-            Self.task($0.element, number: $0.element.number ?? $0.offset + 1, now: asOf ?? now, calendar: calendar)
+            Self.task($0.element, number: $0.element.number ?? $0.offset + 1, now: clock, calendar: calendar)
         }
         doneWhen = WatchmanGoalProgress.doneWhen(met: progress.met, total: progress.total)
         criteria = (record.goal?.criteria ?? []).map { Self.criterion($0, in: progress) }
