@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -214,6 +215,59 @@ func TestInboxSetupDraft_TerminationCancelsTheCall(t *testing.T) {
 	assert.Equal(t, 1, code)
 	assert.Empty(t, stdout)
 	assert.NotContains(t, stderr, "No answer from the AI in 90 seconds")
+}
+
+// The command as the app starts and ends it: its own process group, SIGTERM to
+// the group. Neither the provider's CLI nor what that CLI started may stay.
+func TestInboxSetupDraft_TerminationLeavesNoProviderProcess(t *testing.T) {
+	for _, provider := range []string{"claude", "codex"} {
+		t.Run(provider, func(t *testing.T) {
+			newSetupDraftEnv(t)
+			dir := t.TempDir()
+			stub, pidFile := filepath.Join(dir, provider), filepath.Join(dir, "pids")
+			require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\nsleep 600 >/dev/null 2>&1 &\n"+
+				"echo $$ $! > '"+pidFile+".tmp'\nmv '"+pidFile+".tmp' '"+pidFile+"'\nwait\n"), 0o700))
+			require.NoError(t, os.WriteFile(flagConfig, []byte(fmt.Sprintf(
+				"active_workspace: test\n%s_path: %q\ndb: {schema_format: %d}\nai: {provider: %s, workers: 1}\n",
+				provider, stub, db.CurrentSchemaFormat, provider)), 0o600))
+
+			var out strings.Builder
+			c := exec.Command(os.Args[0], "--config", flagConfig, "inbox", "setup", "draft", "--json")
+			c.Env = append(os.Environ(), runCLIEnv+"=1")
+			c.Stdin, c.Stdout, c.Stderr = strings.NewReader(setupWords), &out, &out
+			c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			c.WaitDelay = time.Second
+			require.NoError(t, c.Start())
+			exited := make(chan struct{})
+			go func() { _ = c.Wait(); close(exited) }()
+			var pids [2]int
+			t.Cleanup(func() {
+				_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+				for _, pid := range pids {
+					if pid > 0 {
+						_ = syscall.Kill(pid, syscall.SIGKILL)
+					}
+				}
+				<-exited
+			})
+
+			require.Eventually(t, func() bool {
+				b, err := os.ReadFile(pidFile)
+				if err != nil {
+					return false
+				}
+				n, _ := fmt.Sscan(string(b), &pids[0], &pids[1])
+				return n == 2
+			}, 30*time.Second, 10*time.Millisecond, "the provider's CLI never started")
+			require.NoError(t, syscall.Kill(-c.Process.Pid, syscall.SIGTERM))
+			for _, pid := range pids {
+				require.Eventually(t, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) },
+					10*time.Second, 10*time.Millisecond, "process %d outlived the command", pid)
+			}
+			<-exited
+			assert.NotEqual(t, 0, c.ProcessState.ExitCode(), out.String())
+		})
+	}
 }
 
 func TestInboxSetupDraft_Timeout(t *testing.T) {

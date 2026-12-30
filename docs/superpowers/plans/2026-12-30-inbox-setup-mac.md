@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - UI words are copied from the spec and the two mockups, character for character. Repo text and UI strings are in English.
-- No migration. No change of a Go command, a tower type or a guard test.
+- No migration. No change of a tower type or a guard test. The one change of a Go command: `inbox setup draft` cancels its model call on SIGTERM, as the spec's "ended with everything it started" needs.
 - `AppState.swift` and `ActionStripViewModel.swift` are at their limit of 2,100 lines: each ends this work with no more lines than now. New code goes into extensions and new files.
 - Not touched: `Views/Home/*`, the sidebar's contents, Settings, `TabEmptyState` calls (T12); `ChatViewModel`, `ChatView`, `AppState+HelpChat` (#1478), except the one line of Task 8, Step 3, agreed with #276.
 - At most 20 rules; words at most 4,000 characters.
