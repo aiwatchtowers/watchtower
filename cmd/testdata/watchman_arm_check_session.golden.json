@@ -2,6 +2,9 @@
   "ok": true,
   "armed": [],
   "protection_warning": "Could not read main's protection on GitHub — treat it as unprotected",
+  "protection_repos": [
+    "/code/acme"
+  ],
   "first_time": true,
   "analytics_turned_on": false,
   "learning_started": false,

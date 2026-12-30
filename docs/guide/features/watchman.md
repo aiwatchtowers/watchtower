@@ -57,7 +57,7 @@ changed: Rules and limits moved from Settings to the workbench's own **Project s
 
 In **Project setup**, under **Learned rules**, **Edit** opens a category's rules (one a line, max 20); **Save** pins them against the weekly rebuild until **Unpin**. **Limits, all projects** lists the limits you added, with **Remove**; built-in ones stay.
 
-In a terminal, with `--workbench N` (its id): `watchtower watchman learn` estimates (`--start` begins), `profile` shows what it learned (`profile set` sets the sleep window), `backtest` prints verdicts and cost (`--force` before learning ends), and `limits list|add|remove` manages your limits (`limits add --kind command --pattern "terraform apply"`, or `--kind tool`; a match waits for you). From an AI agent's session, `learn --start`, `backtest`, `profile set|unpin`, `limits add|remove`, `settings set`, `instruct`, `merged`, `guard allow|deny|retry`, `block`, `arm` (not `arm --check`) and `disarm` are refused.
+In a terminal, with `--workbench N` (its id): `watchtower watchman learn` estimates (`--start` begins), `profile` shows what it learned (`profile set` sets the sleep window), `backtest` prints verdicts and cost (`--force` before learning ends), and `limits list|add|remove` manages your limits (`limits add --kind command --pattern "terraform apply"`, or `--kind tool`). From an AI agent's session, `learn --start`, `backtest`, `profile set|unpin`, `limits add|remove`, `settings set`, `instruct`, `merged`, `accept-unprotected`, `guard allow|deny|retry`, `block`, `arm` (not `arm --check`) and `disarm` are refused.
 
 ### Hand a session to Watchman
 <!-- learn
@@ -74,7 +74,7 @@ changed: A hand-over now takes a goal and a **Done when** list, and Watchman's o
 
 **Watchman** on a session's strip hands it over (a shield in a split), on a target's panel every session under it, later ones too, and **Hand all running sessions to Watchman** in the menu bar, all with a goal, merging and approvers chosen. Until **Take back**, Watchman answers their asks, spec reviews and Claude Code permission prompts (not reviews with questions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first); with a goal, the [Watchman view](watchman-view.md) replaces the terminal.
 
-The sheet drafts the goal and **Done when** list; edit, drag or remove lines. **Hand over** needs the goal and one line, and asks [who approves](#who-approves) and who merges if the project never chose. An optional instruction works within its limits. The armed button's menu edits them (**Goal and criteria…**, **Instruction…**). On "Changed elsewhere", **Reload** shows the newer goal instead of your text.
+The sheet drafts the goal and **Done when** list; edit or drag lines. **Hand over** needs the goal and one line, and asks [who approves](#who-approves) and who merges if the project never chose. An optional instruction works within its limits. The armed button's menu edits them (**Goal and criteria…**, **Instruction…**). On "Changed elsewhere", **Reload** shows the newer goal.
 
 The chat shows **Handed over**; a running session is told the goal. Targets it then creates go under it; a session with no target also brings the open top-level ones it set a status on, unless one holds a goal or others' work; **Take back** leaves them there. It logs commands, task statuses and sessions finished, failed or waiting; **now** shows its latest action.
 
@@ -82,7 +82,7 @@ A stopped agent is nudged after 3 minutes, at most three times, then waits for y
 
 **Take back** (**Undo** for 8 seconds) stops new decisions; one under way finishes. If its target is handed over too, only the direct one ends.
 
-The first hand-over starts the workbench's learning (estimated on the sheet). Until it finishes, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected, a git guard is missing or a folder lacks Watchman's guard (Repair, restart the session). Pushing to main, releases, messages to people and your own limits stay yours: a guard stops the agent and you press **Allow** or **Don't allow…**. See [Stopped commands and blocked tasks](watchman-blocked.md).
+The first hand-over starts the workbench's learning. Until it finishes, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected on GitHub (**Accept for this repository** ends that), a git guard is missing or a folder lacks Watchman's guard (Repair, restart the session). Pushing to main, releases, messages to people and your own limits stay yours: a guard stops the agent and you press **Allow** or **Don't allow…**. See [Stopped commands and blocked tasks](watchman-blocked.md).
 
 ### Who approves
 <!-- learn

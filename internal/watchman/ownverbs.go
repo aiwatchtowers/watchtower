@@ -15,7 +15,7 @@ import (
 // text that is not read as commands, the verbs below count.
 
 const (
-	watchmanVerbs = `guard|limits|arm|disarm|backtest|instruct|merged|block`
+	watchmanVerbs = `guard|limits|arm|disarm|backtest|instruct|merged|block|accept-unprotected`
 	actionVerbs   = `approve|reject|dismiss|apply|trust|propose|settle-draft`
 	consentVerbs  = `allow|pause`
 )

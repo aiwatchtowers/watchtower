@@ -315,6 +315,7 @@ version
 watch add
 watch list
 watch remove
+watchman accept-unprotected
 watchman arm
 watchman backtest
 watchman block ask
