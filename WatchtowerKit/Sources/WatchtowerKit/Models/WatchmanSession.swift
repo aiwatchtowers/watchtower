@@ -607,13 +607,62 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
     public let items: [Item]
     /// Today's, newest first.
     public let timeline: [Event]
+    /// The groups of tasks its sessions work on under another target, the most open first; in no count above.
+    public let elsewhere: [Elsewhere]
 
-    public init(met: Int, total: Int, merged: Int, tasks: Int, items: [Item] = [], timeline: [Event] = []) {
+    public struct Elsewhere: Decodable, Hashable, Identifiable, Sendable {
+        public let targetID: Int64
+        public let title: String
+        public let openLeaves: Int
+        /// Watchman may move it under the goal without a card.
+        public let clean: Bool
+
+        public var id: Int64 { targetID }
+
+        public init(targetID: Int64, title: String, openLeaves: Int, clean: Bool) {
+            self.targetID = targetID
+            self.title = title
+            self.openLeaves = openLeaves
+            self.clean = clean
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case targetID = "targetId"
+            case title, openLeaves, clean
+        }
+    }
+
+    public init(
+        met: Int,
+        total: Int,
+        merged: Int,
+        tasks: Int,
+        items: [Item] = [],
+        timeline: [Event] = [],
+        elsewhere: [Elsewhere] = []
+    ) {
         self.met = met
         self.total = total
         self.merged = merged
         self.tasks = tasks
         self.items = items
         self.timeline = timeline
+        self.elsewhere = elsewhere
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case met, total, merged, tasks, items, timeline, elsewhere
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        met = try values.decode(Int.self, forKey: .met)
+        total = try values.decode(Int.self, forKey: .total)
+        merged = try values.decode(Int.self, forKey: .merged)
+        tasks = try values.decode(Int.self, forKey: .tasks)
+        items = try values.decode([Item].self, forKey: .items)
+        timeline = try values.decode([Event].self, forKey: .timeline)
+        // Absent from an older tower.
+        elsewhere = try values.decodeIfPresent([Elsewhere].self, forKey: .elsewhere) ?? []
     }
 }

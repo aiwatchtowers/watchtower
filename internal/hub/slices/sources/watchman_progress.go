@@ -44,6 +44,16 @@ type watchmanProgress struct {
 	Corrections int             `json:"corrections"`
 	Items       []watchmanTask  `json:"items"`
 	Timeline    []watchmanEvent `json:"timeline"`
+	// Elsewhere are the groups of tasks the goal's sessions work on under
+	// another target; none of the counts has them.
+	Elsewhere []watchmanElsewhere `json:"elsewhere"`
+}
+
+type watchmanElsewhere struct {
+	TargetID   int64  `json:"target_id"`
+	Title      string `json:"title"`
+	OpenLeaves int    `json:"open_leaves"`
+	Clean      bool   `json:"clean"`
 }
 
 type watchmanTask struct {
@@ -222,7 +232,11 @@ func (r watchmanSessionPayload) progressKey() watchmangoal.ProgressKey {
 func phoneProgress(p watchmangoal.Progress, now time.Time) *watchmanProgress {
 	out := &watchmanProgress{TargetID: p.TargetID, Met: p.Met, Total: p.Total, Merged: p.Merged, Tasks: p.Tasks, Running: p.Running,
 		RoundsToday: p.RoundsToday, Decisions: p.Decisions, Corrections: p.Corrections,
-		Items: []watchmanTask{}, Timeline: make([]watchmanEvent, 0, len(p.Timeline))}
+		Items: []watchmanTask{}, Timeline: make([]watchmanEvent, 0, len(p.Timeline)), Elsewhere: make([]watchmanElsewhere, 0, len(p.Elsewhere))}
+	for _, e := range p.Elsewhere {
+		title, _ := clipText(e.Title, watchmanEvidenceLimit)
+		out.Elsewhere = append(out.Elsewhere, watchmanElsewhere{TargetID: e.TargetID, Title: title, OpenLeaves: e.OpenLeaves, Clean: e.Clean})
+	}
 	over := len(p.Items) - watchmanTasksMax
 	p.Items = slices.DeleteFunc(p.Items, func(it watchmangoal.TaskProgress) bool {
 		drop := over > 0 && it.Stage == "merged"

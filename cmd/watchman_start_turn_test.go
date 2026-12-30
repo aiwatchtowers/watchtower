@@ -150,6 +150,25 @@ func TestStartTurn_UnreadableIsACard(t *testing.T) {
 	assert.Contains(t, stderr.String(), "goal 1: whether this is its start turn is not known")
 	assert.NotContains(t, stderr.String(), "start_done_at", "the class, not the error")
 	assert.False(t, startTurnWrites(fx.d, "x"))
+	stderr.Reset()
+	assert.False(t, startTurnMovesGroups(fx.d, "1"))
+	assert.Contains(t, stderr.String(), "goal 1: whether this is its start turn is not known")
+	assert.NotContains(t, stderr.String(), "start_done_at", "the class, not the error")
+}
+
+// The start turn moves a clean group with no card until its reply ends it, the
+// rewrite of the goal or not.
+func TestStartTurn_MovesGroupsUntilItsEnd(t *testing.T) {
+	fx := newStartTurnFx(t)
+	b := fx.turn(t, "c1", orchestrator.OriginWatchman)
+	assert.True(t, b.StartTurn)
+	rc, err := fx.set(t, b, "Ship the export", "tests pass")
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.True(t, fx.turn(t, "c2", orchestrator.OriginWatchman).StartTurn, "the slot was given up after its rewrite")
+	assert.False(t, startTurnMovesGroups(fx.d, "x"))
+	fx.done(t)
+	assert.False(t, fx.turn(t, "c3", orchestrator.OriginWatchman).StartTurn)
 }
 
 func TestStartTurn_RewritesGoalAndCriteriaOnceCannotChangeSettings(t *testing.T) {

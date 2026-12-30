@@ -106,6 +106,7 @@ func TestStartTurn_RulesOnlyInTheFirstTurn(t *testing.T) {
 	system, data := checkinPrompt(t, d, conv, true)
 	assert.True(t, strings.HasSuffix(system, "\n\n"+StartTurnRules))
 	assert.Contains(t, system, checkinToolRules)
+	assert.Contains(t, StartTurnRules, "First bring the groups in tasks_elsewhere under the goal")
 	assert.Contains(t, data.SessionReply, "Done means the export ships.")
 
 	bare, data := checkinPrompt(t, d, conv, false)

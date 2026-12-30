@@ -79,7 +79,7 @@ func TestWatchmanProgress_JSON(t *testing.T) {
 		Progress map[string]json.RawMessage `json:"progress"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &raw))
-	assert.Equal(t, []string{"corrections", "decisions", "items", "merged", "met", "root_now", "root_session_id", "rounds_today",
+	assert.Equal(t, []string{"corrections", "decisions", "elsewhere", "items", "merged", "met", "root_now", "root_session_id", "rounds_today",
 		"running", "target_id", "tasks", "timeline", "total"}, mapKeys(raw.Progress))
 	var items, timeline []map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw.Progress["items"], &items))

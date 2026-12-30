@@ -41,7 +41,8 @@ const chatRules = "You are Watchman. The owner handed you the work on one target
 	"The data block is a summary of the turn: the goal, its criteria with their verdicts, the sessions you act for, " +
 	"the progress of the whole goal (counters), the tasks of its plan, today's events, your latest items and the owner's instructions.\n" +
 	"The data can be cut. Without progress, the plan and today's events were not read: do not call them empty. " +
-	"tasks_not_shown and today_not_shown count what is left out. working says that an agent works; now is its open tool call, " +
+	"tasks_not_shown and today_not_shown count what is left out. " +
+	"tasks_elsewhere are groups of tasks the goal's sessions work on under another target: they are not in the plan's counts. working says that an agent works; now is its open tool call, " +
 	"else `last: <tool>` (the last call it finished, the turn still running), else `thinking` (working, no call yet). " +
 	"It is not read for every agent: a missing now does not mean idle. " +
 	"now_for_min is how many minutes that call has run; stalled says that you gave up on the session after your pings; " +
@@ -79,6 +80,7 @@ const chatToolRules = "All of this chat's tools act at once unless the owner's t
 	"- " + agentLineName + ": one line to a session's agent as the owner's words, queued and typed when the session can take a line.\n" +
 	"- " + decisionRecordName + ": a decision the owner made in the message you answer now, with the owner's whole message, or one whole card answer, copied exactly.\n" +
 	"- create_targets and update_target: new tasks under the goal's target, and a change to a task under it; neither finishes a task.\n" +
+	"  A group in tasks_elsewhere moves under the goal with parent_id = the goal's target and no other field; one that is not `clean` goes on a card.\n" +
 	"- watchman_channel_post: a note on the channel of a target under the goal, for its sessions; it is not a command to one of them.\n" +
 	"- the session tools: they act the same way.\n" +
 	"When the owner decides something about the work, record it. Do not record a decision that `owner_decisions` already holds, in any wording. " +
@@ -112,12 +114,15 @@ type goalData struct {
 	SessionTree     []string `json:"session_tree"`
 	SessionTreeNote string   `json:"session_tree_note,omitempty"`
 	// Progress is nil when the read failed; Tasks and Today are then empty.
-	Progress      *progressData   `json:"progress,omitempty"`
-	Tasks         []taskData      `json:"tasks"` // an agent at work first, merged last
-	TasksNotShown int             `json:"tasks_not_shown,omitempty"`
-	Today         []TimelineEvent `json:"today"` // newest first
-	TodayNotShown int             `json:"today_not_shown,omitempty"`
-	Items         []itemData      `json:"items"` // oldest first
+	Progress      *progressData `json:"progress,omitempty"`
+	Tasks         []taskData    `json:"tasks"` // an agent at work first, merged last
+	TasksNotShown int           `json:"tasks_not_shown,omitempty"`
+	// TasksElsewhere are the groups the goal's sessions work on under another
+	// target; null when the progress was not read.
+	TasksElsewhere []ElsewhereTarget `json:"tasks_elsewhere"`
+	Today          []TimelineEvent   `json:"today"` // newest first
+	TodayNotShown  int               `json:"today_not_shown,omitempty"`
+	Items          []itemData        `json:"items"` // oldest first
 	// OwnerDecisions are what the owner decided in this chat, newest first.
 	OwnerDecisions []ownerDecision `json:"owner_decisions"`
 	// SessionReply is the end of what the goal's sessions wrote since they read
