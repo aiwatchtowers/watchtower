@@ -2181,6 +2181,318 @@
       }
     },
     {
+      "name": "two due targets of one message: two lines",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, '1:C1', '1.0', '1:U2', 'mention', 'Can you look?', 'https://acme.example.com/p1', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'Send the numbers', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-08', '', 'inbox', '1', NULL)",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (2, 'Book the room', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-08', '', 'inbox', '1', NULL)"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Send the numbers",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "1",
+            "detail": "Send the numbers",
+            "due": "2026-12-08"
+          },
+          {
+            "title": "Book the room",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "2",
+            "detail": "Book the room",
+            "due": "2026-12-08"
+          }
+        ]
+      },
+      "shown": {
+        "row": "2 things for today",
+        "lines": [
+          {
+            "title": "Send the numbers",
+            "reason": "Due today",
+            "button": "Open"
+          },
+          {
+            "title": "Book the room",
+            "reason": "Due today",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
+      "name": "two due targets of a message the brief names: the message adds no third line",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Answer Colleague A\", \"source_type\": \"inbox\", \"source_id\": \"1\", \"priority\": \"high\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, '1:C1', '1.0', '1:U2', 'mention', 'Can you look?', 'https://acme.example.com/p1', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'Send the numbers', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-08', '', 'inbox', '1', NULL)",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (2, 'Book the room', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-08', '', 'inbox', '1', NULL)"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Send the numbers",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "1",
+            "detail": "Send the numbers",
+            "due": "2026-12-08"
+          },
+          {
+            "title": "Book the room",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "2",
+            "detail": "Book the room",
+            "due": "2026-12-08"
+          }
+        ]
+      },
+      "shown": {
+        "row": "2 things for today",
+        "lines": [
+          {
+            "title": "Send the numbers",
+            "reason": "Due today",
+            "button": "Open"
+          },
+          {
+            "title": "Book the room",
+            "reason": "Due today",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
+      "name": "two due targets of a named message: the first takes the message's place, before the rest of the brief",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Answer Colleague A\", \"source_type\": \"inbox\", \"source_id\": \"1\", \"priority\": \"high\", \"reason\": \"It matters today\"}, {\"text\": \"Item 8\", \"source_type\": \"target\", \"source_id\": \"8\", \"priority\": \"medium\", \"reason\": \"It matters today\"}, {\"text\": \"Item 9\", \"source_type\": \"target\", \"source_id\": \"9\", \"priority\": \"medium\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (8, 'T8', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '', '', 'manual', '', NULL)",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (9, 'T9', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '', '', 'manual', '', NULL)",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, '1:C1', '1.0', '1:U2', 'mention', 'Can you look?', 'https://acme.example.com/p1', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'Send the numbers', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-08', '', 'inbox', '1', NULL)",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (2, 'Book the room', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-08', '', 'inbox', '1', NULL)"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Send the numbers",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "1",
+            "detail": "Send the numbers",
+            "due": "2026-12-08"
+          },
+          {
+            "title": "Item 8",
+            "reason": "It matters today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "8",
+            "detail": "T8"
+          },
+          {
+            "title": "Item 9",
+            "reason": "It matters today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "9",
+            "detail": "T9"
+          }
+        ]
+      },
+      "shown": {
+        "row": "3 things for today",
+        "lines": [
+          {
+            "title": "Send the numbers",
+            "reason": "Due today",
+            "button": "Open"
+          },
+          {
+            "title": "Item 8",
+            "reason": "It matters today",
+            "button": "Open"
+          },
+          {
+            "title": "Item 9",
+            "reason": "It matters today",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
+      "name": "two due targets of one ticket: the ticket adds no third line",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (1, 'DEMO-3', 'DEMO', 'Three', 'Open', 'todo', 'j-owner', '2026-12-08', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'Do three', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-08', '', 'jira', 'DEMO-3', NULL)",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (2, 'Check three', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-08', '', 'jira', 'DEMO-3', NULL)"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Do three",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "1",
+            "detail": "Do three",
+            "due": "2026-12-08"
+          },
+          {
+            "title": "Check three",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "2",
+            "detail": "Check three",
+            "due": "2026-12-08"
+          }
+        ]
+      },
+      "shown": {
+        "row": "2 things for today",
+        "lines": [
+          {
+            "title": "Do three",
+            "reason": "Due today",
+            "button": "Open"
+          },
+          {
+            "title": "Check three",
+            "reason": "Due today",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a due and a closed target of one message: one line",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Answer Colleague A\", \"source_type\": \"inbox\", \"source_id\": \"1\", \"priority\": \"high\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, '1:C1', '1.0', '1:U2', 'mention', 'Can you look?', 'https://acme.example.com/p1', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'Send the numbers', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-08', '', 'inbox', '1', NULL)",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (2, 'Book the room', '', '2026-12-01', '2026-12-31', 'done', 'medium', '2026-12-08', '', 'inbox', '1', NULL)"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Answer Colleague A",
+            "reason": "It matters today",
+            "action": "reply",
+            "ref_kind": "inbox_item",
+            "ref_id": "1"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "Answer Colleague A",
+            "reason": "It matters today",
+            "button": "Reply"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a due target and one without a date of one message: one line",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Answer Colleague A\", \"source_type\": \"inbox\", \"source_id\": \"1\", \"priority\": \"high\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, '1:C1', '1.0', '1:U2', 'mention', 'Can you look?', 'https://acme.example.com/p1', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'Send the numbers', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-08', '', 'inbox', '1', NULL)",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (2, 'Book the room', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '', '', 'inbox', '1', NULL)"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Answer Colleague A",
+            "reason": "It matters today",
+            "action": "reply",
+            "ref_kind": "inbox_item",
+            "ref_id": "1"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "Answer Colleague A",
+            "reason": "It matters today",
+            "button": "Reply"
+          }
+        ]
+      }
+    },
+    {
       "name": "one key in two accounts: a message that does not say which hides neither",
       "now": "2026-12-08T07:00:00Z",
       "tz": "Europe/Berlin",

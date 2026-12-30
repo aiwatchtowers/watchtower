@@ -66,7 +66,13 @@ Inside the brief's part: overdue or due today, then attention by priority, then 
 
 **Reasons.** An attention item keeps its own. Without one, or in a past day's brief, the record's due date gives it: "Overdue since Dec 6", "Due today", "Due tomorrow", "Due Friday, Dec 11". A thread says "The next move is yours", a workbench "2 questions wait for you", a meeting "You run it, starts at 11:00". With no reason there is no line. The one exception to the button: a ticket without a web page has nothing to open and keeps its line without one, because hiding a due ticket would be worse.
 
-**One record, one line.** A target and the message, ticket or thread it was made from are one record, and so is a record named by both the brief and the live read. A Jira or Linear message and its ticket are one record too, and so is a target made from either, so DEMO-12 never takes two lines. This goes through what they share: a message and a thread linked to one target are one record. But when that joins two or more threads, or two or more tickets, each of them keeps a line of its own, and only the messages and targets among them stay one line: hiding something that waits is worse than two similar lines. Known limit: a closed Jira or Linear message no longer joins a target linked to it with its ticket, so the two may take two lines; a target made from the message still joins. A key that two accounts have joins nothing, since a message does not say which account's ticket it means. A workbench is one line however many questions its agents asked. The first in order stays.
+**One record, one line.** Records linked to each other (a message, its ticket, its thread, the targets made from them) share one line, the first in order, but several threads, several tickets or several targets that would be lines each keep their own: hiding something that waits is worse than two similar lines.
+
+- With several such targets, the first of them stands for the message or ticket they share.
+- A closed target, or one with no reason to be a line, does not count as one of several.
+- A workbench is one line however many questions its agents asked.
+- A key that two accounts have joins nothing: a message does not say which account's ticket it means.
+- Known limit: a closed Jira or Linear message joins the target made from it with its ticket, but not a target only linked to it.
 
 **A meeting the owner runs:** its organizer is one of the owner's connected addresses, someone else is invited, it is not cancelled or all-day, and it has not started. Known limit: a meeting made on a shared calendar has the calendar as its organizer and is missed.
 
@@ -134,7 +140,7 @@ Go and the interface package read the same cases from `internal/inboxfeed/testda
 | At most three lines, each with a reason and a button | shared cases: none, seven, no reason, a ticket without a page |
 | "Nothing of yours is urgent today" is never said while something waits | shared cases, each with an otherwise empty day: a thread the brief does not name, an open ask, an overdue target, a waiting message, an approval, a failed read; waiting messages before Waiting for me's first run, after its failed run, after it was stopped, and with it turned off; a connected tracker that does not know the owner |
 | A folded message is never a line, its thread may be | shared cases: a message named by the brief, then folded; the thread of a folded message |
-| One record, one line | shared cases: attention and `your_day`; brief and live; a target and its message, ticket or thread; a tracker message and its ticket; two asks of one workbench |
+| One record, one line | shared cases: attention and `your_day`; brief and live; a target and its message, ticket or thread; a tracker message and its ticket; several threads, tickets or targets of one group; two asks of one workbench |
 | The meeting keeps its line on a busy day | shared case: five brief items and a meeting |
 | The Mac and the phone draw the same lines | both read the shared cases |
 | Every button opens its record | one test per kind on the Mac and on the phone |
