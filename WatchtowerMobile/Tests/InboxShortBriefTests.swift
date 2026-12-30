@@ -63,7 +63,7 @@ final class InboxShortBriefTests: XCTestCase {
                 XCTAssertEqual(line.destination != nil, line.button != nil, "\(item.name): \(line.id)")
                 XCTAssertNil(line.note, item.name)
             }
-            XCTAssertEqual(InboxBriefFolds().isRestOpen(short), short.restOpen, item.name)
+            XCTAssertEqual(InboxBriefFolds().rest.isOpen(short), short.restOpen, item.name)
             drawn += lines.count
         }
         XCTAssertGreaterThan(cases.count, 70)
@@ -191,26 +191,7 @@ final class InboxShortBriefTests: XCTestCase {
         XCTAssertNil(InboxPhoneText.briefDue("", now: now, timeZone: .gmt))
     }
 
-    // MARK: - What else happened
-
-    func testTheRestStartsAsGoSaysAndThenFollowsTheOwner() {
-        let closed = ShortBrief(lines: [], waiting: 0, sentence: .nothingUrgent, restOpen: false)
-        let open = ShortBrief(lines: [], waiting: 0, sentence: .unknown(""), restOpen: true)
-        var folds = InboxBriefFolds()
-        XCTAssertFalse(folds.isRestOpen(closed))
-        XCTAssertTrue(folds.isRestOpen(open))
-
-        folds.follow(open)
-        folds.follow(closed)
-        XCTAssertTrue(folds.isRestOpen(closed), "a new feed never closes what is being read")
-        folds.toggleRest(closed)
-        XCTAssertFalse(folds.isRestOpen(closed))
-        folds.follow(open)
-        XCTAssertTrue(folds.isRestOpen(open), "something high-priority came: open again")
-        folds.toggleRest(open)
-        folds.follow(open)
-        XCTAssertFalse(folds.isRestOpen(open), "closed by the owner: the same feed again leaves it closed")
-    }
+    // MARK: - What else happened (its rule: `ShortBriefRestTests` in WatchtowerInterface)
 
     /// Another hub's Inbox starts closed, as its Older fold does.
     func testAHubSwitchClosesWhatWasOpen() {
