@@ -48,7 +48,7 @@ Ours, for the owner to check here:
 | C83 | A record closed after the brief was written gives up its line, and the next item takes it | A line must have a working button |
 | C85 | A new sentence for a day with no lines while the Inbox has something waiting | "Nothing urgent" next to "Waiting for you (3)" reads as a mistake |
 | C86 | With no lines and a high-priority item left, the full brief is open | An outage in a digest should not be hidden behind a press |
-| C84 | A thread where the next move is the owner's may be a line even when a rule folds its message. The message itself never is (D23). Approved with this design, ask #1699 | The rule folds messages, not threads, and the brief's full text may already tell of it (C28) |
+| C84 | A thread where the next move is the owner's may be a line even when a rule folds its message. The message itself never is (D23). Accepted together with this design, ask #1699, not confirmed separately | The rule folds messages, not threads, and the brief's full text may already tell of it (C28) |
 
 ## Which items become lines
 
