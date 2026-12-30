@@ -213,7 +213,8 @@ package enum WatchmanGoalQueries {
         return try Set(Int64.fetchAll(db, sql: """
             WITH RECURSIVE up(session, id, depth) AS (
               SELECT id, target_id, 0 FROM terminal_sessions
-              WHERE id IN (\(databaseQuestionMarks(count: sessions.count))) AND target_id IS NOT NULL
+              WHERE id IN (\(databaseQuestionMarks(count: sessions.count))) AND delete_requested_at IS NULL
+                AND target_id IS NOT NULL
               UNION ALL
               SELECT up.session, t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
               WHERE t.parent_id IS NOT NULL AND up.depth < 64

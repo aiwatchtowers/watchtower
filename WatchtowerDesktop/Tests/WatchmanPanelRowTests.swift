@@ -31,7 +31,8 @@ final class WatchmanPanelRowTests: XCTestCase {
         XCTAssertEqual(WatchmanRowLayout.widths(ideal: [14, 900], row: 200, spacing: 6), [14, 180])
     }
 
-    /// A blocked row's second line: under the title, cut to one line, as narrow as the row.
+    /// A blocked row's note: under the title, cut at two lines (a stall's restart time comes at the end), as narrow as
+    /// the row.
     func testNoteIsASecondLine() {
         func row(_ note: String?) -> WatchmanPanelRow {
             WatchmanPanelRow(mark: "!", text: long, chip: .needsYou, note: note)
@@ -40,7 +41,10 @@ final class WatchmanPanelRowTests: XCTestCase {
             let plain = size(row(nil), width: width)
             let short = size(row("Waits for #31"), width: width)
             XCTAssertGreaterThan(short.height, plain.height)
-            XCTAssertEqual(size(row(long), width: width), short, "a long note is cut, not wrapped")
+            let cut = size(row(long), width: width)
+            XCTAssertGreaterThan(cut.height, short.height, "a long note takes a second line")
+            XCTAssertEqual(size(row(long + long), width: width), cut, "a longer note is cut at two lines, not wrapped on")
+            XCTAssertLessThanOrEqual(cut.width, width)
             XCTAssertLessThanOrEqual(short.width, width)
         }
     }

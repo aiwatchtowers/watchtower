@@ -393,7 +393,7 @@ package enum WatchmanJournalQueries {
     private static var armedSessions: String {
         """
         \(coveredSessions) SELECT ts.id FROM terminal_sessions ts JOIN covered ON covered.id = ts.id
-        JOIN projects p ON p.id = ts.project_id WHERE ts.finished_at IS NULL
+        JOIN projects p ON p.id = ts.project_id WHERE ts.finished_at IS NULL AND ts.delete_requested_at IS NULL
         """
     }
 

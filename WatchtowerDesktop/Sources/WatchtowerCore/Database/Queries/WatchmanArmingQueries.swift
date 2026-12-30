@@ -91,7 +91,7 @@ package enum WatchmanArmingQueries {
             SELECT ts.id, ts.target_id, p.via, sub.root, COALESCE(mine.armed_at, a.armed_at) AS armed_at
             FROM terminal_sessions ts
             JOIN covered p ON p.id = ts.parent_session_id AND p.project_id = ts.project_id AND p.via <> ts.id
-            JOIN terminal_sessions v ON v.id = p.via
+            JOIN terminal_sessions v ON v.id = p.via AND v.delete_requested_at IS NULL
             LEFT JOIN watchman_arming mine ON mine.scope = 'session' AND mine.ref_id = v.id
             LEFT JOIN sub ON mine.ref_id IS NULL AND sub.id = v.target_id
             LEFT JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
