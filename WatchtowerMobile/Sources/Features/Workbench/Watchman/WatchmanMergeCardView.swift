@@ -50,7 +50,9 @@ struct WatchmanMergeRow: Equatable, Identifiable {
     let sessionID: Int64
     let line: String
     let command: String?
-    let checking: Bool
+    /// What the owner's tap waits for: Checking…, or why a "Settle anyway" has not settled yet; nil with nothing waiting.
+    let waiting: String?
+    var checking: Bool { waiting != nil }
     let buttons: [Button]
     /// Open PR's page; nil hides Open PR.
     let prURL: URL?
@@ -81,7 +83,8 @@ struct WatchmanMergeRow: Equatable, Identifiable {
         return Self(
             id: id, itemID: merge.itemID, sessionID: merge.sessionID, line: WatchmanMergeText.line(card),
             command: card.pr == 0 && card.notLandedAt.isEmpty ? WatchmanMergeText.command(card) : nil,
-            checking: checking, buttons: buttons, prURL: card.prURL, failure: tapping ? nil : tap?.state.failure)
+            waiting: checking ? merge.heldSettleLine ?? WatchmanMergeText.checking : nil,
+            buttons: buttons, prURL: card.prURL, failure: tapping ? nil : tap?.state.failure)
     }
 }
 
@@ -135,8 +138,8 @@ struct WatchmanMergeCards: View {
             if let command = merge.command {
                 Text(command).font(TypeScale.code).textSelection(.enabled).watchmanWell()
             }
-            if merge.checking {
-                Text(WatchmanMergeText.checking).font(TypeScale.meta).foregroundStyle(.secondary)
+            if let waiting = merge.waiting {
+                Text(waiting).font(TypeScale.meta).foregroundStyle(.secondary)
             }
             HStack(spacing: Spacing.regular) {
                 ForEach(merge.buttons, id: \.self) { button in

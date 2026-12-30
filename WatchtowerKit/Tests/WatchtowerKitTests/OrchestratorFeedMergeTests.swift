@@ -148,6 +148,20 @@ final class OrchestratorFeedMergeTests: XCTestCase {
         XCTAssertNil(try card(#","pr_url":"javascript:alert(1)""#).prURL)
     }
 
+    /// `settle_held` says why a "Settle anyway" waits; a check that replaced the settle, or a card without the key (an
+    /// older tower), says nothing.
+    func testHeldSettleSaysWhy() throws {
+        func line(_ extra: String, ask: String) throws -> String? {
+            let json = #"{"item_id":9,"card":{"pr":0,"base":"main","branch":"b","title":"t""# + extra + #"},"ask":""# + ask + "\"}"
+            return try JSONDecoder().decode(OrchestratorMerge.self, from: Data(json.utf8)).heldSettleLine
+        }
+        XCTAssertEqual(try line(#","settle_held":true"#, ask: "settle"),
+                       "Not settled yet: Watchman could not read the umbrella task's repository. It keeps trying.")
+        XCTAssertNil(try line(#","settle_held":true"#, ask: "check"))
+        XCTAssertNil(try line(#","settle_held":true"#, ask: ""))
+        XCTAssertNil(try line("", ask: "settle"))
+    }
+
     /// One default for a card without `has_ci`, decoded or built: no CI claimed.
     func testHasCIDefaultIsOne() throws {
         let decoded = try JSONDecoder().decode(OrchestratorMerge.Card.self, from: Data(#"{"pr":1,"base":"main","branch":"b","title":"t"}"#.utf8))

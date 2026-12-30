@@ -43,7 +43,7 @@ var writerLeaseInserts = map[string]bool{
 	"withdraw_ask": false, "finish_session": false, "record_decision": false, "set_session_target": false,
 	"send_to_session": false, "start_session": false, "suggest_workbench_folder": false, "set_cache_folder": false,
 	"claim": false, "post_to_channel": false,
-	"watchman_goal_set": false, "watchman_instruction_set": false, "watchman_agent_line": false,
+	"watchman_goal_set": false, "watchman_instruction_set": false, "watchman_agent_line": false, "watchman_decision_record": false,
 	"start_project_session": false, "stop_session": false, "restart_session": false, "message_session": false,
 	"answer_ask": false, "close_session": false, "watchman_channel_post": false,
 	"propose_tuning_edit": false, "propose_inbox_route": false, "artifact_edit": false,

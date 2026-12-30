@@ -71,14 +71,23 @@ func armWatchman(ex sqlExecer, a WatchmanArming) (inserted bool, err error) {
 	return n > 0, err
 }
 
-// DeleteWatchmanArming removes one row; false when there was none.
-func (db *DB) DeleteWatchmanArming(scope string, refID int64) (bool, error) {
-	res, err := db.Exec(`DELETE FROM watchman_arming WHERE scope = ? AND ref_id = ?`, scope, refID)
+// DeleteWatchmanArming removes one row for the owner, and the marks of closes
+// that stood on it (LiftUncoveredCloses); false when there was none.
+func (db *DB) DeleteWatchmanArming(scope string, refID int64) (gone bool, err error) {
+	err = db.WithTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM watchman_arming WHERE scope = ? AND ref_id = ?`, scope, refID)
+		if err != nil {
+			return err
+		}
+		if gone, err = rowsChanged(res, "disarming"); err != nil || !gone {
+			return err
+		}
+		return LiftUncoveredCloses(context.Background(), tx)
+	})
 	if err != nil {
 		return false, fmt.Errorf("disarming watchman %s %d: %w", scope, refID, err)
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	return gone, nil
 }
 
 // DeleteWatchmanArmingTx removes one row inside tx and returns it; nil when
@@ -101,7 +110,8 @@ func DeleteWatchmanArmingTx(tx *sql.Tx, scope string, refID int64) (*WatchmanArm
 }
 
 // ClearWatchmanArming removes every row, and every Undo copy of an earlier
-// Take back with them; n is how many rows there were.
+// Take back and every mark of an unsettled close (LiftUncoveredCloses) with
+// them; n is how many rows there were.
 func (db *DB) ClearWatchmanArming() (n int64, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`DELETE FROM watchman_arming`)
@@ -111,8 +121,10 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 		if n, err = res.RowsAffected(); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`DELETE FROM watchman_takebacks`)
-		return err
+		if _, err = tx.Exec(`DELETE FROM watchman_takebacks`); err != nil {
+			return err
+		}
+		return LiftUncoveredCloses(context.Background(), tx)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("disarming watchman: %w", err)
@@ -133,8 +145,11 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 // work still open (coversWorkSQL) — or, whatever became of the session, an
 // approved branch waits, or a review is being decided, under its name
 // (heldThroughMarkSQL): the row is then how the next pass knows that a deleted
-// parent was not taken back, and the owner's card ends the mark. It binds two
-// positional ?:
+// parent was not taken back, and the owner's card ends the mark. A session whose
+// close after its merge is due (watchmanCloseDueSQL, the condition of
+// WatchmanClosableSessions) keeps its row until it is deleted, marked by a
+// close under way or not: the close re-reads the row at each step, and a row
+// gone means the owner took the session back. It binds two positional ?:
 // WatchmanStartPending, WatchmanStartClaimed. PruneWatchmanArming deletes
 // these rows, and an Undo puts back none of them
 // (RestoreReplacedSessionsTx). A function, as armedSessionsFrom.
@@ -149,7 +164,9 @@ func watchmanSessionArmingPrunedSQL() string {
 				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))
 				    OR (` + helperMergeOwedSQL + `))))
 		 AND watchman_arming.ref_id NOT IN (` + coversWorkSQL() + `)
-		 AND NOT ` + heldThroughMarkSQL("watchman_arming.ref_id")
+		 AND NOT ` + heldThroughMarkSQL("watchman_arming.ref_id") + `
+		 AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts JOIN targets ON targets.id = ts.target_id
+				WHERE ts.id = watchman_arming.ref_id AND ` + watchmanCloseDueSQL + `)`
 }
 
 // PruneWatchmanArming removes arming rows nothing can be decided for any

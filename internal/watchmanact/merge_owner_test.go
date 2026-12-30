@@ -591,6 +591,99 @@ func TestWatchmanMerge_SettleAnywayWithoutCheck(t *testing.T) {
 	e.wantOffGate()
 }
 
+// The umbrella target moved to another repository, its branch named the same,
+// after the owner saw the card: his word was about the other place, so nothing
+// is settled.
+func TestWatchmanMerge_SettleAnywayAfterTheUmbrellaMoved(t *testing.T) {
+	e := stoppedTask(t)
+	e.notLanded()
+	_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE branch = 'feature/billing'`, e.addFolder("/tmp/other"))
+	e.must(err)
+	e.set(func(g *fakeGH) { g.repos = map[string]string{"/tmp/other": "/tmp/other/.git"} })
+	e.ask("settle")
+	e.run()
+	it := e.full(e.itemID)
+	assert.NotEqual(t, OutcomeMerged, it.Outcome)
+	assert.NotEqual(t, db.WatchmanSettledByOwner, it.Rationale)
+	assert.NotEqual(t, "done", e.targetStatus(e.target))
+}
+
+// The daemon restarted, so nobody remembers the umbrella's folder is the
+// task's repository, and git cannot say it: "Settle anyway" waits, however many
+// passes fail, with the reason on the card, and settles once git answers.
+func TestWatchmanMerge_SettleAnywayKeptWhenTheRepositoryCannotBeRead(t *testing.T) {
+	e := stoppedTask(t)
+	_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE branch = 'feature/billing'`, e.addFolder("/tmp/other"))
+	e.must(err)
+	e.notLanded()
+	e.ask("settle")
+	e.twin = NewTwin(e.twin.d)
+	e.set(func(g *fakeGH) { g.repoErr = errors.New("git is locked") })
+	for range MaxAttempts + 1 {
+		e.run()
+		it := e.full(e.itemID)
+		require.Equal(t, "queued", it.State, "park reason %q", it.ParkReason)
+		assert.Zero(t, it.Attempts)
+		assert.Equal(t, "settle", it.OwnerMergeAsk.Ask, "the owner's word is kept")
+		require.NotNil(t, it.OwnerMergeCard)
+		assert.True(t, it.OwnerMergeCard.SettleHeld, "the card says why nothing happened")
+		assert.NotEmpty(t, it.OwnerMergeCard.NotLandedAt)
+		e.advance(mergeRetry)
+	}
+	e.set(func(g *fakeGH) { g.repoErr = nil })
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeMerged)
+	assert.Equal(t, db.WatchmanSettledByOwner, it.Rationale)
+	assert.Equal(t, "done", e.targetStatus(e.target))
+	e.wantOffGate()
+}
+
+// daemon.log names a failed gh or git command by id and class, never by its
+// words: git's stderr holds folder paths, a remote's URL a token (FILES-01).
+func TestWatchmanMerge_FailedReadLogsNoGitText(t *testing.T) {
+	const canary = "fatal: /planted-dir/planted-file: https://user:planted-token@example.com"
+	for name, c := range map[string]struct {
+		line  string
+		start func(*testing.T) *mergeEnv
+	}{
+		"settle, the repository unread": {"waiting for the owner's merge", func(t *testing.T) *mergeEnv {
+			e := stoppedTask(t)
+			_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE branch = 'feature/billing'`, e.addFolder("/tmp/other"))
+			e.must(err)
+			e.notLanded()
+			e.ask("settle")
+			e.twin = NewTwin(e.twin.d)
+			e.set(func(g *fakeGH) { g.repoErr = errors.New(canary) })
+			return e
+		}},
+		"check, gh failed": {"waiting for the owner's merge", func(t *testing.T) *mergeEnv {
+			e := stoppedPR(t)
+			e.ask("check")
+			e.set(func(g *fakeGH) { g.listErr = errors.New(canary) })
+			return e
+		}},
+		"a called merge not read back": {"gh or git failed", func(t *testing.T) *mergeEnv {
+			e := newMergeEnv(t)
+			e.set(func(g *fakeGH) { g.mergeThenErr, g.listErrAfterMerge = errors.New(canary), errors.New(canary) })
+			return e
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := c.start(t)
+			var buf bytes.Buffer
+			prev := log.Writer()
+			log.SetOutput(&buf)
+			t.Cleanup(func() { log.SetOutput(prev) })
+			e.run()
+			assert.Contains(t, buf.String(), c.line)
+			for _, s := range []string{"planted", "/tmp/other"} {
+				assert.NotContains(t, buf.String(), s)
+			}
+		})
+	}
+}
+
 // A settle forced into the row where it is not allowed is not served: the
 // pass checks the card itself, clears the gesture and waits on.
 func TestWatchmanMerge_SettleRefusedByPassOnPR(t *testing.T) {

@@ -679,9 +679,10 @@ func sessionsLine(lead string, ids []int64) string {
 // TakeBack removes sessionID's arming row, with the rows of the sessions it
 // replaced, and keeps a copy for UndoTakeBack in the same transaction, then
 // runs the arming effects. An approved branch of theirs that a deleted parent
-// left gets no card after it (db.ReleaseHeldMergesTx). A session without a row of its own that replaced
-// one with a row is not refused. The goal, the criteria and the instruction
-// stay.
+// left gets no card after it (db.ReleaseHeldMergesTx), and a close of one of
+// them that the twin began and did not settle ends there too. A session without
+// a row of its own that replaced one with a row is not refused. The goal, the
+// criteria and the instruction stay.
 func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (TakeBackResult, error) {
 	if _, ok := origins[origin]; !ok {
 		return TakeBackResult{}, fmt.Errorf("unknown take back origin %q", origin)
@@ -694,6 +695,9 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 		}
 		replaced, err := db.ReleaseReplacedSessionsTx(tx, []int64{sessionID})
 		if err != nil {
+			return err
+		}
+		if err := db.LiftUncoveredCloses(ctx, tx); err != nil {
 			return err
 		}
 		target, by, err := coveredBy(ctx, tx, sessionID)

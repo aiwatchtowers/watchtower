@@ -19,7 +19,8 @@ import (
 //   - the merge pass, holding the item's lease, stamps the marker and the card
 //     (NoteWatchmanOwnerMerge), clears both when it marks the call
 //     (NoteWatchmanMergeCall), and records a failed
-//     check (NoteWatchmanOwnerMergeNotLanded); every such write is guarded by
+//     check (NoteWatchmanOwnerMergeNotLanded) or a settle that has to wait
+//     (NoteWatchmanSettleHeld); every such write is guarded by
 //     the lease, so a pass that lost it writes nothing;
 //   - the owner's gesture (RequestWatchmanOwnerMergeCheck) writes only
 //     owner_merge_ask, owner_merge_ask_at and not_before, never the marker or
@@ -64,7 +65,9 @@ const (
 // owner's "I merged it" found nothing (RFC3339, "" = never); it is dropped
 // with the marker, and when PR, Base or Branch change. PRURL is the pull
 // request's page as gh reports it ("" for a task merge, or a card stamped
-// before it was kept): the owner's Open PR, hidden without it.
+// before it was kept): the owner's Open PR, hidden without it. SettleHeld says
+// a pending "Settle anyway" waits because the umbrella's repository could not
+// be read (NoteWatchmanSettleHeld); the next stamp of the card drops it.
 type OwnerMergeCard struct {
 	PR          int    `json:"pr"`
 	PRURL       string `json:"pr_url,omitempty"`
@@ -73,6 +76,7 @@ type OwnerMergeCard struct {
 	Title       string `json:"title"`
 	HasCI       bool   `json:"has_ci"`
 	NotLandedAt string `json:"not_landed_at,omitempty"`
+	SettleHeld  bool   `json:"settle_held,omitempty"`
 }
 
 // ownerMergeToken is a gesture's owner_merge_ask_at: its time, then 8 random
@@ -240,6 +244,22 @@ func (db *DB) NoteWatchmanOwnerMergeNotLanded(item int64, lease, at time.Time, s
 		wmTime(at), served.Ask, served.At, served.Ask, served.At, item, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("noting the owner merge of watchman item %d did not land: %w", item, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// NoteWatchmanSettleHeld says on the item's card that the pending "Settle
+// anyway" waits for the umbrella's repository to be readable
+// (OwnerMergeCard.SettleHeld). The gesture and the rest of the card stay; a
+// garbled card is left alone. False when it wrote nothing: the lease is gone,
+// or there is no readable card.
+func (db *DB) NoteWatchmanSettleHeld(item int64, lease time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET owner_merge_card = json_set(owner_merge_card, '$.settle_held', json('true'))
+		WHERE owner_merge_since IS NOT NULL AND owner_merge_ask = 'settle' AND json_valid(owner_merge_card) AND `+watchmanLeaseHeld,
+		item, wmTime(lease))
+	if err != nil {
+		return false, fmt.Errorf("noting the held settle of watchman item %d: %w", item, err)
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err

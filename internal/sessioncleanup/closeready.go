@@ -2,7 +2,10 @@ package sessioncleanup
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 
 	"watchtower/internal/gitbin"
@@ -16,8 +19,8 @@ import (
 // agent's own cannot be told from another's yet), hold nothing. On top of
 // the cleanup's rules, which pass pushed work, each commit that would go
 // must be merged: in the default branch or under one of mergedHeads. The
-// worktree the session works in counts whoever owns it, and a session whose
-// place is not known is not ready. It removes nothing and takes no lock. The
+// worktree the session works in counts whoever owns it, and so does another
+// session at work in it; a session whose place is not known is not ready. It removes nothing and takes no lock. The
 // cleanup re-checks its own rules only, not the merge: the close asks this
 // again once the agent is stopped.
 func CloseReady(ctx context.Context, d Deps, r Request, mergedHeads []string) ([]string, error) {
@@ -78,11 +81,9 @@ func (b *builder) workedInBlock(ctx context.Context, heads []string) string {
 	if cwd == "" {
 		return "where the session works is not known"
 	}
-	var in *worktree
-	for i, w := range b.repo.worktrees {
-		if pathWithin(cwd, w.Root) && (in == nil || len(w.Root) > len(in.Root)) {
-			in = &b.repo.worktrees[i]
-		}
+	in := b.worktreeOf(cwd)
+	if b.inRemovedWorktree(cwd, in) {
+		return ""
 	}
 	if in == nil {
 		if gitbin.InsideRepository(cwd) {
@@ -99,9 +100,46 @@ func (b *builder) workedInBlock(ctx context.Context, heads []string) string {
 		why = b.unmergedIn(ctx, *in, heads)
 	}
 	if why == "" {
+		// The ownership catch answers before the shared-worktree one, so for a
+		// worktree the session does not own nobody has looked.
+		reason, _ := b.sessionWorkingIn(func(a SessionActivity) bool {
+			return a.ID != b.req.SessionID && b.worktreeOf(a.AgentCwd) == in
+		})
+		why = ReasonPhrase(reason)
+	}
+	if why == "" {
 		return ""
 	}
 	return fmt.Sprintf("the session works in %s: %s", filepath.Base(in.Root), why)
+}
+
+// inRemovedWorktree reports whether cwd lay in a worktree of the session that
+// is gone (a close died after it removed it): nothing is left there, and the
+// checkout in around it (nil = none) is not where it worked. Only the session's
+// own record of that worktree says so; any other folder that is gone was a
+// folder of in, whose state still counts.
+func (b *builder) inRemovedWorktree(cwd string, in *worktree) bool {
+	for root := range b.ledgerRoots {
+		if !pathWithin(cwd, root) || (in != nil && len(root) <= len(in.Root)) {
+			continue
+		}
+		if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+// worktreeOf is the innermost worktree of the repository that holds cwd, nil =
+// none.
+func (b *builder) worktreeOf(cwd string) *worktree {
+	var in *worktree
+	for i, w := range b.repo.worktrees {
+		if pathWithin(cwd, w.Root) && (in == nil || len(w.Root) > len(in.Root)) {
+			in = &b.repo.worktrees[i]
+		}
+	}
+	return in
 }
 
 func (b *builder) unmergedIn(ctx context.Context, w worktree, heads []string) string {

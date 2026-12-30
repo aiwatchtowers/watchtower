@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
 )
@@ -86,6 +87,11 @@ type TwinDeps struct {
 	// launch is the run the decision saw: a stop of any other run (the owner
 	// relaunched meanwhile) is ErrRunChanged, nothing stopped.
 	StopSession func(ctx context.Context, sessionID int64, launch uint64) error
+	// CloseSession closes a session after its merge as close_session does
+	// (orchestrator.CloseUnattended): nil = its row is gone; a *CloseRefusal =
+	// it stays, why, and whether its agent was stopped. nil = CloseMerged
+	// closes nothing.
+	CloseSession func(ctx context.Context, r CloseRequest) error
 	// StartSessionIn is StartSession in an existing directory with a given
 	// agent (a stall restart keeps the stalled session's worktree and kind);
 	// nil = no restart is made.
@@ -184,10 +190,13 @@ type Twin struct {
 	// settingsUnread holds the merge items whose unreadable auto_merge was
 	// logged, unknownSince when GitHub first said UNKNOWN on a merge item's PR
 	// since it last knew its mergeability, stopOwed the fix session a merge
-	// item has yet to tell that the owner merges (all guarded by merging).
+	// item has yet to tell that the owner merges, oneRepo what git last said of
+	// an umbrella's folder and a checkout, for "Settle anyway" (all guarded by
+	// merging).
 	settingsUnread map[int64]bool
 	unknownSince   map[int64]time.Time
 	stopOwed       map[int64]int64
+	oneRepo        map[folderPair]bool
 	// fixDropped maps a merge item to the time of its fix request whose line was
 	// dropped untyped (fixStillOurs): the next pass takes that request back.
 	fixDropped sync.Map
@@ -225,6 +234,12 @@ type Twin struct {
 	// helperAfter is the waiting merge releaseHelperMerges looked at last: the
 	// next pass begins behind it. Only the twin loop uses it.
 	helperAfter int64
+	// closeAfter is, by session, when CloseMerged may try again a close that
+	// did not go through. Only the twin loop uses it.
+	closeAfter map[int64]time.Time
+	// closeStopped are the sessions still open whose agent a close of the twin
+	// stopped: a later refusal says so. Only the twin loop uses it.
+	closeStopped map[int64]bool
 	// rel is the relevance pass's queue and backoff (relevance.go).
 	rel relevanceState
 }
@@ -254,7 +269,7 @@ func NewTwin(d TwinDeps) *Twin {
 	if d.After == nil {
 		d.After = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	}
-	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}, stopOwed: map[int64]int64{}, helperWaits: map[int64]helperWait{}}
+	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}, stopOwed: map[int64]int64{}, oneRepo: map[folderPair]bool{}, helperWaits: map[int64]helperWait{}, closeAfter: map[int64]time.Time{}, closeStopped: map[int64]bool{}}
 }
 
 // twinKinds are the item kinds this worker leases, each with the ref kind
@@ -735,11 +750,13 @@ func (j *job) drop() {
 // reasonGitHubDown (another gh or git failure) or failedReason; one whose
 // owner-merge card is up is held for mergeRetry on a failed gh or git read,
 // however many there are, while the setting leaves the merge to the owner or
-// cannot be read. What a pass established (no branch, no PR to open) is an
-// attempt like any other. A stopping worker releases the item instead
-// (no park, the attempt given back). A park whose answer cannot be written
-// is queued again, and from the MaxAttempts-th attempt finished parked
-// without its answer (the ask stays the owner's).
+// cannot be read. So is the owner's "Settle anyway" while git cannot say which
+// repository the umbrella is in, and the card says so. What a pass
+// established (no branch, no PR to open) is an attempt like any other. A
+// stopping worker releases the item instead (no park, the attempt given
+// back). A park whose answer cannot be written is queued again, and from the
+// MaxAttempts-th attempt finished parked without its answer (the ask stays
+// the owner's).
 func (j *job) fail(ctx context.Context, err error) {
 	if j.parent.Err() != nil {
 		j.release()
@@ -747,13 +764,19 @@ func (j *job) fail(ctx context.Context, err error) {
 	}
 	text := watchman.Clip(err.Error(), errorTextLimit)
 	ownersWait := false
-	if j.it.OwnerMergeSince != nil && errors.Is(err, errGitHub) {
+	switch {
+	case j.it.OwnerMergeSince != nil && j.it.OwnerMergeAsk.Ask == "settle" && errors.Is(err, errSameRepo):
+		ownersWait = true
+		if _, nerr := j.t.d.DB.NoteWatchmanSettleHeld(j.it.ID, j.lease); nerr != nil {
+			log.Printf("watchman twin: %v", nerr)
+		}
+	case j.it.OwnerMergeSince != nil && errors.Is(err, errGitHub):
 		owner, rerr := j.leftToOwner()
 		ownersWait = owner || rerr != nil
 	}
 	switch {
 	case ownersWait:
-		log.Printf("watchman twin: item %d: waiting for the owner's merge: %s", j.it.ID, text)
+		log.Printf("watchman twin: item %d: waiting for the owner's merge: %s", j.it.ID, loggedFailure(err))
 		j.holdFor(mergeRetry)
 	case j.parked != nil && j.it.Attempts >= MaxAttempts:
 		j.finishParked(ctx, *j.parked)
@@ -767,15 +790,29 @@ func (j *job) fail(ctx context.Context, err error) {
 		j.park(ctx, failedReason(text))
 	case j.it.Kind == "merge":
 		// GitHub (or the network) failed: try again later, the attempt spent.
-		// A merge already called keeps its mark (the error is logged).
+		// A merge already called keeps its mark (the failure is logged).
 		if isMergeMark(j.it.Error) {
-			log.Printf("watchman twin: item %d: %s", j.it.ID, text)
+			log.Printf("watchman twin: item %d: %s", j.it.ID, loggedFailure(err))
 			text = j.it.Error
 		}
 		j.requeue(j.now().Add(mergeRetry), text)
 	default:
 		j.requeue(j.now(), text)
 	}
+}
+
+// loggedFailure is what daemon.log says of a merge's failed attempt: what
+// failed and its class, never the error's text, which holds git's stderr and
+// folder paths (FILES-01).
+func loggedFailure(err error) string {
+	what := "the attempt failed"
+	switch {
+	case errors.Is(err, errSameRepo):
+		what = errSameRepo.Error()
+	case errors.Is(err, errGitHub):
+		what = errGitHub.Error()
+	}
+	return what + " (" + logredact.Class(err) + ")"
 }
 
 // release gives the item back to the queue as if this attempt never ran,

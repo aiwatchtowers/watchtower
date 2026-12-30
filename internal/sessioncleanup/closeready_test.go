@@ -91,6 +91,80 @@ func TestCloseReady_WorkedElsewhere(t *testing.T) {
 	}
 }
 
+// TestCloseReady_SharedPlaceNotItsOwn: another session at work in the folder
+// refuses the close whoever owns the folder; one in a worktree nested in it, or
+// one that finished, works elsewhere.
+func TestCloseReady_SharedPlaceNotItsOwn(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		where func(f *fixture) string
+		other func(f *fixture, cwd string) SessionActivity
+		want  string
+	}{
+		{name: "a worktree it does not own", want: "session",
+			where: func(f *fixture) string { return f.pushedWork("wt", "feat/x") },
+			other: func(_ *fixture, cwd string) SessionActivity {
+				return SessionActivity{AgentCwd: cwd, ReportedAt: time.Now()}
+			}},
+		{name: "the main folder", want: "session",
+			where: func(f *fixture) string { return f.repo },
+			other: func(_ *fixture, cwd string) SessionActivity {
+				return SessionActivity{AgentCwd: cwd, ReportedAt: time.Now()}
+			}},
+		{name: "the other one finished",
+			where: func(f *fixture) string { return f.repo },
+			other: func(_ *fixture, cwd string) SessionActivity {
+				return SessionActivity{AgentCwd: cwd, ReportedAt: time.Now(), Finished: true}
+			}},
+		{name: "the other one in a worktree of its own",
+			where: func(f *fixture) string { return f.repo },
+			other: func(f *fixture, _ string) SessionActivity {
+				return SessionActivity{AgentCwd: f.pushedWork("wt", "feat/x"), ReportedAt: time.Now()}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			cwd := tc.where(f)
+			f.store.activity = []SessionActivity{{ID: testSession, WorkbenchID: testWorkbench, Title: "own", AgentCwd: cwd, ReportedAt: time.Now()}}
+			other := tc.other(f, cwd)
+			other.ID, other.WorkbenchID, other.Title = 9, testWorkbench, "colleague A"
+			f.addSession(other)
+			wantBlocks(t, f, []string{gitIn(t, cwd, "rev-parse", "HEAD")}, tc.want)
+		})
+	}
+}
+
+// TestCloseReady_HalfDoneCleanup: a close that died after it removed the
+// session's worktree is ready again: what the main folder holds is not the
+// session's work.
+func TestCloseReady_HalfDoneCleanup(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.repo, "draft.txt"), "the owner's")
+	gone := filepath.Join(f.repo, ".claude", "worktrees", "gone")
+	f.record(gone, "feat/x")
+	f.store.activity = []SessionActivity{{ID: testSession, WorkbenchID: testWorkbench, Title: "own",
+		AgentCwd: filepath.Join(gone, "internal")}}
+	wantBlocks(t, f, nil, "")
+}
+
+// TestCloseReady_DeletedFolderOfTheMainCheckout: a folder that is gone, with no
+// record of a worktree of the session there, was a folder of the checkout
+// around it: what that holds may be the session's work.
+func TestCloseReady_DeletedFolderOfTheMainCheckout(t *testing.T) {
+	for _, dirty := range []bool{true, false} {
+		f := newFixture(t)
+		want := ""
+		if dirty {
+			writeFile(t, filepath.Join(f.repo, "draft.txt"), "wip")
+			want = "uncommitted changes"
+		}
+		f.record(f.repo, "main")
+		f.store.activity = []SessionActivity{{ID: testSession, WorkbenchID: testWorkbench, Title: "own",
+			AgentCwd: filepath.Join(f.repo, "tools", "old")}}
+		wantBlocks(t, f, nil, want)
+	}
+}
+
 // TestCloseReady_UnknownPlace: a close that cannot say where the agent works
 // is not ready: no hook has reported its folder, or the session was started in
 // a plain folder, whose agent may work in any repository.

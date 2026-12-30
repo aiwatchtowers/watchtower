@@ -127,6 +127,7 @@ var liveCheckedReaders = map[string]bool{
 	"ListRecentChatTurns":     true, // target next step
 	"LiveSlackOwnerLineOK":    true, // remember:
 	"CheckinDigestData":       true, // check-in digest
+	"checkOwnerSaid":          true, // the owner's decision from the Watchman chat
 }
 
 // displayOnlyReaders touch the chat tables without feeding a lasting store.
@@ -346,10 +347,12 @@ var displayOnlyReadersAt = map[string]string{
 	"chatengine/projects.go:deleteProject":              "the deleted project's conversation ids, no text",
 	"chatengine/projects.go:dropSessionsTx":             "clears the session id of a project's chats",
 	"chatstore/attachments.go:SaveProjectAttachment":    "inserts a project file row and clears the project chats' session ids, no text read",
+	"watchmangoal/owner_words.go:answeredCard":          "reads the reply before the owner's message for its card's questions, to tell the owner's answers from them; the reply is not stored, and checkOwnerSaid has refused a marked chat before",
 	"watchmangoal/conversation.go:ConversationFor":      "finds or inserts a goal's conversation row and returns its id, no chat text read",
 	"db/watchman_feed.go:watchmanGuardCursor":           "the highest client_key of a goal chat's command lines, the minute pass's cursor; no chat text",
 	"db/watchman_feed.go:watchmanStatusLines":           "asks which status changes already have their line, by client_key; no chat text",
 	"db/watchman_feed.go:watchmanSessionLines":          "asks which stops of a session already have their line, by client_key; no chat text",
+	"watchmanact/close_merged.go:keptNote":              "asks which line about a kept session was said last, by client_key; no chat text",
 	"db/watchman_chat_note.go:InsertWatchmanChatNoteTx": "inserts a decision line, a goal's report, the hand-over line or a line's delivery note into the goal's chat under its leaf, no chat text read",
 	"sessionmsg/delivery/goal_notes.go:goalLines":       "finds a goal line's chat and which of its notes are there, by client_key; no chat text",
 	"watchmangoal/compose_lines.go:latestLines":         "reads the client_key of a goal line's waiting note; no chat text",

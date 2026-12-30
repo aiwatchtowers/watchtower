@@ -290,15 +290,20 @@ func inGoalTree(tx *sql.Tx, b tools.Binding, sessionID int64) error {
 
 // goalSessionIn is goalScope in its own read-only transaction.
 func goalSessionIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
-	return scopeIn(ctx, d, b, sessionID, goalScope)
+	return readGoalScope(ctx, d, b, sessionID, goalScope)
 }
 
 // speakSessionIn is goalSpeakScope in its own read-only transaction.
 func speakSessionIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
-	return scopeIn(ctx, d, b, sessionID, goalSpeakScope)
+	return readGoalScope(ctx, d, b, sessionID, goalSpeakScope)
 }
 
-func scopeIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64, scope func(*sql.Tx, tools.Binding, int64) error) error {
+// goalScopeFunc is a session tool's scope on a goal chat, read in tx: goalScope,
+// goalSpeakScope or closeScope.
+type goalScopeFunc func(tx *sql.Tx, b tools.Binding, sessionID int64) error
+
+// readGoalScope is scope in its own read-only transaction.
+func readGoalScope(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64, scope goalScopeFunc) error {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return fmt.Errorf("reading the goal's sessions: %w", err)

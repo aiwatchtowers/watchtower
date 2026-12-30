@@ -45,6 +45,21 @@ type WatchmanTwin interface {
 	// CheckBlocks ends the blocks of tasks whose reason is gone, asks the
 	// agents about the others and stamps those that need the owner.
 	CheckBlocks(ctx context.Context)
+	// CloseMerged closes the armed sessions whose work is done and merged
+	// (spec 2026-12-29-watchman-manager §4.6) and returns how many.
+	CloseMerged(ctx context.Context) (closed int, err error)
+	// SettleCloses ends the closes a dead process left half-way: their
+	// sessions are shown again, or said closed.
+	SettleCloses(ctx context.Context)
+}
+
+// sessionCloser is watchmanact.TwinDeps.CloseSession.
+type sessionCloser = func(ctx context.Context, r watchmanact.CloseRequest) error
+
+// SetWatchmanClose wires the close of a session after its merge. Call it
+// before SetWatchmanTwin.
+func (d *Daemon) SetWatchmanClose(closeSession sessionCloser) {
+	d.watchmanClose = closeSession
 }
 
 // watchmanStallTick is how often the twin worker checks the armed sessions
@@ -94,6 +109,7 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 		},
 		StartSession:   start,
 		StopSession:    stop,
+		CloseSession:   d.watchmanClose,
 		StartSessionIn: startIn,
 		CheckAgent:     checkAgent,
 		AIAllowed: func() bool {
@@ -280,8 +296,8 @@ func (d *Daemon) nudgeWatchmanTwin() {
 // covered sessions to their parents' targets (BindArmedChildren; first, so
 // that the scan sees them as covered), queue the wait points of
 // armed sessions no writer queued (spec §7), retry the twin's held lines,
-// lease what may decide now, then hold the tasks that wait by their plan and
-// drive the armed targets. Each pass binds the current routing (as a cycle
+// lease what may decide now, then hold the tasks that wait by their plan,
+// drive the armed targets and close the sessions whose work is merged. Each pass binds the current routing (as a cycle
 // does), so a routing reload reaches the next decisions. Logs carry counts,
 // never text.
 func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
@@ -305,6 +321,7 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	d.watchmanTwin.DeliverLines(ctx)
 	d.watchmanTwin.CheckBlocks(ctx)
 	d.watchmanTwin.ReadGuardPRs(ctx)
+	d.watchmanTwin.SettleCloses(ctx)
 	// Deciding is background AI (BGAI-01): while it is paused the items stay
 	// queued, as in Off or Away, and the next allowed pass takes them. The
 	// reader is called directly (not consentNow, whose log state belongs to
@@ -324,4 +341,11 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	// holds come right before it, in this one loop.
 	checked := d.watchmanTwin.HoldPlanTasks(admitted)
 	d.watchmanTwin.Drive(admitted, checked)
+	n, err := d.watchmanTwin.CloseMerged(admitted)
+	if n > 0 {
+		d.logger.Printf("watchman twin: closed %d sessions after their merge", n)
+	}
+	if err != nil && ctx.Err() == nil {
+		d.logger.Printf("watchman twin: closing merged sessions: %T", err)
+	}
 }

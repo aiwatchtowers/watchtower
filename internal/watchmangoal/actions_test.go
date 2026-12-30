@@ -18,7 +18,7 @@ import (
 
 // chatEnv is a goal (revision 1) with one armed session, its chat's binding
 // (a Mac turn: its gate lets every write through) and the chat's tools over
-// a sender that records the lines it queues. The owner's trust for the three
+// a sender that records the lines it queues. The owner's trust for the four
 // tools is set to ask, so each call files a card (the path an owner who wants
 // cards keeps, ask #2543); newActingChatEnv keeps the seeded execute.
 type chatEnv struct {
@@ -34,13 +34,13 @@ type chatEnv struct {
 func newChatEnv(t *testing.T) *chatEnv {
 	t.Helper()
 	e := newActingChatEnv(t)
-	exec(t, e.d, `UPDATE tool_trust SET trust = 'ask' WHERE surface = ? AND tool IN (?, ?, ?)`,
-		ChatSurface, goalSetName, instructionSetName, agentLineName)
+	exec(t, e.d, `UPDATE tool_trust SET trust = 'ask' WHERE surface = ? AND tool IN (?, ?, ?, ?)`,
+		ChatSurface, goalSetName, instructionSetName, agentLineName, decisionRecordName)
 	return e
 }
 
-// newActingChatEnv is chatEnv under the trust migration 00234 seeds: the
-// three tools act at once, without a card.
+// newActingChatEnv is chatEnv under the trust migrations 00234 and 00284
+// seed: the four tools act at once, without a card.
 func newActingChatEnv(t *testing.T) *chatEnv {
 	t.Helper()
 	e := &chatEnv{}
@@ -630,7 +630,7 @@ func TestWatchmanChatActions_RefusedProposals(t *testing.T) {
 	assert.Zero(t, count(t, e.d, `SELECT COUNT(*) FROM agent_actions`))
 }
 
-// TestWatchmanChat_NoArmDisarmTool: exactly three tools, each one a write
+// TestWatchmanChat_NoArmDisarmTool: exactly four tools, each one a write
 // that never runs twice, on this chat's surface alone. Since ask #2543 none
 // is AlwaysAsk: trust decides whether it files a card.
 func TestWatchmanChat_NoArmDisarmTool(t *testing.T) {
@@ -641,7 +641,7 @@ func TestWatchmanChat_NoArmDisarmTool(t *testing.T) {
 		assert.True(t, tool.NoRetry, tool.Name)
 		assert.Equal(t, []string{ChatSurface}, tool.Surfaces)
 	}
-	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line"}, names)
+	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line", "watchman_decision_record"}, names)
 }
 
 // A goal within its limits can be longer than an approval card off the Mac

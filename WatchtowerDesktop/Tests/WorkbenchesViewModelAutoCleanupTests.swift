@@ -817,15 +817,15 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         vm.deleteMarkRead = { id in
             let call = reads.next()
             let state = try await store.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
-            // Reads: the re-queue's, the check before the apply, the one after it.
-            if call == 3 { try await store.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) } }
+            // Reads: the re-queue's, the check before the apply, the one in its slot, the one after it.
+            if call == 4 { try await store.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) } }
             return state
         }
 
         await vm.requeueDeletingRows()
         await vm.autoCleanupIdle()
 
-        XCTAssertEqual(reads.count, 3)
+        XCTAssertEqual(reads.count, 4)
         XCTAssertEqual(applies(streamer).count, 1)
         let kept = try await stored(row.id)
         XCTAssertNotNil(kept, "the DELETE changed no row")
@@ -833,6 +833,42 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         XCTAssertNil(mark, "the hub's decision stands")
         XCTAssertNil(vm.notFullyCleaned[row.id], "not re-marked")
         XCTAssertNil(vm.cleanupNotice, "no notice")
+        XCTAssertTrue(vm.closedForCleanup.isEmpty)
+    }
+
+    /// The owner takes the session back while its re-queued row waits for the
+    /// apply's slot: the check there sees the mark gone, and nothing is removed.
+    func testRequeuedRowTakenBackWhileItWaitsForItsSlotIsNotCleanedUp() async throws {
+        let (vm, cleanup, streamer) = makeVM([.success(AutoCleanupFixture.nothing)])
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        try await hubMark([row.id])
+        // Another session's apply holds the workbench's slot.
+        streamer.holdsCalls = true
+        let other = Task { await cleanup.applyInBackground(sessionID: row.id + 100, workbenchID: p) }
+        await waitUntilHeld(streamer, 1)
+        let (waits, signal) = AsyncStream.makeStream(of: Int64.self)
+        cleanup.onSlotWait = { signal.yield($0) }
+
+        await vm.requeueDeletingRows()
+        var events = waits.makeAsyncIterator()
+        let waited = await events.next()
+        XCTAssertEqual(waited, p, "the re-queued row waits for the slot")
+        let id = row.id
+        try await pool.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) }
+        streamer.holdsCalls = false
+        streamer.release()
+        _ = await other.value
+        await vm.autoCleanupIdle()
+
+        XCTAssertEqual(applies(streamer).map { $0.contains("--session=\(row.id)") }, [false],
+                       "only the other apply ran: nothing of a session taken back is removed")
+        let kept = try await stored(row.id)
+        XCTAssertNotNil(kept)
+        let mark = try await deleteRequestedAt(row.id)
+        XCTAssertNil(mark, "not re-marked")
+        XCTAssertNil(vm.notFullyCleaned[row.id])
+        XCTAssertNil(vm.cleanupNotice)
         XCTAssertTrue(vm.closedForCleanup.isEmpty)
     }
 

@@ -252,6 +252,42 @@ func TestTakeBack_LeavesAdoptedTargets(t *testing.T) {
 	assert.Equal(t, res.TargetID, parentOf(t, d, own))
 }
 
+// The twin's process died after it marked the session for its close: the owner's
+// Take back shows the session again, and no later pass calls it closed. One an
+// armed target still covers stays the twin's to settle.
+func TestTakeBack_LiftsTheMarkOfAnUnsettledClose(t *testing.T) {
+	const stamp = "2026-12-01T09:00:00Z"
+	ctx := context.Background()
+	for _, covered := range []bool{false, true} {
+		d, wb := board(t)
+		target := newTarget(t, d, wb, 0)
+		session := newSession(t, d, wb, "claude", target)
+		arm(t, d, session, "cli")
+		if covered {
+			require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: testNow, ArmedBy: "cli"}))
+		}
+		marked, err := d.MarkTerminalClosing(ctx, session, stamp, func(tx *sql.Tx) error {
+			return d.SetWatchmanCloseIntent(tx, db.WatchmanCloseIntent{WorkbenchID: wb, SessionID: session, TargetID: target, Stamp: stamp})
+		})
+		require.NoError(t, err)
+		require.True(t, marked)
+		deps, _ := fakeDeps(d)
+		_, err = TakeBack(ctx, deps, session, "owner_ui")
+		require.NoError(t, err)
+		at, err := d.TerminalDeleteRequestedAt(ctx, session)
+		require.NoError(t, err)
+		intents, err := d.WatchmanCloseIntents(ctx)
+		require.NoError(t, err)
+		if covered {
+			assert.Equal(t, stamp, at)
+			assert.Len(t, intents, 1)
+			continue
+		}
+		assert.Empty(t, at)
+		assert.Empty(t, intents, "nothing left to call closed")
+	}
+}
+
 func TestHandOver_Origins(t *testing.T) {
 	for origin, want := range map[string][2]string{
 		"owner_ui": {"desktop", "owner_ui"}, "owner_phone": {"phone", "owner_phone"},
