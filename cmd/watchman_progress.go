@@ -150,9 +150,15 @@ func otherCalls(live *sessionfeed.Live) []watchmangoal.OpenCall {
 // sessionReplyList reads what a session's agent wrote, oldest first, in its
 // current conversation. None when the row has no conversation: a fresh start
 // clears it before the new one is known, and the ledger's last is the old one.
+// One read only in part gives the text there is, and is an error when it has
+// none: "wrote nothing" would be a guess.
 func sessionReplyList(database *db.DB) watchmangoal.RepliesFunc {
 	return func(ctx context.Context, sessionID int64) ([]watchmangoal.Reply, error) {
-		return agentReplies(ctx, database, sessionID, true)
+		replies, partly, err := agentReplies(ctx, database, sessionID, true)
+		if err == nil && partly && len(replies) == 0 {
+			err = fmt.Errorf("reading what session %d wrote: %w", sessionID, sessionfeed.ErrPartial)
+		}
+		return replies, err
 	}
 }
 
@@ -160,12 +166,14 @@ func sessionReplyList(database *db.DB) watchmangoal.RepliesFunc {
 // conversation of the session, for the start turn
 // (watchmangoal.SessionReplyText): an answer given before a restart counts.
 // Oldest first by time: the ledger is in order of first use, so after a resume
-// of an older conversation its order is not the order of what was said.
-func sessionReplies(database *db.DB) func(context.Context, int64, time.Time) (string, error) {
-	return func(ctx context.Context, sessionID int64, since time.Time) (string, error) {
-		all, err := agentReplies(ctx, database, sessionID, false)
+// of an older conversation its order is not the order of what was said. A
+// conversation that cannot be read, whole or in part, does not hide the others:
+// partly is then true.
+func sessionReplies(database *db.DB) func(context.Context, int64, time.Time) (string, bool, error) {
+	return func(ctx context.Context, sessionID int64, since time.Time) (string, bool, error) {
+		all, partly, err := agentReplies(ctx, database, sessionID, false)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		slices.SortStableFunc(all, func(a, b watchmangoal.Reply) int { return a.At.Compare(b.At) })
 		var texts []string
@@ -174,39 +182,45 @@ func sessionReplies(database *db.DB) func(context.Context, int64, time.Time) (st
 				texts = append(texts, r.Text)
 			}
 		}
-		return strings.Join(texts, "\n\n"), nil
+		return strings.Join(texts, "\n\n"), partly, nil
 	}
 }
 
 // agentReplies is the main thread's text of the session's conversations, in
 // ledger order, or of its current one only: no tool output, thinking or
 // sub-agent. Only the transcripts of the conversations it returns are opened,
-// and none of their sub-agents' files (sessionfeed.ReadMain).
-func agentReplies(ctx context.Context, database *db.DB, sessionID int64, currentOnly bool) ([]watchmangoal.Reply, error) {
+// and none of their sub-agents' files (sessionfeed.ReadMain). partly: a part of
+// them could not be read. With currentOnly a conversation that cannot be read at
+// all is an error; without, it is left out. An ended ctx is always an error.
+func agentReplies(ctx context.Context, database *db.DB, sessionID int64, currentOnly bool) (out []watchmangoal.Reply, partly bool, err error) {
 	sess, err := sessionagent.LoadSession(database, sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("reading what session %d wrote: %w", sessionID, err)
+		return nil, false, fmt.Errorf("reading what session %d wrote: %w", sessionID, err)
 	}
 	if currentOnly && !sess.AgentSessionID.Valid {
-		return nil, nil
+		return nil, false, nil
 	}
 	a, ok := sessionagent.Of(sess.Kind)
 	if !ok {
-		return nil, fmt.Errorf("reading what session %d wrote: %s is not an agent", sessionID, sess.Kind)
+		return nil, false, fmt.Errorf("reading what session %d wrote: %s is not an agent", sessionID, sess.Kind)
 	}
 	convs, err := a.AllConversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedEnv())
 	if err != nil {
-		return nil, fmt.Errorf("listing the conversations of session %d: %w", sessionID, err)
+		return nil, false, fmt.Errorf("listing the conversations of session %d: %w", sessionID, err)
 	}
-	var out []watchmangoal.Reply
 	for _, c := range convs {
 		if c.Path == "" || (currentOnly && c.AgentSessionID != sess.AgentSessionID.String) {
 			continue
 		}
 		entries, err := sessionfeed.ReadMain(ctx, c)
 		c.Drop("")
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		} else if err != nil && (!currentOnly || errors.Is(err, sessionfeed.ErrPartial)) {
+			partly, err = true, nil
+		}
 		if err != nil {
-			return nil, fmt.Errorf("reading what session %d wrote: %w", sessionID, err)
+			return nil, false, fmt.Errorf("reading what session %d wrote: %w", sessionID, err)
 		}
 		for _, e := range entries {
 			if e.Kind != sessionfeed.KindAgent || e.Subagent != nil {
@@ -217,7 +231,7 @@ func agentReplies(ctx context.Context, database *db.DB, sessionID int64, current
 			}
 		}
 	}
-	return out, nil
+	return out, partly, nil
 }
 
 // sessionCurrentAction is the live state of the session's current

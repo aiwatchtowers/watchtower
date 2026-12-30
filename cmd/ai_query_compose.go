@@ -115,7 +115,7 @@ var composeStarts func(context.Context) (map[int64]time.Time, error)
 // answered (watchmangoal.SessionReplyText, which has no database handle);
 // runAIQuery sets it. nil: the prompt has no reply, and no turn's data has a
 // last_reply (watchmangoal.SessionReplies).
-var composeReplies func(*db.DB) func(context.Context, int64, time.Time) (string, error)
+var composeReplies func(*db.DB) func(context.Context, int64, time.Time) (string, bool, error)
 
 // orchestratorTurnClock is the one clock reading a goal chat turn's age is
 // judged on: the turn's row records it as created_at (beginQueryPersist),

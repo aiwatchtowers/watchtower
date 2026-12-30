@@ -125,7 +125,8 @@ type goalData struct {
 	// the hand-over, in the start turn only (startTurn).
 	SessionReply string `json:"session_reply,omitempty"`
 	// SessionReplyUnread are the asked sessions whose text was not read: it
-	// failed or did not end in time. Whether they answered is not known.
+	// failed or did not end in time. Whether they answered is not known. One
+	// read only in part is here too, with what was read in SessionReply.
 	SessionReplyUnread []int64 `json:"session_reply_unread,omitempty"`
 	// Plan is the tasks of the plan files the goal's targets name, in the
 	// start turn only (goalPlan).

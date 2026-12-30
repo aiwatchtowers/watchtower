@@ -38,7 +38,7 @@ const (
 // startData is what only the start turn's data holds.
 type startData struct {
 	reply  string
-	unread []int64 // the asked sessions whose text was not read
+	unread []int64 // the asked sessions whose text was not read, or only in part
 	plan   *planData
 }
 

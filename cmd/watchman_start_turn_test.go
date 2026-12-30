@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 )
@@ -427,11 +428,12 @@ func TestStartTurn_SessionReplies(t *testing.T) {
 		feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make test"}),
 		text("a3", "2026-10-01T10:00:20Z", "Left: the CSV import."))
 	since := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
-	got, err := sessionReplies(fx.database)(context.Background(), fx.session, since)
+	got, partly, err := sessionReplies(fx.database)(context.Background(), fx.session, since)
 	require.NoError(t, err)
+	assert.False(t, partly)
 	assert.Equal(t, "Done means the export ships.\n\nLeft: the CSV import.", got)
 
-	_, err = sessionReplies(fx.database)(context.Background(), fx.session+100, since)
+	_, _, err = sessionReplies(fx.database)(context.Background(), fx.session+100, since)
 	require.Error(t, err)
 }
 
@@ -495,8 +497,9 @@ func TestStartTurn_ReplyBeforeARestart(t *testing.T) {
 	fx.transcript(t, "conv-1", feedUser("u1", "handed over"), feedAgent("a1", "m1", "Done means the export ships."))
 	read := func() string {
 		t.Helper()
-		got, err := sessionReplies(fx.database)(context.Background(), fx.session, time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
+		got, partly, err := sessionReplies(fx.database)(context.Background(), fx.session, time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
 		require.NoError(t, err)
+		assert.False(t, partly)
 		return got
 	}
 	assert.Equal(t, "Done means the export ships.", read(), "the new conversation has no transcript yet")
@@ -505,6 +508,96 @@ func TestStartTurn_ReplyBeforeARestart(t *testing.T) {
 	_, err := fx.database.Exec(`UPDATE terminal_sessions SET agent_session_id = NULL WHERE id = ?`, fx.session)
 	require.NoError(t, err)
 	assert.Equal(t, "Done means the export ships.\n\nLeft: the CSV import.", read(), "a start whose conversation is not known yet")
+}
+
+// brokenRollout is a compressed Codex rollout that does not decode.
+const brokenRollout = "\x28\xb5\x2f\xfdnot a frame"
+
+// codexFx makes the session a Codex one whose rollouts hold these bytes.
+func (fx sessionFeedFx) codexFx(t *testing.T, rollouts map[string]string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	day := filepath.Join(home, "sessions", "2026", "10", "01")
+	require.NoError(t, os.MkdirAll(day, 0o755))
+	for conv, body := range rollouts {
+		require.NoError(t, os.WriteFile(filepath.Join(day, "rollout-2026-10-01T10-00-00-"+conv+".jsonl"), []byte(body), 0o600))
+	}
+	_, err := fx.database.Exec(`UPDATE terminal_sessions SET kind = 'codex' WHERE id = ?`, fx.session)
+	require.NoError(t, err)
+}
+
+// One unreadable old conversation does not hide the answer in a newer one: the
+// start turn has the text and knows that a part was not read. The current
+// conversation's readers do not open the old one.
+func TestStartTurn_UnreadableOldConversationKeepsTheAnswer(t *testing.T) {
+	const older, newer = "0199a213-81c0-7800-8aa1-bbab2a035a51", "0199a213-81c0-7800-8aa1-bbab2a035a52"
+	since := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	said := func(at, text string) string {
+		return jsonRec(map[string]any{"timestamp": at, "type": "event_msg", "payload": map[string]any{
+			"type": "item_completed", "item": map[string]any{"type": "AgentMessage", "id": "m1", "content": []map[string]any{{"type": "Text", "text": text}}}}})
+	}
+	answer := said("2026-10-01T10:02:00Z", "Done means the export ships.")
+	fx := newSessionFeedFx(t, older, newer)
+	read := func(ctx context.Context) (string, bool, error) {
+		return sessionReplies(fx.database)(ctx, fx.session, since)
+	}
+
+	for name, rollouts := range map[string]map[string]string{
+		"the old one":     {older: brokenRollout, newer: answer},
+		"the current one": {older: answer, newer: brokenRollout},
+	} {
+		fx.codexFx(t, rollouts)
+		got, partly, err := read(t.Context())
+		require.NoError(t, err, name)
+		assert.Equal(t, "Done means the export ships.", got, name)
+		assert.True(t, partly, name)
+		list, err := sessionReplyList(fx.database)(t.Context(), fx.session)
+		if rollouts[newer] == brokenRollout {
+			require.Error(t, err)
+			assert.Empty(t, list)
+			continue
+		}
+		require.NoError(t, err)
+		require.Len(t, list, 1)
+	}
+
+	fx.codexFx(t, map[string]string{older: brokenRollout, newer: brokenRollout})
+	got, partly, err := read(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.True(t, partly, "no text, and never as a session that wrote nothing")
+
+	fx.codexFx(t, map[string]string{older: answer, newer: brokenRollout})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	got, _, err = read(ctx)
+	require.ErrorIs(t, err, context.Canceled, "a cancelled turn has no partial text")
+	assert.Empty(t, got)
+}
+
+// A conversation its harness could read only in part, or not at all: the start
+// turn is told, and the current conversation's readers give the text there is,
+// or an error when there is none.
+func TestStartTurn_HarnessReadInPart(t *testing.T) {
+	const conv = "11111111-2222-4333-8444-555555555555"
+	fx := newSessionFeedFx(t, conv)
+	home, err := os.UserHomeDir() // the test's own
+	require.NoError(t, err)
+	_, err = fx.database.Exec(`UPDATE terminal_sessions SET kind = 'agy' WHERE id = ?`, fx.session)
+	require.NoError(t, err)
+	dir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", conv, ".system_generated", "logs")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	// A folder where the transcript is: it is there and cannot be read.
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "transcript_full.jsonl"), 0o700))
+
+	got, partly, err := sessionReplies(fx.database)(t.Context(), fx.session, time.Time{})
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.True(t, partly)
+	list, err := sessionReplyList(fx.database)(t.Context(), fx.session)
+	require.ErrorIs(t, err, sessionfeed.ErrPartial)
+	assert.Empty(t, list)
 }
 
 // The ledger is in order of first use: after a resume of the older conversation
@@ -517,8 +610,9 @@ func TestStartTurn_ReplyAfterAResumeComesLast(t *testing.T) {
 	}
 	fx.transcript(t, "conv-1", feedUser("u1", "go"), said("a1", "2026-10-01T10:01:00Z", "first"), said("a3", "2026-10-01T10:03:00Z", "newest"))
 	fx.transcript(t, "conv-2", feedUser("u2", "go on"), said("a2", "2026-10-01T10:02:00Z", "second"))
-	got, err := sessionReplies(fx.database)(context.Background(), fx.session, time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
+	got, partly, err := sessionReplies(fx.database)(context.Background(), fx.session, time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
+	assert.False(t, partly)
 	assert.Equal(t, "first\n\nsecond\n\nnewest", got)
 }
 

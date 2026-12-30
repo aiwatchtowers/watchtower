@@ -42,7 +42,10 @@ func answered(t *testing.T, d *db.DB, wb, goal, session int64, at time.Time) {
 func replies(t *testing.T, f func(session int64, since time.Time) (string, error)) {
 	t.Helper()
 	prev := SessionReplyText
-	SessionReplyText = func(_ context.Context, session int64, since time.Time) (string, error) { return f(session, since) }
+	SessionReplyText = func(_ context.Context, session int64, since time.Time) (string, bool, error) {
+		text, err := f(session, since)
+		return text, false, err
+	}
 	t.Cleanup(func() { SessionReplyText = prev })
 }
 
@@ -285,13 +288,13 @@ func TestStartTurn_ReadsShareALimit(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		var asked []int64
-		SessionReplyText = func(ctx context.Context, id int64, _ time.Time) (string, error) {
+		SessionReplyText = func(ctx context.Context, id int64, _ time.Time) (string, bool, error) {
 			asked = append(asked, id)
 			select {
 			case <-time.After(RepliesFor * 2 / 3):
-				return "in time", nil
+				return "in time", false, nil
 			case <-ctx.Done():
-				return "", ctx.Err()
+				return "", false, ctx.Err()
 			}
 		}
 		system, data, err := compose(t.Context())
@@ -304,10 +307,10 @@ func TestStartTurn_ReadsShareALimit(t *testing.T) {
 
 		// A reader that ignores its ctx.
 		asked = nil
-		SessionReplyText = func(_ context.Context, id int64, _ time.Time) (string, error) {
+		SessionReplyText = func(_ context.Context, id int64, _ time.Time) (string, bool, error) {
 			asked = append(asked, id)
 			time.Sleep(RepliesFor + time.Second)
-			return "too late", nil
+			return "too late", true, nil
 		}
 		_, data, err = compose(t.Context())
 		require.NoError(t, err)
@@ -316,10 +319,30 @@ func TestStartTurn_ReadsShareALimit(t *testing.T) {
 		assert.ElementsMatch(t, []int64{first, second, third}, data.SessionReplyUnread)
 
 		ctx, cancel := context.WithCancel(t.Context())
-		SessionReplyText = func(context.Context, int64, time.Time) (string, error) { cancel(); return "", ctx.Err() }
+		SessionReplyText = func(context.Context, int64, time.Time) (string, bool, error) { cancel(); return "", false, ctx.Err() }
 		_, _, err = compose(ctx)
 		require.ErrorIs(t, err, context.Canceled)
 	})
+}
+
+// A session of which a part was not read: the prompt has the text that was read
+// and names the session, with or without a text; only its id is logged.
+func TestStartTurn_SessionPartlyRead(t *testing.T) {
+	d, _, _, session, conv := startEnv(t)
+	replies(t, nil)
+	for _, text := range []string{"Done means the export ships.", ""} {
+		SessionReplyText = func(context.Context, int64, time.Time) (string, bool, error) { return text, true, nil }
+		var logged []string
+		system, prompt, _, _, err := ComposeCheckin(t.Context(), d, conv, "c1", 0, true, nil, nil,
+			func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+		require.NoError(t, err)
+		data := dataOf(t, prompt)
+		assert.Equal(t, text, data.SessionReply)
+		assert.Equal(t, []int64{session}, data.SessionReplyUnread)
+		assert.Contains(t, system, "the text shown for one of them may be incomplete")
+		assert.Contains(t, strings.Join(logged, "\n"), fmt.Sprintf("a part of what session %d wrote was not read", session))
+		assert.NotContains(t, strings.Join(logged, "\n"), "export ships")
+	}
 }
 
 func TestStartTurn_RewritesGoalAndCriteriaOnce(t *testing.T) {
