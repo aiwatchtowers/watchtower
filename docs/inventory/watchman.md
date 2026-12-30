@@ -238,6 +238,7 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 - `internal/orchestrator/checkin_gate_test.go::TestCheckinGate_RerunWithOtherTextActsOnce`
 - `internal/orchestrator/checkin_gate_test.go::TestCheckinGate_FailedCallMayRepeat`
 - `internal/orchestrator/checkin_gate_test.go::TestCheckinGate_NotRunIsNotCalledDone`
+- `internal/orchestrator/checkin_gate_test.go::TestCheckinGate_ExecutingIsNotRunTwice`
 - `cmd/watchman_start_turn_test.go::TestStartTurn_GoalSetActsOnceThenCards`
 - supporting: `internal/orchestrator/checkin_subsession_test.go::TestCheckin_RestartOfSubSessionThroughParentRefused` (stop, close and restart)
 
