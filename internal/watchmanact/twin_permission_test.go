@@ -488,6 +488,9 @@ func TestTwin_PermissionAllowWritesDecidedByWatchman(t *testing.T) {
 		return permDecision(PermissionAllow), nil
 	}
 	reqID, itemID := e.permission("Bash", "go test ./internal/x\n# Run the tests", false)
+	if _, err := e.db.Exec(`UPDATE watchman_items SET target_id = ? WHERE id = ?`, e.target, itemID); err != nil {
+		t.Fatal(err)
+	}
 	e.run()
 	it := e.item(itemID)
 	wantOutcome(t, it, OutcomeAnswered)
@@ -497,7 +500,8 @@ func TestTwin_PermissionAllowWritesDecidedByWatchman(t *testing.T) {
 	e.wantPermission(reqID, db.PermissionAllowed, askanswer.ByWatchman)
 	got := e.decided[0]
 	if got.Category != watchman.CategoryPermission || strings.Join(got.Options, ",") != "allow,deny" ||
-		got.Situation != "Tool: Bash\ngo test ./internal/x\n# Run the tests" || got.WorkbenchID != e.wb {
+		got.Situation != "Tool: Bash\ngo test ./internal/x\n# Run the tests" || got.WorkbenchID != e.wb ||
+		got.TargetID != e.target {
 		t.Fatalf("Decide item = %+v", got)
 	}
 	if len(e.labelled) != 0 {

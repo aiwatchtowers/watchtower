@@ -198,6 +198,8 @@ type countingGuardStore struct {
 	passErr  error
 	// onJournal runs before the item of an owner's stop or a rewrite is written.
 	onJournal func()
+	// beforePass runs before Watchman's pass for a merge is taken.
+	beforePass func()
 }
 
 func (s *countingGuardStore) WatchmanArmedSession(id int64) (db.ArmedSession, bool, error) {
@@ -224,6 +226,17 @@ func (s *countingGuardStore) TakeGuardPass(id int64, keys []string, by string, n
 		return db.GuardState{}, s.passErr
 	}
 	return s.DB.TakeGuardPass(id, keys, by, now)
+}
+
+func (s *countingGuardStore) TakeMergeGuardPass(ctx context.Context, workbench, id, target int64, key string, now time.Time) (db.GuardState, error) {
+	s.calls = append(s.calls, "pass:"+db.GuardByWatchman)
+	if s.passErr != nil {
+		return db.GuardState{}, s.passErr
+	}
+	if s.beforePass != nil {
+		s.beforePass()
+	}
+	return s.DB.TakeMergeGuardPass(ctx, workbench, id, target, key, now)
 }
 
 func (s *countingGuardStore) QueueGuardCheck(c db.GuardCall, now time.Time) (int64, bool, error) {
@@ -560,6 +573,11 @@ func (s blockedGuardStore) ParkWatchmanGuard(db.WatchmanItem, time.Time) error {
 }
 
 func (s blockedGuardStore) TakeGuardPass(int64, []string, string, time.Time) (db.GuardState, error) {
+	<-s.release
+	return db.GuardState{}, nil
+}
+
+func (s blockedGuardStore) TakeMergeGuardPass(context.Context, int64, int64, int64, string, time.Time) (db.GuardState, error) {
 	<-s.release
 	return db.GuardState{}, nil
 }

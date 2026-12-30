@@ -6,14 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 // A goal's own merge rule, watchman_goals.merge_cap (00285, spec
 // 2026-12-29-watchman-manager-design.md §5.8, D32): "" = as the project,
 // umbrella = Watchman merges tasks and the owner merges into main, off = the
-// owner merges everything. What is in force is the narrower of the project's
-// auto_merge and the cap, and every merge decision reads it here
-// (WatchmanMergeRuleOn); WatchmanAutoMerge is for the settings screens only.
+// owner merges everything. What is in force for a task is the narrowest of the
+// project's auto_merge and the caps of every goal up the tree, and every merge
+// decision reads it here (WatchmanMergeRuleOn), the judge's too.
 //
 // Writers of merge_cap and who wins:
 //   - the owner, SetWatchmanMergeCap (the CLI verb `watchman goal merge-cap`,
@@ -24,7 +25,11 @@ import (
 //     in the UPDATE itself, so after a race the rule is never wider than the
 //     owner's own write.
 //
-// The project narrowed later needs no write: the narrower one applies.
+// The project narrowed later needs no write: the narrower one applies. A merge
+// takes its pass in a transaction that reads the rule again (TakeMergeGuardPass,
+// AnswerPromptByWatchmansMergePass), so a cap written before it wins and one
+// written after it is for the next merge. A changed cap makes the judge due in
+// the same transaction (markCapChangedOn): the rule says what finishes a goal.
 
 var (
 	// ErrMergeCapWider: the project's auto_merge does not allow this rule.
@@ -43,13 +48,14 @@ var watchmanMergeCaps = []string{"", "umbrella", "off"}
 type WatchmanMergeRule struct {
 	// Project is the project's effective auto_merge.
 	Project string
-	// Cap is the goal's merge_cap that counts, "" when none narrows.
+	// Cap is the narrowest merge_cap over the work, "" when no goal has one; of
+	// a goal's own rule (WatchmanGoalMergeRule) it is the one stored on it.
 	Cap string
 	// Mode is what is in force: the narrower of the two; off after an error.
 	Mode string
 }
 
-// ByGoal reports whether the goal's own rule, not the project's, sets Mode.
+// ByGoal reports whether a goal's rule, not the project's, sets Mode.
 func (r WatchmanMergeRule) ByGoal() bool { return r.Mode != r.Project }
 
 // Allowed is every merge_cap the owner may set for a goal of this project.
@@ -69,9 +75,9 @@ func narrowerMerge(a, b string) string {
 }
 
 // WatchmanEffectiveMerge is who merges the work of targetID on workbenchID:
-// off, umbrella or all, the narrower of the project's auto_merge and the
-// merge_cap of the nearest goal at or above the target (0 = no target). On an
-// error it is off.
+// off, umbrella or all, the narrowest of the project's auto_merge and the
+// merge_cap of every goal at or above the target (0 = no target). On an error
+// it is off.
 func (db *DB) WatchmanEffectiveMerge(workbenchID, targetID int64) (string, error) {
 	r, err := db.WatchmanMergeRuleFor(context.Background(), workbenchID, 0, targetID)
 	return r.Mode, err
@@ -89,10 +95,12 @@ func (db *DB) WatchmanMergeRuleFor(ctx context.Context, workbenchID, sessionID, 
 }
 
 // WatchmanMergeRuleOn reads through q who merges the work of a session on a
-// target (0 = none of either). The caps that count are those of the nearest
-// goal over the target and, for a session, over its own target and the target
-// of each session above it up to the one it is covered through (§4.3a): a
-// sub-session never has a wider rule than its parent. On an error Mode is off.
+// target (0 = none of either). The caps that count are those of every
+// goal at or above the target and, for a session, its own target and the
+// target of each session above it up to the one it is covered through (§4.3a):
+// a sub-session never has a wider rule than its parent. An empty cap changes
+// nothing. On an error, and where the goals up the tree were not all read, Mode
+// is off.
 func WatchmanMergeRuleOn(ctx context.Context, q Querier, workbenchID, sessionID, targetID int64) (WatchmanMergeRule, error) {
 	off := WatchmanMergeRule{Mode: "off"}
 	s, err := WatchmanEffectiveSettings(q, workbenchID)
@@ -113,22 +121,65 @@ func WatchmanMergeRuleOn(ctx context.Context, q Querier, workbenchID, sessionID,
 		if target == 0 {
 			continue
 		}
-		var goalCap string
-		err := q.QueryRowContext(ctx, watchmanUpCTE+` SELECT g.merge_cap FROM up JOIN watchman_goals g ON g.target_id = up.id
-			ORDER BY up.depth LIMIT 1`, target).Scan(&goalCap)
-		switch {
-		case errors.Is(err, sql.ErrNoRows) || err == nil && goalCap == "":
-			continue
-		case err != nil:
-			return off, fmt.Errorf("reading the merge rule of the goal over target %d: %w", target, err)
+		caps, err := capsOver(ctx, q, target)
+		if err != nil {
+			return off, err
 		}
-		if r.Cap == "" {
-			r.Cap = goalCap
+		for _, c := range caps {
+			if r.Cap == "" {
+				r.Cap = c
+			}
+			r.Cap = narrowerMerge(r.Cap, c)
+			r.Mode = narrowerMerge(r.Mode, c)
 		}
-		r.Cap = narrowerMerge(r.Cap, goalCap)
-		r.Mode = narrowerMerge(r.Mode, r.Cap)
 	}
 	return r, nil
+}
+
+// capsOver is the merge_cap of every goal at or above target that has one. A
+// walk cut at watchmanUpLimit adds off: a goal it did not reach may narrow the
+// rule. A parent loop is no cut, its next target was read.
+func capsOver(ctx context.Context, q Querier, target int64) ([]string, error) {
+	fail := func(err error) error {
+		return fmt.Errorf("reading the merge rules of the goals over target %d: %w", target, err)
+	}
+	rows, err := q.QueryContext(ctx, watchmanUpCTE+`
+		SELECT merge_cap FROM watchman_goals WHERE target_id IN (SELECT id FROM up) AND merge_cap != ''
+		UNION
+		SELECT 'off' FROM up JOIN targets t ON t.id = up.id
+		WHERE up.depth = `+watchmanUpLimit+` AND t.parent_id IS NOT NULL AND t.parent_id NOT IN (SELECT id FROM up)`, target)
+	if err != nil {
+		return nil, fail(err)
+	}
+	defer rows.Close()
+	var caps []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			return nil, fail(err)
+		}
+		caps = append(caps, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fail(err)
+	}
+	return caps, nil
+}
+
+// markCapChangedOn makes the judge due for every goal the merge rule of
+// targetID's goal reaches: the ones over it (and itself), whose tasks it
+// holds, and the open ones below it.
+func markCapChangedOn(ctx context.Context, tx *sql.Tx, targetID int64) error {
+	now := time.Now()
+	if err := markGoalsDueOn(tx, targetID, now); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, watchmanTreeCTE+` UPDATE watchman_goals SET judge_due_at = ?2
+		WHERE target_id IN (SELECT id FROM down) AND reached_at IS NULL AND (judge_due_at IS NULL OR judge_due_at > ?2)`,
+		targetID, wmTime(now.Add(WatchmanJudgeDelay))); err != nil {
+		return fmt.Errorf("making the judge due under target %d: %w", targetID, err)
+	}
+	return nil
 }
 
 // coveringTargets is the target of sessionID and of each session above it, up
@@ -150,8 +201,8 @@ func coveringTargets(ctx context.Context, q Querier, sessionID int64) ([]int64, 
 }
 
 // WatchmanGoalMergeRule is the rule of the goal targetID itself carries, as
-// the owner's menu shows it: Cap is the goal's stored one. A target with no
-// goal is ErrNoWatchmanGoal.
+// the owner's menu shows it: Cap is the goal's stored one, Mode what is in
+// force there. A target with no goal is ErrNoWatchmanGoal.
 func (db *DB) WatchmanGoalMergeRule(ctx context.Context, targetID int64) (WatchmanMergeRule, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -163,15 +214,20 @@ func (db *DB) WatchmanGoalMergeRule(ctx context.Context, targetID int64) (Watchm
 
 func goalMergeRuleOn(ctx context.Context, q Querier, targetID int64) (WatchmanMergeRule, error) {
 	var workbench int64
-	err := q.QueryRowContext(ctx, `SELECT COALESCE(t.project_id, 0) FROM watchman_goals g JOIN targets t ON t.id = g.target_id
-		WHERE g.target_id = ?`, targetID).Scan(&workbench)
+	var stored string
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(t.project_id, 0), g.merge_cap FROM watchman_goals g JOIN targets t ON t.id = g.target_id
+		WHERE g.target_id = ?`, targetID).Scan(&workbench, &stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WatchmanMergeRule{Mode: "off"}, fmt.Errorf("target %d: %w", targetID, ErrNoWatchmanGoal)
 	}
 	if err != nil {
 		return WatchmanMergeRule{Mode: "off"}, fmt.Errorf("reading the goal of target %d: %w", targetID, err)
 	}
-	return WatchmanMergeRuleOn(ctx, q, workbench, 0, targetID)
+	r, err := WatchmanMergeRuleOn(ctx, q, workbench, 0, targetID)
+	if err == nil {
+		r.Cap = stored
+	}
+	return r, err
 }
 
 // SetWatchmanMergeCap is the owner's write of targetID's goal. A value the
@@ -192,9 +248,15 @@ func (db *DB) SetWatchmanMergeCap(ctx context.Context, targetID int64, mergeCap 
 			refused = ErrMergeCapWider
 			return nil
 		}
+		changed := r.Cap != mergeCap
 		if _, err := tx.ExecContext(ctx, `UPDATE watchman_goals SET merge_cap = ?, updated_by = 'owner_ui' WHERE target_id = ?`,
 			mergeCap, targetID); err != nil {
 			return fmt.Errorf("writing the merge rule of target %d: %w", targetID, err)
+		}
+		if changed {
+			if err := markCapChangedOn(ctx, tx, targetID); err != nil {
+				return err
+			}
 		}
 		r, err = goalMergeRuleOn(ctx, tx, targetID)
 		return err
@@ -212,6 +274,14 @@ func NarrowWatchmanMergeCapTx(ctx context.Context, tx *sql.Tx, targetID int64, m
 	if mergeCap != "umbrella" && mergeCap != "off" {
 		return ErrMergeCapOwnerOnly
 	}
+	var stored string
+	err := tx.QueryRowContext(ctx, `SELECT merge_cap FROM watchman_goals WHERE target_id = ?`, targetID).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("target %d: %w", targetID, ErrNoWatchmanGoal)
+	}
+	if err != nil {
+		return fmt.Errorf("reading the goal of target %d: %w", targetID, err)
+	}
 	// What umbrella or off may replace: any wider rule, or itself.
 	res, err := tx.ExecContext(ctx, `UPDATE watchman_goals SET merge_cap = ?1,
 			updated_by = CASE WHEN merge_cap = ?1 THEN updated_by ELSE 'owner_chat' END
@@ -223,15 +293,11 @@ func NarrowWatchmanMergeCapTx(ctx context.Context, tx *sql.Tx, targetID int64, m
 	if err != nil {
 		return fmt.Errorf("writing the merge rule of target %d: %w", targetID, err)
 	}
-	if n > 0 {
+	if n == 0 {
+		return ErrMergeCapOwnerOnly
+	}
+	if stored == mergeCap {
 		return nil
 	}
-	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = ?)`, targetID).Scan(&exists); err != nil {
-		return fmt.Errorf("reading the goal of target %d: %w", targetID, err)
-	}
-	if !exists {
-		return fmt.Errorf("target %d: %w", targetID, ErrNoWatchmanGoal)
-	}
-	return ErrMergeCapOwnerOnly
+	return markCapChangedOn(ctx, tx, targetID)
 }

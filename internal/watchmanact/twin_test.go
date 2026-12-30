@@ -284,7 +284,8 @@ func TestTwin_AnswersAskUnsure(t *testing.T) {
 	if status != "answered" || len(ans.Answers) != 1 || len(ans.Answers[0].Labels) != 1 || ans.Answers[0].Labels[0] != "SQLite" {
 		t.Fatalf("ask = %s %+v, want the option SQLite", status, ans)
 	}
-	if got := e.decided[0]; got.Category != "" || strings.Join(got.Options, "|") != "SQLite|Files|run it yourself" || got.WorkbenchID != e.wb || !strings.Contains(got.Situation, "Which store?") {
+	if got := e.decided[0]; got.Category != "" || strings.Join(got.Options, "|") != "SQLite|Files|run it yourself" || got.WorkbenchID != e.wb || got.TargetID != e.target ||
+		!strings.Contains(got.Situation, "Which store?") {
 		t.Fatalf("Decide item = %+v", got)
 	}
 }

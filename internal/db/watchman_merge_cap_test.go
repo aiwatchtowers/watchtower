@@ -3,6 +3,8 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -46,7 +48,7 @@ func setCapAsWatchman(d *DB, target int64, rule string) error {
 	})
 }
 
-func TestEffectiveMerge_NearestGoalUpTheTree(t *testing.T) {
+func TestEffectiveMerge_NarrowestGoalUpTheTree(t *testing.T) {
 	d := capTree(t)
 	want := func(target int64, mode, why string) {
 		t.Helper()
@@ -58,8 +60,8 @@ func TestEffectiveMerge_NearestGoalUpTheTree(t *testing.T) {
 	capGoal(t, d, 1, "off")
 	want(3, "off", "the goal two levels up")
 	capGoal(t, d, 2, "umbrella")
-	want(3, "umbrella", "the nearest goal answers, not the one above it")
-	want(2, "umbrella", "the goal's own target")
+	want(3, "off", "a wider goal below does not hide the one above it")
+	want(2, "off", "the goal's own target")
 	want(1, "off", "the upper goal keeps its own")
 	want(9, "all", "a target outside")
 	want(0, "all", "no target: the project's")
@@ -68,16 +70,67 @@ func TestEffectiveMerge_NearestGoalUpTheTree(t *testing.T) {
 	putProjectSetting(t, d, 1, "auto_merge", "off", ownerMergeNow)
 	want(3, "off", "the project narrowed later")
 	putProjectSetting(t, d, 1, "auto_merge", "umbrella", ownerMergeNow)
-	want(3, "umbrella", "both the same")
+	want(3, "off", "the cap above is narrower")
 	want(1, "off", "the cap is narrower")
 	_, err := d.Exec(`UPDATE watchman_goals SET merge_cap = '' WHERE target_id = 2`)
 	require.NoError(t, err)
-	want(3, "umbrella", "an empty cap changes nothing")
+	want(3, "off", "an empty cap changes nothing and hides nothing")
 
-	// The goal is gone: no cap from it, the next one up answers.
+	putProjectSetting(t, d, 1, "auto_merge", "all", ownerMergeNow)
+	for _, c := range []struct{ outer, nested, mode string }{
+		{"off", "", "off"}, {"umbrella", "off", "off"}, {"", "umbrella", "umbrella"}, {"umbrella", "", "umbrella"}, {"", "", "all"},
+	} {
+		_, err := d.Exec(`UPDATE watchman_goals SET merge_cap = CASE target_id WHEN 1 THEN ? ELSE ? END`, c.outer, c.nested)
+		require.NoError(t, err)
+		want(3, c.mode, fmt.Sprintf("outer %q, nested %q", c.outer, c.nested))
+	}
+
+	// The goal is gone: no cap from it, the others still count.
+	_, err = d.Exec(`UPDATE watchman_goals SET merge_cap = CASE target_id WHEN 1 THEN 'off' ELSE 'umbrella' END`)
+	require.NoError(t, err)
 	_, err = d.Exec(`DELETE FROM watchman_goals WHERE target_id = 1`)
 	require.NoError(t, err)
-	want(1, "umbrella", "a deleted goal holds nothing")
+	want(1, "all", "a deleted goal holds nothing")
+	want(3, "umbrella", "the goal that is left")
+}
+
+// The menu ticks the goal's own rule, also when one above it is in force.
+func TestGoalMergeRule_CapIsTheGoalsOwn(t *testing.T) {
+	d := capTree(t)
+	capGoal(t, d, 1, "off")
+	capGoal(t, d, 2, "umbrella")
+	for _, stored := range []string{"umbrella", ""} {
+		r, err := d.SetWatchmanMergeCap(context.Background(), 2, stored)
+		require.NoError(t, err)
+		assert.Equal(t, WatchmanMergeRule{Project: "all", Cap: stored, Mode: "off"}, r)
+		r, err = d.WatchmanGoalMergeRule(context.Background(), 2)
+		require.NoError(t, err)
+		assert.Equal(t, WatchmanMergeRule{Project: "all", Cap: stored, Mode: "off"}, r)
+	}
+}
+
+// A goal past the end of the walk up the tree may narrow the rule: a walk that
+// was cut gives off, a whole one and a parent loop do not.
+func TestEffectiveMerge_CutWalkIsOff(t *testing.T) {
+	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	wmTarget(t, d, 1, nil)
+	for id := 2; id <= 66; id++ {
+		wmTarget(t, d, int64(id), id-1)
+	}
+	_, err := d.Exec(`UPDATE targets SET project_id = 1`)
+	require.NoError(t, err)
+	mode := func(target int64) string {
+		t.Helper()
+		got, err := d.WatchmanEffectiveMerge(1, target)
+		require.NoError(t, err)
+		return got
+	}
+	assert.Equal(t, "all", mode(65), "64 links reach the top")
+	assert.Equal(t, "off", mode(66), "the top was not read")
+	_, err = d.Exec(`UPDATE targets SET parent_id = 3 WHERE id = 1`)
+	require.NoError(t, err)
+	assert.Equal(t, "all", mode(3), "a loop is read whole")
 }
 
 func TestEffectiveMerge_ReadErrorIsOff(t *testing.T) {
@@ -176,8 +229,49 @@ func TestMergeCap_OwnerWritesOnlyWhatTheProjectAllows(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoWatchmanGoal)
 }
 
-// The rule is no edit of the goal: its revision, what the judge has due and a
-// reached goal stay.
+// The rule says what finishes a goal (goal_reached.go), so a change of it makes
+// the judge due in the same transaction: for the goal, and for those above and
+// below it that the rule reaches. The same value again, a refused one and a
+// write that is rolled back do not.
+func TestMergeCap_ChangeMakesTheJudgeDue(t *testing.T) {
+	ctx := context.Background()
+	owner := func(d *DB, rule string) error { _, err := d.SetWatchmanMergeCap(ctx, 2, rule); return err }
+	watchman := func(d *DB, rule string) error { return setCapAsWatchman(d, 2, rule) }
+	for name, write := range map[string]func(*DB, string) error{"owner": owner, "Watchman": watchman} {
+		t.Run(name, func(t *testing.T) {
+			d := capTree(t)
+			for _, id := range []int64{1, 2, 3, 9} {
+				capGoal(t, d, id, "")
+			}
+			due := func() []int64 {
+				t.Helper()
+				ids, err := readSessionIDs(ctx, d, `SELECT target_id FROM watchman_goals WHERE judge_due_at IS NOT NULL AND target_id > ? ORDER BY target_id`, 0)
+				require.NoError(t, err)
+				return ids
+			}
+			require.NoError(t, write(d, "umbrella"))
+			assert.Equal(t, []int64{1, 2, 3}, due())
+
+			_, err := d.Exec(`UPDATE watchman_goals SET judge_due_at = NULL`)
+			require.NoError(t, err)
+			require.NoError(t, write(d, "umbrella"))
+			require.Error(t, write(d, "bogus"))
+			assert.Empty(t, due(), "nothing changed")
+
+			failed := errors.New("later in the transaction")
+			require.ErrorIs(t, d.WithTx(func(tx *sql.Tx) error {
+				require.NoError(t, NarrowWatchmanMergeCapTx(ctx, tx, 2, "off"))
+				return failed
+			}), failed)
+			assert.Empty(t, due())
+			rule, _ := storedCap(t, d, 2)
+			assert.Equal(t, "umbrella", rule)
+		})
+	}
+}
+
+// The rule is no edit of the goal: its revision stays, and a reached goal is
+// not opened or judged again.
 func TestMergeCap_WriteLeavesTheGoalAlone(t *testing.T) {
 	d := capTree(t)
 	capGoal(t, d, 2, "")
@@ -188,7 +282,9 @@ func TestMergeCap_WriteLeavesTheGoalAlone(t *testing.T) {
 	require.NoError(t, setCapAsWatchman(d, 2, "off"))
 	var revision int
 	var reached string
-	require.NoError(t, d.QueryRow(`SELECT revision, reached_at FROM watchman_goals WHERE target_id = 2`).Scan(&revision, &reached))
+	var due sql.NullString
+	require.NoError(t, d.QueryRow(`SELECT revision, reached_at, judge_due_at FROM watchman_goals WHERE target_id = 2`).Scan(&revision, &reached, &due))
+	assert.False(t, due.Valid)
 	assert.Equal(t, 4, revision)
 	assert.Equal(t, "2026-12-11T09:00:00Z", reached)
 }
@@ -259,4 +355,89 @@ func TestNoteWatchmanMergeCall_ObeysTheGoalsCap(t *testing.T) {
 	res, err = d.NoteWatchmanMergeCall(it.ID, *it.LeaseUntil, mark, []string{"umbrella", "all"})
 	require.NoError(t, err)
 	assert.Equal(t, MergeCallMarked, res, "a task")
+}
+
+// The rule is read again in the transaction that uses Watchman's pass for a
+// permission prompt: narrowed after the caller's own check, the pass is left and
+// the prompt is the owner's; a rule that cannot be read leaves it too.
+func TestAnswerPrompt_MergePassReadsTheRuleAgain(t *testing.T) {
+	for name, c := range map[string]struct {
+		change string
+		taken  bool
+		err    string
+	}{
+		"nothing changed": {`SELECT 1`, true, ""},
+		"narrowed":        {`UPDATE watchman_goals SET merge_cap = 'umbrella'`, false, ""},
+		"unreadable":      {`ALTER TABLE watchman_goals RENAME COLUMN merge_cap TO merge_cap_gone`, false, "merge rules"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, pid, row := openPermissionFixture(t)
+			now := time.Now().UTC().Truncate(time.Second)
+			putProjectSetting(t, d, pid, "auto_merge", "all", now)
+			require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: row, ArmedAt: now, ArmedBy: "cli"}))
+			wmTarget(t, d, 100, nil)
+			capGoal(t, d, 100, "")
+			_, err := d.Exec(`UPDATE terminal_sessions SET target_id = 100 WHERE id = ?`, row)
+			require.NoError(t, err)
+			_, err = d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, question, created_at,
+				guard_key, pass_by, pass_used_at) VALUES (?, ?, 'guard', 'guard', 1, 'done', 'q', ?, 'k', ?, ?)`, pid, row, wmTime(now), GuardByWatchman, wmTime(now))
+			require.NoError(t, err)
+
+			req := PermissionRequest{TerminalSessionID: row, WorkbenchID: pid, ToolName: "Bash", Summary: "b"}
+			taken, err := d.AnswerPromptByWatchmansMergePass(context.Background(), req, "k", func() (bool, error) {
+				_, err := d.Exec(c.change)
+				return true, err
+			}, now)
+			if c.err == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, c.err)
+			}
+			assert.Equal(t, c.taken, taken)
+			used := 0
+			if c.taken {
+				used = 1
+			}
+			assert.Equal(t, used, countRows(t, d, `SELECT COUNT(*) FROM watchman_items WHERE prompt_used_at IS NOT NULL`))
+			assert.Equal(t, used, countRows(t, d, `SELECT COUNT(*) FROM permission_requests`))
+		})
+	}
+}
+
+// The same for the guard hook's pass.
+func TestTakeMergeGuardPass_ReadsTheRuleAgain(t *testing.T) {
+	d := capTree(t)
+	capGoal(t, d, 1, "")
+	ctx := context.Background()
+	take := func(key string) (GuardState, error) {
+		return d.TakeMergeGuardPass(ctx, 1, 5, 3, key, wmGuardNow)
+	}
+	state, err := take("k")
+	require.NoError(t, err)
+	assert.Equal(t, GuardState{}, state, "no pass")
+
+	wmGuardCheck(t, d, 5, "k", true, "", wmGuardNow)
+	unused := func() int { return countRows(t, d, `SELECT COUNT(*) FROM watchman_items WHERE pass_used_at IS NULL`) }
+	for _, rule := range []string{"umbrella", "off"} {
+		_, err = d.SetWatchmanMergeCap(ctx, 1, rule)
+		require.NoError(t, err)
+		state, err = take("k")
+		require.NoError(t, err)
+		assert.Equal(t, GuardState{OwnerMerges: true}, state, rule)
+		assert.Equal(t, 1, unused(), rule)
+	}
+	_, err = d.SetWatchmanMergeCap(ctx, 1, "")
+	require.NoError(t, err)
+	_, err = d.Exec(`ALTER TABLE watchman_goals RENAME COLUMN merge_cap TO merge_cap_gone`)
+	require.NoError(t, err)
+	state, err = take("k")
+	require.Error(t, err)
+	assert.Equal(t, GuardState{}, state)
+	assert.Equal(t, 1, unused(), "unreadable: not used")
+	_, err = d.Exec(`ALTER TABLE watchman_goals RENAME COLUMN merge_cap_gone TO merge_cap`)
+	require.NoError(t, err)
+	state, err = take("k")
+	require.NoError(t, err)
+	assert.Equal(t, GuardState{Passed: true}, state)
+	assert.Zero(t, unused())
 }

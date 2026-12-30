@@ -468,7 +468,7 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	// reads it, the label call and the precedent search never do.
 	fact := watchman.Redact(contractFact(place))
 	dec, err := t.d.Decide(ctx, watchman.Item{
-		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, Category: watchman.CategoryReviewCode,
+		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, TargetID: it.TargetID, Category: watchman.CategoryReviewCode,
 		Options: withOwner(ReviewOptions, fact), Contract: fact != "", Fact: fact,
 		Situation: watchman.Redact(reviewSituation(it.Question, t.goalNotMet(ctx, it.TargetID), place)), DecidedBefore: j.now(),
 	})

@@ -307,7 +307,7 @@ func watchmanLines(tool string, args map[string]any, argOr func(string, string) 
 		switch rule {
 		case "":
 		case "umbrella":
-			lines = append(lines, "Merges for "+where+": Watchman merges tasks, you merge into main")
+			lines = append(lines, "Merges for "+where+": at most Watchman merges tasks and you merge into main; the project's setting still applies")
 		case "off":
 			lines = append(lines, "Merges for "+where+": you merge everything")
 		default:

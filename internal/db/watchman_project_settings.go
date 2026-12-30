@@ -241,17 +241,6 @@ func WatchmanEffectiveSettings(q Querier, workbenchID int64) (WatchmanSettings, 
 	return out, nil
 }
 
-// WatchmanAutoMerge is workbenchID's effective auto_merge: off, umbrella or all.
-// It is the project's setting alone; whether a merge is Watchman's is
-// WatchmanEffectiveMerge's to say (TestMergeMode_OneReader).
-func (db *DB) WatchmanAutoMerge(workbenchID int64) (string, error) {
-	s, err := WatchmanEffectiveSettings(db, workbenchID)
-	if err != nil {
-		return "", fmt.Errorf("reading auto_merge: %w", err)
-	}
-	return s.Values["auto_merge"].Value, nil
-}
-
 // lastSavedWatchmanSettings is each key's newest stored value of any project,
 // as it is read; no entry = none saved.
 func lastSavedWatchmanSettings(ctx context.Context, q Querier) (map[string]string, error) {

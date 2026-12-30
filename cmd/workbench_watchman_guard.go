@@ -97,6 +97,7 @@ type watchmanGuardStore interface {
 	WatchmanExtraLimits() ([]db.WatchmanExtraLimit, error)
 	WatchmanMergeRuleFor(ctx context.Context, workbenchID, sessionID, targetID int64) (db.WatchmanMergeRule, error)
 	TakeGuardPass(sessionID int64, keys []string, by string, now time.Time) (db.GuardState, error)
+	TakeMergeGuardPass(ctx context.Context, workbenchID, sessionID, targetID int64, key string, now time.Time) (db.GuardState, error)
 	RetakePushPass(sessionID int64, keys []string, push string, now time.Time) (bool, error)
 	QueueGuardCheck(c db.GuardCall, now time.Time) (id int64, inserted bool, err error)
 	RecordGuardRewrite(c db.GuardCall, now time.Time) error
@@ -574,8 +575,7 @@ func (s guardStop) answer() {
 				return
 			}
 		}
-		if merge != nil && push == "" && s.watchmansMerge() {
-			s.mergeByWatchman(merge)
+		if merge != nil && push == "" && s.watchmansMerge() && s.mergeByWatchman(merge) {
 			return
 		}
 		s.run.deny(watchmanGuardReason(s.verdict.Limit))
@@ -635,16 +635,21 @@ func onlyMainRef(v watchman.Verdict) bool {
 // mergeByWatchman lets a merge run on Watchman's pass for this very command,
 // which only his check of the pull request gives (watchmanact, no model), else
 // queues that check. An earlier refusal does not stand: the pull request may
-// have been fixed since.
-func (s guardStop) mergeByWatchman(pr *db.GuardPR) {
+// have been fixed since. False: the merge rule was narrowed after
+// watchmansMerge read it, the pass is left unused and the call is the owner's.
+func (s guardStop) mergeByWatchman(pr *db.GuardPR) bool {
 	if s.command != "" {
-		state, err := s.read.store.TakeGuardPass(s.session, []string{mergeGuardKey(s.command)}, db.GuardByWatchman, s.deps.now())
-		if err != nil {
+		state, err := s.read.store.TakeMergeGuardPass(context.Background(), s.read.session.WorkbenchID, s.session, s.read.session.TargetID,
+			mergeGuardKey(s.command), s.deps.now())
+		switch {
+		case err != nil:
 			s.run.warn("Watchman's pass was not read: %v", err)
 			s.run.deny(guardCannotCheck)
-			return
-		} else if state.Passed {
-			return
+			return true
+		case state.Passed:
+			return true
+		case state.OwnerMerges:
+			return false
 		}
 	}
 	c := s.item()
@@ -653,7 +658,7 @@ func (s guardStop) mergeByWatchman(pr *db.GuardPR) {
 	if c.Text, err = s.stopText(); err != nil {
 		s.run.warn("the check was not queued: %v", err)
 		s.run.deny(guardCannotCheck)
-		return
+		return true
 	}
 	id, inserted, err := s.read.store.QueueGuardCheck(c, s.deps.now())
 	switch {
@@ -668,6 +673,7 @@ func (s guardStop) mergeByWatchman(pr *db.GuardPR) {
 	if inserted {
 		s.deps.wake()
 	}
+	return true
 }
 
 // sendBack denies a call of class rewrite.

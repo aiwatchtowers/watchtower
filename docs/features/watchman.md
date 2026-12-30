@@ -124,7 +124,6 @@ Phase 1 hid every candidate and graded each; phase 1b makes the measurement fair
   - Undo refuses a finished session. Take back of a target, `disarm --all` and a reached goal have no Undo.
   - `HandOver` and its guard-hook warnings check the session handed over, not the plugins or git hooks of the sub-sessions that already run. Only the warning is missing: the guard hook reads the database, so it protects them at once; the session host's watch and the upkeep check the rest later.
   - A parent deleted together with the armed target that covered it leaves no trace of the hand-over, so a branch approved before that gets no card, as after a Take back.
-  - `merge_cap` of a goal is not read here yet (§5.8, Task 34).
 
 ### Hard limits in layers (spec §5; Tasks 1, 6, 7, 10)
 
@@ -285,11 +284,14 @@ Spec `docs/superpowers/specs/2026-12-08-watchman-settings-design.md`. Each workb
 
 ### A goal's own merge rule (`watchman_goals.merge_cap`, migration 00285)
 
-Spec `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` §5.8, D32. `''` follows the project, `umbrella` leaves merges into main to the owner, `off` leaves him every merge. What is in force is the narrower of the project's `auto_merge` and the cap of the nearest goal at or above the target (`internal/db/watchman_merge_cap.go`).
+Spec `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` §5.8, D32. `''` follows the project, `umbrella` leaves merges into main to the owner, `off` leaves him every merge. What is in force is the narrower of the project's `auto_merge` and the narrowest cap of the goals up the tree: every goal at or above the target counts, and an empty cap changes nothing, so it never hides a stricter goal above. A tree deeper than the walk reads (64 parents) gives `off` (`internal/db/watchman_merge_cap.go`).
 
-- **One reader.** `db.WatchmanMergeRuleOn` (`WatchmanMergeRuleFor` on its own snapshot, `WatchmanEffectiveMerge` for a target alone) serves the merge gate, `NoteWatchmanMergeCall`, the check of the agent's own merge, the guard hook, the twin's instruction line and a reached goal's report. `TestMergeMode_OneReader` keeps a second reader out.
+- **One reader.** `db.WatchmanMergeRuleOn` (`WatchmanMergeRuleFor` on its own snapshot, `WatchmanEffectiveMerge` for a target alone) serves the merge gate, `NoteWatchmanMergeCall`, the check of the agent's own merge, the guard hook, the twin's instruction line and the judge (each task that is not done, and the goal). `TestMergeMode_OneReader` keeps a second reader out.
 - **A session** also counts the goals over its own target and over each session above it, up to the one it is covered through, so a sub-session never has a wider rule than its parent. A goal that cannot be read gives `off`.
 - **Writers.** The owner, `SetWatchmanMergeCap` (CLI below): anything the project allows, last write wins. Watchman, `NarrowWatchmanMergeCapTx` through `watchman_instruction_set`'s `merge_cap`: only narrower, in one conditional UPDATE, so a race never ends wider than the owner's own write. It runs in the owner's turn; from a check-in it is a card.
+- **The pass** of a merge is used in a transaction that reads the rule again (`TakeMergeGuardPass` for the guard hook, `AnswerPromptByWatchmansMergePass` for the permission prompt). A rule narrowed before it leaves the pass unused and the merge to the owner; one narrowed after it is for the next merge.
+- **The judge asks per task**, as the merge step does: a converged review finishes a task only where the rule over that task is `off`, so a goal between the judged one and the task counts too.
+- **A changed cap** makes the judge due, in the same transaction, for the goals at or above it and the open ones below it: the rule says what finishes a goal.
 - **A project narrowed later** applies at once; the stored cap stays. A deleted goal leaves the project's rule.
 - **A merge held by the cap** goes the way of any merge that is the owner's: the card below, or the guard's stop. Nothing is dropped. A reached goal's report says `by your rule for this goal you merge everything`.
 

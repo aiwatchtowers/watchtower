@@ -1243,7 +1243,7 @@
       "summary": [
         "Instruction for target #4:",
         "Keep the old format.",
-        "Merges for target #4: Watchman merges tasks, you merge into main"
+        "Merges for target #4: at most Watchman merges tasks and you merge into main; the project's setting still applies"
       ],
       "edit_on_mac": false,
       "disclosure": "",

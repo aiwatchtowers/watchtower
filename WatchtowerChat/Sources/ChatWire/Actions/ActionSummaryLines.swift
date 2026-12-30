@@ -203,7 +203,9 @@ public enum ActionSummaryLines {
             }
             switch rule {
             case "": break
-            case "umbrella": lines.append("Merges for \(place): Watchman merges tasks, you merge into main")
+            case "umbrella":
+                lines.append("Merges for \(place): at most Watchman merges tasks and you merge into main; "
+                    + "the project's setting still applies")
             case "off": lines.append("Merges for \(place): you merge everything")
             default: lines.append("Merges for \(place): \(rule)")
             }

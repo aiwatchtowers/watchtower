@@ -137,7 +137,7 @@ func TestGuardCheck_AllowAndDeny(t *testing.T) {
 		got := e.decided[0]
 		assert.Equal(t, []string{"allow", "deny"}, got.Options)
 		assert.Equal(t, watchman.CategoryPermission, got.Category)
-		assert.Equal(t, []int64{e.wb, id, e.session}, []int64{got.WorkbenchID, got.ItemID, got.SessionID})
+		assert.Equal(t, []int64{e.wb, id, e.session, it.TargetID}, []int64{got.WorkbenchID, got.ItemID, got.SessionID, got.TargetID})
 		parts := strings.SplitN(got.ModelSituation(), "\n", 5)
 		require.Len(t, parts, 5)
 		assert.Equal(t, guardFactPrefix+` a command that cannot be read. The word or path that stopped it: "push".`, parts[0])

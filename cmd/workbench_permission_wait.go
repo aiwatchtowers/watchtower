@@ -160,7 +160,7 @@ func waitPermissionDecision(ctx context.Context, h harness.Harness, stdin io.Rea
 		allowed, err = database.AnswerPromptByWatchmansPass(prompt, guardKey(in.ToolName, in.Cwd, in.WholeInput()),
 			func() (bool, error) { return stillWatchmans(database, row.ID, in, false) }, at)
 		if command, ok := bashCommand(in.ToolName, in.ToolInput); ok && err == nil && !allowed {
-			allowed, err = database.AnswerPromptByWatchmansPass(prompt, mergeGuardKey(command),
+			allowed, err = database.AnswerPromptByWatchmansMergePass(ctx, prompt, mergeGuardKey(command),
 				func() (bool, error) { return stillWatchmans(database, row.ID, in, true) }, at)
 		}
 		if err != nil {

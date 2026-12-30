@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,6 +68,32 @@ func TestWATCHMAN01_GuardHookObeysTheGoalCap(t *testing.T) {
 		r.allowMerge(r.lastItem().ID, guardHead)
 		capGoalOf(t, r.d, target, "umbrella")
 		assert.Contains(t, r.ask(pinnedMerge48+guardHead), "Parked for the owner")
+	})
+	t.Run("the rule narrows before the pass is taken", func(t *testing.T) {
+		for name, narrow := range map[string]func(r *guardRepo, target int64){
+			"the goal's":    func(r *guardRepo, target int64) { capGoalOf(t, r.d, target, "umbrella") },
+			"the project's": func(r *guardRepo, _ int64) { setAutoMerge(t, r.d, "umbrella") },
+		} {
+			t.Run(name, func(t *testing.T) {
+				r := newGitHubGuardRepo(t)
+				setAutoMerge(t, r.d, "all")
+				target := capSession(t, r.d, r.id, "")
+				r.ask("gh pr merge 48")
+				item := r.lastItem().ID
+				r.allowMerge(item, guardHead)
+				open := r.deps.open
+				r.deps.open = func() (watchmanGuardStore, error) {
+					s, err := open()
+					if err == nil {
+						s.(*countingGuardStore).beforePass = func() { narrow(r, target) }
+					}
+					return s, err
+				}
+				assert.Contains(t, r.ask(pinnedMerge48+guardHead), "Parked for the owner")
+				assert.Equal(t, 1, countIn(t, `SELECT COUNT(*) FROM watchman_items WHERE id = `+strconv.FormatInt(item, 10)+` AND pass_used_at IS NULL`),
+					"the pass is not used")
+			})
+		}
 	})
 	t.Run("the permission prompt", func(t *testing.T) {
 		p := newPromptChain(t)
@@ -164,6 +191,26 @@ func TestMergeCap_OwnerMenuWritesAnyAllowedMode(t *testing.T) {
 	assert.Equal(t, 1, countIn(t, `SELECT COUNT(*) FROM watchman_goals WHERE merge_cap = 'umbrella'`))
 }
 
+// readsAutoMerge reports whether a Go source names the auto_merge setting.
+func readsAutoMerge(src string) bool {
+	return slices.ContainsFunc([]string{`"auto_merge"`, `'auto_merge'`, "`auto_merge`", ".WatchmanAutoMerge("},
+		func(read string) bool { return strings.Contains(src, read) })
+}
+
+func TestMergeMode_OneReaderSeesEveryRead(t *testing.T) {
+	for src, want := range map[string]bool{
+		`s.Values["auto_merge"].Value`: true,
+		"q.QueryRow(`SELECT value FROM watchman_project_settings WHERE project_id = ? AND key = 'auto_merge'`)": true,
+		"s.Values[`auto_merge`]":                          true,
+		`q.QueryRow("SELECT value ... key='auto_merge'")`: true,
+		`d.WatchmanAutoMerge(1)`:                          true,
+		`d.WatchmanEffectiveMerge(1, 0) // auto_merge`:    false,
+		`"auto_merge_max"`:                                false,
+	} {
+		assert.Equal(t, want, readsAutoMerge(src), src)
+	}
+}
+
 // TestMergeMode_OneReader: who merges is read in one place, so no path misses
 // a goal's rule. The files listed read the project's setting itself, to show,
 // store or move it.
@@ -196,7 +243,7 @@ func TestMergeMode_OneReader(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if strings.Contains(string(src), `"auto_merge"`) || strings.Contains(string(src), ".WatchmanAutoMerge(") {
+			if readsAutoMerge(string(src)) {
 				read[rel] = true
 				assert.True(t, settings[rel], "%s reads auto_merge itself: ask db.WatchmanMergeRuleFor who merges", rel)
 			}

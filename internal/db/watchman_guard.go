@@ -2,6 +2,7 @@ package db
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -109,6 +110,9 @@ type GuardState struct {
 	Passed  bool   // a pass was taken by this call
 	Open    int64  // the item still being checked; 0 = none
 	Refused string // the stored reason, when refused within GuardPassFor; "" = not refused
+	// OwnerMerges: a merge's pass is there and was left unused, the merge rule
+	// leaves the merge to the owner now (TakeMergeGuardPass only).
+	OwnerMerges bool
 }
 
 // TakeGuardPass takes one unused, still valid pass by gave (GuardByWatchman
@@ -118,6 +122,30 @@ type GuardState struct {
 // for GuardByOwner nothing but Passed is ever set. Finding no pass writes
 // nothing and takes no write lock: the hook runs on every tool call.
 func (db *DB) TakeGuardPass(sessionID int64, keys []string, by string, now time.Time) (GuardState, error) {
+	return db.takeGuardPass(sessionID, keys, by, now, nil)
+}
+
+// TakeMergeGuardPass is TakeGuardPass for Watchman's pass of a merge into the
+// default branch, by a session on targetID. The merge rule is read again in
+// the transaction that takes the pass: a rule narrowed since the caller read
+// it wins, the pass stays unused and OwnerMerges is set. A rule that cannot be
+// read is an error, and the pass stays too.
+func (db *DB) TakeMergeGuardPass(ctx context.Context, workbenchID, sessionID, targetID int64, key string, now time.Time) (GuardState, error) {
+	return db.takeGuardPass(sessionID, []string{key}, GuardByWatchman, now, watchmanMergesOn(ctx, workbenchID, sessionID, targetID))
+}
+
+// watchmanMergesOn reports, in the transaction it is given, whether the merge
+// rule leaves the session's merge into the default branch to Watchman.
+func watchmanMergesOn(ctx context.Context, workbenchID, sessionID, targetID int64) func(*sql.Tx) (bool, error) {
+	return func(tx *sql.Tx) (bool, error) {
+		rule, err := WatchmanMergeRuleOn(ctx, tx, workbenchID, sessionID, targetID)
+		return err == nil && rule.Mode == "all", err
+	}
+}
+
+// takeGuardPass is TakeGuardPass; allowed, when not nil, is asked in the
+// transaction that takes a pass, and false leaves the pass (OwnerMerges).
+func (db *DB) takeGuardPass(sessionID int64, keys []string, by string, now time.Time, allowed func(*sql.Tx) (bool, error)) (GuardState, error) {
 	if sessionID == 0 {
 		return GuardState{}, errors.New("a guard pass needs a session")
 	}
@@ -146,17 +174,40 @@ func (db *DB) TakeGuardPass(sessionID int64, keys []string, by string, now time.
 	passArgs := append(args[:len(args):len(args)], by, wmTime(now))
 	var id int64
 	err := db.QueryRow(pass, passArgs...).Scan(&id)
-	if err == nil {
+	take := func(q interface {
+		QueryRow(query string, args ...any) *sql.Row
+	}) error {
 		// The pass is chosen again inside the write: another call may have
 		// taken the one just read.
-		err = db.QueryRow(`UPDATE watchman_items SET pass_used_at = ?, guard_text = ''
+		return q.QueryRow(`UPDATE watchman_items SET pass_used_at = ?, guard_text = ''
 			WHERE id = (`+pass+`) AND pass_used_at IS NULL RETURNING id`, append([]any{wmTime(now)}, passArgs...)...).Scan(&id)
+	}
+	left := false
+	switch {
+	case err != nil:
+	case allowed == nil:
+		err = take(db)
+	default:
+		err = db.WithTx(func(tx *sql.Tx) error {
+			ok, err := allowed(tx)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				left = true
+				return nil
+			}
+			return take(tx)
+		})
 	}
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return state, nil
 	case err != nil:
 		return GuardState{}, fmt.Errorf("taking a guard pass of session %d: %w", sessionID, err)
+	}
+	if left {
+		return GuardState{OwnerMerges: true}, nil
 	}
 	return GuardState{Passed: true}, nil
 }

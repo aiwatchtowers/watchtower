@@ -102,6 +102,21 @@ func TestWATCHMAN01_GoalCapHoldsAgainstTheInstruction(t *testing.T) {
 	assert.False(t, merges)
 }
 
+// The twin is told who merges by the rule over the item's target too, as the
+// gate reads it: the session may be on no target, or on another one by now.
+func TestMergeCap_TwinCountsTheItemsTarget(t *testing.T) {
+	e := newMergeEnv(t)
+	e.autoMerge("all")
+	capGoal(t, e.db, e.target, "off")
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, e.session)
+	e.must(err)
+	for target, want := range map[int64]bool{e.target: false, 0: true} {
+		merges, err := watchmanMerges(context.Background(), e.db, watchman.Item{WorkbenchID: e.wb, SessionID: e.session, TargetID: target})
+		require.NoError(t, err)
+		assert.Equal(t, want, merges, "target %d", target)
+	}
+}
+
 // The rule is narrowed between the gate and the mark of the merge call: the
 // mark is refused, nothing is merged and the merge waits for the owner with
 // its card.
@@ -201,4 +216,74 @@ func TestGoalReached_FollowsTheGoalsMergeRule(t *testing.T) {
 		assert.Nil(t, e.goal().ReachedAt)
 		assert.NotNil(t, e.goal().JudgeDueAt)
 	})
+}
+
+// The judge asks the rule of each task that is not done, as the merge step
+// does: a goal between the judged one and the task narrows it.
+func TestGoalReached_FollowsTheRuleOverEachTask(t *testing.T) {
+	setup := func(t *testing.T, project, outer, nested string) (e *judgeEnv, nestedGoal int64) {
+		e = newJudgeEnv(t)
+		e.autoMerge(project)
+		capGoal(t, e.db, e.target, outer)
+		nestedGoal = e.task("todo")
+		capGoal(t, e.db, nestedGoal, nested)
+		task := e.task("in_review")
+		e.exec(`UPDATE targets SET parent_id = ?, branch = 'task/export' WHERE id = ?`, nestedGoal, task)
+		e.gh.pr = openPR("h1")
+		// The merge step, for a session on no target.
+		e.exec(`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, e.session)
+		merges, err := watchmanMerges(context.Background(), e.db, watchman.Item{WorkbenchID: e.wb, SessionID: e.session, TargetID: task})
+		require.NoError(t, err)
+		require.False(t, merges, "the owner merges the task")
+		e.exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, e.target, e.session)
+		return e, nestedGoal
+	}
+	for name, c := range map[string]struct{ outer, nested string }{
+		"outer off, nested empty": {"off", ""},
+		"outer empty, nested off": {"", "off"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := setup(t, "all", c.outer, c.nested)
+			require.False(t, e.reached(), "its review did not end")
+			e.round("h1", "sent", "approved")
+			require.True(t, e.reached())
+			assert.Contains(t, e.reports()[0], "Left for you: merge the reviewed pull requests #7.")
+		})
+	}
+	t.Run("nested umbrella: the task is Watchman's to merge", func(t *testing.T) {
+		e, _ := setup(t, "all", "", "umbrella")
+		e.round("h1", "sent", "approved")
+		require.False(t, e.reached())
+	})
+	t.Run("the umbrella is left for the owner too", func(t *testing.T) {
+		e, _ := setup(t, "all", "umbrella", "off")
+		e.exec(`UPDATE targets SET branch = 'feature/export' WHERE id = ?`, e.target)
+		e.round("h1", "sent", "approved")
+		require.True(t, e.reached())
+		assert.Contains(t, e.reports()[0], "merge the reviewed pull requests #7. `feature/export` holds the rest of the work")
+	})
+	t.Run("widened during the run: the goal stays due", func(t *testing.T) {
+		e, nested := setup(t, "all", "", "off")
+		e.round("h1", "sent", "approved")
+		raw := e.allMet()
+		e.reply = func(context.Context) (string, error) { capGoal(t, e.db, nested, ""); return raw, nil }
+		require.NoError(t, e.pass())
+		assert.Nil(t, e.goal().ReachedAt)
+		assert.NotNil(t, e.goal().JudgeDueAt)
+	})
+}
+
+// A goal open only because its umbrella has not landed is judged again when
+// the owner takes that merge for himself.
+func TestMergeCap_ChangeBringsTheJudge(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.autoMerge("all")
+	e.exec(`UPDATE targets SET branch = 'feature/export' WHERE id = ?`, e.target)
+	e.task("done")
+	require.False(t, e.reached())
+	require.Nil(t, e.goal().JudgeDueAt)
+	_, err := e.db.SetWatchmanMergeCap(context.Background(), e.target, "umbrella")
+	require.NoError(t, err)
+	require.NotNil(t, e.goal().JudgeDueAt)
+	require.True(t, e.reached())
 }

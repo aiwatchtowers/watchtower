@@ -27,13 +27,16 @@ const watchmanGoalOwnCTE = `WITH RECURSIVE own(id) AS (
 		WHERE NOT EXISTS (SELECT 1 FROM watchman_goals g WHERE g.target_id = t.id)
 	)`
 
+// watchmanUpLimit is how many parent links watchmanUpCTE follows.
+const watchmanUpLimit = "64"
+
 // watchmanUpCTE is target ?1 and its ancestors; UNION ends the walk on a
 // (id, depth) already seen and the depth bound ends a parent loop.
 const watchmanUpCTE = `WITH RECURSIVE up(id, depth) AS (
 		SELECT ?1, 0
 		UNION
 		SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
-		WHERE t.parent_id IS NOT NULL AND up.depth < 64
+		WHERE t.parent_id IS NOT NULL AND up.depth < ` + watchmanUpLimit + `
 	)`
 
 // markGoalsDueOn makes the judge due, WatchmanJudgeDelay after now, for the

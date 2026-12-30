@@ -215,7 +215,7 @@ func (db *DB) GuardPassJustUsed(sessionID int64, now time.Time) (bool, error) {
 // the owner's pass for one of keys, the full call's (answerPromptByPass). A pass
 // of Watchman never counts.
 func (db *DB) AnswerPromptByOwnersPass(req PermissionRequest, keys []string, now time.Time) (bool, error) {
-	return db.answerPromptByPass(req, keys, GuardByOwner, PermissionByOwnersPass, nil, now)
+	return db.answerPromptByPass(req, keys, GuardByOwner, PermissionByOwnersPass, nil, nil, now)
 }
 
 // AnswerPromptByWatchmansPass is AnswerPromptByOwnersPass for the pass of
@@ -223,15 +223,26 @@ func (db *DB) AnswerPromptByOwnersPass(req PermissionRequest, keys []string, now
 // still is asked once such a pass is found: false leaves it, for a call that is
 // not Watchman's to judge any more.
 func (db *DB) AnswerPromptByWatchmansPass(req PermissionRequest, key string, still func() (bool, error), now time.Time) (bool, error) {
-	return db.answerPromptByPass(req, []string{key}, GuardByWatchman, "watchman", still, now)
+	return db.answerPromptByPass(req, []string{key}, GuardByWatchman, "watchman", still, nil, now)
+}
+
+// AnswerPromptByWatchmansMergePass is AnswerPromptByWatchmansPass for a merge
+// into the default branch. The merge rule is read again in the transaction
+// that uses the pass, after still: a rule narrowed since, or one that cannot be
+// read, leaves the pass and the prompt to the owner.
+func (db *DB) AnswerPromptByWatchmansMergePass(ctx context.Context, req PermissionRequest, key string, still func() (bool, error), now time.Time) (bool, error) {
+	return db.answerPromptByPass(req, []string{key}, GuardByWatchman, "watchman", still,
+		watchmanMergesOn(ctx, req.WorkbenchID, req.TerminalSessionID, 0), now)
 }
 
 // answerPromptByPass answers req with a pass by gave that the guard hook took
 // no longer than PromptPassFor before now and that answered no prompt yet,
 // while the session is handed to Watchman: after a take-back its prompts are
 // the owner's own. Of two prompts at once one wins. The prompt is stored as allowed, decided by
-// decidedBy. Without such a pass nothing is written and no write lock taken.
-func (db *DB) answerPromptByPass(req PermissionRequest, keys []string, gave, decidedBy string, still func() (bool, error), now time.Time) (bool, error) {
+// decidedBy. still is asked before the write, allowed (nil = always) in its
+// transaction. Without such a pass nothing is written and no write lock taken.
+func (db *DB) answerPromptByPass(req PermissionRequest, keys []string, gave, decidedBy string, still func() (bool, error),
+	allowed func(*sql.Tx) (bool, error), now time.Time) (bool, error) {
 	args := []any{req.TerminalSessionID}
 	for _, k := range keys {
 		if k != "" {
@@ -259,6 +270,11 @@ func (db *DB) answerPromptByPass(req PermissionRequest, keys []string, gave, dec
 	}
 	taken := false
 	err := db.WithTx(func(tx *sql.Tx) error {
+		if allowed != nil {
+			if ok, err := allowed(tx); err != nil || !ok {
+				return err
+			}
+		}
 		// Chosen again inside the write: another prompt may have taken it.
 		switch err := tx.QueryRow(`UPDATE watchman_items SET prompt_used_at = ? WHERE id = (`+pass+`) RETURNING id`,
 			append([]any{wmTime(now)}, args...)...).Scan(&id); {

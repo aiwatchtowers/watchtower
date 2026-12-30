@@ -343,7 +343,7 @@ var beforeMergeCall = func() {}
 // branch is the one origin/HEAD names locally, and without it the base is not
 // known and the owner merges.
 func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, error) {
-	mode, err := mergeModeFor(d, it.WorkbenchID, it.SessionID, 0) // the session's own target counts
+	mode, err := mergeModeFor(d, it.WorkbenchID, it.SessionID, it.TargetID) // the session's own target counts too
 	if err != nil || mode != "umbrella" {
 		return mode == "all", err
 	}
