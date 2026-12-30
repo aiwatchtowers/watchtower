@@ -20,6 +20,11 @@ var ChangeTables = []string{
 	"targets", "projects", "users", "channels",
 	// The owner (db.OwnerKnownTx): today's placeholder day card waits for one.
 	"slack_accounts", "google_accounts", "jira_accounts", "linear_accounts", "email_accounts",
+	// The short brief (readShortBriefs): a meeting, a Linear ticket beside
+	// jira_issues, an agent's question (one in a spec review's author loop
+	// does not count), and the maps that tell the owner's tickets
+	// (db.ResolveOwnerTx).
+	"calendar_events", "calendar_calendars", "linear_issues", "owner_asks", "spec_reviews", "jira_user_map",
 	// Watchman's journal card (db.WatchmanJournalSummaryTx).
 	"watchman_items", "watchman_workbenches",
 }

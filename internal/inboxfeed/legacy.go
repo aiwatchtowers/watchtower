@@ -3,7 +3,6 @@ package inboxfeed
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -75,6 +74,10 @@ type day struct {
 	Stamp     time.Time
 	Attention []api.LegacyAttention
 	PlanItems []api.LegacyItem
+	// attentionJSON and yourDayJSON are the briefing's stored lists, which
+	// Short is made of (readShortBriefs; nil: the card is drawn without).
+	attentionJSON, yourDayJSON string
+	Short                      *api.ShortBrief
 }
 
 type track struct {
@@ -83,6 +86,10 @@ type track struct {
 	Unread         bool
 	NewEvents      int
 	LastEventAt    time.Time
+	// BallOn is the user whose move is next; LinkedTargetID the target it
+	// is linked to (0 = none).
+	BallOn         string
+	LinkedTargetID int64
 }
 
 type idea struct {
@@ -277,18 +284,19 @@ func readDays(ctx context.Context, tx *sql.Tx, loc *time.Location, before string
 	args = slices.Concat(args, args, args, args)
 	err = eachRow(ctx, tx, `SELECT d.date,
 			b.id IS NOT NULL, b.read_at IS NULL, COALESCE(b.created_at, ''), COALESCE(b.attention, '[]'),
-			p.id, COALESCE(p.generated_at, '')
+			COALESCE(b.your_day, '[]'), p.id, COALESCE(p.generated_at, '')
 		FROM (SELECT date FROM briefings`+bound+` UNION SELECT plan_date FROM day_plans`+planBound+`) d
-		LEFT JOIN (SELECT id, date, read_at, created_at, attention,
+		LEFT JOIN (SELECT id, date, read_at, created_at, attention, your_day,
 				ROW_NUMBER() OVER (PARTITION BY date ORDER BY created_at DESC, id DESC) AS pick
 			FROM briefings`+bound+`) b ON b.date = d.date AND b.pick = 1
 		LEFT JOIN (SELECT id, plan_date, generated_at, ROW_NUMBER() OVER (PARTITION BY plan_date ORDER BY id DESC) AS pick
 			FROM day_plans`+planBound+`) p ON p.plan_date = d.date AND p.pick = 1
 		ORDER BY d.date DESC`, args, func(rows *sql.Rows) error {
 		var dd day
-		var created, attention, generated string
+		var created, generated string
 		var plan sql.NullInt64
-		if err := rows.Scan(&dd.Date, &dd.HasBriefing, &dd.Unread, &created, &attention, &plan, &generated); err != nil {
+		if err := rows.Scan(&dd.Date, &dd.HasBriefing, &dd.Unread, &created, &dd.attentionJSON, &dd.yourDayJSON,
+			&plan, &generated); err != nil {
 			return err
 		}
 		dd.Unread = dd.HasBriefing && dd.Unread
@@ -306,7 +314,7 @@ func readDays(ctx context.Context, tx *sql.Tx, loc *time.Location, before string
 				dd.Stamp = localMidnight(t.Year(), t.Month(), t.Day(), loc)
 			}
 		}
-		dd.Attention = attentionOf(attention, dd.HasBriefing)
+		dd.Attention = attentionOf(dd.attentionJSON, dd.HasBriefing)
 		if plan.Valid {
 			dd.PlanItems = []api.LegacyItem{{ID: plan.Int64}} // the plan id, replaced below
 		}
@@ -370,22 +378,10 @@ func attentionOf(raw string, has bool) []api.LegacyAttention {
 	if !has {
 		return out
 	}
-	var items []struct {
-		Text       *string `json:"text"`
-		Reason     string  `json:"reason"`
-		Priority   string  `json:"priority"`
-		SourceType string  `json:"source_type"`
-		SourceID   string  `json:"source_id"`
-	}
-	if json.Unmarshal([]byte(raw), &items) != nil {
-		return out
-	}
+	items, _ := parseAttention(raw)
 	for _, it := range items {
-		if it.Text == nil {
-			return []api.LegacyAttention{}
-		}
 		out = append(out, api.LegacyAttention{Text: *it.Text, Reason: it.Reason, Priority: it.Priority,
-			SourceType: it.SourceType, SourceID: it.SourceID})
+			SourceType: it.SourceType, SourceID: string(it.SourceID)})
 	}
 	return out
 }
@@ -400,12 +396,14 @@ func readTracks(ctx context.Context, tx *sql.Tx, stopped bool) ([]track, error) 
 	var out []track
 	err := eachRow(ctx, tx, `SELECT t.id, t.text, t.priority, t.read_at IS NOT NULL AND t.has_updates = 0, t.updated_at,
 			COALESCE((SELECT MAX(e.created_at) FROM track_events e WHERE e.track_id = t.id), ''),
-			(SELECT COUNT(*) FROM track_events e WHERE e.track_id = t.id AND (e.read_at IS NULL OR e.read_at = ''))
+			(SELECT COUNT(*) FROM track_events e WHERE e.track_id = t.id AND (e.read_at IS NULL OR e.read_at = '')),
+			t.ball_on, COALESCE(t.linked_target_id, 0)
 		FROM tracks t WHERE `+filter+` ORDER BY `+order, nil, func(rows *sql.Rows) error {
 		var t track
 		var read bool
 		var updated, event string
-		if err := rows.Scan(&t.ID, &t.Text, &t.Priority, &read, &updated, &event, &t.NewEvents); err != nil {
+		if err := rows.Scan(&t.ID, &t.Text, &t.Priority, &read, &updated, &event, &t.NewEvents,
+			&t.BallOn, &t.LinkedTargetID); err != nil {
 			return err
 		}
 		t.Unread = !read || t.NewEvents > 0
@@ -649,7 +647,8 @@ func legacyCard(id string, folder int64, title, source, preview string, at time.
 // "Morning brief", "today" on today's, "Your day · Wed 22 Oct"; its plan
 // items and attention list; history is its History page (the root card's
 // only) and more whether an older page exists; its DayTitle is briefDay's
-// title, so the list row and History name a day alike.
+// title, so the list row and History name a day alike, except that today's
+// says what its short brief does (shortDayTitle).
 func dayCard(d day, today string, folder int64, history []api.BriefDay, more bool) api.Card {
 	preview := ""
 	if d.Date == today {
@@ -659,9 +658,13 @@ func dayCard(d day, today string, folder int64, history []api.BriefDay, more boo
 	if t, err := time.Parse("2006-01-02", d.Date); err == nil {
 		source = "Your day · " + t.Format("Mon 2 Jan")
 	}
+	title := briefDay(d).Title
+	if short := shortDayTitle(d.Short); d.Date == today && short != "" {
+		title = short
+	}
 	card := legacyCard(BriefCardID(d.Date), folder, "Morning brief", source, preview, d.Stamp, d.Unread,
 		api.LegacySection{Kind: api.LegacyMorningBrief, Items: d.PlanItems, Attention: d.Attention,
-			History: history, HistoryMore: more, DayTitle: briefDay(d).Title})
+			History: history, HistoryMore: more, DayTitle: title, Short: d.Short})
 	// Each plan item's facts, in item order: the phone's rows (Check,
 	// Uncheck, its row screen) read them, as on any card's rows.
 	card.RefFacts = planItemFacts(d.PlanItems)

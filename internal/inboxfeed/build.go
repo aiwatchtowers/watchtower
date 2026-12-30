@@ -256,6 +256,8 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 	for _, m := range slices.Concat(s.legacy.messages, s.legacy.folded) {
 		refs = append(refs, ref{Kind: api.RefInboxItem, ID: m.ID})
 	}
+	briefs := s.legacy.storedBriefs()
+	refs = append(refs, messageRefs(briefs)...)
 	if s.refState, err = readRefState(ctx, tx, refs, now, s.olderThan); err != nil {
 		return nil, err
 	}
@@ -281,5 +283,8 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 		}
 	}
 	s.waitingOlder = waitingOlderCounts(t, s.artifacts, s.refs, s.refState.waits, s.refState.older, olderApprovals)
+	if err := s.readShortBriefs(ctx, tx, briefs); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
