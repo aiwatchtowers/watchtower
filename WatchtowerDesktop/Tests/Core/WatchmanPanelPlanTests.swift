@@ -103,6 +103,8 @@ final class WatchmanPanelPlanTests: XCTestCase {
         ]
         XCTAssertEqual(WatchmanSessionCopy.criteriaSentence(criteria), "1 of 4 criteria met, 1 not met, 2 open")
         XCTAssertEqual(WatchmanSessionCopy.criteriaSentence([criteria[0]]), "1 of 1 criteria met")
+        XCTAssertEqual(WatchmanSessionCopy.doneWhenSpoken(criteria), "Done when, 1 of 4 criteria met, 1 not met, 2 open")
+        XCTAssertEqual(WatchmanSessionCopy.doneWhenSpoken([]), "Done when")
         let plan = WatchmanPanelPlan(tasks: [
             try task(1, "merged"), try task(2, "code"), try task(3, "code", blocked: true), try task(4, "plan")
         ])

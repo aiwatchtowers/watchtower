@@ -107,8 +107,9 @@ struct WatchmanSidePanel: View {
     }
 
     @ViewBuilder private func criteria(_ panel: WatchmanGoalPanel, plan: WatchmanPanelPlan?) -> some View {
-        WatchmanPanelHeader(title: WatchmanSessionCopy.doneWhen(panel.criteria), link: WatchmanSessionCopy.edit,
-                            action: actions.editGoal)
+        WatchmanPanelHeader(title: WatchmanSessionCopy.doneWhen(panel.criteria),
+                            spoken: WatchmanSessionCopy.doneWhenSpoken(panel.criteria),
+                            link: WatchmanSessionCopy.edit, action: actions.editGoal)
         ForEach(panel.criteria) { criterion in
             let line = (plan ?? WatchmanPanelPlan(tasks: [])).line(of: criterion)
             let mark = WatchmanMarks.criterion(line.mark)
@@ -202,6 +203,8 @@ struct WatchmanSidePanel: View {
 /// A section title of the panel with its link at the trailing edge ("Done when" … "Edit").
 struct WatchmanPanelHeader: View {
     let title: String
+    /// What VoiceOver reads in place of the title; nil reads the title.
+    var spoken: String?
     var link: String?
     var action: (() -> Void)?
 
@@ -211,6 +214,7 @@ struct WatchmanPanelHeader: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .accessibilityLabel(spoken ?? title)
             Spacer(minLength: Spacing.small)
             if let link, let action {
                 Button(link, action: action)

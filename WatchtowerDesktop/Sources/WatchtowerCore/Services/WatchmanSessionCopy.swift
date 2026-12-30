@@ -38,6 +38,12 @@ package enum WatchmanSessionCopy {
         return (["\(criteriaCount(met: count(.met), total: criteria.count)) met"] + rest).joined(separator: ", ")
     }
 
+    /// The "Done when" header for VoiceOver: "Done when, 1 of 4 criteria met, 1 not met, 2 open".
+    package static func doneWhenSpoken(_ criteria: [WatchmanGoalPanel.Criterion]) -> String {
+        guard !criteria.isEmpty else { return WatchmanGoalProgress.doneWhen }
+        return "\(WatchmanGoalProgress.doneWhen), \(criteriaSentence(criteria))"
+    }
+
     /// The task bar for VoiceOver: "22 of 46 tasks merged, 1 in review, 3 coding, …".
     package static func tasksSentence(_ plan: WatchmanPanelPlan) -> String {
         let rest = WatchmanPanelStage.allCases.filter { $0 != .merged }.compactMap { stage -> String? in
