@@ -40,6 +40,7 @@ package struct WatchmanPanelPlan: Equatable, Sendable {
     private let heldByRewrite: Bool
     /// The line to the session on the goal itself, which has no row: what it waits for; nil: nothing is stuck.
     private let rootLineNote: String?
+    private let rootLineFailed: Bool
 
     package var total: Int { counts.values.reduce(0, +) }
 
@@ -58,6 +59,7 @@ package struct WatchmanPanelPlan: Equatable, Sendable {
         self.heldByRewrite = heldByRewrite
         self.elsewhere = elsewhere
         rootLineNote = rootLine.flatMap { WatchmanSessionCopy.lineNote($0, now: now) }
+        rootLineFailed = rootLine?.state == "failed"
         let rows = tasks.enumerated().map { Self.row($0.element, number: $0.offset + 1, now: now, calendar: calendar) }
         let byStage = Dictionary(grouping: rows, by: \.stage)
         counts = Dictionary(uniqueKeysWithValues: WatchmanPanelStage.allCases.map { ($0, byStage[$0]?.count ?? 0) })
@@ -65,6 +67,11 @@ package struct WatchmanPanelPlan: Equatable, Sendable {
         inWork = held + Self.stagesInWork.flatMap { byStage[$0] ?? [] }
         next = byStage[.planned] ?? []
         merged = byStage[.merged] ?? []
+    }
+
+    /// What the task's detail says of a task that stands still: its row's stuck line or stall.
+    package static func stuckNote(_ item: WatchmanProgress.Item, now: Date, calendar: Calendar) -> String? {
+        stage(item) == .merged ? nil : WatchmanSessionCopy.stuckNote(item, now: now, calendar: calendar)
     }
 
     private static func row(_ item: WatchmanProgress.Item, number: Int?, now: Date, calendar: Calendar) -> Row {
@@ -241,7 +248,7 @@ extension WatchmanPanelPlan {
     private static let partsWithoutLegend = 3
 
     /// What is stuck of the line to the goal's own session; a reached goal has nothing left to say to it.
-    package func rootNote(isReached: Bool) -> String? { isReached ? nil : rootLineNote }
+    package func rootNote(isReached: Bool) -> String? { isReached && !rootLineFailed ? nil : rootLineNote }
 
     private static func chip(isReached: Bool) -> String {
         isReached ? WatchmanSessionCopy.reached : WatchmanSessionCopy.working

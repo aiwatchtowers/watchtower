@@ -396,9 +396,18 @@ extension WatchmanSessionCopy {
     // MARK: A task's second line
 
     package static func taskNote(_ item: WatchmanProgress.Item, now: Date, calendar: Calendar) -> String? {
+        note(item, doing: item.now, now: now, calendar: calendar)
+    }
+
+    /// `taskNote` without what the agent runs: the stuck line or the stall.
+    package static func stuckNote(_ item: WatchmanProgress.Item, now: Date, calendar: Calendar) -> String? {
+        note(item, doing: "", now: now, calendar: calendar)
+    }
+
+    private static func note(_ item: WatchmanProgress.Item, doing: String, now: Date, calendar: Calendar) -> String? {
         WatchmanGoalProgress.taskNote(
             .init(
-                doing: item.now, since: item.nowSince, longCall: item.longCall, stalled: item.stalled,
+                doing: doing, since: item.nowSince, longCall: item.longCall, stalled: item.stalled,
                 stalledSince: item.stalledSince, restartedAt: item.restartedAt, line: item.line.map(line)),
             at: now, calendar: calendar)
     }

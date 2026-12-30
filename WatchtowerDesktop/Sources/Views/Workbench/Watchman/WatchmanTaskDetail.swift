@@ -35,6 +35,9 @@ struct WatchmanTaskDetail: View {
                 }
             }
             .padding(.horizontal, Spacing.regular)
+            if !isHeld, let note = WatchmanPanelPlan.stuckNote(item, now: model.now, calendar: model.calendar) {
+                WatchmanDetailText(text: note)
+            }
             if let desk = actions.blocks { hold(item, isHeld: isHeld, desk: desk) }
             if !item.now.isEmpty {
                 WatchmanPanelHeader(title: WatchmanSessionCopy.now)

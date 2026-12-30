@@ -276,8 +276,10 @@ struct WatchmanPanelRow: View {
                 Text(note)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    // Two lines: a stall's restart time comes at the end.
+                    .lineLimit(2)
                     .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, IconSize.header + Spacing.compact)
             }
         }
