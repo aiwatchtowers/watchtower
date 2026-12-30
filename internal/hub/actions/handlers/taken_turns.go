@@ -333,6 +333,14 @@ func (h *Handlers) takenHandOver(ctx context.Context, conv int64) (goal, ended s
 // another pass, for the chat's next message.
 func (h *Handlers) startTaken(ctx context.Context, c *ChatDeps, t db.TakenTurn, goal string) (again bool) {
 	defer h.taken.set(&h.taken.starting, t.ConversationID, false)
+	// The pass read t before this start had the chat: another start may have
+	// ended in between, and t with it. From here on no other drain start of this chat runs.
+	if now, found, err := db.TakenTurnByID(ctx, h.d.DB, t.ConversationID, t.TurnID); err != nil {
+		log.Printf("hub tune: reading a waiting message of chat %d failed (%s)", t.ConversationID, errClass(err))
+		return false // a later pass starts it
+	} else if !found || now.Error != "" {
+		return true
+	}
 	// Only the way to the Mac ages a message, up to takenHeldMax.
 	sentAt := t.SentAt
 	if held := h.d.Clock().Sub(t.TakenAt); held > 0 && held <= takenHeldMax {

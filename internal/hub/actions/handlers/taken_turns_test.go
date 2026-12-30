@@ -425,6 +425,64 @@ func TestTuneTurn_TakenMessageKeepsItsModelPick(t *testing.T) {
 	}
 }
 
+// stalePass is a pass that read the waiting messages, K1 and K2, before
+// change: it judges them after it, when the chat is free.
+func stalePass(t *testing.T, change func(c *chatEnv)) (c *chatEnv, conv int64) {
+	t.Helper()
+	c = newChatEnv(t, false)
+	conv = c.armedGoalChat()
+	c.tune.hold(conv, true)
+	c.wantSent(conv, "K1")
+	c.wantSent(conv, "K2")
+	c.h.WaitChat()
+	read, err := db.WaitingTakenTurns(context.Background(), c.db)
+	if err != nil || len(read) != 2 {
+		t.Fatalf("read %+v, %v", read, err)
+	}
+	c.tune.hold(conv, false)
+	change(c)
+	c.h.drainChat(context.Background(), c.h.d.Chat, conv, read)
+	c.h.WaitChat()
+	return c, conv
+}
+
+// TestTakenDrain_StalePassStartsNoMessageTwice: of two wakes at once the
+// second may have read a message the first one's start then took. It starts
+// the chat's next message, never that one again.
+func TestTakenDrain_StalePassStartsNoMessageTwice(t *testing.T) {
+	t.Run("started", func(t *testing.T) {
+		c, conv := stalePass(t, func(c *chatEnv) {
+			c.drain()
+			c.tune.wantStarts(t, "hub-K1")
+		})
+		c.tune.wantStarts(t, "hub-K1", "hub-K2")
+		c.wantTaken(conv)
+	})
+	t.Run("taken back", func(t *testing.T) {
+		c, conv := stalePass(t, func(c *chatEnv) { c.exec(`DELETE FROM chat_taken_turns WHERE turn_id = 'hub-K1'`) })
+		c.tune.wantStarts(t, "hub-K2")
+		c.wantTaken(conv)
+	})
+	t.Run("failed", func(t *testing.T) {
+		c, conv := stalePass(t, func(c *chatEnv) {
+			c.exec(`UPDATE chat_taken_turns SET error = 'a file is gone' WHERE turn_id = 'hub-K1'`)
+		})
+		c.tune.wantStarts(t, "hub-K2")
+		c.wantTaken(conv, "hub-K1: a file is gone")
+	})
+}
+
+// TestTakenDrain_UnreadableMessageIsNotStarted: whether it still waits is not
+// known; a later pass starts it.
+func TestTakenDrain_UnreadableMessageIsNotStarted(t *testing.T) {
+	c, conv := stalePass(t, func(c *chatEnv) { c.exec(`ALTER TABLE chat_taken_turns RENAME TO away`) })
+	c.tune.wantStarts(t)
+	c.exec(`ALTER TABLE away RENAME TO chat_taken_turns`)
+	c.drain()
+	c.tune.wantStarts(t, "hub-K1")
+	c.wantTaken(conv, "hub-K2")
+}
+
 func TestTakenDrain_WakeStartsAtOnce(t *testing.T) {
 	c := newChatEnv(t, false)
 	conv := c.armedGoalChat()
@@ -1087,6 +1145,7 @@ func TestTuneCancel_StopLeavesWaitingMessages(t *testing.T) {
 		t.Fatalf("the stop: %+v, cancels %v", o.Result, c.tune.cancels)
 	}
 	c.wantTaken(conv, "hub-K2", "hub-K3")
+	c.h.WaitChat() // the sends' own wakes find the chat busy
 	c.tune.hold(conv, false)
 	c.h.WakeTakenTurns() // the stopped child's end
 	c.h.WaitChat()
