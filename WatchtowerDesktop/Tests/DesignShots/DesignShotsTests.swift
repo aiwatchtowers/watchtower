@@ -111,6 +111,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxTuneSetupShotFixtures.shots)
     }
 
+    /// Learned Rules with the Inbox section alone (the same spec, J).
+    func testLearnedRulesShotsRender() throws {
+        try renderShots(LearnedRulesShotFixtures.shots)
+    }
+
     /// Jira board search and filters alone (spec 2026-12-01 §2).
     func testJiraBoardSearchShotsRender() throws {
         try renderShots(JiraBoardSearchShotFixtures.shots)

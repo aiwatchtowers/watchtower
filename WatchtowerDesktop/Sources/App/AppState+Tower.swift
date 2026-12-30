@@ -37,11 +37,6 @@ extension AppState {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? towerClient : nil
     }
 
-    /// The Inbox setup's read and save. Nil in a test run, as `screenTower`.
-    func makeInboxSetupTower() -> (any InboxSetupTower)? {
-        screenTower == nil ? nil : InboxSetupTowerLive(client: towerClient)
-    }
-
     /// The Notifications rail item's model (`notificationsViewModel`, built
     /// once): tower-only, no database (plan Task 11).
     func makeNotificationsViewModel() -> NotificationsViewModel {

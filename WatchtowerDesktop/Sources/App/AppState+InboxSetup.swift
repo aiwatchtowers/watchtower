@@ -13,6 +13,8 @@ import WatchtowerInterface
 final class InboxSetupCenter {
     /// Nil without a database, and in a test run that attaches none.
     private(set) var model: InboxSetupViewModel?
+    /// The model's own tower, for Learned Rules: of the same workspace.
+    private(set) var rulesTower: (any InboxSetupTower)?
     /// The Inbox was opened by itself, not on something. The setup shows only
     /// then, so any way in that does not say so shows the usual Inbox.
     fileprivate(set) var openedByItself = false
@@ -51,11 +53,12 @@ final class InboxSetupCenter {
     /// Another database's model. The one before ends at once, but for the
     /// words it has not written: they go out on its own, to its own
     /// workspace's tower, and nothing here waits for them.
-    func attach(_ next: InboxSetupViewModel?) {
+    func attach(_ next: InboxSetupViewModel?, rulesTower: (any InboxSetupTower)? = nil) {
         guard next !== model else { return }
         let old = model
         model = next
         tuneRequestTaken = tuneRequests // its words were for the model before
+        self.rulesTower = rulesTower
         guard let old else { return }
         old.stop()
         leaving = Task { [leaving] in
@@ -94,8 +97,20 @@ extension InboxSetupViewModel {
         draft: any InboxSetupDrafting = InboxSetupDraftCLI(),
         clock: any Clock<Duration> = ContinuousClock()
     ) -> InboxSetupViewModel {
-        let client = TowerClient(transport: transport, clock: clock, restartDaemon: nil, startDaemon: nil)
-        return InboxSetupViewModel(
+        over(client(transport, clock: clock), reader: reader, draft: draft, clock: clock)
+    }
+
+    static func client(_ transport: any TowerTransport, clock: any Clock<Duration> = ContinuousClock()) -> TowerClient {
+        TowerClient(transport: transport, clock: clock, restartDaemon: nil, startDaemon: nil)
+    }
+
+    static func over(
+        _ client: TowerClient,
+        reader: any DatabaseReader,
+        draft: any InboxSetupDrafting = InboxSetupDraftCLI(),
+        clock: any Clock<Duration> = ContinuousClock()
+    ) -> InboxSetupViewModel {
+        InboxSetupViewModel(
             tower: InboxSetupTowerLive(client: client), draft: draft,
             store: InboxSetupWordsTable(reader: reader, tower: client), clock: clock)
     }
@@ -107,7 +122,8 @@ extension AppState {
     func startInboxSetup(dbPool: DatabasePool) {
         guard screenTower != nil else { return inboxSetup.attach(nil) }
         let workspace = (dbPool.path as NSString).deletingLastPathComponent
-        inboxSetup.attach(.over(SocketTransport(workspace: workspace), reader: dbPool))
+        let client = InboxSetupViewModel.client(SocketTransport(workspace: workspace))
+        inboxSetup.attach(.over(client, reader: dbPool), rulesTower: InboxSetupTowerLive(client: client))
     }
 
     /// The Inbox by itself: the setup while there is none yet. The mark comes
