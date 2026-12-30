@@ -123,7 +123,7 @@ final class InboxSetupServicesTests: XCTestCase {
         let pids = try await startedPIDs()
 
         clock.advance(by: .seconds(99))
-        XCTAssertTrue(pids.allSatisfy { kill($0, 0) == 0 }, "not ended early")
+        XCTAssertTrue(pids.all.allSatisfy { kill($0, 0) == 0 }, "not ended early")
         clock.advance(by: .seconds(1))
 
         await assertThrows(InboxSetupDraftError("No answer from the AI in 90 seconds")) { _ = try await call.value }
@@ -163,9 +163,23 @@ final class InboxSetupServicesTests: XCTestCase {
 
         await assertThrows(CancellationError.self) { _ = try await call.value }
         XCTAssertNil(stub.read("cleaned"), "the screen does not wait for the clean-up")
-        XCTAssertEqual(kill(pids[0], 0), 0, "nor for the command's end")
+        XCTAssertEqual(kill(pids.command, 0), 0, "nor for the command's end")
         await assertGone(pids)
         XCTAssertEqual(stub.read("cleaned"), "cleaned up\n", "killed before it was done")
+    }
+
+    /// A test that fails before the stub has told its pids leaves none of it.
+    func testCleanUpEndsAStubThatToldNoPIDs() async throws {
+        try stub.script(DraftStub.hangs)
+        let service = makeDraft()
+        let call = Task { try await service.draft(words: "w", important: []) }
+        let pids = try await startedPIDs()
+        try FileManager.default.removeItem(at: stub.directory.appendingPathComponent("pids"))
+
+        stub.killAndRemove()
+
+        await assertGone(pids)
+        await assertThrows(InboxSetupDraftError.self) { _ = try await call.value }
     }
 
     // MARK: - The kept words
@@ -292,16 +306,17 @@ final class InboxSetupServicesTests: XCTestCase {
         }
     }
 
+    private struct NotStarted: Error {}
+
     /// The hanging stub and its child, once both run.
-    private func startedPIDs() async throws -> [pid_t] {
+    private func startedPIDs() async throws -> DraftStub.PIDs {
         let stub = try XCTUnwrap(stub)
-        let started = await eventually { stub.pids.count == 2 }
-        XCTAssertTrue(started, "the stub and its child started")
-        return stub.pids
+        guard await eventually({ stub.pids != nil }), let pids = stub.pids else { throw NotStarted() }
+        return pids
     }
 
-    private func assertGone(_ pids: [pid_t], line: UInt = #line) async {
-        let gone = await eventually { pids.allSatisfy { kill($0, 0) == -1 } }
+    private func assertGone(_ pids: DraftStub.PIDs, line: UInt = #line) async {
+        let gone = await eventually { pids.all.allSatisfy { kill($0, 0) == -1 } }
         XCTAssertTrue(gone, "the group outlived the call", line: line)
     }
 }
@@ -323,8 +338,16 @@ private final class KeyRecordingTower: TowerSending, @unchecked Sendable {
 
 /// A fake `watchtower` in a folder of its own (`$DIR` in its environment).
 private struct DraftStub {
-    /// Writes its own pid and its child's, then waits.
-    static let hangs = "sleep 60 & echo \"$$ $!\" > \"$DIR/pids.new\"; mv \"$DIR/pids.new\" \"$DIR/pids\"; wait"
+    struct PIDs {
+        let command, child: pid_t
+        var all: [pid_t] { [command, child] }
+    }
+
+    /// Writes its own pid and its child's, then waits. In a loop: the child
+    /// may be gone before the script's own signal has come, and a script that
+    /// just ended there would skip its trap.
+    static let hangs = "sleep 60 & echo \"$$ $!\" > \"$DIR/pids.new\"; mv \"$DIR/pids.new\" \"$DIR/pids\"; "
+        + "while :; do wait; done"
 
     /// The same, but on SIGTERM it takes 1.5 s to finish.
     static let cleansUpSlowly = "trap 'sleep 1.5; echo cleaned up > \"$DIR/cleaned\"; exit 1' TERM; " + hangs
@@ -346,12 +369,38 @@ private struct DraftStub {
         try? String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
     }
 
-    var pids: [pid_t] {
-        (read("pids") ?? "").split(whereSeparator: \.isWhitespace).compactMap { pid_t($0) }
+    /// nil until the script has written both.
+    var pids: PIDs? {
+        let written = (read("pids") ?? "").split(whereSeparator: \.isWhitespace).compactMap { pid_t($0) }
+        guard written.count == 2, written.allSatisfy({ $0 > 1 }) else { return nil }
+        return PIDs(command: written[0], child: written[1])
     }
 
+    /// The command leads its group. A group is ended only while a process
+    /// that is surely the stub's is in it: one that runs this folder's script,
+    /// or the child, still in the group it was started in.
     func killAndRemove() {
-        if let leader = pids.first, killpg(leader, 0) == 0 { killpg(leader, SIGKILL) }
+        var groups = Set(running().map(getpgid))
+        if let pids, getpgid(pids.child) == pids.command { groups.insert(pids.command) }
+        for group in groups where group > 1 && group != getpgrp() { killpg(group, SIGKILL) }
         try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// The processes that run the script: its path is in their arguments, and
+    /// no other folder has its name.
+    private func running() -> [pid_t] {
+        guard FileManager.default.fileExists(atPath: executable.path) else { return [] }
+        let search = Process()
+        let output = Pipe()
+        search.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        search.arguments = ["-f", directory.lastPathComponent]
+        search.standardOutput = output
+        do { try search.run() } catch {
+            XCTFail("the stub could not be looked for: \(error)")
+            return []
+        }
+        let found = output.fileHandleForReading.readDataToEndOfFile()
+        search.waitUntilExit()
+        return String(bytes: found, encoding: .utf8)?.split(whereSeparator: \.isWhitespace).compactMap { pid_t($0) } ?? []
     }
 }
