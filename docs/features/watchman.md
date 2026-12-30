@@ -781,6 +781,7 @@ The layers catch what lands at a ref, at GitHub, in a tool call the guard can re
 
 ## v1 limits
 
+- A decision recorded from the goal's chat shows in the "You: …" timeline row and on its card in the model's wording; the owner's own words are the stored quote (`owner_quote`, [session-decisions.md](session-decisions.md)).
 - The sleep window treats the night's 20:00 and 12:00 edges as actions and needs only 7 active days of 28, so it is biased toward the edges for a sparse owner.
 - Agent commits are recognised by a `Co-Authored-By` trailer only (Claude's and Codex's by name, another harness's by the exact address its module states, `harness.CommitCoAuthor`); an agent that omits it makes its commit look like the owner's, and a merge an agent made may be counted as the owner's.
 - A row committed behind a source's `hi` mark by an out-of-order writer is missed (the git source rescans 30 days behind `hi` and is exempt); a spec mark edited after the answer is not re-read.

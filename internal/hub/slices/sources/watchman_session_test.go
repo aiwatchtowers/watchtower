@@ -596,6 +596,22 @@ func TestWatchmanSessionSlice_PublishesOnSubtreeChange(t *testing.T) {
 	}
 }
 
+// A decision the owner stated in the goal chat goes out in the next build.
+func TestWatchmanSessionSlice_PublishesOnOwnerDecision(t *testing.T) {
+	r := newWatchmanRig(t)
+	r.arm("session", r.session, armedAt, "desktop")
+	if p := r.record().Progress; p == nil || p.Decisions != 0 {
+		t.Fatalf("progress %+v", p)
+	}
+	r.changed("session_decisions", func() {
+		exec(t, r.d, `INSERT INTO session_decisions (workbench_id, target_id, decided_by, decision, why, owner_quote)
+			SELECT project_id, id, 'owner', 'keep task 8', ?, 'keep T8' FROM targets WHERE id = ?`, db.OwnerChatDecisionWhy, r.target)
+	})
+	if p := r.record().Progress; p.Decisions != 1 {
+		t.Fatalf("after the decision: %+v", p)
+	}
+}
+
 // Nothing in the progress is bound to the phone's poll or to the number of
 // commits: an agent is read at most once in nowReadEvery, and only while a
 // phone is linked and it works.

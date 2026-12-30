@@ -169,15 +169,18 @@ func TestParseAccess_WatchmanActsInsideItsList(t *testing.T) {
 	assert.False(t, start.CardOnly("watchman_goal_set"))
 	assert.True(t, start.CardOnly("watchman_instruction_set"))
 
-	// The list covers every write of the goal chat, and nothing is allowed by
-	// being unknown.
+	// The list covers every write of the goal chat but the owner's decision,
+	// which no check-in records, and nothing is allowed by being unknown.
 	allowed := slices.Concat(CheckinActs, CheckinCards)
+	assert.NotContains(t, allowed, "watchman_decision_record")
 	writes := append(writeNames(t), slices.Collect(maps.Keys(GoalToolGrants))...)
 	for _, name := range writes {
-		assert.Contains(t, allowed, name)
+		if name != "watchman_decision_record" {
+			assert.Contains(t, allowed, name)
+		}
 		assert.NoError(t, mac.Allows(name, json.RawMessage(`{"watchman":{}}`)), name)
 	}
-	for _, name := range []string{"not_in_the_table", "send_slack_message", "ask_owner", "set_workbench_setting", "delete_target", ""} {
+	for _, name := range []string{"watchman_decision_record", "not_in_the_table", "send_slack_message", "ask_owner", "set_workbench_setting", "delete_target", ""} {
 		assert.ErrorIs(t, watchman.Allows(name, json.RawMessage(`{"watchman":{}}`)), ErrCheckinNotAllowed, name)
 		assert.ErrorIs(t, start.Allows(name, nil), ErrCheckinNotAllowed, name)
 	}

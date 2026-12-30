@@ -20,20 +20,21 @@ import (
 // columns), 00271 (terminal_sessions' hook_plugin_at and held_prompt), 00275
 // (automation_pushes), 00276 (terminal_sessions' agent_open_tools), 00277
 // (Watchman's channel cursors), 00278 (the board writes' trust), 00279 (the
-// check-in's digest columns), 00281 (targets' blocked_by_plan) and 00286
-// (terminal_sessions' target_inherited) above them.
+// check-in's digest columns), 00281 (targets' blocked_by_plan), 00284 (the
+// trust of the owner's decision from the chat) and 00286 (terminal_sessions'
+// target_inherited) above them.
 func downHarnessRebuilds(t *testing.T, d *sql.DB) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "db", "migrations")
 	files, err := filepath.Glob(filepath.Join(dir, "0026[2-5]_*.sql"))
 	require.NoError(t, err)
 	for _, name := range []string{"00268_*.sql", "00271_*.sql", "00275_*.sql", "00276_*.sql", "00277_*.sql",
-		"00278_*.sql", "00279_*.sql", "00281_*.sql", "00286_*.sql"} {
+		"00278_*.sql", "00279_*.sql", "00281_*.sql", "00284_*.sql", "00286_*.sql"} {
 		above, err := filepath.Glob(filepath.Join(dir, name))
 		require.NoError(t, err)
 		files = append(files, above...)
 	}
-	require.Len(t, files, 13)
+	require.Len(t, files, 14)
 	only := fstest.MapFS{}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -65,7 +66,7 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			// merged ideas (00273), ai_local_outage with ai_local_sent
 			// (00274), the state of a line to an agent (00282), the sign-ins (00270) and the
 			// transcripts' prefix index (00269) go first, by hand; then the
-			// harness rebuilds (00262-00265), 00268, 00271, 00275-00277 and 00281 go
+			// harness rebuilds (00262-00265), 00268, 00271, 00275-00277, 00281 and 00284 go
 			// back by their own Down, so the reopen runs them over the
 			// installed triggers too.
 			for _, stmt := range []string{

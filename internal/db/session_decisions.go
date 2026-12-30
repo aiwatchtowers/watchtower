@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+
+	"golang.org/x/text/cases"
 )
 
 // SessionDecision is one row of the session decisions journal (00219). The
@@ -61,6 +64,82 @@ func (db *DB) InsertSessionDecision(ctx context.Context, in SessionDecisionInser
 		return 0, false, fmt.Errorf("reading the existing session decision: %w", err)
 	}
 	return id, true, nil
+}
+
+// OwnerChatDecisionWhy is the `why` of every decision the owner stated in a
+// Watchman chat; it marks those rows, which name no session. A session's row
+// loses its session_id when the session is deleted, so the empty session
+// alone does not tell the two apart.
+const OwnerChatDecisionWhy = "Said in the Watchman chat"
+
+// OwnerChatDecisionSQL picks the rows RecordOwnerChatDecision wrote.
+const OwnerChatDecisionSQL = `(decided_by = 'owner' AND session_id IS NULL AND why = '` + OwnerChatDecisionWhy + `')`
+
+// ErrOwnerDecisionTarget refuses a decision on a target that is not on the
+// workbench (any more).
+var ErrOwnerDecisionTarget = errors.New("the target was deleted or is on another workbench")
+
+// RecordOwnerChatDecision appends a decision the owner stated in the Watchman
+// chat of goalTargetID, with the owner's words. The same decision on the same
+// goal, compared without case and with whitespace runs as one space, is not
+// written again: the row's id comes back with created == false. The table's
+// unique key does not cover a row without a session, so the read and the
+// insert are one write transaction: of two calls at once the second reads the
+// first one's row.
+func (db *DB) RecordOwnerChatDecision(ctx context.Context, workbenchID, goalTargetID int64, decision, ownerQuote string) (id int64, created bool, err error) {
+	fold := cases.Fold() // keeps state: one per call
+	norm := func(s string) string { return fold.String(strings.Join(strings.Fields(s), " ")) }
+	want := norm(decision)
+	if want == "" {
+		return 0, false, errors.New("recording the owner's decision: it is empty")
+	}
+	err = db.WithTx(func(tx *sql.Tx) error {
+		var there bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM targets WHERE id = ? AND project_id = ?)`,
+			goalTargetID, workbenchID).Scan(&there); err != nil {
+			return err
+		}
+		if !there {
+			return ErrOwnerDecisionTarget
+		}
+		var err error
+		if id, err = findOwnerChatDecision(ctx, tx, goalTargetID, want, norm); err != nil || id != 0 {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO session_decisions (workbench_id, target_id, decided_by, decision, why, owner_quote)
+			VALUES (?, ?, 'owner', ?, ?, ?)`, workbenchID, goalTargetID, decision, OwnerChatDecisionWhy, ownerQuote)
+		if err != nil {
+			return err
+		}
+		created = true
+		id, err = res.LastInsertId()
+		return err
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("recording the owner's decision: %w", err)
+	}
+	return id, created, nil
+}
+
+// findOwnerChatDecision is the oldest owner's chat decision on goal whose
+// normalized text is want, 0 without one.
+func findOwnerChatDecision(ctx context.Context, tx *sql.Tx, goal int64, want string, norm func(string) string) (int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, decision FROM session_decisions WHERE target_id = ? AND `+OwnerChatDecisionSQL+` ORDER BY id`, goal)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		var text string
+		if err := rows.Scan(&id, &text); err != nil {
+			return 0, err
+		}
+		if norm(text) == want {
+			return id, nil
+		}
+	}
+	return 0, rows.Err()
 }
 
 // CountSessionDecisions counts a session's decisions by decided_by.
