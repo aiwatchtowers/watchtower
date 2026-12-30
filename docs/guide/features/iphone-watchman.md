@@ -46,7 +46,9 @@ Tap **Chat with Watchman**. The chat is its own screen with the goal in one line
 
 You can write while Watchman answers or runs a check. Your Mac keeps the message and runs it next, five at most. **Take back** under it returns the text to the field, as long as it still waits.
 
-A message that cannot run comes back to the field, for example when the session is taken back or the goal is reached. Its files do not come back: attach them again. If the chat was closed, the session screen says so.
+A message Watchman cannot start comes back to the field. Its files do not come back: attach them again. If the chat was closed, the session screen says so.
+
+Waiting messages do not run once nothing of the goal is handed over: you took the last session back, or the goal is reached. While another session still has the goal, they run. A returned text is kept in Watchman's chat, not in the workchat, so you see it after the next hand-over.
 
 After more than 30 minutes of waiting on your Mac, Watchman only reads the message and says so under it. Send it again if it still counts.
 
