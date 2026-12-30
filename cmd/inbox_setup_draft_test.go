@@ -236,11 +236,10 @@ func TestInboxSetupDraft_TerminationLeavesNoProviderProcess(t *testing.T) {
 	}
 }
 
-// An ACP provider runs in a process group of its own, so the app's signals
-// never reach it: only the command ends it. This one is deaf to a cancel, to
-// signals and to the end of its input. The app kills the command only after
-// InboxSetupDraftCLI.terminationGrace (10 s), which must stay above this bound.
-func TestInboxSetupDraft_TerminationEndsADeafProvider(t *testing.T) {
+// deafOpenCode makes a provider deaf to everything but SIGKILL the workspace's
+// own, and returns the file it writes its pid and its child's to.
+func deafOpenCode(t *testing.T) string {
+	t.Helper()
 	stub, cfg := newOpenCodeFolderStub(t, "", `
 case "$line" in *'"method":"session/prompt"'*)
 	trap '' INT TERM HUP
@@ -252,7 +251,15 @@ esac`)
 	require.NoError(t, os.WriteFile(flagConfig, []byte(fmt.Sprintf(
 		"active_workspace: test\nagents: {opencode: {path: %q}}\ndb: {schema_format: %d}\nai: {provider: opencode, workers: 1}\n",
 		cfg.Agents["opencode"].Path, db.CurrentSchemaFormat)), 0o600))
-	r := startSetupDraft(t, filepath.Join(stub.dir, "pids"))
+	return filepath.Join(stub.dir, "pids")
+}
+
+// An ACP provider runs in a process group of its own, so the app's signals
+// never reach it: only the command ends it. This one is deaf to a cancel, to
+// signals and to the end of its input. The app kills the command only after
+// InboxSetupDraftCLI.terminationGrace (10 s), which must stay above this bound.
+func TestInboxSetupDraft_TerminationEndsADeafProvider(t *testing.T) {
+	r := startSetupDraft(t, deafOpenCode(t))
 	require.NotEqual(t, r.cmd.Process.Pid, r.pids[0])
 	group, err := syscall.Getpgid(r.pids[0])
 	require.NoError(t, err)
@@ -260,18 +267,33 @@ esac`)
 	r.endLikeTheApp(t, 8*time.Second)
 }
 
+// A test that fails before it knows the provider's pids still leaves none of
+// it: the provider's group is not the command's, so only the command ends it.
+func TestInboxSetupDraft_TestsLeaveNoProcess(t *testing.T) {
+	r := startSetupDraft(t, deafOpenCode(t))
+	pids, pidFile := r.pids, r.pidFile
+	r.pids, r.groups, r.pidFile = [2]int{}, [2]int{}, filepath.Join(t.TempDir(), "never")
+	r.end(t)
+	r.pidFile = pidFile // for the cleanup, if this fails
+	for _, pid := range pids {
+		assert.Eventually(t, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) },
+			2*time.Second, 10*time.Millisecond, "process %d is left", pid)
+	}
+}
+
 // setupDraftRun is the command as the app starts it, in its own process group,
 // once the provider's stub has written its pid and its child's.
 type setupDraftRun struct {
-	cmd    *exec.Cmd
-	pids   [2]int
-	exited chan struct{}
-	out    *strings.Builder
+	cmd          *exec.Cmd
+	pidFile      string
+	pids, groups [2]int // as read from pidFile; 0 before
+	exited       chan struct{}
+	out          *strings.Builder
 }
 
 func startSetupDraft(t *testing.T, pidFile string) *setupDraftRun {
 	t.Helper()
-	r := &setupDraftRun{exited: make(chan struct{}), out: &strings.Builder{}}
+	r := &setupDraftRun{pidFile: pidFile, exited: make(chan struct{}), out: &strings.Builder{}}
 	r.cmd = exec.Command(os.Args[0], "--config", flagConfig, "inbox", "setup", "draft", "--json")
 	r.cmd.Env = append(os.Environ(), runCLIEnv+"=1")
 	r.cmd.Stdin, r.cmd.Stdout, r.cmd.Stderr = strings.NewReader(setupWords), r.out, r.out
@@ -279,22 +301,9 @@ func startSetupDraft(t *testing.T, pidFile string) *setupDraftRun {
 	r.cmd.WaitDelay = time.Second
 	require.NoError(t, r.cmd.Start())
 	go func() { _ = r.cmd.Wait(); close(r.exited) }()
-	t.Cleanup(func() {
-		_ = syscall.Kill(-r.cmd.Process.Pid, syscall.SIGKILL)
-		for _, pid := range r.pids {
-			if pid > 0 {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
-		}
-		<-r.exited
-	})
+	t.Cleanup(func() { r.end(t) })
 	late := time.After(30 * time.Second)
-	for {
-		if b, err := os.ReadFile(pidFile); err == nil {
-			if n, _ := fmt.Sscan(string(b), &r.pids[0], &r.pids[1]); n == 2 {
-				return r
-			}
-		}
+	for !r.readPids() {
 		select {
 		case <-r.exited:
 			t.Fatalf("the command ended before the call: %s", r.out)
@@ -302,6 +311,60 @@ func startSetupDraft(t *testing.T, pidFile string) *setupDraftRun {
 			t.Fatal("the provider's CLI never started")
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+	return r
+}
+
+// readPids is false until the stub has written both, each a pid a test may
+// signal.
+func (r *setupDraftRun) readPids() bool {
+	b, err := os.ReadFile(r.pidFile)
+	if err != nil {
+		return false
+	}
+	var pids [2]int
+	if n, _ := fmt.Sscan(string(b), &pids[0], &pids[1]); n != 2 || pids[0] <= 1 || pids[1] <= 1 {
+		return false
+	}
+	r.pids = pids
+	for i, pid := range pids {
+		if group, err := syscall.Getpgid(pid); err == nil {
+			r.groups[i] = group
+		}
+	}
+	return true
+}
+
+func (r *setupDraftRun) exitsWithin(bound time.Duration) bool {
+	select {
+	case <-r.exited:
+		return true
+	case <-time.After(bound):
+		return false
+	}
+}
+
+// end leaves nothing of the run, whatever the test got to. The command goes
+// first and by SIGTERM: it alone can end a provider whose pids are not known.
+func (r *setupDraftRun) end(t *testing.T) {
+	t.Helper()
+	_ = r.cmd.Process.Signal(syscall.SIGTERM)
+	r.exitsWithin(5 * time.Second)
+	_ = syscall.Kill(-r.cmd.Process.Pid, syscall.SIGKILL)
+	if r.pids[0] == 0 {
+		r.readPids()
+	}
+	for i, pid := range r.pids {
+		// Still the process that was read: a pid that is gone, or in another
+		// group by now, is not the stub's.
+		group, err := syscall.Getpgid(pid)
+		if pid <= 1 || err != nil || group != r.groups[i] || group <= 1 || group == syscall.Getpgrp() {
+			continue
+		}
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+	}
+	if !r.exitsWithin(5 * time.Second) {
+		t.Errorf("the command %d did not end", r.cmd.Process.Pid)
 	}
 }
 
@@ -314,7 +377,7 @@ func (r *setupDraftRun) endLikeTheApp(t *testing.T, bound time.Duration) {
 		require.Eventually(t, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) },
 			bound, 10*time.Millisecond, "process %d outlived the command", pid)
 	}
-	<-r.exited
+	require.True(t, r.exitsWithin(bound), "the command outlived its provider")
 	assert.NotEqual(t, 0, r.cmd.ProcessState.ExitCode(), r.out.String())
 }
 
