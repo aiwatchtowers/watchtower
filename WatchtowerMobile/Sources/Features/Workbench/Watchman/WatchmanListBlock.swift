@@ -122,7 +122,7 @@ private struct WatchmanListRowView: View {
                 }
                 if !row.counts.isEmpty || row.time != nil {
                     HStack(spacing: Spacing.regular) {
-                        Text(row.counts).lineLimit(1)
+                        Text(row.counts).lineLimit(2)
                         Spacer(minLength: 0)
                         if let time = row.time { Text(time).monospacedDigit().lineLimit(1).layoutPriority(1) }
                     }

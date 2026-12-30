@@ -947,12 +947,12 @@ extension WatchmanSendTests {
         made.setVisible(false)
         let failed = busy([entry("hub-1", "", error: "couldn't start")])
         publish(center, failed)
-        XCTAssertEqual(center.taken.returnedLine(session: 412), WatchmanPhoneText.messageReturned)
+        XCTAssertEqual(center.taken.returnedLine(session: 412), WatchmanPhoneText.messageReturnedFiles, "there is no text to keep")
         try await cancelSent(1)
 
         let next = nextRun(center.copy)
         publish(next, failed)
-        XCTAssertEqual(next.taken.returnedLine(session: 412), WatchmanPhoneText.messageReturned, "a relaunch keeps it")
+        XCTAssertEqual(next.taken.returnedLine(session: 412), WatchmanPhoneText.messageReturnedFiles, "a relaunch keeps it")
         let second = try await reopened(next)
         XCTAssertEqual(second.notice, Self.startFailed + " " + WatchmanPhoneText.attachAgain)
         XCTAssertNil(next.taken.returnedLine(session: 412), "the chat says it")
@@ -1015,6 +1015,273 @@ extension WatchmanSendTests {
         publish(center, busy([entry(id)], messages: Self.messages(replyStatus: "partial")))
         center.apply(center.snapshot)
         XCTAssertEqual(try cancels.count, 1, "not asked again by itself")
+        XCTAssertEqual(try center.copy.takenRows().map(\.askedByOwner), [false], "a later return is not one the owner asked for")
+    }
+
+    // MARK: Stop
+
+    /// The `tune_cancel` of `count` (from 1), for an answer to one that is not the newest.
+    private func cancelIndex(_ count: Int) throws -> Int {
+        let indices = recorder.sent.indices.filter { recorder.sent[$0].kind == .tuneCancel }
+        return try XCTUnwrap(indices.dropFirst(count - 1).first) + 1
+    }
+
+    private func patienceSleeps() -> Int { sleeper.requested.filter { $0 == ChatSendCoordinator.echoPatience }.count }
+
+    private struct PressedStop {
+        let center: ChatsCenter
+        let made: InboxTuneSession
+        let id: String
+        let stopping: Task<ChatEcho?, Never>
+        /// The echo waits asked for before it.
+        let sleeps: Int
+    }
+
+    /// Takes a message, shows it as the one whose reply is prepared, and presses Stop.
+    private func stopPressed() async throws -> PressedStop {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, preparing(id))
+        let sleeps = patienceSleeps()
+        return PressedStop(center: center, made: made, id: id, stopping: stop(made, id), sleeps: sleeps)
+    }
+
+    private func stop(_ session: InboxTuneSession, _ id: String) -> Task<ChatEcho?, Never> {
+        Task { try? await session.client.send(.cancel(conversationID: Self.chat, turnID: id)) }
+    }
+
+    private var couldNotStop: ChatEcho { .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend) }
+
+    func testStopWhileATakeBackIsOutStopsTheReply() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, preparing(id))
+        try takeBack(made)
+        try await cancelSent(1)
+        let stopping = stop(made, id)
+        try await cancelSent(2)
+        XCTAssertEqual(try cancels.map(\.waiting), [true, nil], "a plain cancel goes beside the Take back")
+        try answerCancel(center, already: false)
+        let echo = try await finished(stopping)
+        XCTAssertEqual(echo, .applied(.none))
+        XCTAssertEqual(made.composer.draft, "", "the plain cancel's answer gives no text back")
+        center.receiveApplied(applied(try cancelIndex(1), .tuneCancel, ["already": .bool(false)]))
+        try await pollBounded({ made.composer.draft == Self.later }, "back")
+        publish(center, busy([]))
+        XCTAssertEqual(made.composer.draft, Self.later, "once")
+        XCTAssertEqual(try cancels.count, 2)
+    }
+
+    /// The plain cancel of such a Stop fails: the owner is told, and the Take back goes on.
+    func testAStopBesideATakeBackThatIsRefusedIsSaid() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, preparing(id))
+        try takeBack(made)
+        try await cancelSent(1)
+        let stopping = stop(made, id)
+        try await cancelSent(2)
+        refuse(center, try cancelIndex(2), .writeFailed, "Couldn't save that. Try again.")
+        let echo = try await finished(stopping)
+        XCTAssertEqual(echo, .refused(code: ActionReason.writeFailed.rawValue, message: "Couldn't save that. Try again."))
+        XCTAssertEqual(try center.copy.takenRows().map(\.state), [.takingBack])
+    }
+
+    func testAStopWhoseFirstAnswerIsLostIsSaidAndTheTextComesOnce() async throws {
+        let pressed = try await stopPressed()
+        let (center, made, id, stopping) = (pressed.center, pressed.made, pressed.id, pressed.stopping)
+        try await cancelSent(1)
+        try await patienceRanOut(pressed.sleeps + 1)
+        let echo = try await finished(stopping)
+        XCTAssertEqual(echo, couldNotStop)
+        XCTAssertEqual(made.composer.draft, "")
+        XCTAssertEqual(try center.copy.takenRows().map(\.state), [.takingBack])
+        publish(center, busy([entry(id)]))
+        try await cancelSent(2)
+        XCTAssertEqual(try cancels.last?.waiting, true)
+        try answerCancel(center, already: false)
+        try await pollBounded({ made.composer.draft == Self.later }, "back")
+        publish(center, busy([]))
+        XCTAssertEqual(made.composer.draft, Self.later, "once")
+        XCTAssertEqual(try cancels.count, 2)
+    }
+
+    func testARefusedStopLeavesTheMessageWaiting() async throws {
+        let pressed = try await stopPressed()
+        let (center, made, id, stopping) = (pressed.center, pressed.made, pressed.id, pressed.stopping)
+        try await cancelSent(1)
+        refuse(center, try sentIndex(.tuneCancel), .writeFailed, "Couldn't save that. Try again.")
+        let echo = try await finished(stopping)
+        XCTAssertEqual(echo, .refused(code: ActionReason.writeFailed.rawValue, message: "Couldn't save that. Try again."))
+        XCTAssertEqual(try center.copy.takenRows().map(\.state), [.waiting])
+        XCTAssertEqual(try center.copy.takenRows().map(\.askedByOwner), [false])
+        publish(center, busy([entry(id)]))
+        XCTAssertEqual(made.composer.draft, "")
+        XCTAssertEqual(try cancels.count, 1, "not asked again by itself")
+    }
+
+    /// The reply is stopped or the message deleted; only the second answer says which.
+    func testAStopWhoseSecondAnswerIsLostReturnsTheTextOnce() async throws {
+        let pressed = try await stopPressed()
+        let (center, made, stopping) = (pressed.center, pressed.made, pressed.stopping)
+        try await cancelSent(1)
+        try answerCancel(center, already: false)
+        try await cancelSent(2)
+        try await patienceRanOut(pressed.sleeps + 2)
+        let echo = try await finished(stopping)
+        XCTAssertEqual(echo, couldNotStop)
+        XCTAssertEqual(made.composer.draft, "")
+        publish(center, busy([]))
+        try await cancelSent(3)
+        XCTAssertEqual(try cancels.last?.waiting, true)
+        try answerCancel(center, already: false)
+        try await pollBounded({ made.composer.draft == Self.later }, "back")
+        publish(center, busy([]))
+        XCTAssertEqual(made.composer.draft, Self.later, "once")
+        XCTAssertEqual(try cancels.count, 3)
+    }
+
+    /// The app is killed between the two requests: the kept row asks where the message is.
+    func testARelaunchBetweenTheTwoRequestsReturnsTheTextOnce() async throws {
+        let center = try await stopPressed().center
+        try await cancelSent(1)
+        try answerCancel(center, already: false)
+        try await cancelSent(2)
+
+        let next = nextRun(center.copy)
+        publish(next, busy([]))
+        try await cancelSent(3)
+        XCTAssertEqual(try cancels.last?.waiting, true)
+        try answerCancel(next, already: false)
+        try await pollBounded({ next.drafts.draft(Self.chat).followUp.text == Self.later }, "back")
+        publish(next, busy([]))
+        XCTAssertEqual(next.drafts.draft(Self.chat).followUp.text, Self.later, "once")
+        XCTAssertEqual(try cancels.count, 3)
+    }
+
+    /// Takes a message, presses Take back and then Stop, so both `tune_cancel`s are out.
+    private func takeBackThenStop() async throws -> PressedStop {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, preparing(id))
+        let before = patienceSleeps()
+        try takeBack(made)
+        try await cancelSent(1)
+        // The Take back's echo wait is parked, so the count below is the Stop's own.
+        try await pollBounded({ self.patienceSleeps() > before }, "the Take back waits")
+        let sleeps = patienceSleeps()
+        let stopping = stop(made, id)
+        try await cancelSent(2)
+        return PressedStop(center: center, made: made, id: id, stopping: stopping, sleeps: sleeps)
+    }
+
+    private func answer(_ count: Int, _ center: ChatsCenter, already: Bool = false) throws {
+        center.receiveApplied(applied(try cancelIndex(count), .tuneCancel, ["already": .bool(already)]))
+    }
+
+    private func refuseTakeBack(_ center: ChatsCenter) throws {
+        refuse(center, try cancelIndex(1), .writeFailed, "Couldn't save that. Try again.")
+    }
+
+    /// The refused Take back is asked again: the plain cancel deleted the Mac's row.
+    private func assertAskedAgainAndReturned(_ pressed: PressedStop) async throws {
+        let (center, made) = (pressed.center, pressed.made)
+        try await cancelSent(3)
+        XCTAssertEqual(try cancels.last?.waiting, true)
+        try answer(3, center)
+        try await pollBounded({ made.composer.draft == Self.later }, "back")
+        publish(center, busy([]))
+        XCTAssertEqual(made.composer.draft, Self.later, "once")
+        XCTAssertNil(waiting(made).first)
+        XCTAssertEqual(try center.copy.takenRows().map(\.askedByOwner), [true], "the owner asked for it")
+        XCTAssertEqual(try cancels.count, 3)
+    }
+
+    func testAStopAnsweredBeforeTheTakeBacksRefusalStillReturnsTheText() async throws {
+        let pressed = try await takeBackThenStop()
+        try answer(2, pressed.center)
+        let echo = try await finished(pressed.stopping)
+        XCTAssertEqual(echo, .applied(.none))
+        try refuseTakeBack(pressed.center)
+        try await assertAskedAgainAndReturned(pressed)
+    }
+
+    func testAStopAnsweredAfterTheTakeBacksRefusalStillReturnsTheText() async throws {
+        let pressed = try await takeBackThenStop()
+        try refuseTakeBack(pressed.center)
+        try await pollBounded({ self.waiting(pressed.made).first?.action != nil }, "refused")
+        try answer(2, pressed.center)
+        let echo = try await finished(pressed.stopping)
+        XCTAssertEqual(echo, .applied(.none))
+        XCTAssertNil(pressed.made.notice, "the refusal's line is gone")
+        try await assertAskedAgainAndReturned(pressed)
+    }
+
+    /// Another message's line took the refusal's place while the Stop was out: it is not the Stop's to clear.
+    func testALateStopLeavesAnotherLineAlone() async throws {
+        let pressed = try await takeBackThenStop()
+        try refuseTakeBack(pressed.center)
+        try await pollBounded({ self.waiting(pressed.made).first?.action != nil }, "refused")
+        pressed.center.drafts.setNotice(busyLine, conversation: Self.chat)
+        try answer(2, pressed.center)
+        _ = try await finished(pressed.stopping)
+        XCTAssertEqual(pressed.made.notice, busyLine)
+        try await assertAskedAgainAndReturned(pressed)
+    }
+
+    /// Killed between the refusal and the Stop's answer: the kept row waits, is gone from the Mac's list, and is asked.
+    func testARelaunchBetweenARefusedTakeBackAndTheStopsAnswerReturnsTheText() async throws {
+        let pressed = try await takeBackThenStop()
+        try refuseTakeBack(pressed.center)
+        try await pollBounded({ self.waiting(pressed.made).first?.action != nil }, "refused")
+
+        let next = nextRun(pressed.center.copy)
+        publish(next, busy([]))
+        try await cancelSent(3)
+        try answer(3, next)
+        try await pollBounded({ next.drafts.draft(Self.chat).followUp.text == Self.later }, "back")
+    }
+
+    func testAStopAnsweredAfterTheTakeBackGivesNothingTwice() async throws {
+        let pressed = try await takeBackThenStop()
+        let (center, made) = (pressed.center, pressed.made)
+        try answer(1, center)
+        try await pollBounded({ made.composer.draft == Self.later }, "back")
+        try answer(2, center)
+        let echo = try await finished(pressed.stopping)
+        XCTAssertEqual(echo, .applied(.none))
+        publish(center, busy([]))
+        XCTAssertEqual(made.composer.draft, Self.later, "once")
+        XCTAssertEqual(try cancels.count, 2)
+    }
+
+    /// The host closed before either answer: the Stop says so and the Take back is asked again.
+    func testALostStopBesideATakeBackIsSaid() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, preparing(id))
+        let before = patienceSleeps()
+        // Called here, not pressed, so its end can be waited for: it is asked again only once it is over.
+        let taking = Task { await center.taken.takeBack(id, conversation: Self.chat, stops: false) }
+        try await cancelSent(1)
+        try await pollBounded({ self.patienceSleeps() > before }, "the Take back waits")
+        let sleeps = patienceSleeps()
+        let stopping = stop(made, id)
+        try await cancelSent(2)
+        try await patienceRanOut(sleeps + 1)
+        let echo = try await finished(stopping)
+        XCTAssertEqual(echo, couldNotStop)
+        let end = try await finished(taking)
+        XCTAssertEqual(end, .unanswered)
+        XCTAssertEqual(made.composer.draft, "")
+        XCTAssertEqual(try center.copy.takenRows().map(\.state), [.takingBack])
+        publish(center, busy([]))
+        try await cancelSent(3)
+        XCTAssertEqual(try cancels.last?.waiting, true)
+        try answer(3, center)
+        try await pollBounded({ made.composer.draft == Self.later }, "back")
+        publish(center, busy([]))
+        XCTAssertEqual(made.composer.draft, Self.later, "once")
     }
 
     func testATakeBackTheMacDoesNotFindReturnsTheText() async throws {

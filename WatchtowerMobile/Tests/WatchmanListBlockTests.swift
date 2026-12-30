@@ -259,11 +259,11 @@ final class WatchmanListBlockTests: XCTestCase {
 
     func testThePanelsBar() {
         let bar = WatchmanTasksBarModel(progress(items: true))
-        XCTAssertEqual(bar.parts.map(\.text), ["1 merged", "2 coding"])
-        XCTAssertEqual(bar.parts.map(\.tone), [.green, .purple])
-        XCTAssertEqual(bar.rest, 1)
+        XCTAssertEqual(bar.parts.map(\.text), ["1 merged", "2 coding", "1 blocked"])
+        XCTAssertEqual(bar.parts.map(\.tone), [.green, .purple, .waitingForYou])
+        XCTAssertEqual(bar.rest, 0)
         XCTAssertEqual(bar.percent, "25%")
-        XCTAssertEqual(bar.spoken, "1 of 4 tasks merged, 2 coding")
+        XCTAssertEqual(bar.spoken, "1 of 4 tasks merged, 2 coding, 1 blocked")
         // The Mac's number: `WatchmanGoalProgress.percent`.
         XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 1, tasks: 6)).percent, "17%")
         // Rounded towards the truth: some are merged, not all.
@@ -293,6 +293,13 @@ final class WatchmanListBlockTests: XCTestCase {
         ]))
         XCTAssertEqual(bar.parts.map(\.text), ["1 merged", "1 in review", "1 coding", "1 planned"])
         XCTAssertEqual(bar.rest, 0)
+        // A blocked task has its word; merged wins over blocked, as on the rows.
+        let blocked = WatchmanTasksBarModel(WatchmanProgress(met: 0, total: 3, merged: 1, tasks: 2, items: [
+            .init(targetID: 1, title: "Format", stage: .merged, blocked: true),
+            .init(targetID: 2, title: "Menu", stage: .code, blocked: true)
+        ]))
+        XCTAssertEqual(blocked.parts.map(\.text), ["1 merged", "1 blocked"])
+        XCTAssertEqual(blocked.rest, 0)
     }
 
     /// The panel counts tasks: with none it says so, and a rewrite that holds the goal takes the line over a full bar.
@@ -305,7 +312,12 @@ final class WatchmanListBlockTests: XCTestCase {
         }
         let some = panel(progress(items: true))
         XCTAssertEqual(some.line, .tasks("1 of 4 tasks"))
-        XCTAssertEqual(some.spoken, "1 of 4 tasks merged, 2 coding, Export settings")
+        XCTAssertEqual(some.spoken, "1 of 4 tasks merged, 2 coding, 1 blocked, Export settings")
+        // The tower publishes a zero for a session without a goal too: the panel says nothing of its tasks.
+        let goalless = WatchmanStatusPanel(record: WatchmanSession(
+            sessionID: 10, targetID: 0, armed: true, since: nil, goal: nil, merging: .notSet,
+            progress: .init(met: 0, total: 0, merged: 0, tasks: 0)), session: nil) {}
+        XCTAssertNil(goalless.line)
         let none = panel(.init(met: 0, total: 3, merged: 0, tasks: 0))
         XCTAssertEqual(none.line, .noTasks("No tasks under the goal yet"))
         XCTAssertEqual(none.spoken, "No tasks under the goal yet, Export settings")
@@ -332,6 +344,38 @@ final class WatchmanListBlockTests: XCTestCase {
             XCTAssertTrue(WatchmanStatusPanel(record: record(armed: true), session: session) {}.spoken.contains(chip.text), kind)
         }
         XCTAssertFalse(WatchmanStatusPanel(record: record(armed: true), session: nil) {}.spoken.contains("Working"))
+    }
+
+    /// A session with no goal and no tasks has no line: under its chip stands Progress, and with no chip either there
+    /// is nothing to draw or tap.
+    func testAPanelWithNoLineKeepsProgressOrDrawsNothing() throws {
+        func panel(_ session: TerminalSessionState?, progress: WatchmanProgress?) -> WatchmanStatusPanel {
+            WatchmanStatusPanel(record: WatchmanSession(
+                sessionID: 10, targetID: 0, armed: true, since: nil, goal: nil, merging: .notSet, progress: progress),
+                session: session) {}
+        }
+        let session = try session(["state_kind": "working", "state_caption": "Working", "state_tone": "purple"])
+        let none = WatchmanProgress(met: 0, total: 0, merged: 0, tasks: 0)
+
+        let chipped = panel(session, progress: none)
+        XCTAssertTrue(chipped.isDrawn)
+        XCTAssertTrue(chipped.opensProgress)
+        XCTAssertTrue(chipped.linkUnderChip)
+        XCTAssertFalse(chipped.spoken.isEmpty)
+
+        let bare = panel(nil, progress: none)
+        XCTAssertFalse(bare.isDrawn)
+        XCTAssertFalse(bare.opensProgress)
+
+        let unpublished = panel(session, progress: nil)
+        XCTAssertTrue(unpublished.isDrawn)
+        XCTAssertFalse(unpublished.opensProgress)
+        XCTAssertFalse(unpublished.linkUnderChip)
+        XCTAssertFalse(panel(nil, progress: nil).isDrawn)
+
+        let goal = WatchmanStatusPanel(record: record(armed: true), session: nil) {}
+        XCTAssertTrue(goal.isDrawn)
+        XCTAssertFalse(goal.linkUnderChip, "its line carries Progress")
     }
 
     /// A working session's chip keeps what the list row keeps beside the plain word: open asks, "not watched".

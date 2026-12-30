@@ -33,6 +33,9 @@ final class FakeChatClient: ChatClient, @unchecked Sendable {
     /// (a test that fires the clock for a send's retry would end it instead); the bubble's own tests set the Mac's.
     var drawDelay: Duration = .zero
     var provisionalDrawDelay: Duration { drawDelay }
+    /// The client keys of the sends the screen gave up on (`turnGivenUp`).
+    private(set) var givenUp: [String] = []
+    @MainActor func turnGivenUp(clientKey: String) { givenUp.append(clientKey) }
 
     init() {
         (opStream, opContinuation) = AsyncStream.makeStream(of: ChatOperation.self)

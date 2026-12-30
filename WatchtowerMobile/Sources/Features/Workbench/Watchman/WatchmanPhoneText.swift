@@ -101,6 +101,8 @@ enum WatchmanPhoneText {
     static let chatHint = "Ask Watchman, correct it, or change the goal.\nIt answers the agent for you."
     static let goalReached = "Goal reached"
     static let stateWorking = "Working"
+    /// Not the Mac's "needs you": the payload does not say whether the owner is needed.
+    static let blocked = "blocked"
     static let waitingForYou = "Waiting for you"
     static let needsApproval = "Needs approval"
 
@@ -130,7 +132,7 @@ enum WatchmanPhoneText {
 
     static func stage(_ item: WatchmanProgress.Item) -> String {
         // Merged wins over blocked, as on the Mac.
-        if item.blocked, item.stage != .merged { return "waits" }
+        if item.blocked, item.stage != .merged { return blocked }
         switch item.stage {
         case .review: return WatchmanGoalProgress.Stage.review.word
         case .code: return WatchmanGoalProgress.Stage.coding.word
@@ -246,6 +248,8 @@ enum WatchmanPhoneText {
     static let filesOnly = "Files"
     /// On the session's screen, once, for a message that came back while its chat was closed.
     static let messageReturned = "Watchman did not get your waiting message. Its text is kept in his chat."
+    /// The same for files alone: there is no text to keep.
+    static let messageReturnedFiles = "Watchman did not get your waiting files. Attach them again in his chat."
 
     /// Over the field, for a message that came back: `reason` is the Mac's word for it.
     /// Only a reason it knows is shown: "couldn't start" says nothing more, and another text may be a raw error.

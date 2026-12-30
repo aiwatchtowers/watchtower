@@ -127,7 +127,8 @@ enum WatchmanMark {
 
     static func symbol(_ item: WatchmanProgress.Item) -> (String, PhoneTone) {
         if item.stage == .merged { return ("checkmark.circle.fill", .green) }
-        if item.blocked || item.sessionID == 0 { return ("circle", .gray) }
+        if item.blocked { return ("circle", .waitingForYou) }
+        if item.sessionID == 0 { return ("circle", .gray) }
         if item.rounds.last?.sentBack == true { return ("xmark.circle.fill", .red) }
         return item.stage == .review ? ("circle.lefthalf.filled", .blue) : ("circle.fill", .purple)
     }
