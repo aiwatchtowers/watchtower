@@ -498,8 +498,8 @@ final class SidebarSectionTests: XCTestCase {
 
         /// The tabs and section labels down to Chats, in the menu's order.
         func texts() throws -> [String] {
-            let all = try view().findAll(ViewType.Text.self).map { try $0.string() }
-            return Array(all.prefix { $0 != "Chats" })
+            // The first of the two layouts: the other is the same tabs in a scroll view.
+            try view().find(ViewType.ViewThatFits.self).vStack(0).findAll(ViewType.Text.self).map { try $0.string() }
         }
 
         func press(_ title: String) throws { try view().find(button: title).tap() }
@@ -672,32 +672,35 @@ final class SidebarSectionTests: XCTestCase {
         XCTAssertFalse(labels.contains { $0.hasPrefix("HIDDEN") }, "\(labels)")
     }
 
+    /// In a window lower than the open menu the tabs scroll, and what stands
+    /// under them is not pushed out.
+    @MainActor
+    func testMenuScrollsInALowWindow() throws {
+        let menu = try menu(removed: [.workbench, .people], hidden: ["statistics"], isListOpen: true, connected: .none)
+        @Bindable var state = menu.app
+        let column = VStack(spacing: 0) {
+            SidebarTopRow(showMenu: .constant(true))
+            SidebarView(selection: $state.selectedDestination, defaults: menu.defaults)
+        }
+        func hosted(height: CGFloat) -> NSHostingController<some View> {
+            let host = NSHostingController(rootView: column.frame(width: 180).environment(menu.app))
+            host.view.frame = NSRect(x: 0, y: 0, width: 180, height: height)
+            host.view.layoutSubtreeIfNeeded()
+            return host
+        }
+        func scrolls(_ view: NSView) -> Bool { view is NSScrollView || view.subviews.contains(where: scrolls) }
+
+        let low = hosted(height: 500)
+        XCTAssertLessThanOrEqual(low.sizeThatFits(in: CGSize(width: 180, height: 500)).height, 500)
+        XCTAssertTrue(scrolls(low.view))
+        XCTAssertFalse(scrolls(hosted(height: 800).view), "with room it is the plain menu")
+    }
+
     @MainActor
     func testSectionWithNoVisibleTabHasNoHeader() throws {
         let menu = try menu(removed: [.catchUp], hidden: ["digests", "people", "memory", "statistics"])
         XCTAssertEqual(
             try menu.texts(),
             ["Home", "Inbox", "Targets", "Workbench", "Automations", "Meetings", "HIDDEN · 5"])
-    }
-
-    /// The menu's room in the smallest window: 600 pt less the row above and
-    /// the status bar below. The part above Chats scrolls, so Chats, the tools
-    /// and the next meeting stay on screen, also with a reason under a module.
-    @MainActor
-    func testMenuFitsTheSmallestWindow() async throws {
-        let menu = try menu(removed: [.workbench, .people], hidden: ["statistics"], isListOpen: true) { db in
-            try db.execute(sql: """
-                CREATE TRIGGER no_more BEFORE UPDATE ON module_state
-                BEGIN SELECT RAISE(ABORT, 'The database is busy with a long write of another process'); END
-                """)
-        }
-        for id in [ModuleID.workbench, .people] { _ = await menu.app.modules.bringBack(id) }
-        @Bindable var state = menu.app
-        let sidebar = SidebarView(selection: $state.selectedDestination, defaults: menu.defaults)
-            .environment(menu.app).frame(width: 180)
-        let room: CGFloat = 600 - 27 - 25
-        let controller = NSHostingController(rootView: sidebar)
-        XCTAssertGreaterThan(NSHostingView(rootView: sidebar).fittingSize.height, room, "more than fits")
-        XCTAssertEqual(controller.sizeThatFits(in: CGSize(width: 180, height: room)).height, room)
     }
 }

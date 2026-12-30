@@ -328,7 +328,7 @@ final class ModuleSurfacesTests: XCTestCase {
         try section.inspect().find(button: "Bring Back").tap()
         await untilObserved { modules.errors[.watchman] != nil }
         let reason = try XCTUnwrap(modules.errors[.watchman])
-        XCTAssertTrue(reason.contains("disk is full"), reason)
+        XCTAssertEqual(reason, "disk is full", "no SQL in it")
         XCTAssertEqual(try section.inspect().findAll(ViewType.Text.self).filter { try $0.string() == reason }.count, 1)
         XCTAssertTrue(modules.isRemoved(.watchman))
     }
@@ -364,7 +364,8 @@ final class ModuleSurfacesTests: XCTestCase {
     }
 
     private func places(_ app: AppState) throws -> [ModuleID: Places] {
-        let labels = try texts(menu(app)).prefix { $0 != "Chats" }
+        // The first of the menu's two layouts: the other is the same tabs in a scroll view.
+        let labels = try texts(menu(app).find(ViewType.ViewThatFits.self).vStack(0))
         let shown = labels.prefix { !$0.hasPrefix("HIDDEN") }
         let icons = try menu(app, folded: true).findAll(ViewType.Image.self).map { try $0.actualImage().name() }
         let settings = try? texts(RemovedModulesSection(modules: app.modules).inspect())

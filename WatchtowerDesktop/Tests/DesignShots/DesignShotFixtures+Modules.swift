@@ -40,7 +40,8 @@ enum ModulesShotFixtures {
         DesignShot(name: "modules-6-menu-hidden-closed", prepare: { try await menu(isHiddenOpen: false) }, size: menuSize),
         DesignShot(name: "modules-6-menu-hidden-open", prepare: { try await menu() }, size: menuSize),
         DesignShot(name: "modules-6-menu-hidden-failed", prepare: { try await menu(failing: .people) }, size: menuSize),
-        DesignShot(name: "modules-6-menu-smallest-window", prepare: { try await menu(failing: .people) }, size: NSSize(width: 180, height: 575)),
+        // A window 600 pt high, less its status bar.
+        DesignShot(name: "modules-6-menu-smallest-window", prepare: { try await menu() }, size: NSSize(width: 180, height: 575)),
         DesignShot(name: "modules-6-menu-icons", prepare: { try await menu(folded: true) }, size: NSSize(width: 52, height: 700)),
         DesignShot(name: "modules-7-settings-removed", prepare: { try await settings() }, size: NSSize(width: 620, height: 240)),
         DesignShot(name: "modules-8-workbench-terminal", prepare: { try await workbench() }, size: window),

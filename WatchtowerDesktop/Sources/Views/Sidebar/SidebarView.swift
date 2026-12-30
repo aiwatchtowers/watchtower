@@ -136,23 +136,17 @@ struct SidebarView: View {
 
     private var menuBody: some View {
         VStack(alignment: .leading, spacing: 2) {
-            FitsContentLayout {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Spacing.tight) {
-                        ForEach(SidebarDestination.rootItems.filter(isShown)) { item in
-                            sidebarButton(item)
-                        }
-
-                        ForEach(SidebarSection.ordered.filter { !visibleItems(in: $0).isEmpty }) { section in
-                            sectionView(section)
-                        }
-
-                        hiddenListView
-                    }
-                }
-                .scrollBounceBehavior(.basedOnSize)
+            // Scrolls only in a window too low for it, so Chats and the tools
+            // below stay in reach. The priority is over the Spacer, which
+            // would else take half of the free height.
+            ViewThatFits(in: .vertical) {
+                menuTabs
+                // A cut between two rows looks like the end of the list: the
+                // line and the flashed scroller say that there is more.
+                ScrollView { menuTabs }
+                    .scrollIndicatorsFlash(onAppear: true)
+                    .overlay(alignment: .bottom) { Divider() }
             }
-            // Before the Spacer below: it scrolls only when there is no room left.
             .layoutPriority(1)
 
             ForEach(SidebarDestination.mainTrailingItems.filter(isShown)) { item in
@@ -200,6 +194,20 @@ struct SidebarView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+
+    private var menuTabs: some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            ForEach(SidebarDestination.rootItems.filter(isShown)) { item in
+                sidebarButton(item)
+            }
+
+            ForEach(SidebarSection.ordered.filter { !visibleItems(in: $0).isEmpty }) { section in
+                sectionView(section)
+            }
+
+            hiddenListView
         }
     }
 
@@ -720,19 +728,6 @@ struct SidebarView: View {
             .buttonStyle(.plain)
             .help("Update Available")
         }
-    }
-}
-
-/// As tall as the content of its one scroll view, or as the room there is:
-/// then it scrolls.
-private struct FitsContentLayout: Layout {
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
-        let content = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
-        return CGSize(width: content.width, height: min(content.height, proposal.height ?? content.height))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
