@@ -276,8 +276,8 @@ func (db *DB) WatchmanInterviewed(ctx context.Context, targetID int64, limit int
 	return out, nil
 }
 
-// firstGoalLine is when session's first line of goal queued since since was
-// delivered; zero when none was.
+// firstGoalLine is when the first line of goal to session, of those queued at
+// since or later, was delivered; zero when none was.
 func firstGoalLine(ctx context.Context, tx *sql.Tx, goal, session int64, since time.Time) (time.Time, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT created_at, delivered_at FROM session_messages
 		WHERE to_session_id = ? AND goal_target_id = ? AND state = 'delivered' AND delivered_at IS NOT NULL ORDER BY id`, session, goal)
