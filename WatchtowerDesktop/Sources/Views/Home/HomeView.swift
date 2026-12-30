@@ -128,6 +128,8 @@ struct HomeContent: View {
     /// rows: no card.
     let modules: HomeModuleRows?
     let moduleStore: ModuleStateStore?
+    /// The card opens unfolded; the owner's own press is the card's state.
+    let unfoldsModules: Bool
     /// Watchman's own block; without it Watchman may have a row in the card.
     let showsWatchman: Bool
     /// The one-time recovery phrase card (spec §8.1, O7 (b)), above the
@@ -173,8 +175,10 @@ struct HomeContent: View {
         recoveryCard: RecoveryPhraseHomeCard? = nil,
         onCreateRecoveryPhrase: @escaping () -> Void = {},
         onRecoveryNotNow: @escaping () -> Void = {},
-        showsLearnAll: Bool = false
+        showsLearnAll: Bool = false,
+        unfoldsModules: Bool = false
     ) {
+        self.unfoldsModules = unfoldsModules
         self.modules = modules
         self.moduleStore = moduleStore
         self.showsWatchman = showsWatchman
@@ -289,7 +293,7 @@ struct HomeContent: View {
                         .homeGridSlot(.workbench)
                 }
                 if let modules, let moduleStore {
-                    HomeModulesCard(rows: modules, store: moduleStore) { onLink(.connect(.anySource)) }
+                    HomeModulesCard(rows: modules, store: moduleStore, isUnfolded: unfoldsModules) { onLink(.connect(.anySource)) }
                         .homeGridSlot(.modules)
                 }
                 if let learn, !learn.home.isEmpty {
