@@ -1,8 +1,6 @@
 package db
 
 import (
-	"context"
-	"database/sql"
 	"testing"
 	"time"
 
@@ -10,160 +8,68 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Migration 00281 (#3950): targets.blocked_by_plan, the mark of a hold that
-// comes from a plan's "Depends on" line.
-
-func planFlag(t *testing.T, d *DB, id int64) (by bool) {
-	t.Helper()
-	require.NoError(t, d.QueryRow(`SELECT blocked_by_plan FROM targets WHERE id = ?`, id).Scan(&by))
-	return by
-}
-
-func TestMigration281_StatusChangeClearsTheFlag(t *testing.T) {
-	d := openTestDB(t)
-	id := SeedTestWorkbenchTarget(t, d, newTestWorkbench(t, d), sql.NullInt64{}, "importer")
-	setTargetStatusRaw(t, d, id, "blocked")
-	storeBlock(t, d, id)
-	tcExec(t, d.DB, `UPDATE targets SET blocked_by_plan = 1 WHERE id = ?`, id)
-
-	setTargetStatusRaw(t, d, id, "blocked")
-	assert.True(t, planFlag(t, d, id), "the same status written again keeps the hold")
-	setTargetStatusRaw(t, d, id, "todo")
-	assert.False(t, planFlag(t, d, id))
-	assert.Empty(t, setBlockColumns(t, d.DB, id))
-
-	tcExec(t, d.DB, `UPDATE targets SET blocked_by_plan = 1 WHERE id = ?`, id)
-	setTargetStatusRaw(t, d, id, "in_progress")
-	assert.False(t, planFlag(t, d, id), "a flag alone goes too")
-}
-
-func TestMigration281_OldRowsKeepAndDownRestoresTheTrigger(t *testing.T) {
-	raw := openRawDBAtVersion(t, 277)
+// A goal that exists at the update had its chat already: its start turn counts
+// as done and its tasks as asked about, so no old goal is rewritten by itself.
+// The rebuild keeps every row, the criteria that reference it included.
+func TestMigration280_FillsEveryExistingRow(t *testing.T) {
+	t.Parallel()
+	raw := openRawDBAtVersion(t, 280)
 	tcExec(t, raw, `INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`)
-	tcExec(t, raw, `INSERT INTO targets (id, text, level, custom_label, period_start, period_end, source_type, project_id, status)
-		VALUES (1, 'importer', 'custom', 'project', '2026-12-25', '2026-12-25', 'chat', 1, 'blocked')`)
-	tcExec(t, raw, `UPDATE targets SET blocked_who = 'owner', blocked_step = 'Sign in' WHERE id = 1`)
+	tcExec(t, raw, `INSERT INTO targets (id, text, project_id, period_start, period_end) VALUES
+		(11, 'a', 1, '2026-12-10', '2026-12-10'), (12, 'b', 1, '2026-12-10', '2026-12-10')`)
+	tcExec(t, raw, `INSERT INTO watchman_goals (target_id, goal, revision, updated_at, updated_by, checkin_due_at, checkin_digest) VALUES
+		(11, 'ship it', 3, '2026-12-10T09:00:00Z', 'owner_ui', '2026-12-10T10:00:00Z', 'abc'),
+		(12, 'fix it', 1, '2026-12-10T09:00:00Z', 'orchestrator', NULL, '')`)
+	tcExec(t, raw, `INSERT INTO watchman_criteria (id, target_id, pos, text) VALUES (1, 11, 0, 'tests pass'), (2, 12, 0, 'merged')`)
+	tcExec(t, raw, `INSERT INTO watchman_criterion_events (id, target_id, criterion_id, at, verdict, by) VALUES
+		(7, 11, 1, '2026-12-10T09:00:00Z', 'open', 'owner_edit')`)
 
-	require.NoError(t, gooseUpTo(raw, "migrations", 281))
-	var by int
-	require.NoError(t, raw.QueryRow(`SELECT blocked_by_plan FROM targets WHERE id = 1`).Scan(&by))
-	assert.Zero(t, by)
-	assert.Equal(t, []string{"blocked_who", "blocked_step"}, setBlockColumns(t, raw, 1))
-
-	require.NoError(t, gooseDownTo(raw, "migrations", 277))
-	assert.False(t, columnNames(t, raw, "targets")["blocked_by_plan"])
-	assert.False(t, columnNames(t, raw, "targets")["blocked_plan_line"])
-	assert.Equal(t, []string{"blocked_who", "blocked_step"}, setBlockColumns(t, raw, 1))
-	tcExec(t, raw, `UPDATE targets SET status = 'todo' WHERE id = 1`)
-	assert.Empty(t, setBlockColumns(t, raw, 1), "the trigger of 00259 is back")
-	require.NoError(t, gooseUpTo(raw, "migrations", 281))
-}
-
-// The line of a plan's hold outlives it only when the owner ended the hold: it
-// is the mark that he released the task from that line. The end he makes of a
-// block that is not the plan's leaves the mark with no line yet.
-func TestMigration281_TheLineStaysOnlyAfterTheOwnersRelease(t *testing.T) {
-	const line = "plan.md#5: 2"
-	d := openTestDB(t)
-	wb := newTestWorkbench(t, d)
-	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
-	held := func(t *testing.T) int64 {
+	count := func(q string) int {
 		t.Helper()
-		id := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "importer")
-		setTargetStatusRaw(t, d, id, "blocked")
-		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
-			return d.SetTargetPlanHoldTx(tx, id, line, &TargetBlock{Who: "task", On: 7, Step: "Finish Task 2", At: &now})
-		}))
-		return id
+		var n int
+		require.NoError(t, raw.QueryRow(q).Scan(&n))
+		return n
 	}
-	move := func(t *testing.T, id int64, status string, actor any) {
-		t.Helper()
-		tcExec(t, d.DB, `UPDATE targets SET status = ?, status_actor = ? WHERE id = ?`, status, actor, id)
-	}
-	lineOf := func(t *testing.T, id int64) (l string) {
-		t.Helper()
-		require.NoError(t, d.QueryRow(`SELECT blocked_plan_line FROM targets WHERE id = ?`, id).Scan(&l))
-		return l
-	}
-	for _, owner := range []any{"owner", nil} {
-		id := held(t)
-		move(t, id, "todo", owner)
-		assert.Equal(t, line, lineOf(t, id), "the owner's move, actor %v", owner)
-		assert.False(t, planFlag(t, d, id))
-		move(t, id, "blocked", "agent")
-		move(t, id, "todo", "agent")
-		assert.Equal(t, line, lineOf(t, id), "an agent's own block changes nothing about the release")
-		move(t, id, "blocked", owner)
-		assert.Equal(t, line, lineOf(t, id), "his own block changes nothing about it either, actor %v", owner)
-		move(t, id, "todo", owner)
-		assert.Equal(t, PlanReleased, lineOf(t, id), "he took away a block that was not the plan's, actor %v", owner)
-
-		id = held(t)
-		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
-			return d.SetTargetBlockTx(tx, id, &TargetBlock{Who: "outside", Step: "Merge", At: &now})
-		}))
-		assert.Empty(t, lineOf(t, id), "another took the hold over")
-		move(t, id, "todo", owner)
-		assert.Equal(t, PlanReleased, lineOf(t, id), "actor %v", owner)
-
-		id = held(t)
-		move(t, id, "snoozed", owner)
-		assert.Empty(t, lineOf(t, id), "a snooze is no release, actor %v", owner)
-		move(t, id, "blocked", "agent")
-		move(t, id, "snoozed", owner)
-		assert.Empty(t, lineOf(t, id), "of another's block neither, actor %v", owner)
-
-		tcExec(t, d.DB, `UPDATE targets SET intent = 'plan.md — Task 5' WHERE id = ?`, id)
-		move(t, id, "blocked", "agent")
-		move(t, id, "todo", owner)
-		assert.Equal(t, PlanReleased+"plan.md — Task 5", lineOf(t, id), "actor %v", owner)
-		move(t, id, "blocked", "agent")
-		move(t, id, "snoozed", owner)
-		assert.Equal(t, PlanReleased+"plan.md — Task 5", lineOf(t, id), "an earlier release stays, actor %v", owner)
-	}
-	for _, actor := range []string{"system", "agent"} {
-		id := held(t)
-		move(t, id, "todo", actor)
-		assert.Empty(t, lineOf(t, id), "%s ended the hold", actor)
-	}
-}
-
-// TestTargetBlock_OnlyThePlanHoldSetsTheFlag: every other write of the block
-// takes the hold over, a new reason alone included.
-func TestTargetBlock_OnlyThePlanHoldSetsTheFlag(t *testing.T) {
-	d := openTestDB(t)
-	id := SeedTestWorkbenchTarget(t, d, newTestWorkbench(t, d), sql.NullInt64{}, "importer")
-	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
-	step := &TargetBlock{Who: "task", On: 7, Step: "Finish Task 2", Why: "The plan says so", At: &now}
-	hold := func() {
-		t.Helper()
-		require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.SetTargetPlanHoldTx(tx, id, "plan.md#5: 2", step) }))
-		require.True(t, planFlag(t, d, id))
-	}
-	for name, write := range map[string]func(tx *sql.Tx) error{
-		"another block": func(tx *sql.Tx) error { return d.SetTargetBlockTx(tx, id, step) },
-		"no block":      func(tx *sql.Tx) error { return d.SetTargetBlockTx(tx, id, nil) },
-		"a new reason":  func(tx *sql.Tx) error { return d.SetTargetBlockWhyTx(tx, id, "Mine") },
-	} {
-		hold()
-		require.NoError(t, d.WithTx(write), name)
-		assert.False(t, planFlag(t, d, id), name)
-	}
-}
-
-// TestTargetBlock_HeldLeavesLeaveOutPlanHolds: the pass over the holds agents
-// and the owner set does not see the plan's.
-func TestTargetBlock_HeldLeavesLeaveOutPlanHolds(t *testing.T) {
-	d := openTestDB(t)
-	wb := newTestWorkbench(t, d)
-	plan, agent := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "plan"), SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "agent")
-	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
-		if err := d.SetTargetPlanHoldTx(tx, plan, "plan.md#5: 2", &TargetBlock{Who: "task", On: agent, Step: "s", Why: "w"}); err != nil {
-			return err
-		}
-		return d.SetTargetBlockTx(tx, agent, &TargetBlock{Who: "outside", Step: "s", Why: "w"})
-	}))
-	ids, err := d.HeldLeavesAfter(context.Background(), 0, 10)
+	before := time.Now().UTC().Truncate(time.Second)
+	applyNextMigration(t, raw)
+	rows, err := raw.Query(`SELECT start_done_at, start_tasks_state FROM watchman_goals`)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{agent}, ids)
+	defer rows.Close()
+	filled := 0
+	for rows.Next() {
+		var at, state string
+		require.NoError(t, rows.Scan(&at, &state))
+		done, err := time.Parse(time.RFC3339, at)
+		require.NoError(t, err)
+		assert.False(t, done.Before(before))
+		assert.Equal(t, "closed", state)
+		filled++
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	assert.Equal(t, 2, filled)
+	assert.Equal(t, 2, count(`SELECT COUNT(*) FROM watchman_goals WHERE start_wrote_at = ''`), "no start turn wrote them")
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = 11 AND goal = 'ship it' AND revision = 3
+		AND updated_by = 'owner_ui' AND checkin_due_at = '2026-12-10T10:00:00Z' AND checkin_digest = 'abc'`))
+	assert.Equal(t, 2, count(`SELECT COUNT(*) FROM watchman_criteria`), "the rebuild cascades into nothing")
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_criterion_events WHERE id = 7 AND by = 'owner_edit'`))
+	assert.Zero(t, count(`SELECT COUNT(*) FROM pragma_foreign_key_check`))
+
+	// A goal written after the update has its start turn ahead, and the start
+	// turn has a name of its own.
+	tcExec(t, raw, `INSERT INTO targets (id, text, project_id, period_start, period_end) VALUES (13, 'c', 1, '2026-12-10', '2026-12-10')`)
+	tcExec(t, raw, `INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (13, 'new', '2026-12-10T09:00:00Z', 'watchman_start')`)
+	tcExec(t, raw, `INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, by) VALUES (13, 3, '2026-12-10T09:00:00Z', 'open', 'watchman_start')`)
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = 13 AND start_done_at = '' AND start_wrote_at = '' AND start_tasks_state = ''`))
+	_, err = raw.Exec(`UPDATE watchman_goals SET start_tasks_state = 'other' WHERE target_id = 13`)
+	require.Error(t, err)
+	tcExec(t, raw, `DELETE FROM targets WHERE id = 12`)
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_criteria`), "a criterion still goes with its goal")
+
+	require.NoError(t, gooseDown(raw, "migrations"))
+	assert.Zero(t, count(`SELECT COUNT(*) FROM pragma_table_info('watchman_goals') WHERE name LIKE 'start_%'`))
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_goals WHERE target_id = 13 AND updated_by = 'orchestrator'`))
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_criterion_events WHERE target_id = 13 AND by = 'judge'`), "never the owner's")
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM watchman_criteria`))
+	assert.Zero(t, count(`SELECT COUNT(*) FROM pragma_foreign_key_check`))
 }

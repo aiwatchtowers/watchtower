@@ -13,7 +13,7 @@ import (
 )
 
 // Values of terminal_sessions.target_inherited: where the session's target
-// comes from (00286). Any other row holds 0, never bound by inheritance.
+// comes from (00287). Any other row holds 0, never bound by inheritance.
 const (
 	// targetInherited: start_session without a target, or BindArmedChildren,
 	// gave the session its parent's target.

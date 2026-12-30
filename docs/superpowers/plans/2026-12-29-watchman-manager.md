@@ -19,7 +19,7 @@ Umbrella branch: `feature/watchman-manager`. Each lane works in its own worktree
 - Only the guard tests in the spec's table "Fail and are rewritten" change, and only to the assertions that table names. Every other guard test stays as it is; if one fails, stop and tell the controller.
 - `checkin_every` values: `off | 15m | 30m | 1h | 2h | 3h | 4h | 6h`, default `30m`. `parallel_sessions` values: `1`–`6`, unset reads `3`. `MaxStartsPerDay` = 30. Check-in budget: 10 acting calls. Page size of `session_file`: 400 lines. Caps: 30 commit subjects, 100 files, 20 review comments, 20 claims, 50 leaves in "Under control", 2000 runes per draft source. Limits: `git` 10 s, `gh` 15 s. The `merge:` claim is released after 10 min without a live run.
 - Exact refusal texts: "this goal's target is in no workbench"; "the session's folder is gone"; "not handed to Watchman; report it"; "budget of this check-in is spent"; "already done in this check-in". Exact chat lines: "**Under control** · N tasks", "and K more on the board", "**No tasks under the goal** · the session named none".
-- Migrations (SQL, plain `ADD COLUMN`/`CREATE TABLE`/`INSERT`/`UPDATE`, no table rebuild), numbers fixed here so lanes do not collide: **00277** Task 4, **00278** Task 16, **00279** Task 9, **00280** Task 14, **00281** Task 21. A task that adds a tool to `orchestrator.WriteTools` seeds that tool's `tool_trust` row in its own migration, so `TestOrchestratorTools_SeedEqualsWriteTools` is green on every task's commit. Each follows the `add-migration` skill: `schema.sql`, `TestAllTablesExist` for a new table, `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`. The controller regenerates the two generated files when two lanes that carry a migration are merged.
+- Migrations (SQL, plain `ADD COLUMN`/`CREATE TABLE`/`INSERT`/`UPDATE`, no table rebuild), numbers fixed here so lanes do not collide: **00278** Task 4, **00279** Task 16, **00280** Task 9, **00281** Task 14, **00282** Task 21. A task that adds a tool to `orchestrator.WriteTools` seeds that tool's `tool_trust` row in its own migration, so `TestOrchestratorTools_SeedEqualsWriteTools` is green on every task's commit. Each follows the `add-migration` skill: `schema.sql`, `TestAllTablesExist` for a new table, `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`. The controller regenerates the two generated files when two lanes that carry a migration are merged.
 - Write transactions stay short: no `git`, `gh`, model call or file read inside one.
 - No test waits on real time (fake clock or `testing/synctest`). A test that spawns a process (a stub `git`, `gh`, `claude`) reaps its process group in `t.Cleanup`. A package that makes git repositories calls `gittest.DisableBackgroundGit()` in `TestMain`.
 - Task scope checks only: `go test ./internal/<pkg>` of the touched packages, `make lint-diff`; Swift tasks `make test-swift FILTER=…`, `make kit-test FILTER=…`, `make mobile-test MOBILE_FILTER=…` (simulator OS 26.4), `make lint-swift`. The full gate is the controller's, once per lane before its merge. A failed command is not re-run without a change.
@@ -42,7 +42,7 @@ Umbrella branch: `feature/watchman-manager`. Each lane works in its own worktree
 | P8 | Plan helpers (`Ref`, `Block`, `Titles`, `DependsOn`) move to a new package `internal/plantask` | `watchmangoal` cannot import `watchmanact` |
 | P9 | `Binding.AskOnly` stays as a field; `Binding.CardOnly func(tool string) bool` is added beside it and the check-in sets only the second | `TestAskOnly_FilesCardDespiteExecuteTrust` stays unchanged |
 | P11 | A goal whose start turn has not run is never quiet: its check-in runs even on an equal digest | Otherwise a session that changes nothing after the hand-over is never interviewed |
-| P12 | Migration 00279 adds a second column, `watchman_goals.checkin_pr_seen` (the last PR line per session) | The digest must not change when `gh` fails; the last good values have to be stored somewhere |
+| P12 | Migration 00280 adds a second column, `watchman_goals.checkin_pr_seen` (the last PR line per session) | The digest must not change when `gh` fails; the last good values have to be stored somewhere |
 | P13 | The reminder to a silent session is sent by Go, not by the model: to the goal's armed sessions that have no parent (at most 3), once, outside the check-in budget. Its state is the column `watchman_goals.start_tasks_state` (`''`, `reminded`, `closed`) | It must happen exactly once and in a slot where no model runs |
 | P14 | The chat line of an automatic close reads "**Closed** · session #N after its merge" | The spec promises the line, not its text |
 | P10 | The base of a session's diff is the commit `terminal_sessions.worktree_base`, else `git merge-base HEAD <default branch>`; the base branch shown is the default branch | The session row stores no base branch name |
@@ -143,10 +143,10 @@ Lane B starts after lane A's Task 1 is merged. Task 14 also needs Tasks 10, 13 a
 
 ### Task 4: The bus — own cursor, own posts
 
-**Depends on:** Task 1. **Spec:** 1.4, D6. Migration **00277**. Review Focus 2.
+**Depends on:** Task 1. **Spec:** 1.4, D6. Migration **00278**. Review Focus 2.
 
 **Files:**
-- Create: `internal/db/migrations/00277_watchman_channels.sql`, `internal/agentbus/watchman.go`, `internal/agentbus/watchman_test.go`, `internal/orchestrator/tools_channels.go`, `internal/orchestrator/tools_channels_test.go`.
+- Create: `internal/db/migrations/00278_watchman_channels.sql`, `internal/agentbus/watchman.go`, `internal/agentbus/watchman_test.go`, `internal/orchestrator/tools_channels.go`, `internal/orchestrator/tools_channels_test.go`.
 - Modify: `internal/db/schema.sql`, `internal/db/db_test.go` (`TestAllTablesExist`), the schema golden and `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` (generated), `internal/agentbus/channels.go` (`ChannelPost`, `channelPosts`, `WrapPost`, `HintLine`), `internal/tools/workbench_channels.go:211-216`, `cmd/workbench_channel.go:167-180`, `internal/aoh/journal/tables.go` (class of the new table, as `channel_posts`), `internal/watchmangoal/compose.go` (`goalData`, `loadData`), `internal/orchestrator/tools.go` (`GoalTools`, `WriteTools`), `internal/orchestrator/access_test.go` (`TestOrchestratorTools_SeedEqualsWriteTools`), `cmd/narrow_surface_test.go` (the write-tool list gains `watchman_channel_post`).
 
 **Interfaces:**
@@ -238,10 +238,10 @@ Lane B starts after lane A's Task 1 is merged. Task 14 also needs Tasks 10, 13 a
 
 ### Task 9: Timer values, default, digest inputs
 
-**Depends on:** none. **Spec:** 2.3, D11, D12. Migration **00279**.
+**Depends on:** none. **Spec:** 2.3, D11, D12. Migration **00280**.
 
 **Files:**
-- Create: `internal/db/migrations/00279_watchman_checkin_30m.sql`, `cmd/watchman_checkin_digest.go`, `cmd/watchman_checkin_digest_test.go`.
+- Create: `internal/db/migrations/00280_watchman_checkin_30m.sql`, `cmd/watchman_checkin_digest.go`, `cmd/watchman_checkin_digest_test.go`.
 - Modify: `internal/db/watchman_project_settings.go:27,57`, `internal/db/watchman_checkin.go` (`watchmanCheckinIntervals`), `internal/db/watchman_checkin_test.go`, `cmd/watchman_settings.go` (help and validation lists), `internal/tower/api/watchman.go` (the doc of the value list), `internal/hub/slices/sources/watchman_session.go` (no field change; its test gains the values), `internal/db/schema.sql`, generated schema files.
 
 **Interfaces:**
@@ -322,10 +322,10 @@ Lane B starts after lane A's Task 1 is merged. Task 14 also needs Tasks 10, 13 a
 
 ### Task 14: The interview and the start turn
 
-**Depends on:** Tasks 7, 10, 13, 16. **Spec:** 3.2, D20, P6, P7, P11, P13. Migration **00280**. Review Focus 5.
+**Depends on:** Tasks 7, 10, 13, 16. **Spec:** 3.2, D20, P6, P7, P11, P13. Migration **00281**. Review Focus 5.
 
 **Files:**
-- Create: `internal/db/migrations/00280_watchman_start_turn.sql`, `internal/watchmangoal/start_turn.go`, `internal/watchmangoal/start_turn_test.go`.
+- Create: `internal/db/migrations/00281_watchman_start_turn.sql`, `internal/watchmangoal/start_turn.go`, `internal/watchmangoal/start_turn_test.go`.
 - Modify: `internal/watchmangoal/handover_note.go` (`HandedOverText`), `internal/watchmangoal/handover.go` (the new row's `start_done_at`), `internal/watchmangoal/goal.go` (`SetTx` rule for the start turn), `internal/watchmangoal/actions.go` (`goalSetTool`), `internal/watchmangoal/compose.go` (`ComposeCheckin`, `goalData.SessionReply`), `internal/orchestrator/access.go` (`Access.StartTurn`), `cmd/mcp.go`, `cmd/watchman_checkin.go` (`finishCheckin`), `internal/db/watchman_checkin.go`, `internal/watchmanact/stall.go:~236-250`, `internal/db/schema.sql`, generated schema files, the tests that pin `HandedOverText` (`handover_test.go`, `sessionfeed/parse_test.go`, `cmd/workbench_brief_watchman_test.go`).
 
 **Interfaces:**
@@ -364,10 +364,10 @@ Lane B starts after lane A's Task 1 is merged. Task 14 also needs Tasks 10, 13 a
 
 ### Task 16: Board writes scoped to the goal
 
-**Depends on:** Task 7. **Spec:** 3.4, D18. Migration **00278**.
+**Depends on:** Task 7. **Spec:** 3.4, D18. Migration **00279**.
 
 **Files:**
-- Create: `internal/db/migrations/00278_watchman_board_trust.sql` (seed rows `('create_targets'|'update_target', 'watchman', 'execute')` in `tool_trust`; Down deletes them).
+- Create: `internal/db/migrations/00279_watchman_board_trust.sql` (seed rows `('create_targets'|'update_target', 'watchman', 'execute')` in `tool_trust`; Down deletes them).
 - Modify: `internal/tools/workbench_targets.go` (`scopeTargetItems`, `applyTargetUpdate`), `internal/tools/workbenches.go` (`workbenchSurfaces` for the two tools), `internal/orchestrator/tools.go` (`WriteTools`), `cmd/narrow_surface_test.go` (the write-tool list gains the two names).
 - Test: `internal/tools/workbench_targets_watchman_test.go` (new).
 
@@ -453,10 +453,10 @@ Lane B starts after lane A's Task 1 is merged. Task 14 also needs Tasks 10, 13 a
 
 ### Task 21: Holds from the plan
 
-**Depends on:** Tasks 13, 18. **Spec:** 4.4, D15. Migration **00281**. Review Focus 3.
+**Depends on:** Tasks 13, 18. **Spec:** 4.4, D15. Migration **00282**. Review Focus 3.
 
 **Files:**
-- Create: `internal/db/migrations/00281_targets_blocked_by_plan.sql`, `internal/watchmanact/plan_holds.go`, `internal/watchmanact/plan_holds_test.go`.
+- Create: `internal/db/migrations/00282_targets_blocked_by_plan.sql`, `internal/watchmanact/plan_holds.go`, `internal/watchmanact/plan_holds_test.go`.
 - Modify: `internal/db/target_blocks.go` (`SetTargetBlockTx` and every clear write the flag), the writers listed in the spec's 4.4 (`internal/tools/workbench_blocked.go:258-283`, `internal/db/watchman_lines.go:119`, `internal/db/watchman_blocks.go:254`, `internal/watchmanact/lines.go:226`, the trigger `targets_clear_block`), `internal/watchmanact/blocks.go` (`CheckBlocks`), `internal/watchmangoal/handover.go` and `internal/tools/workbench_targets.go` (the two call sites, after their commit), `internal/db/schema.sql`, generated schema files.
 
 **Interfaces:**
@@ -521,7 +521,7 @@ Lane B starts after lane A's Task 1 is merged. Task 14 also needs Tasks 10, 13 a
 
 **Constraints added to the Global ones:**
 
-- Migrations: **00282** Task 26, **00283** Task 30, **00284** Task 33, **00285** Task 34; and, outside Part 5, **00287** Task 37 (00286 is taken). Plain `ADD COLUMN`/`CREATE TABLE`/`INSERT`, no rebuild (`merge_cap` carries its CHECK in the `ADD COLUMN`). Each mirrors `schema.sql`, adds new tables to `TestAllTablesExist` and regenerates the golden and the Swift test schema.
+- Migrations: **00283** Task 26, **00284** Task 30, **00285** Task 33, **00286** Task 34; and, outside Part 5, **00288** Task 37 (00287 is taken). Plain `ADD COLUMN`/`CREATE TABLE`/`INSERT`, no rebuild (`merge_cap` carries its CHECK in the `ADD COLUMN`). Each mirrors `schema.sql`, adds new tables to `TestAllTablesExist` and regenerates the golden and the Swift test schema.
 - Exact texts. Panel and phone: "The tasks are elsewhere"; "No tasks under the goal yet"; "N of M tasks"; "Done when · N of M"; "Waits for 8 · <title>"; "all tasks merged ›"; "Being checked now"; "Not shown yet: <reason>"; "rewrite ›"; "No test, review or task can show this. Watchman proposes a wording."; "All tasks merged · 1 criterion needs a rewrite"; "Watchman's line waits N min: <reason>"; "Watchman's line was not delivered: <reason>"; "Running tests · 2 h 10 min · Watchman asked you whether to restart"; "You: <decision>". Button: "Watchman · 7/10 tasks · 10 h", "Watchman · 10 h", "Watchman · goal reached". Merging menu: "As the project", "Watchman merges tasks, I merge into main", "I merge everything"; note "Your rule for this goal. The project allows more." Refusals: "Queued for #N, not delivered yet"; "#N is working (<tool>, N min), not stalled"; "The tasks exist under #N. Move that group first."; "only the owner widens it, in the panel"; the closed card "the call ended at HH:MM, nothing to restart".
 - Values: a long call is 2 h; `session_replies` limit 1–5, default 3, 2000 runes each; `last_reply` 300 runes; `lines` at most 10; `Elsewhere` at most 3; `watchman_criterion_tasks` at most 30 ids; a line shows in the panel when it waits 5 min or failed in the last 24 h.
 - **Hops.** A task that adds a progress field carries it through `watchmangoal.Progress`, `cmd/watchman_progress.go`, `internal/hub/slices/sources/watchman_progress.go`, `WatchtowerCore/Models/WatchmanProgress.swift` and `WatchtowerKit/.../WatchmanSession.swift`, and extends the three hop tests: `TestWatchmanProgressJSON_CarriesPart5Fields` (`cmd`), `TestWatchmanProgressSlice_CarriesPart5Fields` (hub), `WatchmanProgressDecodeTests` (Kit; a missing field decodes to zero). The first task to land creates each test; later ones add their fields.
@@ -579,10 +579,10 @@ Files more than one Part 5 lane edits: `internal/watchmangoal/progress.go` (25 `
 
 ### Task 26: The state of a line to an agent
 
-**Depends on:** none. **Spec:** 5.2, D27. Migration **00282**.
+**Depends on:** none. **Spec:** 5.2, D27. Migration **00283**.
 
 **Files:**
-- Create: `internal/db/migrations/00282_watchman_line_state.sql` (`session_messages.hold_reason TEXT NOT NULL DEFAULT ''`; `session_messages.failed_at TEXT`; table `watchman_long_calls(session_id INTEGER PRIMARY KEY REFERENCES terminal_sessions(id) ON DELETE CASCADE, call_started_at TEXT NOT NULL, card_at TEXT)`).
+- Create: `internal/db/migrations/00283_watchman_line_state.sql` (`session_messages.hold_reason TEXT NOT NULL DEFAULT ''`; `session_messages.failed_at TEXT`; table `watchman_long_calls(session_id INTEGER PRIMARY KEY REFERENCES terminal_sessions(id) ON DELETE CASCADE, call_started_at TEXT NOT NULL, card_at TEXT)`).
 - Modify: `internal/sessionmsg/delivery/deliver.go`, `internal/watchmangoal/actions.go` (the result of `watchman_agent_line` with the message id), `internal/chatengine/feed.go` (`state_text` of the action card, P20), the chat card's status label in the shared ChatUI (it shows `state_text` when present), `internal/watchmangoal/compose.go` (`lines`), `internal/watchmangoal/progress.go`, the hops, `internal/db/schema.sql`.
 
 **Interfaces:**
@@ -634,10 +634,10 @@ Files more than one Part 5 lane edits: `internal/watchmangoal/progress.go` (25 `
 
 ### Task 30: Criteria know their tasks
 
-**Depends on:** Tasks 7, 14, 29. **Spec:** 5.6, D24, D25, D33. Migration **00283**.
+**Depends on:** Tasks 7, 14, 29. **Spec:** 5.6, D24, D25, D33. Migration **00284**.
 
 **Files:**
-- Create: `internal/db/migrations/00283_watchman_criterion_tasks.sql` (table `watchman_criterion_tasks(criterion_id, target_id, PRIMARY KEY(criterion_id, target_id))` with both foreign keys `ON DELETE CASCADE`; `watchman_criteria.uncheckable INTEGER NOT NULL DEFAULT 0`; `watchman_criteria.rewrite_card_rev INTEGER NOT NULL DEFAULT 0`; the `tool_trust` seed row of `watchman_criterion_tasks`).
+- Create: `internal/db/migrations/00284_watchman_criterion_tasks.sql` (table `watchman_criterion_tasks(criterion_id, target_id, PRIMARY KEY(criterion_id, target_id))` with both foreign keys `ON DELETE CASCADE`; `watchman_criteria.uncheckable INTEGER NOT NULL DEFAULT 0`; `watchman_criteria.rewrite_card_rev INTEGER NOT NULL DEFAULT 0`; the `tool_trust` seed row of `watchman_criterion_tasks`).
 - Modify: `internal/watchmangoal/actions.go` (the tool), `internal/tools/surfaces.go` (the Watchman row), `internal/tools/narrow_surface_test.go` (`TestNarrowSurfaces_Pinned`), `internal/orchestrator/tools.go` (`WriteTools`), `internal/orchestrator/access.go` (`CheckinActs` gains the name), `internal/orchestrator/checkin_gate.go` (`CheckinSubject`: `criterion:<position>`), `internal/orchestrator/access_test.go` (`TestParseAccess_WatchmanActsInsideItsList`: eleven act), `internal/watchmangoal/goal.go` (`SetTx` copies the links of a criterion whose text is unchanged, resets `uncheckable`), `internal/watchmanact/judge.go` (`checkable`), `internal/prompts/defaults.go` (`defaultWatchmanDraft` and the judge prompt), `internal/watchmangoal/compose.go` (the mark, the start-rule sentence), `internal/watchmangoal/progress.go` (per criterion: `Tasks`, `Merged`, `WaitsFor`, `Uncheckable`, `JudgedAfterMerge`; `Progress.HeldByRewrite`), the hops, `internal/db/schema.sql`, `cmd/narrow_surface_test.go`.
 
 **Contracts this task touches:** WATCHMAN-07 (the judge alone writes verdicts; `uncheckable` is its second column, the guards `TestWATCHMAN07_EditResetsVerdict` and `TestWATCHMAN07_OnlyJudgeWritesVerdicts` gain the column in their fixtures and keep every assertion); AGENT-04 (one new name on the Watchman surface, `TestAgent04_WatchmanChatMountsExactlyTheSpecSet` and `TestNarrowSurfaces_Pinned` gain it); WATCHMAN-10 (the check-in's list and its one-call-per-subject rule gain the tool); D20 (the rewrite goes through `watchman_goal_set`, a card after the start turn); `TestOrchestratorTools_SeedEqualsWriteTools` (the seed row is in this task's migration). The text of the inventory entries is written by Task 35.
@@ -680,10 +680,10 @@ Files more than one Part 5 lane edits: `internal/watchmangoal/progress.go` (25 `
 
 ### Task 33: The owner's decision from the chat
 
-**Depends on:** Task 7. **Spec:** 5.7, D31. Migration **00284**.
+**Depends on:** Task 7. **Spec:** 5.7, D31. Migration **00285**.
 
 **Files:**
-- Create: `internal/db/migrations/00284_watchman_decision_record_trust.sql` (the `tool_trust` seed row).
+- Create: `internal/db/migrations/00285_watchman_decision_record_trust.sql` (the `tool_trust` seed row).
 - Modify: `internal/watchmangoal/actions.go` (the tool), `internal/tools/surfaces.go` (the Watchman row), `internal/tools/narrow_surface_test.go` (`TestNarrowSurfaces_Pinned`), `internal/orchestrator/tools.go` (`WriteTools`), `internal/db/session_decisions.go` (`RecordOwnerChatDecision`), `internal/watchmangoal/progress.go` (the count, the row "You: …", today's `TimelineEvent` of kind `watchman` and `owner_decisions` in the data block), `internal/watchmangoal/compose.go` (the chat rule "When the owner decides something about the work, record it."), `cmd/narrow_surface_test.go`.
 
 **Interfaces:**
@@ -695,10 +695,10 @@ Files more than one Part 5 lane edits: `internal/watchmangoal/progress.go` (25 `
 
 ### Task 34: The goal's own merge rule
 
-**Depends on:** Task 7, Task 37; the menu lands after Task 31. **Spec:** 5.8, D32; the `merge_cap` row of 4.3a. Migration **00285**.
+**Depends on:** Task 7, Task 37; the menu lands after Task 31. **Spec:** 5.8, D32; the `merge_cap` row of 4.3a. Migration **00286**.
 
 **Files:**
-- Create: `internal/db/migrations/00285_watchman_goal_merge_cap.sql` (`watchman_goals.merge_cap TEXT NOT NULL DEFAULT '' CHECK (merge_cap IN ('', 'umbrella', 'off'))`).
+- Create: `internal/db/migrations/00286_watchman_goal_merge_cap.sql` (`watchman_goals.merge_cap TEXT NOT NULL DEFAULT '' CHECK (merge_cap IN ('', 'umbrella', 'off'))`).
 - Modify: `internal/db/watchman_project_settings.go` (`WatchmanEffectiveMerge(workbenchID, targetID int64) (string, error)`), `internal/watchmanact/merge_owner.go` (`mergeModeFor` takes the target), `goal_reached.go`, `twin_guard_merge.go`, `cmd/workbench_watchman_guard.go` (both reads and the store interface), `cmd/watchman_goal.go` (verb `merge-cap`), `internal/watchmangoal/actions.go` (`watchman_instruction_set` param), `WatchmanSidePanel.swift` and its model (the menu), `internal/db/schema.sql`.
 
 - [ ] **Step 1: Write the tests** of spec 5.8: `TestWATCHMAN01_GoalCapNarrowsTheMerge`, `TestWATCHMAN01_GoalCapHoldsAgainstTheInstruction`, `TestWATCHMAN01_GuardHookObeysTheGoalCap`, `TestMergeMode_OneReader` (no caller of `WatchmanAutoMerge(` outside the settings code and the new function), `TestMergeCap_OwnerMenuWritesAnyAllowedMode`, `TestMergeCap_WatchmanNarrowsOnlyInTheOwnersTurn`, `TestEffectiveMerge_NarrowestGoalUpTheTree`, `TestEffectiveMerge_ReadErrorIsOff`; and the test of 4.3a that this task owns, `TestSubSession_GuardUsesTheParentsMergeCap` (in a sub-session covered through its parent the guard hook finds the goal through the covering session; a goal that cannot be read is `off`); Swift: the menu lists only the modes the project allows.
@@ -722,7 +722,7 @@ Added by the owner while the plan was running. The causes are found, the design 
 
 ### Task 36: The Watchman chat on the iPhone
 
-**Depends on:** none for Steps 1–2; the code lands after Task 32 (same iPhone files). **Spec:** 6.1–6.5, D35–D37. Migration **00288**, or the next free number when the task starts. It amends the inventory entry CHAT-01; the owner approved that change and answered the choices E–H of 6.5 (ask #3450). **Four parts**, the rows 36a–36d of the spec: **36a** the phone's screen, the field and the words (after Task 32); **36b** the Mac takes a message, in Go (after Task 32); **36c** the phone's states of a taken message (after 36a and 36b); **36d** docs, guide and inventory (last). 36b also has the sidecar migration 00024, or the next free number.
+**Depends on:** none for Steps 1–2; the code lands after Task 32 (same iPhone files). **Spec:** 6.1–6.5, D35–D37. Migration **00289**, or the next free number when the task starts. It amends the inventory entry CHAT-01; the owner approved that change and answered the choices E–H of 6.5 (ask #3450). **Four parts**, the rows 36a–36d of the spec: **36a** the phone's screen, the field and the words (after Task 32); **36b** the Mac takes a message, in Go (after Task 32); **36c** the phone's states of a taken message (after 36a and 36b); **36d** docs, guide and inventory (last). 36b also has the sidecar migration 00024, or the next free number.
 
 **The owner's report (three problems):**
 1. With the keyboard open almost no chat is visible: the goal card on top and the keyboard leave a narrow strip for messages, the "Jump to latest" button covers text, and the header overlaps the buttons.
@@ -735,7 +735,7 @@ Added by the owner while the plan was running. The causes are found, the design 
 - Screen: `WatchtowerMobile/Sources/Features/Workbench/Watchman/` — `SessionScreen.swift`, `WatchmanChatView.swift`, `WatchmanChatParts.swift`, `WatchmanSessionPanel.swift`, `WatchmanDetailView.swift`, `WatchmanPhoneText.swift`.
 - Feed and composer (shared with the Mac, whose chat must not change): `WatchtowerChat/Sources/ChatUI/Feed/ChatFollowingScroll.swift`, `ChatFeedView.swift`, `Models/ChatComposerModel.swift`, `Models/ChatProvisionalTurn.swift`, `ChatComposerView.swift`; the property of `ChatClient` in ChatWire.
 - Phone send path: `WatchtowerMobile/Sources/Features/Inbox/` — `InboxTuneSession.swift`, `InboxTuneSheet.swift` (`TuneChatPane`), `TuneChatClient.swift`, `TuneWire.swift`; `Features/Chats/ChatSendCoordinator.swift`, `ChatsCenter.swift`.
-- Mac: Create `internal/db/migrations/00288_chat_taken_turns.sql` (the table with each message's own `provider` and `model`; the column `orchestrator_turns.pick_dropped`; mirrored in `internal/db/schema.sql`, the golden, the Swift test schema and `internal/aoh/journal/testdata/classes.golden`) and the table's store functions; Modify `internal/hub/actions/handlers/tune.go`, `internal/hub/actions/dispatcher.go` (`ReceivedEchoKinds`), `internal/hub/tune_runner.go`, `internal/hub/chat_wiring.go` (the drain), `internal/hub/slices/sources/tune_feed.go`, `internal/chatstore/embedded.go` (the owner row's transaction, the sweep), `cmd/ai_query_compose.go` (the check-in yields, the "taken" flag, the pick read from the message's row, the look at the hand-over), `internal/db/watchman_judge.go` (the new read `WatchmanGoalCovered`), `internal/db/orchestrator.go` (`pick_dropped`), `internal/hub/state/latency.go` with its sidecar migration (two timing steps).
+- Mac: Create `internal/db/migrations/00289_chat_taken_turns.sql` (the table with each message's own `provider` and `model`; the column `orchestrator_turns.pick_dropped`; mirrored in `internal/db/schema.sql`, the golden, the Swift test schema and `internal/aoh/journal/testdata/classes.golden`) and the table's store functions; Modify `internal/hub/actions/handlers/tune.go`, `internal/hub/actions/dispatcher.go` (`ReceivedEchoKinds`), `internal/hub/tune_runner.go`, `internal/hub/chat_wiring.go` (the drain), `internal/hub/slices/sources/tune_feed.go`, `internal/chatstore/embedded.go` (the owner row's transaction, the sweep), `cmd/ai_query_compose.go` (the check-in yields, the "taken" flag, the pick read from the message's row, the look at the hand-over), `internal/db/watchman_judge.go` (the new read `WatchmanGoalCovered`), `internal/db/orchestrator.go` (`pick_dropped`), `internal/hub/state/latency.go` with its sidecar migration (two timing steps).
 - Docs: the list of 6.5 and `docs/inventory/chat.md`.
 
 - [x] **Step 1: Find the causes of problems 2 and 3 before any fix.** Reproduce each on a simulator against a tower with a fake provider. For problem 2 measure where the time goes, stage by stage: the phone's send, the relay or live link, the tower's receipt, the wait before the turn starts, the turn itself, the reply's way back; name the stage that holds it and why. For problem 3 find which view shows the text again (the input field, a second bubble, the pending row) and which write puts it there; name every writer of the draft and of the pending message and who wins a race (the send, the reply, a reconnect, a restored draft). Write both causes into the task report with the file and line. No fix lands without a named cause; if a cause is outside the phone (the tower's turn queue, the relay), say so and name the smallest change there.
@@ -765,9 +765,9 @@ Added by the owner while the plan was running: when a goal runs over several ses
 
 ### Task 37: A sub-session of a handed-over session is handed over with it
 
-**Depends on:** Task 20; starts after Task 7 is merged (same arming, sidecar and stall code). Task 34 waits for this task. **Spec:** 4.3a, D34. Migration **00287**, or the next free number when the task starts. It replaces the last sentence of D16 and of 4.3 ("Arming still does not pass from parent to child") and amends the inventory entries WATCHMAN-04, PROJ-13 and WATCHMAN-10.
+**Depends on:** Task 20; starts after Task 7 is merged (same arming, sidecar and stall code). Task 34 waits for this task. **Spec:** 4.3a, D34. Migration **00288**, or the next free number when the task starts. It replaces the last sentence of D16 and of 4.3 ("Arming still does not pass from parent to child") and amends the inventory entries WATCHMAN-04, PROJ-13 and WATCHMAN-10.
 **Files (starting points):**
-- Create: `internal/db/migrations/00287_watchman_arming_replaced_by.sql` (`watchman_arming.replaced_by_session_id INTEGER NOT NULL DEFAULT 0`; `watchman_takebacks.replaced TEXT NOT NULL DEFAULT '[]'`, the removed rows that Undo puts back), mirrored in `internal/db/schema.sql`, the golden and the Swift test schema.
+- Create: `internal/db/migrations/00288_watchman_arming_replaced_by.sql` (`watchman_arming.replaced_by_session_id INTEGER NOT NULL DEFAULT 0`; `watchman_takebacks.replaced TEXT NOT NULL DEFAULT '[]'`, the removed rows that Undo puts back), mirrored in `internal/db/schema.sql`, the golden and the Swift test schema.
 - The rule: `internal/db/watchman_arming.go` (`armedSessionsOn`, `WatchmanSessionArmings`, `WatchmanSessionsUnderArmedTargets`), `internal/db/watchman_children.go`, `internal/db/watchman_items.go` and `watchman_judge.go` (`WatchmanItemArmed` and its split), the arming prune in `internal/daemon/watchman_upkeep.go`.
 - Sidecar and start: `internal/watchmanact/arming_sync.go`, `sidecar.go`, `internal/sessionstart/start.go` (the finish step).
 - Take back: `internal/watchmangoal/handover.go`, `errors.go`, `cmd/watchman_arming.go`, `internal/hub/actions/handlers/watchman.go`; the one release function for the replaced sessions in `internal/db/watchman_arming.go`, used also by the reached goal (`internal/db/watchman_judge.go`); the stored row of an Undo in `internal/db/watchman_goals.go` (`SaveWatchmanTakebackTx`, `TakeWatchmanTakebackTx`); on the Mac the reply and the notice in `WatchmanCenter`.

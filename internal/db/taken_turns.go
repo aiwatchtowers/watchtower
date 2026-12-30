@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// chat_taken_turns (00288, spec 2026-12-29-watchman-manager 6.3): the messages
+// chat_taken_turns (00289, spec 2026-12-29-watchman-manager 6.3): the messages
 // of a Watchman goal chat the Mac took from a phone and has not started yet.
 //
 // Writers: the hub's tune_turn (InsertTakenTurn), the message's own `ai query`

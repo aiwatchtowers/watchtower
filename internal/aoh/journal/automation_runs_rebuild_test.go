@@ -68,9 +68,9 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			// and blocks (00259): goose refuses to apply versions below
 			// the file's current one. ai_local_state (00272), the marks of
 			// merged ideas (00273), ai_local_outage with ai_local_sent
-			// (00274), the state of a line to an agent (00282), the sign-ins (00270) and the
+			// (00274), the state of a line to an agent (00283), the sign-ins (00270) and the
 			// transcripts' prefix index (00269) go first, by hand; then the
-			// harness rebuilds (00262-00265), 00268, 00271, 00275-00277, 00281 and 00283-00285 go
+			// harness rebuilds (00262-00265), 00268, 00271, 00275-00282 and 00284-00289 go
 			// back by their own Down, so the reopen runs them over the
 			// installed triggers too.
 			for _, stmt := range []string{
@@ -80,7 +80,7 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 				`DROP TRIGGER meeting_transcripts_prefix_au`, `DROP TABLE transcripts_prefix_fts`,
 				`DROP TABLE watchman_long_calls`, `ALTER TABLE session_messages DROP COLUMN hold_reason`,
 				`ALTER TABLE session_messages DROP COLUMN failed_at`,
-				`DELETE FROM goose_db_version WHERE version_id IN (269, 270, 272, 273, 274, 282)`,
+				`DELETE FROM goose_db_version WHERE version_id IN (269, 270, 272, 273, 274, 283)`,
 			} {
 				_, err = d.Exec(stmt)
 				require.NoError(t, err, stmt)
