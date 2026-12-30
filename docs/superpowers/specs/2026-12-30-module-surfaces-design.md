@@ -1,6 +1,6 @@
 # Modules on Home, in the menu and in Settings (quiet start, Task 12)
 
-Completes §2.3 and §2.4 of the [quiet start spec](2026-12-27-quiet-start-design.md). It replaces screen 4 of that spec's mockup; screens 5, 12, 30 and 31 stay. The new states are in [this task's mockup](../../design/mockups/quiet-start-modules/index.html), screens 1–8.
+Completes §2.3 and §2.4 of the [quiet start spec](2026-12-27-quiet-start-design.md). It replaces screen 4 of that spec's mockup; screens 5, 12, 30 and 31 stay. The new states are in [this task's mockup](../../design/mockups/quiet-start-modules/index.html), screens 1–9.
 
 ## Why
 
@@ -25,9 +25,9 @@ The owner's, ask #1710. D121 changes screen 4 of the approved mockup:
 | # | Decision |
 |---|---|
 | D120 | A module that was never used keeps its tab in the menu while it is off, with Try and Remove inside. One that was used and then turned off disappears, as today |
-| D121 | With no source connected, the first place on Home is a Connect row, the second a module. Watchman takes one of the two places only once there is a workbench |
+| D121 | With no source connected, the first place on Home is a Connect row, the second a module. Watchman takes one of the two places only once there is a workbench (the chosen answer's text says so) |
 | D122 | What "Getting ready" already names is not repeated in the module rows, and the Connect row waits while it asks for a source |
-| D123 | One "Hidden" list at the bottom of the menu for everything removed or hidden by hand. The separate HIDDEN lists in FOCUS and INSIGHTS go |
+| D123 | One "Hidden" list at the bottom of the menu for every tab that was removed or hidden by hand. The separate HIDDEN lists in FOCUS and INSIGHTS go |
 
 Earlier decisions that apply: ask #1644 (closed by the organization), ask #1646 (the shared switch of Tracks), and the owner's decision on #785 (no "Try this" cards; Recent work is separate).
 
@@ -43,9 +43,10 @@ Ours, for the owner to check here:
 | C125 | Modules without a tab (Watchman, Tracks, Morning brief, Idea finder, Track my threads) are only in Settings, not in Hidden | They were never in the menu |
 | C126 | A removed module's tab cannot be opened: every link, notification and shortcut that leads there opens Home. Workbench is the exception while Watchman's Try explains the first workbench, or once there is a workbench | The rule the app has for hidden tabs. Without the exception Watchman's Try would do nothing |
 | C127 | Workbench is not removed while its tab holds a terminal: "Delete the terminals in this tab first. They have no other place." | The terminal would run with no way to reach it |
-| C128 | A removed Digests keeps its tab while Idea finder is on and in use: that tab also lists the decisions Idea finder found | Otherwise the decisions could not be opened. Digests is still gone from Home |
+| C128 | A removed Digests keeps its tab while Idea finder is on and in use: that tab also lists the decisions Idea finder found | Otherwise the decisions could not be opened. Digests is gone from Home. It is not in Hidden, because its tab is in the menu; over the decisions the tab says "You removed Digests." with **Bring Back** (screen 9) |
 | C129 | With the menu folded to icons, Hidden is not shown | As the HIDDEN lists today |
-| C130 | Turning a removed module's switch on by hand, in Settings or Automations, does not bring it back. Its first result does | Task 11 works so, and Tracks and Track my threads share a switch, so a switch cannot tell which one is meant |
+| C130 | Turning a removed module's switch on, in Settings, in Automations, in the offer after connecting a source or by running onboarding again, brings the module back at once, before its first result. Tracks and Track my threads share a switch: while one of them is still there the switch may be on, so it says nothing about the removed one. When both were removed, both come back | `FEAT-02`: turning a feature on gives its screen back. Changes Task 11, where only the first result did it |
+| C131 | A tab that is not empty although its module is not set up keeps what it holds, and the module's row, with Try and Remove, stands above it (screen 9). Examples: Memory's first pages about people and channels, People's cards with too few messages, meeting recordings and decisions in Digests | These are not results (spec §2.2), so the tab would otherwise show a list and no Try. Covering them would hide the owner's data |
 
 What an update changes for an existing install: tabs of modules that are off and never gave anything appear in the menu, and the big Watchman block becomes a row for someone who never used it. Remove puts either away.
 
@@ -53,7 +54,7 @@ What an update changes for an existing install: tabs of modules that are off and
 
 1. Take `ModuleStateStore.notSetUp`, in the table's order. Modules closed by the organization are not in it. While the state is unknown it is empty, and there is no card.
 2. Leave out what "Getting ready" names while it is shown, and what C121 says.
-3. While Workbench is not set up, Watchman goes to the end.
+3. While there is no workbench, also when Workbench was removed or the last one was deleted, Watchman never takes a place; it is counted in "N more". If it is the only one left, there is no card.
 4. The Connect row comes first if Slack, mail, calendar, Jira and Linear are all not connected, "Getting ready" asks for no source, and C122 allows it. Slack Live alone is not a source. Its sentence names only what the organization allows. **Connect** opens Connections.
 5. The first two are shown; "N more" counts the others. With nothing to show there is no card and no gap.
 
@@ -64,6 +65,7 @@ What an update changes for an existing install: tabs of modules that are off and
 | Nothing set up, no goals | Connect, Workbench, "11 more" |
 | Goals chosen, sources skipped | "Getting ready" asks for the source; the card has what it does not name |
 | A workbench, no source | Connect, Watchman, "N more" |
+| No workbench, Workbench removed | Connect or a module, never Watchman |
 | Sources connected, some modules unused | two modules, "N more" |
 | Everything used or removed | no card |
 
@@ -79,6 +81,8 @@ One function decides, for the full menu, the icons, links from chats and the wel
 
 The removal marks are read when the database opens, before the main screen, so a removed tab does not flash at launch. Home's row of links keeps today's rule and also drops removed modules: it leads to content, not to an explanation.
 
+The whole-tab explanation is drawn where the tab is empty, as Task 11 made it; C131 covers the rest.
+
 A section with no visible tab has no header. "Hidden · N" is closed at first; its state is kept as the other sections' is. It counts each tab once, also one both hidden by hand and removed: bringing that one back leaves it hidden by hand.
 
 ## Failures and races
@@ -92,6 +96,8 @@ A section with no visible tab has no header. "Hidden · N" is closed at first; i
 | Two windows, or Settings and Home, press Remove and Bring Back at once | both read one store; the last write wins everywhere | `testBringBackShowsItEverywhere` |
 | A removed module gives its first result, or the first folder is chosen | it returns by itself to every place; the Workbench tab does not jump to Home in between | `testFirstFolderKeepsTheRemovedWorkbenchOpen` |
 | The open tab's module is removed | Home opens (Task 11) | `testOpenTabOfARemovedModuleGoesHome` |
+| The switch goes on while Remove runs | Remove marks the module only when a fresh read says its switches are off (Task 11). One turned on after that brings it back with the next read of the features list | `testSwitchOnAfterRemoveBringsItBack` |
+| Clearing the mark of C130 fails | the module stays removed; the next readiness tick tries again | `testFailedReturnIsTriedAgain` |
 | A terminal is opened while Remove is asking | checked again before the mark is written | `testWorkbenchWithATerminalIsNotRemoved` |
 | The app quits | removed marks are in the database, hidden-by-hand and folds in the app's settings; the unfolded card is not kept | `testRemovedAfterRelaunch` |
 
@@ -108,9 +114,13 @@ A section with no visible tab has no header. "Hidden · N" is closed at first; i
 | After the first workbench Home offers Watchman | `testWatchmanIsOfferedAfterTheFirstWorkbench` |
 | Removed is gone everywhere, brought back is everywhere | `testRemovedModuleIsGoneEverywhere`, `testBringBackShowsItEverywhere`: Home, menu, icons, links, tour, Settings |
 | Never used and off: the tab is there. Used and off: it is not | `testOffTabIsShownOnlyWhileNeverUsed` |
+| A removed module turned on by hand is back at once; of the shared switch only when both were removed | `testTurningOnBringsBack`, `testSharedSwitchBringsBackOnlyBoth` |
+| A tab with leftovers still offers Try and Remove, and keeps them | `testTabWithLeftoversShowsTheRow`: Memory, People, Digests with a recording, Digests with a decision |
+| The icons follow the same rule and show no Hidden | `testIconsFollowTheMenuWithoutHidden` |
 | Every way into a removed tab leads Home | `testLinksToARemovedTabGoHome`, over the module tabs |
 | Each hidden thing once | `testHiddenListHasEachItemOnce`, `testBringBackFromHiddenListKeepsTheUserHiding` |
-| Decisions stay reachable | `testRemovedDigestsKeepsTheTabForDecisions` |
+| Watchman never takes a place without a workbench | `testWatchmanWaitsForAWorkbench`: none yet, Workbench removed, the last one deleted, nothing else left |
+| Decisions stay reachable, Digests is in the menu once and can be brought back there | `testRemovedDigestsKeepsTheTabForDecisions` |
 | Closed by the organization: not on Home, and the tab says why | `testClosedModuleIsNotOnHomeAndItsTabSaysWhy` |
 
 Task 18's ways from Home into the Inbox and `testHomeReplyOpensTheThreadFold` are not touched; neither is `testHomeIsNotEmptyWithNoGoals`.
@@ -118,7 +128,9 @@ Task 18's ways from Home into the Inbox and `testHomeReplyOpensTheThreadFold` ar
 ## Contracts
 
 - `MODULE-01`, new, in `docs/inventory/features.md`: a module that has produced something is never shown as not set up and cannot be removed; a removed one that produces something comes back.
-- `FEAT-02`, one sentence added, with D120 as its approval: "A module that has never produced anything keeps its tab while it is off; the tab only explains it and offers Try and Remove." What it says about data and its guards do not change.
+- `FEAT-02`, one sentence added, with D120 as its approval: "A module that has never produced anything keeps its tab while it is off; the tab explains it, offers Try and Remove, and still shows anything it holds." Its promise that turning a feature on gives its UI back holds for removed modules too (C130). What it says about data and its guards do not change.
+
+`docs/design/desktop-style-guide.md` describes Home's layout (asks #1073 and #1074). The same commit adds the "Not set up" card between rows 2 and 3 and says that Watchman's block may be absent.
 
 ## Approaches
 
