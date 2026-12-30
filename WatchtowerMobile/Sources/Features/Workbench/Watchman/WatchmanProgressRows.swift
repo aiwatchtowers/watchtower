@@ -35,7 +35,8 @@ struct WatchmanProgressRows: Equatable {
         case held(String)
     }
 
-    let top: Top
+    /// Nil of a session with no goal and no task.
+    let top: Top?
     let elsewhere: [WatchmanProgressRow]
     let tasks: [WatchmanProgressRow]
     /// "Done when · 1 of 3".
@@ -58,7 +59,7 @@ struct WatchmanProgressRows: Equatable {
             let count = WatchmanPhoneText.tasksOf(merged: progress.merged, total: progress.tasks)
             top = .plain(record.since == nil ? count : "\(WatchmanPhoneText.stateWorking) · \(count)")
         } else {
-            top = .plain(WatchmanGoalProgress.noTasks)
+            top = record.goal == nil ? nil : .plain(WatchmanGoalProgress.noTasks)
         }
         elsewhere = progress.elsewhere.map {
             WatchmanProgressRow(

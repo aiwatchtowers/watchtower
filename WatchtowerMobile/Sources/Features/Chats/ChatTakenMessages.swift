@@ -53,7 +53,8 @@ final class ChatTakenMessages {
         let canTakeBack: Bool
     }
 
-    enum TakeBackEnd: Equatable { case returned, inChat, refused(ChatActionFailure), unanswered }
+    /// `stopped`: the Mac took a Stop pressed while the Take back was out; the Take back still answers for the text.
+    enum TakeBackEnd: Equatable { case returned, inChat, stopped, refused(ChatActionFailure), unanswered }
 
     @ObservationIgnored var deviceID: String?
     @ObservationIgnored weak var center: ChatsCenter?
@@ -301,7 +302,10 @@ final class ChatTakenMessages {
     /// `stops` is the Stop of the reply being prepared for it, which also ends that reply.
     @discardableResult
     func takeBack(_ turnID: String, conversation: Int64, stops: Bool = false) async -> TakeBackEnd {
-        guard !inFlight.contains(turnID) else { return .unanswered }
+        guard !inFlight.contains(turnID) else {
+            guard stops, rows[turnID]?.state == .takingBack else { return .unanswered }
+            return await stopBeside(turnID, conversation: conversation)
+        }
         if rows[turnID] == nil, let record = record(conversation), let entry = record.taken?.first(where: { $0.turnID == turnID }) {
             rows[turnID] = made(entry, conversation, in: record)
         }
@@ -321,6 +325,16 @@ final class ChatTakenMessages {
             return .refused(failure)
         }
         return await ask(turnID, stops: stops)
+    }
+
+    /// A plain cancel beside the Take back on its way, so a Stop is not lost. It gives no text back.
+    private func stopBeside(_ turnID: String, conversation: Int64) async -> TakeBackEnd {
+        guard let center else { return .unanswered }
+        switch await center.sending.request(TuneCancelParams(conversationID: conversation, turnID: turnID)) {
+        case .applied: return .stopped
+        case let .failed(failure): return .refused(failure)
+        case .lost: return .unanswered
+        }
     }
 
     @discardableResult
@@ -357,7 +371,10 @@ final class ChatTakenMessages {
                 return .returned
             }
             settled.insert(turnID)
-            change(turnID) { $0.state = .waiting }
+            change(turnID) {
+                $0.state = .waiting
+                $0.askedByOwner = false
+            }
             center.drafts.setNotice(failure.message, conversation: conversation)
             return .refused(failure)
         case .lost:
@@ -423,10 +440,12 @@ final class ChatTakenMessages {
     /// The session screen's line for a message that came back while its chat was closed; nil once the owner knows.
     func returnedLine(session: Int64) -> String? {
         guard let chat = chats[session] else { return nil }
-        let unseen = rows.values.contains {
+        let unseen = rows.values.filter {
             $0.conversationID == chat && $0.state == .owed && $0.line != nil && !$0.askedByOwner && !$0.announced
         }
-        return unseen ? WatchmanPhoneText.messageReturned : nil
+        guard !unseen.isEmpty else { return nil }
+        let hasText = unseen.contains { !Self.isBlank($0.text) }
+        return hasText ? WatchmanPhoneText.messageReturned : WatchmanPhoneText.messageReturnedFiles
     }
 
     func dismissReturnedLine(session: Int64) {

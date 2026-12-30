@@ -81,14 +81,17 @@ struct WatchmanProgressView: View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let rows = Self.rows(record, progress: progress, env: env, now: context.date)
             List {
-                Section {
-                    VStack(alignment: .leading, spacing: Spacing.compact) {
-                        if let goal = record.goal { Text(goal.text).font(TypeScale.rowEmphasis) }
-                        switch rows.top {
-                        case let .plain(text): Text(text).font(TypeScale.meta).foregroundStyle(.secondary)
-                        case let .held(text):
-                            Text(text).font(TypeScale.meta).fontWeight(.semibold)
-                            WatchmanTasksSegments(bar: WatchmanTasksBarModel(progress))
+                if record.goal != nil || rows.top != nil {
+                    Section {
+                        VStack(alignment: .leading, spacing: Spacing.compact) {
+                            if let goal = record.goal { Text(goal.text).font(TypeScale.rowEmphasis) }
+                            switch rows.top {
+                            case let .plain(text): Text(text).font(TypeScale.meta).foregroundStyle(.secondary)
+                            case let .held(text):
+                                Text(text).font(TypeScale.meta).fontWeight(.semibold)
+                                WatchmanTasksSegments(bar: WatchmanTasksBarModel(progress))
+                            case nil: EmptyView()
+                            }
                         }
                     }
                 }

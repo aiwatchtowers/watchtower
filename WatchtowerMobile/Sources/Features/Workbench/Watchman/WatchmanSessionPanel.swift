@@ -39,11 +39,11 @@ struct WatchmanStatusPanel: View {
         }
     }
 
-    /// Nil while the tower publishes no progress.
+    /// Nil while the tower publishes no progress, and of a session with no goal and no task.
     var line: Line? {
         guard let progress = record.progress else { return nil }
         if let held = WatchmanProgressRows.heldLine(progress) { return .held(held) }
-        guard progress.tasks > 0 else { return .noTasks(WatchmanGoalProgress.noTasks) }
+        guard progress.tasks > 0 else { return record.goal == nil ? nil : .noTasks(WatchmanGoalProgress.noTasks) }
         return .tasks(WatchmanPhoneText.tasksOf(merged: progress.merged, total: progress.tasks))
     }
 
@@ -146,7 +146,7 @@ private struct WatchmanStateChipView: View {
     }
 }
 
-/// The goal's tasks as the bar draws them: merged, in review and coding in colour, planned and the rest (waiting) grey.
+/// The goal's tasks as the bar draws them: merged, in review, coding and blocked in colour, planned and the rest grey.
 struct WatchmanTasksBarModel: Equatable {
     struct Part: Equatable {
         let text: String
@@ -165,12 +165,15 @@ struct WatchmanTasksBarModel: Equatable {
         total = progress.tasks
         // One part per stage, as the mockup's legend names them. A task sent back from review is coded again, so it is
         // one of the coding ones.
-        let moving: [(stage: WatchmanProgress.Stage, name: WatchmanGoalProgress.Stage, tone: PhoneTone)] = [
-            (.review, .review, .blue), (.code, .coding, .purple), (.plan, .planned, .gray)
+        let open = progress.items.filter { !$0.blocked }
+        let counts: [(String, PhoneTone, Int)] = [
+            (WatchmanGoalProgress.Stage.merged.word, .green, progress.merged),
+            (WatchmanGoalProgress.Stage.review.word, .blue, open.count { $0.stage == .review }),
+            (WatchmanGoalProgress.Stage.coding.word, .purple, open.count { $0.stage == .code }),
+            // The row's word; merged wins over blocked.
+            (WatchmanGoalProgress.Stage.needsYou.word, .waitingForYou, progress.items.count { $0.blocked && $0.stage != .merged }),
+            (WatchmanGoalProgress.Stage.planned.word, .gray, open.count { $0.stage == .plan })
         ]
-        let counts = [(WatchmanGoalProgress.Stage.merged.word, PhoneTone.green, progress.merged)] + moving.map { part in
-            (part.name.word, part.tone, progress.items.count { !$0.blocked && $0.stage == part.stage })
-        }
         parts = counts.filter { $0.2 > 0 }.map { Part(text: "\($0.2) \($0.0)", tone: $0.1, count: $0.2) }
         rest = max(0, progress.tasks - parts.reduce(0) { $0 + $1.count })
     }

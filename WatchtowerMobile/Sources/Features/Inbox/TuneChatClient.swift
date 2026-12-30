@@ -396,7 +396,7 @@ final class TuneChatClient: ChatClient {
         if waits {
             guard isConnected else { return offlineRefusal }
             switch await center?.taken.takeBack(turnID, conversation: conversation, stops: true) {
-            case .returned, .inChat: return .applied(.none)
+            case .returned, .inChat, .stopped: return .applied(.none)
             case let .refused(failure): return .refused(code: failure.reason?.rawValue ?? "unreachable", message: failure.message)
             case .unanswered, nil: return .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
             }
