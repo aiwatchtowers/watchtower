@@ -11,7 +11,7 @@ import (
 // The start turn (spec 2026-12-29-watchman-manager §3.2, D20): the first
 // check-in of a goal, the one that learns the tasks and may rewrite the goal.
 // watchman_goals.start_done_at is empty until its reply is taken in; a row
-// from before migration 00280 has the migration's time. start_tasks_state then
+// from before migration 00281 has the migration's time. start_tasks_state then
 // follows a goal that still has no task: empty, reminded, closed.
 //
 // Writers. start_done_at: MarkWatchmanStartDoneTx only, under the claim of the

@@ -137,6 +137,9 @@ final class TargetsViewModel {
     /// and fail the same way on every retry. The message is set after the
     /// reload, which clears `errorMessage` on success.
     private func reportWriteFailure(_ what: String, _ error: Error) {
+        // A save queued behind the owner's own delete has nothing left to save. Before
+        // `load`, which would clear what the delete said.
+        if let gone = error as? TargetNotFoundError, deletedIDs.contains(gone.id) { return }
         if error is TargetNotFoundError || error is TargetSubItemsChangedError || error is TargetNotesChangedError {
             load()
         }
@@ -160,6 +163,9 @@ final class TargetsViewModel {
     let pendingWrites = PendingWrites()
     /// A write asked for has not landed or failed yet.
     var isWriting: Bool { writes.depth > 0 }
+
+    /// Targets this view model deleted: a page going away saves nothing to them.
+    @ObservationIgnored private(set) var deletedIDs: Set<Int> = []
 
     /// The `pendingWrites` key of one checklist row's check, edit or
     /// remove: that row takes no second one while it waits.
@@ -635,12 +641,16 @@ final class TargetsViewModel {
             var filesFailure: String?
             do {
                 let result = try await writes.runThrowing {
-                    try await WorkbenchCLI(runner: runner).deleteTarget(id: id)
+                    let result = try await WorkbenchCLI(runner: runner).deleteTarget(id: id)
+                    // Before the next queued write starts.
+                    self.deletedIDs.insert(target.id)
+                    return result
                 }
                 if !result.filesOK { filesFailure = result.filesError.isEmpty ? "unknown error" : result.filesError }
             } catch is DecodingError {
                 // The command exited 0: the target is gone, its reply unreadable.
             }
+            deletedIDs.insert(target.id)
             load()
             if let filesFailure {
                 errorMessage = "Deleted the target, but could not remove its stored files: \(filesFailure)"
@@ -649,6 +659,7 @@ final class TargetsViewModel {
         } catch {
             if await targetGone(id) {
                 // Deleted elsewhere meanwhile: what the owner asked for.
+                deletedIDs.insert(target.id)
                 load()
                 errorMessage = nil
                 return true

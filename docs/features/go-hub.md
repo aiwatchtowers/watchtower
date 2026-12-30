@@ -165,6 +165,8 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
   phone's `device` record.
 - `00023_running_actions_session` (#3675) — nullable `running_actions.session_id`: the session an action still running
   has started (`watchman_start`), still never its params.
+- `00024_latency_taken_steps` (#3950) — `latency_samples` also takes the steps `taken_started` and `started_text` with the
+  transport `mac`: a message the Mac took from a phone for a Watchman chat, up to the first text of its reply.
 
 New columns hold ids, counters, timestamps and error classes only, except 00021's `devices.model`, `devices.app_version` and `pending_devices.app_version`: unsealed TEXT device labels the phone's hello and record carry (payload content stays sealed). The only plaintext the
 sidecar keeps is today's: `held_session_lines.line` (a phone line held behind the owner's draft) and the Swift

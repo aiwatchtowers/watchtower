@@ -1340,7 +1340,7 @@ type NewTerminalSession struct {
 	WorkbenchFolderID int64
 	ParentSessionID   int64
 	// TargetInherited: TargetID is the parent session's, not one the start
-	// was given (target_inherited, 00286).
+	// was given (target_inherited, 00287).
 	TargetInherited bool
 }
 

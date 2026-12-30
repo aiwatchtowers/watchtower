@@ -119,7 +119,7 @@ package struct TerminalSession: Codable, FetchableRecord, Identifiable, Equatabl
     /// The session this one is a sub-session of (00209); nil = a top-level
     /// session, or its parent was deleted since.
     package var parentSessionID: Int64?
-    /// Where `targetID` comes from (00286, Go writes it): 1 = inherited from
+    /// Where `targetID` comes from (00287, Go writes it): 1 = inherited from
     /// the parent session, a helper Watchman covers; 0 and 2 = its own. Nil
     /// before that migration.
     package var targetInherited: Int?

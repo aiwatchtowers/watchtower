@@ -720,7 +720,7 @@ A chat opened again, or a relaunch, while a message is on its way shows its bubb
 
 Edit, Regenerate and every Inbox Tune chat keep today's path and are still refused with `conversation_busy`.
 
-**What is stored.** One table in the main database, `chat_taken_turns` (migration 00288, or the next free number): `turn_id` (primary key, `hub-<client_key>`), `conversation_id` (foreign key, `ON DELETE CASCADE`), `device`, `text`, `attachment_ids`, `provider` and `model` (the pick it was sent with; NULL = Auto), `sent_at`, `taken_at`, `attempts`, `error` (empty while it waits). The same migration adds `orchestrator_turns.pick_dropped` (0 or 1, below). The main database, because it is encrypted and the row goes with its chat (Clear, a deleted target). `chat_queued_drafts` is not used: it is a draft of the Mac's own composer, one per surface, without a key, a device or files.
+**What is stored.** One table in the main database, `chat_taken_turns` (migration 00289, or the next free number): `turn_id` (primary key, `hub-<client_key>`), `conversation_id` (foreign key, `ON DELETE CASCADE`), `device`, `text`, `attachment_ids`, `provider` and `model` (the pick it was sent with; NULL = Auto), `sent_at`, `taken_at`, `attempts`, `error` (empty while it waits). The same migration adds `orchestrator_turns.pick_dropped` (0 or 1, below). The main database, because it is encrypted and the row goes with its chat (Clear, a deleted target). `chat_queued_drafts` is not used: it is a draft of the Mac's own composer, one per surface, without a key, a device or files.
 
 **Taking.** In `tuneTurn`, under the existing `tuneConversationLock` (`tune.go:353`):
 

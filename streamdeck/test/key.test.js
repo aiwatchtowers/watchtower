@@ -1,129 +1,131 @@
+// How the plugin asks the app for its signing key: one connection a read, and nothing kept after it.
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), path = require('node:path');
-const { BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn } = require('./support.js');
-const { KeyReader } = require(path.join(BIN, 'key.js'));
+const { BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeConnect, keyLine } = require('./support.js');
+const { KeyReader, DECK_SOCKET } = require(path.join(BIN, 'key.js'));
 
-const KEY = Buffer.from(FIXTURE.key, 'base64url');
+const KEY = Buffer.from(FIXTURE.key, 'base64url'), WHERE = '/fake/deck.sock';
+const failed = (code) => Object.assign(new Error('connect ' + code), { code });
 function reader() {
-  const logs = [], { spawn, children } = fakeSpawn();
-  return { keys: new KeyReader({ spawn, log: (m) => logs.push(m) }), children, logs };
+  const logs = [], { connect, sockets } = fakeConnect();
+  return { keys: new KeyReader({ connect, path: WHERE, log: (m) => logs.push(m) }), sockets, logs };
+}
+// One read, answered by `answer(socket)`: what it gave, what was logged, and its socket.
+async function once(answer) {
+  const { keys, sockets, logs } = reader(), read = keys.read();
+  assert.equal(sockets.length, 1);
+  answer(sockets[0]);
+  const got = await read;
+  assert.equal(sockets[0].destroyed, true, 'the socket is closed whatever came');
+  return { got, logs };
 }
 
-test('Deny is false and keeps no key', async () => {
-  const { keys, children, logs } = reader(), read = keys.read(KEY_ID);
-  assert.equal(keys.busy, true);
-  children[0].exit(128);
-  assert.equal(await read, false);
-  assert.equal(keys.busy, false);
-  assert.equal(keys.current(KEY_ID), null);
-  assert.deepEqual(logs, ['key not read: exit 128']);
-});
-
-test('a failed exit is no key, whatever was printed', async () => {
-  const { keys, children } = reader(), read = keys.read(KEY_ID);
-  children[0].exit(1, FIXTURE.key + '\n');
-  assert.equal(await read, false);
-  assert.equal(keys.current(KEY_ID), null);
-});
-
-test('Allow keeps the decoded key', async () => {
-  const { keys, children } = reader(), read = keys.read(KEY_ID);
-  assert.equal(children[0].cmd, '/usr/bin/security');
-  assert.deepEqual(children[0].args, ['find-generic-password', '-s', 'com.watchtower.deck', '-a', KEY_ID, '-w']);
-  children[0].stdout.emit('data', Buffer.from(FIXTURE.key.slice(0, 10))); // output may come in pieces
-  children[0].exit(0, FIXTURE.key.slice(10) + '\n');
-  assert.equal(await read, true);
-  assert.deepEqual(keys.current(KEY_ID), KEY);
-});
-
-test('text that is not 32 bytes is refused', async () => {
-  const bad = ['', '\n', FIXTURE.key.slice(1), FIXTURE.key + 'AA', FIXTURE.key + '=', FIXTURE.key.slice(0, -1) + '+', FIXTURE.key + '\n' + FIXTURE.key];
-  for (const text of bad) {
-    const { keys, children, logs } = reader(), read = keys.read(KEY_ID);
-    children[0].exit(0, text);
-    assert.equal(await read, false, JSON.stringify(text));
-    assert.equal(keys.current(KEY_ID), null);
-    assert.deepEqual(logs, ['key not read: not a 32-byte key']);
-  }
-});
-
-test('two reads start one process', async () => {
-  const { keys, children } = reader(), first = keys.read(KEY_ID), second = keys.read(KEY_ID);
-  assert.equal(children.length, 1);
-  children[0].exit(0, FIXTURE.key + '\n');
-  assert.deepEqual(await Promise.all([first, second]), [true, true]);
-});
-
-test('a read that ends after the key id changed is dropped', async () => {
-  for (const next of [OTHER_KEY_ID, null]) {
-    const { keys, children } = reader(), read = keys.read(KEY_ID);
-    assert.equal(keys.current(next), null);
-    children[0].exit(0, FIXTURE.key + '\n');
-    assert.equal(await read, false);
-    assert.equal(keys.current(KEY_ID), null);
-  }
-});
-
-// A dialog left hidden must not hold back the dialog for the new key.
-test('a read for another id ends the old process and starts its own; the old one ending late changes nothing', async () => {
-  for (const change of [(keys) => keys.current(OTHER_KEY_ID), () => {}]) {
-    const { keys, children } = reader(), old = keys.read(KEY_ID);
-    change(keys);
-    const next = keys.read(OTHER_KEY_ID);
-    assert.equal(children[0].killed, true);
-    assert.equal(children.length, 2);
-    assert.equal(children[1].args[4], OTHER_KEY_ID);
-    children[0].exit(null);
-    assert.equal(await old, false);
-    assert.equal(keys.busy, true, 'the newer read is still waiting');
-    keys.stop();
-    assert.equal(children[1].killed, true, 'and it is still the one that stop ends');
-    children[1].exit(null);
-    assert.equal(await next, false);
-  }
-});
-
-test('a changed key id drops the key in memory', async () => {
-  const { keys, children } = reader(), read = keys.read(KEY_ID);
-  children[0].exit(0, FIXTURE.key + '\n');
-  await read;
-  const held = keys.current(KEY_ID);
-  assert.equal(keys.current(OTHER_KEY_ID), null);
-  assert.equal(keys.current(KEY_ID), null);
-  assert.ok(held.every((b) => b === 0), 'the bytes are wiped');
-});
-
-test('stop ends the process', async () => {
-  const { keys, children } = reader(), read = keys.read(KEY_ID);
+test('the socket is in the folder of the app, and a read connects there', () => {
+  assert.ok(DECK_SOCKET.endsWith('/Library/Application Support/Watchtower/deck.sock'));
+  const { keys, sockets } = reader();
+  assert.equal(sockets.length, 0, 'nothing connects before a read');
+  keys.read();
+  assert.equal(sockets[0].path, WHERE);
   keys.stop();
-  assert.equal(children[0].killed, true);
-  children[0].exit(0, FIXTURE.key + '\n'); // Allow pressed at the same moment
-  assert.equal(await read, false);
-  assert.equal(keys.current(KEY_ID), null);
+});
+
+test('a whole line gives the id and the 32 bytes', async () => {
+  const { got, logs } = await once((s) => s.say(keyLine(KEY_ID)));
+  assert.deepEqual(got, { id: KEY_ID, key: KEY });
+  assert.equal(got.key.length, 32);
+  assert.deepEqual(logs, []);
+});
+
+test('a line split over two chunks gives the key', async () => {
+  const line = keyLine(KEY_ID);
+  const { got } = await once((s) => { s.say(line.slice(0, 60)); s.say(line.slice(60)); });
+  assert.deepEqual(got, { id: KEY_ID, key: KEY });
+});
+
+test('no socket is no key', async () => {
+  const { got, logs } = await once((s) => s.emit('error', failed('ENOENT')));
+  assert.equal(got, null);
+  assert.deepEqual(logs, ['key not read: no connection']);
+  const throwing = new KeyReader({ connect: () => { throw failed('EMFILE'); }, path: WHERE });
+  assert.equal(await throwing.read(), null);
+});
+
+test('a connection refused is no key', async () => {
+  const { got, logs } = await once((s) => s.emit('error', failed('ECONNREFUSED')));
+  assert.equal(got, null);
+  assert.deepEqual(logs, ['key not read: no connection']);
+});
+
+test('a cut line is no key', async () => {
+  // Also a whole line without its newline, and one cut by an error.
+  for (const cut of [(s) => { s.say(keyLine(KEY_ID).slice(0, 60)); s.emit('end'); }, (s) => { s.say(keyLine(KEY_ID).trimEnd()); s.emit('end'); },
+    (s) => { s.say('{'); s.emit('error', failed('ECONNRESET')); }, (s) => s.emit('close')]) {
+    const { got, logs } = await once(cut);
+    assert.equal(got, null);
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /^key not read: (cut off|no connection)$/);
+  }
+});
+
+test('closed with no byte is a refusal', async () => {
+  const { got, logs } = await once((s) => { s.emit('connect'); s.emit('end'); s.emit('close'); });
+  assert.equal(got, 'refused');
+  assert.deepEqual(logs, ['key refused']);
+});
+
+test('a line that is not a 32-byte key is no key', async () => {
+  const whole = { id: KEY_ID, key: FIXTURE.key };
+  const bad = [{ ...whole, key: FIXTURE.key.slice(1) }, { ...whole, key: FIXTURE.key + 'A' }, { ...whole, key: FIXTURE.key.slice(1) + '+' }, { ...whole, key: 5 }, { id: KEY_ID },
+    { key: FIXTURE.key }, { ...whole, id: '' }, { ...whole, id: 7 }, null, [], FIXTURE.key].map((x) => JSON.stringify(x) + '\n');
+  for (const line of [...bad, FIXTURE.key + '\n', '\n', 'x'.repeat(5000)]) {
+    const { got, logs } = await once((s) => s.say(line));
+    assert.equal(got, null, line.slice(0, 90));
+    assert.deepEqual(logs, ['key not read: not a key']);
+  }
+});
+
+test('no answer within 1 s is no key', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { keys, sockets, logs } = reader(), read = keys.read();
+  sockets[0].say('{"id"');
+  t.mock.timers.tick(999);
+  assert.equal(sockets[0].destroyed, false);
+  t.mock.timers.tick(1);
+  assert.equal(sockets[0].destroyed, true);
+  assert.equal(await read, null);
+  sockets[0].say(keyLine(KEY_ID)); sockets[0].emit('end'); // too late
+  assert.deepEqual(logs, ['key not read: no answer']);
+});
+
+test('stop ends every read under way', async () => {
+  const { keys, sockets } = reader(), reads = [keys.read(), keys.read()];
+  keys.stop();
+  assert.deepEqual(sockets.map((s) => s.destroyed), [true, true]);
+  sockets[0].say(keyLine(KEY_ID));
+  assert.deepEqual(await Promise.all(reads), [null, null]);
   assert.doesNotThrow(() => keys.stop());
 });
 
-test('security that cannot start is a failed read, and the next read starts again', async () => {
-  const { keys, children, logs } = reader(), read = keys.read(KEY_ID);
-  children[0].emit('error', new Error('spawn ENOENT'));
-  assert.equal(await read, false);
-  assert.equal(keys.busy, false);
-  keys.read(KEY_ID);
-  assert.equal(children.length, 2);
-  const throwing = new KeyReader({ spawn: () => { throw new Error('EAGAIN'); }, log: (m) => logs.push(m) });
-  assert.equal(await throwing.read(KEY_ID), false);
-  assert.equal(throwing.busy, false);
-  assert.deepEqual(logs, ['key not read: security did not start', 'key not read: security did not start']);
+test('two reads at once have their own connections and answers', async () => {
+  const { keys, sockets } = reader(), first = keys.read(), second = keys.read();
+  assert.equal(sockets.length, 2);
+  sockets[1].emit('end');
+  assert.equal(await second, 'refused');
+  assert.equal(sockets[0].destroyed, false);
+  sockets[0].say(keyLine(OTHER_KEY_ID));
+  assert.equal((await first).id, OTHER_KEY_ID);
 });
 
-test('the key is never in arguments or logs', async () => {
-  const outputs = [[0, FIXTURE.key + '\n'], [0, FIXTURE.key + FIXTURE.key], [1, FIXTURE.key]];
-  for (const [code, out] of outputs) {
-    const { keys, children, logs } = reader(), read = keys.read(KEY_ID);
-    children[0].exit(code, out);
+test('the key is never in the log, nor in the reader after the read', async () => {
+  const seen = [];
+  for (const answer of [(s) => s.say(keyLine(KEY_ID)), (s) => { s.say(keyLine(KEY_ID).trimEnd()); s.emit('end'); }, (s) => s.say(FIXTURE.key + '\n'), (s) => s.say(`{"key":"${FIXTURE.key}"}\n`)]) {
+    const { keys, sockets, logs } = reader(), read = keys.read();
+    answer(sockets[0]);
     await read;
-    const seen = JSON.stringify([children[0].cmd, children[0].args, children[0].options, logs]);
-    assert.ok(!seen.includes(FIXTURE.key));
-    assert.ok(!seen.includes(KEY.toString('hex')));
+    seen.push(...logs);
+    assert.ok(![...keys.reads].length, 'no read is left');
+    assert.ok(!Object.values(keys).some((v) => Buffer.isBuffer(v) || v === FIXTURE.key));
   }
+  assert.equal(seen.length, 3);
+  for (const text of [FIXTURE.key, KEY.toString('hex'), KEY_ID, '{']) assert.ok(!seen.join('\n').includes(text));
 });

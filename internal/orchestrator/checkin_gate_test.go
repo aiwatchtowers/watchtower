@@ -507,7 +507,7 @@ func newTask(text string) map[string]any {
 }
 
 // TestCheckin_BoardWritesActUnderTheGoal: a check-in's board writes run by the
-// seeded trust (00278), under its goal alone; none is a card.
+// seeded trust (00279), under its goal alone; none is a card.
 func TestCheckin_BoardWritesActUnderTheGoal(t *testing.T) {
 	fx := newCheckinFx(t)
 	fx.boardTools(t)
