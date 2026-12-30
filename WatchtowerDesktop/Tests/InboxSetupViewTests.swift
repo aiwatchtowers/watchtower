@@ -377,6 +377,25 @@ final class InboxSetupViewTests: XCTestCase {
         XCTAssertFalse(try texts(sut).contains("Colleague B"), "it is dropped from this setup")
     }
 
+    /// Go's own refusals already begin with it.
+    func testASkipSaysOnceThatItCouldNotSave() async throws {
+        let sample = try await Sample.on(.words)
+        let refusal = "Couldn't save the Inbox setup: the owner changes it in Watchtower Desktop."
+        sample.tower.saveError = TowerWriteError(refusal)
+        await sample.model.skip()
+        XCTAssertEqual(sample.model.saveError, refusal)
+    }
+
+    func testTheCheckScreenSaysThatTheWordsAreNotSaved() async throws {
+        let sample = try await Sample.on(.unsaved)
+        sample.draft.answer = .success(.init(rules: [Sample.colleague], wishes: []))
+        sample.model.setUp()
+        try await wait { sample.model.screen == .check }
+        let shown = try texts(InboxSetupView(model: sample.model, place: .first))
+        let line = try XCTUnwrap(shown.firstIndex(of: "Not saved yet: \(Sample.down)"))
+        XCTAssertLessThan(line, try XCTUnwrap(shown.firstIndex(of: "Looks Right")))
+    }
+
     func testDraftFailureIsOneSentence() {
         let tail = " Your words are kept, and nothing is saved yet."
         XCTAssertEqual(InboxSetupView.draftFailure("No answer from the AI in 90 seconds"), "No answer from the AI in 90 seconds." + tail)

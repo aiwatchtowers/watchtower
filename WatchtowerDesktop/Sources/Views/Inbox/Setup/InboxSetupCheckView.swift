@@ -45,7 +45,7 @@ struct InboxSetupCheckView: View {
 
     /// Above the buttons.
     private var notes: [String] {
-        [model.tooLongLine, model.tooManyLine, model.wordsChangedLine, model.saveError].compactMap { $0 }
+        [model.tooLongLine, model.tooManyLine, model.wordsChangedLine, model.saveError, model.unsavedLine].compactMap { $0 }
     }
 
     @ViewBuilder

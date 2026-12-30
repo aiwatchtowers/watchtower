@@ -54,7 +54,8 @@ type Draft struct {
 
 // MakeDraft turns the owner's words and the guesses marked Important into
 // rules to check, with one light-tier model call; without words there is no
-// call (C53). Everything is read before the call and nothing is written.
+// call (C53). Everything is read before the call and nothing is written. Its
+// errors are what the owner reads under the field: they name no command.
 func MakeDraft(ctx context.Context, d *db.DB, gen digest.Generator, store *prompts.Store, in DraftInput, now time.Time) (Draft, error) {
 	words := strings.TrimSpace(in.Words)
 	if utf8.RuneCountInString(words) > MaxWords {
@@ -65,13 +66,13 @@ func MakeDraft(ctx context.Context, d *db.DB, gen digest.Generator, store *promp
 	}
 	dir, err := LoadDirectory(ctx, d, now)
 	if err != nil {
-		return Draft{}, fmt.Errorf("inbox setup draft: %w", err)
+		return Draft{}, fmt.Errorf("couldn't read the names for the rules: %w", err)
 	}
 	draft := Draft{Rules: []api.InboxRule{}, Wishes: []string{}}
 	if words != "" {
 		data, err := draftData(words, in.Important, dir)
 		if err != nil {
-			return Draft{}, fmt.Errorf("inbox setup draft: %w", err)
+			return Draft{}, err
 		}
 		// A failed or empty store read still hands back the built-in template.
 		tmpl, _, err := prompts.Resolve(store, prompts.InboxSetup, "")
@@ -80,7 +81,7 @@ func MakeDraft(ctx context.Context, d *db.DB, gen digest.Generator, store *promp
 		}
 		reply, _, _, err := gen.Generate(digest.WithSource(ctx, prompts.InboxSetup), tmpl, data, "")
 		if err != nil {
-			return Draft{}, fmt.Errorf("inbox setup draft: %w", err)
+			return Draft{}, err
 		}
 		if draft, err = ParseDraft(reply, words, dir); err != nil {
 			return Draft{}, err

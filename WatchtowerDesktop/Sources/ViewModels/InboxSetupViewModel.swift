@@ -450,7 +450,8 @@ final class InboxSetupViewModel {
         guard screen == .words, !isSaving else { return false }
         let sent = tooLongLine == nil ? words : savedWords
         return await save(state: "skipped", words: sent, revision: revision, rules: [], onSaved: onSaved) {
-            "Couldn't save: \($0)"
+            // Go's own refusals already say so.
+            $0.hasPrefix("Couldn't save") ? $0 : "Couldn't save: \($0)"
         }
     }
 

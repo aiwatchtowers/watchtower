@@ -340,5 +340,5 @@ func TestInboxSetupDraft_ProviderLimit(t *testing.T) {
 	code, stdout, stderr := e.draft(t, setupWords)
 	assert.Equal(t, 1, code)
 	assert.Empty(t, stdout)
-	assert.Contains(t, stderr, "usage limit reached, resets at 5pm")
+	assert.Equal(t, "usage limit reached, resets at 5pm\n", stderr, "the screen shows the line as it is")
 }
