@@ -149,6 +149,25 @@ final class InboxSetupServicesTests: XCTestCase {
         XCTAssertEqual(clock.sleeperCount, 0, "the watchdog went with the call")
     }
 
+    /// The command may need a few seconds to end its provider, which is out of
+    /// reach of the app's signals. The kill's delay runs on real time, so the
+    /// stub does too: 1.5 s, past `terminateGroup`'s default of 1 s.
+    func testACancelledCommandHasTimeToCleanUp() async throws {
+        try stub.script(DraftStub.cleansUpSlowly)
+        let service = makeDraft()
+        let call = Task { try await service.draft(words: "w", important: []) }
+        await clock.waitForSleeper(at: .seconds(100))
+        let pids = try await startedPIDs()
+
+        call.cancel()
+
+        await assertThrows(CancellationError.self) { _ = try await call.value }
+        XCTAssertNil(stub.read("cleaned"), "the screen does not wait for the clean-up")
+        XCTAssertEqual(kill(pids[0], 0), 0, "nor for the command's end")
+        await assertGone(pids)
+        XCTAssertEqual(stub.read("cleaned"), "cleaned up\n", "killed before it was done")
+    }
+
     // MARK: - The kept words
 
     func testKeptWordsRoundTripAndRemoval() async throws {
@@ -262,6 +281,17 @@ final class InboxSetupServicesTests: XCTestCase {
         }
     }
 
+    private func assertThrows<E: Error>(
+        _: E.Type, line: UInt = #line, _ body: () async throws -> Void
+    ) async {
+        do {
+            try await body()
+            XCTFail("no error", line: line)
+        } catch {
+            XCTAssertTrue(error is E, "\(error)", line: line)
+        }
+    }
+
     /// The hanging stub and its child, once both run.
     private func startedPIDs() async throws -> [pid_t] {
         let stub = try XCTUnwrap(stub)
@@ -295,6 +325,9 @@ private final class KeyRecordingTower: TowerSending, @unchecked Sendable {
 private struct DraftStub {
     /// Writes its own pid and its child's, then waits.
     static let hangs = "sleep 60 & echo \"$$ $!\" > \"$DIR/pids.new\"; mv \"$DIR/pids.new\" \"$DIR/pids\"; wait"
+
+    /// The same, but on SIGTERM it takes 1.5 s to finish.
+    static let cleansUpSlowly = "trap 'sleep 1.5; echo cleaned up > \"$DIR/cleaned\"; exit 1' TERM; " + hangs
 
     let directory: URL
     var executable: URL { directory.appendingPathComponent("watchtower") }

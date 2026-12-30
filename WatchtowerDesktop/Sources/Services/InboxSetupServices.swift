@@ -90,6 +90,11 @@ struct InboxSetupDraftError: LocalizedError, Equatable {
 /// that is ended here.
 struct InboxSetupDraftCLI: InboxSetupDrafting {
     static let limit: Duration = .seconds(100)
+    /// How long the command has after SIGTERM before SIGKILL. A provider
+    /// behind ACP runs in a process group of its own, out of reach of the
+    /// app's signals: only the command ends it, which takes about 2.5 s for
+    /// one deaf to signals. Killed sooner, the command would leave it running.
+    static let terminationGrace: Duration = .seconds(10)
 
     var binaryPath: @Sendable () -> String? = { Constants.findCLIPath() }
     var environment: @Sendable () async -> [String: String] = { await Constants.resolvedEnvironmentAsync() }
@@ -142,12 +147,12 @@ struct InboxSetupDraftCLI: InboxSetupDrafting {
         }
         defer {
             watchdog.cancel()
-            process.terminateGroup()
+            process.terminateGroup(grace: Self.terminationGrace)
         }
         let first = await withTaskCancellationHandler {
             await outcomes.first { _ in true }
         } onCancel: {
-            process.terminateGroup()
+            process.terminateGroup(grace: Self.terminationGrace)
         }
         try Task.checkCancellation()
         guard let first else { throw CancellationError() }
