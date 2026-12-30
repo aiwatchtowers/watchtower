@@ -147,20 +147,49 @@ func otherCalls(live *sessionfeed.Live) []watchmangoal.OpenCall {
 	return out
 }
 
-// sessionReplies reads what a session's agent wrote after a moment, from its
+// sessionReplyList reads what a session's agent wrote, oldest first, from its
 // current conversation's feed: the main thread's text only, no tool output,
-// thinking or sub-agent.
-func sessionReplies(database *db.DB) func(context.Context, int64, time.Time) (string, error) {
-	return func(ctx context.Context, sessionID int64, since time.Time) (string, error) {
+// thinking or sub-agent. None when the row has no conversation: a fresh start
+// clears it before the new one is known, and the ledger's last is the old one.
+func sessionReplyList(database *db.DB) watchmangoal.RepliesFunc {
+	return func(ctx context.Context, sessionID int64) ([]watchmangoal.Reply, error) {
+		sess, err := sessionagent.LoadSession(database, sessionID)
+		if err != nil {
+			return nil, fmt.Errorf("reading what session %d wrote: %w", sessionID, err)
+		}
+		if !sess.AgentSessionID.Valid {
+			return nil, nil
+		}
 		defer sessionagent.DropSession(ctx, database, sessionID, "", sessionFeedEnv())
 		entries, err := sessionagent.ReadSession(ctx, database, sessionID, "", sessionFeedEnv())
 		if err != nil {
-			return "", fmt.Errorf("reading what session %d wrote: %w", sessionID, err)
+			return nil, fmt.Errorf("reading what session %d wrote: %w", sessionID, err)
+		}
+		var out []watchmangoal.Reply
+		for _, e := range entries {
+			if e.Conversation != sess.AgentSessionID.String || e.Kind != sessionfeed.KindAgent || e.Subagent != nil {
+				continue
+			}
+			if text := strings.TrimSpace(e.Text); text != "" {
+				out = append(out, watchmangoal.Reply{At: e.At, Text: text})
+			}
+		}
+		return out, nil
+	}
+}
+
+// sessionReplies is the text of sessionReplyList after a moment, for the start
+// turn (watchmangoal.SessionReplyText).
+func sessionReplies(database *db.DB) func(context.Context, int64, time.Time) (string, error) {
+	return func(ctx context.Context, sessionID int64, since time.Time) (string, error) {
+		all, err := sessionReplyList(database)(ctx, sessionID)
+		if err != nil {
+			return "", err
 		}
 		var texts []string
-		for _, e := range entries {
-			if text := strings.TrimSpace(e.Text); e.Kind == sessionfeed.KindAgent && e.Subagent == nil && text != "" && e.At.After(since) {
-				texts = append(texts, text)
+		for _, r := range all {
+			if r.At.After(since) {
+				texts = append(texts, r.Text)
 			}
 		}
 		return strings.Join(texts, "\n\n"), nil

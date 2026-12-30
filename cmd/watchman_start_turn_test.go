@@ -434,6 +434,51 @@ func TestStartTurn_SessionReplies(t *testing.T) {
 	require.Error(t, err)
 }
 
+// The replies are the current conversation's only: after a restart nothing of
+// the old one is read, also while the new one has written nothing or has no id.
+func TestSessionReplies_CurrentConversationOnly(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	read := func() []watchmangoal.Reply {
+		t.Helper()
+		got, err := sessionReplyList(fx.database)(context.Background(), fx.session)
+		require.NoError(t, err)
+		return got
+	}
+	assert.Empty(t, read(), "no transcript at all")
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedAgent("a1", "m1", "before the restart"))
+	assert.Empty(t, read(), "the new conversation has no transcript yet")
+	text, err := sessionReplies(fx.database)(context.Background(), fx.session, time.Time{})
+	require.NoError(t, err)
+	assert.Empty(t, text)
+
+	fx.transcript(t, "conv-2", feedUser("u2", "go on"), feedAgent("a2", "m2", "first"), feedAgent("a3", "m3", "second"))
+	got := read()
+	require.Len(t, got, 2)
+	assert.Equal(t, "first", got[0].Text, "oldest first")
+	assert.Equal(t, "second", got[1].Text)
+	assert.True(t, time.Date(2026, 10, 1, 10, 0, 5, 0, time.UTC).Equal(got[0].At))
+
+	_, err = fx.database.Exec(`UPDATE terminal_sessions SET agent_session_id = NULL WHERE id = ?`, fx.session)
+	require.NoError(t, err)
+	assert.Empty(t, read(), "a start whose conversation is not known yet")
+}
+
+// A transcript whose last record is cut mid-write gives the whole records.
+func TestSessionReplies_TranscriptCutMidWrite(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	last := feedAgent("a2", "m2", "never finished")
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedAgent("a1", "m1", "whole"), last[:len(last)/2])
+	got, err := sessionReplyList(fx.database)(context.Background(), fx.session)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "whole", got[0].Text)
+
+	fx.transcript(t, "conv-1", last[:len(last)/2])
+	got, err = sessionReplyList(fx.database)(context.Background(), fx.session)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
 // The composed prompt of `ai query --checkin`: the first check-in has the
 // start turn's rules and what the session answered.
 func TestStartTurn_ComposedByAIQuery(t *testing.T) {
@@ -465,6 +510,8 @@ func TestStartTurn_ComposedByAIQuery(t *testing.T) {
 	runQuery(t, query(t, "", nil, ""), e.checkinArgs("checkin-1")...)
 	assert.Contains(t, e.captured(t, "system.txt"), "This is the goal's start turn")
 	assert.Contains(t, e.captured(t, "prompt.txt"), "Done means the export ships.")
+	assert.Contains(t, e.captured(t, "prompt.txt"), `"last_reply":{"at":`)
+	assert.Contains(t, e.captured(t, "system.txt"), "last_reply is the newest text")
 
 	doneAt := ""
 	require.NoError(t, e.d.QueryRow(`SELECT start_done_at FROM watchman_goals WHERE target_id = ?`, goal).Scan(&doneAt))

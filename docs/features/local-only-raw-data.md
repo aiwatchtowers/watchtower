@@ -172,6 +172,7 @@ Text can still reach a cloud model or an outside server this way. The guide's pr
 - **Hints.** A search that finds an idea or a transcript shows that a word occurs in it.
 - **An agent that works around the rules**: it clears its environment, names another config file or opens the database itself.
 - **A file in a session's folder.** One that holds raw text of a ticked source, such as an export the owner or an agent saved there, can be read by that session's own agent, by a chat with that folder (`folder_read`), and by Watchman's goal chat (`session_file`): nothing marks what a file's text came from. `session_file` reads a `.env` that git tracks, or that `.gitignore` does not name, like any other file. It refuses the diff of a deleted file that `.gitignore` names once the deletion is staged; until then git still tracks the file. (Not in the guide.)
+- **What a session's agent wrote.** Watchman's goal chat reads the reply texts of the goal's sessions (`session_replies`, `last_reply`, `session_reply`): when an agent quoted a ticked source, nothing marks that text. (Not in the guide.)
 - **A tunnel on Ollama's port.** With `ssh -L` or the like, a server on another computer answers at this Mac's address, and Watchtower cannot tell it from a local one. (Not in the guide.)
 - **Sources without a checkbox**: Jira, Linear, Confluence, calendar.
 

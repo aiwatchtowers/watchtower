@@ -45,7 +45,7 @@ var narrowSurfaces = map[string][]string{
 		"answer_ask", "close_session",
 		"workbench_info", "workbench_board", "list_targets", "get_target", "list_comments", "list_asks", "get_ask",
 		"get_review", "get_spec_review", "list_sessions", "search_knowledge", "get_knowledge_document",
-		"session_work", "session_file", "read_goal_channel",
+		"session_work", "session_file", "session_replies", "read_goal_channel",
 		"watchman_channel_post", "create_targets", "update_target",
 	},
 }

@@ -46,7 +46,8 @@ const chatRules = "You are Watchman. The owner handed you the work on one target
 	"It is not read for every agent: a missing now does not mean idle. " +
 	"now_for_min is how many minutes that call has run; stalled says that you gave up on the session after your pings; " +
 	"long_call says that the owner was asked with a card whether to restart the session for that call: do not ask again. " +
-	"Call a session stalled only when `stalled` is true. A long tool call is work.\n" +
+	"Call a session stalled only when `stalled` is true. A long tool call is work. " +
+	"last_reply is the newest text the session's agent wrote, cut to its start, with its time; without it no text could be read, which does not mean that the session did not answer.\n" +
 	"proposals are the changes you made or proposed earlier in this chat, with what became of each: pending still waits for the owner, " +
 	"rejected was declined, approved and executing were approved but their result is not known, applied was done, " +
 	"failed did not finish and its error says why. " +
@@ -68,6 +69,7 @@ const chatReadRules = "When the data block is cut, old or does not hold the answ
 	"list_sessions for each session's state, target, branch, claims and last finish summary (what it wrote when it last finished, not a reply to you); " +
 	"get_agent_session for one session's usage report (time, subagents, hints and commands), which holds none of its replies; " +
 	"session_work and session_file for what a session did and wrote: its branch, commits, changes and files. " +
+	"Read a session's answer with `session_replies`. Never ask the owner to paste a session's text. Never tell the owner to open a session you hold. " +
 	"Say you do not know only when the tools do not hold it either.\n" +
 	"channel_unread counts the unread posts of the goal's channels: read_goal_channel reads them."
 
@@ -175,8 +177,11 @@ type sessionData struct {
 	// allows (throughParentMark); neither for one covered in its own right.
 	Through int64  `json:"through_session_id,omitempty"`
 	Covered string `json:"covered,omitempty"`
-	target  int64
-	mark    stallMark
+	// LastReply is what its agent wrote last (addLastReplies); nil when
+	// nothing can be read.
+	LastReply *Reply `json:"last_reply,omitempty"`
+	target    int64
+	mark      stallMark
 }
 
 // throughParentMark says what Watchman may do with a session it has only
@@ -318,6 +323,9 @@ func composeTurn(ctx context.Context, d *db.DB, conv int64, turnID, text string,
 	// After the snapshot, as in LoadProgress.
 	if err := data.addNow(ctx, activity, func(session, target int64) bool { return isOnTarget(ctx, d, session, target) }); err != nil {
 		return "", "", 0, db.ChatAnchor{}, fmt.Errorf("reading what the agents do: %w", err)
+	}
+	if err := data.addLastReplies(ctx, d, logf); err != nil {
+		return "", "", 0, db.ChatAnchor{}, fmt.Errorf("reading what the sessions answered: %w", err)
 	}
 	var running map[int64]bool
 	liveErr := errors.New("no session host")

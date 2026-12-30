@@ -113,7 +113,8 @@ var composeStarts func(context.Context) (map[int64]time.Time, error)
 
 // composeReplies is how a start turn's prompt reads what the goal's sessions
 // answered (watchmangoal.SessionReplyText, which has no database handle);
-// runAIQuery sets it. nil: the prompt has no reply.
+// runAIQuery sets it. nil: the prompt has no reply, and no turn's data has a
+// last_reply (watchmangoal.SessionReplies).
 var composeReplies func(*db.DB) func(context.Context, int64, time.Time) (string, error)
 
 // orchestratorTurnClock is the one clock reading a goal chat turn's age is
@@ -134,6 +135,9 @@ var orchestratorTurnNow = time.Now
 // turn with no workbench (tools.ResolveChatWorkbench).
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
+	if composeReplies != nil {
+		watchmangoal.SessionReplies = sessionReplyList(d) // last_reply, in every turn
+	}
 	if aiFlagCheckin != "" {
 		return composeCheckin(ctx, d, conv, turnID, checkinTrigger, checkinGoal, checkinSlot, withTools, false, logf)
 	}

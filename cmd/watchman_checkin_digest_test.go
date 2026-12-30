@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/watchmangoal"
 )
@@ -111,6 +112,39 @@ func TestCheckinDigest_StableWithoutTime(t *testing.T) {
 	_, err = f.d.Exec(`UPDATE terminal_sessions SET last_active_at = '2026-12-14T11:01:00Z' WHERE id = ?`, f.session)
 	require.NoError(t, err)
 	assert.Equal(t, first, f.digest(t), "the age of a turn is no event")
+}
+
+// A new reply of an armed session is an event, by its text and by its time. A
+// reply that cannot be read is as none, so it costs one turn and not one a
+// slot; reads that ran out of their time leave no digest.
+func TestCheckinDigest_LastReplyChangesIt(t *testing.T) {
+	f := newDigestFixture(t)
+	at := checkinRunNow.Add(-time.Hour)
+	digest := func(read watchmangoal.RepliesFunc) (string, error) {
+		h := f.digestHost()
+		h.replies = func(*db.DB) watchmangoal.RepliesFunc { return read }
+		return checkinDigest(context.Background(), f.d, h, f.goal, checkinRunNow)
+	}
+	says := func(text string, at time.Time) string {
+		t.Helper()
+		got, err := digest(func(context.Context, int64) ([]watchmangoal.Reply, error) {
+			return []watchmangoal.Reply{{At: at, Text: text}}, nil
+		})
+		require.NoError(t, err)
+		return got
+	}
+	first := says("Tests pass.", at)
+	assert.Equal(t, first, says("Tests pass.", at))
+	assert.NotEqual(t, first, says("Tests fail.", at))
+	assert.NotEqual(t, first, says("Tests pass.", at.Add(time.Minute)))
+
+	none := f.digest(t)
+	assert.NotEqual(t, first, none)
+	failed, err := digest(func(context.Context, int64) ([]watchmangoal.Reply, error) { return nil, errors.New("gone") })
+	require.NoError(t, err)
+	assert.Equal(t, none, failed)
+	_, err = digest(func(context.Context, int64) ([]watchmangoal.Reply, error) { return nil, context.DeadlineExceeded })
+	require.ErrorIs(t, err, watchmangoal.ErrRepliesLimit)
 }
 
 // Two sessions on one task take turns: the block names the one active last,

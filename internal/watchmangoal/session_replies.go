@@ -1,0 +1,247 @@
+package watchmangoal
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+
+	"watchtower/internal/db"
+	"watchtower/internal/tools"
+	"watchtower/internal/watchman"
+)
+
+// What a session answered (spec 2026-12-29-watchman-manager §5.3, D28): the
+// tool session_replies and last_reply in the turn's data. Both read the text
+// with one RepliesFunc, write nothing and never read it in a transaction: a
+// session that writes at the same time is seen up to its last whole record.
+
+const sessionRepliesName = "session_replies"
+
+const (
+	defaultReplies = 3
+	maxReplies     = 5
+	maxReplyRunes  = 2000 // one reply of session_replies
+	lastReplyRunes = 300  // last_reply
+	// RepliesFor is the time of all the reads of one turn, digest or call.
+	RepliesFor = 5 * time.Second
+)
+
+// Reply is one text of a session's agent to the person at its terminal.
+type Reply struct {
+	At   time.Time `json:"at,omitzero"`
+	Text string    `json:"text"`
+}
+
+// RepliesFunc reads the texts a session's agent wrote in its current
+// conversation, oldest first; none without an error = nothing is there to read
+// (no transcript yet, or an agent that keeps none).
+type RepliesFunc func(ctx context.Context, sessionID int64) ([]Reply, error)
+
+// SessionReplies is the reader of last_reply. cmd sets it, as it does
+// SessionReplyText; nil: no reply is read.
+var SessionReplies RepliesFunc
+
+// ErrRepliesLimit is LastReplies out of its time.
+var ErrRepliesLimit = errors.New("the sessions' replies were not read in time")
+
+// newest is the last n replies with text, newest first, each redacted and then
+// cut to runes: half a secret may not match.
+func newest(all []Reply, n, runes int) []Reply {
+	out := []Reply{}
+	for i := len(all) - 1; i >= 0 && len(out) < n; i-- {
+		if text := strings.TrimSpace(all[i].Text); text != "" {
+			out = append(out, Reply{At: all[i].At, Text: watchman.Clip(watchman.Redact(text), runes)})
+		}
+	}
+	return out
+}
+
+// LastReplies is the last reply of each of the sessions that has one, for a
+// turn's data and for the check-in digest. All reads share the time within. A
+// read that fails leaves its session out and is logged by id only. When the
+// time is over, ErrRepliesLimit comes with what was read; a done ctx is its own
+// error.
+func LastReplies(ctx context.Context, read RepliesFunc, sessions []int64, within time.Duration, logf func(string, ...any)) (map[int64]Reply, error) {
+	out := map[int64]Reply{}
+	if read == nil {
+		return out, ctx.Err()
+	}
+	reads, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	for _, id := range sessions {
+		if reads.Err() != nil {
+			return out, cmp.Or(ctx.Err(), ErrRepliesLimit)
+		}
+		all, err := read(reads, id)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return out, cmp.Or(ctx.Err(), ErrRepliesLimit)
+			}
+			if logf != nil {
+				// Ids only, never the error's text (FILES-01).
+				logf("watchman: the last reply of session %d was not read", id)
+			}
+			continue
+		}
+		if last := newest(all, 1, lastReplyRunes); len(last) > 0 {
+			out[id] = last[0]
+		}
+	}
+	return out, ctx.Err()
+}
+
+// addLastReplies fills last_reply of the block's sessions, after the snapshot.
+// A session taken back while its text was read gets none. Only a done ctx is
+// an error.
+func (data *goalData) addLastReplies(ctx context.Context, d *db.DB, logf func(string, ...any)) error {
+	ids := make([]int64, 0, len(data.Sessions))
+	for _, s := range data.Sessions {
+		ids = append(ids, s.ID)
+	}
+	last, err := LastReplies(ctx, SessionReplies, ids, RepliesFor, logf)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil && logf != nil {
+		logf("watchman: target %d: not every session's last reply was read in time", data.TargetID)
+	}
+	if len(last) == 0 {
+		return nil
+	}
+	held, err := heldSessions(ctx, d, data.TargetID)
+	if err != nil {
+		if logf != nil {
+			logf("watchman: target %d: its sessions were not read again; the turn goes without their last replies", data.TargetID)
+		}
+		return ctx.Err()
+	}
+	for i := range data.Sessions {
+		s := &data.Sessions[i]
+		if r, ok := last[s.ID]; ok && slices.Contains(held, s.ID) {
+			s.LastReply = &r
+		}
+	}
+	return nil
+}
+
+// heldSessions are the ids of the sessions Watchman has for the goal now.
+func heldSessions(ctx context.Context, d *db.DB, goal int64) (ids []int64, err error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("reading the sessions of target %d: %w", goal, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	all, err := db.WatchmanGoalSessionsTx(tx, goal)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range all {
+		ids = append(ids, s.ID)
+	}
+	return ids, nil
+}
+
+type sessionRepliesInput struct {
+	SessionID int64 `json:"session_id" jsonschema:"a session in session_tree"`
+	Limit     *int  `json:"limit,omitempty" jsonschema:"how many of the newest replies, 1 to 5; 3 when left out"`
+}
+
+// sessionReplies is the tool's result. Note says that nothing could be read.
+type sessionReplies struct {
+	SessionID int64   `json:"session_id"`
+	Replies   []Reply `json:"replies"` // newest first
+	Note      string  `json:"note,omitempty"`
+}
+
+// ReadTools are the goal chat's own reads. The scope is that of session_work:
+// a session of the goal's tree, and in a check-in only one that Watchman has
+// now. The MCP server fences the result, as every read's.
+func ReadTools(deps ChatDeps) []*tools.Tool {
+	schema, err := jsonschema.For[sessionRepliesInput](nil)
+	if err != nil {
+		panic(sessionRepliesName + " schema: " + err.Error())
+	}
+	return []*tools.Tool{tools.NeedsWorkbench(&tools.Tool{
+		Name: sessionRepliesName,
+		Description: "Read what a session of this goal answered: the newest text replies of its agent in its current conversation, " +
+			"newest first, each cut to 2000 characters, with its time. It holds no tool output. note says when nothing can be read.",
+		InputSchema: schema, Access: tools.AccessRead, Surfaces: []string{ChatSurface},
+		Execute: func(ctx context.Context, d *db.DB, call tools.Call) (any, error) {
+			in := sessionRepliesInput{}
+			dec := json.NewDecoder(bytes.NewReader(call.Args))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&in); err != nil {
+				return nil, &tools.ValidationError{Msg: err.Error()}
+			}
+			limit := defaultReplies
+			if in.Limit != nil {
+				limit = *in.Limit
+			}
+			if limit < 1 || limit > maxReplies {
+				return nil, &tools.ValidationError{Msg: fmt.Sprintf("limit must be 1 to %d", maxReplies)}
+			}
+			if err := repliesScope(ctx, d, call.Binding, in.SessionID); err != nil {
+				return nil, err
+			}
+			out := sessionReplies{SessionID: in.SessionID, Replies: []Reply{}}
+			if deps.Replies != nil {
+				reads, cancel := context.WithTimeout(ctx, RepliesFor)
+				defer cancel()
+				// A failed read is the note, never its text: it may name a file.
+				if all, err := deps.Replies(reads, in.SessionID); err == nil {
+					out.Replies = newest(all, limit, maxReplyRunes)
+				}
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if len(out.Replies) == 0 {
+				out.Note = fmt.Sprintf("no reply text can be read for #%d", in.SessionID)
+			}
+			return out, nil
+		},
+	})}
+}
+
+// repliesScope refuses a session the call may not read, in one read-only
+// transaction that ends before the transcript is read.
+func repliesScope(ctx context.Context, d *db.DB, b tools.Binding, session int64) error {
+	if b.GoalTargetID == 0 {
+		return &tools.ValidationError{Msg: sessionRepliesName + " works only from a goal's Watchman chat"}
+	}
+	if b.WorkbenchID == 0 {
+		return &tools.ValidationError{Msg: "this goal's target is in no workbench"}
+	}
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("reading the goal's sessions: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	in, err := db.InGoalSessionTreeTx(tx, b.GoalTargetID, session)
+	if err != nil {
+		return err
+	}
+	if !in {
+		return &tools.ValidationError{Msg: fmt.Sprintf("session #%d is not in this goal's sessions", session)}
+	}
+	if !b.Unattended {
+		return nil
+	}
+	held, err := db.WatchmanGoalSessionsTx(tx, b.GoalTargetID)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(held, func(s db.WatchmanGoalSession) bool { return s.ID == session }) {
+		return &tools.ValidationError{Msg: fmt.Sprintf("session #%d is not handed to Watchman; report it", session)}
+	}
+	return nil
+}
