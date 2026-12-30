@@ -27,7 +27,7 @@ struct DigestListView: View {
         VStack(spacing: 0) {
             if let vm = viewModel, Self.showsModuleRow(
                 tab: activeTab, feedIsEmpty: vm.feedEntries.isEmpty, hasNoDecisions: vm.ledgerDecisions.isEmpty,
-                hasError: vm.errorMessage != nil
+                hasError: vm.errorMessage != nil, isRemoved: appState.modules.isRemoved(.digests)
             ) {
                 TabModuleRow(tab: .digests, modules: appState.modules)
             }
@@ -206,8 +206,12 @@ struct DigestListView: View {
 
     /// The tab holds something, and the empty feed's own explanation of the
     /// module (`emptyFeed`) is not on screen. A failed read shows its error there.
-    static func showsModuleRow(tab: DigestTab, feedIsEmpty: Bool, hasNoDecisions: Bool, hasError: Bool) -> Bool {
-        guard feedIsEmpty else { return true }
+    /// The decisions of a removed Digests always have it, the last one deleted
+    /// too: nothing else there says that Digests was removed.
+    static func showsModuleRow(
+        tab: DigestTab, feedIsEmpty: Bool, hasNoDecisions: Bool, hasError: Bool, isRemoved: Bool
+    ) -> Bool {
+        guard feedIsEmpty, !(isRemoved && tab == .decisions) else { return true }
         return !hasNoDecisions && (tab == .decisions || hasError)
     }
 

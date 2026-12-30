@@ -261,8 +261,6 @@ enum ModulesShotFixtures {
                 _ = try TestDatabase.insertIdea(db, kind: "decision", title: title, status: "active")
             }
         }
-        // With no decision left the tab closes: what its feed says until then.
-        let tab = decisions ? AnyView(DigestListView()) : AnyView(DigestListView.emptyFeed(.noData, context: app.emptyStateContext))
-        return try window(app, .digests, insightsOpen: true, tab)
+        return try window(app, .digests, insightsOpen: true, DigestListView())
     }
 }

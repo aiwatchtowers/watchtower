@@ -180,9 +180,11 @@ final class ModuleSurfacesTests: XCTestCase {
     }
 
     func testDigestsHasTheRowOrTheExplanationNeverBoth() {
-        func row(_ tab: DigestListView.DigestTab, feed: Bool, decisions: Bool, failed: Bool = false) -> Bool {
+        func row(
+            _ tab: DigestListView.DigestTab, feed: Bool, decisions: Bool, failed: Bool = false, removed: Bool = false
+        ) -> Bool {
             DigestListView.showsModuleRow(
-                tab: tab, feedIsEmpty: !feed, hasNoDecisions: !decisions, hasError: failed)
+                tab: tab, feedIsEmpty: !feed, hasNoDecisions: !decisions, hasError: failed, isRemoved: removed)
         }
         XCTAssertFalse(row(.digests, feed: false, decisions: false), "the feed explains the module")
         XCTAssertFalse(row(.decisions, feed: false, decisions: false), "an empty tab has no row")
@@ -193,6 +195,8 @@ final class ModuleSurfacesTests: XCTestCase {
         XCTAssertTrue(row(.digests, feed: true, decisions: true))
         XCTAssertTrue(row(.digests, feed: false, decisions: true, failed: true), "the error stands in the feed's place")
         XCTAssertFalse(row(.digests, feed: false, decisions: false, failed: true))
+        XCTAssertTrue(row(.decisions, feed: false, decisions: false, removed: true))
+        XCTAssertFalse(row(.digests, feed: false, decisions: false, removed: true), "the feed says so itself")
     }
 
     func testNoRowWhileUnknownOrOnceInUse() async throws {
@@ -249,6 +253,15 @@ final class ModuleSurfacesTests: XCTestCase {
         await until("it is back, with Try", in: view) { !buttons("Try", in: view).isEmpty }
         XCTAssertEqual(count(Self.removedDigests, in: view), 0)
         XCTAssertGreaterThan(count("Ship on Thursday", in: view), 0)
+    }
+
+    /// Until the next readiness tick closes the tab.
+    func testRemovedDigestsWithoutItsLastDecisionKeepsBringBack() async throws {
+        let install = try await ready(removed: [.digests])
+        let view = host(DigestListView(), install)
+        await until("the decisions are empty", in: view) { count("No decisions yet", in: view) > 0 }
+        XCTAssertEqual(count(Self.removedDigests, in: view), 1)
+        XCTAssertEqual(buttons("Bring Back", in: view).count, 1)
     }
 
     /// The Digests list of a removed Digests: no Turn on beside Bring Back.
