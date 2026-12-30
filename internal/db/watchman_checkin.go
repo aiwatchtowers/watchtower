@@ -214,6 +214,20 @@ func watchmanCheckinSessionsStamp(at time.Time) string {
 	return watchmanCheckinSessionsKey + ":" + wmArmTime(at)
 }
 
+// watchmanCheckinUntimed reports whether stored (checkin_armed_at) is a
+// sessions key with no time that can be read.
+func watchmanCheckinUntimed(stored string) bool {
+	if stored == watchmanCheckinSessionsKey {
+		return true
+	}
+	stamp, ok := strings.CutPrefix(stored, watchmanCheckinSessionsKey+":")
+	if !ok {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, stamp)
+	return err != nil
+}
+
 // watchmanCheckinArmedUnder reports whether stored (checkin_armed_at) is the
 // hand-over of key (watchmanCheckinArmKey). The time of a sessions stamp does
 // not count: rows below come and go within one hand-over.
@@ -405,9 +419,9 @@ func claimWatchmanCheckin(ctx context.Context, tx *sql.Tx, g watchmanCheckinRow,
 	if !known {
 		return nil, nil // the goal came after the intervals were read: the next pass
 	}
-	if g.armedAt.Valid && g.armedAt.String == watchmanCheckinSessionsKey && key == watchmanCheckinSessionsKey {
-		// Written before the key had a time: the hand-over goes on, with the
-		// time as well as it is still known.
+	if g.armedAt.Valid && key == watchmanCheckinSessionsKey && watchmanCheckinUntimed(g.armedAt.String) {
+		// Written before the key had a time, or with one that cannot be read:
+		// the hand-over goes on, with the time as well as it is still known.
 		at, err := WatchmanCheckinHandover(ctx, tx, g.targetID)
 		if err != nil {
 			return nil, err
@@ -831,9 +845,9 @@ func WatchmanCheckinSince(ctx context.Context, q Querier, goalID int64, slot tim
 // q: watchmanCheckinHandover, else, for a goal armed only through rows below
 // it, the time the claim pass stamped (watchmanCheckinSessionsStamp), which
 // stays when a session closes. A goal no pass has stamped yet starts at the
-// earliest arming still left; under a key written before it had a time, no
-// later than its last report, which came after the hand-over. Zero when
-// nothing arms it.
+// earliest arming still left; under a key written before it had a time, or
+// with one that cannot be read, no later than its last report, which came
+// after the hand-over. Zero when nothing arms it.
 func WatchmanCheckinHandover(ctx context.Context, q Querier, goalID int64) (time.Time, error) {
 	var armed, last sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT checkin_armed_at, checkin_at FROM watchman_goals WHERE target_id = ?`, goalID).Scan(&armed, &last)
@@ -844,13 +858,12 @@ func WatchmanCheckinHandover(ctx context.Context, q Querier, goalID int64) (time
 	if err != nil || !at.IsZero() {
 		return at, err
 	}
-	if stamp, ok := strings.CutPrefix(armed.String, watchmanCheckinSessionsKey+":"); ok {
-		if at, err = time.Parse(time.RFC3339Nano, stamp); err != nil {
-			return time.Time{}, fmt.Errorf("reading the hand-over %q of goal %d: %w", armed.String, goalID, err)
-		}
-		return at.UTC(), nil
+	untimed := watchmanCheckinUntimed(armed.String)
+	if stamp, ok := strings.CutPrefix(armed.String, watchmanCheckinSessionsKey+":"); ok && !untimed {
+		at, err = time.Parse(time.RFC3339Nano, stamp)
+		return at.UTC(), err
 	}
-	if at, err = watchmanGoalFirstArming(ctx, q, goalID); err != nil || at.IsZero() || armed.String != watchmanCheckinSessionsKey {
+	if at, err = watchmanGoalFirstArming(ctx, q, goalID); err != nil || at.IsZero() || !untimed {
 		return at, err
 	}
 	if reported, err := time.Parse(time.RFC3339, last.String); err == nil && reported.Before(at) {
