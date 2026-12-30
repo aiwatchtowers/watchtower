@@ -373,10 +373,12 @@ func TestPlanHolds_AnOlderBatchLeavesANewerHold(t *testing.T) {
 	e.must(err)
 	require.True(t, due, "the transaction opens")
 
-	_, open, err := older.write(e.db, e.now(), older.order...)
+	n, open, err := older.write(e.db, e.now(), older.order...)
 	e.must(err)
 	assert.Equal(t, held, stored(e, ids[1]))
-	assert.Contains(t, open, ids[1])
+	assert.Zero(t, n, "the whole look is put off")
+	assert.ElementsMatch(t, older.order, open)
+	assert.Equal(t, notHeld, e.hold(ids[0]), "the older read writes no hold beside the newer one")
 
 	e.pass()
 	assert.Equal(t, held, stored(e, ids[1]))
