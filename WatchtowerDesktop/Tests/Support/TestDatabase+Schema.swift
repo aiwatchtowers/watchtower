@@ -2668,7 +2668,7 @@ CREATE TABLE IF NOT EXISTS orchestrator_turns (
     origin            TEXT NOT NULL DEFAULT '',
     grants            TEXT NOT NULL DEFAULT '',
     sent_at           TEXT NOT NULL DEFAULT ''
-);
+, pick_dropped INTEGER NOT NULL DEFAULT 0 CHECK (pick_dropped IN (0, 1)));
 CREATE TABLE IF NOT EXISTS orchestrator_answers (
     ask_id      INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
     action_id   INTEGER NOT NULL,
@@ -3101,6 +3101,19 @@ CREATE TABLE IF NOT EXISTS watchman_criterion_tasks (
     criterion_id INTEGER NOT NULL REFERENCES watchman_criteria(id) ON DELETE CASCADE,
     target_id    INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
     PRIMARY KEY (criterion_id, target_id)
+);
+CREATE TABLE IF NOT EXISTS chat_taken_turns (
+    turn_id         TEXT PRIMARY KEY,
+    conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+    device          TEXT NOT NULL,
+    text            TEXT NOT NULL,
+    attachment_ids  TEXT NOT NULL DEFAULT '[]',
+    provider        TEXT,
+    model           TEXT,
+    sent_at         TEXT NOT NULL,
+    taken_at        TEXT NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    error           TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3705,6 +3718,7 @@ CREATE INDEX IF NOT EXISTS idx_watchman_channel_cursors_workbench ON watchman_ch
 CREATE INDEX IF NOT EXISTS idx_channel_posts_watchman_goal ON channel_posts(watchman_goal_id);
 CREATE INDEX IF NOT EXISTS watchman_criterion_events_target ON watchman_criterion_events(target_id, at);
 CREATE INDEX IF NOT EXISTS idx_watchman_criterion_tasks_target ON watchman_criterion_tasks(target_id);
+CREATE INDEX IF NOT EXISTS idx_chat_taken_turns_conversation ON chat_taken_turns(conversation_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);

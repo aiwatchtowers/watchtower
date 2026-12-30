@@ -154,6 +154,9 @@ CREATE INDEX idx_chat_messages_conversation ON chat_messages(conversation_id)
 index	idx_chat_messages_parent
 CREATE INDEX idx_chat_messages_parent ON chat_messages(parent_id)
 
+index	idx_chat_taken_turns_conversation
+CREATE INDEX idx_chat_taken_turns_conversation ON chat_taken_turns(conversation_id)
+
 index	idx_day_plan_items_plan
 CREATE INDEX idx_day_plan_items_plan ON day_plan_items(day_plan_id)
 
@@ -1469,6 +1472,21 @@ CREATE TABLE chat_queued_drafts (
 surface_key TEXT PRIMARY KEY,
 text TEXT NOT NULL,
 at REAL NOT NULL
+)
+
+table	chat_taken_turns
+CREATE TABLE chat_taken_turns (
+turn_id TEXT PRIMARY KEY,
+conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+device TEXT NOT NULL,
+text TEXT NOT NULL,
+attachment_ids TEXT NOT NULL DEFAULT '[]',
+provider TEXT,
+model TEXT,
+sent_at TEXT NOT NULL,
+taken_at TEXT NOT NULL,
+attempts INTEGER NOT NULL DEFAULT 0,
+error TEXT NOT NULL DEFAULT ''
 )
 
 table	chat_title_fts
@@ -3187,7 +3205,7 @@ created_at TEXT NOT NULL,
 origin TEXT NOT NULL DEFAULT '',
 grants TEXT NOT NULL DEFAULT '',
 sent_at TEXT NOT NULL DEFAULT ''
-)
+, pick_dropped INTEGER NOT NULL DEFAULT 0 CHECK (pick_dropped IN (0, 1)))
 
 table	orchestrator_undo
 CREATE TABLE orchestrator_undo (
@@ -6151,6 +6169,19 @@ GROUP BY up.ancestor
 1	text	TEXT	notnull=1	dflt=NULL	pk=0
 2	at	REAL	notnull=1	dflt=NULL	pk=0
 
+## chat_taken_turns
+0	turn_id	TEXT	notnull=0	dflt=NULL	pk=1
+1	conversation_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	device	TEXT	notnull=1	dflt=NULL	pk=0
+3	text	TEXT	notnull=1	dflt=NULL	pk=0
+4	attachment_ids	TEXT	notnull=1	dflt='[]'	pk=0
+5	provider	TEXT	notnull=0	dflt=NULL	pk=0
+6	model	TEXT	notnull=0	dflt=NULL	pk=0
+7	sent_at	TEXT	notnull=1	dflt=NULL	pk=0
+8	taken_at	TEXT	notnull=1	dflt=NULL	pk=0
+9	attempts	INTEGER	notnull=1	dflt=0	pk=0
+10	error	TEXT	notnull=1	dflt=''	pk=0
+
 ## chat_title_fts
 0	title		notnull=0	dflt=NULL	pk=0
 
@@ -7620,6 +7651,7 @@ GROUP BY up.ancestor
 4	origin	TEXT	notnull=1	dflt=''	pk=0
 5	grants	TEXT	notnull=1	dflt=''	pk=0
 6	sent_at	TEXT	notnull=1	dflt=''	pk=0
+7	pick_dropped	INTEGER	notnull=1	dflt=0	pk=0
 
 ## orchestrator_undo
 0	action_id	INTEGER	notnull=0	dflt=NULL	pk=1

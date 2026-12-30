@@ -48,7 +48,8 @@ func OffersPick(provider string) bool {
 //
 // Two writers set these columns: the Mac's chat.set_model (the tower
 // command) and the hub's tune_turn `routing` (the phone, stored before the
-// turn's spawn). Neither reads before it writes; the last write wins, and a
+// turn's spawn, or with the message in TakeTurn, also when that refuses it as
+// one too many). Neither reads before it writes; the last write wins, and a
 // turn reads the pick once, at its start under the turn lock (ReadModelPick
 // in the compose child, which decides the turn's provider and its tools from
 // that one read), so a pick written during a turn applies from the next turn.
@@ -85,4 +86,17 @@ func ReadModelPick(ctx context.Context, d *db.DB, conv int64) (ModelPick, error)
 		return ModelPick{Dropped: provider.String}, nil
 	}
 	return ModelPick{Provider: provider.String, Model: model.String}, nil
+}
+
+// TakenModelPick is the pick a taken message was sent with (t's own copy, not
+// the chat's), under ReadModelPick's rule: Auto, or a provider still offered,
+// or Dropped.
+func TakenModelPick(t db.TakenTurn) ModelPick {
+	switch {
+	case t.Provider == "":
+		return ModelPick{}
+	case !OffersPick(t.Provider):
+		return ModelPick{Dropped: t.Provider}
+	}
+	return ModelPick{Provider: t.Provider, Model: t.Model}
 }

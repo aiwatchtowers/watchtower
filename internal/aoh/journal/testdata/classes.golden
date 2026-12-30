@@ -44,6 +44,7 @@ chat_messages	Never
 chat_project_sources	Never
 chat_projects	Never
 chat_queued_drafts	Never
+chat_taken_turns	Never
 chat_title_fts	Never
 chat_tool_rules	Never
 chat_turn_helper_events	Never

@@ -23,20 +23,20 @@ import (
 // check-in's digest columns), 00280 (the start turn's columns), 00281
 // (targets' blocked_by_plan), 00283 (the criteria's tasks), 00284 (the trust
 // of the owner's decision from the chat), 00285 (watchman_goals' merge_cap), 00286 (terminal_sessions'
-// target_inherited) and 00287 (the link and the Undo copy of replaced
-// sessions) above them.
+// target_inherited), 00287 (the link and the Undo copy of replaced
+// sessions) and 00288 (the taken messages of a Watchman chat) above them.
 func downHarnessRebuilds(t *testing.T, d *sql.DB) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "db", "migrations")
 	files, err := filepath.Glob(filepath.Join(dir, "0026[2-5]_*.sql"))
 	require.NoError(t, err)
 	for _, name := range []string{"00268_*.sql", "00271_*.sql", "00275_*.sql", "00276_*.sql", "00277_*.sql",
-		"00278_*.sql", "00279_*.sql", "00280_*.sql", "00281_*.sql", "00283_*.sql", "00284_*.sql", "00285_*.sql", "00286_*.sql", "00287_*.sql"} {
+		"00278_*.sql", "00279_*.sql", "00280_*.sql", "00281_*.sql", "00283_*.sql", "00284_*.sql", "00285_*.sql", "00286_*.sql", "00287_*.sql", "00288_*.sql"} {
 		above, err := filepath.Glob(filepath.Join(dir, name))
 		require.NoError(t, err)
 		files = append(files, above...)
 	}
-	require.Len(t, files, 18)
+	require.Len(t, files, 19)
 	only := fstest.MapFS{}
 	for _, f := range files {
 		b, err := os.ReadFile(f)

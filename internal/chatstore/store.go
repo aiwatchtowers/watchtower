@@ -111,7 +111,9 @@ type Store struct {
 	checkinKey string
 	// expectReply: a Watchman Retry's reply (WithExpectReply).
 	expectReply int64
-	writer      func() bool
+	// taken: the turn of a message the Mac took from a phone (WithTakenTurn).
+	taken  bool
+	writer func() bool
 
 	mu     sync.Mutex
 	titled map[int64]bool
@@ -183,6 +185,13 @@ func WithTurnForm(form TurnForm, from int64) Option {
 // rerun of the slot reuses the trigger's turn id and adds a new reply under
 // that row, never a second trigger (CheckinTrigger's refusals).
 func WithCheckin(key string) Option { return func(s *Store) { s.checkinKey = key } }
+
+// WithTakenTurn makes a Watchman goal chat's send the turn of a message the
+// Mac took and stored (chat_taken_turns): its transaction deletes that row
+// with the owner's message, and refuses with ErrTakenTurnGone when the row
+// does not wait any more and with ErrHandOverEnded when nothing of the goal
+// is handed over, writing nothing.
+func WithTakenTurn() Option { return func(s *Store) { s.taken = true } }
 
 // WithWriter is the always-on hub's writer lease probe (nil: always held);
 // it is asked inside the prefix's write transaction, so it must not touch
