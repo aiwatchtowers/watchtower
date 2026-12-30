@@ -112,6 +112,34 @@ final class ChatComposerSentPartTests: XCTestCase {
         _ = await send.value
     }
 
+    /// A quote on its way is not shown, so the field does not ask about it.
+    func testThePlaceholderReadsTheShownQuotes() async {
+        let gate = Gate()
+        composer.quotes = [ChatQuoteDraft(quote: "said", comment: "")]
+        XCTAssertEqual(composer.placeholder, ChatComposerModel.quotePlaceholder)
+        let send = await sendHeld("Hello", gate: gate)
+        XCTAssertEqual(composer.placeholder, ChatComposerModel.followUpPlaceholder)
+        composer.quotes.append(ChatQuoteDraft(quote: "another", comment: ""))
+        XCTAssertEqual(composer.placeholder, ChatComposerModel.quotePlaceholder)
+        await gate.release()
+        _ = await send.value
+    }
+
+    /// The length cap is the next message's: the part on its way does not count.
+    func testTheCapCountsOnlyTheTypedText() async {
+        let gate = Gate()
+        let long = String(repeating: "a", count: 20_000)
+        let send = await sendHeld(long, gate: gate)
+        composer.typedDraft = long
+        XCTAssertTrue(composer.fits, "two messages, each within the cap")
+        XCTAssertEqual(composer.sendText, long)
+        XCTAssertNil(composer.statusNotice)
+        composer.typedDraft = long + long
+        XCTAssertFalse(composer.fits)
+        await gate.release()
+        _ = await send.value
+    }
+
     /// The part of a send another composer made (a relaunch, a chat opened again), told by the shell.
     func testAShellHidesAPartAndGivesItBack() {
         composer.draft = "Sent\nTyped"

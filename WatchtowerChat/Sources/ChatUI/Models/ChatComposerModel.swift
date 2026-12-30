@@ -217,6 +217,8 @@ public final class ChatComposerModel {
     /// The client's draw delay has passed since the provisional send went (`ChatClient.provisionalDrawDelay`): the
     /// feed draws its bubble only then.
     public private(set) var provisionalIsDue = false
+    /// The client key of the send on its way that another composer made and this one draws (`followSend`).
+    @ObservationIgnored public private(set) var followedKey: String?
     /// The send on its way whose message the feed already has (its bubble went, its echo has not come yet): the
     /// strip keeps its queued head hidden until the echo settles it.
     private var landedKey: String?
@@ -315,9 +317,10 @@ public final class ChatComposerModel {
 
     private var client: any ChatClient { conversation.client }
 
-    /// The text the next message carries: the typed text, or the quotes with it.
+    /// The text the next message carries: the typed text, or the quotes with it. A part on its way is not in it.
     public var sendText: String? {
-        let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = typedDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let quotes = shownQuotes
         guard quotes.isEmpty else { return ChatQuoteReply.compose(quotes: quotes, typed: typed) }
         return typed.isEmpty ? nil : typed
     }
@@ -347,7 +350,7 @@ public final class ChatComposerModel {
     public var fits: Bool { sendText.map(ChatLimits.textFits) ?? true }
 
     public var placeholder: String {
-        if !quotes.isEmpty { return Self.quotePlaceholder }
+        if !shownQuotes.isEmpty { return Self.quotePlaceholder }
         return conversation.conversationID == nil ? Self.newPlaceholder : Self.followUpPlaceholder
     }
 
@@ -480,6 +483,7 @@ public final class ChatComposerModel {
     /// send's message too, even before that row is in the feed: the same text sent again is never matched by the
     /// first one's row.
     private func startProvisional(clientKey: String, text: String, content: SentContent) {
+        followedKey = nil
         guard !text.isEmpty else {
             provisional = nil
             provisionalIsDue = false
@@ -499,6 +503,24 @@ public final class ChatComposerModel {
             guard let self, self.provisional?.clientKey == clientKey else { return }
             self.provisionalIsDue = true
         }
+    }
+
+    /// Draws the bubble of a send this composer did not make (its chat was opened again, or the app relaunched, while
+    /// the send was on its way), once: a bubble whose message landed does not come back. Never during a send of its own.
+    public func followSend(_ turn: ChatProvisionalTurn) {
+        guard !isSending, followedKey != turn.clientKey else { return }
+        followedKey = turn.clientKey
+        provisional = turn
+        provisionalIsDue = true
+        dropMatchedProvisional()
+    }
+
+    /// The followed send ended: applied, its bubble waits for its message as an own send's does; else (`echo` nil) it
+    /// goes, and the shell gives the text back.
+    public func endFollowedSend(_ echo: ChatEcho?) {
+        guard let key = followedKey else { return }
+        followedKey = nil
+        settleProvisional(echo, clientKey: key)
     }
 
     /// The send's echo decides the bubble: applied, the host has it and it waits for its message — by the id the
