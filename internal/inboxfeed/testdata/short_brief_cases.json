@@ -3061,6 +3061,71 @@
       }
     },
     {
+      "name": "a thread of a Slack account that is switched off",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO slack_accounts (id, current_user_id, enabled) VALUES (2, '2:U9', 0)",
+        "INSERT INTO tracks (id, text, ball_on, updated_at, created_at, dismissed_at, linked_target_id) VALUES (1, 'Release date', '2:U9', '2026-12-07T10:00:00Z', '2026-12-07T10:00:00Z', '', NULL)"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Release date",
+            "reason": "The next move is yours",
+            "action": "open",
+            "ref_kind": "track",
+            "ref_id": "1"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "Release date",
+            "reason": "The next move is yours",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a switched-off or removed account that does not know the owner: the sentence stays",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO slack_accounts (id, enabled) VALUES (2, 0)",
+        "INSERT INTO jira_accounts (id, site_url, status) VALUES (2, 'https://acme.example.com', 'removed')",
+        "INSERT INTO linear_accounts (id, org_name, status) VALUES (2, 'acme', 'purged')"
+      ],
+      "short": {
+        "lines": [],
+        "sentence": "nothing_urgent"
+      },
+      "shown": {
+        "row": "Nothing urgent today",
+        "sentence": "Nothing of yours is urgent today",
+        "lines": []
+      }
+    },
+    {
       "name": "no account names the owner",
       "now": "2026-12-08T07:00:00Z",
       "tz": "Europe/Berlin",

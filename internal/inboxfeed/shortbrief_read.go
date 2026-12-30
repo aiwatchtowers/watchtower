@@ -132,12 +132,12 @@ func (r *briefReader) readOwner(ctx context.Context, tx *sql.Tx) error {
 	ids := map[string][]string{}
 	r.facts.known = true
 	for _, a := range accounts {
-		if !a.Enabled {
-			continue
-		}
+		// A Slack account that is switched off still has the owner's threads.
+		// A tracker's id counts only while connected, as its tickets do.
 		switch {
 		case a.UserID == "":
-			r.facts.known = false
+			r.facts.known = r.facts.known && !a.Enabled
+		case !a.Enabled && a.Source != db.OwnerSourceSlack:
 		case a.Source == db.OwnerSourceJira:
 			ids[db.TrackerJira] = append(ids[db.TrackerJira], a.UserID)
 		case a.Source == db.OwnerSourceLinear:
