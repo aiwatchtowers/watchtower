@@ -174,7 +174,7 @@ func TestCheckinPrompt_StalledRule(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			compose := func(state string, activity ActivityFunc) string {
 				exec(t, d, `UPDATE terminal_sessions SET agent_state = ? WHERE id = ?`, state, session)
-				system, prompt, _, _, err := composeTurn(t.Context(), d, conv, "t1", "Hi", 0, false, rules, false, testNow, activity, nil, t.Logf)
+				system, prompt, _, _, err := composeTurn(t.Context(), d, conv, "t1", "Hi", 0, false, rules, false, startData{}, testNow, activity, nil, t.Logf)
 				require.NoError(t, err)
 				assert.Contains(t, system, "Call a session stalled only when `stalled` is true. A long tool call is work.")
 				return prompt

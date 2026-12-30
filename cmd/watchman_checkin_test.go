@@ -54,7 +54,9 @@ func newCheckinFixture(t *testing.T) *checkinFixture {
 	wb, err := d.CreateWorkbench("acme", t.TempDir())
 	require.NoError(t, err)
 	goal := db.SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "Ship the search")
-	_, err = d.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?, 'Ship the search by Friday', '2026-12-10T09:00:00Z', 'owner_ui')`, goal)
+	// Past its start turn (watchman_start_turn_test.go has that one).
+	_, err = d.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, start_done_at, start_tasks_state)
+		VALUES (?, 'Ship the search by Friday', '2026-12-10T09:00:00Z', 'owner_ui', '2026-12-10T09:00:00Z', 'closed')`, goal)
 	require.NoError(t, err)
 	require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: goal, ArmedAt: checkinRunSlot.Add(-4 * time.Hour), ArmedBy: "cli"}))
 	f := &checkinFixture{d: d, wb: wb, goal: goal, clock: checkinRunNow}

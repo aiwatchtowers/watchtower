@@ -51,7 +51,7 @@ type CriterionEvent struct {
 	At      time.Time `json:"at"`
 	Verdict string    `json:"verdict"` // open | met | not_met
 	Why     string    `json:"why"`
-	By      string    `json:"by"` // judge | owner_edit
+	By      string    `json:"by"` // judge | owner_edit | watchman_start
 	// DraftedFrom is the target an owner_edit row's criterion was drafted
 	// from, 0 = typed by the owner.
 	DraftedFrom int64 `json:"drafted_from,omitempty"`

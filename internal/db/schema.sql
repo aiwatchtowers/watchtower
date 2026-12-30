@@ -4493,7 +4493,7 @@ CREATE TABLE IF NOT EXISTS watchman_goals (
     goal           TEXT NOT NULL,              -- trimmed, 1..500 runes
     revision       INTEGER NOT NULL DEFAULT 1, -- bumped by every owner write of goal or criteria
     updated_at     TEXT NOT NULL,              -- RFC 3339 UTC, as every time here unless noted
-    updated_by     TEXT NOT NULL CHECK (updated_by IN ('owner_ui','owner_chat','owner_phone','orchestrator')),
+    updated_by     TEXT NOT NULL CHECK (updated_by IN ('owner_ui','owner_chat','owner_phone','orchestrator','watchman_start')), -- watchman_start = the start turn (00280)
     judge_due_at   TEXT,                       -- set by a trigger (spec §5); NULL = nothing to judge
     judge_failures INTEGER NOT NULL DEFAULT 0, -- reset to 0 by a successful run
     judge_runs_day TEXT,                       -- local date of the counter below
@@ -4508,7 +4508,10 @@ CREATE TABLE IF NOT EXISTS watchman_goals (
     checkin_reply_id INTEGER,                  -- chat_messages id of the last check-in's reply, no FK (the push reads it)
     checkin_armed_at TEXT,                     -- the handover the due time belongs to: the arming target row's armed_at, 'sessions:' and the hand-over's time when only rows below arm it; NULL = not armed
     checkin_digest  TEXT NOT NULL DEFAULT '',  -- SHA-256 of what the last check-in read (00279); '' = none yet
-    checkin_pr_seen TEXT NOT NULL DEFAULT ''   -- JSON {session id: "state|CI|review decision|comment count"}, the last PR line read of each armed session (00279)
+    checkin_pr_seen TEXT NOT NULL DEFAULT '',  -- JSON {session id: "state|CI|review decision|comment count"}, the last PR line read of each armed session (00279)
+    start_done_at   TEXT NOT NULL DEFAULT '',  -- when the start turn (the first check-in) had its reply (00280); '' = still ahead: that turn may write the goal and the criteria once
+    start_wrote_at  TEXT NOT NULL DEFAULT '',  -- when a start turn rewrote the goal (00280); '' = none did; no owner write clears it: that rewrite happens once
+    start_tasks_state TEXT NOT NULL DEFAULT '' CHECK (start_tasks_state IN ('','reminded','closed')) -- a goal without tasks after the start turn: '' = not looked at, reminded = the sessions were asked once, closed = settled
 );
 
 CREATE TABLE IF NOT EXISTS watchman_criteria (
@@ -4549,7 +4552,7 @@ CREATE TABLE IF NOT EXISTS watchman_criterion_events (
     verdict      TEXT NOT NULL,
     why          TEXT NOT NULL DEFAULT '',
     evidence     TEXT NOT NULL DEFAULT '[]',
-    by           TEXT NOT NULL CHECK (by IN ('judge','owner_edit'))
+    by           TEXT NOT NULL CHECK (by IN ('judge','owner_edit','watchman_start')) -- watchman_start = the start turn's rewrite (00280)
 );
 CREATE INDEX IF NOT EXISTS watchman_criterion_events_target ON watchman_criterion_events(target_id, at);
 

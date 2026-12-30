@@ -68,9 +68,11 @@ func underControlKey(leaves []db.Target) string {
 // chat, by id; a goal with none under it (the target itself does not count)
 // gets no line, nor one reached or taken back by the time of the write.
 //
-// Writers of this line: HandOver after its commit, and the start turn. The
+// Writers of this line: HandOver after its commit, and the check-in that ends
+// the start turn, after the commit that marks it done (finishCheckin in cmd). The
 // client_key names the set of tasks and is unique per chat, so the two, or a
-// repeated call, write one line for one set.
+// repeated call, write one line for one set: a set the chat had before gets no
+// second line.
 func WriteUnderControl(ctx context.Context, d *db.DB, targetID int64) error {
 	open, err := d.WatchmanUnfinishedLeaves(targetID)
 	if err != nil {

@@ -155,7 +155,7 @@ type watchmanCriterionEvent struct {
 	At          wire.Time `json:"at"`
 	Verdict     string    `json:"verdict"`
 	Why         string    `json:"why"`
-	By          string    `json:"by"` // judge | owner_edit
+	By          string    `json:"by"` // judge | owner_edit | watchman_start
 	DraftedFrom int64     `json:"drafted_from,omitempty"`
 }
 

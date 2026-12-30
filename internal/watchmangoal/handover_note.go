@@ -32,8 +32,14 @@ func HandedOverText(goal int64) string {
 	}
 	return fmt.Sprintf("The owner handed this session to Watchman with goal #%[1]d; asks are answered by his twin; "+
 		"do not wait, keep working. Create this goal's tasks under #%[1]d. "+
-		"Break the goal into tasks under #%[1]d (create_targets) and set their statuses as you work.", goal)
+		"Break the goal into tasks under #%[1]d (create_targets) and set their statuses as you work. "+
+		"Reply in your next turn with: what done means, the tasks left, what blocks you. "+
+		"Create a target under target #%[1]d for every task that is not on the board.", goal)
 }
+
+// HandoverMessage is the line the hand-over sends to a session's agent. The
+// start turn and the stall watch find its row by this text.
+func HandoverMessage(goal int64) string { return sessionfeed.WatchmanPrefix + HandedOverText(goal) }
 
 // handoverLine is the hand-over's line in the goal chat; title is the
 // session's, already through noteText.
@@ -68,7 +74,7 @@ func (deps Deps) tellSession(ctx context.Context, workbench, sessionID, goal int
 		WorkbenchID:  workbench,
 		ToSessionID:  sql.NullInt64{Int64: sessionID, Valid: true},
 		Kind:         sessionmsg.KindMessage,
-		Text:         sessionfeed.WatchmanPrefix + HandedOverText(goal),
+		Text:         HandoverMessage(goal),
 		GoalTargetID: sql.NullInt64{Int64: goal, Valid: true},
 		GoalArmed:    true,
 	})

@@ -147,6 +147,26 @@ func otherCalls(live *sessionfeed.Live) []watchmangoal.OpenCall {
 	return out
 }
 
+// sessionReplies reads what a session's agent wrote after a moment, from its
+// current conversation's feed: the main thread's text only, no tool output,
+// thinking or sub-agent.
+func sessionReplies(database *db.DB) func(context.Context, int64, time.Time) (string, error) {
+	return func(ctx context.Context, sessionID int64, since time.Time) (string, error) {
+		defer sessionagent.DropSession(ctx, database, sessionID, "", sessionFeedEnv())
+		entries, err := sessionagent.ReadSession(ctx, database, sessionID, "", sessionFeedEnv())
+		if err != nil {
+			return "", fmt.Errorf("reading what session %d wrote: %w", sessionID, err)
+		}
+		var texts []string
+		for _, e := range entries {
+			if text := strings.TrimSpace(e.Text); e.Kind == sessionfeed.KindAgent && e.Subagent == nil && text != "" && e.At.After(since) {
+				texts = append(texts, text)
+			}
+		}
+		return strings.Join(texts, "\n\n"), nil
+	}
+}
+
 // sessionCurrentAction is the live state of the session's current
 // conversation, nil when it has no transcript.
 func sessionCurrentAction(ctx context.Context, database *db.DB, sessionID int64) (*sessionfeed.Live, error) {
