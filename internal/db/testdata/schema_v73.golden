@@ -4454,7 +4454,7 @@ UNIQUE (target_id, pos)
 )
 
 table	watchman_criterion_events
-CREATE TABLE watchman_criterion_events (
+CREATE TABLE "watchman_criterion_events" (
 id INTEGER PRIMARY KEY,
 target_id INTEGER NOT NULL,
 criterion_id INTEGER NOT NULL,
@@ -4462,7 +4462,7 @@ at TEXT NOT NULL,
 verdict TEXT NOT NULL,
 why TEXT NOT NULL DEFAULT '',
 evidence TEXT NOT NULL DEFAULT '[]',
-by TEXT NOT NULL CHECK (by IN ('judge','owner_edit'))
+by TEXT NOT NULL CHECK (by IN ('judge','owner_edit','watchman_start'))
 )
 
 table	watchman_cursors
@@ -4510,19 +4510,31 @@ ended_at TEXT NOT NULL
 )
 
 table	watchman_goals
-CREATE TABLE watchman_goals (
+CREATE TABLE "watchman_goals" (
 target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
-goal TEXT NOT NULL, -- trimmed, 1..500 runes
-revision INTEGER NOT NULL DEFAULT 1, -- bumped by every owner write of goal or criteria
-updated_at TEXT NOT NULL, -- RFC 3339 UTC, as every time here unless noted
-updated_by TEXT NOT NULL CHECK (updated_by IN ('owner_ui','owner_chat','owner_phone','orchestrator')),
-judge_due_at TEXT, -- set by a trigger (spec §5); NULL = nothing to judge
-judge_failures INTEGER NOT NULL DEFAULT 0, -- reset to 0 by a successful run
-judge_runs_day TEXT, -- local date of the counter below
-judge_runs INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
+goal TEXT NOT NULL,
+revision INTEGER NOT NULL DEFAULT 1,
+updated_at TEXT NOT NULL,
+updated_by TEXT NOT NULL CHECK (updated_by IN ('owner_ui','owner_chat','owner_phone','orchestrator','watchman_start')),
+judge_due_at TEXT,
+judge_failures INTEGER NOT NULL DEFAULT 0,
+judge_runs_day TEXT,
+judge_runs INTEGER NOT NULL DEFAULT 0,
 judged_at TEXT,
-reached_at TEXT -- set by goal reached (spec §5), cleared by any owner write of the goal
-, checkin_due_at TEXT, checkin_slot TEXT, checkin_failures INTEGER NOT NULL DEFAULT 0, checkin_at TEXT, checkin_ask_id INTEGER, checkin_reply_id INTEGER, checkin_armed_at TEXT, checkin_digest TEXT NOT NULL DEFAULT '', checkin_pr_seen TEXT NOT NULL DEFAULT '')
+reached_at TEXT,
+checkin_due_at TEXT,
+checkin_slot TEXT,
+checkin_failures INTEGER NOT NULL DEFAULT 0,
+checkin_at TEXT,
+checkin_ask_id INTEGER,
+checkin_reply_id INTEGER,
+checkin_armed_at TEXT,
+checkin_digest TEXT NOT NULL DEFAULT '',
+checkin_pr_seen TEXT NOT NULL DEFAULT '',
+start_done_at TEXT NOT NULL DEFAULT '',
+start_wrote_at TEXT NOT NULL DEFAULT '',
+start_tasks_state TEXT NOT NULL DEFAULT '' CHECK (start_tasks_state IN ('','reminded','closed'))
+)
 
 table	watchman_instructions
 CREATE TABLE "watchman_instructions" (
@@ -8798,6 +8810,9 @@ GROUP BY up.ancestor
 17	checkin_armed_at	TEXT	notnull=0	dflt=NULL	pk=0
 18	checkin_digest	TEXT	notnull=1	dflt=''	pk=0
 19	checkin_pr_seen	TEXT	notnull=1	dflt=''	pk=0
+20	start_done_at	TEXT	notnull=1	dflt=''	pk=0
+21	start_wrote_at	TEXT	notnull=1	dflt=''	pk=0
+22	start_tasks_state	TEXT	notnull=1	dflt=''	pk=0
 
 ## watchman_instructions
 0	scope	TEXT	notnull=1	dflt=NULL	pk=1

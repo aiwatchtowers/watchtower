@@ -1270,7 +1270,9 @@ func TestHandOver_QueuesTheMessage(t *testing.T) {
 		AND from_session_id IS NULL AND goal_target_id = ? AND goal_armed = 1 AND workbench_id = ?`, session, res.TargetID, wb).Scan(&text))
 	assert.Equal(t, fmt.Sprintf("Watchman: The owner handed this session to Watchman with goal #%[1]d; asks are answered by his twin; "+
 		"do not wait, keep working. Create this goal's tasks under #%[1]d. "+
-		"Break the goal into tasks under #%[1]d (create_targets) and set their statuses as you work.", res.TargetID), text)
+		"Break the goal into tasks under #%[1]d (create_targets) and set their statuses as you work. "+
+		"Reply in your next turn with: what done means, the tasks left, what blocks you. "+
+		"Create a target under target #%[1]d for every task that is not on the board.", res.TargetID), text)
 	record, err := json.Marshal(map[string]any{"type": "user", "uuid": "u1", "message": map[string]any{"role": "user", "content": text}})
 	require.NoError(t, err)
 	feed, err := sessionfeed.Parse(strings.NewReader(string(record)+"\n"), 0, "conv1")

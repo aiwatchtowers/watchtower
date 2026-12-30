@@ -245,6 +245,7 @@ type watchmanCheckinRow struct {
 	due, slot, armedAt    sql.NullString
 	failures              int
 	reached, askAnswered  bool
+	startPending          bool // its start turn is still ahead
 }
 
 // clear reports whether the row holds no schedule to drop.
@@ -272,7 +273,9 @@ const watchmanCheckinCandidatesWhere = `t.project_id IS NOT NULL AND (g.reached_
 //     first. For a goal armed only through rows below, the hand-over's time is
 //     stamped here and stays while such rows come and go; a take back and a
 //     hand-over through them between two passes are not seen;
-//   - no due time yet: due = now + interval, nothing claimed;
+//   - no due time yet (handed over while off, and reports are on now): due =
+//     now + 5 min while the start turn is ahead (a shorter interval wins), else
+//     now + interval, nothing claimed;
 //   - the last check-in's ask answered and no slot in flight: due = now,
 //     the ask id cleared (one early check-in).
 //
@@ -344,7 +347,7 @@ func watchmanCheckinIntervalsOf(ctx context.Context, q Querier) (map[int64]time.
 // watchmanCheckinCandidates reads the candidate goals, the longest due first.
 func watchmanCheckinCandidates(ctx context.Context, q Querier) ([]watchmanCheckinRow, error) {
 	rows, err := q.QueryContext(ctx, `SELECT g.target_id, t.project_id, g.checkin_due_at, g.checkin_slot, g.checkin_armed_at, g.checkin_failures,
-			g.reached_at IS NOT NULL,
+			g.reached_at IS NOT NULL, g.start_done_at = '',
 			EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = g.checkin_ask_id AND a.status IN ('answered', 'delivered')
 				AND a.answered_at != '' AND (g.checkin_at IS NULL OR julianday(a.answered_at) > julianday(g.checkin_at)))
 		FROM watchman_goals g JOIN targets t ON t.id = g.target_id
@@ -356,7 +359,7 @@ func watchmanCheckinCandidates(ctx context.Context, q Querier) ([]watchmanChecki
 	var out []watchmanCheckinRow
 	for rows.Next() {
 		var g watchmanCheckinRow
-		if err := rows.Scan(&g.targetID, &g.workbenchID, &g.due, &g.slot, &g.armedAt, &g.failures, &g.reached, &g.askAnswered); err != nil {
+		if err := rows.Scan(&g.targetID, &g.workbenchID, &g.due, &g.slot, &g.armedAt, &g.failures, &g.reached, &g.startPending, &g.askAnswered); err != nil {
 			return nil, fmt.Errorf("reading the goals to check in on: %w", err)
 		}
 		out = append(out, g)
@@ -440,7 +443,11 @@ func claimWatchmanCheckin(ctx context.Context, tx *sql.Tx, g watchmanCheckinRow,
 		return nil, nil
 	}
 	if !g.due.Valid {
-		return nil, set(`UPDATE watchman_goals SET checkin_due_at = ? WHERE target_id = ?`, wmTime(now.Add(interval)))
+		wait := interval
+		if g.startPending {
+			wait = min(watchmanFirstCheckin, interval)
+		}
+		return nil, set(`UPDATE watchman_goals SET checkin_due_at = ? WHERE target_id = ?`, wmTime(now.Add(wait)))
 	}
 	if !g.slot.Valid && g.askAnswered {
 		g.due.String = wmTime(now)

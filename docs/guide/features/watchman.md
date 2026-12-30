@@ -76,15 +76,15 @@ changed: A hand-over now takes a goal and a **Done when** list, and Watchman's o
 
 The sheet drafts the goal and **Done when** list; edit, drag or remove lines. **Hand over** needs the goal and one line, and asks [who approves](#who-approves) and who merges if the project never chose. An optional instruction works within its limits. The armed button's menu edits them (**Goal and criteria…**, **Instruction…**). **Reload** shows a goal changed elsewhere and replaces your typed text.
 
-The chat shows **Handed over**; a running session is told the goal. Targets it then creates go under it; a session with no target also brings the open top-level ones it set a status on, unless one holds a goal or others' work; **Take back** leaves them there. It logs commands, task statuses and sessions finished, failed or waiting; **now** shows its latest action.
+The chat shows **Handed over**; a running session is told the goal and asked what is left. Targets it then creates go under it; a session with no target also brings the open top-level ones it set a status on, unless one holds a goal or others' work; **Take back** leaves them there. It logs commands, task statuses and sessions finished, failed or waiting; **now** shows its latest action.
 
 A stopped agent is nudged after 3 minutes, at most three times, then waits for you or is [restarted once](watchman-finish.md).
 
-**Sessions at once** (**Project Setup…**, Mac and iPhone; 1–6, default 3) caps a goal's sessions when Watchman starts one. A change applies to the next start and stops none.
+**Sessions at once** (**Project Setup…**, Mac and iPhone; 1–6, default 3) caps a goal's sessions when Watchman starts one; a change stops none.
 
 **Take back** (**Undo** for 8 seconds) stops new decisions; one under way finishes. If its target is handed over too, only the direct one ends. [Sub-sessions](watchman-view.md#sub-sessions) go with it.
 
-The first hand-over starts the workbench's learning (estimated on the sheet). Until then, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected, a git guard is missing or a folder lacks Watchman's guard (Repair, restart the session). Pushing to main, releases, messages to people and your own limits stay yours: a guard stops the agent and you press **Allow** or **Don't allow…**.
+The first hand-over starts the workbench's learning. Until it ends, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected, a git guard is missing or a folder lacks Watchman's guard (Repair, restart the session). Pushing to main, releases, messages to people and your own limits stay yours: a guard stops the agent and you press **Allow** or **Don't allow…**.
 
 ### Who approves
 <!-- learn
@@ -112,7 +112,7 @@ replaces: [watchman-progress-report]
 changed: The first report now comes about 5 minutes after a goal's hand-over.
 -->
 
-A handed-over session's Watchman view (iPhone: session screen) reports what moved, what is stuck, what Watchman did. It comes about 5 min after a goal's hand-over (later sessions keep its schedule), then every 30 min if something changed; set 15 min to 6 h, or off, under **Progress report** in **Project Setup…** (Mac, iPhone) or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A report never acts on a session: a change to the goal, instructions or an agent's line is a card you approve. If it needs you, it asks; your answer brings the next one sooner. Away, your phone gets one alert per report ([iPhone alerts](iphone-alerts.md)). Reports stop at a reached goal or Take back.
+A handed-over session's Watchman view (iPhone: session screen) reports what moved, what is stuck, what Watchman did. With reports on, the first comes 5 min after a goal's hand-over, or sooner when the session stops: Watchman may rewrite the goal and **Done when** once, showing old and new; ask in the chat to restore. Then every 30 min if something changed; set 15 min to 6 h, or off, under **Progress report** in **Project Setup…** or `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A later change to the goal or instruction is a card you approve. If it needs you, it asks; your answer speeds the next. Away, your phone alerts you ([iPhone alerts](iphone-alerts.md)). They stop at a reached goal or Take back.
 
 ### Read the night's journal
 <!-- learn

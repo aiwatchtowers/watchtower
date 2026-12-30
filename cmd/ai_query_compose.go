@@ -111,6 +111,11 @@ var composeLive func(context.Context) (map[int64]bool, error)
 // liveActivity; nil, or a host that does not answer: no call counts as open.
 var composeStarts func(context.Context) (map[int64]time.Time, error)
 
+// composeReplies is how a start turn's prompt reads what the goal's sessions
+// answered (watchmangoal.SessionReplyText, which has no database handle);
+// runAIQuery sets it. nil: the prompt has no reply.
+var composeReplies func(*db.DB) func(context.Context, int64, time.Time) (string, error)
+
 // orchestratorTurnClock is the one clock reading a goal chat turn's age is
 // judged on: the turn's row records it as created_at (beginQueryPersist),
 // and the MCP child judges the stored access at that time. Zero until a
@@ -209,6 +214,9 @@ func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 		system, prompt, workbench, anchor, err = watchmangoal.ComposeCheckinRerun(ctx, d, conv, turnID, trigger,
 			withTools, activity, composeLive, logf)
 	} else {
+		if composeReplies != nil {
+			watchmangoal.SessionReplyText = composeReplies(d)
+		}
 		system, prompt, workbench, anchor, err = watchmangoal.ComposeCheckin(ctx, d, conv, turnID, trigger, withTools,
 			activity, composeLive, logf)
 	}

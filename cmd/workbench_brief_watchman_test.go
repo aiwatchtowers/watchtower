@@ -232,7 +232,9 @@ func TestProj12_BriefCarriesWatchmanLineNamingTheGoal(t *testing.T) {
 
 	require.Contains(t, out, fmt.Sprintf("The owner handed this session to Watchman with goal #%d; asks are answered by his twin; "+
 		"do not wait, keep working. Create this goal's tasks under #%d. "+
-		"Break the goal into tasks under #%d (create_targets) and set their statuses as you work.", goal, goal, goal))
+		"Break the goal into tasks under #%d (create_targets) and set their statuses as you work. "+
+		"Reply in your next turn with: what done means, the tasks left, what blocks you. "+
+		"Create a target under target #%d for every task that is not on the board.", goal, goal, goal, goal))
 	require.NotContains(t, out, watchmanBriefLine)
 }
 
