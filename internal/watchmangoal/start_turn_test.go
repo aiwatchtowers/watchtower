@@ -509,21 +509,31 @@ func TestNoTasksStep_TasksAfterTheReminder(t *testing.T) {
 	assert.Empty(t, reminded(t, d, other))
 }
 
-// The process dies between the move and the send: the reminder is lost, never
-// repeated, and the next slot writes the line.
+// The host closes before the reminders of all sessions are queued: nothing of
+// the move stays, and the next slot reminds each of them once and gives them
+// their time before the line.
 func TestNoTasksStep_DiedBetweenWriteAndSend(t *testing.T) {
 	d, wb := board(t)
 	goal := startedGoal(t, d, wb)
-	newSession(t, d, wb, "claude", goal)
-	refuse(t, d, "INSERT", "session_messages")
-	require.Error(t, NoTasksStep(context.Background(), d, goal, time.Now()))
+	first, second := newSession(t, d, wb, "claude", goal), newSession(t, d, wb, "claude", goal)
+	exec(t, d, fmt.Sprintf(`CREATE TRIGGER refuse BEFORE INSERT ON session_messages WHEN NEW.to_session_id = %d
+		BEGIN SELECT RAISE(ABORT, 'refused'); END`, second))
+	now := time.Now()
+	require.Error(t, NoTasksStep(context.Background(), d, goal, now))
 	exec(t, d, `DROP TRIGGER refuse`)
 	_, state := startState(t, d, goal)
-	require.Equal(t, "reminded", state)
+	assert.Empty(t, state)
+	assert.Empty(t, reminded(t, d, goal), "none, or all")
 
-	assert.Equal(t, "closed", tasksStep(t, d, goal, time.Now()))
-	assert.Empty(t, reminded(t, d, goal))
+	assert.Equal(t, "reminded", tasksStep(t, d, goal, now))
+	assert.Equal(t, []int64{first, second}, reminded(t, d, goal))
+	assert.Zero(t, noTasksLines(t, d))
+	read(t, d, now)
+	assert.Equal(t, "reminded", tasksStep(t, d, goal, now.Add(4*time.Minute)))
+	assert.Zero(t, noTasksLines(t, d))
+	assert.Equal(t, "closed", tasksStep(t, d, goal, now.Add(6*time.Minute)))
 	assert.Equal(t, 1, noTasksLines(t, d))
+	assert.Equal(t, []int64{first, second}, reminded(t, d, goal), "never a second one")
 }
 
 // The line and the state are one write: without the line the state stays.
@@ -570,6 +580,36 @@ func TestNoTasksStep_TwoCallersOneReminder(t *testing.T) {
 	both(now.Add(30 * time.Minute))
 	assert.Equal(t, []int64{session}, reminded(t, conns[0], goal))
 	assert.Equal(t, 1, noTasksLines(t, conns[0]))
+}
+
+// A second caller that arrives right after the first one's commit finds the
+// reminder queued with the state: it waits for its answer, and does not say that
+// the session named none.
+func TestNoTasksStep_SecondCallerAfterTheMove(t *testing.T) {
+	d, wb := board(t)
+	goal := startedGoal(t, d, wb)
+	session := newSession(t, d, wb, "claude", goal)
+	now := time.Now()
+	before := noTasksMoved
+	t.Cleanup(func() { noTasksMoved = before })
+	calls := 0
+	noTasksMoved = func() {
+		noTasksMoved = before
+		calls++
+		assert.Equal(t, "reminded", tasksStep(t, d, goal, now), "the second caller")
+		assert.Zero(t, noTasksLines(t, d))
+	}
+	assert.Equal(t, "reminded", tasksStep(t, d, goal, now))
+	require.Equal(t, 1, calls)
+	assert.Equal(t, []int64{session}, reminded(t, d, goal))
+	assert.Zero(t, noTasksLines(t, d))
+
+	read(t, d, now)
+	assert.Equal(t, "reminded", tasksStep(t, d, goal, now.Add(4*time.Minute)))
+	assert.Zero(t, noTasksLines(t, d))
+	assert.Equal(t, "closed", tasksStep(t, d, goal, now.Add(6*time.Minute)))
+	assert.Equal(t, 1, noTasksLines(t, d))
+	assert.Equal(t, []int64{session}, reminded(t, d, goal))
 }
 
 func TestNoTasksStep_NoArmedSession(t *testing.T) {

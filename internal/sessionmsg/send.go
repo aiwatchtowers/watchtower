@@ -334,13 +334,30 @@ func sendOwner(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text,
 	if !running {
 		return 0, "", refuse(CodeNotRunning, "#%d is not running", to)
 	}
-	id, err = d.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: wb,
-		ToSessionID: validID(to), Kind: KindMessage, Text: header + body,
-		GoalTargetID: sql.NullInt64{Int64: goal.TargetID, Valid: goal.TargetID != 0}, GoalArmed: goal.Armed})
+	id, err = d.InsertSessionMessage(ctx, ownerRow(wb, to, header+body, goal))
 	if err != nil {
 		return 0, "", err //nolint:wrapcheck // InsertSessionMessage names the write
 	}
 	return id, StateQueued, nil
+}
+
+func ownerRow(wb, to int64, text string, goal Goal) db.SessionMessage {
+	return db.SessionMessage{WorkbenchID: wb, ToSessionID: validID(to), Kind: KindMessage, Text: text,
+		GoalTargetID: sql.NullInt64{Int64: goal.TargetID, Valid: goal.TargetID != 0}, GoalArmed: goal.Armed}
+}
+
+// QueueFromOwnerChatTx queues SendFromOwnerChat's row in the caller's
+// transaction, for a line that must be there exactly when another write of it
+// is. The caller has read in tx that to is an agent session of wb which is not
+// being deleted. Whether it runs is not asked: a stopped one's line fails at
+// its delivery (not_running) and wakes nothing.
+func QueueFromOwnerChatTx(ctx context.Context, tx *sql.Tx, wb, to int64, text string, goal Goal) error {
+	body, err := Clean(text)
+	if err != nil {
+		return err
+	}
+	_, err = db.InsertSessionMessageTx(ctx, tx, ownerRow(wb, to, OwnerChatHeader+"\n"+body, goal))
+	return err //nolint:wrapcheck // InsertSessionMessageTx names the write
 }
 
 // CheckTarget is Send's refusals of the pair (from, to) without the text:

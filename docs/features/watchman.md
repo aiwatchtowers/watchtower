@@ -493,7 +493,7 @@ A goal's first check-in is its start turn: it learns from the session what done 
 - **Failure paths**:
   - The daemon dies after the reply and before the mark: the claim is still held, and the rerun finds the reply and ends the start turn with no second model call.
   - A failed turn leaves the goal in its start turn; after the third failure the next slot is a start turn again. A stop of the session does not bring that slot forward: it is further off than a first report ever is.
-  - It dies between the `reminded` commit and the send: the reminder is lost and never repeated; the next slot still writes the line. A session that is not running fails its reminder (`not_running`), wakes nothing, and the chat says so.
+  - It dies while it reminds the sessions: `reminded` and the queued reminders are one transaction, so neither is there and the next slot does both. After the commit the reminders wait for the deliverer, and the line waits for them. A session that is not running fails its reminder (`not_running`), wakes nothing, and the chat says so.
   - It dies between the mark and the "Under control" line: a rerun of the same slot writes it; once the slot has ended, the line is lost.
   - An unreadable `start_done_at` never makes the slot quiet; while the prompt is built or at the end it fails the slot, which is retried; when the tools are bound, a new goal is a card.
 
@@ -514,7 +514,7 @@ A goal's first check-in is its start turn: it learns from the session what done 
 | `checkin_due_at` alone | `db.PullWatchmanFirstCheckin` (the stall watch, a session stopped after it read the hand-over); an interval change (leaves a pending first report alone); the claim pass, also for a goal with no due time once reports are on; the claim's end (the row above) | one statement, only while the start turn is pending, the slot unclaimed and the time within 5 min | a claim committed first: the pull changes nothing. A pull committed first: the next claim pass takes the slot |
 | `start_done_at` | `db.MarkWatchmanStartDoneTx` only (from `finishCheckin`); migration 00280 for the rows before it | write transaction, `WHERE checkin_slot = ? AND checkin_due_at = ?` | the run that holds the lease; the first time written stays, and only deleting the goal removes it |
 | `start_wrote_at` | `watchmangoal.SetTx` only, for the start turn's rewrite; migration 00280 leaves it empty | the rewrite's write transaction, compare-and-set on the goal's revision | an owner edit committed first: the rewrite is stale and writes nothing. The rewrite first: the owner's edit replaces the text and the mark stays |
-| `start_tasks_state` | `db.MoveWatchmanStartTasksTx` only (from `NoTasksStep`); migration 00280 | write transaction, compare-and-set on the state it leaves | the first of two callers; only it writes the line or sends the reminder |
+| `start_tasks_state` | `db.MoveWatchmanStartTasksTx` only (from `NoTasksStep`); migration 00280 | write transaction, compare-and-set on the state it leaves, with the line or the queued reminders in it | the first of two callers; the other finds the reminders queued and waits for them |
 | Start turn's lines | `WriteUnderControl`, `NoTasksStep` (`watchman:no-tasks`) | `ON CONFLICT DO NOTHING` | one per key |
 
 ### The minute pass: commands, statuses, sessions (#3907)

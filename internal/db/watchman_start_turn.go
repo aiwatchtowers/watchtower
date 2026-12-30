@@ -18,7 +18,8 @@ import (
 // slot, so of two runs the one that holds the lease writes it. Nothing empties
 // it: a goal handed over again keeps it. start_tasks_state:
 // MoveWatchmanStartTasksTx only, a compare-and-set on the state left, so the
-// first of two callers wins and the other learns it lost. start_wrote_at:
+// first of two callers wins and the other learns it lost; the reminders are
+// queued in the transaction that writes reminded. start_wrote_at:
 // watchmangoal.SetTx only, for the start turn's own rewrite and in its
 // transaction; the first time stays, and no owner write, take back or new
 // hand-over empties it. checkin_due_at: the
