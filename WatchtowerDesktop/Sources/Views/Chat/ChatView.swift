@@ -29,12 +29,6 @@ struct ChatSplitView: View {
     @Bindable var chatVM: ChatViewModel
     @Bindable var historyVM: ChatPanelModel
     @AppStorage(ChatPanelLayout.visibleKey) private var showSidebar = ChatPanelLayout.visibleByDefault
-    /// The conversation last on screen (0 = the landing), when it last was,
-    /// and in which workspace database — `ChatLandingPolicy`'s inputs after a
-    /// relaunch; ignored when the workspace differs.
-    @AppStorage("chat.lastConversationID") private var lastConversationID = 0
-    @AppStorage("chat.lastViewedAt") private var lastViewedAt = 0.0
-    @AppStorage("chat.lastWorkspace") private var lastWorkspace = ""
     @Environment(\.scenePhase) private var scenePhase
     /// Coarse "still on screen" stamp while the tab is shown.
     private let viewedTicker = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
@@ -112,6 +106,11 @@ struct ChatSplitView: View {
         .onDisappear(perform: rememberShownConversation)
         .onChange(of: chatVM.conversationID) { _, _ in rememberShownConversation() }
         .onChange(of: chatVM.isOnLanding) { _, _ in rememberShownConversation() }
+        // Also a chat selected before this tab was shown (the Inbox's Discuss): no `onChange` tells of that one.
+        .task(id: chatVM.isOnLanding ? nil : chatVM.conversationID) {
+            guard let chat = await chatVM.shownChat(), chatVM.isShowing(conversationID: chat.id) else { return }
+            lastChat.seen(chat)
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { rememberShownConversation() }
         }
@@ -224,13 +223,12 @@ struct ChatSplitView: View {
         historyVM.selectedConversationID = nil
     }
 
-    private var workspaceKey: String { appState.databaseManager?.dbPool.path ?? "" }
+    private var lastChat: LastChatNote { LastChatNote(workspace: appState.databaseManager?.dbPool.path ?? "") }
 
     private func enterTab() {
-        let sameWorkspace = lastWorkspace == workspaceKey
-        let remembered = !sameWorkspace || lastConversationID == 0 ? nil : Int64(lastConversationID)
-        let viewedAt = !sameWorkspace || lastViewedAt == 0 ? nil : Date(timeIntervalSince1970: lastViewedAt)
-        chatVM.enterTab(rememberedConversationID: remembered, lastViewedAt: viewedAt, now: Date())
+        let last = lastChat
+        chatVM.enterTab(rememberedConversationID: last.id, rememberedCreatedAt: last.createdAt, lastViewedAt: last.viewedAt,
+                        now: Date())
         // A project page stays open, with no history selection.
         guard chatVM.openProjectID == nil else { return }
         let shown = chatVM.isOnLanding ? nil : chatVM.conversationID
@@ -241,9 +239,7 @@ struct ChatSplitView: View {
 
     private func rememberShownConversation() {
         guard chatVM.openProjectID == nil else { return }
-        lastConversationID = chatVM.isOnLanding ? 0 : Int(chatVM.conversationID ?? 0)
-        lastViewedAt = Date().timeIntervalSince1970
-        lastWorkspace = workspaceKey
+        lastChat.seen(chatVM.isOnLanding ? nil : chatVM.conversationID)
     }
 
     /// Delete… confirmed: at once, no Undo. The chat waiting in the Undo
