@@ -64,7 +64,7 @@ Live records add no messages: those are already in "Waiting for you". So a folde
 
 Inside the brief's part: overdue or due today, then attention by priority, then the rest.
 
-**Reasons.** An attention item keeps its own. Without one, or in a past day's brief, the record's due date gives it: "Overdue since Dec 6", "Due today", "Due tomorrow", "Due Friday, Dec 11". A thread says "The next move is yours", a workbench "2 questions wait for you", a meeting "You run it, starts at 11:00". With no reason there is no line.
+**Reasons.** An attention item keeps its own. Without one, or in a past day's brief, the record's due date gives it: "Overdue since Dec 6", "Due today", "Due tomorrow", "Due Friday, Dec 11". A thread says "The next move is yours", a workbench "2 questions wait for you", a meeting "You run it, starts at 11:00". With no reason there is no line. The one exception to the button: a ticket without a web page has nothing to open and keeps its line without one, because hiding a due ticket would be worse.
 
 **One record, one line.** A target and the message, ticket or thread it was made from are one record, and so is a record named by both the brief and the live read. A Jira or Linear message and its ticket are one record too, and so is a target made from either, so DEMO-12 never takes two lines. This goes through what they share: a message and a thread linked to one target are one record. A key that two accounts have joins nothing, since a message does not say which account's ticket it means. A workbench is one line however many questions its agents asked. The first in order stays.
 
@@ -131,7 +131,7 @@ Go and the interface package read the same cases from `internal/inboxfeed/testda
 
 | Promise | Test |
 |---|---|
-| At most three lines, each with a reason and a button | shared cases: none, seven, no reason |
+| At most three lines, each with a reason and a button | shared cases: none, seven, no reason, a ticket without a page |
 | "Nothing of yours is urgent today" is never said while something waits | shared cases, each with an otherwise empty day: a thread the brief does not name, an open ask, an overdue target, a waiting message, an approval, a failed read; waiting messages before Waiting for me's first run, after its failed run, after it was stopped, and with it turned off; a connected tracker that does not know the owner |
 | A folded message is never a line, its thread may be | shared cases: a message named by the brief, then folded; the thread of a folded message |
 | One record, one line | shared cases: attention and `your_day`; brief and live; a target and its message, ticket or thread; a tracker message and its ticket; two asks of one workbench |
