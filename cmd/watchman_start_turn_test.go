@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"testing"
@@ -436,7 +437,7 @@ func TestStartTurn_SessionReplies(t *testing.T) {
 
 // The replies are the current conversation's only: after a restart nothing of
 // the old one is read, also while the new one has written nothing or has no id.
-func TestSessionReplies_CurrentConversationOnly(t *testing.T) {
+func TestSessionReplyList_CurrentConversationOnly(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1", "conv-2")
 	read := func() []watchmangoal.Reply {
 		t.Helper()
@@ -447,9 +448,6 @@ func TestSessionReplies_CurrentConversationOnly(t *testing.T) {
 	assert.Empty(t, read(), "no transcript at all")
 	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedAgent("a1", "m1", "before the restart"))
 	assert.Empty(t, read(), "the new conversation has no transcript yet")
-	text, err := sessionReplies(fx.database)(context.Background(), fx.session, time.Time{})
-	require.NoError(t, err)
-	assert.Empty(t, text)
 
 	fx.transcript(t, "conv-2", feedUser("u2", "go on"), feedAgent("a2", "m2", "first"), feedAgent("a3", "m3", "second"))
 	got := read()
@@ -458,9 +456,55 @@ func TestSessionReplies_CurrentConversationOnly(t *testing.T) {
 	assert.Equal(t, "second", got[1].Text)
 	assert.True(t, time.Date(2026, 10, 1, 10, 0, 5, 0, time.UTC).Equal(got[0].At))
 
-	_, err = fx.database.Exec(`UPDATE terminal_sessions SET agent_session_id = NULL WHERE id = ?`, fx.session)
+	_, err := fx.database.Exec(`UPDATE terminal_sessions SET agent_session_id = NULL WHERE id = ?`, fx.session)
 	require.NoError(t, err)
 	assert.Empty(t, read(), "a start whose conversation is not known yet")
+}
+
+// Only the current conversation's transcript is opened: an old one that
+// cannot be read costs nothing, and neither do the sidecars of its sub-agents,
+// whose read error the feed would log with a path (FILES-01).
+func TestSessionReplyList_OpensOnlyTheCurrentTranscript(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedAgent("a1", "m1", "before the restart"))
+	require.NoError(t, os.Chmod(filepath.Join(fx.dir, "conv-1.jsonl"), 0))
+	fx.transcript(t, "conv-2",
+		feedUser("n1", "<task-notification>\n<task-id>t1</task-id>\n<tool-use-id>tu1</tool-use-id>\n<status>completed</status>\n"+
+			"<summary>Agent \"A\" finished</summary>\n<result>This agent's report was delivered to you as a message from \"t1\".</result>\n</task-notification>"),
+		feedAgent("a2", "m2", "after it"))
+	side := filepath.Join(fx.dir, "conv-2", "subagents")
+	require.NoError(t, os.MkdirAll(side, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(side, "agent-ag1.meta.json"), []byte(`{"toolUseId":"tu1","finished":true}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(side, "agent-ag1.jsonl"), []byte("x\n"), 0))
+	var logged bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	got, err := sessionReplyList(fx.database)(context.Background(), fx.session)
+	assert.Empty(t, logged.String())
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "after it", got[0].Text)
+}
+
+// The start turn reads what came after the hand-over in every conversation: an
+// answer given before a restart is not lost.
+func TestStartTurn_ReplyBeforeARestart(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	fx.transcript(t, "conv-1", feedUser("u1", "handed over"), feedAgent("a1", "m1", "Done means the export ships."))
+	read := func() string {
+		t.Helper()
+		got, err := sessionReplies(fx.database)(context.Background(), fx.session, time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
+		require.NoError(t, err)
+		return got
+	}
+	assert.Equal(t, "Done means the export ships.", read(), "the new conversation has no transcript yet")
+	fx.transcript(t, "conv-2", feedUser("u2", "go on"), feedAgent("a2", "m2", "Left: the CSV import."))
+	assert.Equal(t, "Done means the export ships.\n\nLeft: the CSV import.", read(), "in order")
+	_, err := fx.database.Exec(`UPDATE terminal_sessions SET agent_session_id = NULL WHERE id = ?`, fx.session)
+	require.NoError(t, err)
+	assert.Equal(t, "Done means the export ships.\n\nLeft: the CSV import.", read(), "a start whose conversation is not known yet")
 }
 
 // A transcript whose last record is cut mid-write gives the whole records.

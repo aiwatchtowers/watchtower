@@ -6,8 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +15,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 )
@@ -31,7 +32,9 @@ const (
 	maxReplies     = 5
 	maxReplyRunes  = 2000 // one reply of session_replies
 	lastReplyRunes = 300  // last_reply
-	// RepliesFor is the time of all the reads of one turn, digest or call.
+	// RepliesFor is the limit of all the reads of one turn, digest or call:
+	// after it none starts and a late result is dropped. A reader that ignores
+	// its ctx is not interrupted, so the wait itself can be longer.
 	RepliesFor = 5 * time.Second
 )
 
@@ -50,9 +53,6 @@ type RepliesFunc func(ctx context.Context, sessionID int64) ([]Reply, error)
 // SessionReplyText; nil: no reply is read.
 var SessionReplies RepliesFunc
 
-// ErrRepliesLimit is LastReplies out of its time.
-var ErrRepliesLimit = errors.New("the sessions' replies were not read in time")
-
 // newest is the last n replies with text, newest first, each redacted and then
 // cut to runes: half a secret may not match.
 func newest(all []Reply, n, runes int) []Reply {
@@ -66,37 +66,49 @@ func newest(all []Reply, n, runes int) []Reply {
 }
 
 // LastReplies is the last reply of each of the sessions that has one, for a
-// turn's data and for the check-in digest. All reads share the time within. A
-// read that fails leaves its session out and is logged by id only. When the
-// time is over, ErrRepliesLimit comes with what was read; a done ctx is its own
-// error.
-func LastReplies(ctx context.Context, read RepliesFunc, sessions []int64, within time.Duration, logf func(string, ...any)) (map[int64]Reply, error) {
-	out := map[int64]Reply{}
+// turn's data and for the check-in digest. All reads share the time within:
+// after it no read starts, and what a read that ignores its ctx still brings is
+// dropped. unread are the sessions whose read failed or did not end in time,
+// logged by id and kind: whether they have a reply is not known. The error is a
+// done ctx.
+func LastReplies(ctx context.Context, read RepliesFunc, sessions []int64, within time.Duration, logf func(string, ...any)) (last map[int64]Reply, unread []int64, err error) {
+	last = map[int64]Reply{}
 	if read == nil {
-		return out, ctx.Err()
+		return last, nil, ctx.Err()
 	}
 	reads, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
 	for _, id := range sessions {
-		if reads.Err() != nil {
-			return out, cmp.Or(ctx.Err(), ErrRepliesLimit)
+		all, err := readReplies(reads, read, id)
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
 		}
-		all, err := read(reads, id)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				return out, cmp.Or(ctx.Err(), ErrRepliesLimit)
-			}
+			unread = append(unread, id)
 			if logf != nil {
-				// Ids only, never the error's text (FILES-01).
-				logf("watchman: the last reply of session %d was not read", id)
+				logf("watchman: the last reply of session %d was not read (%s)", id, logredact.Class(err))
 			}
 			continue
 		}
-		if last := newest(all, 1, lastReplyRunes); len(last) > 0 {
-			out[id] = last[0]
+		if one := newest(all, 1, lastReplyRunes); len(one) > 0 {
+			last[id] = one[0]
 		}
 	}
-	return out, ctx.Err()
+	return last, unread, ctx.Err()
+}
+
+// readReplies is one read under a limit: none starts after its end, and one
+// that ends later is that error, whatever it brings. Its text may name a file:
+// log its class only (FILES-01).
+func readReplies(ctx context.Context, read RepliesFunc, session int64) ([]Reply, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	all, err := read(ctx, session)
+	if err = cmp.Or(ctx.Err(), err); err != nil {
+		return nil, err
+	}
+	return all, nil
 }
 
 // addLastReplies fills last_reply of the block's sessions, after the snapshot.
@@ -107,12 +119,9 @@ func (data *goalData) addLastReplies(ctx context.Context, d *db.DB, logf func(st
 	for _, s := range data.Sessions {
 		ids = append(ids, s.ID)
 	}
-	last, err := LastReplies(ctx, SessionReplies, ids, RepliesFor, logf)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil && logf != nil {
-		logf("watchman: target %d: not every session's last reply was read in time", data.TargetID)
+	last, _, err := LastReplies(ctx, SessionReplies, ids, RepliesFor, logf)
+	if err != nil {
+		return err
 	}
 	if len(last) == 0 {
 		return nil
@@ -196,16 +205,23 @@ func ReadTools(deps ChatDeps) []*tools.Tool {
 			if deps.Replies != nil {
 				reads, cancel := context.WithTimeout(ctx, RepliesFor)
 				defer cancel()
-				// A failed read is the note, never its text: it may name a file.
-				if all, err := deps.Replies(reads, in.SessionID); err == nil {
-					out.Replies = newest(all, limit, maxReplyRunes)
+				all, err := readReplies(reads, deps.Replies, in.SessionID)
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
 				}
-			}
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				if err != nil {
+					log.Printf("watchman: the replies of session %d were not read (%s)", in.SessionID, logredact.Class(err))
+				}
+				out.Replies = newest(all, limit, maxReplyRunes)
 			}
 			if len(out.Replies) == 0 {
 				out.Note = fmt.Sprintf("no reply text can be read for #%d", in.SessionID)
+				return out, nil
+			}
+			// The owner's Take back during the read wins: the text is not
+			// handed over.
+			if err := repliesScope(ctx, d, call.Binding, in.SessionID); err != nil {
+				return nil, err
 			}
 			return out, nil
 		},

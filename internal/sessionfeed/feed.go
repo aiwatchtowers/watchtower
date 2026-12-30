@@ -125,7 +125,8 @@ func Build(convs []Conversation, after *Cursor, asks AskLookup) (*Feed, error) {
 	return BuildContext(context.Background(), convs, after, asks)
 }
 
-// BuildContext is Build that ends with ctx where a PulledFeed waits on its CLI.
+// BuildContext is Build that ends with ctx: where a PulledFeed waits on its CLI,
+// and between two reads of a transcript.
 func BuildContext(ctx context.Context, convs []Conversation, after *Cursor, asks AskLookup) (*Feed, error) {
 	feed, dirs, err := build(ctx, convs, after, asks)
 	if err != nil {
@@ -438,14 +439,14 @@ func readConversation(ctx context.Context, c Conversation, after *Cursor) (*Resu
 		return p.ReadConversation(ctx, c, after)
 	}
 	if after != nil {
-		return parseFile(c, after.Offset)
+		return parseFile(ctx, c, after.Offset)
 	}
-	return parseFile(c, 0)
+	return parseFile(ctx, c, 0)
 }
 
 // parseFile parses a conversation's transcript from byte offset start. A
-// missing or non-regular file yields nil, not an error.
-func parseFile(c Conversation, start int64) (*Result, error) {
+// missing or non-regular file yields nil, not an error. The read ends with ctx.
+func parseFile(ctx context.Context, c Conversation, start int64) (*Result, error) {
 	fi, err := os.Lstat(c.Path)
 	if errors.Is(err, os.ErrNotExist) || (err == nil && !fi.Mode().IsRegular()) {
 		return nil, nil
@@ -454,7 +455,7 @@ func parseFile(c Conversation, start int64) (*Result, error) {
 		return nil, fmt.Errorf("transcript %s: %w", filepath.Base(c.Path), err)
 	}
 	if c.Rollout() {
-		return parseCodexFile(c, start)
+		return parseCodexFile(ctx, c, start)
 	}
 	f, err := os.Open(c.Path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -467,15 +468,15 @@ func parseFile(c Conversation, start int64) (*Result, error) {
 	if _, err := f.Seek(start, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("transcript %s: %w", filepath.Base(c.Path), err)
 	}
-	return Parse(f, start, c.AgentSessionID)
+	return Parse(ctxReader{ctx, f}, start, c.AgentSessionID)
 }
 
 // parseCodexFile parses a rollout, plain or zstd-compressed, from byte offset
 // start. A compressed rollout's offsets count decompressed bytes; one that
 // does not decode yields no entries and is counted under Unknown "<zstd>",
 // like before it was read; one that expands past rollout.MaxDecompressed
-// under "<zstd-too-large>".
-func parseCodexFile(c Conversation, start int64) (*Result, error) {
+// under "<zstd-too-large>". A read that ctx ended is an error for both.
+func parseCodexFile(ctx context.Context, c Conversation, start int64) (*Result, error) {
 	rc, compressed, err := rollout.Open(c.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -489,21 +490,25 @@ func parseCodexFile(c Conversation, start int64) (*Result, error) {
 		if _, err := rc.(*os.File).Seek(start, io.SeekStart); err != nil {
 			return nil, fmt.Errorf("transcript %s: %w", filepath.Base(c.Path), err)
 		}
-		return parseRollout(c.Harness, rc, start, c.AgentSessionID)
+		return parseRollout(c.Harness, ctxReader{ctx, rc}, start, c.AgentSessionID)
 	}
-	_, err = io.CopyN(io.Discard, rc, start)
+	plain := ctxReader{ctx, rc}
+	_, err = io.CopyN(io.Discard, plain, start)
 	if errors.Is(err, io.EOF) {
 		// A cursor past the end reads nothing, as on a plain file.
 		return &Result{Offset: start, Unknown: map[string]int{}}, nil
 	}
 	if err == nil {
 		var res *Result
-		if res, err = parseRollout(c.Harness, rc, start, c.AgentSessionID); err == nil {
+		if res, err = parseRollout(c.Harness, plain, start, c.AgentSessionID); err == nil {
 			return res, nil
 		}
 		if errors.Is(err, ErrNoCodexModule) || errors.Is(err, ErrNoDialect) {
 			return nil, fmt.Errorf("transcript %s: %w", filepath.Base(c.Path), err)
 		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	key := "<zstd>"
 	if errors.Is(err, rollout.ErrTooLarge) {

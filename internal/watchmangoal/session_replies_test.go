@@ -1,10 +1,12 @@
 package watchmangoal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -50,6 +52,16 @@ func callReplies(t *testing.T, d *db.DB, read RepliesFunc, b tools.Binding, args
 	out, ok := res.(sessionReplies)
 	require.True(t, ok, "%T", res)
 	return out, nil
+}
+
+// logged is what the standard logger gets until the test ends.
+func logged(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	return &buf
 }
 
 func goalBinding(wb, goal int64) tools.Binding {
@@ -99,7 +111,7 @@ func TestSessionReplies_SecretsAreRedactedBeforeTheCut(t *testing.T) {
 	got, err := callReplies(t, d, wrote(strings.Repeat("x", 1985)+" "+token), goalBinding(wb, goal), fmt.Sprintf(`{"session_id":%d}`, s))
 	require.NoError(t, err)
 	assert.NotContains(t, got.Replies[0].Text, "ghp_")
-	last, err := LastReplies(context.Background(), wrote(strings.Repeat("x", 285)+" "+token), []int64{s}, time.Minute, nil)
+	last, _, err := LastReplies(context.Background(), wrote(strings.Repeat("x", 285)+" "+token), []int64{s}, time.Minute, nil)
 	require.NoError(t, err)
 	assert.NotContains(t, last[s].Text, "ghp_")
 }
@@ -147,37 +159,80 @@ func TestSessionReplies_NoTranscriptIsNotAnError(t *testing.T) {
 		"the read failed":   func(context.Context, int64) ([]Reply, error) { return nil, errors.New("open /secret/path: gone") },
 	} {
 		t.Run(name, func(t *testing.T) {
+			toolLog := logged(t)
 			got, err := callReplies(t, d, read, goalBinding(wb, goal), fmt.Sprintf(`{"session_id":%d}`, s))
 			require.NoError(t, err)
 			assert.Equal(t, fmt.Sprintf("no reply text can be read for #%d", s), got.Note)
 			assert.Empty(t, got.Replies)
+			assert.NotContains(t, toolLog.String(), "secret", "ids only (FILES-01)")
+			assert.Equal(t, name == "the read failed", strings.Contains(toolLog.String(), fmt.Sprintf("session %d", s)))
 
 			lastReplies(t, read)
-			var logged []string
+			var lines []string
 			_, prompt, _, err := composeAt(context.Background(), d, conv, "t1", "Hi", 0, false, true, testNow, nil,
-				func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) })
+				func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) })
 			require.NoError(t, err)
 			assert.NotContains(t, prompt, `"last_reply"`)
-			assert.NotContains(t, strings.Join(logged, "\n"), "secret", "ids only (FILES-01)")
+			assert.NotContains(t, strings.Join(lines, "\n"), "secret", "ids only (FILES-01)")
 		})
 	}
 }
 
+// A session taken back while its text is read is refused as before the read:
+// the owner's Take back wins.
+func TestSessionReplies_TakenBackDuringTheRead(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	s := newSession(t, d, wb, "claude", goal)
+	arm(t, d, s, "cli")
+	b := goalBinding(wb, goal)
+	b.Unattended = true
+	got, err := callReplies(t, d, func(context.Context, int64) ([]Reply, error) {
+		exec(t, d, `DELETE FROM watchman_arming`)
+		return []Reply{{At: testNow, Text: "mine again"}}, nil
+	}, b, fmt.Sprintf(`{"session_id":%d}`, s))
+	var verr *tools.ValidationError
+	require.ErrorAs(t, err, &verr)
+	assert.Contains(t, err.Error(), "not handed to Watchman")
+	assert.Empty(t, got.Replies)
+}
+
+// A read that ignores its ctx and ends after the limit is not an answer.
+func TestSessionReplies_ALateReadIsDropped(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	s := newSession(t, d, wb, "claude", goal)
+	out := logged(t)
+	synctest.Test(t, func(t *testing.T) {
+		got, err := callReplies(t, d, func(context.Context, int64) ([]Reply, error) {
+			time.Sleep(RepliesFor + time.Second)
+			return []Reply{{At: testNow, Text: "too late"}}, nil
+		}, goalBinding(wb, goal), fmt.Sprintf(`{"session_id":%d}`, s))
+		require.NoError(t, err)
+		assert.Empty(t, got.Replies)
+		assert.Equal(t, fmt.Sprintf("no reply text can be read for #%d", s), got.Note)
+	})
+	assert.Contains(t, out.String(), fmt.Sprintf("session %d", s))
+}
+
 // Both providers get the same system prompt: Go composes it once.
 func TestWatchmanPrompt_SessionRepliesRule(t *testing.T) {
-	const rule = "Read a session's answer with `session_replies`. Never ask the owner to paste a session's text. " +
-		"Never tell the owner to open a session you hold."
+	const read = "Read a session's answer with `session_replies`."
+	const never = "Never ask the owner to paste a session's text. Never tell the owner to open a session you hold."
 	d, wb, goal := armedGoal(t, 0)
 	arm(t, d, newSession(t, d, wb, "claude", goal), "cli")
 	conv := goalChat(t, d, goal)
 	system, _, _, err := composeAt(context.Background(), d, conv, "t1", "Hi", 0, false, true, testNow, nil, t.Logf)
 	require.NoError(t, err)
-	assert.Contains(t, system, rule)
+	assert.Contains(t, system, read)
+	assert.Contains(t, system, never)
 	checkin, _ := checkinPrompt(t, d, conv, true)
-	assert.Contains(t, checkin, rule)
+	assert.Contains(t, checkin, read)
+	assert.Contains(t, checkin, never)
 	noTools, _, _, err := composeAt(context.Background(), d, conv, "t1", "Hi", 0, false, false, testNow, nil, t.Logf)
 	require.NoError(t, err)
 	assert.NotContains(t, noTools, "session_replies")
+	assert.Contains(t, noTools, never, "a turn without tools is not to ask for it either")
 	assert.Contains(t, noTools, "last_reply", "the field is explained in every turn")
 }
 
@@ -251,14 +306,32 @@ func TestLastReplies_ShareALimit(t *testing.T) {
 				return nil, ctx.Err()
 			}
 		}
-		got, err := LastReplies(t.Context(), slow, []int64{1, 2, 3}, 3*time.Second, nil)
-		require.ErrorIs(t, err, ErrRepliesLimit)
+		var lines []string
+		logf := func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
+		got, unread, err := LastReplies(t.Context(), slow, []int64{1, 2, 3}, 3*time.Second, logf)
+		require.NoError(t, err)
 		assert.Len(t, got, 1)
+		assert.Contains(t, got, int64(1))
+		assert.Equal(t, []int64{2, 3}, unread)
 		assert.Equal(t, 2, reads, "none starts after the limit")
+		require.Len(t, lines, 2)
+		assert.Contains(t, lines[0], "session 2 ")
+
+		// A reader that ignores its ctx: what it brings late is not used.
+		reads = 0
+		got, unread, err = LastReplies(t.Context(), func(context.Context, int64) ([]Reply, error) {
+			reads++
+			time.Sleep(4 * time.Second)
+			return []Reply{{At: testNow, Text: "too late"}}, nil
+		}, []int64{1, 2}, 3*time.Second, nil)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.Equal(t, []int64{1, 2}, unread)
+		assert.Equal(t, 1, reads)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		_, err = LastReplies(ctx, slow, []int64{1}, 3*time.Second, nil)
+		_, _, err = LastReplies(ctx, slow, []int64{1}, 3*time.Second, nil)
 		require.ErrorIs(t, err, context.Canceled)
 	})
 }

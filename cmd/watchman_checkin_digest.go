@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -91,8 +92,9 @@ type checkinHead struct{ dir, branch, head string }
 // HEAD commit, its PR line, and the hash and time of its last_reply. Two equal
 // digests mean that nothing happened in between.
 //
-// A last reply that cannot be read counts as none: it costs one turn, not one a
-// slot. Reads that ran out of their time are the error.
+// A last reply that was not read, in time or at all, is one fixed mark
+// ("unread"): it costs one turn, not one a slot, and a new reply in a session
+// that is never read in time does not wake the slot.
 //
 // A gh that fails is no change: the last line read of that session counts,
 // from watchman_goals.checkin_pr_seen, and without one it is as if there were
@@ -120,7 +122,7 @@ func checkinDigest(ctx context.Context, d *db.DB, h checkinHost, targetID int64,
 	if h.replies != nil {
 		read = h.replies(d)
 	}
-	replies, err := watchmangoal.LastReplies(ctx, read, sessions, watchmangoal.RepliesFor, h.logf)
+	replies, unread, err := watchmangoal.LastReplies(ctx, read, sessions, watchmangoal.RepliesFor, h.logf)
 	if err != nil {
 		return "", err
 	}
@@ -146,6 +148,8 @@ func checkinDigest(ctx context.Context, d *db.DB, h checkinHost, targetID int64,
 		if r, ok := replies[id]; ok {
 			sum := sha256.Sum256([]byte(r.Text))
 			part.Reply = r.At.UTC().Format(time.RFC3339Nano) + "|" + hex.EncodeToString(sum[:])
+		} else if slices.Contains(unread, id) {
+			part.Reply = "unread"
 		}
 		switch {
 		case at.branch == "":

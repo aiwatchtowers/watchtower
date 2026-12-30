@@ -147,42 +147,21 @@ func otherCalls(live *sessionfeed.Live) []watchmangoal.OpenCall {
 	return out
 }
 
-// sessionReplyList reads what a session's agent wrote, oldest first, from its
-// current conversation's feed: the main thread's text only, no tool output,
-// thinking or sub-agent. None when the row has no conversation: a fresh start
+// sessionReplyList reads what a session's agent wrote, oldest first, in its
+// current conversation. None when the row has no conversation: a fresh start
 // clears it before the new one is known, and the ledger's last is the old one.
 func sessionReplyList(database *db.DB) watchmangoal.RepliesFunc {
 	return func(ctx context.Context, sessionID int64) ([]watchmangoal.Reply, error) {
-		sess, err := sessionagent.LoadSession(database, sessionID)
-		if err != nil {
-			return nil, fmt.Errorf("reading what session %d wrote: %w", sessionID, err)
-		}
-		if !sess.AgentSessionID.Valid {
-			return nil, nil
-		}
-		defer sessionagent.DropSession(ctx, database, sessionID, "", sessionFeedEnv())
-		entries, err := sessionagent.ReadSession(ctx, database, sessionID, "", sessionFeedEnv())
-		if err != nil {
-			return nil, fmt.Errorf("reading what session %d wrote: %w", sessionID, err)
-		}
-		var out []watchmangoal.Reply
-		for _, e := range entries {
-			if e.Conversation != sess.AgentSessionID.String || e.Kind != sessionfeed.KindAgent || e.Subagent != nil {
-				continue
-			}
-			if text := strings.TrimSpace(e.Text); text != "" {
-				out = append(out, watchmangoal.Reply{At: e.At, Text: text})
-			}
-		}
-		return out, nil
+		return agentReplies(ctx, database, sessionID, true)
 	}
 }
 
-// sessionReplies is the text of sessionReplyList after a moment, for the start
-// turn (watchmangoal.SessionReplyText).
+// sessionReplies is what the session's agent wrote after a moment, in every
+// conversation of the session, for the start turn
+// (watchmangoal.SessionReplyText): an answer given before a restart counts.
 func sessionReplies(database *db.DB) func(context.Context, int64, time.Time) (string, error) {
 	return func(ctx context.Context, sessionID int64, since time.Time) (string, error) {
-		all, err := sessionReplyList(database)(ctx, sessionID)
+		all, err := agentReplies(ctx, database, sessionID, false)
 		if err != nil {
 			return "", err
 		}
@@ -194,6 +173,48 @@ func sessionReplies(database *db.DB) func(context.Context, int64, time.Time) (st
 		}
 		return strings.Join(texts, "\n\n"), nil
 	}
+}
+
+// agentReplies is the main thread's text of the session's conversations, in
+// ledger order, or of its current one only: no tool output, thinking or
+// sub-agent. Only the transcripts of the conversations it returns are opened,
+// and none of their sub-agents' files (sessionfeed.ReadMain).
+func agentReplies(ctx context.Context, database *db.DB, sessionID int64, currentOnly bool) ([]watchmangoal.Reply, error) {
+	sess, err := sessionagent.LoadSession(database, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("reading what session %d wrote: %w", sessionID, err)
+	}
+	if currentOnly && !sess.AgentSessionID.Valid {
+		return nil, nil
+	}
+	a, ok := sessionagent.Of(sess.Kind)
+	if !ok {
+		return nil, fmt.Errorf("reading what session %d wrote: %s is not an agent", sessionID, sess.Kind)
+	}
+	convs, err := a.AllConversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedEnv())
+	if err != nil {
+		return nil, fmt.Errorf("listing the conversations of session %d: %w", sessionID, err)
+	}
+	var out []watchmangoal.Reply
+	for _, c := range convs {
+		if c.Path == "" || (currentOnly && c.AgentSessionID != sess.AgentSessionID.String) {
+			continue
+		}
+		entries, err := sessionfeed.ReadMain(ctx, c)
+		c.Drop("")
+		if err != nil {
+			return nil, fmt.Errorf("reading what session %d wrote: %w", sessionID, err)
+		}
+		for _, e := range entries {
+			if e.Kind != sessionfeed.KindAgent || e.Subagent != nil {
+				continue
+			}
+			if text := strings.TrimSpace(e.Text); text != "" {
+				out = append(out, watchmangoal.Reply{At: e.At, Text: text})
+			}
+		}
+	}
+	return out, nil
 }
 
 // sessionCurrentAction is the live state of the session's current

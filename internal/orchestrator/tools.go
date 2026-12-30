@@ -256,8 +256,9 @@ func BoardTools(list []*tools.Tool) []*tools.Tool {
 // only: close_session (spec 2026-12-13-watchman-chat-session-control §3.1;
 // the writes' phone grants in GoalToolGrants), the two reads of a session's
 // work (spec 2026-12-29-watchman-manager §1.3), the two channel tools (§1.4)
-// and the read of a session's replies (§5.3, watchmangoal.ReadTools). Its other session tools are WriteTools. A goal in no workbench is
-// not offered the channel tools: bench is a workbench's.
+// and the read of a session's replies (§5.3, watchmangoal.ReadTools). Its other
+// session tools are WriteTools. A goal in no workbench is not offered the
+// channel tools: bench is a workbench's.
 func GoalTools(deps ToolDeps) []*tools.Tool {
 	return append([]*tools.Tool{closeSessionTool(deps), sessionWorkTool(deps), sessionFileTool(deps),
 		tools.RequireWorkbench(readGoalChannelTool()), tools.RequireWorkbench(channelPostTool(deps))},
