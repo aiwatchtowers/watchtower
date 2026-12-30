@@ -815,6 +815,7 @@ A present `taken` tells the phone that this Mac takes messages: the phone then s
 | The host closes while the child starts | before the owner row's commit the message still waits and runs again; after it, the taken row is gone and the turn ends as any dead turn does (CHAT-01) | `TestQueryCompose_TakenRowGoesWithTheOwnerRow` (`cmd`; a rolled-back transaction keeps the taken row and writes no message) |
 | The start times out and the child lives | the lock is held, nothing starts twice; if the turn already exists, the child writes nothing and the leftover row is deleted | `TestTakenDrain_TimeoutStartsNothingTwice` |
 | A start error that does not pass | `error` set, no second try | `TestTakenDrain_FinalErrorIsNotRetried` |
+| Another version of the chat is picked while the child prepares (`branch_moved`) | the text comes back with "couldn't start", no second try; the next message runs | `TestTakenDrain_BranchMovedReturnsTheMessage` |
 | The child dies before the owner row, again and again | two more tries, then `error`; the later messages go on | `TestTakenDrain_ThirdFailedStartIsFinal` |
 | The timing cannot be written | the turn is not touched | `TestLatency_TakenSteps` (`internal/hub/state`; both steps are accepted, an unknown one is not), `TestTuneRunner_TimingErrorDoesNotStopTheTurn` (`internal/hub`) |
 | Busy again, runner full | still waiting, tried on the next tick (test clock) | `TestTakenDrain_BusyStaysWaiting` |
@@ -883,7 +884,8 @@ Tests: `TestDispatcher_TuneTurnGetsAReceivedEcho` (`internal/hub/actions`); `Tes
 | `TestHubWatchmanChat_RetrySameClientKeyOneTurn` (`:144`) | a resend makes one turn | **fails** without a drain step between the two sends; gains that step and the arming row, same assertions |
 | `TestHubWatchmanChat_PhoneApproveNeedsPermissions`, `…StartRefusals`, `…StartsTheShownGoalsChat` | grants, start | green |
 | `TestTuneTurn_WatchmanChatCarriesItsFiles`, `…UnsupportedFileIsRefused`, `…BlankTextNeedsFiles` (`tune_test.go:714–786`) | a Watchman send with files on a free chat | green, untouched: that path does not change |
-| `TestTuneTurn_EditResendIsOneTurn`, `…RegenerateResendIsOneTurn`, `…ModesRefused` | Edit and Regenerate | green |
+| `TestTuneTurn_EditResendIsOneTurn`, `…RegenerateResendIsOneTurn` | Edit and Regenerate | green |
+| `TestTuneTurn_ModesRefused` | Edit and Regenerate refusals; a plain send's `branch_moved` is a conflict | the plain send's `branch_moved` case moves to a chat that starts directly; the assertion stays (controller's ruling) |
 | `TestOrchestratorTurnOrigin_StalePhone`; `TestOrchestratorTurn_StaleQueuedTurnIsReadOnly`, `…StaleAtFullPrecision`; `TestWatchmanTurn_StalePhoneReadsOnly`, `…StaleTurnOnlyReads`; the exact `--turn-sent-at` in `internal/hub/orchestrator_runner_test.go:87` | the 10-minute rule | green: the rule and the runner are not touched, only the drain hands over another time |
 | `TestReceivedEchoBeforeHandler` and the two echo cases of `chat_test.go`, `watchman_test.go` (`internal/hub/actions`) | which kinds get an echo | green: they check single kinds |
 | `internal/hub/state/latency_test.go` (the CHECK refuses an unknown step), `columns_test.go`, `swift_file_test.go` | the timing table | green: two steps and one transport are added, the columns stay and an unknown step is still refused |

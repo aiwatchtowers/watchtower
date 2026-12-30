@@ -511,6 +511,29 @@ func TestTakenDrain_FinalErrorIsNotRetried(t *testing.T) {
 	}
 }
 
+// TestTakenDrain_BranchMovedReturnsTheMessage: another version of the chat was
+// picked while the message's child prepared. The phone has its applied
+// already, so the text comes back instead of a conflict, and nothing is tried
+// again; the chat's next message still runs.
+func TestTakenDrain_BranchMovedReturnsTheMessage(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.armedGoalChat()
+	c.tune.onStart(func(tt TuneTurn) (TuneStart, error) {
+		if tt.TurnID == "hub-K1" {
+			return TuneStart{Errored: true, Reason: chat.ReasonBranchMoved, Message: "moved"}, nil
+		}
+		return TuneStart{Started: true}, nil
+	})
+	c.wantSent(conv, "K1")
+	c.h.WaitChat()
+	c.wantTaken(conv, "hub-K1: "+takenNoStartReason)
+	c.wantSent(conv, "K2")
+	c.h.WaitChat()
+	c.drain()
+	c.tune.wantStarts(t, "hub-K1", "hub-K2")
+	c.wantTaken(conv, "hub-K1: "+takenNoStartReason)
+}
+
 func TestTakenDrain_BusyStaysWaiting(t *testing.T) {
 	c := newChatEnv(t, false)
 	conv := c.armedGoalChat()

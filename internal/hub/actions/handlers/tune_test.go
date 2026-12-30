@@ -1082,7 +1082,7 @@ func TestTuneTurn_ModesRefused(t *testing.T) {
 	c.tune.start = func(TuneTurn) (TuneStart, error) {
 		return TuneStart{Errored: true, Reason: chat.ReasonBranchMoved}, nil
 	}
-	if out := run(map[string]any{"conversation_id": conv, "text": "hi"}); out.Reason != reasonConflict || out.Message != tuneFormStaleMessage {
+	if out := run(map[string]any{"conversation_id": tune, "text": "hi"}); out.Reason != reasonConflict || out.Message != tuneFormStaleMessage {
 		t.Errorf("a send's branch_moved: %+v", out)
 	}
 	// A regenerate of a reply with no owner message above it says so.
