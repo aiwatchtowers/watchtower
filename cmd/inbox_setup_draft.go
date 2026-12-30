@@ -71,7 +71,9 @@ func runInboxSetupDraft(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("opening database: %w", err)
 	}
 	defer database.Close()
-	ctx, cancel := context.WithTimeout(cmd.Context(), inboxSetupDraftTimeout)
+	stopped, stop := notifyShutdownContext(cmd.Context(), silentShutdownLogf)
+	defer stop()
+	ctx, cancel := context.WithTimeout(stopped, inboxSetupDraftTimeout)
 	defer cancel()
 	draft, err := inboxsetup.MakeDraft(ctx, database, inboxSetupGeneratorFactory(cfg), prompts.New(database, nil), in, time.Now())
 	if err != nil {

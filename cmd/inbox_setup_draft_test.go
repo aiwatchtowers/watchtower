@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -198,6 +199,21 @@ func useSetupDraftGen(t *testing.T, g setupDraftGen) {
 	prev := inboxSetupGeneratorFactory
 	inboxSetupGeneratorFactory = func(*config.Config) digest.Generator { return g }
 	t.Cleanup(func() { inboxSetupGeneratorFactory = prev })
+}
+
+// The app ends the command on Cancel, on its own limit and on quit: the model
+// call must hear it, since a provider may run its CLI in another process group.
+func TestInboxSetupDraft_TerminationCancelsTheCall(t *testing.T) {
+	e := newSetupDraftEnv(t)
+	useSetupDraftGen(t, func(ctx context.Context) error {
+		require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM)) // caught: the command registered for it
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	code, stdout, stderr := e.draft(t, setupWords)
+	assert.Equal(t, 1, code)
+	assert.Empty(t, stdout)
+	assert.NotContains(t, stderr, "No answer from the AI in 90 seconds")
 }
 
 func TestInboxSetupDraft_Timeout(t *testing.T) {
