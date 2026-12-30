@@ -48,7 +48,7 @@ You can write while Watchman answers or runs a check. Your Mac keeps the message
 
 A message Watchman cannot start comes back to the field. Its files do not come back: attach them again. If the chat was closed, the session screen says so.
 
-Waiting messages come back only when nothing of the goal is handed over any more, a parent target included. Taking the last session back or reaching the goal are the usual ways to get there. Such a text is kept in Watchman's chat, not in the workchat, so you see it after the next hand-over.
+Once nothing of the goal is handed over any more, a parent target included, waiting messages no longer run and come back. That is what usually happens when you take the last session back or the goal is reached. Such a text is kept in Watchman's chat, not in the workchat, so you see it after the next hand-over.
 
 After more than 30 minutes of waiting on your Mac, Watchman only reads the message and says so under it. Send it again if it still counts.
 
