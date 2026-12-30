@@ -3121,12 +3121,17 @@ func liveSessions(port *sessionstart.Port) func(context.Context) (map[int64]bool
 	}
 }
 
-// liveRunStarts is liveSessions with when each run started.
+// liveRunStarts is liveSessions with when each run started. It is empty and
+// never nil when the host does not run: nil runs are a host that did not answer
+// (watchmangoal.ActivityFunc.OfRuns).
 func liveRunStarts(port *sessionstart.Port) func(context.Context) (map[int64]time.Time, error) {
 	return func(ctx context.Context) (map[int64]time.Time, error) {
 		runs, err := port.Runs(ctx)
 		if _, err := sessioncleanup.LiveRows(runs, err); err != nil {
 			return nil, err
+		}
+		if runs == nil {
+			runs = map[int64]time.Time{}
 		}
 		return runs, nil
 	}

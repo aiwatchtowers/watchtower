@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
+	"watchtower/internal/watchmangoal"
 )
 
 // A quiet slot (spec 2026-12-29-watchman-manager-design §2.3, D12): the digest
@@ -463,6 +464,23 @@ func TestCheckinRuns_SilentHostIsAnError(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, "cancelled", logredact.Class(err))
 	assert.Nil(t, runs)
+}
+
+// With no session host nothing runs, which is known: an empty map, not the nil
+// of a host that did not answer, so a dead agent's log is not read for its call.
+func TestCheckinRunStarts_AbsentHostRunsNothing(t *testing.T) {
+	t.Setenv(sessionhost.SocketEnv, filepath.Join(shortTempDir(t), "h.sock"))
+	runs, err := checkinRunStarts(context.Background(), &config.Config{ActiveWorkspace: "acme"})
+	require.NoError(t, err)
+	assert.NotNil(t, runs)
+	assert.Empty(t, runs)
+	read := false
+	activity := watchmangoal.ActivityFunc(func(context.Context, int64) watchmangoal.Activity {
+		read = true
+		return watchmangoal.Activity{Known: true, Text: "running tests"}
+	})
+	assert.Equal(t, watchmangoal.Activity{}, activity.OfRuns(runs)(context.Background(), 1))
+	assert.False(t, read)
 }
 
 // checkinRuns ends with its caller: a context cancelled before the call is
