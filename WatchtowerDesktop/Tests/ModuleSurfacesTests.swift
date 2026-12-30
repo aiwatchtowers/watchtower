@@ -332,4 +332,146 @@ final class ModuleSurfacesTests: XCTestCase {
         XCTAssertEqual(try section.inspect().findAll(ViewType.Text.self).filter { try $0.string() == reason }.count, 1)
         XCTAssertTrue(modules.isRemoved(.watchman))
     }
+
+    // MARK: - Every surface at once
+
+    /// One module on every surface that names it.
+    private struct Places: Equatable {
+        var isInMenu = false
+        var isInHidden = false
+        var isInRail = false
+        var isOnHome = false
+        var isLinkedFromHome = false
+        var isRemovedInSettings = false
+        var opens = false
+        var tourSaysRemoved = false
+    }
+
+    /// The menu with every section and Hidden open.
+    private func menu(_ app: AppState, folded: Bool = false) throws -> InspectableView<ViewType.ClassifiedView> {
+        let name = "ModuleSurfacesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        for section in SidebarSection.ordered { defaults.set(false, forKey: SidebarView.storageKey(section)) }
+        defaults.set(false, forKey: SidebarView.hiddenListKey)
+        @Bindable var state = app
+        return try SidebarView(selection: $state.selectedDestination, compact: folded, defaults: defaults)
+            .environment(app).inspect()
+    }
+
+    private func texts(_ view: InspectableView<some Any>) throws -> [String] {
+        try view.findAll(ViewType.Text.self).map { try $0.string() }
+    }
+
+    private func places(_ app: AppState) throws -> [ModuleID: Places] {
+        let labels = try texts(menu(app)).prefix { $0 != "Chats" }
+        let shown = labels.prefix { !$0.hasPrefix("HIDDEN") }
+        let icons = try menu(app, folded: true).findAll(ViewType.Image.self).map { try $0.actualImage().name() }
+        let settings = try? texts(RemovedModulesSection(modules: app.modules).inspect())
+        let links: [ModuleID: HomeLinkKind] = [.digests: .digests, .catchUp: .catchUp]
+        let tour = try tourModules()
+        let said = Set(app.welcomeTourHiddenModules(tour).filter { $0.reason == SidebarHiddenReason.removed.text }.map(\.id))
+        return Dictionary(uniqueKeysWithValues: ModuleTable.rows.map { row in
+            let tab = row.tab.flatMap(SidebarDestination.init(rawValue:))
+            return (row.id, Places(
+                isInMenu: tab.map { shown.contains($0.title) } ?? false,
+                isInHidden: tab.map { labels.dropFirst(shown.count).contains($0.title) } ?? false,
+                isInRail: tab.map { icons.contains($0.icon) } ?? false,
+                isOnHome: app.homeModuleRows?.modules.contains(row) ?? false,
+                isLinkedFromHome: links[row.id].map(app.homeLinksAllowed.contains) ?? false,
+                isRemovedInSettings: settings?.contains(row.name) ?? false,
+                opens: tab.map { fallback(app, from: $0) == nil } ?? false,
+                tourSaysRemoved: row.tab != nil && tour.contains { $0.opens == row.tab && said.contains($0.id) }))
+        })
+    }
+
+    private func tourModules() throws -> [WelcomeTourModule] {
+        let data = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .appendingPathComponent("Sources/WelcomeTourWeb/data")
+        return try WelcomeTourData.load(from: data).modules
+    }
+
+    private func fallback(_ app: AppState, from tab: SidebarDestination) -> SidebarDestination? {
+        SidebarDestination.fallbackDestination(
+            current: tab, disabled: app.featureVisibility.disabledFeatureIDs,
+            connected: app.featureVisibility.connectedSources, modules: app.moduleTabs)
+    }
+
+    /// Nothing set up; Digests is on and waits for a source, so Home links to it.
+    private func fresh() async throws -> Install {
+        try await ready(off: Set(FeaturesCLI.order).subtracting(["slack-digests", "stream-digests"]))
+    }
+
+    private func remove(_ id: ModuleID, _ app: AppState, file: StaticString = #filePath, line: UInt = #line) async {
+        let asked = await app.modules.removalDependents(id)
+        let result = await app.modules.remove(id, withDependents: false, asked: asked)
+        XCTAssertEqual(result, .removed, "\(id)", file: file, line: line)
+    }
+
+    private func gone(_ row: ModuleRow) throws -> Places {
+        Places(
+            isInHidden: row.tab != nil, isRemovedInSettings: true,
+            tourSaysRemoved: try row.tab != nil && tourModules().contains { $0.opens == row.tab })
+    }
+
+    func testRemovedModuleIsGoneEverywhere() async throws {
+        for row in ModuleTable.rows {
+            let app = try await fresh().app
+            var expected = try places(app)
+            let isTab = row.tab != nil
+            XCTAssertEqual(
+                expected[row.id],
+                Places(isInMenu: isTab, isInRail: isTab, isOnHome: true, isLinkedFromHome: row.id == .digests, opens: isTab),
+                row.name)
+
+            await remove(row.id, app)
+            expected[row.id] = try gone(row)
+            XCTAssertEqual(try places(app), expected, "\(row.name) is gone, every other module stays")
+        }
+    }
+
+    func testBringBackShowsItEverywhere() async throws {
+        let app = try await fresh().app
+        let before = try places(app)
+        for row in ModuleTable.rows { await remove(row.id, app) }
+        XCTAssertEqual(try places(app), Dictionary(uniqueKeysWithValues: try ModuleTable.rows.map { ($0.id, try gone($0)) }))
+        XCTAssertNil(app.homeModuleRows, "no card, no Connect row either")
+
+        for row in ModuleTable.rows {
+            let reason = await app.modules.bringBack(row.id)
+            XCTAssertNil(reason, row.name)
+        }
+        var expected = before
+        expected[.digests]?.isLinkedFromHome = false
+        XCTAssertEqual(try places(app), expected, "Digests came back off, and Home links to content only")
+        await app.modules.runTry(.digests)
+        XCTAssertEqual(app.modules.errors, [:])
+        XCTAssertTrue(app.homeLinksAllowed.contains(.digests))
+
+        // Pressed in two windows at once: whichever was last, all agree.
+        async let removed = app.modules.remove(.catchUp, withDependents: false)
+        async let back = app.modules.bringBack(.catchUp)
+        _ = await (removed, back)
+        let row = ModuleTable.row(.catchUp)
+        XCTAssertEqual(
+            try places(app)[.catchUp], app.modules.isRemoved(.catchUp) ? try gone(row) : before[.catchUp])
+    }
+
+    func testOpenTabOfARemovedModuleGoesHome() async throws {
+        for row in ModuleTable.rows {
+            guard let tab = row.tab.flatMap(SidebarDestination.init(rawValue:)) else { continue }
+            let app = try await fresh().app
+            let other: ModuleID = row.id == .statistics ? .catchUp : .statistics
+            app.selectedDestination = tab
+            await remove(other, app)
+            XCTAssertEqual(app.selectedDestination, tab, "\(tab.title) is another module's tab")
+
+            await remove(row.id, app)
+            XCTAssertEqual(app.selectedDestination, .home, tab.title)
+            await app.modules.bringBack(row.id)
+            XCTAssertEqual(app.selectedDestination, .home, "\(tab.title) is back and stays closed")
+        }
+    }
 }
