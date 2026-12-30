@@ -650,6 +650,10 @@ final class ChatSendCoordinator {
     /// Hears every applied send before its kept copy is forgotten, with the hub's answer (nil: applied while the app
     /// was away): a message the Mac only took is kept on (`ChatTakenMessages.applied`), so no kill between loses it.
     @ObservationIgnored var onTuneApplied: ((ChatOutgoingSend, [String: JSONValue]?) -> Void)?
+    /// The returned messages the chat's field holds, by turn id: a send of the field carries them.
+    @ObservationIgnored var returnsInDraft: ((Int64) -> [String])?
+    /// Hears a previous run's send given back into its composer.
+    @ObservationIgnored var onRestored: ((ChatOutgoingSend) -> Void)?
     /// Hears a new chat saved by its first send: the screens and the navigation follow it from here, not from a view
     /// that a fold may have rebuilt (iPhone Duo review round 2).
     @ObservationIgnored var onNewChatCreated: ((_ conversation: Int64) -> Void)?
@@ -741,7 +745,7 @@ final class ChatSendCoordinator {
         // A resend of a new chat's first turn goes to the chat its first try created.
         var request = request
         if request.conversationID == 0, let made = created[clientKey] { request.conversationID = made }
-        var record = Self.record(request, clientKey: clientKey)
+        var record = record(request, clientKey: clientKey)
         defer { ended(record) }
         keep(record)
         var conversation = request.conversationID
@@ -1171,14 +1175,18 @@ final class ChatSendCoordinator {
             editing: record.mode == ChatTurnMode.edit.rawValue ? record.messageID : nil, notice: message
         )
         drafts.restore(draft, conversation: record.conversationID, editApart: record.tune == true)
+        onRestored?(record)
     }
 
-    private static func record(_ request: Request, clientKey: String) -> ChatOutgoingSend {
-        ChatOutgoingSend(
+    private func record(_ request: Request, clientKey: String) -> ChatOutgoingSend {
+        // Only the field's own send takes its text: not a fixed answer, an edit, nor a message queued before.
+        let isFields = request.tune && request.mode == .send && request.draft != nil && !request.queued
+        return ChatOutgoingSend(
             clientKey: clientKey, conversationID: request.conversationID, mode: request.mode.rawValue, messageID: request.messageID,
             text: request.text, draftText: request.draft?.text ?? request.text, quotes: request.draft?.quotes.map(\.quote) ?? [],
             files: request.attachments.map { .init(id: $0.id, name: $0.name, mime: $0.mime, size: $0.size, path: $0.file.path) },
-            createdAt: Date(), tune: request.tune ? true : nil, ownerMessageFloor: request.ownerMessageFloor
+            createdAt: Date(), tune: request.tune ? true : nil, ownerMessageFloor: request.ownerMessageFloor,
+            returned: isFields ? returnsInDraft?(request.conversationID) : nil
         )
     }
 

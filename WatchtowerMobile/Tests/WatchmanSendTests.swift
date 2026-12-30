@@ -1,5 +1,6 @@
 import ChatUI
 import ChatWire
+import GRDB
 import WatchtowerKit
 @testable import WatchtowerSync
 import XCTest
@@ -818,13 +819,300 @@ extension WatchmanSendTests {
         let id = try await sendTaken(center, made)
         publish(center, busy([entry(id, error: "couldn't start")]))
         made.setVisible(false)
-        let next = try relaunched(center.copy, text: Self.later + "\n\nand more")
+        let second = try await reopened(center)
+        let turn = try await send(second, Self.later + "\n\nand more")
+        second.setVisible(false)
+        let next = nextRun(center.copy)
+        queue(next, turn, echo: nil)
         publish(next, busy([entry(id, error: "couldn't start")]))
+        XCTAssertEqual(next.drafts.draft(Self.chat).text, "", "on its way, inside the send")
         var refused = next.snapshot
         refused.queued = [:]
-        refused.failures = ["q1": ChatActionFailure(reason: .conversationBusy, message: busyLine)]
+        refused.failures = [RecordingChatSender.actionID(turn): ChatActionFailure(reason: .conversationBusy, message: busyLine)]
         next.apply(refused)
         XCTAssertEqual(next.drafts.draft(Self.chat).text, Self.later + "\n\nand more")
+    }
+
+    /// Two messages failed, the newer one's words hold the older one's: both are the owner's again, in their order.
+    func testTwoReturnsAfterARelaunchBothReachTheField() async throws {
+        for (older, newer) in [("yes", "yes, push it"), ("yes", "yes")] {
+            recorder = RecordingChatSender()
+            let copy = ChatOfflineCopy.inMemory()
+            try copy.saveTaken(keptRow("hub-1", older, state: .owed))
+            try copy.saveTaken(keptRow("hub-2", newer, state: .owed, after: 60))
+            let next = nextRun(copy)
+            let failed = busy([entry("hub-1", older, error: "couldn't start"), entry("hub-2", newer, error: "couldn't start")])
+            publish(next, failed)
+            XCTAssertEqual(next.drafts.draft(Self.chat).text, older + "\n\n" + newer)
+            try await cancelSent(2)
+            XCTAssertEqual(Set(try cancels.map(\.turnID)), ["hub-1", "hub-2"], "deleted on the Mac only with both in the field")
+            publish(next, failed)
+            XCTAssertEqual(next.drafts.draft(Self.chat).text, older + "\n\n" + newer, "once")
+        }
+    }
+
+    func testAReturnIsNotTakenForWordsOfTheField() async throws {
+        let copy = ChatOfflineCopy.inMemory()
+        try copy.saveTaken(keptRow("hub-1", "ok", state: .owed))
+        let next = nextRun(copy)
+        next.drafts.update(Self.chat) { $0.text = "look" }
+        next.apply(ChatsSnapshot())
+        XCTAssertEqual(next.drafts.draft(Self.chat).text, "ok\n\nlook")
+    }
+
+    /// Another message with the same words in it went before the return reached the field: the return is still owed.
+    func testAnUnrelatedSendDoesNotUseAReturn() async throws {
+        let copy = ChatOfflineCopy.inMemory()
+        try copy.saveTaken(keptRow("hub-1", "ok", state: .owed))
+        let next = try relaunched(copy, text: "look it over")
+        var echo = applied(1, .tuneTurn, ["owner_message_id": .integer(4)])
+        echo = ActionRequestPayload(id: "q1", kind: echo.kind, entityID: nil, createdAt: echo.createdAt)
+        echo.status = .applied
+        echo.result = ["owner_message_id": .integer(4)]
+        next.receiveApplied(echo)
+        next.apply(ChatsSnapshot())
+        XCTAssertEqual(next.drafts.draft(Self.chat).text, "ok")
+    }
+
+    /// The owner cut one returned text out and sent the rest: neither comes back, whatever words the message has.
+    func testASendUsesEveryReturnTheFieldHeld() async throws {
+        let (center, made) = try await openedKeeping([
+            keptRow("hub-1", "ok", state: .owed), keptRow("hub-2", "push it", state: .owed, after: 60)
+        ], busy([]))
+        XCTAssertEqual(made.composer.draft, "ok\n\npush it")
+        apply(center, try await send(made, "push it now"))
+        try await pollBounded({ !made.composer.isSending }, "applied")
+        made.setVisible(false)
+        let next = nextRun(center.copy)
+        publish(next, busy([entry("hub-1", "ok", error: "couldn't start"), entry("hub-2", "push it", error: "couldn't start")]))
+        XCTAssertEqual(next.drafts.draft(Self.chat).text, "")
+    }
+
+    // MARK: Files of a taken message
+
+    private static let startFailed = "Watchman couldn't start this message."
+
+    /// A message this phone kept in a run before, as the copy holds it.
+    private func keptRow(
+        _ turnID: String, _ text: String = later, files: Bool = false, state: ChatTakenRow.State = .waiting, after: TimeInterval = 0
+    ) -> ChatTakenRow {
+        ChatTakenRow(turnID: turnID, conversationID: Self.chat, text: text, hadFiles: files,
+                     at: ChatFixture.now.addingTimeInterval(after), state: state, listed: true)
+    }
+
+    private func openedKeeping(_ rows: [ChatTakenRow], _ record: TuneFeed) async throws -> (ChatsCenter, InboxTuneSession) {
+        let copy = ChatOfflineCopy.inMemory()
+        for row in rows { try copy.saveTaken(row) }
+        let center = nextRun(copy)
+        return (center, try await openedWatchman(center, record))
+    }
+
+    func testLateFailureWithFilesSaysAttachAgain() async throws {
+        for text in [Self.later, ""] {
+            recorder = RecordingChatSender()
+            let (center, made) = try await openedKeeping([keptRow("hub-1", text, files: true)], busy([entry("hub-1", text)]))
+            XCTAssertEqual(waiting(made).map(\.text), [text.isEmpty ? WatchmanPhoneText.filesOnly : text])
+            publish(center, busy([entry("hub-1", text, error: "couldn't start")]))
+            XCTAssertEqual(made.composer.draft, text)
+            XCTAssertEqual(made.notice, Self.startFailed + " " + WatchmanPhoneText.attachAgain)
+            XCTAssertTrue(waiting(made).isEmpty)
+            try await cancelSent(1)
+        }
+    }
+
+    /// The files of a message taken back do not come with it: the line says so, and the session's screen stays quiet,
+    /// since the owner asked for the return.
+    func testTakeBackOfAMessageWithFilesSaysAttachAgain() async throws {
+        for text in [Self.later, ""] {
+            for leaves in [false, true] {
+                recorder = RecordingChatSender()
+                let (center, made) = try await openedKeeping([keptRow("hub-1", text, files: true)], busy([entry("hub-1", text)]))
+                try takeBack(made)
+                try await cancelSent(1)
+                if leaves { made.setVisible(false) }
+                try answerCancel(center, already: false)
+                let draft = { center.drafts.draft(Self.chat) }
+                try await pollBounded({ draft().notice != nil }, "a line about the files")
+                XCTAssertEqual(draft().notice, WatchmanPhoneText.attachAgain)
+                XCTAssertEqual(draft().text, text)
+                XCTAssertTrue(center.taken.waiting(Self.chat).isEmpty)
+                XCTAssertNil(center.taken.returnedLine(session: 412), "the owner asked for it")
+            }
+        }
+    }
+
+    /// Files alone that could not start while the chat was closed: the session's screen says so until the owner knows.
+    func testAFilesOnlyFailureStaysOwedUntilTheOwnerKnows() async throws {
+        let (center, made) = try await openedKeeping([keptRow("hub-1", "", files: true)], busy([entry("hub-1", "")]))
+        made.setVisible(false)
+        let failed = busy([entry("hub-1", "", error: "couldn't start")])
+        publish(center, failed)
+        XCTAssertEqual(center.taken.returnedLine(session: 412), WatchmanPhoneText.messageReturned)
+        try await cancelSent(1)
+
+        let next = nextRun(center.copy)
+        publish(next, failed)
+        XCTAssertEqual(next.taken.returnedLine(session: 412), WatchmanPhoneText.messageReturned, "a relaunch keeps it")
+        let second = try await reopened(next)
+        XCTAssertEqual(second.notice, Self.startFailed + " " + WatchmanPhoneText.attachAgain)
+        XCTAssertNil(next.taken.returnedLine(session: 412), "the chat says it")
+        second.setVisible(false)
+        let last = nextRun(center.copy)
+        publish(last, failed)
+        XCTAssertNil(last.taken.returnedLine(session: 412))
+        XCTAssertNil(last.drafts.draft(Self.chat).notice, "told once")
+    }
+
+    // MARK: The phone asks by itself
+
+    /// The message left the Mac's list and no row shows it: the phone asks, and a return nobody asked for has a reason.
+    func testAMessageThatVanishedIsAskedAbout() async throws {
+        for leaves in [false, true] {
+            recorder = RecordingChatSender()
+            let (center, made) = try await opened(busy([]))
+            let id = try await sendTaken(center, made)
+            publish(center, busy([entry(id)]))
+            if leaves { made.setVisible(false) }
+            publish(center, busy([]))
+            try await cancelSent(1)
+            XCTAssertEqual(try cancels.map(\.waiting), [true])
+            XCTAssertEqual(center.drafts.draft(Self.chat).text, "", "nothing before the answer")
+            try answerCancel(center, already: false)
+            try await pollBounded({ center.drafts.draft(Self.chat).text == Self.later }, "back")
+            XCTAssertEqual(center.drafts.draft(Self.chat).notice, Self.startFailed)
+            XCTAssertEqual(center.taken.returnedLine(session: 412), leaves ? WatchmanPhoneText.messageReturned : nil)
+            publish(center, Self.record(taken: []))
+            XCTAssertEqual(center.drafts.draft(Self.chat).text, Self.later, "once")
+            XCTAssertEqual(try cancels.count, 1)
+        }
+    }
+
+    func testAVanishedMessageThatIsInTheChatReturnsNothing() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, busy([entry(id)]))
+        publish(center, busy([]))
+        try await cancelSent(1)
+        XCTAssertEqual(try center.copy.takenRows().map(\.turnID), [id], "kept until the answer")
+        try answerCancel(center, already: true)
+        try await pollBounded({ (try? center.copy.takenRows().isEmpty) == true }, "forgotten")
+        XCTAssertEqual(made.composer.draft, "")
+        XCTAssertNil(made.notice)
+    }
+
+    // MARK: A Take back that is not done
+
+    func testARefusedTakeBackLeavesTheMessageWaiting() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, busy([entry(id)]))
+        try takeBack(made)
+        try await cancelSent(1)
+        refuse(center, try sentIndex(.tuneCancel), .writeFailed, "Couldn't save that. Try again.")
+        try await pollBounded({ self.waiting(made).first?.action != nil }, "Take back shows again")
+        XCTAssertEqual(made.notice, "Couldn't save that. Try again.")
+        XCTAssertEqual(made.composer.draft, "")
+        publish(center, busy([entry(id)], messages: Self.messages(replyStatus: "partial")))
+        center.apply(center.snapshot)
+        XCTAssertEqual(try cancels.count, 1, "not asked again by itself")
+    }
+
+    func testATakeBackTheMacDoesNotFindReturnsTheText() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, busy([entry(id)]))
+        try takeBack(made)
+        try await cancelSent(1)
+        refuse(center, try sentIndex(.tuneCancel), .notFound, "Not found.")
+        try await pollBounded({ made.composer.draft == Self.later }, "back")
+        XCTAssertNil(made.notice)
+        XCTAssertEqual(try cancels.count, 1)
+    }
+
+    private func assertNotAsked(_ center: ChatsCenter, _ made: InboxTuneSession, _ id: String) async throws {
+        try takeBack(made)
+        try await pollBounded({ made.notice == ChatSendCoordinator.couldNotSend }, "the line says it was not done")
+        XCTAssertTrue(try cancels.isEmpty, "the Mac's row is the only lasting copy")
+        XCTAssertEqual(waiting(made).map(\.id), [id])
+        XCTAssertNotNil(waiting(made).first?.action, "it still waits")
+        XCTAssertEqual(made.composer.draft, "")
+    }
+
+    func testATakeBackThatCannotBeKeptAsksNothing() async throws {
+        let path = NSTemporaryDirectory() + "chat-copy-\(UUID().uuidString).sqlite"
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: path) }
+        let center = nextRun(try ChatOfflineCopy(path: path))
+        let made = try await openedWatchman(center, busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, busy([entry(id)]))
+        let raw = try DatabaseQueue(path: path)
+        try await raw.write { try $0.execute(sql: "ALTER TABLE chat_taken RENAME TO chat_taken_away") }
+        try await assertNotAsked(center, made, id)
+    }
+
+    /// The copy did not open and the phone keeps nothing past this run: the Mac keeps the message.
+    func testATakeBackWithNoLastingCopyAsksNothing() async throws {
+        let sleeper: TickSleeper = sleeper
+        let center = ChatsCenter(
+            sender: recorder.sender, copyUnavailable: true, now: { ChatFixture.now }, sleep: { try await sleeper.sleep($0) }
+        )
+        center.taken.deviceID = Self.phone
+        let made = try await openedWatchman(center, busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, busy([entry(id)]))
+        try await assertNotAsked(center, made, id)
+    }
+
+    // MARK: Stop on a message whose reply is prepared
+
+    /// The Mac's record while the reply of its taken message `id` is prepared: the turn is this phone's to stop.
+    private func preparing(_ id: String) -> TuneFeed {
+        TuneFeed(
+            feed: ChatFeed(conversation: .init(id: Self.chat, title: "Goal"), messages: Self.messages()), running: true, stoppable: true,
+            turnID: id, startedBy: Self.phone, proposals: [], notice: nil, more: false, branches: true, runningMessageID: nil,
+            notes: [], taken: [entry(id)], checking: false
+        )
+    }
+
+    func testStopWhilePreparingReturnsTheTextOnce() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, preparing(id))
+        let stop = Task { try? await made.client.send(.cancel(conversationID: Self.chat, turnID: id)) }
+        try await cancelSent(1)
+        XCTAssertNil(try cancels.first?.waiting, "a plain Stop: the Mac ends the child too")
+        try answerCancel(center, already: false)
+        // The Mac says the same of a reply it stopped: it is asked where the message is.
+        try await cancelSent(2)
+        XCTAssertEqual(try cancels.last?.waiting, true)
+        XCTAssertEqual(made.composer.draft, "", "nothing before that answer")
+        try answerCancel(center, already: false)
+        let echo = try await finished(stop)
+        XCTAssertEqual(echo, .applied(.none))
+        XCTAssertEqual(made.composer.draft, Self.later)
+        XCTAssertNil(made.notice, "the owner asked for it")
+        publish(center, busy([]))
+        XCTAssertEqual(made.composer.draft, Self.later, "once")
+        XCTAssertEqual(try cancels.count, 2)
+    }
+
+    /// The owner's row was written before the Stop came: the reply ends and the message stays in the chat.
+    func testStopAfterTheStartReturnsNothing() async throws {
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, preparing(id))
+        let stop = Task { try? await made.client.send(.cancel(conversationID: Self.chat, turnID: id)) }
+        try await cancelSent(1)
+        XCTAssertNil(try cancels.first?.waiting)
+        try answerCancel(center, already: false)
+        try await cancelSent(2)
+        publish(center, Self.record(messages: Self.messages() + [ChatFixture.message(4, "user", Self.later)], taken: []))
+        try answerCancel(center, already: true)
+        let echo = try await finished(stop)
+        XCTAssertEqual(echo, .applied(.none))
+        XCTAssertEqual(made.composer.draft, "")
+        XCTAssertEqual(try center.copy.takenRows().map(\.turnID), [])
+        XCTAssertEqual(try cancels.count, 2)
     }
 
     /// The Mac took it, its answer never came, and the phone gave the text back under its key: the failure adds no copy,
@@ -876,7 +1164,8 @@ extension WatchmanSendTests {
         try await cancelSent(1)
         publish(center, busy([], messages: Self.messages() + [ChatFixture.message(4, "user", Self.later)]))
         try answerCancel(center, already: true)
-        try await pollBounded({ made.conversation.messages.count == 3 && !center.taken.knows(id, conversation: Self.chat) }, "the row shows")
+        let isForgotten = { (try? center.copy.takenRows().isEmpty) == true }
+        try await pollBounded({ made.conversation.messages.count == 3 && isForgotten() }, "the row shows")
         XCTAssertEqual(made.composer.draft, "", "the message is in the chat")
         XCTAssertEqual(drawn(Self.later, made), 1)
         publish(nextRun(center.copy), busy([], messages: Self.messages()))

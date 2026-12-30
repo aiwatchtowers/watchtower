@@ -387,16 +387,16 @@ final class TuneChatClient: ChatClient {
         }
     }
 
-    /// Stop on a message whose turn has not started is its Take back; one that started meanwhile is stopped.
+    /// Stop on a message whose turn has not started is its Take back that also ends the reply being prepared; one that
+    /// started meanwhile is stopped by the same request and stays in the chat.
     private func cancel(_ turnID: String, conversation: Int64) async -> ChatEcho {
         let waits = tuneFeed(conversation)?.taken?.contains {
             $0.turnID == turnID && $0.error.isEmpty && $0.isOwn(deviceID: deviceID)
         } ?? false
         if waits {
             guard isConnected else { return offlineRefusal }
-            switch await center?.taken.takeBack(turnID, conversation: conversation) {
-            case .returned: return .applied(.none)
-            case .inChat: break
+            switch await center?.taken.takeBack(turnID, conversation: conversation, stops: true) {
+            case .returned, .inChat: return .applied(.none)
             case let .refused(failure): return .refused(code: failure.reason?.rawValue ?? "unreachable", message: failure.message)
             case .unanswered, nil: return .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
             }

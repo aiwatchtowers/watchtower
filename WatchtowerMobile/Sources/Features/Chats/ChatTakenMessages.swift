@@ -29,8 +29,10 @@ struct ChatTakenRow: Codable, Equatable, Sendable {
     var state: State
     /// The Mac's record named it once: gone from the record without a row, it is asked about.
     var listed = false
-    /// Why it came back, over the field; nil after a Take back.
+    /// What the chat says over the field about its return; nil for a Take back of a message with no files.
     var line: String?
+    /// The owner took it back: the session's screen says nothing of a return they asked for.
+    var askedByOwner = false
     /// The owner saw that it came back (the chat was open, or the session screen's line was dismissed).
     var announced = false
     /// The Mac no longer holds its row.
@@ -57,10 +59,11 @@ final class ChatTakenMessages {
     @ObservationIgnored weak var center: ChatsCenter?
 
     private var rows: [String: ChatTakenRow] = [:]
-    /// The owed rows whose text is in the draft in this run.
+    /// The owed rows whose text this run holds: in the draft, or in a send of it that is on its way. Known by turn id,
+    /// never by the words: "ok" is in "look", and two messages may say the same.
     private var placed: Set<String> = []
-    /// The owed rows a previous run left: a send or a draft restored since may hold their text already.
-    @ObservationIgnored private var restored: Set<String> = []
+    /// Of these, the ones inside a send a previous run left, until it is applied or given back.
+    @ObservationIgnored private var carried: Set<String> = []
     /// One `tune_cancel` at a time for a turn.
     @ObservationIgnored private var inFlight: Set<String> = []
     /// The Mac refused these for good this run: not asked again unasked.
@@ -81,10 +84,11 @@ final class ChatTakenMessages {
         do {
             for row in try copy.takenRows() { rows[row.turnID] = row }
             chats = try copy.watchmanChats()
+            carried = Set(try copy.outgoing().sends.flatMap { $0.returned ?? [] }.filter { rows[$0]?.state == .owed })
         } catch {
             Self.log("kept taken messages unreadable", error)
         }
-        restored = Set(rows.values.filter { $0.state == .owed }.map(\.turnID))
+        placed = carried
     }
 
     /// The Mac names a phone's turn after its client key.
@@ -124,8 +128,7 @@ final class ChatTakenMessages {
     }
 
     private func item(_ id: String, _ text: String, canTakeBack: Bool) -> Waiting {
-        let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return Waiting(id: id, text: blank ? WatchmanPhoneText.filesOnly : text, canTakeBack: canTakeBack)
+        Waiting(id: id, text: Self.isBlank(text) ? WatchmanPhoneText.filesOnly : text, canTakeBack: canTakeBack)
     }
 
     private func record(_ conversation: Int64) -> TuneFeed? { center?.snapshot.tuneFeeds[conversation] }
@@ -159,9 +162,10 @@ final class ChatTakenMessages {
         guard send.tune == true, send.mode == ChatTurnMode.send.rawValue else { return }
         var id = Self.turnID(send.clientKey)
         if case let .string(named)? = result?["turn_id"], !named.isEmpty { id = named }
-        for row in rows.values where row.conversationID == send.conversationID && row.state == .owed && row.turnID != id {
-            guard placed.contains(row.turnID) || restored.contains(row.turnID), Self.holds(send.text, row.text) else { continue }
-            change(row.turnID) { $0.state = .used }
+        for returned in send.returned ?? [] {
+            carried.remove(returned)
+            guard returned != id, rows[returned]?.state == .owed else { continue }
+            change(returned) { $0.state = .used }
         }
         if case let .integer(message)? = result?["owner_message_id"], message > 0 { return }
         if let record = record(send.conversationID), record.taken == nil { return }
@@ -176,19 +180,30 @@ final class ChatTakenMessages {
         ))
     }
 
-    /// The kept draft of `conversation` changed: a returned text no longer in it was sent or removed by the owner.
+    /// The returned messages whose text the field of `conversation` holds, for the send of that field to carry.
+    func returnsInDraft(_ conversation: Int64) -> [String] {
+        rows.values
+            .filter { $0.conversationID == conversation && $0.state == .owed && placed.contains($0.turnID) && !Self.isBlank($0.text) }
+            .map(\.turnID)
+            .sorted()
+    }
+
+    /// A previous run's send went back into the draft, with the returned texts it carried.
+    func restored(_ send: ChatOutgoingSend) {
+        carried.subtract(send.returned ?? [])
+    }
+
+    /// The kept draft of `conversation` changed: emptied with no send of it on its way, its returned texts were removed
+    /// by the owner. While other words stay, a return is owed until they are sent.
     func draftChanged(_ conversation: Int64) {
-        guard let center else { return }
-        let text = center.drafts.draft(conversation).followUp.text
-        for row in rows.values where row.conversationID == conversation && row.state == .owed {
-            guard placed.contains(row.turnID), !Self.holds(text, row.text) else { continue }
-            change(row.turnID) { $0.state = .used }
+        guard let center, !center.isSendUnsettled(conversation),
+              Self.isBlank(center.drafts.draft(conversation).followUp.text) else { return }
+        for id in returnsInDraft(conversation) where !carried.contains(id) {
+            change(id) { $0.state = .used }
         }
     }
 
-    private static func holds(_ text: String, _ part: String) -> Bool {
-        text.contains(part.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
+    private static func isBlank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     /// Reads the records and drives what is due: a failed message's text back into the draft, a started one forgotten,
     /// an unanswered request asked again. Every event that can change one of these calls it; it never waits.
@@ -233,6 +248,7 @@ final class ChatTakenMessages {
             row.at = entry.createdAt
             row.state = .owed
             row.line = WatchmanPhoneText.couldNotStart(entry.error, hadFiles: row.hadFiles)
+            row.askedByOwner = false
             save(row)
         }
         for row in rows.values where row.conversationID == conversation && !entries.contains(where: { $0.turnID == row.turnID }) {
@@ -261,22 +277,19 @@ final class ChatTakenMessages {
     private func place(_ row: ChatTakenRow, _ center: ChatsCenter) {
         let chat = row.conversationID
         guard !center.isSendUnsettled(chat) else { return }
-        guard !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            // Files alone: they never come back, the line says so.
-            if let line = row.line { center.drafts.setNotice(line, conversation: chat) }
-            change(row.turnID) { $0.state = .used }
-            return
-        }
-        center.keepOpenDraft(chat)
-        let kept = center.drafts.draft(chat).followUp
-        if let key = kept.held?.key, Self.turnID(key) == row.turnID, Self.holds(kept.text, row.text) {
-            // Its send came back unanswered, though the Mac had taken it: the text is there. A new Send is a new message.
-            center.drafts.update(chat) {
-                $0.followUp.clientKey = nil
-                $0.followUp.carried = nil
+        // Files alone never come back: the line says so, and it is owed until the owner has seen it (`seen`).
+        if !Self.isBlank(row.text) {
+            center.keepOpenDraft(chat)
+            let kept = center.drafts.draft(chat).followUp
+            if let key = kept.held?.key, Self.turnID(key) == row.turnID, !Self.isBlank(kept.text) {
+                // Its send came back unanswered, though the Mac had taken it: the text is there. A new Send is a new message.
+                center.drafts.update(chat) {
+                    $0.followUp.clientKey = nil
+                    $0.followUp.carried = nil
+                }
+            } else {
+                center.mergeReturned(ChatComposerDraft(text: row.text, quotes: []), conversation: chat, keepsEditApart: true)
             }
-        } else if !(restored.contains(row.turnID) && Self.holds(kept.text, row.text)) {
-            center.mergeReturned(ChatComposerDraft(text: row.text, quotes: []), conversation: chat, keepsEditApart: true)
         }
         placed.insert(row.turnID)
         if let line = row.line { center.drafts.setNotice(line, conversation: chat) }
@@ -285,8 +298,9 @@ final class ChatTakenMessages {
     // MARK: - Asking the Mac
 
     /// Take back: the text is saved as on its way back first, and shown only after the Mac answers that it had not started.
+    /// `stops` is the Stop of the reply being prepared for it, which also ends that reply.
     @discardableResult
-    func takeBack(_ turnID: String, conversation: Int64) async -> TakeBackEnd {
+    func takeBack(_ turnID: String, conversation: Int64, stops: Bool = false) async -> TakeBackEnd {
         guard !inFlight.contains(turnID) else { return .unanswered }
         if rows[turnID] == nil, let record = record(conversation), let entry = record.taken?.first(where: { $0.turnID == turnID }) {
             rows[turnID] = made(entry, conversation, in: record)
@@ -294,23 +308,32 @@ final class ChatTakenMessages {
         guard var row = rows[turnID] else { return .unanswered }
         guard row.state == .waiting || row.state == .takingBack else { return .returned }
         row.state = .takingBack
+        row.askedByOwner = true
         settled.remove(turnID)
-        guard save(row) else {
-            // Not kept: a kill now would lose the text, so nothing is asked.
+        guard isDurable, save(row) else {
+            // Not kept past this run: the Mac's row is the only lasting copy, and a kill after the answer would lose the
+            // text. Nothing is asked.
             row.state = .waiting
+            row.askedByOwner = false
             rows[turnID] = row
             let failure = ChatActionFailure(reason: nil, message: ChatSendCoordinator.couldNotSend)
             center?.drafts.setNotice(failure.message, conversation: conversation)
             return .refused(failure)
         }
-        return await ask(turnID)
+        return await ask(turnID, stops: stops)
     }
 
     @discardableResult
-    private func ask(_ turnID: String) async -> TakeBackEnd {
+    private func ask(_ turnID: String, stops: Bool = false) async -> TakeBackEnd {
         guard let center, let row = rows[turnID], inFlight.insert(turnID).inserted else { return .unanswered }
         let conversation = row.conversationID
-        let echo = await center.sending.request(TuneCancelParams(conversationID: conversation, turnID: turnID, waiting: true))
+        let isDone = TuneCancelParams(conversationID: conversation, turnID: turnID, waiting: true)
+        var echo = await center.sending.request(stops ? TuneCancelParams(conversationID: conversation, turnID: turnID) : isDone)
+        if stops, case .applied = echo, rows[turnID]?.state == .takingBack {
+            // A plain cancel answers the same for a message it deleted and for a reply it stopped after the message was in
+            // the chat. The Mac says which: only the first gives the text back.
+            echo = await center.sending.request(isDone)
+        }
         inFlight.remove(turnID)
         guard let now = rows[turnID] else { return .inChat }
         let isLate = now.state != .takingBack
@@ -342,10 +365,12 @@ final class ChatTakenMessages {
         }
     }
 
+    /// Asked by the owner, only its files need a word. Found gone from the Mac's list, its return needs a reason.
     private func giveBack(_ turnID: String) {
         change(turnID) {
             $0.state = .owed
-            $0.line = nil
+            let aboutFiles = $0.hadFiles ? WatchmanPhoneText.attachAgain : nil
+            $0.line = $0.askedByOwner ? aboutFiles : WatchmanPhoneText.couldNotStart("", hadFiles: $0.hadFiles)
             $0.deletedOnMac = true
         }
         step()
@@ -398,7 +423,9 @@ final class ChatTakenMessages {
     /// The session screen's line for a message that came back while its chat was closed; nil once the owner knows.
     func returnedLine(session: Int64) -> String? {
         guard let chat = chats[session] else { return nil }
-        let unseen = rows.values.contains { $0.conversationID == chat && $0.state == .owed && $0.line != nil && !$0.announced }
+        let unseen = rows.values.contains {
+            $0.conversationID == chat && $0.state == .owed && $0.line != nil && !$0.askedByOwner && !$0.announced
+        }
         return unseen ? WatchmanPhoneText.messageReturned : nil
     }
 
@@ -408,8 +435,12 @@ final class ChatTakenMessages {
 
     /// The owner sees the chat, with its text and the line over the field.
     func seen(_ conversation: Int64) {
-        for row in rows.values where row.conversationID == conversation && row.state == .owed && !row.announced {
-            change(row.turnID) { $0.announced = true }
+        for row in rows.values where row.conversationID == conversation && row.state == .owed {
+            change(row.turnID) {
+                $0.announced = true
+                // Files alone have no text to send or remove: told once, they are done.
+                if Self.isBlank($0.text), placed.contains($0.turnID) { $0.state = .used }
+            }
         }
     }
 
@@ -442,7 +473,7 @@ final class ChatTakenMessages {
     private func remove(_ turnID: String) {
         rows[turnID] = nil
         placed.remove(turnID)
-        restored.remove(turnID)
+        carried.remove(turnID)
         unsaved.remove(turnID)
         do {
             try copy.deleteTaken(turnID)

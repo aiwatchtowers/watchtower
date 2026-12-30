@@ -314,6 +314,8 @@ final class ChatsCenter {
             self?.taken.step()
         }
         sending.onTuneApplied = { [weak self] send, result in self?.taken.applied(send, result: result) }
+        sending.returnsInDraft = { [weak self] in self?.taken.returnsInDraft($0) ?? [] }
+        sending.onRestored = { [weak self] in self?.taken.restored($0) }
         taken.center = self
         drafts.onChange = { [weak self] id in
             self?.tuneSessions.forEach { $0.session?.draftChanged(id) }
