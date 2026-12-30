@@ -305,7 +305,7 @@ struct TuneChatPane<Header: View>: View {
         .onChange(of: session.composer.quotes) { session.keepDraft() }
         .onChange(of: session.currentHold) { session.updateHold() }
         .onChange(of: files.isEmpty, initial: true) { _, empty in session.composer.hasShellAttachments = takesFiles && !empty }
-        .onChange(of: ChatConversationView.imageRoom(files)) { _, room in if room > 0 { capRefused = false } }
+        .onChange(of: ChatConversationView.imageRoom(stagedFiles)) { _, room in if room > 0 { capRefused = false } }
     }
 
     /// Nothing said, on its way or to report yet: the feed would be blank, so the intro may stand in its place.
@@ -316,14 +316,17 @@ struct TuneChatPane<Header: View>: View {
 
     // MARK: - Files (the Watchman chat only)
 
-    /// The files staged in the chat's draft. A chat not started yet has no draft to stage into: the + menu waits.
-    private var files: [ComposerAttachment] {
+    /// The files the composer shows. A chat not started yet has no draft to stage into: the + menu waits.
+    private var files: [ComposerAttachment] { takesFiles ? session.shownFiles : [] }
+
+    /// Every file of the draft, those on their way included: they count for the room, as they come back on a refusal.
+    private var stagedFiles: [ComposerAttachment] {
         guard takesFiles, let id = session.conversation.conversationID else { return [] }
         return chats.drafts.draft(id).attachments
     }
 
     private var attachButton: AnyView {
-        let room = session.conversation.conversationID == nil ? 0 : ChatConversationView.imageRoom(files)
+        let room = session.conversation.conversationID == nil ? 0 : ChatConversationView.imageRoom(stagedFiles)
         return AnyView(ImageAddMenu(remaining: room, allowsFiles: true, cameraShown: $camera) { pick in
             guard let id = session.conversation.conversationID else { return }
             ChatConversationView.stage(pick, center: chats, conversation: id).forEach(show)
@@ -348,7 +351,7 @@ struct TuneChatPane<Header: View>: View {
 
     /// A refused pick's line, or "Up to 4 images" while the draft stays full.
     private var fileLine: String? {
-        attachNotice ?? ChatConversationView.capNotice(refused: capRefused, files: files)
+        attachNotice ?? ChatConversationView.capNotice(refused: capRefused, files: stagedFiles)
     }
 
     @ViewBuilder

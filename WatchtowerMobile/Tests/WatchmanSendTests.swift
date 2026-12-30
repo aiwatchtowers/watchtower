@@ -175,9 +175,73 @@ final class WatchmanSendTests: WatchmanBranchHarness {
         XCTAssertNil(second.composer.hold)
     }
 
-    /// The app was killed: the next run hides the send it recovered until the Mac settles it.
-    func testRelaunchHidesARecoveredSendUntilItSettles() async throws {
-        let copy = try ChatOfflineCopy(path: nil)
+    /// The bubble as the chat's feed draws it.
+    private func bubble(_ session: InboxTuneSession) -> ChatFeedProvisional? {
+        session.feedContext(openURL: { _ in }, copy: { _ in }).provisional
+    }
+
+    /// The record with the message a send became.
+    private func land(_ center: ChatsCenter, _ id: Int64, on session: InboxTuneSession) async throws {
+        let rows = center.snapshot.tuneFeeds[Self.chat]?.feed.messages ?? []
+        publish(center, Self.record(messages: rows + [ChatFixture.message(id, "user", sentText)]))
+        try await pollBounded({ session.conversation.messages.count == rows.count + 1 }, "the message shows")
+    }
+
+    /// The chat opened again while a send is on its way shows its bubble, once, until the feed has the message.
+    func testAReopenedChatShowsTheBubbleUntilTheMessageShows() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center)
+        // The same words were said before: that row is not this send's.
+        try await land(center, 4, on: made)
+        let turn = try await send(made, sentText)
+        made.setVisible(false)
+
+        let second = try await reopened(center)
+        XCTAssertEqual(bubble(second)?.turn.text, sentText)
+        XCTAssertEqual(bubble(second)?.turn.clientKey, try key(turn))
+        XCTAssertEqual(bubble(second)?.caption, ChatProvisionalTurn.sendingLine)
+        queue(center, turn, echo: .received)
+        XCTAssertEqual(bubble(second)?.caption, "Received")
+        apply(center, turn, message: 5)
+        try await pollBounded({ second.composer.hold == nil }, "applied")
+        XCTAssertEqual(bubble(second)?.caption, "Received", "it stays until the feed has the message")
+        XCTAssertEqual(second.composer.typedDraft, "")
+        try await land(center, 5, on: second)
+        XCTAssertNil(bubble(second), "the message took its place")
+        second.updateHold()
+        XCTAssertNil(second.composer.provisional, "and it never comes back")
+    }
+
+    /// The Mac's row comes before its answer: the bubble goes with the row, not with the answer.
+    func testAReopenedChatDropsTheBubbleOnceTheRowIsThere() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center)
+        let turn = try await send(made, sentText)
+        try await land(center, 4, on: made)
+        made.setVisible(false)
+        let second = try await reopened(center)
+        try await pollBounded({ second.conversation.messages.count == 3 }, "the record shows")
+        XCTAssertNil(bubble(second), "opened after the row landed")
+        apply(center, turn)
+        try await pollBounded({ second.composer.hold == nil }, "applied")
+        XCTAssertNil(bubble(second))
+    }
+
+    func testARefusalTakesTheReopenedChatsBubble() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center)
+        let turn = try await send(made, sentText)
+        made.setVisible(false)
+        let second = try await reopened(center)
+        XCTAssertNotNil(bubble(second))
+        refuse(center, turn, .conversationBusy, busyLine)
+        try await pollBounded({ second.composer.hold == nil }, "refused")
+        XCTAssertNil(bubble(second), "the text is in the field")
+        XCTAssertEqual(second.composer.typedDraft, sentText)
+    }
+
+    /// The next run of the app after a kill, its outbox still holding the send.
+    private func relaunched(_ copy: ChatOfflineCopy) throws -> ChatsCenter {
         try copy.saveOutgoing(ChatOutgoingSend(
             clientKey: "k1", conversationID: Self.chat, mode: "send", messageID: nil, text: sentText, draftText: sentText,
             quotes: [], files: [], createdAt: ChatFixture.now, tune: true
@@ -188,18 +252,153 @@ final class WatchmanSendTests: WatchmanBranchHarness {
         queued.queued = ["q1": QueuedChatAction(kind: .tuneTurn, params: try TuneTurnParams(
             conversationID: Self.chat, text: sentText, clientKey: "k1").wireParams())]
         center.apply(queued)
+        return center
+    }
+
+    /// The app was killed: the next run shows the send it recovered as a bubble, not in the field, until the Mac
+    /// settles it.
+    func testRelaunchHidesARecoveredSendUntilItSettles() async throws {
+        let copy = try ChatOfflineCopy(path: nil)
+        let center = try relaunched(copy)
         let made = try await reopened(center)
         XCTAssertEqual(made.composer.typedDraft, "", "on its way: not in the field")
         XCTAssertNotNil(made.composer.hold)
         XCTAssertEqual(center.sending.pending[Self.chat]?.text, sentText, "kept")
+        XCTAssertEqual(bubble(made)?.turn.text, sentText, "it shows as a bubble")
+        XCTAssertEqual(bubble(made)?.caption, ChatText.waitingForHub(.mac))
+        type(made, "and the notes")
+        XCTAssertEqual(made.composer.typedDraft, "and the notes")
+        XCTAssertNotNil(bubble(made))
 
-        var refused = queued
+        var refused = center.snapshot
         refused.queued = [:]
         refused.failures = ["q1": ChatActionFailure(reason: .conversationBusy, message: busyLine)]
         center.apply(refused)
-        XCTAssertEqual(made.composer.typedDraft, sentText, "refused: back in the field")
+        XCTAssertEqual(made.composer.typedDraft, sentText + "\n\nand the notes", "refused: back in the field, ahead of the typed text")
+        XCTAssertNil(bubble(made))
+        XCTAssertNil(made.composer.hold)
         XCTAssertEqual(made.notice, busyLine)
         XCTAssertTrue(try copy.outgoing().sends.isEmpty)
+    }
+
+    /// The other end of a recovered send: applied, its bubble waits for the message and the typed text stays.
+    func testRelaunchKeepsTheBubbleOfAnAppliedSendUntilItsMessage() async throws {
+        let copy = try ChatOfflineCopy(path: nil)
+        let center = try relaunched(copy)
+        let made = try await reopened(center)
+        publish(center, Self.record())
+        try await pollBounded({ made.conversation.messages.count == 2 }, "the record shows")
+        type(made, "and the notes")
+        var echo = ActionRequestPayload(id: "q1", kind: .tuneTurn, entityID: nil, createdAt: ChatFixture.now)
+        echo.status = .applied
+        echo.result = ["owner_message_id": .integer(4)]
+        center.receiveApplied(echo)
+        XCTAssertNil(made.composer.hold)
+        XCTAssertEqual(made.composer.typedDraft, "and the notes")
+        XCTAssertEqual(bubble(made)?.caption, "Received")
+        try await land(center, 4, on: made)
+        XCTAssertNil(bubble(made))
+        XCTAssertTrue(try copy.outgoing().sends.isEmpty)
+    }
+
+    /// In a chat opened again the lost first try and its resend are one wait: the field stays empty and held.
+    func testALostTryNeverOpensTheReopenedChat() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center)
+        let first = try await send(made, sentText)
+        made.setVisible(false)
+        let second = try await reopened(center)
+        // Every report of the coordinator is a moment the field may change.
+        var opened: [String] = []
+        let report = center.sending.onPendingChange
+        center.sending.onPendingChange = {
+            report?()
+            if second.composer.hold == nil || !second.composer.typedDraft.isEmpty { opened.append(second.composer.typedDraft) }
+        }
+        try await patienceRanOut(3)
+        try await pollBounded({ self.turns == 2 }, "sent again")
+        XCTAssertEqual(opened, [], "one message on its way, one wait")
+        XCTAssertEqual(second.composer.typedDraft, "")
+        XCTAssertNotNil(second.composer.hold)
+        XCTAssertNotNil(bubble(second))
+        type(second, "and the notes")
+        XCTAssertFalse(second.composer.canSend)
+        second.send()
+        let again = try XCTUnwrap(recorder.sent.lastIndex { $0.kind == .tuneTurn }) + 1
+        XCTAssertEqual(try key(again), try key(first))
+        apply(center, again)
+        try await pollBounded({ second.composer.hold == nil }, "applied")
+        XCTAssertEqual(second.composer.draft, "and the notes", "the typed text alone is the next message")
+        XCTAssertEqual(turns, 2, "never sent together with the old one")
+    }
+
+    /// The first try is lost and the Mac is gone, so nothing is sent again: the wait ends and the text comes back.
+    func testALostTryWithNoResendGivesTheTextBack() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center)
+        _ = try await send(made, sentText)
+        made.setVisible(false)
+        let second = try await reopened(center)
+        made.follow(Self.inputs(mac: .offline))
+        try await patienceRanOut(3)
+        try await pollBounded({ !made.composer.isSending }, "gave up")
+        try await pollBounded({ second.composer.typedDraft == self.sentText }, "back in the field")
+        XCTAssertNil(second.composer.hold)
+        XCTAssertNil(bubble(second))
+        XCTAssertNil(center.sending.pending[Self.chat])
+        XCTAssertEqual(turns, 1)
+    }
+
+    /// The words typed while the chat opens again are the reader's, also when they equal the message on its way.
+    func testTheSameWordsTypedWhileTheChatOpensStay() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center)
+        let turn = try await send(made, "ok")
+        made.setVisible(false)
+
+        let second = center.watchmanChat(sessionID: 412, targetID: 318, deviceID: Self.phone)
+        second.setVisible(true)
+        second.follow(Self.inputs())
+        addTeardownBlock { @MainActor in second.setVisible(false) }
+        let starts = { self.recorder.sent.filter { $0.kind == .watchmanChatStart }.count }
+        try await pollBounded({ starts() == 2 }, "watchman_chat_start sent again")
+        second.composer.typedDraft = "ok"
+        center.receiveApplied(applied(try sentIndex(.watchmanChatStart), .watchmanChatStart, ["conversation_id": .integer(Self.chat)]))
+        try await pollBounded({ second.conversation.conversationID == Self.chat }, "on chat 9")
+        XCTAssertEqual(second.composer.typedDraft, "ok", "typed here")
+        XCTAssertEqual(second.composer.draft, "ok\nok")
+        apply(center, turn)
+        try await pollBounded({ second.composer.hold == nil }, "applied")
+        XCTAssertEqual(second.composer.draft, "ok", "only the sent one left")
+    }
+
+    // MARK: - Files
+
+    /// A message is one thing: its files leave the field with its text and come back with it on a refusal.
+    func testFilesAreHiddenWithTheirMessage() async throws {
+        var uploads: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploads.append(payload) })
+        let made = try await openedWatchman(center)
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: Self.chat))
+        XCTAssertEqual(made.shownFiles.map(\.name), ["notes.md"])
+        type(made, sentText)
+        made.send()
+        try await pollBounded({ uploads.count == 1 }, "upload sent")
+        XCTAssertEqual(made.shownFiles, [], "on its way with its text")
+        var echo = try XCTUnwrap(uploads.first)
+        echo.status = .applied
+        echo.attachmentID = 501
+        center.sending.receiveUpload(echo)
+        try await pollBounded({ self.turns == 1 }, "tune_turn sent")
+        XCTAssertNil(center.attach(data: Data("later".utf8), fileName: "later.md", conversation: Self.chat))
+        XCTAssertEqual(made.shownFiles.map(\.name), ["later.md"], "a file added meanwhile shows")
+        made.setVisible(false)
+        let second = try await reopened(center)
+        XCTAssertEqual(second.shownFiles.map(\.name), ["later.md"], "in the chat opened again too")
+
+        refuse(center, try sentIndex(.tuneTurn), .conversationBusy, busyLine)
+        try await pollBounded({ second.composer.typedDraft == self.sentText }, "the text is back")
+        XCTAssertEqual(second.shownFiles.map(\.name), ["notes.md", "later.md"], "and its file with it")
     }
 
     func testLostAnswerResendsOnceUnderTheSameKey() async throws {

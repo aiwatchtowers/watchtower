@@ -343,7 +343,16 @@ final class TuneChatClient: ChatClient {
 
     // MARK: - Operations
 
+    /// A turn answered here (not lost) is over: a wait its lost first try left open ends with it.
     func send(_ op: ChatOperation) async throws -> ChatEcho {
+        let echo = try await perform(op)
+        if case let .turn(request) = op { turnGivenUp(clientKey: request.clientKey) }
+        return echo
+    }
+
+    func turnGivenUp(clientKey: String) { sender.resendEnded(clientKey: clientKey) }
+
+    private func perform(_ op: ChatOperation) async throws -> ChatEcho {
         switch op {
         case .new:
             guard isConnected else { return offlineRefusal }
@@ -439,7 +448,9 @@ final class TuneChatClient: ChatClient {
             text: mode == .regenerate ? "" : request.text, attachments: files,
             routing: routing, draft: draft,
             attachmentIDs: takesFiles ? request.attachmentIDs : [], restoresDraft: false, tune: true,
-            watchman: watchman != nil, queued: request.draft?.queued ?? false
+            watchman: watchman != nil,
+            ownerMessageFloor: tuneFeed(request.conversationID)?.feed.messages.last { $0.role == "user" }?.id,
+            queued: request.draft?.queued ?? false
         )
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
         case let .applied(_, result):

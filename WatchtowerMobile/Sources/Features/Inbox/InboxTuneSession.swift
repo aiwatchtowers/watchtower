@@ -91,10 +91,13 @@ final class InboxTuneSession: Identifiable {
     }
 
     /// A Watchman message on its way that this composer did not send itself (the chat opened again, or built again)
-    /// is hidden from the field too: the kept draft starts with it, and the coordinator still waits for its answer.
+    /// is hidden from the field too (the kept draft starts with it, or after a relaunch the coordinator alone has it),
+    /// and the feed shows it as a bubble.
     private func syncSentPart() {
         guard composer.inFlightKey == nil else { return }
         composer.hideSent(composer.editing == nil ? keptPartOnItsWay : nil)
+        guard composer.hidesSentDraft, let center, let id = conversation.conversationID else { return }
+        syncSentBubble(center, conversation: id)
     }
 
     /// The message on its way at the start of the kept draft (nil in the Inbox Tune sheet, whose field shows it).
@@ -105,6 +108,30 @@ final class InboxTuneSession: Identifiable {
         guard let held = kept.held, held.key == key, let offset = held.endOffset,
               offset + held.text.count == kept.text.count else { return nil }
         return ChatSentPart(key: key, text: held.text, quoteIDs: Set(held.quoteIDs))
+    }
+
+    /// The bubble of that message in this composer's feed, until the feed has it (applied) or its text is back in the
+    /// field (every other end). One message the chat has on its way, one bubble: the composer that sent it draws its own.
+    private func syncSentBubble(_ center: ChatsCenter, conversation id: Int64) {
+        let turn = center.sending.pending[id]
+        if let key = composer.followedKey, turn?.clientKey != key {
+            let message = center.sending.appliedKeys[key]
+            composer.endFollowedSend(message.map {
+                .applied(.turn(ChatTurnStarted(userMessageID: $0, assistantMessageID: 0, turnID: "")))
+            })
+        }
+        guard let turn, let key = turn.clientKey, turn.mode == .send, !turn.isApplied, !turn.text.isEmpty else { return }
+        composer.followSend(ChatProvisionalTurn(clientKey: key, text: turn.text, ownerMessageFloor: turn.ownerMessageFloor))
+    }
+
+    /// The files staged in the chat's draft as the composer shows them: a Watchman message's own are hidden with its
+    /// text while it is on its way, and are back with it on a refusal. A relaunch gave its pills fresh ids: the path
+    /// names them then (`ChatDraftStore.removeDelivered`).
+    var shownFiles: [ComposerAttachment] {
+        guard let id = conversation.conversationID, let center else { return [] }
+        let kept = center.drafts.draft(id).attachments
+        guard composer.hidesSentDraft, let turn = center.sending.pending[id], turn.mode == .send, !turn.isApplied else { return kept }
+        return kept.filter { pill in !turn.files.contains { $0.id == pill.id || $0.path == pill.file.path } }
     }
 
     /// The hidden message as the kept draft carries it, with what was typed behind it: its applied echo takes exactly
@@ -149,9 +176,13 @@ final class InboxTuneSession: Identifiable {
             composer.absorb(ChatComposerDraft(text: kept, quotes: keptDraft.quotes, clientKey: keptDraft.clientKey))
             composer.editing = nil
         } else {
-            // Behind a message on its way it goes as text typed during a send does, so the message stays hidden.
-            let separator = keptPartOnItsWay == nil ? "\n\n" : "\n"
-            if !kept.isEmpty, kept != composer.draft { composer.draft = kept + separator + composer.draft }
+            if keptPartOnItsWay != nil {
+                // Behind a message on its way it goes as text typed during a send does, so the message stays hidden;
+                // the same words again are the reader's next message, not the one on its way.
+                composer.draft = kept + "\n" + composer.draft
+            } else if !kept.isEmpty, kept != composer.draft {
+                composer.draft = kept + "\n\n" + composer.draft
+            }
             let added = keptDraft.quotes.filter { quote in !composer.quotes.contains { $0.id == quote.id } }
             composer.quotes = added + composer.quotes
         }

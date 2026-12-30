@@ -555,6 +555,13 @@ final class ChatSendCoordinator {
         var isStalled = false
         /// Kept by a previous run of the app and still queued: no screen sent it, its echo settles it.
         var isRecovered = false
+        /// A Watchman send whose try was lost: its composer sends it again, or says it will not
+        /// (`resendEnded(clientKey:)`). It is one wait: the chat stays held and the message stays out of the field.
+        var awaitsResend = false
+        /// The files the message carries: the Watchman composer hides them with its text (`InboxTuneSession.shownFiles`).
+        var files: [ChatOutgoingSend.File] = []
+        /// The newest owner message when it went: a composer that did not send it draws its bubble past that one.
+        var ownerMessageFloor: Int64?
 
         var isApplied: Bool { userMessageID != nil }
     }
@@ -584,6 +591,8 @@ final class ChatSendCoordinator {
         /// only by its key, at a verified place (`ChatDraft.settleFollowUp`), never by a match of its text. The Inbox
         /// Tune sheet's settles as the main chat's does (`ChatDraftStore.settle`).
         var watchman = false
+        /// The newest owner message of the chat when a Tune send goes (`PendingTurn.ownerMessageFloor`).
+        var ownerMessageFloor: Int64?
         /// A message queued behind a running answer: its files were frozen out of the draft and its text left the
         /// field when it was queued, so an applied turn neither clears the staged files (the pills now are newer ones)
         /// nor settles the kept draft (what it holds now was typed or returned since).
@@ -613,8 +622,16 @@ final class ChatSendCoordinator {
     /// answers, so a missing echo is a lost one.
     static let echoPatience: Duration = .seconds(120)
 
-    /// By conversation.
+    /// By conversation. Writers: `sendTurn` (starts it; applied, it names the message or goes), `refuse` and `lose` (it
+    /// goes, or awaits the resend), `resendEnded` (no resend: it goes), `giveUp` and `waitRecovered` (stalled; the
+    /// latter also ends a recovered one), `recover` and `receiveApplied` (a previous run's send) and `settle` (the feed
+    /// has the message). The winner: one send per chat, the later `sendTurn` replaces the entry (nothing else sends
+    /// while one is on its way), a recovered send never replaces a live one, and `resendEnded` ends only the send of
+    /// its own client key.
     private(set) var pending: [Int64: PendingTurn] = [:]
+    /// The sends applied since the last report, by client key, with the owner message each became (0: not named, as
+    /// only a Tune echo names it). An end that is not here gave its text back.
+    @ObservationIgnored private(set) var appliedKeys: [String: Int64] = [:]
     /// A new chat's conversation once `chat_new` was applied (the screen follows it).
     private(set) var created: [String: Int64] = [:]
     @ObservationIgnored private let sender: ChatSender
@@ -677,7 +694,29 @@ final class ChatSendCoordinator {
         }
     }
 
-    func isSending(_ conversationID: Int64) -> Bool { pending[conversationID].map { !$0.isApplied } ?? false }
+    /// Not between a lost try and its resend: the resend itself must pass.
+    func isSending(_ conversationID: Int64) -> Bool {
+        pending[conversationID].map { !$0.isApplied && !$0.awaitsResend } ?? false
+    }
+
+    /// The send of `clientKey` will not go again after a lost try (the hub is away, its screen stopped, or the resend
+    /// was answered): a wait still open for it ends, and its text is back in the field.
+    func resendEnded(clientKey: String) {
+        guard let id = pending.first(where: { $0.value.clientKey == clientKey && $0.value.awaitsResend })?.key else { return }
+        pending[id] = nil
+        reportPending()
+    }
+
+    /// Tells the open chats; an applied key is theirs to read only now.
+    private func reportPending() {
+        onPendingChange?()
+        appliedKeys.removeAll()
+    }
+
+    private static func ownerMessage(_ result: [String: JSONValue]?) -> Int64 {
+        if case let .integer(id)? = result?["owner_message_id"] { return id }
+        return 0
+    }
 
     /// Runs one send to its end. `onCreated` hears a new chat's conversation id as soon as `chat_new` is applied.
     /// Returns the conversation the turn went to, nil when it was refused (the draft is back then).
@@ -699,7 +738,8 @@ final class ChatSendCoordinator {
         var conversation = request.conversationID
         let names = request.attachments.map(\.name)
         pending[conversation] = PendingTurn(
-            conversationID: conversation, mode: request.mode, text: request.text, attachments: names, clientKey: clientKey
+            conversationID: conversation, mode: request.mode, text: request.text, attachments: names, clientKey: clientKey,
+            files: record.files, ownerMessageFloor: request.ownerMessageFloor
         )
         if conversation == 0 {
             let created: Int64
@@ -746,6 +786,7 @@ final class ChatSendCoordinator {
         switch echo {
         case let .applied(result):
             forget(record)
+            appliedKeys[clientKey] = Self.ownerMessage(result)
             // A turn that took no staged files (a question card's answer) leaves the composer's pills alone.
             // Only its own files go: a pill added while it was on its way stays (#3015).
             if !request.attachments.isEmpty, !request.queued { drafts.removeSent(request.attachments, conversation: conversation) }
@@ -785,7 +826,11 @@ final class ChatSendCoordinator {
     private func lose(_ request: Request, conversation: Int64, record: ChatOutgoingSend) -> Outcome {
         guard request.restoresDraft else {
             forget(record)
-            pending[conversation] = nil
+            if request.watchman, pending[conversation]?.clientKey == record.clientKey {
+                pending[conversation]?.awaitsResend = true
+            } else {
+                pending[conversation] = nil
+            }
             return .lost
         }
         return .refused(nil, refuse(request, conversation: conversation, message: Self.couldNotSend, record: record))
@@ -836,10 +881,11 @@ final class ChatSendCoordinator {
     func receiveApplied(_ action: ActionRequestPayload) {
         if let index = recovered.firstIndex(where: { $0.turnActionID == action.id }) {
             let record = recovered.remove(at: index)
+            appliedKeys[record.clientKey] = Self.ownerMessage(action.result)
             drafts.removeDelivered(record.files, conversation: record.conversationID)
             forget(record)
             pending[record.conversationID] = nil
-            onPendingChange?()
+            reportPending()
         }
         if waiters[action.id] != nil || [.chatNew, .chatTurn, .tuneTurn].contains(action.kind) || requestsInFlight > 0 {
             resolve(action.id, .applied(action.result))
@@ -876,7 +922,7 @@ final class ChatSendCoordinator {
     /// usual patience); a turn gone from the outbox was applied.
     func recover(failures: [String: ChatActionFailure], queued: [String: QueuedChatAction]) {
         guard !recovered.isEmpty else { return }
-        defer { onPendingChange?() }
+        defer { reportPending() }
         for var record in recovered {
             if record.turnActionID == nil, let turn = Self.queuedTurn(of: record, in: queued) {
                 // Killed after the outbox took the turn, before the kept send heard its id (M2): the outbox has it.
@@ -888,14 +934,17 @@ final class ChatSendCoordinator {
                 guard pending[record.conversationID] == nil else { continue }
                 pending[record.conversationID] = PendingTurn(
                     conversationID: record.conversationID, mode: ChatTurnMode(rawValue: record.mode) ?? .send, text: record.text,
-                    attachments: record.files.map(\.name), clientKey: record.clientKey, isRecovered: true
+                    attachments: record.files.map(\.name), clientKey: record.clientKey, isRecovered: true,
+                    files: record.files, ownerMessageFloor: record.ownerMessageFloor
                 )
                 waitRecovered(turn, conversation: record.conversationID)
                 continue
             }
             recovered.removeAll { $0.clientKey == record.clientKey }
+            let isApplied = record.turnActionID.map { failures[$0] == nil } ?? false
+            if isApplied { appliedKeys[record.clientKey] = 0 }
             pending[record.conversationID] = nil
-            if let turn = record.turnActionID, failures[turn] == nil {
+            if isApplied {
                 drafts.removeDelivered(record.files, conversation: record.conversationID)
                 forget(record)
                 continue
@@ -1113,7 +1162,7 @@ final class ChatSendCoordinator {
             clientKey: clientKey, conversationID: request.conversationID, mode: request.mode.rawValue, messageID: request.messageID,
             text: request.text, draftText: request.draft?.text ?? request.text, quotes: request.draft?.quotes.map(\.quote) ?? [],
             files: request.attachments.map { .init(id: $0.id, name: $0.name, mime: $0.mime, size: $0.size, path: $0.file.path) },
-            createdAt: Date(), tune: request.tune ? true : nil
+            createdAt: Date(), tune: request.tune ? true : nil, ownerMessageFloor: request.ownerMessageFloor
         )
     }
 
@@ -1122,7 +1171,7 @@ final class ChatSendCoordinator {
         sendsInFlight -= 1
         for id in [record.newActionID, record.turnActionID].compactMap({ $0 }) { early[id] = nil }
         if sendsInFlight == 0 { early.removeAll() }
-        onPendingChange?()
+        reportPending()
     }
 
     /// Echoes held for a waiter not there yet (tests).
