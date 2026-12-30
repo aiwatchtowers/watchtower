@@ -21,7 +21,7 @@ final class WelcomeTourPageTests: XCTestCase {
     }
 
     /// How long a test waits for the page to answer. Far past the product's
-    /// 3 s ready deadline (`WelcomeTourModel`'s tests pin that): the suite
+    /// 10 s ready deadline (`WelcomeTourModel`'s tests pin that): the suite
     /// runs under load at the gate, where a cold WebKit start can take
     /// longer, and only a missing answer should fail here.
     private static let pageWait: TimeInterval = 20

@@ -197,6 +197,8 @@ struct WelcomeTourWebView: NSViewRepresentable {
                 if let webView, let window = webView.window { keyboard?.take(in: window, for: webView) }
             case let .mode(mode):
                 shown = mode
+            case let .error(text):
+                welcomeTourLog.error("Welcome tour page reported an error: \(text, privacy: .public)")
             default:
                 break
             }

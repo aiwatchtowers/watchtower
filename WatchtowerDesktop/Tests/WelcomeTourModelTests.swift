@@ -4,14 +4,14 @@ import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerDesktop
 
-/// The tour screen's state: the page has 3 s to say it is ready, an error
+/// The tour screen's state: the page has 10 s to say it is ready, an error
 /// at any time shows the native fallback for good, and the page's messages
 /// open a module, switch the toolbar's mode or close the tour. Time moves
 /// only through a test clock.
 @MainActor
 final class WelcomeTourModelTests: XCTestCase {
     private func model(_ clock: TowerTestClock = TowerTestClock()) -> WelcomeTourModel {
-        WelcomeTourModel(clock: clock, readyTimeout: .seconds(3))
+        WelcomeTourModel(clock: clock)
     }
 
     /// Lets the timeout task run its last step after the clock fired.
@@ -27,14 +27,21 @@ final class WelcomeTourModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .ready)
     }
 
-    func testNoReadyIn3SecondsFails() async {
+    /// A cold WebKit start after a restart missed 3 s; the deadline is 10 s
+    /// (ask #1269).
+    func testNoReadyIn10SecondsFails() async {
+        XCTAssertEqual(WelcomeTourModel.readyDeadline, .seconds(10))
         let clock = TowerTestClock()
         let model = model(clock)
         model.start()
         await clock.waitForSleepers(1)
-        clock.advance(by: .milliseconds(2999))
-        XCTAssertEqual(model.phase, .loading, "not before 3 s")
-        clock.advance(by: .milliseconds(1))
+        clock.advance(by: .milliseconds(9900))
+        // The clock drops a sleeper as it wakes it, so one still asleep is a
+        // deadline that has not passed (the woken task would run later).
+        XCTAssertEqual(clock.sleeperCount, 1, "the deadline has not passed at 9.9 s")
+        await Task.yield()
+        XCTAssertEqual(model.phase, .loading, "still loading at 9.9 s")
+        clock.advance(by: .milliseconds(100))
         await settle(model)
         XCTAssertEqual(model.phase, .failed)
     }
@@ -44,7 +51,10 @@ final class WelcomeTourModelTests: XCTestCase {
         let model = model(clock)
         model.start()
         await clock.waitForSleepers(1)
+        clock.advance(by: .milliseconds(9900))
+        XCTAssertEqual(clock.sleeperCount, 1, "the deadline has not passed at 9.9 s")
         model.handle(.ready)
+        XCTAssertEqual(model.phase, .ready, "a ready at 9.9 s shows the map")
         await settle(model)
         XCTAssertEqual(clock.sleeperCount, 0, "the timeout was cancelled")
         clock.advance(by: .seconds(5))
@@ -63,7 +73,7 @@ final class WelcomeTourModelTests: XCTestCase {
         let model = model(clock)
         model.start()
         await clock.waitForSleepers(1)
-        clock.advance(by: .seconds(3))
+        clock.advance(by: WelcomeTourModel.readyDeadline)
         await settle(model)
         XCTAssertEqual(model.phase, .failed)
         model.handle(.ready)
