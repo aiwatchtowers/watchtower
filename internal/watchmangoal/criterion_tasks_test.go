@@ -314,6 +314,26 @@ func TestProgress_CriteriaFlatQueryCount(t *testing.T) {
 	assert.Equal(t, one, many)
 }
 
+// The board shows a high-priority task first, also inside a sub-target that
+// stands before its sibling: so does the list of what a criterion waits for.
+func TestProgress_WaitsForInBoardOrder(t *testing.T) {
+	d, wb := board(t)
+	root := newTarget(t, d, wb, 0)
+	s := newSession(t, d, wb, "claude", root)
+	low := newTarget(t, d, wb, root)
+	group := newTarget(t, d, wb, root)
+	nested := newTarget(t, d, wb, group)
+	high := newTarget(t, d, wb, root)
+	exec(t, d, `UPDATE targets SET priority = 'high' WHERE id IN (?, ?)`, group, high)
+	exec(t, d, `UPDATE targets SET priority = 'low' WHERE id = ?`, low)
+	link(t, d, mustSet(t, d, root, 0, "tests pass").Criteria[0].ID, low, nested, high)
+
+	p, err := LoadProgress(context.Background(), d, wb, s, testNow, nil)
+	require.NoError(t, err)
+	require.Len(t, p.Criteria, 1)
+	assert.Equal(t, []int64{nested, high, low}, p.Criteria[0].WaitsFor)
+}
+
 // Watchman reads which criterion has no task, which tasks each has, and which
 // one needs a new wording.
 func TestWatchmanCompose_CriteriaKnowTheirTasks(t *testing.T) {
