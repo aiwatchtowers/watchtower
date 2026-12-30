@@ -380,12 +380,12 @@ Shots: `inbox-tune-setup-row`, `-row-states`, `-check`, `-words`, light and dark
 
 **Interfaces — Consumes:** `InboxSetupTower`, `RefusalCode.changed`. **Produces:** `init(db: DatabasePool, tower: (any InboxSetupTower)? = nil)`, `inboxRules: [InboxRule]`, `inboxError: String?` (J), `func removeInboxRule(_ rule: InboxRule) async`, `func loadInbox() async`.
 
-A trash press saves `state`, `words` and `revision` as read, without that rule. While it runs every Inbox trash button is off. The section is hidden when the state is `new` or there is no tower. After a removal the setup model of `AppState` is read again, so Tune's row is right.
+A trash press saves the state `rules`, with `words` and `revision` as read, without that rule: a save as `skipped` touches no rules (`TestSetupSave_SkippedTouchesNoRules`), so the press would look done and change nothing. While it runs every Inbox trash button is off. The section is hidden when the state is `new` or there is no tower. After a removal the setup model of `AppState` is read again, so Tune's row is right.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```swift
-func testLearnedRulesRemoveSavesTheRest() async        // the state "skipped" and the words stay as read
+func testLearnedRulesRemoveSavesTheRest() async        // also from "skipped", which becomes "rules"; the words stay as read
 func testLearnedRulesRemoveFailureKeepsTheRule() async
 func testLearnedRulesStaleRemoveShowsTheCurrentList() async // "The rules changed meanwhile. Look again."
 func testLearnedRulesInboxUnreadable() async           // mutes and boosts still load; Try Again reads again
