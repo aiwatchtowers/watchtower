@@ -182,6 +182,24 @@ func TestBriefWatchmanLine_DefaultBranchOfTheSessionFolderIsNoUmbrella(t *testin
 	require.NotContains(t, out, "claim `merge:")
 }
 
+// The claim names the branch the merge goes to: a parent's branch in another
+// repository is not one this session's work can be merged into.
+func TestBriefWatchmanLine_UmbrellaOfAnotherRepositoryIsNotClaimed(t *testing.T) {
+	home, other := gitBranchRepo(t), gitBranchRepo(t)
+	database, pid, row := claudeRowFixture(t)
+	_, err := database.Exec(`UPDATE projects SET folder_path = ? WHERE id = ?`, home, pid)
+	require.NoError(t, err)
+	armBriefSession(t, database, row)
+	setBriefSessionTarget(t, database, row, branchTarget(t, database, pid, branchTarget(t, database, pid, 0, "feature/acme"), "wt/task"))
+	for folder, claimed := range map[string]bool{home: true, other: false} {
+		_, err = database.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, folder, row)
+		require.NoError(t, err)
+		out, _ := runBriefHook(t, pid, "")
+		require.Contains(t, out, watchmanBriefLine)
+		require.Equal(t, claimed, strings.Contains(out, mergeClaimLine("feature/acme")), "the session's folder is the umbrella's: %v", claimed)
+	}
+}
+
 // briefGoalTarget puts row on a task under a workbench goal and returns the
 // goal's id (spec 2026-12-29 §1.4).
 func briefGoalTarget(t *testing.T, database *db.DB, pid, row int64, withGoal bool) int64 {

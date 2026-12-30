@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
@@ -117,7 +118,11 @@ func TestClose_LostTheMark(t *testing.T) {
 	require.False(t, gone)
 	assert.Equal(t, theirs, mark, "the other close's mark stays")
 	// Typed, so a check-in that loses the mark right after its look gets no card.
-	_, err := finishClose(context.Background(), fx.d, fx.fake.deps(), fx.goalBinding(), fx.in, true)
+	b := fx.goalBinding()
+	by := closeBy{wb: b.WorkbenchID, goal: b.GoalTargetID, unattended: b.Unattended,
+		still:   func(ctx context.Context) error { return stillCloses(ctx, fx.d, b, fx.in) },
+		covered: func(ctx context.Context, tx *sql.Tx) error { return closeScope(ctx)(tx, b, fx.in) }}
+	_, err := finishClose(context.Background(), fx.d, fx.fake.deps(), by, fx.in, true)
 	var verr *tools.ValidationError
 	require.ErrorAs(t, err, &verr)
 

@@ -358,7 +358,7 @@ func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, erro
 		return false, fmt.Errorf("reading the default branch from origin/HEAD: %w", err)
 	}
 	def := strings.TrimPrefix(strings.TrimSpace(string(ref)), origin)
-	umbrella, _, err := UmbrellaOf(d, start, def)
+	umbrella, _, err := UmbrellaIn(ctx, d, GitRead, src.Folder, it.WorkbenchID, start, def)
 	if err != nil {
 		return false, err
 	}

@@ -31,6 +31,8 @@ type sessionResult struct {
 	Stopped   int64  `json:"stopped_session_id,omitempty"`
 	MessageID int64  `json:"message_id,omitempty"`
 	Delivery  string `json:"delivery,omitempty"`
+	// closed: a close whose row is gone (Line says the same in words).
+	closed bool
 }
 
 type startArgs struct {
@@ -230,6 +232,11 @@ func stopLaunch(ctx context.Context, deps ToolDeps, id int64, run askanswer.Live
 // session is in the goal's tree.
 func goalSession(ctx context.Context, d *db.DB, a sessionArgs, b tools.Binding) error {
 	return goalSessionIn(ctx, d, b, a.SessionID)
+}
+
+// goalSessionClose is close_session's goal scope (closeScope).
+func goalSessionClose(ctx context.Context, d *db.DB, a sessionArgs, b tools.Binding) error {
+	return readGoalScope(ctx, d, b, a.SessionID, closeScope(ctx))
 }
 
 // goalStart is start_project_session's goal scope: a target-bound start is

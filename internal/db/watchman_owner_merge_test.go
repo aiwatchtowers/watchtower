@@ -214,6 +214,40 @@ func TestNoteWatchmanOwnerMerge_KeepsNotLandedAcrossPasses(t *testing.T) {
 	assert.Empty(t, readItem(t, d, it.ID).OwnerMergeCard.NotLandedAt, "dropped with the marker")
 }
 
+// A held settle is said on the card by the pass that holds the lease, only for
+// a pending settle, and the next stamp of the card drops it.
+func TestNoteWatchmanSettleHeld(t *testing.T) {
+	d := openTestDB(t)
+	_, it := leasedMergeItem(t, d)
+	card := taskCard
+	card.NotLandedAt = wmTime(at(0))
+	stamped(t, d, it, card)
+	note := func(it *WatchmanItem, lease time.Time, want bool) {
+		t.Helper()
+		ok, err := d.NoteWatchmanSettleHeld(it.ID, lease)
+		require.NoError(t, err)
+		assert.Equal(t, want, ok)
+		assert.Equal(t, want, readItem(t, d, it.ID).OwnerMergeCard.SettleHeld)
+	}
+	it = releaseLease(t, d, at(10))
+	note(it, *it.LeaseUntil, false) // no gesture
+
+	ok, err := d.RequestWatchmanOwnerMergeCheck(it.ID, "settle", at(11))
+	require.NoError(t, err)
+	require.True(t, ok)
+	note(it, it.LeaseUntil.Add(time.Second), false) // a stale lease
+	note(it, *it.LeaseUntil, true)
+	got := readItem(t, d, it.ID)
+	assert.Equal(t, "settle", got.OwnerMergeAsk.Ask, "the gesture stays")
+	card.SettleHeld = true
+	assert.Equal(t, card, *got.OwnerMergeCard, "and the rest of the card")
+
+	_, ok, err = d.NoteWatchmanOwnerMerge(it.ID, *it.LeaseUntil, taskCard, none, at(20), at(12))
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.False(t, readItem(t, d, it.ID).OwnerMergeCard.SettleHeld)
+}
+
 // not_landed_at answers for one merge: another PR, base or branch drops it,
 // a new title or CI does not.
 func TestNoteWatchmanOwnerMerge_ChangedPlaceDropsNotLanded(t *testing.T) {

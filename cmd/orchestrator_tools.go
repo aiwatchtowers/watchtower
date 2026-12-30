@@ -2,11 +2,9 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -42,14 +40,9 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 	// learner's wake writes its warnings to stderr.
 	quiet := &cobra.Command{}
 	quiet.SetErr(os.Stderr)
-	run := func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error) {
-		// The dial-only list first: a read never starts a session host.
-		live, err := sessioncleanup.LiveRows(portOf().Runs(ctx))
-		if err != nil || !live[sessionID] {
-			return askanswer.LiveRun{}, false, err
-		}
-		return portOf().Live(ctx, sessionID)
-	}
+	// close_session's cleanup is the phone close's (spec 2026-12-13 §3.6).
+	closing := closeToolDeps(cfg, database, portOf, log.New(os.Stderr, "", log.LstdFlags))
+	run := closing.Run
 	labelParked := rememberNotParked(func(ctx context.Context, text string) (bool, string, error) {
 		return watchmanact.LabelParked(watchman.NewLLMLabeler(watchmanGeneratorFactory(cfg), prompts.New(database, nil)))(ctx, text)
 	})
@@ -83,10 +76,7 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 			_, _, startIn := watchmanStarts(portOf())
 			return startIn(ctx, p)
 		},
-		Stop: func(ctx context.Context, sessionID int64, launch uint64) error {
-			_, stop, _ := watchmanStarts(portOf())
-			return stop(ctx, sessionID, launch)
-		},
+		Stop: closing.Stop,
 		CheckFolder: func(ctx context.Context, wb, folderID int64, sub bool) error {
 			return sessionstart.CheckFolder(ctx, database, wb, folderID, sub) //nolint:wrapcheck // a Refusal naming the folder
 		},
@@ -98,22 +88,44 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 			// dies with it, and the tool queues it as a chat message instead.
 			return askanswer.New(askanswer.Deps{DB: database, Sessions: portOf()}).Answer(ctx, r) //nolint:wrapcheck // the tool names the ask
 		},
-		CloseReady: orchestratorCloseReady(database,
-			func(ctx context.Context) (map[int64]time.Time, error) { return portOf().Runs(ctx) }),
-		// close_session's cleanup is the phone close's (spec 2026-12-13
-		// §3.6), its log on stderr: stdout is the MCP protocol.
-		Close: orchestratorClose(database, log.New(os.Stderr, "", log.LstdFlags), closeCleanupLock(cfg.DBPath(), cleanupLockWait),
-			func(ctx context.Context) (map[int64]time.Time, error) { return portOf().Runs(ctx) }),
+		CloseReady:      closing.CloseReady,
+		Close:           closing.Close,
+		NotifyClosed:    closing.NotifyClosed,
+		RemoveFolder:    closing.RemoveFolder,
+		WakeMessages:    func() { wakeSessionMessages(cfg) },
+		WakeAutomations: func() { _, _ = wakeAutomations(cfg) },
+		RunGh:           watchmanact.GroupRun,
+		Now:             time.Now,
+	}
+}
+
+// closeToolDeps is what a session's close runs on, close_session's and the
+// twin's after a merge (orchestrator.CloseUnattended): the session port, the
+// checks, the cleanup (its log on logger) and the notice to the hub.
+func closeToolDeps(cfg *config.Config, database *db.DB, portOf func() *sessionstart.Port, logger *log.Logger) orchestrator.ToolDeps {
+	runs := func(ctx context.Context) (map[int64]time.Time, error) { return portOf().Runs(ctx) }
+	return orchestrator.ToolDeps{
+		Run: func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error) {
+			// The dial-only list first: a read never starts a session host.
+			live, err := sessioncleanup.LiveRows(runs(ctx))
+			if err != nil || !live[sessionID] {
+				return askanswer.LiveRun{}, false, err
+			}
+			return portOf().Live(ctx, sessionID)
+		},
+		Stop: func(ctx context.Context, sessionID int64, launch uint64) error {
+			_, stop, _ := watchmanStarts(portOf())
+			return stop(ctx, sessionID, launch)
+		},
+		CloseReady: orchestratorCloseReady(database, runs),
+		Close:      orchestratorClose(database, logger, closeCleanupLock(cfg.DBPath(), cleanupLockWait), runs),
 		NotifyClosed: func(ctx context.Context, workbenchID, sessionID int64) error {
 			return notifySessionClosed(ctx, hubWriteDir, hub.DialContext, workbenchID, sessionID)
 		},
 		RemoveFolder: func(ctx context.Context, sessionID int64) error {
 			return portOf().RemoveSessionFolder(ctx, sessionID)
 		},
-		WakeMessages:    func() { wakeSessionMessages(cfg) },
-		WakeAutomations: func() { _, _ = wakeAutomations(cfg) },
-		RunGh:           watchmanact.GroupRun,
-		Now:             time.Now,
+		Now: time.Now,
 	}
 }
 
@@ -154,13 +166,26 @@ const orchestratorCloseListTimeout = 10 * time.Second
 // repository at a time across processes), with the live sessions filled
 // from the session host's list as the hub's closeWithRuns does: Live before
 // the cleanup, LiveNow for its re-check before each removal, so a worktree
-// another live session (or a run restarted meanwhile) works in is kept. A
+// another live session (or a run restarted meanwhile) works in is kept. Each
+// read asks the close's own guard after the list (orchestrator.CloseGuard): the
+// list may take seconds, and the guard is the last word before a removal. A
 // list that fails runs nothing. Kept items come back in the owner's words.
 func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Context, string) (func(), error),
 	runs func(context.Context) (map[int64]time.Time, error)) func(context.Context, int64, int64) (orchestrator.CloseOutcome, error) {
 	run := daemonSessionClose(database, logger, lock)
-	liveNow := func(ctx context.Context) ([]int64, error) { return liveSessionIDs(ctx, runs) }
 	return func(ctx context.Context, workbenchID, sessionID int64) (orchestrator.CloseOutcome, error) {
+		guard := ctx // the guard's own; the cleanup may ask on another context
+		// A close whose session was taken back meanwhile removes nothing more.
+		liveNow := func(ctx context.Context) ([]int64, error) {
+			live, err := liveSessionIDs(ctx, runs)
+			if err != nil {
+				return nil, err
+			}
+			if err := orchestrator.CloseGuard(guard); err != nil {
+				return nil, err //nolint:wrapcheck // says why
+			}
+			return live, nil
+		}
 		live, err := liveNow(ctx)
 		if err != nil {
 			return orchestrator.CloseOutcome{}, err
@@ -187,30 +212,19 @@ func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Co
 // orchestratorCloseReady is a check-in's look before close_session stops
 // anything (spec 2026-12-29-watchman-manager D17): the session's leaf is
 // done and merged, and the cleanup after the stop would lose and keep
-// nothing (sessioncleanup.CloseReady, over the host's live sessions). It
+// nothing (sessioncleanup.CloseChecks, over the host's live sessions). It
 // only reads; any failure is a refusal. close_session asks it again once the
 // agent is stopped, for what changed between the first look and the stop.
 func orchestratorCloseReady(database *db.DB, runs func(context.Context) (map[int64]time.Time, error)) func(context.Context, int64, int64) error {
 	return func(ctx context.Context, workbenchID, sessionID int64) error {
 		ctx, cancel := context.WithTimeout(ctx, sessionCloseTimeout)
 		defer cancel()
-		heads, err := watchmanact.MergedHeads(ctx, database, sessionID)
-		if err != nil {
-			return err //nolint:wrapcheck // says why the work is not merged
-		}
 		live, err := liveSessionIDs(ctx, runs)
 		if err != nil {
 			return err
 		}
-		blocks, err := sessioncleanup.CloseReady(ctx, cleanupDeps(database),
-			sessioncleanup.Request{WorkbenchID: workbenchID, SessionID: sessionID, LiveSessions: live}, heads)
-		if err != nil {
-			return err //nolint:wrapcheck // names what could not be read
-		}
-		if len(blocks) > 0 {
-			return errors.New(strings.Join(blocks, "; "))
-		}
-		return nil
+		return sessioncleanup.CloseChecks(ctx, database, cleanupDeps(database), //nolint:wrapcheck // says what holds the close
+			sessioncleanup.Request{WorkbenchID: workbenchID, SessionID: sessionID, LiveSessions: live})
 	}
 }
 

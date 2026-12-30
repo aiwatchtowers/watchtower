@@ -457,8 +457,10 @@ func briefWatchmanLine(ctx context.Context, database *db.DB, workbenchID, sessio
 }
 
 // briefMergeClaim is briefMergeClaimLine for the umbrella branch of the
-// session's target (watchmanact.UmbrellaOf); "" when there is none, when no
-// claim key can carry the branch's name, or when a read fails (logged). The
+// session's target, in the repository of the session's folder
+// (watchmanact.UmbrellaIn, as the merge step looks it up); "" when there is
+// none, when no claim key can carry the branch's name, or when a read fails
+// (logged): the line is a hint, the merge step checks for itself. The
 // default branch is the session folder's own, read with git; a folder that
 // cannot say leaves main and master.
 func briefMergeClaim(ctx context.Context, database *db.DB, row *db.TerminalSession, stderr io.Writer) string {
@@ -481,11 +483,16 @@ func briefMergeClaim(ctx context.Context, database *db.DB, row *db.TerminalSessi
 			defaults = []string{def}
 		}
 	}
-	branch, umbrella, err := watchmanact.UmbrellaOf(database, ticket, defaults...)
+	// Folders git cannot read count as one place: the hint then stays.
+	read := func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		out, _ := watchmanact.GitRead(ctx, dir, name, args...)
+		return out, nil
+	}
+	branch, umbrella, err := watchmanact.UmbrellaIn(ctx, database, read, row.FolderPath, row.WorkbenchID.Int64, ticket, defaults...)
 	if err != nil {
 		return fail(err)
 	}
-	// With no branch above it UmbrellaOf gives the session's own target, an
+	// With no branch above it UmbrellaIn gives the session's own target, an
 	// umbrella only when it has sub-targets.
 	if branch != "" && umbrella == ticket {
 		var subs bool

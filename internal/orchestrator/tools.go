@@ -279,12 +279,21 @@ func inGoalTree(tx *sql.Tx, b tools.Binding, sessionID int64) error {
 
 // goalSessionIn is goalScope in its own read-only transaction.
 func goalSessionIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
+	return readGoalScope(ctx, d, b, sessionID, goalScope)
+}
+
+// goalScopeFunc is a session tool's scope on a goal chat, read in tx: goalScope,
+// or closeScope.
+type goalScopeFunc func(tx *sql.Tx, b tools.Binding, sessionID int64) error
+
+// readGoalScope is scope in its own read-only transaction.
+func readGoalScope(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64, scope goalScopeFunc) error {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return fmt.Errorf("reading the goal's sessions: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	return goalScope(tx, b, sessionID)
+	return scope(tx, b, sessionID)
 }
 
 // goalWriteTool builds one write of the Watchman goal chat (spec

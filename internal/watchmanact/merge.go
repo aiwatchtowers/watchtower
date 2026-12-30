@@ -150,6 +150,10 @@ var errPROpen = errors.New("the PR could not be opened")
 // reasonGitHubDown. Any other failure parks with the neutral failedReason.
 var errGitHub = errors.New("gh or git failed")
 
+// errSameRepo marks a failed look at whether an ancestor's folder and the
+// item's are one repository (umbrellaIn).
+var errSameRepo = errors.New("the umbrella task's repository could not be read")
+
 // errRefGone marks a fetch of a branch origin no longer has.
 var errRefGone = errors.New("the branch is not on origin")
 
@@ -523,9 +527,20 @@ func (t *Twin) mergePlaceOf(ctx context.Context, it db.WatchmanItem) (mergePlace
 		return p, ghErr(err)
 	}
 	p.def = def
-	p.umbrella, p.umbrellaTarget, err = UmbrellaOf(t.d.DB, start, def)
+	// Looked up anew for "Settle anyway" too: the owner's word is for the place
+	// on his card, and the umbrella's target may have moved since. That pass
+	// runs no git for a pair of folders an earlier one found to be one
+	// repository; after a restart it does, and waits while git fails (fail).
+	known := t.oneRepo
+	if it.OwnerMergeAsk.Ask != "settle" {
+		known = nil
+	}
+	p.umbrella, p.umbrellaTarget, err = umbrellaIn(ctx, t, p.dir, known, it.WorkbenchID, start, def)
 	return p, err
 }
+
+// folderPair is an ancestor's folder and the checkout asked about.
+type folderPair struct{ target, dir string }
 
 // itemFolder is the checkout a merge item was queued for: its pinned
 // workbench folder, else the workbench's home folder (the drift check's
@@ -557,11 +572,40 @@ func (t *Twin) folderPath(ctx context.Context, workbenchID int64, id sql.NullInt
 	return wb.FolderPath, nil
 }
 
-// UmbrellaOf walks up from target start: the umbrella is the nearest
-// ancestor's branch that is set and not a default branch (def); with none
-// above, start's own such branch (a session on the umbrella's own target).
-// It returns the branch and the target carrying it ("", 0 = none).
-func UmbrellaOf(d *db.DB, start int64, def ...string) (string, int64, error) {
+// UmbrellaIn walks up from target start, for work in checkout dir: the
+// umbrella is the nearest ancestor's branch that is set and not a default
+// branch (def); with none above, start's own such branch (a session on the
+// umbrella's own target). It returns the branch and the target carrying it
+// ("", 0 = none). An ancestor whose folder is another repository is passed
+// over: this work cannot be merged into its branch (it then goes to a farther
+// umbrella in its own repository, or by a pull request). read runs git, only
+// for an ancestor whose folder is not dir itself.
+func UmbrellaIn(ctx context.Context, d *db.DB, read RunFunc, dir string, workbenchID, start int64, def ...string) (string, int64, error) {
+	return umbrellaIn(ctx, &Twin{d: TwinDeps{DB: d, ReadRun: read}}, dir, nil, workbenchID, start, def...)
+}
+
+// umbrellaIn is UmbrellaIn on t; pairs in known (nil = none) are one repository
+// without asking git. What it finds goes into t.oneRepo.
+func umbrellaIn(ctx context.Context, t *Twin, dir string, known map[folderPair]bool, workbenchID, start int64, def ...string) (string, int64, error) {
+	d := t.d.DB
+	takes := func(tg *db.Target) (bool, error) {
+		folder, err := t.targetFolder(ctx, workbenchID, tg)
+		if err != nil {
+			return false, err
+		}
+		pair := folderPair{folder, dir}
+		if known[pair] {
+			return true, nil
+		}
+		same, err := t.sameRepo(ctx, folder, dir)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", errSameRepo, err)
+		}
+		if t.oneRepo != nil {
+			t.oneRepo[pair] = same
+		}
+		return same, nil
+	}
 	var own string
 	var ownID int64
 	id := start
@@ -571,10 +615,13 @@ func UmbrellaOf(d *db.DB, start int64, def ...string) (string, int64, error) {
 			return "", 0, err
 		}
 		if b := strings.TrimSpace(tg.Branch); b != "" && !slices.Contains(def, b) {
-			if depth > 0 {
+			if depth == 0 {
+				own, ownID = b, id
+			} else if ok, err := takes(tg); err != nil {
+				return "", 0, err
+			} else if ok {
 				return b, id, nil
 			}
-			own, ownID = b, id
 		}
 		id = tg.ParentID.Int64
 	}
