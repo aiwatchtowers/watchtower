@@ -68,7 +68,7 @@ const chatToolRules = "All of this chat's tools act at once unless the owner's t
 	"- " + goalSetName + ": a new goal text and the whole list of criteria, with the revision from the data (0 without a goal); its result carries the goal it replaced.\n" +
 	"- " + instructionSetName + ": the owner's instruction for this target or one of its sessions; its result carries the instruction it replaced.\n" +
 	"- " + agentLineName + ": one line to a session's agent as the owner's words, queued and typed when the session can take a line.\n" +
-	"- create_targets and update_target: new tasks on the board of the goal's workbench, and a change to a task on it.\n" +
+	"- create_targets and update_target: new tasks under the goal's target, and a change to a task under it; neither finishes a task.\n" +
 	"- watchman_channel_post: a note on the channel of a target under the goal, for its sessions; it is not a command to one of them.\n" +
 	"- the session tools: they act the same way.\n" +
 	"Call a tool that changes something only when the owner asked for exactly that in this chat; a tool that only reads needs no request. " +

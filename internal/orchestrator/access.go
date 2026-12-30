@@ -90,13 +90,17 @@ var ToolGrants = map[string]Grant{
 }
 
 // GoalToolGrants is what a phone turn needs for each write tool of the goal
-// chat only (GoalTools and watchmangoal.ChatTools, spec
+// chat only (GoalTools, watchmangoal.ChatTools and BoardTools, spec
 // 2026-12-13-watchman-chat-session-control §3):
 // kept apart from ToolGrants, whose set is WriteTools.
 var GoalToolGrants = map[string]Grant{
 	"close_session": {Grants: Grants{Typing: true}},
 	// A note the sessions under the goal read: typing, as message_session.
 	"watchman_channel_post": {Grants: Grants{Typing: true}},
+	// The board writes, under the goal only (tools.checkGoalCreate,
+	// checkGoalUpdate).
+	createTargetsTool: {Grants: Grants{Typing: true}},
+	updateTargetTool:  {Grants: Grants{Typing: true}},
 	// The goal chat's own tools (ask #2543): a line into a session needs
 	// typing, as message_session does; an instruction or a goal needs
 	// permissions.

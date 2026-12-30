@@ -218,7 +218,7 @@ func runOf(ctx context.Context, deps ToolDeps, id int64) (askanswer.LiveRun, boo
 func stopLaunch(ctx context.Context, deps ToolDeps, id int64, run askanswer.LiveRun) error {
 	err := deps.Stop(ctx, id, run.Run)
 	if errors.Is(err, watchmanact.ErrRunChanged) {
-		return fmt.Errorf("#%d was restarted meanwhile; not stopped", id)
+		return refusedf("#%d was restarted meanwhile; not stopped", id)
 	}
 	if err != nil {
 		return fmt.Errorf("#%d was not stopped: %w", id, err)
@@ -356,7 +356,7 @@ func stopSessionTool(deps ToolDeps) *tools.Tool {
 				return nil, err
 			}
 			if !running {
-				return nil, fmt.Errorf("#%d is not running", a.SessionID)
+				return nil, refusedf("#%d is not running", a.SessionID)
 			}
 			if err := stillActs(ctx, d, call.Binding, a.SessionID); err != nil {
 				return nil, err
@@ -415,7 +415,7 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 		if _, ok, err := sessionmsg.LoadSession(ctx, d, parent); err != nil {
 			return nil, err //nolint:wrapcheck // LoadSession names the session
 		} else if !ok {
-			return nil, fmt.Errorf("#%d's parent session #%d is being removed; nothing was stopped", a.SessionID, parent)
+			return nil, refusedf("#%d's parent session #%d is being removed; nothing was stopped", a.SessionID, parent)
 		}
 	}
 	inherited, err := db.SessionTargetInherited(ctx, d, a.SessionID)
@@ -680,7 +680,7 @@ func noneRunsAt(ctx context.Context, d *db.DB, deps ToolDeps, p watchmanact.Star
 	if busy, err := chainBusy(ctx, d, deps, id, 0); err != nil {
 		return err
 	} else if busy != "" {
-		return fmt.Errorf("#%d was not running and %s; nothing was started", id, busy)
+		return refusedf("#%d was not running and %s; nothing was started", id, busy)
 	}
 	shared := home
 	if p.FolderID != 0 {
@@ -700,7 +700,7 @@ func noneRunsAt(ctx context.Context, d *db.DB, deps ToolDeps, p watchmanact.Star
 			if _, live, err := runOf(ctx, deps, o); err != nil {
 				return err
 			} else if live {
-				return fmt.Errorf("#%d was not running and "+words+"; nothing was started", id, o)
+				return refusedf("#%d was not running and "+words+"; nothing was started", id, o)
 			}
 		}
 		return nil
@@ -860,7 +860,7 @@ func queueWith(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text 
 	}
 	var refusal *workbenchfolders.Refusal
 	if errors.As(err, &refusal) {
-		return 0, errors.New(refusal.Detail)
+		return 0, &tools.ValidationError{Msg: refusal.Detail, Err: refusal}
 	}
 	if err != nil {
 		return 0, err //nolint:wrapcheck // SendFromOwnerChat and SendOwnerLine name the session
@@ -1117,7 +1117,7 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 		return nil, fmt.Errorf("saving the answer to ask #%d: %w", a.AskID, err)
 	}
 	if !res.Stored {
-		return nil, fmt.Errorf("ask #%d was answered meanwhile; yours was not stored", a.AskID)
+		return nil, refusedf("ask #%d was answered meanwhile; yours was not stored", a.AskID)
 	}
 	out := sessionResult{Line: fmt.Sprintf("Answered ask #%d", a.AskID), Delivery: res.Delivery}
 	if ask.AutomationRunID.Valid {

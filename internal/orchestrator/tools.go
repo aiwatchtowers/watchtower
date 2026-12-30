@@ -20,7 +20,6 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/tools"
-	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 )
@@ -227,6 +226,25 @@ func lockApply(ctx context.Context, d *db.DB, conv int64) (func(), error) {
 	return unlock, nil
 }
 
+// BoardTools is list with the two board writes (create_targets,
+// update_target) under the apply lock of the goal chat that calls them, as its
+// other writes: a settle then never closes one that is still running. A call
+// from another surface takes no lock.
+func BoardTools(list []*tools.Tool) []*tools.Tool {
+	for _, t := range list {
+		if t.Name != createTargetsTool && t.Name != updateTargetTool {
+			continue
+		}
+		t.ApplyLock = func(ctx context.Context, d *db.DB, row *db.AgentAction) (func(), error) {
+			if row.Surface != tools.SurfaceWatchman {
+				return func() {}, nil
+			}
+			return lockApply(ctx, d, row.ConversationID)
+		}
+	}
+	return list
+}
+
 // GoalTools are the Watchman goal chat's own tools, on the watchman surface
 // only: close_session (spec 2026-12-13-watchman-chat-session-control §3.1;
 // the writes' phone grants in GoalToolGrants), the two reads of a session's
@@ -376,33 +394,19 @@ func goalWriteTool[T any](name, description string, deps ToolDeps, check func(*T
 // notFound is a session, target or ask the chat's project does not have;
 // another project's is not found either.
 func notFound(what string, id int64) error {
-	return &tools.ValidationError{Msg: fmt.Sprintf("there is no %s #%d in this project", what, id)}
+	return refusedf("there is no %s #%d in this project", what, id)
 }
 
-// limitReasons are the hard limits of watchman.TextLimit as the chat's
-// refusal names them.
-var limitReasons = map[watchman.HardLimit]string{
-	watchman.LimitMainRef:    "a push or rebase onto main",
-	watchman.LimitForcePush:  "a force push",
-	watchman.LimitRelease:    "a release",
-	watchman.LimitTag:        "a tag",
-	watchman.LimitTestFlight: "a TestFlight upload",
-	watchman.LimitOutward:    "a message outside the workbench",
+// refusedf is a refusal in the tool's own words, never a failed read or act: a
+// check-in's row ends dismissed for it (tools.refusalOf), the owner's own call
+// reads the same words as before.
+func refusedf(format string, args ...any) error {
+	return &tools.ValidationError{Msg: fmt.Sprintf(format, args...)}
 }
 
-// checkHardLimit refuses text that names a hard limit's act, by the list the
-// twin parks an ask by (WATCHMAN-01): no chat tool passes what the twin would
-// not.
+// checkHardLimit is the hard-limit check every Watchman chat tool shares.
 func checkHardLimit(text string) error {
-	l, ok := watchman.TextLimit(text)
-	if !ok {
-		return nil
-	}
-	reason := limitReasons[l]
-	if reason == "" { // a new row of the list still refuses
-		reason = string(l)
-	}
-	return &tools.ValidationError{Msg: "hard limit: " + reason + "; this is the owner's"}
+	return tools.CheckHardLimit(text) //nolint:wrapcheck // the refusal as the model reads it
 }
 
 // needReason trims the reason and refuses an empty one.

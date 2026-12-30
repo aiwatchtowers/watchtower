@@ -296,12 +296,12 @@ func buildToolRegistryFor(cfg *config.Config, database *db.DB, bigChat bool) *to
 	// chat as proposals, bound to the chat's workbench or naming one by
 	// workbench_id (spec 2026-12-03-chat-workbench-parity-design §1);
 	// list_workbenches finds the id.
-	regTools = append(regTools, tools.WorkbenchTools(tools.WorkbenchDeps{
+	regTools = append(regTools, orchestrator.BoardTools(tools.WorkbenchTools(tools.WorkbenchDeps{
 		Files: workbenchfiles.New(cfg.WorkspaceDir()), LaunchSpecReview: specReviewLauncher(cfg),
 		WakeWatchman: watchmanWaitPointWake(cfg), Sessions: workbenchSessionDeps(cfg),
 		OwnerTurns: sessionOwnerTurns(database), CacheFolders: cacheFolderRules(sessioncleanup.SystemGit{}),
 		PlanHolds: watchmanact.SetPlanHoldsOver,
-	})...)
+	}))...)
 	regTools = append(regTools, tools.NewListWorkbenches())
 	// The agent browser (docs/features/agent-browser.md): the request, and
 	// the chat cards only internal/agentbrowser files (Tool.OwnerCard).

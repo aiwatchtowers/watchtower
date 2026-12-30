@@ -24,6 +24,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/workbenchfolders"
 )
 
 // Access classifies what a tool does: a read never needs approval, a write
@@ -199,8 +200,8 @@ type Binding struct {
 	// owner's later Apply does not need it.
 	AskOnly bool
 	// CardOnly, when set, is AskOnly for the tools it answers true for: a
-	// Watchman check-in turn's goal and instruction writes and its board
-	// writes (orchestrator.CheckinCardOnly). Not persisted, like AskOnly.
+	// Watchman check-in turn's goal and instruction writes
+	// (orchestrator.CheckinCardOnly). Not persisted, like AskOnly.
 	CardOnly func(tool string) bool
 	// ReadGate, when set, is asked before a read tool runs: an error refuses
 	// the call, and ListFor leaves the tool out. A Watchman check-in turn sets
@@ -1327,7 +1328,7 @@ func directApplyGate(t *Tool, b Binding) error {
 // this call only; the stored trust row is not consulted or changed. An
 // AlwaysAsk tool is ask on the same grounds as External, and so is every
 // call of an AskOnly binding and every call the binding's CardOnly names (a
-// Watchman check-in's goal, instruction and board writes). Otherwise the row
+// Watchman check-in's goal and instruction writes). Otherwise the row
 // for the binding's own surface decides: an execute set for another surface
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.
@@ -1768,18 +1769,18 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	// row — an automation run's included, its workbench resolved from the run —
 	// must still belong to a live workbench and touch only its rows.
 	if call.Binding, err = r.automationWorkbench(call.Binding); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	// A chat's workbench tool row names its workbench in its pinned args:
 	// a workbench deleted since the propose fails here, before Execute.
 	if call.Args, call.Binding, err = workbenchArgOf(ctx, r.db, t, call.Args, call.Binding); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	if err := r.WorkbenchAlive(ctx, call.Binding); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	if err := t.scope(ctx, r.db, call.Args, call.Binding); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	if t.External && call.Binding.BeforeEffect != nil {
 		if err := call.Binding.BeforeEffect(ctx, id); err != nil {
@@ -1809,9 +1810,10 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	// Last, since the wait for the apply lock and the scope may outlive a
 	// check-in's turn. A tool with a slow step of its own asks again.
 	if err := call.Binding.UnattendedTurnRuns(); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	result, execErr := t.Execute(ctx, r.db, call)
+	execErr = refusalOf(live, execErr)
 	if execErr != nil {
 		var re ResultError
 		if errors.As(execErr, &re) {
@@ -1826,6 +1828,21 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 		resultJSON = []byte("{}")
 	}
 	return r.finishTransition(id, from, "applied", string(resultJSON), "", fence)
+}
+
+// refusalOf makes the refusal (a ValidationError, or a session's, folder's or
+// agent's workbenchfolders.Refusal) of a check-in's write permanent: it is the
+// check-in's answer, not a card, and the checks that only a check-in passes
+// read Binding.Unattended, which a Retry of the stored row does not have, so a
+// Retry would do what the check-in was refused. A tool returns a refusal typed
+// for this; any other failure keeps its row for the owner.
+func refusalOf(b Binding, err error) error {
+	var verr *ValidationError
+	var refusal *workbenchfolders.Refusal
+	if b.Unattended && (errors.As(err, &verr) || errors.As(err, &refusal)) {
+		return Permanent(err)
+	}
+	return err
 }
 
 // ResultError is an Execute error that carries a result too: a typed
