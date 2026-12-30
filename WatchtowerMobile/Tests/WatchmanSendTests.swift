@@ -222,8 +222,28 @@ final class WatchmanSendTests: WatchmanBranchHarness {
         let second = try await reopened(center)
         try await pollBounded({ second.conversation.messages.count == 3 }, "the record shows")
         XCTAssertNil(bubble(second), "opened after the row landed")
+        XCTAssertEqual(second.composer.followedKey, try key(turn), "it follows the send all the same")
         apply(center, turn)
         try await pollBounded({ second.composer.hold == nil }, "applied")
+        XCTAssertNil(bubble(second))
+    }
+
+    /// The same words sent twice, the first applied before its row shows: that row is not the second send's.
+    func testTheFirstSendsLateRowLeavesTheSecondsBubble() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center)
+        let first = try await send(made, sentText)
+        apply(center, first)
+        try await pollBounded({ !made.composer.isSending }, "applied")
+        let turn = try await send(made, sentText)
+        made.setVisible(false)
+        let second = try await reopened(center)
+        XCTAssertEqual(bubble(second)?.turn.clientKey, try key(turn))
+        try await land(center, 4, on: second)
+        XCTAssertEqual(bubble(second)?.turn.clientKey, try key(turn), "the first message's row")
+        apply(center, turn, message: 5)
+        try await pollBounded({ second.composer.hold == nil }, "applied")
+        try await land(center, 5, on: second)
         XCTAssertNil(bubble(second))
     }
 
@@ -241,16 +261,19 @@ final class WatchmanSendTests: WatchmanBranchHarness {
     }
 
     /// The next run of the app after a kill, its outbox still holding the send.
-    private func relaunched(_ copy: ChatOfflineCopy) throws -> ChatsCenter {
+    private func relaunched(
+        _ copy: ChatOfflineCopy, text: String? = nil, files: [ChatOutgoingSend.File] = []
+    ) throws -> ChatsCenter {
+        let text = text ?? sentText
         try copy.saveOutgoing(ChatOutgoingSend(
-            clientKey: "k1", conversationID: Self.chat, mode: "send", messageID: nil, text: sentText, draftText: sentText,
-            quotes: [], files: [], createdAt: ChatFixture.now, tune: true
+            clientKey: "k1", conversationID: Self.chat, mode: "send", messageID: nil, text: text, draftText: text,
+            quotes: [], files: files, createdAt: ChatFixture.now, tune: true
         ))
         let sleeper: TickSleeper = sleeper
         let center = ChatsCenter(sender: recorder.sender, copy: copy, now: { ChatFixture.now }, sleep: { try await sleeper.sleep($0) })
         var queued = ChatsSnapshot()
         queued.queued = ["q1": QueuedChatAction(kind: .tuneTurn, params: try TuneTurnParams(
-            conversationID: Self.chat, text: sentText, clientKey: "k1").wireParams())]
+            conversationID: Self.chat, text: text, clientKey: "k1").wireParams())]
         center.apply(queued)
         return center
     }
@@ -399,6 +422,129 @@ final class WatchmanSendTests: WatchmanBranchHarness {
         refuse(center, try sentIndex(.tuneTurn), .conversationBusy, busyLine)
         try await pollBounded({ second.composer.typedDraft == self.sentText }, "the text is back")
         XCTAssertEqual(second.shownFiles.map(\.name), ["notes.md", "later.md"], "and its file with it")
+    }
+
+    /// The pills as the composer's tray draws them.
+    private func chips(_ center: ChatsCenter, _ session: InboxTuneSession) -> [ChatAttachmentChipContent] {
+        guard let files = ChatConversationView.draftFiles(
+            session.shownFiles, waiting: session.waitingFiles, center: center, conversation: Self.chat
+        ) else { return [] }
+        return AttachmentChipsView(attachments: files.attachments, onRemove: files.onRemove, onRetry: files.onRetry,
+                                   progress: files.progress).chips
+    }
+
+    /// Sends notes.md with no text, its upload answered, and stages later.md meanwhile; returns the turn's index.
+    private func sendAFileAlone(_ center: ChatsCenter, _ uploads: @escaping () -> [ChatAttachmentUploadPayload]) async throws
+        -> (session: InboxTuneSession, turn: Int) {
+        let made = try await openedWatchman(center)
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: Self.chat))
+        made.composer.hasShellAttachments = true
+        made.send()
+        try await pollBounded({ uploads().count == 1 }, "upload sent")
+        XCTAssertEqual(chips(center, made).map(\.name), ["notes.md"], "no bubble shows it: the tray does")
+        var echo = try XCTUnwrap(uploads().first)
+        echo.status = .applied
+        echo.attachmentID = 501
+        center.sending.receiveUpload(echo)
+        try await pollBounded({ self.turns == 1 }, "tune_turn sent")
+        XCTAssertNil(center.attach(data: Data("later".utf8), fileName: "later.md", conversation: Self.chat))
+        return (made, try sentIndex(.tuneTurn))
+    }
+
+    /// notes.md waits in the tray and cannot be taken out; later.md, staged since, can.
+    private func assertWaiting(_ center: ChatsCenter, _ session: InboxTuneSession, _ line: UInt = #line) {
+        XCTAssertEqual(chips(center, session).map(\.name), ["notes.md", "later.md"], line: line)
+        XCTAssertEqual(chips(center, session).map(\.removeDisabled), [true, false], line: line)
+        chips(center, session).first?.onRemove?()
+        XCTAssertEqual(center.drafts.draft(Self.chat).attachments.count, 2, "a press takes nothing out", line: line)
+        XCTAssertFalse(session.composer.canSend, line: line)
+        XCTAssertNil(bubble(session), line: line)
+    }
+
+    func testFilesAloneWaitInTheTrayUntilApplied() async throws {
+        var uploads: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploads.append(payload) })
+        let (made, turn) = try await sendAFileAlone(center) { uploads }
+        assertWaiting(center, made)
+        apply(center, turn)
+        try await pollBounded({ !made.composer.isSending }, "applied")
+        XCTAssertEqual(chips(center, made).map(\.name), ["later.md"], "gone with its message")
+        XCTAssertEqual(chips(center, made).map(\.removeDisabled), [false])
+    }
+
+    func testRefusedFilesAloneAreEditableAgain() async throws {
+        var uploads: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploads.append(payload) })
+        let (made, turn) = try await sendAFileAlone(center) { uploads }
+        assertWaiting(center, made)
+        refuse(center, turn, .conversationBusy, busyLine)
+        try await pollBounded({ !made.composer.isSending }, "refused")
+        XCTAssertEqual(chips(center, made).map(\.name), ["notes.md", "later.md"], "each once")
+        XCTAssertEqual(chips(center, made).map(\.removeDisabled), [false, false])
+        chips(center, made).first?.onRemove?()
+        XCTAssertEqual(chips(center, made).map(\.name), ["later.md"])
+    }
+
+    func testFilesAloneWaitInTheReopenedChatsTray() async throws {
+        var uploads: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploads.append(payload) })
+        let (made, turn) = try await sendAFileAlone(center) { uploads }
+        made.setVisible(false)
+        let second = try await reopened(center)
+        XCTAssertNotNil(second.composer.hold)
+        assertWaiting(center, second)
+        apply(center, turn)
+        try await pollBounded({ second.composer.hold == nil }, "applied")
+        XCTAssertEqual(chips(center, second).map(\.name), ["later.md"])
+        XCTAssertEqual(chips(center, second).map(\.removeDisabled), [false])
+    }
+
+    /// The next run gave the kept pill a fresh id: its path names it as the recovered send's.
+    private func relaunchedWithAFile(_ copy: ChatOfflineCopy, text: String) throws -> ChatsCenter {
+        let plain = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".md")
+        try Data("notes".utf8).write(to: plain)
+        addTeardownBlock { try? FileManager.default.removeItem(at: plain) }
+        let file = ChatOutgoingSend.File(id: "f1", name: "notes.md", mime: "text/markdown", size: 5, path: plain.path)
+        try copy.saveDraftFiles([file], conversation: Self.chat)
+        let center = try relaunched(copy, text: text, files: [file])
+        XCTAssertNotEqual(center.drafts.draft(Self.chat).attachments.first?.id, "f1", "a fresh id")
+        XCTAssertNil(center.attach(data: Data("later".utf8), fileName: "later.md", conversation: Self.chat))
+        return center
+    }
+
+    private func refuseRecovered(_ center: ChatsCenter) {
+        var refused = center.snapshot
+        refused.queued = [:]
+        refused.failures = ["q1": ChatActionFailure(reason: .conversationBusy, message: busyLine)]
+        center.apply(refused)
+    }
+
+    func testFilesAloneWaitInTheTrayAfterARelaunch() async throws {
+        let refused = try relaunchedWithAFile(try ChatOfflineCopy(path: nil), text: "")
+        let made = try await reopened(refused)
+        XCTAssertNotNil(made.composer.hold)
+        assertWaiting(refused, made)
+        refuseRecovered(refused)
+        XCTAssertEqual(chips(refused, made).map(\.name), ["notes.md", "later.md"], "refused: each once")
+        XCTAssertEqual(chips(refused, made).map(\.removeDisabled), [false, false])
+
+        let applied = try relaunchedWithAFile(try ChatOfflineCopy(path: nil), text: "")
+        let second = try await reopened(applied)
+        assertWaiting(applied, second)
+        var echo = ActionRequestPayload(id: "q1", kind: .tuneTurn, entityID: nil, createdAt: ChatFixture.now)
+        echo.status = .applied
+        applied.receiveApplied(echo)
+        XCTAssertEqual(chips(applied, second).map(\.name), ["later.md"], "applied: gone")
+    }
+
+    func testARelaunchHidesTheFilesOfAMessageWithText() async throws {
+        let center = try relaunchedWithAFile(try ChatOfflineCopy(path: nil), text: sentText)
+        let made = try await reopened(center)
+        XCTAssertEqual(bubble(made)?.turn.text, sentText)
+        XCTAssertEqual(chips(center, made).map(\.name), ["later.md"])
+        refuseRecovered(center)
+        XCTAssertEqual(chips(center, made).map(\.name), ["notes.md", "later.md"])
+        XCTAssertEqual(made.composer.typedDraft, sentText)
     }
 
     func testLostAnswerResendsOnceUnderTheSameKey() async throws {

@@ -449,7 +449,7 @@ final class TuneChatClient: ChatClient {
             routing: routing, draft: draft,
             attachmentIDs: takesFiles ? request.attachmentIDs : [], restoresDraft: false, tune: true,
             watchman: watchman != nil,
-            ownerMessageFloor: tuneFeed(request.conversationID)?.feed.messages.last { $0.role == "user" }?.id,
+            ownerMessageFloor: ownerMessageFloor(request.conversationID),
             queued: request.draft?.queued ?? false
         )
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
@@ -470,6 +470,13 @@ final class TuneChatClient: ChatClient {
             return RelayChatClient.refusal(reason, message)
         case .lost: throw RelayAnswerLost()
         }
+    }
+
+    /// The newest owner message before a send goes: the feed's, or the last one the Mac named while its row is not in
+    /// the feed yet (as `ChatComposerModel.startProvisional` floors its own bubble).
+    private func ownerMessageFloor(_ conversation: Int64) -> Int64? {
+        let shown = tuneFeed(conversation)?.feed.messages.last { $0.role == "user" }?.id
+        return [shown, sender.lastOwnerMessages[conversation]].compactMap { $0 }.max()
     }
 
     static let filesExpiredLine = "Attached files expired — attach them again"

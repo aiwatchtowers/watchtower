@@ -124,14 +124,31 @@ final class InboxTuneSession: Identifiable {
         composer.followSend(ChatProvisionalTurn(clientKey: key, text: turn.text, ownerMessageFloor: turn.ownerMessageFloor))
     }
 
-    /// The files staged in the chat's draft as the composer shows them: a Watchman message's own are hidden with its
-    /// text while it is on its way, and are back with it on a refusal. A relaunch gave its pills fresh ids: the path
-    /// names them then (`ChatDraftStore.removeDelivered`).
+    /// The files staged in the chat's draft as the composer shows them: the files of a Watchman message on its way are
+    /// hidden with its text (its bubble stands for them) and are back with it on a refusal. Files sent with no text
+    /// have no bubble: they stay in the tray (`waitingFiles`).
     var shownFiles: [ComposerAttachment] {
-        guard let id = conversation.conversationID, let center else { return [] }
+        let (kept, sent, hasText) = filesOnTheirWay
+        return hasText ? kept.filter { !sent.contains($0.id) } : kept
+    }
+
+    /// The ids of the pills that went with no text: they show, but cannot be removed until the message is applied (they
+    /// go) or refused.
+    var waitingFiles: Set<String> {
+        let files = filesOnTheirWay
+        return files.hasText ? [] : files.sent
+    }
+
+    /// The draft's pills, the ids of those a Watchman message on its way carries, and whether it has text. A relaunch
+    /// gives a pill a fresh id: its path names it then (`ChatDraftStore.removeDelivered`).
+    private var filesOnTheirWay: (kept: [ComposerAttachment], sent: Set<String>, hasText: Bool) {
+        guard let id = conversation.conversationID, let center else { return ([], [], false) }
         let kept = center.drafts.draft(id).attachments
-        guard composer.hidesSentDraft, let turn = center.sending.pending[id], turn.mode == .send, !turn.isApplied else { return kept }
-        return kept.filter { pill in !turn.files.contains { $0.id == pill.id || $0.path == pill.file.path } }
+        guard composer.hidesSentDraft, let turn = center.sending.pending[id], turn.mode == .send, !turn.isApplied else {
+            return (kept, [], false)
+        }
+        let sent = kept.filter { pill in turn.files.contains { $0.id == pill.id || $0.path == pill.file.path } }
+        return (kept, Set(sent.map(\.id)), !turn.text.isEmpty)
     }
 
     /// The hidden message as the kept draft carries it, with what was typed behind it: its applied echo takes exactly

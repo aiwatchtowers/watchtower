@@ -632,6 +632,8 @@ final class ChatSendCoordinator {
     /// The sends applied since the last report, by client key, with the owner message each became (0: not named, as
     /// only a Tune echo names it). An end that is not here gave its text back.
     @ObservationIgnored private(set) var appliedKeys: [String: Int64] = [:]
+    /// The newest owner message an applied Tune send became, by conversation: the feed may not have its row yet.
+    @ObservationIgnored private(set) var lastOwnerMessages: [Int64: Int64] = [:]
     /// A new chat's conversation once `chat_new` was applied (the screen follows it).
     private(set) var created: [String: Int64] = [:]
     @ObservationIgnored private let sender: ChatSender
@@ -713,9 +715,13 @@ final class ChatSendCoordinator {
         appliedKeys.removeAll()
     }
 
-    private static func ownerMessage(_ result: [String: JSONValue]?) -> Int64 {
-        if case let .integer(id)? = result?["owner_message_id"] { return id }
-        return 0
+    private func noteApplied(_ clientKey: String, conversation: Int64, result: [String: JSONValue]?) {
+        guard case let .integer(message)? = result?["owner_message_id"] else {
+            appliedKeys[clientKey] = 0
+            return
+        }
+        appliedKeys[clientKey] = message
+        lastOwnerMessages[conversation] = max(message, lastOwnerMessages[conversation] ?? 0)
     }
 
     /// Runs one send to its end. `onCreated` hears a new chat's conversation id as soon as `chat_new` is applied.
@@ -786,7 +792,7 @@ final class ChatSendCoordinator {
         switch echo {
         case let .applied(result):
             forget(record)
-            appliedKeys[clientKey] = Self.ownerMessage(result)
+            noteApplied(clientKey, conversation: conversation, result: result)
             // A turn that took no staged files (a question card's answer) leaves the composer's pills alone.
             // Only its own files go: a pill added while it was on its way stays (#3015).
             if !request.attachments.isEmpty, !request.queued { drafts.removeSent(request.attachments, conversation: conversation) }
@@ -881,7 +887,7 @@ final class ChatSendCoordinator {
     func receiveApplied(_ action: ActionRequestPayload) {
         if let index = recovered.firstIndex(where: { $0.turnActionID == action.id }) {
             let record = recovered.remove(at: index)
-            appliedKeys[record.clientKey] = Self.ownerMessage(action.result)
+            noteApplied(record.clientKey, conversation: record.conversationID, result: action.result)
             drafts.removeDelivered(record.files, conversation: record.conversationID)
             forget(record)
             pending[record.conversationID] = nil

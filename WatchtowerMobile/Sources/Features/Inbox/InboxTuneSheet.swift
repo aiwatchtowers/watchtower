@@ -335,7 +335,7 @@ struct TuneChatPane<Header: View>: View {
 
     private var draftFiles: ChatComposerShellFiles? {
         guard let id = session.conversation.conversationID else { return nil }
-        return ChatConversationView.draftFiles(files, center: chats, conversation: id)
+        return ChatConversationView.draftFiles(files, waiting: session.waitingFiles, center: chats, conversation: id)
     }
 
     private func stage(_ data: Data, _ name: String) -> Bool {
