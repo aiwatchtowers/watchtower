@@ -232,10 +232,10 @@ package enum WatchmanGoalQueries {
                           WHERE m.to_session_id = h.session AND m.goal_armed = 1 AND m.goal_target_id = h.goal)
               OR EXISTS (SELECT 1 FROM watchman_items i
                          WHERE i.session_id = h.session AND NOT (i.kind = 'guard' AND i.guard_key = '')
-                           AND (i.target_id IS NULL OR i.target_id IN (SELECT id FROM tree WHERE goal = h.goal)))
+                           AND (i.target_id IS NULL OR (h.goal, i.target_id) IN (SELECT goal, id FROM tree)))
               OR EXISTS (SELECT 1 FROM watchman_starts st
                          WHERE st.session_id = h.session AND st.ok = 1
-                           AND st.target_id IN (SELECT id FROM tree WHERE goal = h.goal))
+                           AND (h.goal, st.target_id) IN (SELECT goal, id FROM tree))
             """, arguments: StatementArguments(sessions)))
     }
 
