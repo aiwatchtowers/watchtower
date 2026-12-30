@@ -354,8 +354,8 @@ Both are idempotent and check the caller themselves: a socket caller must be the
 - **iPhone session mode** (#2732 Task 10; wire in [go-hub.md](go-hub.md) "Watchman from the phone"). Kit
   `WatchmanSession` decodes the `watchman_session-<session>` record; `WatchmanSessionViewModel` (one per session,
   `WatchmanSessionCenter` on the phone) and `WatchmanGoalForm` hold the screen. `SessionScreen` replaces the bare
-  workchat everywhere a session opens: the **Watchman chat** (`WatchmanChatView`: a status card over the target's
-  `watchman_goal` chat on the Tune path, composer "Message Watchman…") while the session is armed with a goal, else
+  workchat everywhere a session opens: the Watchman screen (the goal card, **Chat with Watchman** to the target's
+  `watchman_goal` chat on the Tune path, composer "Message Watchman…"; "The goal chat on the iPhone" below) while the session is armed with a goal, else
   the workchat. The workchat's **⋯** gets **Hand to Watchman** while the session is not armed. While armed, the Watchman
   chat's **⋯** (without a goal, the workchat toolbar's shield) opens **Progress**, **Goal and criteria…**, **Instruction…** (only with a goal), **Journal for this session** (the record's
   `journal`: today's finished items this session raised itself, merges left out, 50 per session —
@@ -553,7 +553,7 @@ A goal's first check-in is its start turn: it learns from the session what done 
 
 | Writer | Path | Lock | Who wins |
 |---|---|---|---|
-| Owner turn (Mac, phone) | `ai query --compose watchman_goal` (hub `tune_runner`) | turn lock | the owner: a check-in that finds the lock gets `conversation_busy` and retries in 5 min; an owner turn sent during a check-in gets `conversation_busy` |
+| Owner turn (Mac, phone) | `ai query --compose watchman_goal` (hub `tune_runner`) | turn lock | the owner: a check-in that finds the lock gets `conversation_busy` and retries in 5 min; an owner turn sent during a check-in gets `conversation_busy` on the Mac, and from the iPhone is stored and runs next ("The goal chat on the iPhone" below) |
 | Check-in turn | daemon, same CLI with `--checkin` | turn lock | as above |
 | Check-in ask rewrite | runner, one transaction: ask insert + UPDATE of its own reply | the lease | only after the turn ended; a lost lease, hand-over or reached goal files nothing |
 | Owner Retry/Regenerate of a check-in reply | `ai query ... --regenerate` | turn lock | leaf only; off the leaf is refused |
@@ -657,7 +657,7 @@ The goal's chat takes images, PDFs and text files the main chat's way, with no p
 
 ## The goal chat's model (#3014)
 
-A goal chat keeps its own model pick (`chat_conversations.provider`/`model`; NULL = Auto), written by `chat.new` routing, `chat.set_model` and the hub's `tune_turn` routing; the last write wins. The Mac always mounts `--tools chat` for `watchman_goal` and never passes `--provider`/`--model`; the child decides. The compose child reads the pick once under the turn lock, before the prompt is built (`applyModelPick`): a pick pins the turn (no fallback), a provider no longer offered (`chatstore.OffersPick`, policy included) runs Auto with the columns kept, a failed read fails the turn before anything is written, and a provider with no tool child makes the turn draft-only.
+A goal chat keeps its own model pick (`chat_conversations.provider`/`model`; NULL = Auto), written by `chat.new` routing, `chat.set_model` and the hub's `tune_turn` routing; the last write wins. The Mac always mounts `--tools chat` for `watchman_goal` and never passes `--provider`/`--model`; the child decides. The compose child reads the pick once under the turn lock, before the prompt is built (`applyModelPick`; a turn of a waiting phone message reads it from its `chat_taken_turns` row): a pick pins the turn (no fallback), a provider no longer offered (`chatstore.OffersPick`, policy included) runs Auto with the columns kept, a failed read fails the turn before anything is written, and a provider with no tool child makes the turn draft-only.
 
 ## The goal chat is a tree (#3014)
 
@@ -680,6 +680,31 @@ The console (the Watchman tab, its chat and tools, Now, the feed, the phone segm
 - **The goal it reads is the one the Mac and the phone show.** The brief's session line and `hand_over` take a session's goal from `watchmangoal.ShownGoalTarget`, the Go copy of `shownGoalTarget` in `WatchmanGoalQueries.swift`: under an armed target, handed over itself or covered through its parent (`db.WatchmanSessionRowCovers`, `WatchmanArmingQueries.rowCovers`), or when that goal is reached (its card stays shown after the reach deletes the arming), the nearest goal from the session's target up. A `hand_over` that names no goal for a session covered that way stores a copy of that goal on the session's own target; a reached ancestor goal is never copied (nor its revision).
 - **An armed session is not asked for review choices** (checkpoints C7): `hand_over` checks who merges and who approves only when it arms a session that is not armed yet, its own row or through a target.
 - **A goal change on an armed session goes through `set_goal`, never `hand_over`**: `hand_over` arms, so it would hand back a session the owner took back meanwhile.
+
+## The goal chat on the iPhone: its own screen, and a message that waits (CHAT-01, ask #3450)
+
+Spec `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` Part 6. The iPhone's Watchman goal chat only; the Mac's chat and the Inbox Tune chat keep their behaviour.
+
+- **Its own screen.** The session screen keeps the goal card (`WatchmanStatusPanel`), has the row **Chat with Watchman** and shows **Latest in the journal** (`WatchmanSessionOverview`). The chat (`WatchmanChatScreen` around `WatchmanChatView`) is pushed by the row, under a one-line goal header (a tap opens the goal sheet), with the same ⋯ menu and model pick. It starts when its screen opens. Details and **In chat** are pushed over it. **Jump to latest** is a round button in its own 44 pt strip under the feed (`jumpButtonInStrip`, off elsewhere). A Take back of the session closes the chat when nothing lies over it; the draft is kept.
+- **The field after a send.** The model keeps the draft until `applied` (CHAT-01); the field hides the part on its way (`hidesSentDraft`), so it is empty at once and text typed meanwhile stays. A refusal puts the sent text back ahead of the typed one, once, with the Mac's reason or "Couldn't send that. Try again.". Files sent with a text are hidden with it. Files sent without a text stay in the tray, cannot be removed, and Send is held until the answer. A reopened chat or a relaunch shows the bubble once.
+- **The Mac takes a message while a turn runs.** A text `tune_turn` of mode `send` is stored in `chat_taken_turns` (migration 00288) and answered `applied` with `owner_message_id` 0; a send with files is stored only when the chat is not free (a waiting message, the turn lock held, or `Tune.Start` answers busy or full), after a check that the files are there, and on a free chat starts as before. Edit, Regenerate and the Inbox Tune chat are refused with `conversation_busy` as before. At most five wait, and their texts share 400,000 bytes of the record; a refusal ("Five messages wait for Watchman already. Send this one later.") still stores the model pick. The full-queue check comes before the file check.
+- **The drain** (`DrainTakenTurns`: on a store, a child's end, the hub's start and its 5 s tick) starts the oldest waiting message of a free chat with the stored turn id. The child deletes the row in the transaction that writes the owner row (`writeOwnerRowTx`); a row that is gone or has an `error` writes nothing. Three failed starts set "couldn't start": a silent failure, a `Start` error, a start that timed out and left nothing, an unreadable pick or hand-over; busy, full, stopping or a turn already running are not counted. Any other error the turn reports before it starts (`branch_moved` among them; a gone or unusable file has its own reason) returns the message at once, except that `conversation_busy` leaves it waiting, a `turn_exists` whose row could not be found or deleted rests the chat until the next tick (normally the row is deleted as already in the chat, and the next pass runs at once), and `taken_gone` and `hand_over_ended` go to another drain pass. Of `Start` errors, `ErrTuneUnlinked` deletes the phone's messages and `ErrTuneNotAllowed` returns this one at once. A check-in yields, as `conversation_busy`, to a message taken in the last 30 minutes.
+- **Model and age.** A waiting message runs on the pick it was sent with (its row), so a later pick applies from its own message on. A provider no longer offered runs on Auto and sets `orchestrator_turns.pick_dropped`; a pick that cannot be read is a failed start. A message held up to 30 minutes does not age under the 10-minute rule; after that its turn may only read.
+- **Take back and Stop.** **Take back** sends `tune_cancel {conversation_id, turn_id, waiting: true}`; only the sending phone, only while it waits (`already: true` once it is in the chat; a repeat is safe). Stop on a message still being prepared is a plain `tune_cancel` (it removes the row and stops the child) followed by the `waiting: true` one, and only `already: false` to the second returns the text. The phone keeps the text durably before it asks, else it refuses and asks nothing.
+- **When a message cannot run.** The end of the hand-over ("goal reached", "taken back"), a gone or unusable file, three failed starts, a turn error that returns it at once (above) or a revoked chat grant write `error` on the row. The sending phone puts the text ahead of what is typed, once, under "Watchman couldn't start this message." (with the reason when it is one it knows, and "Attach the files again." for a message with files), then deletes the row. With the chat closed, the session screen says "Watchman did not get your waiting message. Its text is kept in his chat.".
+- **The record** (`tune_feed`): `taken` (`[{turn_id, text, created_at, started_by, error}]`, oldest first, `[]` when none, absent on Inbox Tune), `checking` (a check-in holds the chat), and on the owner's messages `read_only` and `pick_dropped`. A full record drops old messages, then the oldest failed rows, never a waiting one. A `tune_turn` gets a `received` echo before its answer, and the phone says **Received**.
+- **The phone's words.** Under a waiting message **Received** and, on the phone that sent it, **Take back**; under the oldest one "Watchman is finishing a check. It answers you next."; "This message waited too long, so Watchman only read it. Send it again if it still counts."; "The model you picked is not available now. Watchman answered with Auto.". A files-only bubble says **Files**. An older Mac (no `received` echo, no `taken`) makes the phone queue as before. The phone keeps its own side in the `chat_taken` and `chat_watchman` tables of `ChatOfflineCopy`.
+- **Failures.** Mac closed: nothing runs; after the start the drain runs the messages, or returns them when the hand-over ended. Hub dies half-way: the writes are single transactions and the next pass repeats them; closed after the store but before the answer, the resend finds the row. A write error: the message waits and the child refuses it. Phone killed after `applied`: the Mac has the message. Phone killed during a Take back: it asks again. Another phone sees the waiting message without **Take back** (`not_permitted`).
+
+### Writers of a waiting message
+
+| Data | Writers | Who wins |
+|---|---|---|
+| `chat_taken_turns` | `tune_turn` insert (`chatstore.TakeTurn`); the turn's child (delete with the owner row); the drain (attempts, `error`, deletes of failed rows over ten and of unlinked phones); hub unlink; `tune_cancel`; a chat delete (cascade). A check-in only reads | the first commit: end of hand-over or Take back against a start, so a message is in the chat or waiting, never both; the text comes back once either way |
+| The chat's model pick | `chat.set_model`, an immediate send, `TakeTurn` | the last write; a waiting message has its own copy |
+| The phone's draft | the composer, the send coordinator, `ChatTakenMessages`, `InboxTuneSession` (`adopted`, `draftChanged`) | a returned text goes ahead of the typed one, never while a send of the chat is unsettled |
+
+Tests: `TestTuneTurn_*`, `TestTakenDrain_*`, `TestTuneCancel_*` (`internal/hub/actions/handlers`), `TestQueryCompose_Taken*` and `TestQueryCompose_Checkin*` (`cmd`), `WatchmanSendTests`, `WatchmanChatScreenTests`, ChatUI `ChatFeedJumpStripTests`.
 
 ## The session's Watchman view on the Mac (#2732, Task 8)
 
@@ -890,6 +915,16 @@ The layers catch what lands at a ref, at GitHub, in a tool call the guard can re
 
 ## v1 limits
 
+- iPhone goal chat (ask #3450):
+  - Files of a message sent while the chat was busy do not come back with its text; attach them again. The Mac's record does not say that a message had files, so after a reinstall the text returns without that line.
+  - The Mac's chat shows no waiting message until it runs, and no line about a model that was not available.
+  - An older phone app does not see a waiting message after a relaunch and does not get a late failure back; the row shows after the update.
+  - After the session is taken back the phone shows the workchat: a returned text is seen after a new hand-over. The session screen has no returned line for a chat this phone never opened.
+  - A message with files that meets a free chat is not stored, so the end of the hand-over does not reach it.
+  - A failed row of a phone never opened again stays until ten newer ones push it out, the phone is unlinked or the chat is deleted, so its text can be lost.
+  - A returned text the owner has edited is kept in memory only; if he cuts it out, leaves other words and never sends, it comes back after a relaunch.
+  - A send lost twice after the chat screen closed comes back without a notice; an app killed between a lost try and its resend has the text in the field and no bubble.
+  - A message the record never named whose row has paged out keeps its bubble until Take back; the same words sent twice may match one row.
 - A decision recorded from the goal's chat shows in the "You: …" timeline row and on its card in the model's wording; the owner's own words are the stored quote (`owner_quote`, [session-decisions.md](session-decisions.md)).
 - The sleep window treats the night's 20:00 and 12:00 edges as actions and needs only 7 active days of 28, so it is biased toward the edges for a sparse owner.
 - Agent commits are recognised by a `Co-Authored-By` trailer only (Claude's and Codex's by name, another harness's by the exact address its module states, `harness.CommitCoAuthor`); an agent that omits it makes its commit look like the owner's, and a merge an agent made may be counted as the owner's.

@@ -64,11 +64,11 @@ The phone's Tune is the Mac panel's chat ([tuning-chat.md](tuning-chat.md)), rea
 
 ## Watchman chat (2026-12-10, #2732 Task 10)
 
-A session Watchman has with a goal opens as the target's Watchman chat ([watchman.md](watchman.md) "Mac and iPhone"),
-on the Tune path above: `TuneChatClient` starts it with `watchman_chat_start` (entity `terminal_session-<id>`, the
+A session Watchman has with a goal shows the goal card and a **Chat with Watchman** row; the row opens the target's
+Watchman chat ([watchman.md](watchman.md) "The goal chat on the iPhone"), on the Tune path above: `TuneChatClient` starts it with `watchman_chat_start` (entity `terminal_session-<id>`, the
 session's `target_id`; grant `chat`) instead of `tune_start`, and from there `tune_turn` / `tune_feed`. `ChatSender`
 now carries the action's entity (`ChatsCenter.watchmanChat(sessionID:targetID:deviceID:)`). The sheet's body became
-`TuneChatPane`, a pane with an optional header: the Inbox's Tune sheet passes none, the Watchman chat its status card.
+`TuneChatPane`, a pane with an optional header: the Inbox's Tune sheet passes none, the Watchman chat a one-line goal header.
 Composer "Message Watchman…". Tests: `WatchmanSessionScreenTests` (start params, no `tune_start`), `InboxTuneSheetTests`.
 
 ## Watchman chat like the work chat (2026-12-15, #3014)
