@@ -84,9 +84,7 @@ func (w *world) armedSubtree(t *testing.T, limit string, titles ...string) (ids,
 		id := w.session(t, title, "waiting", 0)
 		w.bind(t, id, w.target(t, root))
 		ids = append(ids, id)
-	}
-	for i, id := range ids {
-		msgs = append(msgs, w.queue(t, sessionmsg.KindMessage, from, id, titles[i]))
+		msgs = append(msgs, w.queue(t, sessionmsg.KindMessage, from, id, title))
 	}
 	return ids, msgs
 }
