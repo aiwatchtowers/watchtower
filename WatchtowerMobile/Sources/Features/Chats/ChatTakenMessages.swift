@@ -75,8 +75,9 @@ final class ChatTakenMessages {
     @ObservationIgnored private var refusalLines: [Int64: (turnID: String, text: String)] = [:]
     @ObservationIgnored private var unsaved: Set<String> = []
     @ObservationIgnored private var isStepping = false
-    /// The chat of each session, for the session screen (which starts no chat).
-    @ObservationIgnored private var chats: [Int64: Int64] = [:]
+    /// The chat of each session, for the session screen (which starts no chat). Observed: a screen drawn before its chat
+    /// was known reads nothing else here (`returnedLine`), so only this change redraws it.
+    private var chats: [Int64: Int64] = [:]
     @ObservationIgnored private let copy: ChatOfflineCopy
     /// False on an in-memory copy standing in for a file that did not open: then the Mac's failed row is the only
     /// lasting copy of the text, and the phone leaves it there.
