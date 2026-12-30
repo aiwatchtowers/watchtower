@@ -39,6 +39,7 @@ var localAnswers = map[string]localAnswer{
 	"catchup feedback":       {shown: "the Catch-Up screen's error"},
 	"catchup run":            {shown: "the failed run"},
 	"digest generate":        {shown: "the terminal: no button starts it"},
+	"inbox setup draft":      {shown: "the reason under the setup's field"},
 	"ideas mine":             {shown: "the ideas page's error"},
 	"meeting-prep":           {shown: "the prep block's error, the recap sheet's error, the recording page"},
 	"memory consolidate":     {shown: "the terminal: no button starts it"},
@@ -305,6 +306,7 @@ var localWaitCases = []localWaitCase{
 		w.ideaTopic(t)
 		return []string{"--from", time.Now().AddDate(0, 0, -2).Format(time.DateOnly)}
 	}},
+	{command: "inbox setup draft", stdin: `{"words": "anything from Anna"}`, prepare: args("--json")},
 	{command: "meeting-prep", prepare: func(t *testing.T, w *waitCLI) []string {
 		seedRecapEvent(t, w.d, "evt")
 		return []string{"evt"}

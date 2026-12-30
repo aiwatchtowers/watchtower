@@ -199,6 +199,10 @@ var callPaths = []proofPath{
 		e.cli(t, "people", "generate")
 	}, tags: []string{"people.reduce"}, shows: []string{"slack/person"}},
 	{name: "profile style-sample", run: command("profile", "style-sample"), tags: []string{"inbox.style_sample"}, shows: []string{"slack/message"}},
+	{name: "inbox setup draft", run: func(t *testing.T, e *proofEnv) {
+		namesToSetUp(t, e)
+		e.cliStdin(t, `{"words": "Anything from Bob"}`, "inbox", "setup", "draft", "--json")
+	}, tags: []string{"inbox.setup"}, shows: []string{"email/sender", "slack/writer"}},
 	{name: "memory consolidate", run: command("memory", "consolidate"),
 		tags:  []string{"memory.extract_episodes", "memory.extract_email_episodes"},
 		shows: []string{"email/body", "email/subject", "slack/message"}},
@@ -293,6 +297,17 @@ func twoPeopleTalk(t *testing.T, e *proofEnv, base time.Time) {
 		require.NoError(t, e.d.UpsertMessage(db.Message{ChannelID: "C1", UserID: []string{"1:U001", "1:U002"}[i%2],
 			Text: "please review <@U001> <@U002> " + mark("slack", "person"), TS: fmt.Sprintf("%d.000100", base.Unix()+int64(i))}))
 	}
+}
+
+// namesToSetUp marks the names of two people who wrote to the owner: names are
+// all the Inbox setup sends.
+func namesToSetUp(t *testing.T, e *proofEnv) {
+	t.Helper()
+	e.exec(t, `UPDATE slack_accounts SET current_user_id = '1:U001'`)
+	require.NoError(t, e.d.UpsertUser(db.User{ID: "1:U002", Name: "bob", RealName: "Bob " + mark("slack", "writer")}))
+	require.NoError(t, e.d.UpsertChannel(db.Channel{ID: "1:D002", Name: "bob", Type: "dm"}))
+	require.NoError(t, e.d.UpsertMessage(db.Message{ChannelID: "1:D002", UserID: "1:U002", Text: "hello", TS: fmt.Sprintf("%d.000400", time.Now().Add(-3*time.Hour).Unix())}))
+	e.exec(t, `UPDATE gmail_messages SET from_name = ?, to_json = '["alice@example.com"]'`, "Bob "+mark("email", "sender"))
 }
 
 // secondChannel adds a channel with a few messages, so a pass has two to read.
