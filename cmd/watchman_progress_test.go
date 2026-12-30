@@ -349,8 +349,8 @@ func TestSessionActivity(t *testing.T) {
 			feedToolUse("a3", "toolu_c", "Read", map[string]any{"file_path": "plan.md"})},
 			watchmangoal.Activity{Text: "plan.md", Tool: "Read", Detail: "plan.md", Since: since, CallID: "toolu_c", Known: true}},
 		"completed call": {[]string{call, feedToolResult("toolu_b")},
-			watchmangoal.Activity{Text: "last: make lint", Tool: "Bash", Last: true, Known: true}},
-		"no call yet": {nil, watchmangoal.Activity{Text: "thinking", Tool: "thinking", Known: true}},
+			watchmangoal.Activity{Text: "last: make lint", Tool: "Bash", Last: true, TurnAt: since.Add(3 * time.Second), Known: true}},
+		"no call yet": {nil, watchmangoal.Activity{Text: "thinking", Tool: "thinking", TurnAt: since.Add(-9 * time.Second), Known: true}},
 		"ended turn":  {[]string{call, feedToolResult("toolu_b"), feedTurnEnd()}, watchmangoal.Activity{Known: true}},
 	} {
 		t.Run(name, func(t *testing.T) {

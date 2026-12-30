@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/sessionstate"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -89,11 +90,18 @@ func activityOf(ctx context.Context, deps ToolDeps, id int64, run askanswer.Live
 	return deps.Activity(ctx, id).OfRun(run.StartedAt)
 }
 
+// turnSignFor is how long after its last sign a turn without an open call
+// counts as running, whatever the hook state says: as long as a stop must last
+// before the stall watch acts on it.
+const turnSignFor = watchmanact.StallAfter
+
 // notWorking refuses a check-in's restart of a session that works: a tool call
 // is open or its turn runs. A parked stall does not allow it: its row outlives
 // the stall, so a session that works again still has one. An activity that
 // cannot be read leaves the session's own state to say it. The owner's turn is
-// not limited. The answer is of this moment: a call that ends right after it
+// not limited. The hook state may lag at "waiting" behind a turn that runs and
+// has no call open; the agent's log tells of it, for turnSignFor after its last
+// sign: a turn that hangs longer does not hold the restart. The answer is of this moment: a call that ends right after it
 // costs one refusal, and the next check-in decides again.
 func notWorking(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64) error {
 	if !b.Unattended {
@@ -104,7 +112,8 @@ func notWorking(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, i
 		return err
 	}
 	now := deps.now()
-	if a := activityOf(ctx, deps, id, run); !a.Since.IsZero() {
+	a := activityOf(ctx, deps, id, run)
+	if !a.Since.IsZero() {
 		what := watchmangoal.CallLabel(a)
 		if took := watchmangoal.CallDuration(watchmangoal.CallMinutes(a, now)); took != "" {
 			what += ", " + took
@@ -115,7 +124,8 @@ func notWorking(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, i
 	if !fresh {
 		return fmt.Errorf("whether #%d is working could not be read; nothing was stopped", id)
 	}
-	if sessionstate.IsWorking(state) {
+	turnRuns := !a.TurnAt.IsZero() && now.Sub(a.TurnAt) < turnSignFor
+	if turnRuns || sessionstate.IsWorking(state) {
 		return &tools.ValidationError{Msg: fmt.Sprintf("#%d is working, not stalled", id)}
 	}
 	return nil

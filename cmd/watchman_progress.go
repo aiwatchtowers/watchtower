@@ -91,7 +91,8 @@ func runWatchmanProgress(cmd *cobra.Command, _ []string) error {
 // sessionActivity reads what a session's agent does at the moment in its
 // current conversation: the open tool call; in a turn without one, the last
 // completed call, else "thinking"; nothing once the turn ended. Since is the
-// open call's start in the transcript. It is a hint,
+// open call's start in the transcript, TurnAt the running turn's last record
+// without one. It is a hint,
 // never a failure: empty when it cannot be read, and the class of an error
 // other than "not found" goes to errOut, never its text (FILES-01).
 func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFunc {
@@ -107,6 +108,10 @@ func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFun
 		// is open.
 		known := !live.TurnAt.IsZero() || live.LastCompleted() != nil
 		summary := func(a *sessionfeed.LiveAction) string { return cmp.Or(strings.TrimSpace(a.Summary), a.Tool) }
+		turnAt := live.TurnAt
+		if live.Latest != nil && live.Latest.CompletedAt.After(turnAt) {
+			turnAt = live.Latest.CompletedAt
+		}
 		switch {
 		case !live.TurnActive:
 			return watchmangoal.Activity{Known: known}
@@ -114,10 +119,10 @@ func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFun
 			return watchmangoal.Activity{Text: summary(live.Current), Tool: live.Current.Tool, Detail: live.Current.Detail,
 				Since: live.Current.StartedAt, CallID: live.Current.ID, Others: otherCalls(live), Known: true}
 		case live.Latest != nil:
-			return watchmangoal.Activity{Text: "last: " + summary(live.Latest), Tool: live.Latest.Tool, Last: true, Known: true}
+			return watchmangoal.Activity{Text: "last: " + summary(live.Latest), Tool: live.Latest.Tool, Last: true, TurnAt: turnAt, Known: true}
 		}
 		// As the tool too: a prompt and the phone never get Text.
-		return watchmangoal.Activity{Text: "thinking", Tool: "thinking", Known: known}
+		return watchmangoal.Activity{Text: "thinking", Tool: "thinking", TurnAt: turnAt, Known: known}
 	}
 }
 

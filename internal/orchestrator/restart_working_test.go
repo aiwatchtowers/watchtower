@@ -102,6 +102,37 @@ func TestCheckin_RestartRefusedWhileTheSessionWorks(t *testing.T) {
 	})
 }
 
+// TestCheckin_RestartWhileTheTurnRuns: the agent thinks between two calls and
+// its hook state still says it waits: its log's running turn keeps the session,
+// but not one that gave no sign for long, and not one of an earlier run.
+func TestCheckin_RestartWhileTheTurnRuns(t *testing.T) {
+	for name, tc := range map[string]struct {
+		turnAt, runAt time.Duration // before workNow
+		refused       bool
+	}{
+		"a call just ended":           {20 * time.Second, time.Hour, true},
+		"no sign for long":            {watchmanact.StallAfter, time.Hour, false},
+		"a turn an earlier run began": {20 * time.Second, 10 * time.Second, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			fx.calls(watchmangoal.Activity{Known: true, Text: "last: make lint", Tool: "Bash", Last: true, TurnAt: workNow.Add(-tc.turnAt)})
+			fx.fake.runs[fx.in] = askanswer.LiveRun{SessionID: fx.in, Run: 1, Agent: "claude", StartedAt: workNow.Add(-tc.runAt)}
+			exec(t, fx.d, `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ? WHERE id = ?`,
+				db.AgentStateStamp(workNow.Add(-5*time.Second)), fx.in)
+			if tc.refused {
+				fx.refused(t, "restart_session", map[string]any{"session_id": fx.in}, fmt.Sprintf("#%d is working, not stalled", fx.in))
+				assert.Empty(t, fx.fake.stops)
+				assert.Empty(t, fx.fake.startIns)
+				return
+			}
+			rc, err := fx.propose(context.Background(), "restart_session", map[string]any{"session_id": fx.in})
+			appliedOn(t, rc, err, name)
+			assert.Len(t, fx.fake.startIns, 1)
+		})
+	}
+}
+
 // TestCheckin_RestartUnreadableActivity: with no readable activity the
 // session's own state decides: a running turn is refused, an idle one acts.
 func TestCheckin_RestartUnreadableActivity(t *testing.T) {
