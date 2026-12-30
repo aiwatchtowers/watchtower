@@ -109,8 +109,9 @@ func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFun
 		known := !live.TurnAt.IsZero() || live.LastCompleted() != nil
 		summary := func(a *sessionfeed.LiveAction) string { return cmp.Or(strings.TrimSpace(a.Summary), a.Tool) }
 		turnAt := live.TurnAt
-		if live.Latest != nil && live.Latest.CompletedAt.After(turnAt) {
-			turnAt = live.Latest.CompletedAt
+		// Not Latest: Copilot's log ends the turn after every model step.
+		if last := live.LastCompleted(); last != nil && last.CompletedAt.After(turnAt) {
+			turnAt = last.CompletedAt
 		}
 		switch {
 		case !live.TurnActive:

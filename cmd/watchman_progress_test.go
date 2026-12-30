@@ -16,6 +16,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -358,6 +359,32 @@ func TestSessionActivity(t *testing.T) {
 			assert.Equal(t, tc.want, read(t.Context(), fx.session))
 		})
 	}
+}
+
+// Copilot ends its turn after every model step, so the last call's end stays the
+// sign of life of a next step that has no call yet.
+func TestSessionActivity_CopilotStepAfterACall(t *testing.T) {
+	const conv = "00000000-0000-4000-8000-000000000200"
+	fx := newSessionFeedFx(t, conv)
+	_, err := fx.database.Exec(`UPDATE terminal_sessions SET kind = 'copilot' WHERE id = ?`, fx.session)
+	require.NoError(t, err)
+	home := t.TempDir()
+	t.Setenv("COPILOT_HOME", home)
+	t.Setenv(tools.TerminalSessionEnv, "")
+	line := func(kind, at, data string) string {
+		return fmt.Sprintf(`{"type":%q,"timestamp":"2026-10-01T%sZ","data":%s}`+"\n", kind, at, data)
+	}
+	dir := filepath.Join(home, "session-state", conv)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(
+		line("user.message", "10:00:00", `{"content":"go"}`)+
+			line("assistant.turn_start", "10:00:01", `{}`)+
+			line("tool.execution_start", "10:00:02", `{"toolCallId":"t1","toolName":"bash","arguments":{"command":"make lint"}}`)+
+			line("tool.execution_complete", "10:20:00", `{"toolCallId":"t1"}`)+
+			line("assistant.turn_end", "10:20:01", `{}`)+
+			line("assistant.turn_start", "10:20:02", `{}`)), 0o600))
+	assert.Equal(t, watchmangoal.Activity{Text: "thinking", Tool: "thinking", TurnAt: time.Date(2026, 10, 1, 10, 20, 0, 0, time.UTC), Known: true},
+		sessionActivity(fx.database, t.Output())(t.Context(), fx.session))
 }
 
 // What `watchman progress` prints of a task's now once its call completed:
