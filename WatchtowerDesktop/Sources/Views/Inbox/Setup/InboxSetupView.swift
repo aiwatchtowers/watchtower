@@ -33,7 +33,7 @@ struct InboxSetupView: View {
             }
             if model.screen == .check {
                 // It scrolls its own list.
-                underTheLine { InboxSetupCheckView(model: model, onSaved: onSaved) }
+                underTheLine { InboxSetupCheckView(model: model, place: place, onSaved: onSaved) }
                     .frame(maxHeight: .infinity, alignment: .top)
             } else {
                 ScrollView { underTheLine { screen } }
@@ -42,7 +42,20 @@ struct InboxSetupView: View {
         // The app is ending and the last words are on their way out: what is
         // typed now would be lost.
         .disabled(model.isStopped)
+        .onChange(of: showsNews, initial: true) { _, shows in
+            if shows { model.sawNews(in: place) }
+        }
         .accessibilityIdentifier("inbox.setup")
+    }
+
+    /// A line of the last save is drawn, and was not before.
+    private var showsNews: Bool {
+        guard model.hasNews else { return false }
+        return switch model.screen {
+        case .check: true
+        case .words: notes.contains { $0 == model.saveError || $0 == model.changedLine }
+        case .loading, .unreadable, .damaged, .drafting: false
+        }
     }
 
     private var approvalsLine: String? { InboxSetupLine.approvals(approvals) }
@@ -178,7 +191,8 @@ struct InboxSetupView: View {
                 }
                 .buttonStyle(.kitSecondary)
             }
-            if place == .first {
+            // Skipping touches no rules, so not over those made elsewhere.
+            if place == .first, !model.isDone {
                 Button(model.skipTitle) {
                     ComposedText.commit()
                     Task { await model.skip(onSaved: onSaved) }

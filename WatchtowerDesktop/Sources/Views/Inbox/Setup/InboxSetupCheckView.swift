@@ -8,6 +8,7 @@ import WatchtowerInterface
 /// scrolls between the title and the buttons.
 struct InboxSetupCheckView: View {
     let model: InboxSetupViewModel
+    let place: InboxSetupViewModel.Place
     var onSaved: () -> Void = {}
 
     static let whatRulesDo = "On top comes first. Folded is kept under one line, without notifications. "
@@ -91,7 +92,7 @@ struct InboxSetupCheckView: View {
 
     private func looksRight() {
         ComposedText.commit()
-        Task { await model.looksRight(onSaved: onSaved) }
+        Task { await model.looksRight(in: place, onSaved: onSaved) }
     }
 }
 

@@ -204,6 +204,84 @@ final class InboxSetupViewTests: XCTestCase {
         XCTAssertTrue(try texts(tab(strip, late.model, showsSetup: true)).contains(Self.changed))
     }
 
+    /// Tune says it itself: the tab stays the usual Inbox around it.
+    func testARefusedSaveInTuneStaysInTune() async throws {
+        let app = AppState.isolated()
+        let sample = Sample(state: "rules", rules: [Sample.colleague.saved("k1")])
+        app.inboxSetup.attach(sample.model)
+        app.openInboxByItself()
+        let vm = try await strip(feed("rules"))
+        await sample.model.openEdit()
+        sample.changeElsewhere(rules: [Sample.tickets.saved("k2")])
+        let gate = HeldGate()
+        sample.tower.getGate = gate
+        let tune = InboxSetupView(model: sample.model, place: .tune)
+        try tune.inspect().find(button: "Looks Right").tap()
+        try await wait { gate.isHolding }
+        XCTAssertFalse(app.inboxSetup.showsSetup(vm.towerFeed), "while it is read again")
+        gate.release()
+        try await wait { sample.model.changedLine != nil }
+        XCTAssertFalse(app.inboxSetup.showsSetup(vm.towerFeed))
+        let shown = try texts(tune)
+        XCTAssertTrue(shown.contains(Self.changed))
+        XCTAssertTrue(shown.contains(Sample.tickets.label), "the current list")
+    }
+
+    func testLeavingDuringTheReadAfterARefusalKeepsTheNews() async throws {
+        let (app, vm, sample) = try await opened(on: .check)
+        sample.changeElsewhere(rules: [Sample.tickets.saved("k1")])
+        let gate = HeldGate()
+        sample.tower.getGate = gate
+        let press = Task { await sample.model.looksRight() }
+        try await wait { gate.isHolding }
+        app.selectedDestination = .targets
+        gate.release()
+        let saved = await press.value
+        XCTAssertFalse(saved)
+        vm.receiveTowerFeed(try feed("rules"))
+        app.pickedDestination = .inbox
+        XCTAssertTrue(app.inboxSetup.showsSetup(vm.towerFeed))
+        XCTAssertTrue(try texts(tab(vm, sample.model, showsSetup: true)).contains(Self.changed))
+    }
+
+    /// Skipping would leave the rules made elsewhere in force.
+    func testNoSkipOnceTheInboxIsSetUp() async throws {
+        let sample = try await Sample.on(.checkChanged)
+        sample.model.editWords()
+        let shown = try texts(InboxSetupView(model: sample.model, place: .first))
+        XCTAssertTrue(shown.contains("Set Up Inbox"))
+        XCTAssertFalse(shown.contains("Just show what waits for me"))
+    }
+
+    /// Only a line that is on the screen counts as told.
+    func testALineIsToldOnceItIsOnTheScreen() async throws {
+        for screen in [Sample.Screen.checkChanged, .checkSaveFailed, .wordsChanged, .skipFailed] {
+            let model = try await Sample.on(screen).model
+            XCTAssertTrue(model.hasNews, "\(screen)")
+            let window = host(InboxSetupView(model: model, place: .first))
+            defer { window.close() }
+            try await wait {
+                window.contentView?.layoutSubtreeIfNeeded()
+                return !model.hasNews
+            }
+        }
+        let sample = try await Sample.on(.check)
+        sample.changeElsewhere(rules: [Sample.tickets.saved("k1")])
+        sample.tower.getError = TowerWriteError(Sample.down)
+        await sample.model.looksRight()
+        let window = host(InboxSetupView(model: sample.model, place: .first))
+        defer { window.close() }
+        for _ in 0..<500 { await Task.yield() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(sample.model.hasNews, "the screen says only that the setup can't be read")
+        sample.tower.getError = nil
+        await sample.model.load()
+        try await wait {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return !sample.model.hasNews
+        }
+    }
+
     func testNotSetUpLineOnlyWhileNew() async throws {
         for (state, isShown) in [("new", true), ("rules", false), ("skipped", false)] {
             var presses = 0
@@ -325,7 +403,7 @@ final class InboxSetupViewTests: XCTestCase {
             (.checkWordsChanged, "Your words changed after this list was made. Edit My Words and Set Up Inbox to use them.", check),
             (.checkSaveFailed, Sample.down, ["Try Again", "Edit My Words"]),
             (.skipFailed, "Couldn't save: \(Sample.down)", first),
-            (.wordsChanged, "The rules changed meanwhile. Look again.", first),
+            (.wordsChanged, "The rules changed meanwhile. Look again.", ["Set Up Inbox"]),
             (.unreadable, "Watchtower sent an answer this app can't read.", ["Try Again"]),
             (.damaged, "Your unsaved words are damaged and can't be shown.", ["Start Over"]),
             (.unsaved, "Not saved yet: \(Sample.down)", first)

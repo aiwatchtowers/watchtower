@@ -1004,6 +1004,62 @@ final class InboxSetupViewModelTests: XCTestCase {
         XCTAssertEqual(rig.model.words, "less of #release")
     }
 
+    /// The refusal came after the owner had left the screen.
+    func testEditShowsARefusalNotToldYet() async {
+        let rig = await refusedInTune()
+        await rig.model.openEdit()
+        XCTAssertEqual(rig.model.changedLine, Self.changed)
+        XCTAssertEqual(rig.model.rules, [Self.savedGuess])
+        rig.model.sawNews(in: .tune)
+        await rig.model.openEdit()
+        XCTAssertNil(rig.model.changedLine, "told once")
+    }
+
+    func testWordsFromAChatKeepARefusalNotToldYet() async {
+        let rig = await refusedInTune()
+        rig.model.receive(words: "less of #release")
+        XCTAssertEqual(rig.model.changedLine, Self.changed)
+        rig.model.sawNews(in: .tune)
+        rig.model.words += " and DEMO-12"
+        XCTAssertNil(rig.model.changedLine, "gone with the owner's next change")
+    }
+
+    func testEditShowsAFailedSaveNotToldYet() async {
+        let rig = Rig(state: "rules", words: "old", rules: [Self.savedWords, Self.savedGuess])
+        await rig.model.load()
+        await rig.model.openEdit()
+        rig.model.remove(Self.savedGuess)
+        rig.tower.nextSaves = [.refused(TowerWriteError(Self.down))]
+        await rig.model.looksRight(in: .tune)
+        await rig.model.openEdit()
+        XCTAssertEqual(rig.model.saveError, Self.down)
+        XCTAssertEqual(rig.model.rules, [Self.savedWords], "the list not saved is still there")
+    }
+
+    /// Told in Tune, the first setup has nothing left to say.
+    func testARefusalToldInTuneDoesNotHoldTheFirstSetup() async {
+        let rig = await typed("less of #release")
+        await setUp(rig)
+        rig.tower.changeElsewhere(rules: [Self.savedGuess], words: "")
+        await rig.model.looksRight()
+        XCTAssertTrue(rig.model.wasRefused)
+        await rig.model.openEdit()
+        XCTAssertEqual(rig.model.changedLine, Self.changed)
+        rig.model.sawNews(in: .tune)
+        XCTAssertFalse(rig.model.wasRefused)
+    }
+
+    private func refusedInTune() async -> Rig {
+        let rig = Rig(state: "rules", words: "old", rules: [Self.savedWords])
+        await rig.model.load()
+        await rig.model.openEdit()
+        rig.tower.changeElsewhere(rules: [Self.savedGuess], words: "old")
+        let saved = await rig.model.looksRight(in: .tune)
+        XCTAssertFalse(saved)
+        XCTAssertFalse(rig.model.wasRefused, "the first setup knows nothing of it")
+        return rig
+    }
+
     func testStaleFirstSaveOpensTheWords() async {
         let rig = await typed("less of #release")
         await setUp(rig)

@@ -63,9 +63,11 @@ final class InboxSetupViewModel {
     private(set) var draftError: String?
     private(set) var saveError: String?
     private(set) var changedLine: String?
-    /// A save was refused, since the setup is another one by now, and none has
-    /// worked after it. Outlives `changedLine`, which goes with the next press.
+    /// A save of the first setup was refused, since the setup is another one by
+    /// now, and none has worked after it. Outlives `changedLine`, which goes with the next press.
     private(set) var wasRefused = false
+    /// A save's failure or refusal that no screen has shown yet.
+    private(set) var hasNews = false
     private(set) var unsavedLine: String?
     private(set) var isSaving = false
     /// `stop()` was called: the words go nowhere from here on.
@@ -404,7 +406,7 @@ final class InboxSetupViewModel {
     func openEdit() async {
         guard !isStopped, !isSaving, screen != .drafting else { return }
         if draftError != nil, screen == .words, list != nil || savedRules.isEmpty { return }
-        clearLines()
+        keepingNews { clearLines() }
         draftError = nil
         if list?.isUnsaved == true {
             screen = .check
@@ -424,12 +426,23 @@ final class InboxSetupViewModel {
         var field = words
         while field.last?.isWhitespace == true { field.removeLast() }
         guard field != new, !field.hasSuffix("\n" + new) else { return }
-        words = field.isEmpty ? new : field + "\n" + new
+        keepingNews { words = field.isEmpty ? new : field + "\n" + new }
     }
 
     private func clearLines() {
         saveError = nil
         changedLine = nil
+        hasNews = false
+    }
+
+    /// For a change made away from the setup's screens: a line that was on
+    /// none of them yet outlives it.
+    private func keepingNews(_ change: () -> Void) {
+        let news = hasNews ? (saveError, changedLine) : nil
+        change()
+        guard let news else { return }
+        (saveError, changedLine) = news
+        hasNews = true
     }
 
     // MARK: - Saving
@@ -437,10 +450,10 @@ final class InboxSetupViewModel {
     /// `onSaved` runs as soon as the save has worked, before the setup is read
     /// again: the usual Inbox is on the screen from then on.
     @discardableResult
-    func looksRight(onSaved: () -> Void = {}) async -> Bool {
+    func looksRight(in place: Place = .first, onSaved: () -> Void = {}) async -> Bool {
         guard screen == .check, canLookRight, let list else { return false }
         return await save(
-            state: "rules", words: words, revision: list.revision, rules: list.rules, onSaved: onSaved) { $0 }
+            state: "rules", words: words, revision: list.revision, rules: list.rules, in: place, onSaved: onSaved) { $0 }
     }
 
     /// Too long words are not sent: the saved ones stay, and the row keeps
@@ -449,7 +462,7 @@ final class InboxSetupViewModel {
     func skip(onSaved: () -> Void = {}) async -> Bool {
         guard screen == .words, !isSaving else { return false }
         let sent = tooLongLine == nil ? words : savedWords
-        return await save(state: "skipped", words: sent, revision: revision, rules: [], onSaved: onSaved) {
+        return await save(state: "skipped", words: sent, revision: revision, rules: [], in: .first, onSaved: onSaved) {
             // Go's own refusals already say so.
             $0.hasPrefix("Couldn't save") ? $0 : "Couldn't save: \($0)"
         }
@@ -460,6 +473,7 @@ final class InboxSetupViewModel {
         words sent: String,
         revision: Int64,
         rules: [InboxRule],
+        in place: Place,
         onSaved: () -> Void,
         failureLine: (String) -> String
     ) async -> Bool {
@@ -474,9 +488,10 @@ final class InboxSetupViewModel {
         } catch {
             guard !isStopped else { return false }
             if (error as? TowerWriteError)?.code == .changed {
-                await showChanged()
+                await showChanged(in: place)
             } else {
                 saveError = failureLine(error.localizedDescription)
+                hasNews = true
             }
             return false
         }
@@ -499,14 +514,25 @@ final class InboxSetupViewModel {
 
     /// The rules changed since the list was made: the current ones, or the
     /// words when there are none. An old list never stands for the current.
-    private func showChanged() async {
-        wasRefused = true // before the read, which may say that the setup is done
+    private func showChanged(in place: Place) async {
+        // Before the read, which may say that the setup is done; and after it,
+        // since the owner may have left meanwhile, not told of it yet.
+        if place == .first { wasRefused = true }
         let failure = await read()
         guard !isStopped else { return }
         draftError = nil
         land()
         if let failure { screen = .unreadable(failure) }
         changedLine = "The rules changed meanwhile. Look again."
+        hasNews = true
+        if place == .first { wasRefused = true }
+    }
+
+    /// The lines of a save are on the screen of `place`. Told in Tune, a
+    /// refusal does not bring the first setup back.
+    func sawNews(in place: Place) {
+        hasNews = false
+        if place == .tune { forgetRefusal() }
     }
 
     /// The owner has left the screen that told them.
