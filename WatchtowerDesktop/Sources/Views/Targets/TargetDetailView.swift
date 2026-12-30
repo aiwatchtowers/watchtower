@@ -10,6 +10,10 @@ struct TargetDetailView: View {
 
     @State private var selectedTab: Tab = .details
     @State private var editingIntent: String = ""
+    /// `editingIntent` as last loaded or saved: any other text is the owner's typing.
+    @State private var settledIntent: String = ""
+    /// Counts the loads of `editingIntent`: a save that began before the last one settles nothing.
+    @State private var intentLoads = 0
     @State private var editingBlocking: String = ""
     @State private var editingBallOn: String = ""
     @State private var hasDueDate: Bool = false
@@ -49,11 +53,6 @@ struct TargetDetailView: View {
     @State private var assistantInput: String = ""
     @State private var showWatchSheet = false
     @State private var watchesVM: TargetWatchesViewModel?
-    @FocusState private var focusedField: Field?
-
-    enum Field: Hashable {
-        case intent
-    }
 
     enum Tab: String, CaseIterable {
         case details = "Details"
@@ -171,12 +170,6 @@ struct TargetDetailView: View {
             if !isGeneratingNextStep { nextStep = target.decodedNextStep }
             recomputeNextStepStaleness(from: nil)
         }
-        .onChange(of: focusedField) { oldValue, _ in
-            switch oldValue {
-            case .intent: commitIntent()
-            case .none: break
-            }
-        }
         .sheet(isPresented: $showAddSubTarget) {
             CreateTargetSheet(
                 prefill: TargetPrefill(
@@ -280,6 +273,8 @@ struct TargetDetailView: View {
     private func syncState(from source: Target? = nil) {
         let t = source ?? target
         editingIntent = t.intent
+        settledIntent = t.intent
+        intentLoads += 1
         editingBlocking = t.blocking
         editingBallOn = t.ballOn
         hasDueDate = !t.dueDate.isEmpty
@@ -1203,22 +1198,12 @@ struct TargetDetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Intent")
                 .font(.headline)
-            ZStack(alignment: .topLeading) {
-                EditorPlaceholder(isEmpty: editingIntent.isEmpty) {
-                    Text("Why this target matters…")
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 10)
-                }
-                TextEditor(text: $editingIntent)
-                    .font(.body)
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .frame(minHeight: 56, maxHeight: 160)
-                    .focused($focusedField, equals: .intent)
-            }
-            .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            // Not SwiftUI's `TextEditor`: a restyle of the page (the system turning dark) makes it put its
+            // binding's text back over a phrase still being composed.
+            CommentTextEditor(text: $editingIntent, draftKey: target.id, placeholder: "Why this target matters…",
+                              minHeight: 56, maxHeight: 160, cornerRadius: Radius.row, onEndEditing: commitIntent)
+                // Another tab, another target or a closed page takes the field away without ending its editing.
+                .onDisappear { commitIntent() }
         }
     }
 
@@ -1776,10 +1761,20 @@ struct TargetDetailView: View {
 
     // MARK: - Commit Helpers
 
+    /// Saves what the owner typed. An Intent changed elsewhere meanwhile is not typing. Also runs as the
+    /// page goes away, so a target just deleted is left alone.
     private func commitIntent() {
-        let trimmed = editingIntent.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != target.intent else { return }
-        Task { await viewModel.updateIntent(target, to: trimmed) }
+        guard editingIntent != settledIntent, !viewModel.deletedIDs.contains(target.id) else { return }
+        let typed = editingIntent
+        let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != target.intent else {
+            settledIntent = typed
+            return
+        }
+        let loads = intentLoads
+        Task {
+            if await viewModel.updateIntent(target, to: trimmed), intentLoads == loads { settledIntent = typed }
+        }
     }
 
     private func commitDueDate() {

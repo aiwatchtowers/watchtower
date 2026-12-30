@@ -294,6 +294,13 @@ package enum WatchmanArmingCopy {
         "Couldn't read Watchman's state: \(message)"
     }
 
+    package static func acceptRisk(repos: Int) -> String {
+        repos > 1 ? "Accept for these repositories" : "Accept for this repository"
+    }
+    package static let acceptRiskHelp = "Stops this warning for good. Watchman's own guard on this Mac still blocks an agent's merge."
+    package static func acceptFailed(_ message: String) -> String { "Could not accept: \(message)" }
+    package static let showNotices = "Show the whole text"
+
     /// What stays under a control after a successful arm: the D21 line when
     /// analytics was turned on, the warnings, the sidecar note.
     package static func armedNotice(_ reply: WatchmanArmReply) -> String? {
@@ -540,6 +547,20 @@ package struct WatchmanLeftOut: Equatable, Sendable {
     }
 }
 
+/// An unprotected main branch the owner may accept: the warning's text and
+/// the repositories it is about.
+package struct WatchmanProtectionRisk: Equatable, Sendable {
+    package let warning: String
+    package let repos: [String]
+}
+
+extension WatchmanArmReply {
+    package var protectionRisk: WatchmanProtectionRisk? {
+        protectionWarning.isEmpty || protectionRepos.isEmpty
+            ? nil : WatchmanProtectionRisk(warning: protectionWarning, repos: protectionRepos)
+    }
+}
+
 /// What the arm sheet shows: a hand-over after its `watchman arm --check`
 /// reply, or the instruction's edit sheet. Every hand-over opens it, so the
 /// owner can give the session an instruction (tuning spec §2).
@@ -586,7 +607,10 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
     package let mergesMain: Bool
     /// Branch protection first, then one line per repository the git guard
     /// cannot be installed in.
-    package let warnings: [String]
+    package private(set) var warnings: [String]
+    /// The protection warning among `warnings` and its repositories; nil
+    /// without one the owner can accept.
+    package private(set) var protection: WatchmanProtectionRisk?
     package let cancel = WatchmanArmingCopy.cancel
     package let fieldLabel = WatchmanArmingCopy.fieldLabel
     package let placeholder = WatchmanArmingCopy.placeholder
@@ -695,5 +719,14 @@ package struct WatchmanArmSheetContent: Equatable, Sendable {
         }
         self.lines = lines
         warnings = full ? reply.warnings : []
+        protection = full ? reply.protectionRisk : nil
+    }
+
+    /// The sheet once the owner accepted `protection`: its line goes.
+    package func acceptingProtection() -> Self {
+        var content = self
+        content.warnings.removeAll { $0 == protection?.warning }
+        content.protection = nil
+        return content
     }
 }

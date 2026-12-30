@@ -27,6 +27,11 @@ struct WatchmanArmSheet: View {
     /// Leaves for the project's Project setup at Watchman with the instruction typed so
     /// far; nil: no link.
     var onProjectSettings: ((String) -> Void)?
+    /// Accepts an unprotected main branch; nil: no button.
+    var onAcceptRisk: ((WatchmanProtectionRisk) -> Void)?
+    /// `onAcceptRisk` runs, and its last failure.
+    var accepting = false
+    var acceptError: String?
     let onCancel: () -> Void
     let onConfirm: (String) -> Void
 
@@ -42,6 +47,9 @@ struct WatchmanArmSheet: View {
         onReload: @escaping () -> Void = {},
         onRetryReviews: @escaping () -> Void = {},
         onProjectSettings: ((String) -> Void)? = nil,
+        onAcceptRisk: ((WatchmanProtectionRisk) -> Void)? = nil,
+        accepting: Bool = false,
+        acceptError: String? = nil,
         onCancel: @escaping () -> Void,
         onConfirm: @escaping (String) -> Void
     ) {
@@ -52,6 +60,9 @@ struct WatchmanArmSheet: View {
         self.onReload = onReload
         self.onRetryReviews = onRetryReviews
         self.onProjectSettings = onProjectSettings
+        self.onAcceptRisk = onAcceptRisk
+        self.accepting = accepting
+        self.acceptError = acceptError
         self.onCancel = onCancel
         self.onConfirm = onConfirm
         _text = State(initialValue: WatchmanArmingCopy.clipped(instruction))
@@ -99,7 +110,13 @@ struct WatchmanArmSheet: View {
                 .card()
             }
             ForEach(content.warnings, id: \.self) { warning in
-                line(icon: "exclamationmark.triangle.fill", tone: Tone.warning, text: warning)
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    line(icon: "exclamationmark.triangle.fill", tone: Tone.warning, text: warning)
+                    if let risk = content.protection, risk.warning == warning, let onAcceptRisk {
+                        WatchmanAcceptRiskButton(risk: risk, busy: accepting || busy, error: acceptError) { onAcceptRisk(risk) }
+                            .padding(.leading, IconSize.composer + Spacing.regular)
+                    }
+                }
                     .padding(Spacing.medium)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Tone.warning.opacity(ChipTint.fillOpacity), in: RoundedRectangle(cornerRadius: Radius.row))
@@ -235,6 +252,28 @@ struct WatchmanArmSheet: View {
     }
 }
 
+/// Accept for this repository under an unprotected-main warning, with its
+/// failure beside it.
+struct WatchmanAcceptRiskButton: View {
+    let risk: WatchmanProtectionRisk
+    let busy: Bool
+    let error: String?
+    let action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Button(WatchmanArmingCopy.acceptRisk(repos: risk.repos.count), action: action)
+                .buttonStyle(.kitSecondary)
+                .fixedSize()
+                .help(WatchmanArmingCopy.acceptRiskHelp)
+                .disabled(busy)
+            if let error {
+                Text(error).font(.caption).foregroundStyle(Tone.warning).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 /// Presents the arm sheet over the main window, whichever screen is on it:
 /// a strip, a target panel or the tray asked for it (`WatchmanCenter.sheet`).
 struct WatchmanArmSheetHost: ViewModifier {
@@ -253,6 +292,9 @@ struct WatchmanArmSheetHost: ViewModifier {
                 onProjectSettings: center?.openProjectSettings == nil ? nil : { [token = request.token] text in
                     center?.leaveForProjectSettings(token: token, instruction: text)
                 },
+                onAcceptRisk: { [scope = request.scope] risk in Task { await center?.acceptRisk(risk, scope: scope) } },
+                accepting: center?.acceptingRisk.contains(request.scope) ?? false,
+                acceptError: center?.acceptErrors[request.scope],
                 onCancel: { center?.sheet = nil },
                 onConfirm: { [token = request.token] text in
                     Task { await center?.confirmSheet(token: token, instruction: text) }

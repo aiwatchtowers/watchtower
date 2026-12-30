@@ -96,15 +96,15 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 
 ## Using it
 <!-- learn: none -->
-1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their own strip. It reviews, merges and starts tasks; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or a session's or target's instruction.
+1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their strip. It reviews, merges and starts tasks; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman-blocked.md#what-stays-yours)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or a session's or target's instruction.
 2. Read **Inbox → Watchman**: merges, closed tasks and finished targets.
-3. Press **Take back** at any time. If a handed-over target also covers the session, take that back too, or Watchman keeps working on it.
+3. Press **Take back** any time. If a handed-over target also covers the session, take that back too, or Watchman keeps working on it.
 4. On the iPhone, **Hand to Watchman** (session **⋯**) asks for a goal and **Done when** lines; **⋯** in the Watchman chat then has **Take back** and the rest. See [iPhone: Watchman](iphone-watchman.md).
 
 ## When it's empty or wrong
 <!-- learn: none -->
 - A pull request was not merged: the card under **WAITING FOR YOU** says why (closed pull request, red checks, a wrong base branch, no checks reported after 30 minutes, a pending check or a draft for 24 hours, "GitHub refused the merge", "GitHub could not be reached").
-- "no such local branch": the task's branch was deleted before its work reached the umbrella. Restoring it does not restart the merge: merge the work into the umbrella, push it, then press **Mark done** on the card. That only clears the card, so also move the task to done on the board if it is still open.
+- "no such local branch": the task's branch was deleted before its work reached the umbrella. Restoring it does not restart the merge: merge the work into the umbrella, push, then press **Mark done** on the card. That only clears the card, so also move the task to done on the board if it is still open.
 - A **Target** card that says "the target keeps restarting" (`cap`): 10 starts in 24 hours; a `start_failed` card names the failure. Start it yourself, or do what the card says.
 - A pull request you merge by hand in the workbench's home repository is learned as yours; a local merge with no PR and one Watchman made are not.
 - A finished target you hand over again does not go to main a second time.

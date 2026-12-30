@@ -4788,7 +4788,7 @@ added_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
 added_by TEXT NOT NULL CHECK (added_by IN ('owner','agent_suggestion')),
 removed_at TEXT,
 name TEXT NOT NULL
-)
+, protection_accepted_at TEXT)
 
 table	workbench_pr_states
 CREATE TABLE "workbench_pr_states" (
@@ -9064,6 +9064,7 @@ GROUP BY up.ancestor
 5	added_by	TEXT	notnull=1	dflt=NULL	pk=0
 6	removed_at	TEXT	notnull=0	dflt=NULL	pk=0
 7	name	TEXT	notnull=1	dflt=NULL	pk=0
+8	protection_accepted_at	TEXT	notnull=0	dflt=NULL	pk=0
 
 ## workbench_pr_states
 0	project_id	INTEGER	notnull=1	dflt=NULL	pk=1

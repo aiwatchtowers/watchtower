@@ -32,7 +32,6 @@ final class StreamDeckApprovalTests: XCTestCase {
     private var suite = ""
     private var folder: URL!
     private var defaults: UserDefaults!
-    private var keychain: FakeStreamDeckKeychain!
     private var keys: StreamDeckKeyStore!
     private var center: TerminalCenter!
     private var process: FakeTerminalSession!
@@ -110,9 +109,9 @@ final class StreamDeckApprovalTests: XCTestCase {
         }
         center.start(session, fresh: true)
 
-        keychain = FakeStreamDeckKeychain()
-        keys = StreamDeckKeyStore(defaults: defaults, keychain: keychain) { _ in }
-        try keys.turnOn()
+        keys = StreamDeckKeyStore(
+            defaults: defaults, keychain: FakeStreamDeckKeychain(), listener: FakeStreamDeckKeyListener()) { _ in }
+        keys.turnOn()
         mac = FakeMac()
         mac.workbenches = vm
         mac.threads = threads
@@ -394,7 +393,7 @@ final class StreamDeckApprovalTests: XCTestCase {
         let oldKey = try currentKey()
         keys.turnOff()
         try await assertRefused(signed, .off, "off")
-        try keys.turnOn()
+        keys.turnOn()
         try await assertRefused(try press(ask, key: oldKey), .otherKey, "off and on, the old key")
 
         mac.locked = true
@@ -847,10 +846,10 @@ final class StreamDeckApprovalTests: XCTestCase {
         let ask = try await fileReview()
         mac.duringTheLoad { [keys] in keys?.turnOff() }
         try await assertRefused(try press(ask), .off, "turned off during the load")
-        try keys.turnOn()
+        keys.turnOn()
         mac.duringTheLoad { [keys] in
             keys?.turnOff()
-            do { try keys?.turnOn() } catch { XCTFail("\(error)") }
+            keys?.turnOn()
         }
         try await assertRefused(try press(ask), .off, "off and on: the press's key is gone")
     }

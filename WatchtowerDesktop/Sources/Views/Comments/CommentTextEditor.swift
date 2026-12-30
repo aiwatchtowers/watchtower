@@ -15,7 +15,9 @@ import WatchtowerCore
 /// when the field takes the keyboard or is clicked while it has it (a
 /// margin comment's card turning active). An `onCancel` takes Esc in this
 /// field (it never reaches the pane's Esc handling); an `onEndEditing`
-/// hears the field losing focus. Each new `focusRequest` puts the keyboard
+/// hears the field losing focus, and its owner also saves in `onDisappear`:
+/// a field taken away hears nothing, but a phrase still being composed is in
+/// the binding by then. Each new `focusRequest` puts the keyboard
 /// in the field (an ask drawer's Return on a stop, board #412); the one it
 /// was created with does not. Text set through the binding from outside
 /// is not undoable (`updateNSView`). `draftKey` names the draft the text
@@ -91,7 +93,9 @@ private struct CommentNSTextEditor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeNSView(context: Context) -> CommentFieldView {
-        let textView = SubmittingTextView(frame: .zero)
+        // Made with TextKit 1, which `measure` needs: a view switched to it later loses the mark of a phrase
+        // being composed when its first layout manager is freed, and reports no change.
+        let textView = SubmittingTextView(usingTextLayoutManager: false)
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
@@ -105,7 +109,6 @@ private struct CommentNSTextEditor: NSViewRepresentable {
         textView.isRichText = false
         textView.allowsUndo = true
         textView.drawsBackground = false
-        textView.string = text
         textView.delegate = context.coordinator
         textView.focusOnAppear = focusOnAppear
         textView.leavesOnSubmit = leavesOnSubmit
@@ -122,6 +125,8 @@ private struct CommentNSTextEditor: NSViewRepresentable {
 
         let scroll = NSScrollView()
         scroll.documentView = textView
+        // Only now: a TextKit 1 view that grows with no superview does it upwards, and a long text opens scrolled away.
+        textView.string = text
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
@@ -160,6 +165,13 @@ private struct CommentNSTextEditor: NSViewRepresentable {
 
     static func dismantleNSView(_ field: CommentFieldView, coordinator: Coordinator) {
         NotificationCenter.default.removeObserver(coordinator)
+        // An owner that saves when editing ends does it in its `onDisappear` too, which comes next: a phrase still
+        // being composed goes to the binding first, and AppKit reports no change this late. Not for other fields: a
+        // draft its Cancel has just cleared would come back, and the binding still reads as before in here.
+        guard coordinator.parent.onEndEditing != nil, let textView = field.scroll.documentView as? NSTextView,
+              textView.hasMarkedText() else { return }
+        textView.endComposition()
+        coordinator.parent.text = textView.string
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {

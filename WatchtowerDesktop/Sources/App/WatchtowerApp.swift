@@ -397,7 +397,8 @@ struct WatchtowerApp: App {
                 )
             }
         }
-        // Likewise the survivor alone answers a press on the owner's Stream Deck.
+        // Likewise the survivor alone gives the owner's Stream Deck its key and answers a press on it.
+        StreamDeckKeyStore.live.start()
         StreamDeckAnswerReceiver.observe(.live())
         // And it alone says which workbench is open. No database is open yet:
         // `initialize()` runs from the delegate or the window, both after this.

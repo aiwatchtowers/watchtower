@@ -23,7 +23,7 @@ var ownerChecks = []string{
 	"refuseUnderAgent", "requireOwner", "refuseBrowserUnderAgent",
 	"automationsAutoOn", "carryOverWorkflowChecks", "checkInboxFolderWrite", "coachRefuseUnderAgent", "flipBrowser", "installService", "recoveryWorkspace",
 	"refuseOwnerOnlyAutomationVerb", "resumeStoppedBuiltins", "resumeStoppedBuiltinsIfDB", "runDBEncryptRestore", "runHubSetEnabled", "runWorkbenchWakes", "setTrackEnabled", "startFresh",
-	"watchmanArm", "watchmanDisarm", "watchmanGoalSet", "watchmanInstruct",
+	"watchmanAcceptUnprotected", "watchmanArm", "watchmanDisarm", "watchmanGoalSet", "watchmanInstruct",
 }
 
 // ownersCommandLines names, for each function of this package that calls one
@@ -53,7 +53,8 @@ var ownersCommandLines = map[string][]string{
 	"runInboxFoldersCreate": {"inbox folders create --title x"}, "runInboxFoldersDelete": {"inbox folders delete 5"}, "runInboxFoldersMove": {"inbox folders move 5"}, "runInboxFoldersRoute": {"inbox folders route x"}, "runInboxFoldersUpdate": {"inbox folders update 5"},
 	"runServiceInstall": {"service install"}, "runServiceUninstall": {"service uninstall"},
 	"tracks.go": {"tracks enable 5", "tracks enable 5"}, "runTracksInstruction": {"tracks instruction 5 --text x"}, "runTracksStart": {"tracks start 5"},
-	"runWatchmanArm": {"watchman arm --session 5"}, "runWatchmanBacktest": {"watchman backtest --workbench 1"}, "runWatchmanBlockVerb": {"watchman block done 5", "watchman block cant 5", "watchman block unblock 5", "watchman block go-on 5", "watchman block keep 5", "watchman block ask 5", "watchman block send 5 --note x"}, "runWatchmanDisarm": {"watchman disarm --all"}, "runWatchmanGuardVerb": {"watchman guard allow 5", "watchman guard deny 5", "watchman guard retry 5"}, "watchman_goal.go": {"watchman goal set --target 5"},
+	"runWatchmanAcceptUnprotected": {"watchman accept-unprotected --repo /x"},
+	"runWatchmanArm":               {"watchman arm --session 5"}, "runWatchmanBacktest": {"watchman backtest --workbench 1"}, "runWatchmanBlockVerb": {"watchman block done 5", "watchman block cant 5", "watchman block unblock 5", "watchman block go-on 5", "watchman block keep 5", "watchman block ask 5", "watchman block send 5 --note x"}, "runWatchmanDisarm": {"watchman disarm --all"}, "runWatchmanGuardVerb": {"watchman guard allow 5", "watchman guard deny 5", "watchman guard retry 5"}, "watchman_goal.go": {"watchman goal set --target 5"},
 	"runWatchmanInstruct": {"watchman instruct --session 5"}, "runWatchmanLearn": {"watchman learn --workbench 1 --start"}, "runWatchmanLimitsAdd": {"watchman limits add --kind command"}, "runWatchmanLimitsRemove": {"watchman limits remove --id 1"},
 	"runWatchmanMergeCap": {"watchman goal merge-cap --target 5 --mode off"}, "runWatchmanMerged": {"watchman merged --item 5"}, "runWatchmanProfileSet": {"watchman profile set --key scope"}, "runWatchmanProfileUnpin": {"watchman profile unpin --key scope"}, "runWatchmanSettingsSet": {"watchman settings set --key auto_merge"},
 	"runWorkbenchMethodology":   {"workbench methodology 5 --ask-guard off", "workbench methodology 5 --finish-check=off"},

@@ -19,24 +19,26 @@ import (
 // Down of migrations 00262-00265 and of 00268 (permission_requests' terminal_*
 // columns), 00271 (terminal_sessions' hook_plugin_at and held_prompt), 00275
 // (automation_pushes), 00276 (terminal_sessions' agent_open_tools), 00277
-// (Watchman's channel cursors), 00278 (the board writes' trust), 00279 (the
-// check-in's digest columns), 00280 (the start turn's columns), 00281
-// (targets' blocked_by_plan), 00283 (the criteria's tasks), 00284 (the trust
-// of the owner's decision from the chat), 00285 (watchman_goals' merge_cap), 00286 (terminal_sessions'
-// target_inherited), 00287 (the link and the Undo copy of replaced
-// sessions) and 00288 (the taken messages of a Watchman chat) above them.
+// (workbench_folders' protection_accepted_at), 00278 (Watchman's channel
+// cursors), 00279 (the board writes' trust), 00280 (the check-in's digest
+// columns), 00281 (the start turn's columns), 00282 (targets'
+// blocked_by_plan), 00284 (the criteria's tasks), 00285 (the trust of the
+// owner's decision from the chat), 00286 (watchman_goals' merge_cap), 00287
+// (terminal_sessions' target_inherited), 00288 (the link and the Undo copy of
+// replaced sessions) and 00289 (the taken messages of a Watchman chat) above
+// them.
 func downHarnessRebuilds(t *testing.T, d *sql.DB) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "db", "migrations")
 	files, err := filepath.Glob(filepath.Join(dir, "0026[2-5]_*.sql"))
 	require.NoError(t, err)
-	for _, name := range []string{"00268_*.sql", "00271_*.sql", "00275_*.sql", "00276_*.sql", "00277_*.sql",
-		"00278_*.sql", "00279_*.sql", "00280_*.sql", "00281_*.sql", "00283_*.sql", "00284_*.sql", "00285_*.sql", "00286_*.sql", "00287_*.sql", "00288_*.sql"} {
+	for _, name := range []string{"00268_*.sql", "00271_*.sql", "00275_*.sql", "00276_*.sql", "00277_*.sql", "00278_*.sql",
+		"00279_*.sql", "00280_*.sql", "00281_*.sql", "00282_*.sql", "00284_*.sql", "00285_*.sql", "00286_*.sql", "00287_*.sql", "00288_*.sql", "00289_*.sql"} {
 		above, err := filepath.Glob(filepath.Join(dir, name))
 		require.NoError(t, err)
 		files = append(files, above...)
 	}
-	require.Len(t, files, 19)
+	require.Len(t, files, 20)
 	only := fstest.MapFS{}
 	for _, f := range files {
 		b, err := os.ReadFile(f)

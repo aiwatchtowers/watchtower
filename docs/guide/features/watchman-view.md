@@ -43,7 +43,18 @@ On the iPhone the chat needs the phone's grants. Messaging, stopping, closing a 
 A session's sub-sessions in the same workbench go to Watchman with it, theirs too: it answers their questions, reviews and permission prompts by the same rules. It does not merge, start or restart them, unless you hand one over itself or its target is handed over. They come back only with the parent. A finished parent is taken back on the Mac, in its **Watchman** button's menu, or on its target's panel.
 
 ### Decisions in the chat
-Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. Press **OK** and the line reads **✓ OK'd** at once. The line under the chat says what the agent is doing now.
+<!-- learn
+id: watchman-view-live-log
+title: Follow the work in the goal chat
+text: After a hand-over the Watchman chat logs commands, task statuses and sessions that finish, fail or wait for you.
+area: development
+level: power
+kind: feature
+since: 0.37.1
+-->
+Each decision shows in the chat as one line with **OK** and **Correct…**, as in the journal. **OK** turns it into **✓ OK'd** at once. The line under the chat says what the agent is doing now.
+
+About once a minute the chat logs the work: commands checked and refused, task status changes, and sessions that finished, failed or have waited a few minutes.
 
 ### The side panel
 - **Goal**, with its target's link. Under it: merged tasks and a bar by stage: merged, in review, coding, needs you, waiting, planned. A press opens Progress.
@@ -66,12 +77,12 @@ kind: feature
 since: 0.36.0
 -->
 
-A press on the bar under the goal opens Progress: the counters, a table of tasks by stage (plan, code, review, merged) with each task's review rounds, and today's timeline (status changes, criteria, Watchman's decisions, merges). **‹ Chat** goes back.
+The bar under the goal opens Progress: the counters, a table of tasks by stage (plan, code, review, merged) with each task's review rounds, and today's timeline (status changes, criteria, Watchman's decisions, merges). **‹ Chat** goes back.
 
 A long tool call, such as a test run, counts as work. When one call runs for 2 hours, Watchman asks once in the goal's chat on the Mac: "#421: tests run 2 h 10 min. Restart?". **Approve** stops that session and starts a new one on the same task. If the call ends first, the card closes and nothing restarts.
 
 ### Goal reached
-When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (for example, merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows how it got there. The strip reads "Goal reached". The view and its report stay after a restart.
+When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (such as merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows the way there. The strip reads "Goal reached". The view and its report stay after a restart.
 
 ### On the iPhone
 A session handed over with a goal opens a Watchman chat on the phone, and Watchman can be started there too: see [iPhone: Watchman](iphone-watchman.md).
@@ -79,13 +90,12 @@ A session handed over with a goal opens a Watchman chat on the phone, and Watchm
 ## Using it
 <!-- learn: none -->
 1. Hand a session over with a goal; its strip reads "Watchman · 2/5 tasks · 6 h" and the view opens.
-2. Read the side panel, open a row for its detail, and ask the chat for the rest.
-3. Press **OK** or **Correct…** on a decision line, as in the journal.
+2. Read the side panel, open a row for detail, ask the chat for the rest.
 
 ## When it's empty or wrong
 <!-- learn: none -->
-- "Couldn't judge · retry": its last checks failed; it tries again by itself.
-- "Couldn't read the goal again — this may be out of date": the panel shows the last good read; it reads again by itself.
+- "Couldn't judge · retry": its last checks failed; it retries.
+- "Couldn't read the goal again — this may be out of date": the panel shows the last good read and retries.
 - "Couldn't read the progress": press **Retry**.
 - "The chat is off": the app could not open the chat; the panel still works.
 - "Attached files expired — attach them again": a file you attached was removed before you sent it (files left unsent for a week are cleared); your text is still in the field.

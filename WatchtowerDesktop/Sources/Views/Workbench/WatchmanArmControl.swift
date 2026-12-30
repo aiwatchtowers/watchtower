@@ -31,6 +31,7 @@ struct WatchmanArmControl: View {
     var workbenchID: Int64?
     /// "since 01:40" on this clock (a design shot pins one).
     @Environment(\.calendar) private var calendar
+    @State private var showsNotices = false
 
     private typealias Copy = WatchmanArmingCopy
     /// The tint of Watchman's own marks (the armed chip and card).
@@ -199,7 +200,7 @@ struct WatchmanArmControl: View {
     private var strip: some View {
         HStack(spacing: Spacing.regular) {
             // A notice wins room over the session name, which truncates.
-            if hasNotices { notices.frame(maxWidth: ListLayout.textColumn).layoutPriority(1) }
+            if hasNotices { stripNotices.frame(maxWidth: ListLayout.textColumn).layoutPriority(1) }
             if arming == .unarmed { stripHandButton } else { armedMenu }
         }
     }
@@ -408,17 +409,54 @@ struct WatchmanArmControl: View {
         !lines.isEmpty || center.armingReadError != nil
     }
 
-    @ViewBuilder private var notices: some View {
+    /// The strip is one row: its notice is cut there, and a click shows the
+    /// whole of it with what can be done about it.
+    private var stripNotices: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            if let error = center.armingReadError {
-                HStack(spacing: Spacing.small) {
-                    NoticeLine(text: Copy.statusReadFailed(error))
-                    Button(Copy.retry) { Task { await center.reread() } }
-                        .buttonStyle(.kitQuiet)
-                        .fixedSize()
+            readErrorLine(isCut: true)
+            if !lines.isEmpty {
+                Button { showsNotices = true } label: {
+                    NoticeLine(text: lines.joined(separator: "\n"), isCut: true)
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint(Copy.showNotices)
+                .popover(isPresented: $showsNotices, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: Spacing.regular) { noticeLines }
+                        .padding(Spacing.large)
+                        .frame(width: ListLayout.textColumn, alignment: .leading)
+                        .popoverSurface()
+                }
+                // The last line gone (accepted, reread) leaves nothing to show.
+                .onDisappear { showsNotices = false }
             }
-            ForEach(lines, id: \.self) { NoticeLine(text: $0) }
+        }
+    }
+
+    private var notices: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            readErrorLine(isCut: false)
+            noticeLines
+        }
+    }
+
+    @ViewBuilder private func readErrorLine(isCut: Bool) -> some View {
+        if let error = center.armingReadError {
+            HStack(spacing: Spacing.small) {
+                NoticeLine(text: Copy.statusReadFailed(error), isCut: isCut)
+                Button(Copy.retry) { Task { await center.reread() } }
+                    .buttonStyle(.kitQuiet)
+                    .fixedSize()
+            }
+        }
+    }
+
+    @ViewBuilder private var noticeLines: some View {
+        ForEach(lines, id: \.self) { NoticeLine(text: $0) }
+        if let risk = center.protectionRisk(scope) {
+            WatchmanAcceptRiskButton(risk: risk, busy: center.acceptingRisk.contains(scope),
+                                     error: center.acceptErrors[scope]) {
+                Task { await center.acceptRisk(risk, scope: scope) }
+            }
         }
     }
 
@@ -429,14 +467,18 @@ struct WatchmanArmControl: View {
 }
 
 /// A failed call's line under (or beside) its control: a warning mark and
-/// the text, the whole of it in the tooltip.
+/// the text; `isCut` keeps it to two lines with the whole in the tooltip.
 private struct NoticeLine: View {
     let text: String
+    var isCut = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Tone.warning)
-            Text(text).lineLimit(2).truncationMode(.tail)
+            Text(text)
+                .lineLimit(isCut ? 2 : nil)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: !isCut)
         }
         .font(.caption)
         .help(text)

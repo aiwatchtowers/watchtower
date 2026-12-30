@@ -253,6 +253,9 @@ package struct WatchmanArmReply: Decodable, Equatable, Sendable {
     package let dropped: [Int64]
     /// The branch-protection check's line; empty when protected.
     package let protectionWarning: String
+    /// The repositories `protectionWarning` is about, for `watchman
+    /// accept-unprotected`; empty from a CLI that does not print the key.
+    package let protectionRepos: [String]
     /// One line per repository the git guard cannot be installed in.
     package let hooksWarning: String
     /// The rows were written but the arm sidecar was not rewritten (the
@@ -268,6 +271,7 @@ package struct WatchmanArmReply: Decodable, Equatable, Sendable {
         case analyticsTurnedOn = "analytics_turned_on"
         case learningStarted = "learning_started"
         case protectionWarning = "protection_warning"
+        case protectionRepos = "protection_repos"
         case hooksWarning = "hooks_warning"
         case sidecarError = "sidecar_error"
     }
@@ -282,6 +286,7 @@ package struct WatchmanArmReply: Decodable, Equatable, Sendable {
         sessions: [Int64]? = nil,
         dropped: [Int64] = [],
         protectionWarning: String = "",
+        protectionRepos: [String] = [],
         hooksWarning: String = "",
         sidecarError: String = "",
         restored: [Int64] = []
@@ -295,6 +300,7 @@ package struct WatchmanArmReply: Decodable, Equatable, Sendable {
         self.sessions = sessions
         self.dropped = dropped
         self.protectionWarning = protectionWarning
+        self.protectionRepos = protectionRepos
         self.hooksWarning = hooksWarning
         self.sidecarError = sidecarError
         self.restored = restored
@@ -311,6 +317,7 @@ package struct WatchmanArmReply: Decodable, Equatable, Sendable {
         sessions = (try? container.decodeIfPresent([Int64].self, forKey: .sessions)).flatMap { $0 }
         dropped = (try? container.decodeIfPresent([Int64].self, forKey: .dropped)) ?? []
         protectionWarning = try container.decodeIfPresent(String.self, forKey: .protectionWarning) ?? ""
+        protectionRepos = try container.decodeIfPresent([String].self, forKey: .protectionRepos) ?? []
         hooksWarning = try container.decodeIfPresent(String.self, forKey: .hooksWarning) ?? ""
         sidecarError = try container.decodeIfPresent(String.self, forKey: .sidecarError) ?? ""
         restored = (try? container.decodeIfPresent([Int64].self, forKey: .restored)) ?? []

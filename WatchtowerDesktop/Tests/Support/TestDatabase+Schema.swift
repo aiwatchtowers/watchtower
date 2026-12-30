@@ -2427,7 +2427,7 @@ CREATE TABLE IF NOT EXISTS workbench_folders (
     added_by     TEXT NOT NULL CHECK (added_by IN ('owner','agent_suggestion')),
     removed_at   TEXT,
     name         TEXT NOT NULL
-);
+, protection_accepted_at TEXT);
 CREATE TABLE IF NOT EXISTS "owner_asks" (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id       INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
