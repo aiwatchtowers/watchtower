@@ -46,6 +46,8 @@ This applies to all gated phases: `phaseChannelDigests`, the custom-track slot (
 
 The switch for Briefing and Day Plan is the Morning brief built-in's Turn On/Off, which writes these keys through the feature-toggle path. Likewise the switch for Tracks, Ideas & Decisions and Reaction Commands is its built-in's Turn On/Off (Track my threads, Idea finder, Reactions), through the feature-toggle path; the config keys stay the on/off truth.
 
+A module that has never produced anything keeps its tab while it is off; the tab explains it, offers Try and Remove, and still shows anything it holds. Turning a removed module's switch on also brings its UI back. While only one of Tracks and Track my threads is removed, their shared switch does not bring that one back.
+
 There is no cascading deletion logic triggered by a feature disable. The only deletions in the codebase related to features are user-initiated (e.g., an owner manually deletes a target or idea).
 
 **Why locked:** A feature flag is a control lever for the owner's experiment or cost management, not a data-loss mechanism. If disabling it destroyed months of accumulated work, the owner would have to weigh the cost of keeping unwanted data against the risk of losing it — a false dilemma that defeats the point of a toggle.
@@ -55,6 +57,9 @@ There is no cascading deletion logic triggered by a feature disable. The only de
 **Test guards:**
 - `internal/daemon/daemon_gates_test.go::TestFeatureGates_DisabledPhaseWritesNoPipelineRun` (a disabled phase produces no new rows/locks — the "stops generating" half; see the note above for what it does not assert)
 - `cmd/features_test.go::TestFeaturesDisable_WritesOnlyNamedKey` (disable writes only that feature's flag to false; an unrelated feature's key stays untouched)
+- `WatchtowerDesktop/Tests/ModuleTabsTests.swift::testOffTabIsShownOnlyWhileNeverUsed`
+- `WatchtowerDesktop/Tests/ModuleSurfacesTests.swift::testTabWithLeftoversShowsTheRow`
+- `WatchtowerDesktop/Tests/ModuleStateStoreTests.swift::testTurningOnBringsBack`, `testSharedSwitchBringsBackOnlyBoth`
 
 **Locked since:** 2026-08-16
 
@@ -110,6 +115,20 @@ The dependent list is surfaced, not enforced. `--dry-run` prints the transitive 
 
 **Locked since:** 2026-08-16
 
+## MODULE-01 — A module that produced something is never "not set up"
+
+**Status:** Enforced
+
+**Observable:** A module that has produced something at least once is set up for good. It is never offered on Home or in its tab as "Not set up", also while it is off or its source is gone, and it has no Remove. A removed module that produces something comes back by itself: its tab, its place on Home and in Settings.
+
+**Why locked:** Try and Remove are for what the owner has never used. Offering Remove over existing results would read as an offer to delete them, and a removed module that goes on working out of sight would spend AI on something nobody sees.
+
+**Test guards** (`WatchtowerDesktop/Tests/`):
+- `ModuleStateStoreTests.swift::testSetUpNeverGoesBack`, `testRemoveThenSetUp`
+- `ModuleSurfacesTests.swift::testUsedModuleHasNoRemove`
+
+**Locked since:** 2026-12-30
+
 ## Documented limitations (v1)
 
 Deliberate, owner-approved gaps — not contract violations, and not oversights:
@@ -120,6 +139,7 @@ Deliberate, owner-approved gaps — not contract violations, and not oversights:
 
 ## Changelog
 
+- 2026-12-30 (quiet start Task 12, spec `docs/superpowers/specs/2026-12-30-module-surfaces-design.md`, **owner approved in asks #1710 and #1721**): MODULE-01 added. FEAT-02 extended: a module that was never used keeps its tab while it is off, and turning a removed module on brings its UI back. What FEAT-02 says about data is unchanged and no guard is relaxed.
 - 2026-12-26 (sign-ins in the database #994, **owner approved in ask #3101**): FEAT-03 says "whose sign-in is missing" where it said "whose token file is missing". The enable still fails and the feature stays off; no guard assertion changed.
 - 2026-12-13 (always-on hub Phase 1, Task 12): note only, no contract text or guard changed. A third sibling gate sits at the same early position as the feature gates: on a host with a workspace link that does not hold the writer lease (`internal/daemon/aoh_gate.go`, `leaseAllows`) the sync, derive and automation phases are skipped before any lock, `pipeline_runs` or `automation_runs` row. It is not a feature flag; without a link it is off and FEAT-01 reads as before. Guards: `internal/daemon/aoh_gate_test.go::TestAOH01_NoLeaseNoPhaseWrites`, `::TestAOHUnlinkedDaemonUnchanged`.
 - 2026-12-10 — Knowledge search copy: images only, links never opened (owner approved, ask #1189). The registry entry's Description and third Benefit drop fetched links; `TestRegistry_KnowledgeSearchIsAIFeature` pins the new strings with the same assertions. No guard relaxed.
