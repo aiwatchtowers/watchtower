@@ -550,9 +550,12 @@ func (j *job) answerText(ctx context.Context, p asks.Payload, text string, o db.
 // works on it, the parent above all, a main session or a sub-session, the start
 // stays owed, and the first pass after that session makes it. Nothing is
 // written on a refusal, so a daemon restarted before that pass asks the same
-// again. The writers of a sub-session's row are an agent's start_session and
-// its restart: a row there before the claim wins, for the claim reads them in
-// its own transaction; one after it runs beside the started session.
+// again. The writers of a sub-session's row are an agent's start_session, its
+// restart, and a relaunch of an existing row (a reopen bumps launch_gen,
+// created_at unchanged): a row there before the claim wins, for the claim
+// reads them in its own transaction; one after it runs beside the started
+// session. Known limit: a sub-session relaunched between the look at the host
+// (goneSubSessions) and the claim is still counted gone, so both run.
 //
 // The owner may start a session on the target of a refused start himself
 // meanwhile. Its row is there before the claim: he wins, for the claim reads

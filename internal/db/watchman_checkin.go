@@ -783,8 +783,9 @@ func SetWatchmanCheckinAskTx(tx *sql.Tx, c WatchmanCheckinClaim, askID int64) er
 // WatchmanCheckinSince is where the digest of goalID's check-in for slot
 // starts (#3048 §4): the later of the last report (checkin_at) and the
 // goal's hand-over. The hand-over is checkin_armed_at when it is a time (it
-// holds the arm key: a time, or watchmanCheckinSessionsKey), else the armed
-// ancestor's arming time (WatchmanArmedAncestorSince). A report at or after
+// holds the arm key: a time, or watchmanCheckinSessionsKey alone or with a
+// stamp, which this does not read as a time), else the armed ancestor's
+// arming time (WatchmanArmedAncestorSince). A report at or after
 // slot is this slot's own or a later one (an owner's Retry or Regenerate of
 // a report reruns its slot): it does not count, and the slot minus the
 // project's checkin_every, floored at the hand-over, stands in — close to
