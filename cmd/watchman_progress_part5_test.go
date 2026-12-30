@@ -42,6 +42,14 @@ func TestWatchmanProgressJSON_CarriesPart5Fields(t *testing.T) {
 	_, err = d.Exec(`UPDATE session_messages SET created_at = '2026-12-10T08:50:00Z' WHERE id = ?`, id)
 	require.NoError(t, err)
 
+	// A line to the goal's own session is the progress's, not a task's.
+	rootLine, err := d.InsertSessionMessage(t.Context(), db.SessionMessage{WorkbenchID: wb, Kind: "message", Text: "open the PR",
+		ToSessionID: sql.NullInt64{Int64: session, Valid: true}, GoalTargetID: sql.NullInt64{Int64: root, Valid: true}})
+	require.NoError(t, err)
+	require.NoError(t, d.SetSessionMessageHold(t.Context(), rootLine, "agent_busy"))
+	_, err = d.Exec(`UPDATE session_messages SET created_at = '2026-12-10T08:55:00Z' WHERE id = ?`, rootLine)
+	require.NoError(t, err)
+
 	var criterion int64
 	require.NoError(t, d.QueryRow(`SELECT id FROM watchman_criteria WHERE target_id = ?`, root).Scan(&criterion))
 	_, err = d.Exec(`INSERT INTO watchman_criterion_tasks (criterion_id, target_id) VALUES (?, ?)`, criterion, task)
@@ -59,6 +67,7 @@ func TestWatchmanProgressJSON_CarriesPart5Fields(t *testing.T) {
 			Criteria      json.RawMessage              `json:"criteria"`
 			HeldByRewrite *bool                        `json:"held_by_rewrite"`
 			Items         []map[string]json.RawMessage `json:"items"`
+			RootLine      json.RawMessage              `json:"root_line"`
 			Elsewhere     []map[string]any             `json:"elsewhere"`
 		} `json:"progress"`
 	}
@@ -73,7 +82,10 @@ func TestWatchmanProgressJSON_CarriesPart5Fields(t *testing.T) {
 	want, err := json.Marshal(map[string]any{"message_id": id, "session_id": agent, "state": "queued", "reason": "agent_busy", "queued_at": "2026-12-10T08:50:00Z"})
 	require.NoError(t, err)
 	assert.JSONEq(t, string(want), string(r.Progress.Items[0]["line"]))
-	for _, key := range []string{"now_since", "stalled", "long_call"} {
+	want, err = json.Marshal(map[string]any{"message_id": rootLine, "session_id": session, "state": "queued", "reason": "agent_busy", "queued_at": "2026-12-10T08:55:00Z"})
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), string(r.Progress.RootLine))
+	for _, key := range []string{"now_since", "stalled", "long_call", "stalled_since", "restarted_at"} {
 		assert.NotContains(t, r.Progress.Items[0], key)
 	}
 
@@ -102,6 +114,14 @@ func progressCarriesTheLongCall(t *testing.T) {
 	require.NoError(t, err)
 	parked := started.Add(3 * time.Hour)
 	require.NoError(t, fx.database.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: fx.session, StoppedAt: started, ParkedAt: &parked}))
+	// The restart that placed this session counts; a later one that failed
+	// does not.
+	restarted := started.Add(-time.Hour)
+	for at, failed := range map[time.Time]int{restarted: 0, restarted.Add(time.Minute): 1} {
+		_, err = fx.database.Exec(`INSERT INTO watchman_starts (target_id, cause, session_id, started_at, failed) VALUES (?, 'restart', ?, ?, ?)`,
+			root, fx.session, at.Format(time.RFC3339), failed)
+		require.NoError(t, err)
+	}
 
 	item := func() watchmangoal.TaskProgress {
 		t.Helper()
@@ -135,6 +155,8 @@ func progressCarriesTheLongCall(t *testing.T) {
 		it := item()
 		assert.True(t, it.Stalled, what)
 		assert.True(t, it.NowSince.IsZero(), what)
+		assert.True(t, it.StalledSince.Equal(started), "%s: %v", what, it.StalledSince)
+		assert.True(t, it.RestartedAt.Equal(restarted), "%s: %v", what, it.RestartedAt)
 	}
 	runs, hostErr = map[int64]time.Time{fx.session: started.Add(-time.Minute)}, nil
 	assert.False(t, item().Stalled, "its own call")
@@ -144,6 +166,8 @@ func progressCarriesTheLongCall(t *testing.T) {
 	assert.True(t, it.NowSince.Equal(started), "%v", it.NowSince)
 	assert.False(t, it.Stalled, "parked once, works again")
 	assert.True(t, it.LongCall)
+	assert.True(t, it.StalledSince.IsZero(), "a task that works has neither")
+	assert.True(t, it.RestartedAt.IsZero())
 
 	fx.transcript(t, "conv-1", feedUser("u1", "go"))
 	_, err = fx.database.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, fx.session)
