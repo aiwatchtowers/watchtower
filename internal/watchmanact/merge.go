@@ -929,6 +929,13 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		j.park(ctx, reasonNoCI)
 		return
 	}
+	j.callMerge(ctx, p, pr)
+}
+
+// callMerge marks the item and merges pr on the approved head, the last step
+// of mergePR once every gate has passed, then settles what GitHub answered.
+func (j *job) callMerge(ctx context.Context, p mergePlace, pr *PRInfo) {
+	run := j.t.d.Run
 	beforeMergeCall()
 	// Marked first, so a pass after a restart knows this merge was Watchman's.
 	// The mark reads the arming and the setting again in its transaction.

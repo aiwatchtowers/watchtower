@@ -248,21 +248,11 @@ func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, curso
 		}
 		_, tracked := marks[rs.ID]
 		if feed.partial {
-			unread := turnPos{sid: rs.ID, idx: -1}
 			switch {
 			case !recent(rs):
 				givenUp = max(givenUp, rs.ID)
-			case has && rs.ID == lo.sid:
-				// Its older turns are still to come: the newer pass reads all
-				// of it, and the backfill goes on below it.
-				if rs.ID == hi.sid {
-					hi = unread
-				} else {
-					marks[rs.ID] = unread
-				}
-				lo = turnPos{sid: rs.ID}
-			case has && rs.ID < hi.sid && !tracked:
-				marks[rs.ID] = unread
+			case has:
+				hi, lo = leaveToNewerPass(marks, hi, lo, rs.ID)
 			}
 			continue
 		}
@@ -299,6 +289,28 @@ func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, curso
 	}
 	loDone = true
 	return out, next(), true, nil
+}
+
+// leaveToNewerPass marks session sid, which the backfill found read only in
+// part and still recent, as not read yet where the newer pass would miss it.
+// It returns the hi and lo marks after that.
+func leaveToNewerPass(marks map[int64]turnPos, hi, lo turnPos, sid int64) (newHi, newLo turnPos) {
+	unread := turnPos{sid: sid, idx: -1}
+	_, tracked := marks[sid]
+	switch {
+	case sid == lo.sid:
+		// Its older turns are still to come: the newer pass reads all
+		// of it, and the backfill goes on below it.
+		if sid == hi.sid {
+			hi = unread
+		} else {
+			marks[sid] = unread
+		}
+		lo = turnPos{sid: sid}
+	case sid < hi.sid && !tracked:
+		marks[sid] = unread
+	}
+	return hi, lo
 }
 
 // ownerSessions are the workbench's sessions the owner started, in id order.
