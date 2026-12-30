@@ -20,7 +20,7 @@ replaces: [watchman-project-goal]
 changed: The goal moved from Settings to the workbench's own **Project setup**.
 -->
 
-The **Goal** in **Project setup…** (the workbench's **…** menu) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one in place of your text; if the workbench was merged or deleted, your text stays only until the page refreshes, so copy it first. A failed save shows why and keeps your text. Merging two workbenches keeps both goals; if the joined text (with a "From workbench <name>:" line) passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal, and a goal over 64 KiB is not saved. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+The **Goal** in **Project setup…** (the workbench's **…** menu) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one in place of your text; if the workbench was merged or deleted, your text stays only until the page refreshes, so copy it first. A failed save keeps your text. Merging two workbenches keeps both goals; if the joined text passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
 
 ### Who merges
 <!-- learn
@@ -33,13 +33,13 @@ kind: feature
 since: 0.31.0
 -->
 
-Each workbench has its own choice. Hand-over asks for it the first time; later, change **Who merges** in **Project Setup…**, in the workbench's **…** menu.
+Each workbench has its own choice. Hand-over asks the first time; later, change it in **…** → **Project Setup…**.
 
 - **I merge everything**: Watchman does not merge and asks the agent not to.
 - **Watchman merges tasks, I merge into main**: tasks go into their umbrella branch without you; the pull request into main is yours.
 - **Watchman merges everything**: the default for a workbench where you never chose.
 
-One goal can have a stricter rule, never a wider one: `watchtower watchman goal merge-cap --target N --mode umbrella` (or `off`; `project` follows the workbench again). Asked in the goal's chat, Watchman can only make it stricter.
+A goal can be stricter, never looser: `watchtower watchman goal merge-cap --target N --mode umbrella` (or `off`, or `project` to undo). Watchman, asked in its chat, only tightens it.
 
 When a merge is yours, Watchman still reviews and asks for fixes, then shows a card when ready, atop **Waiting for you** in **Inbox → Watchman** (iPhone: atop **Sessions**). Merge it (and push, for a task's branch) and Watchman notices, or press **I merged it** to have it look now. If it cannot find a task's work in the umbrella (say, a squash with resolved conflicts), **Settle anyway** closes the task on your word. A pull request has no **Settle anyway**: GitHub says whether it is merged.
 
