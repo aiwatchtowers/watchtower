@@ -32,7 +32,7 @@
 | Typing goes on while the kept words are being written | the last text is the one kept | Task 2 `testTypingDuringAWriteKeepsTheLastText` |
 | A dictated or half-composed word (Japanese, accents) when Set Up Inbox is pressed | the whole word is sent | Task 4, `ComposedTextRedrawTests` case |
 | The workspace changes while the AI works | the call ends, the answer goes nowhere | Task 3 `testAnotherWorkspaceGetsItsOwnModel` |
-| A guess marked Important is gone at the next read of the setup | its mark is dropped, no crash, no hidden "Important" | Task 2 `testMarkOnAGoneGuessIsDropped` |
+| A guess marked Important is not offered at the next read of the setup | its mark stays in the kept row and goes with the next draft, which answers with a rule or with the line that says the guess is gone; alone it enables no button | Task 2 `testMarkOnAGoneGuessIsSentWithTheDraft` |
 
 ## Files
 
@@ -221,7 +221,7 @@ func testSkipSavesSkippedAndNoRules() async       // the typed words are sent wi
 func testNoDataShowsOnlyTheField() async
 func testDoubleLooksRightSavesOnce() async
 func testTypingDuringAWriteKeepsTheLastText() async
-func testMarkOnAGoneGuessIsDropped() async
+func testMarkOnAGoneGuessIsSentWithTheDraft() async
 func testWordsChangedLine() async
 func testBackFromWordsKeepsTheList() async
 func testReceiveAddsANewLineAndCallsNothing() async // "a" + "b" → "a\nb"; words that already end the field are not added again
