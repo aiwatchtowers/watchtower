@@ -103,7 +103,6 @@ struct WatchmanOwnerDecisionDetail: View {
             ))
             WatchmanDetailText(text: HiddenCharacters.visible(decision.decision), emphasized: true)
             if !decision.ownerQuote.isEmpty {
-                WatchmanPanelHeader(title: WatchmanSessionCopy.yourWords)
                 WatchmanDetailText(text: HiddenCharacters.visible(decision.ownerQuote))
             }
         }

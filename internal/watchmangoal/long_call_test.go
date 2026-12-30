@@ -404,3 +404,49 @@ func TestConversationOf(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, want, conv)
 }
+
+// TestProgress_StallTimes: a stalled task says since when it stands and when
+// its session was started in place of another one.
+func TestProgress_StallTimes(t *testing.T) {
+	d, wb, goal, session := busyBoard(t)
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, session)
+	none := func(context.Context, int64) Activity { return Activity{Known: true} }
+	item := func(activity ActivityFunc) TaskProgress {
+		t.Helper()
+		p, err := LoadProgressOf(context.Background(), d, ProgressKey{Workbench: wb, Target: goal}, testNow, activity)
+		require.NoError(t, err)
+		require.Len(t, p.Items, 1)
+		return p.Items[0]
+	}
+	start := func(session, replaces int64, at string, failed int) {
+		exec(t, d, `INSERT INTO watchman_starts (target_id, cause, session_id, started_at, replaces_session_id, failed)
+			VALUES (?, 'restart', ?, ?, ?, ?)`, goal, session, at, replaces, failed)
+	}
+	times := func(it TaskProgress) [2]time.Time { return [2]time.Time{it.StalledSince.UTC(), it.RestartedAt.UTC()} }
+	stopped := utc("2026-12-10T08:00:00Z")
+
+	stallRow(t, d, session, "")
+	assert.Equal(t, [2]time.Time{}, times(item(none)), "pinged, not parked")
+	stallRow(t, d, session, "2026-12-10T08:40:00Z")
+	assert.Equal(t, [2]time.Time{stopped, {}}, times(item(none)), "never restarted")
+
+	// A restart that failed half-way: it made no session, or its launch failed.
+	// The session it was to replace stands as before.
+	start(0, session, "2026-12-10T08:41:00Z", 0)
+	start(newSession(t, d, wb, "claude", 0), session, "2026-12-10T08:42:00Z", 1)
+	start(session, 0, "2026-12-10T08:43:00Z", 1)
+	assert.Equal(t, [2]time.Time{stopped, {}}, times(item(none)))
+
+	start(session, 77, "2026-12-10T07:31:00Z", 0)
+	assert.Equal(t, [2]time.Time{stopped, utc("2026-12-10T07:31:00Z")}, times(item(none)))
+
+	assert.Equal(t, [2]time.Time{}, times(item(callSince(testNow.Add(-time.Hour)))), "work wins over the row")
+	exec(t, d, `UPDATE watchman_stalls SET stopped_at = 'x'`)
+	it := item(none)
+	assert.True(t, it.Stalled)
+	assert.True(t, it.StalledSince.IsZero(), "a time that cannot be read is no time")
+	exec(t, d, `DELETE FROM watchman_stalls`)
+	it = item(none)
+	assert.False(t, it.Stalled)
+	assert.Equal(t, [2]time.Time{}, times(it), "the row is gone")
+}

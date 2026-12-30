@@ -256,6 +256,8 @@ extension WatchmanPanelShotFixtures {
         let notShown: [String: Any] = ["criteria": [waits(3, 2, 2, judged: true)]]
         var longCall = run(130)
         longCall["long_call"] = true
+        let stalled: [String: Any] = ["stalled": true, "stalled_since": ago(12), "restarted_at": ago(10)]
+        let rootLine: [String: Any] = ["root_line": line("queued", "agent_busy")["line"] ?? [:]]
         return [
             Sample(name: "manager", criteria: doneWhen([.met, .open, .open]), progress: .tasks(ten(run(14))),
                    reply: next, decisions: decided),
@@ -271,9 +273,10 @@ extension WatchmanPanelShotFixtures {
             Sample(name: "manager-not-shown", criteria: lastOpen, progress: .tasks(allMerged),
                    reply: notShown, height: 500),
             Sample(name: "manager-long-call", criteria: [], progress: .tasks(ten(longCall)), height: 560),
-            Sample(name: "manager-stalled", criteria: [], progress: .tasks(ten(["stalled": true])), height: 560),
+            Sample(name: "manager-stalled", criteria: [], progress: .tasks(ten(stalled)), height: 560),
             Sample(name: "manager-line-waits", criteria: [], progress: .tasks(ten(line("queued", "agent_busy"))), height: 560),
-            Sample(name: "manager-line-failed", criteria: [], progress: .tasks(ten(line("failed", "not_found"))), height: 560)
+            Sample(name: "manager-line-failed", criteria: [], progress: .tasks(ten(line("failed", "not_found"))), height: 560),
+            Sample(name: "manager-root-line", criteria: [], progress: .tasks(ten()), reply: rootLine, height: 560)
         ]
     }
 }

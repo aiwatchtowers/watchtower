@@ -216,6 +216,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         for text in ["Decision · 12:31", "do all tasks", "do them all"] {
             XCTAssertNoThrow(try detail.find(text: text))
         }
+        XCTAssertThrowsError(try detail.find(text: "Your words"), "a header the mockup does not have")
         model.back()
         XCTAssertEqual(model.route, .status)
     }

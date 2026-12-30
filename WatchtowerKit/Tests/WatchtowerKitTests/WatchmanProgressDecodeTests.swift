@@ -42,6 +42,23 @@ final class WatchmanProgressDecodeTests: XCTestCase {
         XCTAssertFalse(old.longCall)
     }
 
+    func testStallTimes() throws {
+        let stalled = try item(#","stalled":true,"stalled_since":1765000000,"restarted_at":1765000060"#)
+        XCTAssertEqual(stalled.stalledSince, Date(timeIntervalSince1970: 1_765_000_000))
+        XCTAssertEqual(stalled.restartedAt, Date(timeIntervalSince1970: 1_765_000_060))
+        let old = try item(#","stalled":true"#)
+        XCTAssertTrue(old.stalled)
+        XCTAssertNil(old.stalledSince, "an older tower")
+        XCTAssertNil(old.restartedAt, "an older tower, or never restarted")
+    }
+
+    func testLineOfTheGoalsOwnSession() throws {
+        let failed = try progress(#","root_line":{"message_id":52,"session_id":412,"state":"failed","reason":"not_running","queued_at":1765000000}"#)
+        XCTAssertEqual(failed.rootLine, WatchmanProgress.Line(messageID: 52, sessionID: 412, state: "failed", reason: "not_running",
+                                                              queuedAt: Date(timeIntervalSince1970: 1_765_000_000)))
+        XCTAssertNil(try progress().rootLine, "an older tower, or no such line")
+    }
+
     func testCriteriaAndTheirTasks() throws {
         func progress(_ fields: String) throws -> WatchmanProgress {
             let record = try WatchmanSession.decode(payload: Data("""

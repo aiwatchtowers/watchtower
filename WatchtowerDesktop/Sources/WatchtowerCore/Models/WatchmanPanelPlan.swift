@@ -39,6 +39,8 @@ package struct WatchmanPanelPlan: Equatable, Sendable {
     package let elsewhere: [WatchmanProgress.Elsewhere]
     private let criteria: [WatchmanProgress.Criterion]
     private let heldByRewrite: Bool
+    /// The line to the session on the goal itself, which has no row: what it waits for; nil: nothing is stuck.
+    private let rootLineNote: String?
 
     package var total: Int { counts.values.reduce(0, +) }
 
@@ -49,23 +51,27 @@ package struct WatchmanPanelPlan: Equatable, Sendable {
         now: Date = Date(),
         criteria: [WatchmanProgress.Criterion] = [],
         heldByRewrite: Bool = false,
-        elsewhere: [WatchmanProgress.Elsewhere] = []
+        elsewhere: [WatchmanProgress.Elsewhere] = [],
+        rootLine: WatchmanProgress.Line? = nil,
+        calendar: Calendar = .current
     ) {
         self.criteria = criteria
         self.heldByRewrite = heldByRewrite
         self.elsewhere = elsewhere
-        let rows = tasks.enumerated().map { Self.row($0.element, number: $0.offset + 1, now: now) }
+        rootLineNote = rootLine.flatMap { WatchmanSessionCopy.lineNote($0, now: now) }
+        let rows = tasks.enumerated().map { Self.row($0.element, number: $0.offset + 1, now: now, calendar: calendar) }
         let byStage = Dictionary(grouping: rows, by: \.stage)
         counts = Dictionary(uniqueKeysWithValues: WatchmanPanelStage.allCases.map { ($0, byStage[$0]?.count ?? 0) })
-        inWork = (goal.map { [Self.row($0, number: nil, now: now)] } ?? []) + Self.stagesInWork.flatMap { byStage[$0] ?? [] }
+        let held = goal.map { [Self.row($0, number: nil, now: now, calendar: calendar)] } ?? []
+        inWork = held + Self.stagesInWork.flatMap { byStage[$0] ?? [] }
         next = byStage[.planned] ?? []
         merged = byStage[.merged] ?? []
     }
 
-    private static func row(_ item: WatchmanProgress.Item, number: Int?, now: Date) -> Row {
+    private static func row(_ item: WatchmanProgress.Item, number: Int?, now: Date, calendar: Calendar) -> Row {
         let stage = stage(item)
         let isHeld = stage == .needsYou || stage == .waiting
-        let running = stage == .merged ? nil : WatchmanSessionCopy.taskNote(item, now: now)
+        let running = stage == .merged ? nil : WatchmanSessionCopy.taskNote(item, now: now, calendar: calendar)
         let note = isHeld ? item.block?.lines.first : running
         return Row(number: number, item: item, stage: stage, note: note)
     }
@@ -162,13 +168,19 @@ extension WatchmanPanelPlan {
         }
     }
 
-    package init(_ progress: WatchmanProgress, goal: WatchmanProgress.Item? = nil, now: Date = Date()) {
+    package init(
+        _ progress: WatchmanProgress,
+        goal: WatchmanProgress.Item? = nil,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) {
         self.init(tasks: progress.items, goal: goal, now: now, criteria: progress.criteria,
-                  heldByRewrite: progress.heldByRewrite, elsewhere: progress.elsewhere)
+                  heldByRewrite: progress.heldByRewrite, elsewhere: progress.elsewhere, rootLine: progress.rootLine,
+                  calendar: calendar)
     }
 
     package func top(_ criteria: [WatchmanGoalPanel.Criterion], isReached: Bool) -> Top {
-        let state = isReached ? WatchmanSessionCopy.reached : WatchmanSessionCopy.working
+        let state = Self.chip(isReached: isReached)
         guard total > 0 else { return Top(title: WatchmanSessionCopy.noTasks, state: state) }
         // `heldByRewrite` can stay set after a merged task went back to review: the panel's own count has to agree.
         let rewrites = criteria.count { needsRewrite($0) }
@@ -208,5 +220,37 @@ extension WatchmanPanelPlan {
     /// The row of a task of the plan; nil: it is not in it.
     private func task(_ id: Int64) -> Row? {
         [inWork, next, merged].joined().first { $0.id == id && $0.number != nil }
+    }
+}
+
+/// Every text of the goal's part of the panel but the goal's own: its top line with or without a plan, the legend and
+/// the line under the bar.
+extension WatchmanPanelPlan {
+    /// The top line; with no plan yet, why: the read's error, or that it runs. A plan once read stays when a later
+    /// read fails.
+    package static func top(
+        _ plan: WatchmanPanelPlan?,
+        error: String?,
+        criteria: [WatchmanGoalPanel.Criterion],
+        isReached: Bool
+    ) -> Top {
+        if let plan { return plan.top(criteria, isReached: isReached) }
+        return Top(title: error ?? WatchmanSessionCopy.progressLoading, state: chip(isReached: isReached))
+    }
+
+    /// The bar's stages with their counts under it, as the mockup draws them: for a goal in work whose bar has more
+    /// parts than `partsWithoutLegend`. Its other bars (just moved, reached, a rewrite needed) have none.
+    package func legend(isReached: Bool) -> [WatchmanPanelStage] {
+        let stages = WatchmanPanelStage.allCases.filter { (counts[$0] ?? 0) > 0 }
+        return isReached || stages.count <= Self.partsWithoutLegend ? [] : stages
+    }
+
+    private static let partsWithoutLegend = 3
+
+    /// What is stuck of the line to the goal's own session; a reached goal has nothing left to say to it.
+    package func rootNote(isReached: Bool) -> String? { isReached ? nil : rootLineNote }
+
+    private static func chip(isReached: Bool) -> String {
+        isReached ? WatchmanSessionCopy.reached : WatchmanSessionCopy.working
     }
 }

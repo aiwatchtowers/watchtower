@@ -49,7 +49,7 @@ Each decision Watchman makes shows in the chat as one line with **OK** and **Cor
 - **Goal**, with its target's link. Under it are the count of merged tasks and a bar by stage: merged, in review, coding, needs you, waiting, planned. A press opens Progress.
 - **Done when**, with **Edit**: each criterion as met, not met or open, and the tasks it waits for. Click one for why, evidence and history. If one can't be checked, Watchman offers a clearer text.
 - **The tasks are elsewhere**: a target outside the goal where the session works. Click to open it.
-- **In work**, with **Report**: the tasks that move now, those that need you first. A blocked task shows [what to do](watchman-blocked.md#unblock-a-task); others show a running tool call or a Watchman line that waits or failed. Click a task, here or below, for what its agent does, its review rounds and **Diff ›**.
+- **In work**, with **Report**: tasks that move now, those that need you first. A blocked task shows [what to do](watchman-blocked.md#unblock-a-task); others show a running tool call, a stall, or a Watchman line that waits or failed. Click a task here or below for what its agent does, its review rounds and **Diff ›**.
 - **Next**: the first three planned tasks; "15 more ›" shows the rest.
 - **22 merged**: **Show ›** lists the finished tasks.
 - **Decisions**, with **Journal ›**: the latest, new ones marked; yours from the chat start with "You:". Click one for the question, the answer, how sure it was, and **In chat ›**.

@@ -235,7 +235,7 @@ final class WatchmanSessionViewModel {
     }
 
     /// What the panel lists of Progress; nil until it was read.
-    var plan: WatchmanPanelPlan? { progress.map { WatchmanPanelPlan($0, goal: heldGoal, now: now) } }
+    var plan: WatchmanPanelPlan? { progress.map { WatchmanPanelPlan($0, goal: heldGoal, now: now, calendar: calendar) } }
 
     /// The tasks the panel lists: Progress's, once read.
     var tasks: [WatchmanProgress.Item] { progress?.items ?? [] }

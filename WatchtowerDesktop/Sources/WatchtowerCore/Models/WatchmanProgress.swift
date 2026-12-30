@@ -49,6 +49,10 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         package let stalled: Bool
         /// Its open call already has a card for the owner.
         package let longCall: Bool
+        /// Since when a stalled task's agent stands; nil: not stalled, or an older CLI.
+        package let stalledSince: Date?
+        /// When a stalled task's session replaced a stalled one; nil: never, or that start failed.
+        package let restartedAt: Date?
 
         package var id: Int64 { targetID }
 
@@ -56,6 +60,7 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
             case targetID = "target_id", title, stage, blocked, block, snoozedUntil = "snoozed_until", now
             case sinceChange = "since_change_ns", sessionID = "session_id", rounds, serves, changes, line
             case nowSince = "now_since", stalled, longCall = "long_call"
+            case stalledSince = "stalled_since", restartedAt = "restarted_at"
         }
 
         package init(from decoder: Decoder) throws {
@@ -76,6 +81,8 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
             nowSince = try box.decodeIfPresent(String.self, forKey: .nowSince).flatMap(AutomationDates.parse)
             stalled = try box.decodeIfPresent(Bool.self, forKey: .stalled) ?? false
             longCall = try box.decodeIfPresent(Bool.self, forKey: .longCall) ?? false
+            stalledSince = try box.decodeIfPresent(String.self, forKey: .stalledSince).flatMap(AutomationDates.parse)
+            restartedAt = try box.decodeIfPresent(String.self, forKey: .restartedAt).flatMap(AutomationDates.parse)
         }
 
         /// The goal's own target as a row: it is held, and has no tasks.
@@ -96,6 +103,8 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
             nowSince = nil
             stalled = false
             longCall = false
+            stalledSince = nil
+            restartedAt = nil
         }
     }
 
@@ -262,6 +271,8 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
     package let heldByRewrite: Bool
     /// The groups of tasks its sessions work on under another target, the most open first; in no count above.
     package let elsewhere: [Elsewhere]
+    /// A line to the agent on the goal's target itself that waits or did not go in; nil: none.
+    package let rootLine: Line?
 
     /// Go's `watchmangoal.ElsewhereTarget`.
     package struct Elsewhere: Identifiable, Equatable, Sendable, Decodable {
@@ -279,7 +290,7 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
     private enum CodingKeys: String, CodingKey {
         case targetID = "target_id", met, total, merged, tasks, running, roundsToday = "rounds_today"
         case decisions, corrections, block, items, timeline, rootSessionID = "root_session_id", rootNow = "root_now"
-        case criteria, heldByRewrite = "held_by_rewrite", elsewhere
+        case criteria, heldByRewrite = "held_by_rewrite", elsewhere, rootLine = "root_line"
     }
 
     package init(from decoder: Decoder) throws {
@@ -303,6 +314,7 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         block = WatchmanBlock.read(box, .block)
         criteria = try box.decodeIfPresent([Criterion].self, forKey: .criteria) ?? []
         heldByRewrite = try box.decodeIfPresent(Bool.self, forKey: .heldByRewrite) ?? false
+        rootLine = try box.decodeIfPresent(Line.self, forKey: .rootLine)
     }
 }
 

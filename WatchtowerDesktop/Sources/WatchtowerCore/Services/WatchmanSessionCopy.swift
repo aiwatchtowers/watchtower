@@ -418,7 +418,7 @@ extension WatchmanSessionCopy {
     package static let tasksElsewhere = "The tasks are elsewhere"
     package static let elsewhereNote = "The session works there. Watchman moves it under the goal."
     package static func elsewhere(_ group: WatchmanProgress.Elsewhere) -> String {
-        "#\(group.targetID) \(group.title) · \(group.openLeaves) \(group.openLeaves == 1 ? "task" : "tasks")"
+        "#\(group.targetID) \(HiddenCharacters.visible(group.title)) · \(group.openLeaves) \(group.openLeaves == 1 ? "task" : "tasks")"
     }
 
     // MARK: A task's second line
@@ -426,18 +426,27 @@ extension WatchmanSessionCopy {
     /// A line that waits is said from this long on.
     package static let lineWaitShown: TimeInterval = 5 * 60
 
-    /// What is stuck, else what the agent runs and since when; nil when neither is known. A stalled task gets none:
-    /// the tower's reply does not say since when it stands nor when it was restarted.
-    package static func taskNote(_ item: WatchmanProgress.Item, now: Date) -> String? {
+    /// What is stuck, else since when the agent stands, else what it runs and since when; nil when none is known.
+    package static func taskNote(_ item: WatchmanProgress.Item, now: Date, calendar: Calendar) -> String? {
         if let stuck = item.line.flatMap({ lineNote($0, now: now) }) { return stuck }
+        if item.stalled { return stallNote(item, now: now, calendar: calendar) }
         guard let since = item.nowSince, let call = firstLine(item.now) else { return nil }
         let run = [call, minutes(now.timeIntervalSince(since))].compactMap(\.self).joined(separator: " · ")
         return item.longCall ? "\(run) · Watchman asked you whether to restart" : run
     }
 
+    /// nil without the stall's start (an older tower) or under a minute. A restart that failed is not in the reply, so
+    /// it is not said here.
+    private static func stallNote(_ item: WatchmanProgress.Item, now: Date, calendar: Calendar) -> String? {
+        guard let since = item.stalledSince, let stood = minutes(now.timeIntervalSince(since)) else { return nil }
+        let stall = "Stalled: no step for \(stood)"
+        guard let restarted = item.restartedAt else { return stall }
+        return "\(stall) · restarted at \(WatchmanJournalCopy.time(restarted, calendar: calendar))"
+    }
+
     /// The reasons are `AgentLineState`'s, as the chat's card says them. An unconfirmed delivery may have gone in, so
     /// it is never "not delivered".
-    private static func lineNote(_ line: WatchmanProgress.Line, now: Date) -> String? {
+    package static func lineNote(_ line: WatchmanProgress.Line, now: Date) -> String? {
         switch line.state {
         case "queued", "delivering":
             guard let queued = line.queuedAt else { return nil }
@@ -474,7 +483,6 @@ extension WatchmanSessionCopy {
         "You: \(firstLine(decision.decision) ?? "")"
     }
 
-    package static let yourWords = "Your words"
     package static func decisionTitle(at date: Date?, calendar: Calendar) -> String {
         "Decision · \(date.map { WatchmanJournalCopy.time($0, calendar: calendar) } ?? "—")"
     }

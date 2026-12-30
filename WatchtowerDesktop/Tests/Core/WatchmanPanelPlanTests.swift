@@ -324,8 +324,7 @@ extension WatchmanPanelPlanTests {
         XCTAssertEqual(try note("\(block),\(line("queued", "agent_busy"))"), "Which folder?")
         XCTAssertNil(try note(#""blocked":true,\#(line("queued", "agent_busy"))"#), "only rows not blocked say more")
         XCTAssertNil(try note(#""blocked":false"#))
-        // The reply does not say since when it stands, nor when it was restarted.
-        XCTAssertNil(try note(#""stalled":true,"since_change_ns":720000000000"#))
+        XCTAssertNil(try note(#""stalled":true,"since_change_ns":720000000000"#), "an older tower: since when is not known")
     }
 
     // MARK: The tasks are elsewhere, your decisions
@@ -370,5 +369,93 @@ extension WatchmanPanelPlanTests {
     func testProgressScreenCountsTheCriteria() {
         XCTAssertEqual(WatchmanSessionCopy.doneWhenLine(met: 1, total: 3), "Done when: 1 of 3")
         XCTAssertNil(WatchmanSessionCopy.doneWhenLine(met: 0, total: 0))
+    }
+}
+
+/// What the fix round of the panel added: the times of a stall, the line of the goal's own session, and which texts
+/// and which legend stand at the top.
+extension WatchmanPanelPlanTests {
+    private static var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }
+
+    private func stalled(_ more: String) throws -> WatchmanPanelPlan.Row? {
+        let item = try item(7, "code", title: "Start the export from the menu", #""stalled":true\#(more)"#)
+        return WatchmanPanelPlan(tasks: [item], now: Self.now, calendar: Self.utc).inWork.first
+    }
+
+    /// The mockup's "A real stall": the chip stays the task's stage, the second line says it stands.
+    func testStalledSaysSinceWhenAndWhenItWasRestarted() throws {
+        let since = #","stalled_since":"\#(Self.ago(12))""#
+        let clock = WatchmanJournalCopy.time(Self.now.addingTimeInterval(-600), calendar: Self.utc)
+        let row = try XCTUnwrap(stalled(since + #","restarted_at":"\#(Self.ago(10))""#))
+        XCTAssertEqual(row.note, "Stalled: no step for 12 min · restarted at \(clock)")
+        XCTAssertEqual(row.stage, .coding)
+        XCTAssertEqual(try stalled(since)?.note, "Stalled: no step for 12 min", "never restarted, or the restart failed")
+        XCTAssertNil(try stalled(#","restarted_at":"\#(Self.ago(10))""#)?.note, "an older tower: since when is not known")
+        XCTAssertNil(try stalled("")?.note)
+        XCTAssertNil(try stalled(#","stalled_since":"\#(Self.ago(-3))""#)?.note, "the tower's clock is ahead")
+        XCTAssertNil(try note(#""stalled_since":"\#(Self.ago(12))""#), "only `stalled` says stalled")
+        XCTAssertEqual(try stalled("\(since),\(line("failed", "not_running"))")?.note,
+                       "Watchman’s line was not delivered: the session is not running", "what is stuck comes first")
+    }
+
+    /// The session on the goal itself has no row: its line stands under the goal.
+    func testLineOfTheGoalsOwnSession() throws {
+        func root(_ line: String, tasks: String = "", reached: Bool = false) throws -> String? {
+            let reply = try JSONDecoder().decode(WatchmanProgress.self, from: Data("""
+                {"target_id":4,"met":0,"total":1,"merged":0,"tasks":0,"running":0,"rounds_today":0,"decisions":0,
+                "corrections":0,"items":[\(tasks)],"timeline":null\(line.isEmpty ? "" : ",")\(line)}
+                """.utf8))
+            return WatchmanPanelPlan(reply, now: Self.now).rootNote(isReached: reached)
+        }
+        func rootLine(_ state: String, _ reason: String, minutes: Double = 11) -> String {
+            line(state, reason, minutes: minutes).replacingOccurrences(of: #""line""#, with: #""root_line""#)
+        }
+        XCTAssertEqual(try root(rootLine("queued", "agent_busy")), "Watchman’s line waits 11 min: the agent is busy")
+        XCTAssertEqual(try root(rootLine("failed", "not_found"), tasks: #"{"target_id":5,"title":"a","stage":"code"}"#),
+                       "Watchman’s line was not delivered: the session is closed", "with tasks too")
+        XCTAssertNil(try root(rootLine("queued", "agent_busy", minutes: 4)), "said from 5 min on")
+        XCTAssertNil(try root(rootLine("failed", "not_found"), reached: true), "nothing is left to do")
+        XCTAssertNil(try root(""), "an older tower, or no such line")
+    }
+
+    /// Every text of the goal's part, before there is a plan too.
+    func testTopWithoutAPlan() throws {
+        func top(_ plan: WatchmanPanelPlan?, error: String? = nil, reached: Bool = false) -> WatchmanPanelPlan.Top {
+            WatchmanPanelPlan.top(plan, error: error, criteria: [], isReached: reached)
+        }
+        XCTAssertEqual(top(nil), .init(title: "Reading the progress…", state: "Working"))
+        XCTAssertEqual(top(nil, error: "Could not read it."), .init(title: "Could not read it.", state: "Working"))
+        XCTAssertEqual(top(nil, reached: true).state, "Goal reached")
+        XCTAssertEqual(top(plan([]), error: "Could not read it."), .init(title: "No tasks under the goal yet", state: "Working"),
+                       "what was read stays when a later read fails")
+        XCTAssertEqual(top(plan(try stages(merged: 1, open: 2))), .init(title: "1 of 3 tasks", state: "Working"))
+    }
+
+    /// The mockup draws the legend in the main panel only: a bar of up to three parts has none.
+    func testLegendWhereTheMockupDrawsIt() throws {
+        func legend(_ stages: [String: Int], held: Bool = false, reached: Bool = false) throws -> [WatchmanPanelStage] {
+            let items = try stages.flatMap { stage, count in try (0..<count).map { try item(Int64($0), stage) } }
+            return plan(items, heldByRewrite: held).legend(isReached: reached)
+        }
+        XCTAssertEqual(try legend(["merged": 7, "review": 1, "code": 1, "plan": 1]), [.merged, .review, .coding, .planned])
+        XCTAssertEqual(try legend(["merged": 3, "code": 2, "plan": 17]), [], "The same, after Watchman moved it")
+        XCTAssertEqual(try legend(["merged": 10], reached: true), [], "Goal reached")
+        XCTAssertEqual(try legend(["merged": 9, "review": 1, "code": 1, "plan": 1], reached: true), [], "Goal reached")
+        XCTAssertEqual(try legend(["merged": 10], held: true), [], "All tasks merged, one criterion needs a rewrite")
+        XCTAssertEqual(try legend([:]), [], "The tasks are under another target")
+    }
+
+    /// The title is another target's words: what does not show is spelled out.
+    func testElsewhereShowsHiddenCharacters() throws {
+        let group = try JSONDecoder().decode(WatchmanProgress.Elsewhere.self, from: Data(
+            #"{"target_id":88,"title":"Export\u202Etxt\u200B","open_leaves":2,"clean":true}"#.utf8
+        ))
+        let text = WatchmanSessionCopy.elsewhere(group)
+        XCTAssertFalse(text.unicodeScalars.contains { ["\u{202E}", "\u{200B}"].contains($0) }, text)
+        XCTAssertEqual(text, "#88 \(HiddenCharacters.visible("Export\u{202E}txt\u{200B}")) · 2 tasks")
     }
 }
