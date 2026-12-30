@@ -66,7 +66,7 @@ Inside the brief's part: overdue or due today, then attention by priority, then 
 
 **Reasons.** An attention item keeps its own. Without one, or in a past day's brief, the record's due date gives it: "Overdue since Dec 6", "Due today", "Due tomorrow", "Due Friday, Dec 11". A thread says "The next move is yours", a workbench "2 questions wait for you", a meeting "You run it, starts at 11:00". With no reason there is no line.
 
-**One record, one line.** A target and the message, ticket or thread it was made from are one record, and so is a record named by both the brief and the live read. A Jira or Linear message and its ticket are one record too, and so is a target made from either, so DEMO-12 never takes two lines. A workbench is one line however many questions its agents asked. The first in order stays.
+**One record, one line.** A target and the message, ticket or thread it was made from are one record, and so is a record named by both the brief and the live read. A Jira or Linear message and its ticket are one record too, and so is a target made from either, so DEMO-12 never takes two lines. This goes through what they share: a message and a thread linked to one target are one record. A key that two accounts have joins nothing, since a message does not say which account's ticket it means. A workbench is one line however many questions its agents asked. The first in order stays.
 
 **A meeting the owner runs:** its organizer is one of the owner's connected addresses, someone else is invited, it is not cancelled or all-day, and it has not started. Known limit: a meeting made on a shared calendar has the calendar as its organizer and is missed.
 

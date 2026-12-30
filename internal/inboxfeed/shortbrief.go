@@ -84,6 +84,9 @@ type briefFacts struct {
 	// nearest one the owner runs. Both empty for a past day.
 	live    []briefRecord
 	meeting *briefRecord
+	// links are targets that may be no line themselves, closed ones too, yet
+	// join the records linked to them (groups).
+	links []briefRecord
 	// known: the owner is known on every connected Slack, Jira and Linear
 	// account.
 	known bool
@@ -103,9 +106,10 @@ func shortBrief(items []briefItem, f briefFacts, today string, past bool) *api.S
 		room-- // the meeting always has a line of its own (C80)
 	}
 	var lines []briefRecord
+	group, taken := f.groups(), map[string]bool{}
 	for _, r := range append(chosen, livePart(f.live, today)...) {
-		if len(lines) < room && !slices.ContainsFunc(lines, r.same) {
-			lines = append(lines, r)
+		if g := group(r.key); len(lines) < room && !taken[g] {
+			lines, taken[g] = append(lines, r), true
 		}
 	}
 	if f.meeting != nil {
@@ -236,16 +240,32 @@ func livePart(live []briefRecord, today string) []briefRecord {
 	return out
 }
 
-// same reports whether r and o are one record: the same one, one made from
-// the other, or both about one ticket.
-func (r briefRecord) same(o briefRecord) bool {
-	names, others := r.names(), o.names()
-	return slices.Contains(names, o.key) || slices.Contains(others, r.key) ||
-		slices.ContainsFunc(r.issues, func(name string) bool { return slices.Contains(o.issues, name) })
+// groups tells which records are one: a record and what it was made from or
+// is linked to, and through that everything else linked to it. It answers a
+// record key with its group's.
+func (f briefFacts) groups() func(key string) string {
+	parent := map[string]string{}
+	root := func(name string) string {
+		for parent[name] != "" {
+			name = parent[name]
+		}
+		return name
+	}
+	join := func(r briefRecord) {
+		for _, name := range slices.Concat(r.from, r.issues) {
+			if a, b := root(r.key), root(name); a != b {
+				parent[a] = b
+			}
+		}
+	}
+	for _, r := range f.records {
+		join(r)
+	}
+	for _, r := range slices.Concat(f.live, f.links) {
+		join(r)
+	}
+	return root
 }
-
-// names are r's own key and those of the records it is linked to.
-func (r briefRecord) names() []string { return slices.Concat([]string{r.key}, r.from, r.issues) }
 
 func (r briefRecord) apiLine() api.BriefLine {
 	return api.BriefLine{Title: clipLine(r.title, briefTitleBytes), Reason: clipLine(r.reason, briefReasonBytes),

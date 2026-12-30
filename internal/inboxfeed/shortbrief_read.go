@@ -86,7 +86,7 @@ func (s *snapshot) readShortBriefs(ctx context.Context, tx *sql.Tx, days []store
 	}
 	withToday := slices.ContainsFunc(days, func(d storedBrief) bool { return d.day.Date == r.today })
 	for _, read := range []func(context.Context, *sql.Tx, []storedBrief, bool) error{
-		r.readMessages, r.readTargets, r.readIssues, r.readTracks, r.readWorkbenches, r.readMeeting, r.readWaiting, r.resolveIssues,
+		r.readMessages, r.readTracks, r.readTargets, r.readIssues, r.readWorkbenches, r.readMeeting, r.readWaiting, r.resolveIssues,
 	} {
 		if err := read(ctx, tx, days, withToday); err != nil {
 			return err
@@ -227,29 +227,25 @@ func (r *briefReader) readTargets(ctx context.Context, tx *sql.Tx, days []stored
 		rec.title, rec.line = text, personal
 		rec.due, rec.rank = dueDate(due, r.loc), priorityRank(priority)
 		rec.detail = strings.TrimSpace(text + "\n" + intent)
-		row := targetRow{id: id}
-		switch sourceType {
-		case "inbox", "track":
-			if key := attentionKey(sourceType, sourceID); key != "" {
-				rec.from = []string{key}
-			}
-			if n, err := strconv.ParseInt(sourceID, 10, 64); err == nil && sourceType == "inbox" {
-				row.message = n
-			}
-		case db.TrackerJira, db.TrackerLinear:
-			rec.issues = []string{issueName(sourceType, sourceID)}
-		}
-		row.rec = rec
-		targets = append(targets, row)
+		targets = append(targets, newTargetRow(rec, id, sourceType, sourceID))
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("inboxfeed: reading the brief's targets: %w", err)
 	}
-	if err := addMessageIssues(ctx, tx, targets); err != nil {
+	links, err := r.linkedTargets(ctx, tx, targets)
+	if err != nil {
 		return err
 	}
-	for _, t := range targets {
+	all := append(targets, links...)
+	if err := addMessageIssues(ctx, tx, all); err != nil {
+		return err
+	}
+	for i, t := range all {
+		if i >= len(targets) {
+			r.facts.links = append(r.facts.links, t.rec)
+			continue
+		}
 		if slices.Contains(ids, t.rec.id) {
 			r.facts.records[t.rec.key] = t.rec
 		}
@@ -263,6 +259,60 @@ func (r *briefReader) readTargets(ctx context.Context, tx *sql.Tx, days []stored
 type targetRow struct {
 	id, message int64
 	rec         briefRecord
+}
+
+// newTargetRow is target id as rec, linked to what it was made from.
+func newTargetRow(rec briefRecord, id int64, sourceType, sourceID string) targetRow {
+	row := targetRow{id: id, rec: rec}
+	switch sourceType {
+	case "inbox", "track":
+		if key := attentionKey(sourceType, sourceID); key != "" {
+			row.rec.from = []string{key}
+		}
+		if n, err := strconv.ParseInt(sourceID, 10, 64); err == nil && sourceType == "inbox" {
+			row.message = n
+		}
+	case db.TrackerJira, db.TrackerLinear:
+		row.rec.issues = []string{issueName(sourceType, sourceID)}
+	}
+	return row
+}
+
+// linkedTargets reads, whatever their state, the targets that the messages
+// and the threads are linked to and that are not among read: two records
+// linked to one target are one, though the target itself is no line.
+func (r *briefReader) linkedTargets(ctx context.Context, tx *sql.Tx, read []targetRow) ([]targetRow, error) {
+	have := map[string]bool{}
+	for _, t := range read {
+		have[t.rec.key] = true
+	}
+	var ids []string
+	for _, rec := range r.facts.records {
+		for _, key := range rec.from {
+			if id, ok := strings.CutPrefix(key, recordKey(api.BriefTarget, "")); ok && !have[key] {
+				have[key] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var out []targetRow
+	err := eachRow(ctx, tx, `SELECT id, source_type, source_id FROM targets WHERE id IN (`+marks(ids)+`)`, anys(ids),
+		func(rows *sql.Rows) error {
+			var id int64
+			var sourceType, sourceID string
+			if err := rows.Scan(&id, &sourceType, &sourceID); err != nil {
+				return err
+			}
+			out = append(out, newTargetRow(newRecord(api.BriefTarget, id), id, sourceType, sourceID))
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("inboxfeed: reading the linked targets: %w", err)
+	}
+	return out, nil
 }
 
 // addMessageIssues adds to each target the tickets it is about through a
@@ -370,7 +420,7 @@ func (r *briefReader) resolveIssues(ctx context.Context, tx *sql.Tx, _ []storedB
 	for _, rec := range r.facts.records {
 		name(rec)
 	}
-	for _, rec := range r.facts.live {
+	for _, rec := range slices.Concat(r.facts.live, r.facts.links) {
 		name(rec)
 	}
 	if len(keys) == 0 {
@@ -405,6 +455,9 @@ func (r *briefReader) resolveIssues(ctx context.Context, tx *sql.Tx, _ []storedB
 	}
 	for i, rec := range r.facts.live {
 		r.facts.live[i] = resolved(rec)
+	}
+	for i, rec := range r.facts.links {
+		r.facts.links[i] = resolved(rec)
 	}
 	return nil
 }
