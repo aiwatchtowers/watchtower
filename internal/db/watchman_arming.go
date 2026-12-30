@@ -71,25 +71,6 @@ func armWatchman(ex sqlExecer, a WatchmanArming) (inserted bool, err error) {
 	return n > 0, err
 }
 
-// DeleteWatchmanArming removes one row for the owner, and the marks of closes
-// that stood on it (LiftUncoveredCloses); false when there was none.
-func (db *DB) DeleteWatchmanArming(scope string, refID int64) (gone bool, err error) {
-	err = db.WithTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM watchman_arming WHERE scope = ? AND ref_id = ?`, scope, refID)
-		if err != nil {
-			return err
-		}
-		if gone, err = rowsChanged(res, "disarming"); err != nil || !gone {
-			return err
-		}
-		return LiftUncoveredCloses(context.Background(), tx)
-	})
-	if err != nil {
-		return false, fmt.Errorf("disarming watchman %s %d: %w", scope, refID, err)
-	}
-	return gone, nil
-}
-
 // DeleteWatchmanArmingTx removes one row inside tx and returns it; nil when
 // there was none.
 func DeleteWatchmanArmingTx(tx *sql.Tx, scope string, refID int64) (*WatchmanArming, error) {

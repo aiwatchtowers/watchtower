@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,7 +15,13 @@ import (
 // app's launch requeue, which may hold the old stamp by then, deletes nothing.
 func TestTakeBack_LiftsTheMarkOfAnUnsettledClose(t *testing.T) {
 	ctx := context.Background()
-	disarm := func(a *armedTree) error { _, err := a.d.DeleteWatchmanArming("target", a.r); return err }
+	disarm := func(a *armedTree) error {
+		ok, _, err := a.d.DisarmWatchmanTarget(a.r)
+		if err == nil && !ok {
+			err = errors.New("the target was not handed over")
+		}
+		return err
+	}
 	for _, tc := range []struct {
 		name     string
 		setup    func(a *armedTree, s int64) error

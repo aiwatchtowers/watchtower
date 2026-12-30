@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -169,8 +170,9 @@ func WatchmanSessionsUnderTargetTx(tx *sql.Tx, target int64) ([]int64, error) {
 	return out, nil
 }
 
-// DisarmWatchmanTarget takes target back in one transaction: its arming row
-// and the own rows of the sessions replaced by a session under it. ok is
+// DisarmWatchmanTarget takes target back in one transaction: its arming row,
+// the own rows of the sessions replaced by a session under it, and the marks of
+// closes that stood on either (LiftUncoveredCloses). ok is
 // false, and nothing is written, when the target was not handed over.
 func (db *DB) DisarmWatchmanTarget(target int64) (ok bool, released []int64, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
@@ -187,7 +189,7 @@ func (db *DB) DisarmWatchmanTarget(target int64) (ok bool, released []int64, err
 			return err
 		}
 		ok, released = true, ReplacedSessionIDs(rows)
-		return nil
+		return LiftUncoveredCloses(context.Background(), tx)
 	})
 	if err != nil {
 		return false, nil, fmt.Errorf("taking back target %d: %w", target, err)
