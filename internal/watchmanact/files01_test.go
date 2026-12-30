@@ -3,6 +3,8 @@ package watchmanact
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -167,30 +169,102 @@ func TestFILES01_WatchmanTellsTheAgentNoRawError(t *testing.T) {
 	})
 }
 
-// TestFILES01_WatchmanFixParkCarriesNoRawError: a merge item whose fix session
-// has no place or does not start parks without git's words: its reason is in
-// the prompt of the goal chat and the check-in.
-func TestFILES01_WatchmanFixParkCarriesNoRawError(t *testing.T) {
-	raw := logredact.Errorf("exit status 128: %s", logredact.Text("fatal: acme-secret-repo"))
-	for name, broken := range map[string]func(e *fixStartEnv){
-		"no place":      func(e *fixStartEnv) { e.gh.makeErr = raw },
-		"start failing": func(e *fixStartEnv) { e.startErr = raw },
+// gitFailure is a real failure of git in a folder whose name is secret.
+func gitFailure(t *testing.T, secret string) error {
+	t.Helper()
+	broken := filepath.Join(t.TempDir(), secret)
+	require.NoError(t, os.Mkdir(broken, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("not a gitfile\n"), 0o600))
+	_, err := GitRead(context.Background(), broken, "git", "rev-parse", "HEAD")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	return err
+}
+
+// TestFILES01_WatchmanReasonKeepsGitWords: a stored reason has git's words and
+// no other two-view error's, whichever wraps the other.
+func TestFILES01_WatchmanReasonKeepsGitWords(t *testing.T) {
+	git := gitFailure(t, "acme-git-folder")
+	foreign := logredact.Errorf("provider said %s", logredact.Text("acme-secret-reply"))
+	path := &fs.PathError{Op: "open", Path: "/planted-dir/planted-file", Err: fs.ErrNotExist}
+	for name, tc := range map[string]struct {
+		err  error
+		want []string
+	}{
+		"git":                {git, []string{"acme-git-folder"}},
+		"wrapped git":        {fmt.Errorf("reading: %w", git), []string{"reading: ", "acme-git-folder"}},
+		"foreign":            {foreign, []string{"provider said ["}},
+		"git and foreign":    {fmt.Errorf("%w; %w", git, foreign), []string{"acme-git-folder", "provider said ["}},
+		"foreign inside git": {gitErrorf("in %s: %w", logredact.Text("acme-git-folder"), foreign), []string{"in acme-git-folder: provider said ["}},
+		"git inside foreign": {logredact.Errorf("%s: %w", logredact.Text("acme-secret-reply"), git), []string{"acme-git-folder"}},
+		"a file's path":      {fmt.Errorf("reading: %w", hidePaths(path)), []string{"open /planted-dir/planted-file"}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			e := newFixStartEnv(t)
-			e.exec(`UPDATE terminal_sessions SET kind = 'gone-agent' WHERE id = ?`, e.session)
-			broken(e)
-			for range MaxAttempts {
+		got := reasonText(tc.err)
+		for _, w := range tc.want {
+			assert.Contains(t, got, w, name)
+		}
+		assert.NotContains(t, got, "acme-secret", name)
+	}
+	assert.Empty(t, reasonText(nil))
+}
+
+// TestFILES01_WatchmanParkKeepsGitWords: a question parked on a git failure
+// shows git's words on the owner's card and in the agent's answer; the log has
+// none.
+func TestFILES01_WatchmanParkKeepsGitWords(t *testing.T) {
+	const words = "acme-git-folder"
+	failure := gitFailure(t, words)
+	e := newTwinEnv(t)
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		return watchman.Decision{}, failure
+	}
+	askID, itemID := e.question("Which store?")
+	logged := captureLog(t)
+	base := time.Now()
+	for i := range MaxAttempts {
+		e.twin.d.Clock = func() time.Time { return base.Add(time.Duration(i) * time.Hour) }
+		e.run()
+		it := e.item(itemID)
+		assert.Contains(t, it.Error+it.ParkReason, words)
+	}
+	it := e.item(itemID)
+	wantOutcome(t, it, OutcomeParked)
+	assert.Contains(t, it.ParkReason, words)
+	e.wantParked(askID, itemID, words)
+	assert.NotContains(t, logged.String(), words)
+}
+
+// TestFILES01_WatchmanFixParkReason: a merge item whose fix session has no
+// place or does not start parks with git's words on its card, and with the
+// safe view of any other two-view error; the log has neither.
+func TestFILES01_WatchmanFixParkReason(t *testing.T) {
+	const words = "acme-git-folder"
+	foreign := logredact.Errorf("exit status 128: %s", logredact.Text("fatal: acme-secret-repo"))
+	for name, broken := range map[string]func(e *fixStartEnv, err error){
+		"no place":      func(e *fixStartEnv, err error) { e.gh.makeErr = err },
+		"start failing": func(e *fixStartEnv, err error) { e.startErr = err },
+	} {
+		for kind, err := range map[string]error{"git": gitFailure(t, words), "foreign": foreign} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				e := newFixStartEnv(t)
+				e.exec(`UPDATE terminal_sessions SET kind = 'gone-agent' WHERE id = ?`, e.session)
+				broken(e, err)
+				logged := captureLog(t)
+				for range MaxAttempts {
+					e.run()
+					e.advance(StartRetryAfter)
+				}
+				e.advance(fixWaitMax)
 				e.run()
-				e.advance(StartRetryAfter)
-			}
-			e.advance(fixWaitMax)
-			e.run()
-			it := e.full(e.itemID)
-			require.Equal(t, OutcomeParked, it.Outcome)
-			assert.Contains(t, it.ParkReason, "exit status 128")
-			assert.NotContains(t, it.ParkReason, "acme-secret")
-		})
+				it := e.full(e.itemID)
+				require.Equal(t, OutcomeParked, it.Outcome)
+				assert.Contains(t, it.ParkReason, "exit status 128")
+				assert.Equal(t, kind == "git", strings.Contains(it.ParkReason, words), it.ParkReason)
+				assert.NotContains(t, it.ParkReason, "acme-secret")
+				assert.Contains(t, logged.String(), "exit status 128", "the failure is logged")
+				assert.NotContains(t, logged.String(), "acme-")
+			})
+		}
 	}
 }
 

@@ -173,7 +173,7 @@ func GroupRun(ctx context.Context, dir, name string, args ...string) ([]byte, er
 	out, stderr, err := gitbin.Exec(gitbin.WithProcessGroup(ctx), dir, nil, name, args...)
 	switch {
 	case err != nil && len(stderr) > 0:
-		err = logredact.Errorf("%w: %s", startError(err), logredact.Text(stderr))
+		err = gitErrorf("%w: %s", startError(err), logredact.Text(stderr))
 	case err != nil:
 		err = startError(err)
 	}

@@ -1051,7 +1051,7 @@ func (j *job) mergeFailed(ctx context.Context, p mergePlace, n int, mergeErr err
 	if err != nil {
 		// Unknown whether GitHub merged it: a bounded retry (the mark kept),
 		// and the next pass reads the PR by its number.
-		j.fail(ctx, ghErr(logredact.Errorf("reading the PR after a failed merge (%s): %w", logredact.Text(ghMessage(mergeErr)), err)))
+		j.fail(ctx, ghErr(gitErrorf("reading the PR after a failed merge (%s): %w", logredact.Text(ghMessage(mergeErr)), err)))
 		return
 	}
 	switch {
@@ -2013,7 +2013,7 @@ func BranchWorktreeIn(ctx context.Context, folder, branch string) (string, error
 		if why == "" {
 			why = strings.TrimSpace(res.Refused + " " + res.RefusedDetail)
 		}
-		return "", logredact.Errorf("making a worktree on %s: %s", branch, logredact.Text(why))
+		return "", gitErrorf("making a worktree on %s: %s", branch, logredact.Text(why))
 	}
 	return res.Cwd, nil
 }
@@ -2027,12 +2027,12 @@ func fetchError(res workbenchgit.FetchResult) error {
 	case res.NoRemote:
 		return errors.New("fetching origin: the repository has no origin remote")
 	case res.Refused != "":
-		return logredact.Errorf("fetching origin: refused (%s) %s", res.Refused, logredact.Text(res.RefusedDetail))
+		return gitErrorf("fetching origin: refused (%s) %s", res.Refused, logredact.Text(res.RefusedDetail))
 	}
 	if strings.Contains(res.Error, "couldn't find remote ref") {
-		return logredact.Errorf("%w: %s", errRefGone, logredact.Text(strings.TrimSpace(res.Error)))
+		return gitErrorf("%w: %s", errRefGone, logredact.Text(strings.TrimSpace(res.Error)))
 	}
-	return logredact.Errorf("fetching origin: %s", logredact.Text(strings.TrimSpace(res.Error)))
+	return gitErrorf("fetching origin: %s", logredact.Text(strings.TrimSpace(res.Error)))
 }
 
 // localHead is the commit branch points at in dir's repository.

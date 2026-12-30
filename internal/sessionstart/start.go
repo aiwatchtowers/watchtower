@@ -253,6 +253,13 @@ func dialHost(ctx context.Context, socket, exe string) (*sessionhost.Client, err
 	return c, nil
 }
 
+// unplacedError is an unattended start that got no worktree. GitWords is its
+// message with git's words: watchmanact stores it as a park's reason.
+type unplacedError struct{ error }
+
+func (e *unplacedError) GitWords() string { return logredact.Full(e.error) }
+func (e *unplacedError) Unwrap() error    { return e.error }
+
 // Start refusals of a folder or a parent (spec 2026-11-18 §6.5, §7), as
 // *workbenchfolders.Refusal ("<code>: <sentence>", D42) beside its own
 // not_found and folder_removed.
@@ -1563,7 +1570,7 @@ func (s *newStart) place(ctx context.Context, c *sessionhost.Client) (dir string
 			// (paths, file names): whole on the row (start_notice; agent_error
 			// is clipped) and in logredact.Full for the card, fingerprinted
 			// in Error() for a log line (FILES-01).
-			err = logredact.Errorf("the session's worktree could not be made: %s", logredact.Text(prep.Unplaced))
+			err = &unplacedError{logredact.Errorf("the session's worktree could not be made: %s", logredact.Text(prep.Unplaced))}
 			bg := context.WithoutCancel(ctx)
 			_ = s.d.DB.SetTerminalSessionStartNotice(bg, s.id, logredact.Full(err))
 			s.markFailed(ctx, logredact.Full(err))

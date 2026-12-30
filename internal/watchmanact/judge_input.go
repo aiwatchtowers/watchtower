@@ -355,7 +355,7 @@ func (r *judgeRun) addCommits(ctx context.Context, f *judgeFacts, dir string, ar
 	out, err := r.Read(ctx, dir, "git", append([]string{"log", "--no-color", "--no-ext-diff", "--no-textconv",
 		"--format=%x1e%H%x1f%cI%x1f%s%x1f", "--stat=160", "--diff-merges=first-parent"}, args...)...)
 	if err != nil {
-		return logredact.Errorf("reading the commits in %s: %w", logredact.Text(dir), err)
+		return gitErrorf("reading the commits in %s: %w", logredact.Text(dir), err)
 	}
 	for _, rec := range strings.Split(string(out), "\x1e") {
 		parts := strings.SplitN(rec, "\x1f", 4)

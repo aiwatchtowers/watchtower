@@ -85,7 +85,7 @@ func (r hooksRecord) encode() ([]byte, error) {
 	var b bytes.Buffer
 	for _, l := range lines {
 		if strings.ContainsAny(l[1], "\r\n") {
-			return nil, logredact.Errorf("the %s path has a line break: %s", l[0], logredact.Text(strconv.Quote(l[1])))
+			return nil, gitErrorf("the %s path has a line break: %s", l[0], logredact.Text(strconv.Quote(l[1])))
 		}
 		fmt.Fprintf(&b, "%s %s\n", l[0], l[1])
 	}
@@ -114,7 +114,7 @@ func readRecord(path string) (hooksRecord, error) {
 		}
 	}
 	if r.Worktree == "" || r.GitDir == "" {
-		return hooksRecord{}, logredact.Errorf("%s is not a hooks record", logredact.Text(path))
+		return hooksRecord{}, gitErrorf("%s is not a hooks record", logredact.Text(path))
 	}
 	return r, nil
 }
@@ -126,7 +126,7 @@ func lockHooks(ctx context.Context, workspace string) (_ func(), err error) {
 	path := filepath.Join(dir, "hooks.lock")
 	defer func() { err = hidePaths(err, path) }()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, logredact.Errorf("creating %s: %w", logredact.Text(dir), err)
+		return nil, gitErrorf("creating %s: %w", logredact.Text(dir), err)
 	}
 	unlock, err := fsutil.LockFile(ctx, path)
 	if err != nil {
@@ -293,7 +293,7 @@ func restoreHooksLocked(ctx context.Context, worktree, workspace string) (err er
 	}
 	r, err := readRecord(rec)
 	if err != nil {
-		return logredact.Errorf("%s: %w (%v)", logredact.Text(top), ErrHooksRecordUnreadable, logredact.Text(logredact.Full(err)))
+		return gitErrorf("%s: %w (%v)", logredact.Text(top), ErrHooksRecordUnreadable, logredact.Text(logredact.Full(err)))
 	}
 	if r.Value != nil {
 		_, err = runGit(ctx, top, "config", "--worktree", "core.hooksPath", *r.Value)
@@ -312,7 +312,7 @@ func writeRecord(path string, r hooksRecord) error {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return logredact.Errorf("creating %s: %w", logredact.Text(filepath.Dir(path)), err)
+		return gitErrorf("creating %s: %w", logredact.Text(filepath.Dir(path)), err)
 	}
 	if err := fsutil.WriteFileAtomic(path, data, 0o644); err != nil {
 		return fmt.Errorf("writing the hooks record: %w", err)
@@ -333,11 +333,11 @@ func removeRecord(path string) error {
 func WorktreeRoot(ctx context.Context, folder string) (string, error) {
 	out, err := runGit(ctx, folder, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", logredact.Errorf("%s is not a git worktree: %w", logredact.Text(folder), err)
+		return "", gitErrorf("%s is not a git worktree: %w", logredact.Text(folder), err)
 	}
 	top, err := filepath.EvalSymlinks(strings.TrimSpace(string(out)))
 	if err != nil {
-		return "", logredact.Errorf("resolving the worktree %s: %w", logredact.Text(folder), startError(err))
+		return "", gitErrorf("resolving the worktree %s: %w", logredact.Text(folder), startError(err))
 	}
 	return top, nil
 }
@@ -348,11 +348,11 @@ func WorktreeRoot(ctx context.Context, folder string) (string, error) {
 func absGitDir(ctx context.Context, top string) (string, error) {
 	out, err := runGit(ctx, top, "rev-parse", "--absolute-git-dir")
 	if err != nil {
-		return "", logredact.Errorf("reading the git dir of %s: %w", logredact.Text(top), startError(err))
+		return "", gitErrorf("reading the git dir of %s: %w", logredact.Text(top), startError(err))
 	}
 	dir, err := filepath.EvalSymlinks(strings.TrimSpace(string(out)))
 	if err != nil {
-		return "", logredact.Errorf("resolving the git dir of %s: %w", logredact.Text(top), startError(err))
+		return "", gitErrorf("resolving the git dir of %s: %w", logredact.Text(top), startError(err))
 	}
 	return dir, nil
 }
@@ -406,7 +406,7 @@ func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	out, err := cmd.Output()
 	if err != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return out, logredact.Errorf("%w: %s", startError(err), logredact.Text(msg))
+			return out, gitErrorf("%w: %s", startError(err), logredact.Text(msg))
 		}
 		return out, startError(err)
 	}
@@ -418,7 +418,7 @@ func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 func writeHookScripts(workspace string) error {
 	dir := HooksDir(workspace)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return logredact.Errorf("creating %s: %w", logredact.Text(dir), err)
+		return gitErrorf("creating %s: %w", logredact.Text(dir), err)
 	}
 	for _, name := range ClientHookNames {
 		script, err := hookScript(workspace, name)

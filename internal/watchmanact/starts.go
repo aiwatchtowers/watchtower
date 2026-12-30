@@ -212,16 +212,15 @@ func (e checkoutBusyError) Error() string {
 const busyCardPrefix = "Waiting for session #"
 
 // fixWaitText is what the 6 h park of a fix on branch tells the owner when err
-// was its latest refusal: the place error (placeText, in its Error() view: the
-// goal chat's prompt has the park's reason) or the session the fix
-// waits for. It does not say where that session works: it may be an earlier
-// start of this fix in another checkout, or have a run the host cannot tell
-// of. "" for any other refusal: the fix's own reason stands.
+// was its latest refusal: the place error (placeText of its reasonText) or the
+// session the fix waits for. It does not say where that session works: it may
+// be an earlier start of this fix in another checkout, or have a run the host
+// cannot tell of. "" for any other refusal: the fix's own reason stands.
 func fixWaitText(branch string, err error) string {
 	var busy checkoutBusyError
 	switch {
 	case errors.Is(err, errPlaceDeferred):
-		return placeText(branch, err.Error())
+		return placeText(branch, reasonText(err))
 	case errors.As(err, &busy):
 		return watchman.Clip(busyCardPrefix+strconv.FormatInt(busy.Session, 10)+" before a fix of "+branch, errorTextLimit)
 	}
@@ -245,7 +244,7 @@ func (t *Twin) branchCheckout(ctx context.Context, folder, branch string) (strin
 	}
 	out, err := t.read(ctx, folder, "git", "worktree", "list", "--porcelain")
 	if err != nil {
-		return "", logredact.Errorf("%w: listing the worktrees of %s: %w", errPlaceDeferred, logredact.Text(folder), err)
+		return "", gitErrorf("%w: listing the worktrees of %s: %w", errPlaceDeferred, logredact.Text(folder), err)
 	}
 	if dir := worktreeOfBranch(string(out), branch); dir != "" {
 		return dir, nil
@@ -786,7 +785,7 @@ func (t *Twin) startFailed(ctx context.Context, r StartReq, id int64, startErr e
 	}
 	text := logredact.Full(startErr) // the card, which only the owner reads
 	if r.FailPark != "" && r.ItemID != 0 {
-		text = startErr.Error() // the item's park reason: the goal chat's prompt has it
+		text = reasonText(startErr) // the item's park reason: the goal chat's prompt has it
 	}
 	_, err = t.giveUp(ctx, r, id, watchman.Clip(text, errorTextLimit), now)
 	return err
@@ -845,7 +844,7 @@ func (t *Twin) settleRefused(ctx context.Context, r StartReq, claim int64, refus
 		if r.Agent == "" {
 			p.KeepItem = true
 		} else {
-			p.ParkItem, p.Reason = true, notStartedReason(r.FailPark, watchman.Clip(refusal.Error(), errorTextLimit))
+			p.ParkItem, p.Reason = true, notStartedReason(r.FailPark, watchman.Clip(reasonText(refusal), errorTextLimit))
 		}
 	}
 	if carded, err = t.d.DB.ParkWatchmanRefusal(ctx, p, t.d.Clock()); err != nil {

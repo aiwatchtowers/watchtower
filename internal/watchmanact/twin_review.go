@@ -364,7 +364,7 @@ func inventoryDir(ctx context.Context, d *db.DB, workbenchID int64, docFolder sq
 	// would read as "no contracts", so a folder not on disk is unresolved too. A
 	// missing inventory inside a present folder is harmless (no contracts).
 	if st, err := os.Stat(f.FolderPath); err != nil || !st.IsDir() {
-		return "", logredact.Errorf("%w: folder %d (%s) is not on disk", errDocFolderUnresolved, f.ID, logredact.Text(f.FolderPath))
+		return "", gitErrorf("%w: folder %d (%s) is not on disk", errDocFolderUnresolved, f.ID, logredact.Text(f.FolderPath))
 	}
 	return filepath.Join(f.FolderPath, filepath.FromSlash(inventoryName)), nil
 }
@@ -390,7 +390,7 @@ func sessionInventoryDir(ctx context.Context, d *db.DB, workbenchID, sessionID i
 		return "", err
 	}
 	if st, err := os.Stat(path); removed || err != nil || !st.IsDir() {
-		return "", logredact.Errorf("%w: session %d's folder %s is gone", errDocFolderUnresolved, sessionID, logredact.Text(path))
+		return "", gitErrorf("%w: session %d's folder %s is gone", errDocFolderUnresolved, sessionID, logredact.Text(path))
 	}
 	return filepath.Join(path, filepath.FromSlash(inventoryName)), nil
 }
@@ -1310,7 +1310,7 @@ func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, err
 	out, stderr, err := gitbin.ExecEnv(ctx, dir, env, nil, bin, gitbin.ReadArgs(args...)...)
 	if err != nil {
 		if msg := strings.TrimSpace(string(stderr)); msg != "" {
-			return out, logredact.Errorf("%w: %s", startError(err), logredact.Text(msg))
+			return out, gitErrorf("%w: %s", startError(err), logredact.Text(msg))
 		}
 		return out, startError(err)
 	}
