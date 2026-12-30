@@ -3125,7 +3125,7 @@ owner never saw.
 - `internal/sessionmsg/delivery/deliver_guard_test.go::TestProj23_ReleasedPromptDeliversOnNextTry`
 - supporting: `internal/sessionmsg/send_test.go` (`TestSendRefusesEveryNonPeerTarget`, `TestSendQuotesForgedHeaders`, `TestSendStripsControlsAndCaps4000`), `internal/sessionmsg/delivery/deliver_guard_test.go` (`TestNeverDeliveredToANonPeer`, `TestHeldAtADialogIsRequeued`, `TestRunLostAfterThePasteIsFinal`), `internal/sessionmsg/delivery/deliver_test.go` (`TestTypedIsFinal`, `TestQueuedRowsResumeAfterRestart`, `TestFinishMessageWaitsForTheParentsNextRun`, `TestFinishToADeletedParentIsDropped`), `internal/sessionhost/deliver_dialog_test.go::TestDeliverHoldsAtAPermissionDialogBeforeAnyByte`, `internal/sessionhost/prompt_state_test.go` (`TestPromptStateReadsWithoutWriting`, `TestPromptStateTimeoutIsUnknown`, `TestPromptStateNeverSentWithoutTheFeature`), `internal/devpack/workbench_test.go::TestWorkbenchSkill_TeachesTheMultiFolderBench`
 
-*2026-12-30 amendment (Watchman the manager, #3950, spec `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` §4.1, D13; owner answered in ask #3392):* "no other session of its armed Watchman subtree live" now reads: fewer other live sessions under its armed Watchman target than the project's `parallel_sessions` (`1`-`6`, default `3`; a sub-session takes no place), and no other session of its chain of Watchman's restarts running or starting. The other wake limits are unchanged.
+*2026-12-30 amendment (Watchman the manager, #3950, spec `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` §4.1, D13; owner answered in ask #3392):* "no other session of its armed Watchman subtree live" now reads: fewer other live sessions under its armed Watchman target than the project's `parallel_sessions` (`1`-`6`, default `3`; a sub-session takes no place and is woken at the limit too), and no other session of its chain of Watchman's restarts running or starting. The other wake limits are unchanged.
 
 **Locked since:** 2026-11-18
 
@@ -3183,7 +3183,7 @@ owner never saw.
 
 *2026-12-15 amendment (agent bus #2965, final review):* a strengthening, no guard relaxed — the wake rule gains the consent gate, the stop grace, the under-lock liveness read and the switch re-read before the launch (Wakes above); a woken run whose launch fails keeps the row's `finished_at`, so a parent's view of its finished child does not change. Guards added to the wakes line.
 
-*2026-12-30 amendment (Watchman the manager, #3950, spec `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` §4.1, D13):* in **Wakes**, "armed Watchman subtree idle" and "the armed-subtree rule" read as PROJ-23's amendment of the same day: fewer live sessions under the armed target than `parallel_sessions`, and no other session of the chain of restarts.
+*2026-12-30 amendment (Watchman the manager, #3950, spec `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` §4.1, D13):* in **Wakes**, "armed Watchman subtree idle" and "the armed-subtree rule" read as PROJ-23's amendment of the same day: fewer live sessions under the armed target than `parallel_sessions` (a sub-session takes no place and is woken at the limit too), and no other session of the chain of restarts.
 
 **Locked since:** 2026-12-15
 

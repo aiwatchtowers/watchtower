@@ -1,5 +1,5 @@
 # Watchman finishes the target
-What Watchman does by itself on a session or target you handed to it, from an approved review to a finished target, and what it leaves to you. The basics are on [Watchman](watchman.md).
+What Watchman does by itself on a session or target you handed to it, from an approved review to a finished target, and what it leaves to you.
 
 ## Why use it
 <!-- learn: none -->
@@ -20,7 +20,7 @@ replaces: [watchman-project-goal]
 changed: The goal moved from Settings to the workbench's own **Project setup**.
 -->
 
-The **Goal** in **Project setup…** (the workbench's **…** menu) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one in place of your text; if the workbench was merged or deleted, your text stays only until the page refreshes, so copy it first. A failed save keeps your text. Merging two workbenches keeps both goals; if the joined text passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+The **Goal** in **Project setup…** (the workbench's **…** menu) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it; an empty goal clears it. **Reload** shows a goal changed elsewhere in place of your text; if the workbench was merged or deleted, your text stays only until the page refreshes, so copy it first. A failed save keeps your text. Merging two workbenches keeps both goals; if the joined text passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
 
 ### Who merges
 <!-- learn
@@ -41,7 +41,7 @@ Each workbench has its choice. Hand-over asks the first time; later, change **Wh
 
 A goal can be stricter, never looser: `watchtower watchman goal merge-cap --target N --mode umbrella` (or `off`, or `project` to undo). Watchman, asked in its chat, only tightens it.
 
-When a merge is yours, Watchman still reviews and asks for fixes, then shows a card when ready, atop **Waiting for you** in **Inbox → Watchman** (iPhone: atop **Sessions**). Merge it (and push, for a task's branch) and Watchman notices, or press **I merged it** to have it look now. If it cannot find a task's work in the umbrella (say, a squash with resolved conflicts), **Settle anyway** closes the task on your word. A pull request has no **Settle anyway**: GitHub says whether it is merged.
+When a merge is yours, Watchman still reviews and asks for fixes, then shows a ready card atop **Waiting for you** in **Inbox → Watchman** (iPhone: atop **Sessions**). Merge it (and push, for a task's branch) and Watchman notices, or press **I merged it** to have it look now. If it cannot find a task's work in the umbrella (say, a squash with resolved conflicts), **Settle anyway** closes the task on your word. A pull request has no **Settle anyway**: GitHub says whether it is merged.
 
 On the iPhone, **Project Setup…** in the title's workbench menu reads **Me**, **Tasks: Watchman** or **All: Watchman**; saving needs your Mac on, and with no answer in 10 minutes the old value returns.
 
@@ -60,7 +60,7 @@ When merging is Watchman's, it merges a session's pull request after approving i
 
 Unless you merge everything yourself, a task branch under an umbrella branch is merged into the umbrella by the agent, locally, and the umbrella is pushed. Watchman only checks that it is there (a squash or rebase counts), and after 30 minutes asks the agent to do it. The umbrella goes into main only once every task is done (until then its card reads **Waits for the last task**) and only on a head Watchman approved; otherwise Watchman starts a session that brings the umbrella up to date, then reviews it.
 
-A session whose task is done and merged is closed, with its worktree and branch. Uncommitted or unmerged work, or another session there, keeps it; the goal's chat says why.
+A session handed over itself or by target closes once its task is done and merged, with its worktree and branch, unless its ask or item waits or it has sub-sessions. Uncommitted or unmerged work, or another session there, keeps it; the goal's chat says why.
 
 ### When it asks the agent to fix
 <!-- learn: none -->
@@ -84,15 +84,17 @@ If a task looks obsolete, or you put it back to todo or dismissed it after the r
 
 ### Starting the next task
 <!-- learn
-id: watchman-drives-target
-title: Let Watchman start the next task
-text: Hand a whole target to Watchman and it starts the next open task when nothing runs, until the target is finished.
+id: watchman-tasks-at-once
+title: Let Watchman start the next tasks
+text: Hand a whole target to Watchman and it starts its open tasks, up to Sessions at once, until the target is finished.
 area: development
 level: power
 kind: feature
-since: 0.29.11
+since: next
+replaces: [watchman-drives-target]
+changed: Several tasks of one target can now run at once.
 -->
-For the outermost handed target, Watchman starts the next open tasks, one session each, while fewer than **Sessions at once** (3 by default) run under the target. It starts at most 30 sessions per handed target in any 24 hours, fix sessions and restarts included, counting its sub-targets (a sub-target you handed over on its own has its own 30). A failed start is retried after 10 minutes, three tries in all. When the last task is merged, the journal shows a **Target finished** card.
+For the outermost handed target, Watchman starts the next open tasks, one session each, while fewer than **Sessions at once** (3 by default) run under the target. It starts at most 30 sessions per handed target in any 24 hours, fix sessions and restarts included, counting its sub-targets. A sub-target you handed over on its own has its own 30, and a fix session there may start while others run under its parent. A failed start is retried after 10 minutes, three tries in all. When the last task is merged, the journal shows a **Target finished** card.
 
 Under a handed-over target, a stopped agent that does not react to 3 nudges is restarted once in the same worktree, with the recent conversation; if that fails or the replacement stalls, it waits for you. "Does not react": still stopped 3 minutes after the third nudge, no new ask or commit. Any agent waits for you when a nudge sits unsent 9 minutes; a nudge held by your draft is retried. One stopped after its handover question is nudged too; a restart takes it over.
 
@@ -100,7 +102,7 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 <!-- learn: none -->
 1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their own strip. It reviews, merges and starts tasks; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or a session's or target's instruction.
 2. Read **Inbox → Watchman**: merges, closed tasks and finished targets.
-3. Press **Take back** at any time. If a handed-over target also covers the session, take that back too, or Watchman keeps working on it.
+3. Press **Take back** at any time. Also take back a handed-over target that covers the session, or Watchman keeps working.
 4. On the iPhone, **Hand to Watchman** (session **⋯**) asks for a goal and **Done when** lines; **⋯** in the Watchman chat then has **Take back** and the rest. See [iPhone: Watchman](iphone-watchman.md).
 
 ## When it's empty or wrong
