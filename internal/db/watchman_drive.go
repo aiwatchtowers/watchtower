@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -317,6 +318,53 @@ func (db *DB) WatchmanTargetSessions(targetID int64) ([]int64, error) {
 	return readSessionIDs(context.Background(), db, watchmanTreeCTE+` SELECT ts.id FROM terminal_sessions ts
 		WHERE `+watchmanRootSessionSQL+` AND ts.`+NotDeletingSQL+`
 		ORDER BY ts.id`, targetID)
+}
+
+// WatchmanSubSessionsOn are the unfinished agent sub-sessions bound to targetID
+// itself, but the session except, by id. They take no place of
+// parallel_sessions (WatchmanTargetSessions leaves them out).
+func (db *DB) WatchmanSubSessionsOn(ctx context.Context, targetID, except int64) ([]int64, error) {
+	return readSessionIDs(ctx, db, `SELECT ts.id FROM terminal_sessions ts
+		WHERE ts.target_id = ?1 AND ts.id <> ?2 AND ts.parent_session_id IS NOT NULL
+			AND ts.finished_at IS NULL AND ts.kind <> 'shell' AND ts.`+NotDeletingSQL+`
+		ORDER BY ts.id`, targetID, except)
+}
+
+// watchmanGoneSubSessionsKey carries the sub-sessions with no live run to a
+// helper's start.
+type watchmanGoneSubSessionsKey struct{}
+
+// WithWatchmanGoneSubSessions marks ctx with the sub-sessions on the target of
+// a helper's start that the caller saw with no live run, as WatchmanStart.Gone
+// does for the main sessions. Without it every unfinished one holds the start.
+func WithWatchmanGoneSubSessions(ctx context.Context, ids []int64) context.Context {
+	return context.WithValue(ctx, watchmanGoneSubSessionsKey{}, ids)
+}
+
+// watchmanSubSessionOn reports whether a sub-session other than s.SessionID
+// works on s.TargetID. One the caller saw with no live run
+// (WithWatchmanGoneSubSessions) does not, unless its row alone says it holds
+// its place, as for a main session (watchmanStartRoom): launched a moment ago,
+// or its restart is owed. One whose row came after the caller's look counts.
+func watchmanSubSessionOn(ctx context.Context, q Querier, s WatchmanStart) (bool, error) {
+	ids, _ := ctx.Value(watchmanGoneSubSessionsKey{}).([]int64)
+	gone, err := json.Marshal(append([]int64{}, ids...))
+	if err != nil {
+		return false, fmt.Errorf("reading the sub-sessions on target %d: %w", s.TargetID, err)
+	}
+	var on bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM terminal_sessions ts
+		WHERE ts.target_id = ?1 AND ts.id <> ?2 AND ts.parent_session_id IS NOT NULL
+			AND ts.finished_at IS NULL AND ts.kind <> 'shell' AND ts.`+NotDeletingSQL+`
+			AND (ts.id NOT IN (SELECT value FROM json_each(?3))
+				OR (ts.created_at > ?4 AND ts.created_at <= ?5
+					AND NOT EXISTS (SELECT 1 FROM watchman_starts f WHERE f.session_id = ts.id AND f.failed = 1)
+					AND NOT (`+watchmanLaunchFailedSQL+`))
+				OR `+watchmanRestartOwedSQL()+`))`,
+		s.TargetID, s.SessionID, string(gone), wmTime(s.StartedAt.Add(-WatchmanStartInFlight)), wmTime(s.StartedAt)).Scan(&on); err != nil {
+		return false, fmt.Errorf("reading the sub-sessions on target %d: %w", s.TargetID, err)
+	}
+	return on, nil
 }
 
 // readSessionIDs runs query with targetID as ?1 and args after it.

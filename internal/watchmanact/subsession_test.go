@@ -1158,3 +1158,88 @@ func TestSubSession_ContinueOfAHelperWaitsForItsParent(t *testing.T) {
 		})
 	}
 }
+
+// The session on a helper's target may be a sub-session too, which takes no
+// place of parallel_sessions: the helper's "Continue" waits for it the same,
+// and starts one session once its run is over, its row finished or not.
+func TestSubSession_ContinueOfAHelperWaitsForASubSession(t *testing.T) {
+	for name, c := range map[string]struct {
+		mainOver  bool // the helper's parent is a main session, finished; the other is its second helper
+		hostDown  bool // the session host does not answer about the other
+		restart   bool // Watchman restarts between the refusal and the next pass
+		launching bool // the other's row is there, its run not yet
+		finish    bool // the other finishes; else its run alone ends
+	}{
+		"its parent is a sub-session":                 {finish: true},
+		"its parent, a sub-session, exits unfinished": {},
+		"another helper after the main session":       {mainOver: true, finish: true},
+		"Watchman restarted between":                  {restart: true, finish: true},
+		"the host does not answer":                    {hostDown: true, finish: true},
+		"the other's launch is under way":             {launching: true, finish: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTwinEnv(t)
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				d := decision(HandoverContinue)
+				d.Category = "finish"
+				return d, nil
+			}
+			down := c.hostDown
+			e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) ([]int64, error) {
+				return TargetLive(ctx, e.db, e.port.Live, target, except)
+			}
+			_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", "5", time.Now())
+			e.must(err)
+			e.armTargetRow(e.target)
+			leaf := e.newTarget(e.target)
+			other := e.addSession("claude", leaf, e.session)
+			parent := other
+			if c.mainOver {
+				parent = e.session
+				_, err := e.db.Exec(`UPDATE terminal_sessions SET target_id = ?, finished_at = ? WHERE id = ?`, leaf, db.AgentStateStamp(time.Now()), e.session)
+				e.must(err)
+			}
+			helper := e.addSession("claude", leaf, parent)
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET target_inherited = 1 WHERE id = ?`, helper)
+			e.must(err)
+			// Old rows: only their runs hold a place.
+			old := time.Now().Add(-time.Hour).UTC().Format("2006-01-02T15:04:05Z")
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET created_at = ?`, old)
+			e.must(err)
+			if c.launching {
+				_, err = e.db.Exec(`UPDATE terminal_sessions SET created_at = ? WHERE id = ?`, time.Now().UTC().Add(-time.Second).Format("2006-01-02T15:04:05Z"), other)
+				e.must(err)
+				e.port.live[other] = false
+			}
+			e.twin.d.Live = func(ctx context.Context, id int64) (askanswer.LiveRun, bool, error) {
+				if down && id == other {
+					return askanswer.LiveRun{}, false, errors.New("the host is closed")
+				}
+				return e.port.Live(ctx, id)
+			}
+			_, item := e.handoverOf(helper, leaf)
+			for range MaxAttempts + 1 {
+				e.run()
+			}
+			assert.Zero(t, e.startCount(), "another session works on the target")
+			assert.Equal(t, pendingStart, e.item(item).Error, "still owed")
+			n, err := e.db.CountWatchmanStarts(leaf, e.twin.d.Clock().Add(-startWindow))
+			e.must(err)
+			assert.Zero(t, n, "no claim")
+
+			if c.restart {
+				e.twin = NewTwin(e.twin.d)
+			}
+			down = false
+			e.port.live[other] = false
+			if c.finish {
+				_, err = e.db.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, db.AgentStateStamp(time.Now()), other)
+				e.must(err)
+			}
+			e.run()
+			e.run()
+			assert.Equal(t, 1, e.startCount())
+			assert.Empty(t, e.item(item).Error)
+		})
+	}
+}

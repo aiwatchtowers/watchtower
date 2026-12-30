@@ -650,7 +650,9 @@ var ErrWatchmanStartMoved = errors.New("the start's target changed after it was 
 
 // watchmanStartOvertakenTx refuses the row sessionID of the drive's own start
 // (a next task, a check-in's start, the umbrella's session: cause drive, no
-// item) when another session works on its target since the claim. The writers
+// item) when another session works on its target since the claim, or on a group
+// between that target and the goal (watchmanGroupTakenOn, as the claim: that
+// session was told to work every leaf of the group). The writers
 // are the owner's or an agent's start or bind and this insert, each in a write
 // transaction: the first to commit wins. His row first: Watchman's is not
 // written, and the caller drops the claim. Watchman's first: a later bind
@@ -686,10 +688,38 @@ func watchmanStartOvertakenTx(ctx context.Context, tx *sql.Tx, claim, sessionID 
 		target, sessionID, wmTime(at.Add(-WatchmanStartInFlight)), startedAt).Scan(&taken); err != nil {
 		return fmt.Errorf("reading the sessions on target %d: %w", target, err)
 	}
+	if !taken {
+		goal, err := watchmanOutermostArmedOn(ctx, tx, target)
+		if err != nil {
+			return err
+		}
+		if goal != 0 && goal != target { // 0: taken back since the claim
+			if taken, err = watchmanGroupTakenOn(ctx, tx, goal, target, at); err != nil {
+				return err
+			}
+		}
+	}
 	if taken {
-		return fmt.Errorf("%w: another session works on target %d", ErrWatchmanStartMoved, target)
+		return fmt.Errorf("%w: another session works on target %d or its group", ErrWatchmanStartMoved, target)
 	}
 	return nil
+}
+
+// watchmanOutermostArmedOn is the topmost armed one of targetID and its
+// ancestors, the goal whose drive covers it (WatchmanArmedTargets), read
+// through q; 0 when none is, or the ancestry loops.
+func watchmanOutermostArmedOn(ctx context.Context, q Querier, targetID int64) (goal int64, err error) {
+	for at := targetID; at != 0; {
+		near, err := watchmanArmedAncestorOn(ctx, q, at)
+		if err != nil || near == 0 {
+			return goal, err
+		}
+		goal = near
+		if err := q.QueryRowContext(ctx, `SELECT COALESCE(parent_id, 0) FROM targets WHERE id = ?`, near).Scan(&at); err != nil {
+			return 0, fmt.Errorf("reading the parent of target %d: %w", near, err)
+		}
+	}
+	return goal, nil
 }
 
 // MarkWatchmanStartMade records the session a claimed start made and ends the

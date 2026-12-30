@@ -290,7 +290,9 @@ type WatchmanStart struct {
 	// look is not in it, so it counts.
 	Gone []int64
 	// Alone refuses the start, below parallel_sessions too, while a session is
-	// bound to TargetID itself or another start of it is in flight.
+	// bound to TargetID itself or another start of it is in flight. For a
+	// hand-over (SessionID set: a helper's) a sub-session there refuses it too
+	// (watchmanSubSessionOn, WithWatchmanGoneSubSessions).
 	Alone bool
 	// SessionID is a session whose own arming allows the start too (a
 	// hand-over's; 0 = only a target's arming does): with no armed target
@@ -544,7 +546,8 @@ func watchmanRestartOwedSQL() string {
 // unfinished root sessions of root's subtree (WatchmanTargetSessions, but
 // s.Gone) and the claims in flight there are fewer than the project's
 // parallel_sessions, read through q so a changed setting applies to the next
-// start; and, with s.Alone, none of either is on s.TargetID.
+// start; and, with s.Alone, none of either is on s.TargetID, nor, for a
+// hand-over, a sub-session (watchmanSubSessionOn).
 //
 // A session in s.Gone holds its place all the same in two cases:
 //   - its row is younger than WatchmanStartInFlight and its launch is not
@@ -600,7 +603,14 @@ func (db *DB) watchmanStartRoom(ctx context.Context, q Querier, s WatchmanStart,
 		root, s.TargetID, string(gone), wmTime(s.StartedAt.Add(-WatchmanStartInFlight)), wmTime(s.StartedAt)).Scan(&all, &own); err != nil {
 		return false, fmt.Errorf("counting the live sessions under target %d: %w", root, err)
 	}
-	return all < limit && (!s.Alone || own == 0), nil
+	if all >= limit || s.Alone && own > 0 {
+		return false, nil
+	}
+	if s.Alone && s.SessionID != 0 {
+		sub, err := watchmanSubSessionOn(ctx, q, s)
+		return !sub, err
+	}
+	return true, nil
 }
 
 // FailWatchmanStart records that the claimed start id's launch failed, with
