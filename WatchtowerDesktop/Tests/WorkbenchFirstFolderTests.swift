@@ -257,9 +257,11 @@ final class WorkbenchFirstFolderTests: XCTestCase {
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
         XCTAssertTrue(vm.explainsForWatchman)
+        let dropped = expectation(description: "the line is dropped")
+        withObservationTracking { _ = vm.explainsForWatchman } onChange: { dropped.fulfill() }
         host.rootView = AnyView(EmptyView())
         host.layoutSubtreeIfNeeded()
-        await untilObserved { !vm.explainsForWatchman }
+        await fulfillment(of: [dropped], timeout: 5)
         XCTAssertThrowsError(try tab(vm).inspect().find(text: Copy.watchmanLine))
     }
 }

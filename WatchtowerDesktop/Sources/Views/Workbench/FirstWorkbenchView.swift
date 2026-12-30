@@ -69,7 +69,7 @@ struct WorkbenchListHeader: View {
     let openPanel: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Spacing.regular) {
             Text("Workbenches").font(.headline)
             Spacer(minLength: 4)
             if vm.isCreating { ProgressView().controlSize(.small) }
@@ -82,7 +82,7 @@ struct WorkbenchListHeader: View {
             .help("Open Folder…")
             .accessibilityLabel("Open Folder…")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.regular)
     }
 }
