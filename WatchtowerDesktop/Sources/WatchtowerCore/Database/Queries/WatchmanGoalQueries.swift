@@ -146,7 +146,16 @@ package enum WatchmanGoalQueries {
                 SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = 'auto_merge'
                 """, arguments: [workbench]),
             mergeCap: WatchmanMergeCap(rawValue: goal["merge_cap"]) ?? .off,
-            treeMergeCap: treeMergeCap(db, over: target))
+            treeMergeCap: treeMergeCap(db, over: target, session: session))
+    }
+
+    /// The narrowest merge rule the gate applies to `session` on `target`: of the goals at and above it, and of those
+    /// over the sessions that cover it. Mirrors Go's `WatchmanMergeRuleOn`.
+    private static func treeMergeCap(_ db: Database, over target: Int64, session: Int64) throws -> WatchmanMergeCap {
+        let targets = try [target] + WatchmanArmingQueries.coveringTargets(db, session: session)
+        let caps = try targets.map { try treeMergeCap(db, over: $0) }
+        // The list goes from the widest to the narrowest.
+        return WatchmanMergeCap.allCases.last(where: caps.contains) ?? .project
     }
 
     /// The narrowest merge rule of the goals at and above `target`. Mirrors Go's `capsOver`: a walk cut at
@@ -192,21 +201,41 @@ package enum WatchmanGoalQueries {
             """))
     }
 
-    /// Of `sessions` under a reached goal, the ones Watchman had. The reach deletes the arming rows, so it is read from
-    /// the rows that stay (none of them is pruned): the hand-over's own line to the session about a goal reached since,
-    /// an item Watchman handled in it, or a start of it by Watchman. A held first prompt is filed as a guard item
-    /// without a key also for a session nobody handed over, so it is no sign.
+    /// Of `sessions` under a reached goal, the ones Watchman had for that goal (the nearest one up, as in
+    /// `reachedSessions`). The reach deletes the arming rows, so it is read from the rows that stay (none of them is
+    /// pruned): the hand-over's own line to the session about that goal, an item Watchman handled in it, or a start of
+    /// it by Watchman, each for a target of the goal's tree. An item without a target (a permission, an ask of no task)
+    /// counts. A held first prompt is filed as a guard item without a key also for a session nobody handed over, so it
+    /// is no sign.
     package static func hadWatchman(_ db: Database, among sessions: Set<Int64>) throws -> Set<Int64> {
         guard !sessions.isEmpty else { return [] }
         return try Set(Int64.fetchAll(db, sql: """
-            SELECT s.id FROM terminal_sessions s
-            WHERE s.id IN (\(databaseQuestionMarks(count: sessions.count))) AND (
-              EXISTS (SELECT 1 FROM session_messages m JOIN watchman_goals g ON g.target_id = m.goal_target_id
-                      WHERE m.to_session_id = s.id AND m.goal_armed = 1 AND g.reached_at IS NOT NULL)
-              OR EXISTS (SELECT 1 FROM watchman_items i
-                         WHERE i.session_id = s.id AND NOT (i.kind = 'guard' AND i.guard_key = ''))
-              OR EXISTS (SELECT 1 FROM watchman_starts st WHERE st.session_id = s.id AND st.ok = 1)
+            WITH RECURSIVE up(session, id, depth) AS (
+              SELECT id, target_id, 0 FROM terminal_sessions
+              WHERE id IN (\(databaseQuestionMarks(count: sessions.count))) AND target_id IS NOT NULL
+              UNION ALL
+              SELECT up.session, t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
+              WHERE t.parent_id IS NOT NULL AND up.depth < 64
+            ), nearest AS (
+              SELECT up.session, g.target_id AS goal, g.reached_at,
+                     ROW_NUMBER() OVER (PARTITION BY up.session ORDER BY up.depth) AS nth
+              FROM up JOIN watchman_goals g ON g.target_id = up.id
+            ), shown(session, goal) AS (
+              SELECT session, goal FROM nearest WHERE nth = 1 AND reached_at IS NOT NULL
+            ), tree(goal, id) AS (
+              SELECT goal, goal FROM shown
+              UNION
+              SELECT tree.goal, t.id FROM targets t JOIN tree ON t.parent_id = tree.id
             )
+            SELECT h.session FROM shown h
+            WHERE EXISTS (SELECT 1 FROM session_messages m
+                          WHERE m.to_session_id = h.session AND m.goal_armed = 1 AND m.goal_target_id = h.goal)
+              OR EXISTS (SELECT 1 FROM watchman_items i
+                         WHERE i.session_id = h.session AND NOT (i.kind = 'guard' AND i.guard_key = '')
+                           AND (i.target_id IS NULL OR i.target_id IN (SELECT id FROM tree WHERE goal = h.goal)))
+              OR EXISTS (SELECT 1 FROM watchman_starts st
+                         WHERE st.session_id = h.session AND st.ok = 1
+                           AND st.target_id IN (SELECT id FROM tree WHERE goal = h.goal))
             """, arguments: StatementArguments(sessions)))
     }
 
