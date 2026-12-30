@@ -234,14 +234,15 @@ final class InboxShortBriefTests: XCTestCase {
     private static let plan = "Sign off the 2.0 checklist"
 
     /// The demo's brief open on the phone, `change`d first.
-    private func openBrief(_ route: InboxRoute = .card(Seed.brief), _ change: (inout InboxCard) -> Void = { _ in })
-        async throws -> (AppRoot, HostedStack) {
+    private func openBrief(
+        _ route: InboxRoute = .card(Seed.brief), typeSize: DynamicTypeSize = .large, _ change: (inout InboxCard) -> Void = { _ in }
+    ) async throws -> (AppRoot, HostedStack) {
         let root = try await WorkbenchHostedDemo.root(self)
         let env = root.env
         try await pollBounded(
             { env.inbox.fetched && !env.inbox.briefDays.isEmpty && !env.calendarReplica.snapshot.events.isEmpty }, "the demo's records")
         try apply(change, to: env)
-        let host = HostedStack(RootTabView(), env: env, linking: root.linking, size: DuoLayoutTests.phone)
+        let host = HostedStack(RootTabView().dynamicTypeSize(typeSize), env: env, linking: root.linking, size: DuoLayoutTests.phone)
         env.navigation.inboxPath = NavigationPath([route])
         return (root, host)
     }
@@ -309,6 +310,59 @@ final class InboxShortBriefTests: XCTestCase {
         }
         try await DuoLayoutTests.turn(host, "the reply sheet") {
             if case let .reply(request)? = navigation.sheet[.inbox] { request.row.key == "inbox_item:301" } else { false }
+        }
+    }
+
+    /// The only line's record is closed here: the full brief opens until the next feed, and the fold is not touched.
+    func testTheLastLineLeavingOpensTheFullBrief() async throws {
+        let sentence = "Nothing is due today."
+        let (root, host) = try await openBrief { $0.legacy?.short?.lines.removeLast(2) }
+        defer { host.close() }
+        try await DuoLayoutTests.turn(host, "the line, the rest closed") {
+            self.shows("Answer Colleague A about the release review", host) && !self.shows(Self.plan, host)
+        }
+        var feed = try XCTUnwrap(root.env.inbox.feed)
+        for card in feed.cards.indices {
+            for ref in feed.cards[card].refFacts.indices where feed.cards[card].refFacts[ref].id == 301 {
+                feed.cards[card].refFacts[ref].open = false
+            }
+        }
+        root.env.inbox.apply(feed)
+        try await DuoLayoutTests.turn(host, "the full brief in the line's place") {
+            self.shows(Self.plan, host) && !self.shows("Answer Colleague A about the release review", host)
+        }
+        XCTAssertFalse(shows(sentence, host), "the phone makes up no sentence")
+        try await DuoLayoutTests.turn(host, "the header closes it") { WorkbenchHostedDemo.activate(ShortBriefText.whatElse) }
+        try await DuoLayoutTests.turn(host, "closed") { !self.shows(Self.plan, host) }
+        try await DuoLayoutTests.turn(host, "and opens it") { WorkbenchHostedDemo.activate(ShortBriefText.whatElse) }
+        try await DuoLayoutTests.turn(host, "open") { self.shows(Self.plan, host) }
+
+        try apply({ $0.legacy?.short = ShortBrief(lines: [], waiting: 0, sentence: .nothingDue, restOpen: false) }, to: root.env)
+        try await DuoLayoutTests.turn(host, "Go's sentence, the rest closed as before") {
+            self.shows(sentence, host) && !self.shows(Self.plan, host)
+        }
+    }
+
+    /// The button sits beside the line, and under it at an accessibility text size.
+    func testTheButtonGoesUnderTheLineAtAccessibilitySizes() async throws {
+        for size in [DynamicTypeSize.large, .accessibility3] {
+            let (_, host) = try await openBrief(typeSize: size)
+            defer { host.close() }
+            var frames: (line: CGRect, button: CGRect)?
+            try await DuoLayoutTests.turn(host, "\(size): the line and its button") {
+                guard let line = HostedStack.accessibilityFrame(identified: "inbox.brief.line.target:431", in: host.window),
+                      let button = HostedStack.accessibilityFrame(identified: "inbox.brief.button.target:431", in: host.window),
+                      !line.isEmpty, !button.isEmpty else { return false }
+                frames = (line, button)
+                return true
+            }
+            let (line, button) = try XCTUnwrap(frames)
+            if size.isAccessibilitySize {
+                XCTAssertGreaterThanOrEqual(button.minY, line.maxY, "\(size): \(line) \(button)")
+            } else {
+                XCTAssertGreaterThanOrEqual(button.minX, line.maxX, "\(size): \(line) \(button)")
+                XCTAssertLessThan(button.minY, line.maxY, "\(size): \(line) \(button)")
+            }
         }
     }
 

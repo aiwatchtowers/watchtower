@@ -138,10 +138,19 @@ struct InboxBriefFolds: Equatable {
     private var restIsOpen = false
     /// The last `restOpen` taken in: only its change to true opens the rest by itself.
     private var followed = false
+    /// The owner closed the rest while the brief was emptied (`isEmptied`); forgotten once it is not.
+    private var closedWhileEmptied = false
 
-    /// The full brief is drawn. It starts as Go says (`restOpen`), then the owner's press holds.
-    func isRestOpen(_ short: ShortBrief) -> Bool {
-        restIsOpen || (short.restOpen && !followed)
+    /// The last line left with its record closed here, and Go's sentence for that comes only with the next feed: with
+    /// no line and no sentence the rest is all there is to show.
+    static func isEmptied(_ short: ShortBrief, drawn: [InboxBriefLineModel]) -> Bool {
+        drawn.isEmpty && !short.restOpen && ShortBriefText.sentence(short) == nil
+    }
+
+    /// The full brief is drawn. It starts as Go says (`restOpen`), then the owner's press holds. An emptied brief
+    /// shows it whatever the fold, which stays as it was for the next feed.
+    func isRestOpen(_ short: ShortBrief, emptied: Bool = false) -> Bool {
+        emptied ? !closedWhileEmptied : restIsOpen || (short.restOpen && !followed)
     }
 
     /// Takes in Go's `restOpen`: it opens the rest, and never closes what is being read.
@@ -150,7 +159,16 @@ struct InboxBriefFolds: Equatable {
         followed = short.restOpen
     }
 
-    mutating func toggleRest(_ short: ShortBrief) {
+    /// The brief became emptied, or has a line or a sentence again.
+    mutating func emptiedChanged() {
+        closedWhileEmptied = false
+    }
+
+    mutating func toggleRest(_ short: ShortBrief, emptied: Bool = false) {
+        if emptied {
+            closedWhileEmptied.toggle()
+            return
+        }
         let open = isRestOpen(short)
         followed = short.restOpen
         restIsOpen = !open
@@ -185,6 +203,7 @@ struct InboxShortBriefView<Rest: View>: View {
 
     var body: some View {
         let lines = lines
+        let emptied = InboxBriefFolds.isEmptied(short, drawn: lines)
         VStack(alignment: .leading, spacing: Spacing.small) {
             if !lines.isEmpty {
                 VStack(alignment: .leading, spacing: Spacing.large) {
@@ -199,16 +218,17 @@ struct InboxShortBriefView<Rest: View>: View {
                     .padding(.horizontal, Spacing.small)
                     .accessibilityIdentifier("inbox.brief.sentence")
             }
-            whatElse
-            if folds.isRestOpen(short) { rest }
+            whatElse(emptied: emptied)
+            if folds.isRestOpen(short, emptied: emptied) { rest }
         }
+        .onChange(of: emptied) { center.briefFolds[cardID, default: InboxBriefFolds()].emptiedChanged() }
         .onChange(of: short.restOpen, initial: true) { center.briefFolds[cardID, default: InboxBriefFolds()].follow(short) }
     }
 
-    private var whatElse: some View {
-        let isOpen = folds.isRestOpen(short)
+    private func whatElse(emptied: Bool) -> some View {
+        let isOpen = folds.isRestOpen(short, emptied: emptied)
         return Button {
-            withAnimation(Motion.toggle) { center.briefFolds[cardID, default: InboxBriefFolds()].toggleRest(short) }
+            withAnimation(Motion.toggle) { center.briefFolds[cardID, default: InboxBriefFolds()].toggleRest(short, emptied: emptied) }
         } label: {
             HStack(spacing: Spacing.compact) {
                 Text(ShortBriefText.whatElse)
