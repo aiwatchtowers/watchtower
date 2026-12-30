@@ -3,7 +3,7 @@ What you see in place of the terminal while a session with a goal is handed to W
 
 ## Why use it
 <!-- learn: none -->
-A handed session used to show a terminal you were not meant to type in. The view shows what the goal needs instead: what is met, what Watchman decided, how the tasks move, and a place to talk to it.
+Instead of a terminal you are not meant to type in, the view shows what the goal needs: what is met, what Watchman decided, how the tasks move, and a place to talk to it.
 
 ## How it works
 <!-- learn: none -->
@@ -19,7 +19,7 @@ since: 0.33.0
 -->
 Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts at once, with no card, and the chat shows what it did and what it replaced ("Was: …"). A tool you unchecked under **Watchman** in **Run without approval in:** (Settings → Profile → Assistant tools), or that was already set that way, still waits for **Approve**. It can move tasks its sessions do under another target to the goal; on its own, it asks with a card. Attach a screenshot, PDF or text file as in any chat: the paperclip, drag and drop, **+** or paste; files alone are fine.
 
-The chat works like any chat: quote part of an answer in your message, **Edit** a message of yours, **Regenerate** an answer, and flip between versions with the arrows. On the phone, press and hold a message for the same actions (once your Mac is updated); the phone shows the last 60 messages and says "Earlier messages are on your tower" above them; edit an older one on the Mac.
+As in any chat: quote part of an answer, **Edit** a message of yours, **Regenerate** an answer, and flip between versions with the arrows. On the phone, press and hold a message for the same actions (once your Mac is updated); the phone shows the last 60 messages and says "Earlier messages are on your tower" above them; edit an older one on the Mac.
 
 The pill under the message field (on the phone: a tap on the title) picks who answers: **Auto** (the provider in Settings) or one provider: **Claude**, **Codex**, **OpenCode**, **Antigravity** or **GitHub Copilot**. On the Mac the pick is saved at once and applies from the next message, also one from the phone; if it can't be saved, the old pick stays and a line says why. On the phone it goes with your next message.
 
@@ -46,31 +46,32 @@ A session's sub-sessions in the same workbench go to Watchman with it, theirs to
 Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. Press **OK** and the line reads **✓ OK'd** at once. The line under the chat says what the agent is doing now.
 
 ### The side panel
-- **Goal**, with its target's link. Under it are two bars, and a press on either opens Progress. The first has one step per criterion: green met, red not met, grey open. The second has all tasks, coloured by stage, with the counts below: merged, in review, coding, needs you, waiting and planned.
-- **Done when**, with **Edit**: each criterion as met, not met or open. Click one for why, evidence and history. If one can't be checked, Watchman offers a clearer text.
-- **In work**, with **Report**: the tasks that move now, those that need you first. A blocked task shows [what to do](watchman-blocked.md#unblock-a-task). Click a task, here or in the lists below, for what its agent does now, its review rounds and **Diff ›**.
+- **Goal**, with its target's link. Under it are the count of merged tasks and a bar by stage: merged, in review, coding, needs you, waiting, planned. A press opens Progress.
+- **Done when**, with **Edit**: each criterion as met, not met or open, and the tasks it waits for. Click one for why, evidence and history. If one can't be checked, Watchman offers a clearer text.
+- **The tasks are elsewhere**: a target outside the goal where the session works. Click to open it.
+- **In work**, with **Report**: the tasks that move now, those that need you first. A blocked task shows [what to do](watchman-blocked.md#unblock-a-task); others show a running tool call or a Watchman line that waits or failed. Click a task, here or below, for what its agent does, its review rounds and **Diff ›**.
 - **Next**: the first three planned tasks; "15 more ›" shows the rest.
 - **22 merged**: **Show ›** lists the finished tasks.
-- **Decisions**, with **Journal ›**: Watchman's latest decisions, the newest marked "new". Click one for the question, the answer, how sure it was, and **In chat ›**.
+- **Decisions**, with **Journal ›**: the latest, new ones marked; yours from the chat start with "You:". Click one for the question, the answer, how sure it was, and **In chat ›**.
 - **Merging**: who merges, set per project (**Project ›**).
 
 ### Progress
 <!-- learn
 id: watchman-view-progress
 title: See a goal's progress at a glance
-text: Two bars under the goal in the Watchman view show its criteria and tasks; press either to open **Progress**.
+text: The bar under the goal in the Watchman view shows its tasks by stage; press it to open **Progress**.
 area: development
 level: next
 kind: feature
 since: 0.36.0
 -->
 
-A press on either bar under the goal opens the whole picture: the counters, a table of tasks by stage (plan, code, review, merged) with each task's review rounds, and today's timeline (status changes, criteria, Watchman's decisions, merges). **‹ Chat** goes back.
+A press on the bar under the goal opens Progress: the counters, a table of tasks by stage (plan, code, review, merged) with each task's review rounds, and today's timeline (status changes, criteria, Watchman's decisions, merges). **‹ Chat** goes back.
 
 A long tool call, such as a test run, counts as work. When one call runs for 2 hours, Watchman asks once in the goal's chat on the Mac: "#421: tests run 2 h 10 min. Restart?". **Approve** stops that session and starts a new one on the same task. If the call ends first, the card closes and nothing restarts.
 
 ### Goal reached
-When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (for example, merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows how it got there. The view stays as it is after a restart, so you can read the report before you go back to the terminal.
+When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (for example, merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows how it got there. The view stays after a restart, so you can read the report before you go back to the terminal.
 
 ### On the iPhone
 A session handed over with a goal opens a Watchman chat on the phone, and Watchman can be started there too: see [iPhone: Watchman](iphone-watchman.md).

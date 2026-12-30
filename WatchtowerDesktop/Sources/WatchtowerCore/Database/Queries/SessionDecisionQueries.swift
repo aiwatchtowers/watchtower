@@ -38,6 +38,27 @@ package enum SessionDecisionQueries {
         try SessionDecision.fetchOne(db, sql: "\(selectSQL) WHERE d.id = ?", arguments: [id])
     }
 
+    /// The decisions the owner said in the Watchman chat of the goal of `target` or of a target under it (Go's
+    /// `ofOwnerChat` and `db.OwnerChatDecisionSQL`, whose words `why` repeats): the newest, and how many there are.
+    package static func saidInWatchmanChat(
+        _ db: Database, target: Int64, workbench: Int64, limit: Int
+    ) throws -> (newest: [SessionDecision], total: Int) {
+        let subtree = """
+            WITH RECURSIVE sub(id) AS (SELECT ?1 UNION SELECT c.id FROM targets c JOIN sub ON c.parent_id = sub.id)
+            """
+        let matching = """
+            d.workbench_id = ?2 AND d.target_id IN (SELECT id FROM sub)
+              AND d.decided_by = 'owner' AND d.session_id IS NULL AND d.why = 'Said in the Watchman chat'
+            """
+        let newest = try SessionDecision.fetchAll(db, sql: """
+            \(subtree) \(selectSQL) WHERE \(matching) ORDER BY d.created_at DESC, d.id DESC LIMIT ?3
+            """, arguments: [target, workbench, limit])
+        let total = try Int.fetchOne(db, sql: """
+            \(subtree) SELECT COUNT(*) FROM session_decisions d WHERE \(matching)
+            """, arguments: [target, workbench])
+        return (newest, total ?? 0)
+    }
+
     private static let selectSQL = """
         SELECT d.id, d.workbench_id, d.session_id, d.target_id, d.ask_id, d.decided_by, d.decision,
                d.why, d.if_wrong, d.owner_quote, d.created_at,

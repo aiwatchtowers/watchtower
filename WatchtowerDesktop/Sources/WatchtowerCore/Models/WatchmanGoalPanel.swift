@@ -140,11 +140,41 @@ package struct WatchmanDecisions: Equatable, Sendable {
     package let total: Int
     /// Those the owner can still judge and did not.
     package let new: Int
+    /// Those the owner said in the Watchman chat, newest first; in `total`, never new.
+    package let owner: [SessionDecision]
 
-    package init(items: [WatchmanItem] = [], total: Int = 0, new: Int = 0) {
+    package init(items: [WatchmanItem] = [], total: Int = 0, new: Int = 0, owner: [SessionDecision] = []) {
         self.items = items
         self.total = total
         self.new = new
+        self.owner = owner
+    }
+
+    package enum Row: Identifiable, Equatable, Sendable {
+        case watchman(WatchmanItem), owner(SessionDecision)
+
+        /// The two tables count their ids apart.
+        package var id: String {
+            switch self {
+            case let .watchman(item): "watchman \(item.id)"
+            case let .owner(decision): "owner \(decision.id)"
+            }
+        }
+
+        package var date: Date? {
+            switch self {
+            case let .watchman(item): item.decidedAt ?? item.createdAt
+            case let .owner(decision): TimeFormatting.parseISO(decision.createdAt)
+            }
+        }
+    }
+
+    /// Watchman's and the owner's in one list, newest first.
+    package var rows: [Row] {
+        let all = items.map(Row.watchman) + owner.map(Row.owner)
+        return all.enumerated()
+            .sorted { ($0.element.date ?? .distantPast, $1.offset) > ($1.element.date ?? .distantPast, $0.offset) }
+            .map(\.element)
     }
 }
 

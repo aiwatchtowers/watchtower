@@ -45,7 +45,7 @@ final class WatchmanPanelRowTests: XCTestCase {
         }
     }
 
-    /// What is over the rows fits too: both bars with the legend of every stage, and a long error in the tasks' place.
+    /// What is over the rows fits too: the task bar with the legend of every stage, and a long error in the tasks' place.
     func testProgressBarsFitTheNarrowPanel() throws {
         func height(_ plan: WatchmanPanelPlan?, error: String? = nil) -> CGFloat {
             let criteria = (1...20).map { WatchmanGoalPanel.Criterion(id: Int64($0), text: long, verdict: .met) }

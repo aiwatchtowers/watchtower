@@ -199,6 +199,27 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         }
     }
 
+    /// A decision you said in the chat opens in the panel, by its own ids: Watchman's 7 is another one.
+    func testYourDecisionOpensItsDetail() async throws {
+        let mine = SessionDecision(id: 9, workbenchID: 1, sessionID: nil, targetID: 4, askID: nil, decidedBy: .owner,
+                                   decision: "do all tasks", why: "", ifWrong: "", ownerQuote: "do them all",
+                                   createdAt: "2026-12-10T12:31:00Z", sessionTitle: nil, targetTitle: nil)
+        let read = snapshot()
+        let (model, _, _) = try await ready(WatchmanSessionSnapshot(
+            panel: read.panel, decisions: WatchmanDecisions(items: read.decisions.items, total: 3, new: 1, owner: [mine])
+        ))
+        model.open(.ownerDecision(7))
+        XCTAssertEqual(model.route, .status, "no such decision of yours")
+        model.open(.ownerDecision(9))
+        XCTAssertEqual(model.route, .ownerDecision(9))
+        let detail = try WatchmanOwnerDecisionDetail(model: model, decisionID: 9).inspect()
+        for text in ["Decision · 12:31", "do all tasks", "do them all"] {
+            XCTAssertNoThrow(try detail.find(text: text))
+        }
+        model.back()
+        XCTAssertEqual(model.route, .status)
+    }
+
     func testPanelRowsFromGoal() async throws {
         let (model, _, recorder) = try await ready()
         XCTAssertEqual(model.panel?.goal, "Ship the cache layer")

@@ -24,6 +24,8 @@ final class WatchmanSessionViewModel {
         case status
         case criterion(Int64)
         case decision(Int64)
+        /// One the owner said in the chat (`session_decisions`).
+        case ownerDecision(Int64)
         case task(Int64)
     }
 
@@ -208,6 +210,7 @@ final class WatchmanSessionViewModel {
         case .status: true
         case let .criterion(id): criterion(id) != nil
         case let .decision(id): decision(id) != nil
+        case let .ownerDecision(id): ownerDecision(id) != nil
         // The goal's own row stays open once it is held no more: its detail says how the press ended.
         case let .task(id): task(id) != nil || id == panel?.targetID
         }
@@ -220,6 +223,7 @@ final class WatchmanSessionViewModel {
         snapshot?.decisions.items.first { $0.id == id } ?? snapshot?.waiting.first { $0.id == id }
             ?? opened.flatMap { $0.id == id ? $0 : nil }
     }
+    func ownerDecision(_ id: Int64) -> SessionDecision? { snapshot?.decisions.owner.first { $0.id == id } }
     func task(_ id: Int64) -> WatchmanProgress.Item? {
         progress?.items.first { $0.targetID == id } ?? heldGoal.flatMap { $0.targetID == id ? $0 : nil }
     }
@@ -229,6 +233,9 @@ final class WatchmanSessionViewModel {
         guard let progress, let block = progress.block else { return nil }
         return .init(goal: progress.targetID, title: panel?.goal ?? "", block: block)
     }
+
+    /// What the panel lists of Progress; nil until it was read.
+    var plan: WatchmanPanelPlan? { progress.map { WatchmanPanelPlan($0, goal: heldGoal, now: now) } }
 
     /// The tasks the panel lists: Progress's, once read.
     var tasks: [WatchmanProgress.Item] { progress?.items ?? [] }

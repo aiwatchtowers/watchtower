@@ -89,3 +89,23 @@ struct WatchmanFeedbackButtons: View {
         .controlSize(.small)
     }
 }
+
+/// A decision you said in the Watchman chat: what was written down, and your words. Nothing here is yours to judge.
+struct WatchmanOwnerDecisionDetail: View {
+    let model: WatchmanSessionViewModel
+    let decisionID: Int64
+
+    var body: some View {
+        WatchmanBackLink(model: model)
+        if let decision = model.ownerDecision(decisionID) {
+            WatchmanPanelHeader(title: WatchmanSessionCopy.decisionTitle(
+                at: TimeFormatting.parseISO(decision.createdAt), calendar: model.calendar
+            ))
+            WatchmanDetailText(text: HiddenCharacters.visible(decision.decision), emphasized: true)
+            if !decision.ownerQuote.isEmpty {
+                WatchmanPanelHeader(title: WatchmanSessionCopy.yourWords)
+                WatchmanDetailText(text: HiddenCharacters.visible(decision.ownerQuote))
+            }
+        }
+    }
+}

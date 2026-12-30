@@ -492,4 +492,48 @@ final class WatchmanJournalQueriesTests: XCTestCase {
                        ["watchman_items", "watchman_gaps", "owner_asks", "terminal_sessions", "targets", "target_status_history",
                         "watchman_relevance"])
     }
+
+    /// Go's `ofOwnerChat`: the owner's decisions said in the Watchman chat, of the goal or of a task under it, in the
+    /// list and in its count; a session's own decision, another goal's and another workbench's are none.
+    func testDecisionsSaidInTheChat() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let wb = try TestDatabase.insertWorkbench(db)
+            let elsewhere = try TestDatabase.insertWorkbench(db, name: "acme-web", folder: "/tmp/acme-web")
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: wb)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: wb, parentID: goal)
+            let other = try TestDatabase.insertWorkbenchTarget(db, projectID: wb)
+            let mine = try session(db, workbench: wb, target: goal)
+            try item(db, workbench: wb, created: "2026-11-16T01:00:00Z", question: "watchman's", session: mine)
+            let chat = "Said in the Watchman chat"
+            func decide(
+                _ text: String,
+                _ at: String,
+                workbench: Int64,
+                target: Int64,
+                session: Int64? = nil,
+                by: String = "owner",
+                why: String = chat
+            ) throws {
+                try db.execute(sql: """
+                    INSERT INTO session_decisions (workbench_id, session_id, target_id, decided_by, decision, why,
+                        owner_quote, created_at) VALUES (?, ?, ?, ?, ?, ?, 'my words', ?)
+                    """, arguments: [workbench, session, target, by, text, why, at])
+            }
+            try decide("first", "2026-11-16T01:01:00Z", workbench: wb, target: goal)
+            try decide("on a task", "2026-11-16T01:02:00Z", workbench: wb, target: task)
+            try decide("another goal", "2026-11-16T01:03:00Z", workbench: wb, target: other)
+            try decide("another workbench", "2026-11-16T01:04:00Z", workbench: elsewhere, target: goal)
+            try decide("in a session", "2026-11-16T01:05:00Z", workbench: wb, target: goal, session: mine)
+            try decide("its session is gone", "2026-11-16T01:06:00Z", workbench: wb, target: goal, why: "a reason")
+            try decide("an agent's", "2026-11-16T01:07:00Z", workbench: wb, target: goal, by: "agent")
+            let read = try WatchmanJournalQueries.decisions(db, target: goal, session: mine, workbench: wb)
+            XCTAssertEqual(read.owner.map(\.decision), ["on a task", "first"])
+            XCTAssertEqual(read.owner.first?.ownerQuote, "my words")
+            XCTAssertEqual(read.items.map(\.question), ["watchman's"])
+            XCTAssertEqual([read.total, read.new], [3, 1], "yours are in the total, never new to you")
+            XCTAssertEqual(try WatchmanJournalQueries.decisions(db, target: goal, session: mine, workbench: nil).owner,
+                           [], "a goal on no workbench")
+        }
+    }
 }
