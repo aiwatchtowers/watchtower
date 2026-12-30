@@ -1305,9 +1305,9 @@ const guardTimeout = 15 * time.Second
 // guardCovered puts Watchman's guard (Deps.GuardFolder) in the folder of a
 // session that is Watchman's before its agent's first turn: a sub-session,
 // through its parent, or one whose hand-over just gave it a restarted session's
-// arming. No other session is his yet. The start goes on whatever fails here: the log names it, and the
-// daemon's next upkeep repairs it. Until then the agent's guard hook works all
-// the same, for it reads the database.
+// arming. No other session is his yet. The start goes on whatever fails here:
+// the log names it, and the daemon's next upkeep repairs it. Until then the
+// agent's guard hook works all the same, for it reads the database.
 func (s *newStart) guardCovered(ctx context.Context, dir string) {
 	if s.d.GuardFolder == nil || (s.parent == 0 && HandOverOf(ctx) == nil) {
 		return

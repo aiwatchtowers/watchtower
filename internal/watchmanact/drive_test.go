@@ -807,6 +807,33 @@ func TestDrive_PluginStopBeforeTheClaim(t *testing.T) {
 	assert.Zero(t, n)
 }
 
+// The session host fails to answer for one goal: nothing starts there and no
+// try is spent; the goal after it starts in the same pass, and the first one
+// once the host answers again.
+func TestDrive_HostFailureHoldsOneGoal(t *testing.T) {
+	e := newDriveEnv(t)
+	mine := e.leaf("mine", "todo")
+	other := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "other")
+	e.armTarget(other)
+	theirs := e.leafUnder(other, "theirs", "todo")
+	live, down := e.twin.d.LiveForTarget, true
+	e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) ([]int64, error) {
+		if down && target == e.target {
+			return nil, errors.New("the host is closed")
+		}
+		return live(ctx, target, except)
+	}
+	e.drive()
+	e.wantLeafStarts(theirs)
+	n, err := e.db.CountWatchmanStartsUnder(e.target, e.now().Add(-time.Hour))
+	e.must(err)
+	assert.Zero(t, n)
+	assert.Empty(t, e.startCards())
+	down = false
+	e.drive()
+	e.wantLeafStarts(theirs, mine)
+}
+
 // The db copies of the twin's handover start errors stay the twin's.
 func TestDrive_HandoverErrorsMatchTheTwin(t *testing.T) {
 	assert.Equal(t, startFailedPrefix, db.WatchmanHandoverStartFailedPrefix)

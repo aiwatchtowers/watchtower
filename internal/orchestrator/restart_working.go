@@ -101,8 +101,9 @@ const turnSignFor = watchmanact.StallAfter
 // cannot be read leaves the session's own state to say it. The owner's turn is
 // not limited. The hook state may lag at "waiting" behind a turn that runs and
 // has no call open; the agent's log tells of it, for turnSignFor after its last
-// sign: a turn that hangs longer does not hold the restart. The answer is of this moment: a call that ends right after it
-// costs one refusal, and the next check-in decides again.
+// sign: a turn that hangs longer does not hold the restart. The answer is of
+// this moment: a call that ends right after it costs one refusal, and the next
+// check-in decides again.
 func notWorking(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64) error {
 	if !b.Unattended {
 		return nil
