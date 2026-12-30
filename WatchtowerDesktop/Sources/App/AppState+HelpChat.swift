@@ -30,8 +30,8 @@ final class HelpChatState {
     @ObservationIgnored fileprivate var knowsLast = false
     /// The help chat the engine's list has shown: once it is off the list, it was deleted or archived.
     @ObservationIgnored fileprivate var listedID: Int64?
-    /// The last question's choice of a chat: the next one chooses after it.
-    @ObservationIgnored fileprivate var asking: Task<Task<Void, Never>?, Never>?
+    /// Ends when the last question goes to its chat: the next one chooses after it.
+    @ObservationIgnored fileprivate var asking: AsyncStream<Never>?
     /// Which owner messages are ready questions, with their guide sections. In memory only.
     @ObservationIgnored let guides = HelpGuideLinks()
     /// The window with the keyboard; a test's window is never key.
@@ -138,20 +138,19 @@ extension AppState {
         ensureChatViewModels()
         let screen = currentScreenContext()
         let (previous, panel) = (helpChat.asking, chatPanel)
-        let asking = Task { () -> Task<Void, Never>? in
-            _ = await previous?.value
-            var asked = await chatForHelp(panelAtPress: panel)
-            // Chats shows another chat by now: chosen again, never sent there.
-            while let work = asked, work.role == .work, work.conversationID != helpChat.lastID || !work.isChatOnScreen {
-                asked = await chatForHelp(panelAtPress: panel)
-            }
-            guard let chat = asked else { return nil }
-            // Put on the main actor before the next press goes on, so that one never overtakes it. The next press does
-            // not wait for the send: behind one on its way it queues there, and two presses never make two chats.
-            return Task { await chat.ask(question, guide: guide, screen: screen) }
-        }
+        let (asking, goes) = AsyncStream.makeStream(of: Never.self)
         helpChat.asking = asking
-        await asking.value?.value
+        defer { goes.finish() }
+        if let previous { for await _ in previous {} }
+        var asked = await chatForHelp(panelAtPress: panel)
+        // Chats shows another chat by now: chosen again, never sent there.
+        while let work = asked, work.role == .work, work.conversationID != helpChat.lastID || !work.isChatOnScreen {
+            asked = await chatForHelp(panelAtPress: panel)
+        }
+        // The next press goes on only once this send has begun: nothing suspends in between, so it never overtakes, and
+        // behind a send on its way it queues there: two presses never make two chats.
+        goes.finish()
+        await asked?.ask(question, guide: guide, screen: screen)
     }
 
     /// Puts the help chat the next question goes to on screen: in its panel, or it is in Chats already. The model that
