@@ -36,8 +36,8 @@ func flagValue(argv []string, flag string) (string, bool) {
 // project console it was written for went in #3058) is always a phone turn, with the device's grants as the
 // child starts — all sixteen combinations of the four device bits, against a
 // computed expectation (start_sessions needs the owner's grant, the device's
-// allow and typing) — an unreadable record as no --turn-grants at all, which
-// the binding reads as read-only, and the phone's send time; never mac.
+// allow and typing) — and the phone's send time; never mac. An unreadable
+// record starts nothing (TestOrchestratorRunner_UnreadableDeviceStartsNothing).
 func TestOrchestratorRunner_HubTurnIsNeverMac(t *testing.T) {
 	sent := time.Date(2026, 12, 1, 9, 12, 0, 900_000_000, time.FixedZone("x", 3*3600))
 	type tc struct {
@@ -64,7 +64,7 @@ func TestOrchestratorRunner_HubTurnIsNeverMac(t *testing.T) {
 		}
 		cases = append(cases, tc{fmt.Sprintf("bits %04b", bits), fakeDevices{linked: true, d: d}, strings.Join(want, ",")})
 	}
-	cases = append(cases, tc{"read error", fakeDevices{err: errors.New("disk I/O error")}, ""}, tc{"no reader", nil, ""})
+	cases = append(cases, tc{"no reader", nil, ""})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			g := newTuneRunnerRig(t)
@@ -135,5 +135,31 @@ func TestOrchestratorRunner_RevokedChatIsRefusedAtSpawn(t *testing.T) {
 				t.Fatalf("a refused turn took a slot (forked %v, %d children)", forked, len(g.r.children))
 			}
 		})
+	}
+}
+
+// TestOrchestratorRunner_UnreadableDeviceStartsNothing: while the device
+// record cannot be read nobody knows whether the phone is still linked or may
+// chat, so no child starts, and the refusal is neither of the two that end the
+// message: the queue tries it again. The next start, the record readable,
+// runs.
+func TestOrchestratorRunner_UnreadableDeviceStartsNothing(t *testing.T) {
+	broken := errors.New("disk I/O error")
+	g := newTuneRunnerRig(t)
+	g.r.c.Devices = fakeDevices{err: broken}
+	forked := false
+	g.r.beforeFork = func() { forked = true }
+	turn := handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K", Text: "x",
+		Device: "dev-1", SentAt: time.Now()}
+	_, err := g.r.Start(context.Background(), turn)
+	if !errors.Is(err, broken) || errors.Is(err, handlers.ErrTuneUnlinked) || errors.Is(err, handlers.ErrTuneNotAllowed) {
+		t.Fatalf("Start = %v, want the read's error", err)
+	}
+	if forked || len(g.r.children) != 0 {
+		t.Fatalf("a refused turn took a slot (forked %v, %d children)", forked, len(g.r.children))
+	}
+	g.r.c.Devices = fakeDevices{linked: true, d: state.Device{ChatAllowed: true}}
+	if _, _, err := g.r.command(turn); err != nil {
+		t.Fatalf("the record is readable again: %v", err)
 	}
 }
