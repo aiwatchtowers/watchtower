@@ -422,12 +422,45 @@ func (db *DB) SetPlanHoldsTx(ctx context.Context, tx *sql.Tx, tasks []PlanTask, 
 
 // blockForPlanTx moves taskID to `blocked` where the board has it; before the
 // step is stored, since the status change empties that.
+//
+// The rollup would carry the status to the targets above. Where that would
+// move one the owner moved last, his board move wins: the status is not
+// written, and the step alone holds the task, as on a board with no `blocked`.
+// Both run in write transactions, so his move is either seen here or comes
+// after the hold and stands. A later pass finds the hold and writes nothing,
+// after a restart too.
 func (db *DB) blockForPlanTx(tx *sql.Tx, taskID, workbench int64) error {
 	board, err := getBoardColumnsOn(tx, workbench)
 	if err != nil || board.IsHidden("blocked") {
 		return err
 	}
-	return db.UpdateTargetStatusAsTx(tx, int(taskID), "blocked", ActorSystem)
+	var before int64
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM target_status_history`).Scan(&before); err != nil {
+		return fmt.Errorf("reading the status history: %w", err)
+	}
+	if _, err := tx.Exec(`SAVEPOINT plan_block`); err != nil {
+		return fmt.Errorf("opening the plan hold savepoint: %w", err)
+	}
+	if err := db.UpdateTargetStatusAsTx(tx, int(taskID), "blocked", ActorSystem); err != nil {
+		return err // the caller rolls the whole transaction back
+	}
+	var overOwner bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM target_status_history h
+		WHERE h.id > ?1 AND h.from_status IS NOT NULL AND h.target_id <> ?2
+		  AND (SELECT p.actor = ?3 AND p.from_status IS NOT NULL FROM target_status_history p
+		       WHERE p.target_id = h.target_id AND p.id <= ?1 ORDER BY p.id DESC LIMIT 1))`,
+		before, taskID, ActorOwner).Scan(&overOwner); err != nil {
+		return fmt.Errorf("reading what the plan hold on target %d moved: %w", taskID, err)
+	}
+	if overOwner {
+		if _, err := tx.Exec(`ROLLBACK TO plan_block`); err != nil {
+			return fmt.Errorf("undoing the status of the plan hold on target %d: %w", taskID, err)
+		}
+	}
+	if _, err := tx.Exec(`RELEASE plan_block`); err != nil {
+		return fmt.Errorf("releasing the plan hold savepoint: %w", err)
+	}
+	return nil
 }
 
 // openTargets keeps the workbench of each target asked for in one look, 0 for

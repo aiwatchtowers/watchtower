@@ -563,3 +563,66 @@ func TestPlanHolds_RunsAtHandOverAndCreate(t *testing.T) {
 		assert.Equal(t, notHeld, e.hold(lastTargets(t, e.db, 1)[0]))
 	})
 }
+
+// TestPlanHolds_LeavesAParentTheOwnerMoved: a hold whose status would roll up
+// over a parent the owner moved last is the step alone. The drive starts the
+// task no sooner, a later pass changes nothing, and the end of the hold leaves
+// the parent too. A parent nobody moved follows its tasks as ever.
+func TestPlanHolds_LeavesAParentTheOwnerMoved(t *testing.T) {
+	for name, c := range map[string]struct {
+		moves []string // the owner's, on the group
+		group string   // its status under the hold
+		held  string   // the task's
+	}{
+		"moved to todo":        {moves: []string{"in_progress", "todo"}, group: "todo", held: "todo"},
+		"moved to in progress": {moves: []string{"in_progress"}, group: "in_progress", held: "todo"},
+		"not moved":            {group: "blocked", held: "blocked"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newPlanEnv(t)
+			writePlan(t, e.benchFolder(), planText("none", "Task 1"))
+			first := e.tasks(1)[0]
+			group := e.leaf("Lane", "todo")
+			task := e.leafUnder(group, "Part 2", "todo")
+			e.exec(`UPDATE targets SET intent = ? WHERE id = ?`, planIntent(2), task)
+			for _, s := range c.moves {
+				e.setStatus(group, s)
+			}
+			require.Equal(t, 1, e.holds())
+			e.holds()
+			assert.Equal(t, c.group, e.hold(group).Status)
+			assert.Equal(t, planHold{Status: c.held, Who: "task", On: first, ByPlan: true}, e.hold(task))
+			assert.Equal(t, []int64{first}, e.eligible())
+
+			e.setStatus(first, "done")
+			e.checkBlocks()
+			assert.Equal(t, notHeld, e.hold(task))
+			if len(c.moves) > 0 {
+				assert.Equal(t, c.group, e.hold(group).Status)
+			}
+			assert.Equal(t, []int64{task}, e.eligible())
+		})
+	}
+}
+
+// TestPlanHolds_LeavesAParentMovedUnderTheHold: the owner moves the parent of a
+// held task back to todo; neither the next pass nor a hold that moves to
+// another task of the plan rolls it back to blocked.
+func TestPlanHolds_LeavesAParentMovedUnderTheHold(t *testing.T) {
+	e := newPlanEnv(t)
+	writePlan(t, e.benchFolder(), planText("none", "none", "Task 1"))
+	ids := e.tasks(2)
+	group := e.leaf("Lane", "todo")
+	task := e.leafUnder(group, "Part 3", "todo")
+	e.exec(`UPDATE targets SET intent = ? WHERE id = ?`, planIntent(3), task)
+	require.Equal(t, 1, e.holds())
+	require.Equal(t, "blocked", e.hold(group).Status)
+
+	e.setStatus(group, "todo")
+	e.holds()
+	assert.Equal(t, "todo", e.hold(group).Status)
+	writePlan(t, e.benchFolder(), planText("none", "none", "Task 2"))
+	e.holds()
+	assert.Equal(t, heldOn(ids[1]), e.hold(task))
+	assert.Equal(t, "todo", e.hold(group).Status)
+}
