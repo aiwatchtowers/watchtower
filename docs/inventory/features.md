@@ -123,9 +123,9 @@ The dependent list is surfaced, not enforced. `--dry-run` prints the transitive 
 
 **Why locked:** Try and Remove are for what the owner has never used. Offering Remove over existing results would read as an offer to delete them, and a removed module that goes on working out of sight would spend AI on something nobody sees.
 
-**Test guards** (`WatchtowerDesktop/Tests/`):
-- `ModuleStateStoreTests.swift::testSetUpNeverGoesBack`, `testRemoveThenSetUp`
-- `ModuleSurfacesTests.swift::testUsedModuleHasNoRemove`
+**Test guards:**
+- `WatchtowerDesktop/Tests/ModuleStateStoreTests.swift::testSetUpNeverGoesBack`, `testRemoveThenSetUp`
+- `WatchtowerDesktop/Tests/ModuleSurfacesTests.swift::testUsedModuleHasNoRemove`
 
 **Locked since:** 2026-12-30
 
