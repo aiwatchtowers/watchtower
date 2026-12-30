@@ -80,6 +80,19 @@ var checkinGoal int64
 // the turn lock (chatstore.CheckinTrigger); 0 = the turn writes it.
 var checkinTrigger int64
 
+// aiFlagTaken is --taken: the turn is a phone's message the Mac took
+// (chat_taken_turns, by --turn). It runs on the row's own model pick, and
+// the message's write deletes the row (chatstore.WithTakenTurn).
+var aiFlagTaken bool
+
+// composedPickDropped says the turn runs Auto because its picked provider is
+// no longer offered (applyModelPick); the turn's key records it.
+var composedPickDropped bool
+
+// checkinYieldsFor is how far back a waiting message of the owner's makes a
+// check-in yield (composeLocked): an older one only reads, or is stuck.
+const checkinYieldsFor = 30 * time.Minute
+
 // ownerTurnCompose reports whether a --compose kind's turns are keyed with
 // the owner's access (orchestrator_turns): a Watchman goal chat's, whose
 // session tools pass its gate (spec
@@ -98,7 +111,7 @@ func turnFlagsRefused() error {
 // orchestratorTurnAccess is the access `ai query --persist --compose
 // watchman_goal` stores with its turn's key, where its MCP child reads it.
 func orchestratorTurnAccess() db.OrchestratorTurnAccess {
-	return db.OrchestratorTurnAccess{Origin: aiFlagTurnOrigin, Grants: aiFlagTurnGrants, SentAt: aiFlagTurnSentAt}
+	return db.OrchestratorTurnAccess{Origin: aiFlagTurnOrigin, Grants: aiFlagTurnGrants, SentAt: aiFlagTurnSentAt, PickDropped: composedPickDropped}
 }
 
 // composeLive is the session host's view a goal chat turn's prompt reads
@@ -318,6 +331,9 @@ func checkQueryCompose(cmd *cobra.Command) error {
 	if forms > 1 {
 		return errors.New("--edit, --regenerate and --expect-reply are mutually exclusive")
 	}
+	if aiFlagTaken && (aiFlagCompose != db.WatchmanGoalContextType || forms > 0 || cmd.Flags().Changed("checkin")) {
+		return fmt.Errorf("--taken is a send of its own and needs --compose %s", db.WatchmanGoalContextType)
+	}
 	if aiFlagCompose == "" {
 		if cmd.Flags().Changed("expect-reply") {
 			return errors.New("--expect-reply needs --compose")
@@ -511,9 +527,18 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text string) (*composedTurn, error) {
 	composedAnchor, composedFormFrom, checkinTrigger = db.ChatAnchor{}, 0, 0
 	if aiFlagCheckin != "" {
+		// A message the owner waits with goes first; the daemon defers the
+		// slot, as when a reply runs.
+		waits, err := db.TakenTurnWaitsSince(ctx, database, aiFlagConversation, orchestratorTurnNow().Add(-checkinYieldsFor))
+		if err != nil {
+			return nil, fmt.Errorf("--compose: %w", err)
+		}
+		if waits {
+			return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+				Reason: chat.ReasonConversationBusy, Message: composeBusyMessage, Retryable: true}}
+		}
 		// The slot's trigger row carries the turn id a rerun reuses: a
 		// rerun is found by it, a slot with its reply takes no turn.
-		var err error
 		checkinTrigger, err = chatstore.CheckinTrigger(ctx, database, aiFlagConversation, checkinKey(), aiFlagTurn)
 		if err != nil {
 			return nil, composeNotFound(fmt.Errorf("--compose: %w", err))
@@ -589,6 +614,19 @@ func composeNotFound(err error) error {
 	if errors.Is(err, chatstore.ErrAttachmentMissing) {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonAttachmentMissing, Message: attachmentGoneMessage}}
+	}
+	for _, taken := range []struct {
+		err             error
+		reason, message string
+	}{
+		{chatstore.ErrTakenTurnGone, chat.ReasonTakenGone, "This message does not wait any more."},
+		{chatstore.ErrHandOverEnded, chat.ReasonHandOverEnded, "This goal is not handed to Watchman any more."},
+		{chatstore.ErrHandOverUnreadable, chat.ReasonTakenUnreadable, "The hand-over could not be read."},
+	} {
+		if errors.Is(err, taken.err) {
+			return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+				Reason: taken.reason, Message: taken.message}}
+		}
 	}
 	if errors.Is(err, chatstore.ErrNothingToResend) {
 		// Not retryable: the message has nothing to send again.
@@ -720,6 +758,25 @@ func watchmanChatTarget(ctx context.Context, d *db.DB, conv int64) (string, erro
 // readModelPick is chatstore.ReadModelPick; a seam for the failed-read test.
 var readModelPick = chatstore.ReadModelPick
 
+// readTakenTurn is db.TakenTurnByID; a seam as readModelPick is.
+var readTakenTurn = db.TakenTurnByID
+
+// turnModelPick is the turn's model pick: a taken message's own, the one it
+// was sent with, or the chat's.
+func turnModelPick(ctx context.Context, database *db.DB) (chatstore.ModelPick, error) {
+	if !aiFlagTaken {
+		return readModelPick(ctx, database, aiFlagConversation)
+	}
+	t, waits, err := readTakenTurn(ctx, database, aiFlagConversation, aiFlagTurn)
+	if err != nil {
+		return chatstore.ModelPick{}, err
+	}
+	if !waits {
+		return chatstore.ModelPick{}, chatstore.ErrTakenTurnGone
+	}
+	return chatstore.TakenModelPick(t), nil
+}
+
 // applyModelPick pins a Watchman goal chat's turn to the chat's model pick
 // (#3014 D-M2), read once, here at the turn's start under its lock: with no
 // --provider and no --model, a stored provider (and model; none = its strong
@@ -735,15 +792,24 @@ var readModelPick = chatstore.ReadModelPick
 // One read, so the provider and the tools never disagree. The pick reaches
 // the child through the database only (CHAT-04: argv carries ids).
 func applyModelPick(ctx context.Context, cfg *config.Config, database *db.DB) error {
+	composedPickDropped = false
 	if !chatstore.PicksModel(aiFlagCompose) {
 		return nil
 	}
 	if flagProvider == "" && aiFlagModel == "" {
-		pick, err := readModelPick(ctx, database, aiFlagConversation)
+		pick, err := turnModelPick(ctx, database)
 		switch {
+		case errors.Is(err, chatstore.ErrTakenTurnGone):
+			return composeNotFound(err)
+		case err != nil && aiFlagTaken:
+			// The hub tries the message again.
+			stderrLogf("compose: conversation %d: reading a taken message's model pick: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+			return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+				Reason: chat.ReasonTakenUnreadable, Message: "The message's model pick could not be read."}}
 		case err != nil:
 			return fmt.Errorf("--compose: reading the chat's model pick failed (%s)", diagnostics.ErrorClass(err.Error()))
 		case pick.Dropped != "":
+			composedPickDropped = true
 			stderrLogf("compose: conversation %d: the picked provider is no longer offered (%s); the turn runs Auto",
 				aiFlagConversation, providerClass(pick.Dropped))
 		case pick.Provider != "":

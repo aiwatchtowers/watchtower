@@ -317,6 +317,11 @@ type FeedMessage struct {
 	// sent to the phone (WithoutHelpers).
 	Helpers     []FeedHelper `json:"helpers,omitempty"`
 	HelpersMore int          `json:"helpers_more,omitempty"`
+	// ReadOnly and PickDropped are of an owner message of a Watchman goal
+	// chat (goalTurnMarksTx): its turn was too old to act, so Watchman only
+	// read it, or its model was not offered and Watchman answered on Auto.
+	ReadOnly    bool `json:"read_only,omitempty"`
+	PickDropped bool `json:"pick_dropped,omitempty"`
 
 	turnID string
 	// liveSince is the conversation's live_slack_since, kept so a refit

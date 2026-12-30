@@ -246,6 +246,9 @@ func init() {
 	aiQueryCmd.Flags().StringVar(&aiFlagCheckin, "checkin", "",
 		"with --compose watchman_goal --turn-origin watchman: the turn is the Watchman check-in of this slot (RFC 3339); "+
 			"stdin carries no owner_text, the turn writes the slot's trigger row or reruns it")
+	aiQueryCmd.Flags().BoolVar(&aiFlagTaken, "taken", false,
+		"with --compose watchman_goal: the turn is the phone message --turn that waits on this Mac; its row goes with the message's write")
+	_ = aiQueryCmd.Flags().MarkHidden("taken")
 }
 
 // queryContext tags ctx with the --purpose value for the LLM usage ledger.

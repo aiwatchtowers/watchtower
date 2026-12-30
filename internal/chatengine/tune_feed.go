@@ -17,6 +17,8 @@ import (
 
 	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
+	"watchtower/internal/orchestrator"
+	"watchtower/internal/wiretime"
 )
 
 // TuneProposal is one agent_actions row of a Tune chat: the phone's strip
@@ -66,6 +68,21 @@ type TuneFeed struct {
 	// one does not hide Retry on the newest failed reply. Only a Watchman
 	// goal chat sets it; nil when none is shown.
 	Notes []int64
+	// Taken are a Watchman goal chat's messages the Mac holds for their turn
+	// or could not start, oldest first; read with the messages, so one that
+	// starts is in exactly one of the two. nil for any other chat.
+	Taken []TakenMessage
+}
+
+// TakenMessage is one message the Mac took from a phone and that is not in
+// the chat yet: CreatedAt is when it was sent, StartedBy the phone that sent
+// it, Error why it never will be ("" while it waits). Its text is never cut.
+type TakenMessage struct {
+	TurnID    string        `json:"turn_id"`
+	Text      string        `json:"text"`
+	CreatedAt wiretime.Time `json:"created_at"`
+	StartedBy string        `json:"started_by"`
+	Error     string        `json:"error"`
 }
 
 // ReadTuneFeed reads composed conversation conv (an Inbox Tune or a Watchman
@@ -116,6 +133,12 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 			if out.Notes, err = goalNotesTx(ctx, tx, conv, msgs); err != nil {
 				return err
 			}
+			if err = goalTurnMarksTx(ctx, tx, conv, msgs); err != nil {
+				return err
+			}
+			if out.Taken, err = takenMessagesTx(ctx, tx, conv); err != nil {
+				return err
+			}
 		}
 		out.Feed = Feed{Conversation: meta, Messages: msgs, HasMore: more,
 			Artifacts: []FeedArtifact{}, Actions: []FeedAction{}}
@@ -163,6 +186,61 @@ func goalNotesTx(ctx context.Context, tx *sql.Tx, conv int64, msgs []FeedMessage
 		}
 	}
 	return out, nil
+}
+
+// takenMessagesTx are goal chat conv's taken messages, never nil.
+func takenMessagesTx(ctx context.Context, tx *sql.Tx, conv int64) ([]TakenMessage, error) {
+	taken, err := db.TakenTurns(ctx, tx, conv)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TakenMessage, 0, len(taken))
+	for _, t := range taken {
+		out = append(out, TakenMessage{TurnID: t.TurnID, Text: t.Text, CreatedAt: wiretime.Time{Time: t.SentAt}, StartedBy: t.Device, Error: t.Error})
+	}
+	return out, nil
+}
+
+// goalTurnMarksTx sets ReadOnly and PickDropped on goal chat conv's owner
+// messages among msgs, from the newest turn that answered each (a Regenerate
+// is a turn of its own). A turn's age is judged as its MCP child judges it:
+// at the time the turn was composed, and one with no readable time only reads.
+func goalTurnMarksTx(ctx context.Context, tx *sql.Tx, conv int64, msgs []FeedMessage) error {
+	byID := map[int64]*FeedMessage{}
+	args := []any{conv}
+	for i := range msgs {
+		if msgs[i].Role == "user" {
+			byID[msgs[i].ID] = &msgs[i]
+			args = append(args, msgs[i].ID)
+		}
+	}
+	if len(byID) == 0 {
+		return nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(byID)), ",")
+	//nolint:gosec // G202: marks holds only placeholders; every value is bound.
+	rows, err := tx.QueryContext(ctx, `SELECT owner_message_id, origin, sent_at, created_at, pick_dropped FROM orchestrator_turns
+		WHERE conversation_id = ? AND owner_message_id IN (`+marks+`) ORDER BY rowid`, args...)
+	if err != nil {
+		return fmt.Errorf("goal chat turns: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var owner int64
+		var origin, sentAt, composed string
+		var dropped bool
+		if err := rows.Scan(&owner, &origin, &sentAt, &composed, &dropped); err != nil {
+			return fmt.Errorf("goal chat turns: %w", err)
+		}
+		m := byID[owner]
+		m.PickDropped = dropped
+		at, err := time.Parse(time.RFC3339, composed)
+		m.ReadOnly = origin == orchestrator.OriginPhone && (err != nil || orchestrator.TurnOrigin(origin, sentAt, at) == orchestrator.OriginStale)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("goal chat turns: %w", err)
+	}
+	return nil
 }
 
 // pickRouting is a Watchman goal chat's pick as the next turn runs it
