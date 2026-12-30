@@ -357,8 +357,8 @@ var (
 )
 
 // checkOwnerSaid refuses a decision outside a turn that the owner's own
-// message opened (a check-in's turn has none, also when the owner reruns it)
-// and in a Live Slack chat. It returns the owner's words to keep for quote,
+// message opened (a check-in's turn has none, also when the owner reruns it;
+// a message with no text says nothing) and in a Live Slack chat. It returns the owner's words to keep for quote,
 // "" when the quote is not the owner's whole message or whole answer
 // (ownerQuote): the decision is then recorded without them.
 func checkOwnerSaid(ctx context.Context, d *db.DB, quote string, b tools.Binding) (string, error) {
@@ -381,6 +381,9 @@ func checkOwnerSaid(ctx context.Context, d *db.DB, quote string, b tools.Binding
 	}
 	if err != nil {
 		return "", fmt.Errorf("reading the owner's message: %w", err)
+	}
+	if strings.TrimSpace(text) == "" { // files alone: the owner said nothing this turn
+		return "", errNotOwnersTurn
 	}
 	if live { // the decision is the model's wording and is kept (LIVE-01)
 		return "", errLiveSlackDecision

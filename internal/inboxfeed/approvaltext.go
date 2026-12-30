@@ -306,7 +306,9 @@ func watchmanLines(tool string, args map[string]any, argOr func(string, string) 
 	case toolWatchmanPost:
 		return []string{"In channel " + argOr("channel", "?") + ":", argOr("text", "")}, true
 	case toolWatchmanDecision:
-		return []string{argOr("decision", "?"), "Your words: " + argOr("owner_quote", "?")}, true
+		// The decision only: owner_quote is the model's argument, and the
+		// journal keeps it only when it is the owner's whole message.
+		return []string{argOr("decision", "?")}, true
 	}
 	return nil, false
 }

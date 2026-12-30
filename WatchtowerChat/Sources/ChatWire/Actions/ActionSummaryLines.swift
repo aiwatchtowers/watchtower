@@ -203,7 +203,9 @@ public enum ActionSummaryLines {
         case "watchman_channel_post":
             return ["In channel \(value("channel")):", ChatAgentAction.stringValue(args["text"]) ?? ""]
         case "watchman_decision_record":
-            return [value("decision"), "Your words: \(value("owner_quote"))"]
+            // The decision only: `owner_quote` is the model's argument, and the
+            // journal keeps it only when it is the owner's whole message.
+            return [value("decision")]
         default:
             return nil
         }

@@ -60,7 +60,7 @@ func ownerQuote(quote, text string, card *chat.QuestionCard) string {
 		}
 		return ""
 	}
-	if said != quote || !fits(said) {
+	if said != quote || !fits(text) { // the cap is on what is stored, its line ends as they are
 		return ""
 	}
 	return text
@@ -74,9 +74,11 @@ func fits(s string) bool { return utf8.RuneCountInString(s) <= maxDecisionQuoteR
 // "Answers:": a picked option's label, or the text the owner typed instead of
 // one. The app writes "- <question> → <answer>" for each of card's questions in
 // order (ChatQuestionAnswer.format), the question as the agent wrote it, line
-// breaks too. So the questions are read off in that order, and the first text
-// that does not follow it ends the answers: a line inside a question may look
-// like an answer. An answer that is one option's label is that label, whatever
+// breaks too, and what the owner typed on one line. So the questions are read
+// off in that order, and there are no answers unless body is that and nothing
+// else: a line inside a question may look like an answer, and the owner may
+// edit the reply, so words added to it would be lost from what is kept. An
+// answer that is one option's label is that label, whatever
 // it holds. Any other one is typed text only when it starts with the app's
 // otherAnswer and no label of its question holds those words; several picked
 // options, or options beside typed text, are joined by the app and give no
@@ -98,13 +100,14 @@ func cardAnswers(body string, card *chat.QuestionCard) []string {
 	for _, q := range card.Questions {
 		rest, ok := strings.CutPrefix(body, "- "+unixLines(q.Question)+answerArrow)
 		if !ok {
-			break
+			return nil
 		}
 		var answer string
 		answer, body, _ = strings.Cut(rest, "\n")
 		answer = strings.TrimSpace(answer)
 		switch {
 		case answer == "":
+			return nil
 		case has(q, func(l string) bool { return strings.TrimSpace(l) == answer }):
 			answers = append(answers, answer)
 		case has(q, func(l string) bool { return strings.Contains(l, otherAnswer) }):
@@ -113,6 +116,9 @@ func cardAnswers(body string, card *chat.QuestionCard) []string {
 				answers = append(answers, strings.TrimSpace(typed))
 			}
 		}
+	}
+	if strings.TrimSpace(body) != "" {
+		return nil
 	}
 	return answers
 }

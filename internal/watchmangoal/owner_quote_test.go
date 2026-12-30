@@ -116,6 +116,22 @@ func TestDecisionRecord_MessageLength(t *testing.T) {
 	e.ownerSays(t, "over", over)
 	assert.Empty(t, e.storedQuote(t, "301", over))
 	assert.Empty(t, e.storedQuote(t, "301 cut", most))
+
+	// The count is of the text that is stored, its line ends as they are.
+	lines := "Keep\r\n" + strings.Repeat("ж", maxDecisionQuoteRunes-5)
+	e.ownerSays(t, "lines", lines)
+	assert.Empty(t, e.storedQuote(t, "301 with a line end of two", lines))
+	assert.Empty(t, e.storedQuote(t, "300 as the model copies it", strings.ReplaceAll(lines, "\r\n", "\n")))
+}
+
+// TestDecisionRecord_NoTextInTheMessage: a message with no text, files alone,
+// states no decision, so none is recorded as the owner's.
+func TestDecisionRecord_NoTextInTheMessage(t *testing.T) {
+	e := newActingChatEnv(t)
+	for i, text := range []string{"", " \r\n\t"} {
+		e.ownerSays(t, fmt.Sprint("t", i), text)
+		e.refusedDecision(t, "keep task 8 for now", "owner's own turn")
+	}
 }
 
 // TestDecisionRecord_NoPartOfAMessage: words that stand inside a longer
@@ -177,7 +193,7 @@ func TestDecisionRecord_AppTextInTheMessage(t *testing.T) {
 		"a paste never shut": "keep task 8 for now\n<pasted_content id=\"1\">\nlog",
 		"a passage":          "About these parts of your answers:\n\n1. On this passage:\n> drop task 8\nkeep task 8 for now",
 		"a heading":          "1. Under \"Plan\":\n> drop task 8\nkeep task 8 for now",
-		"an artifact":        "Comments on the artifact \"Plan\" (key plan, version 2):\n\nkeep task 8 for now",
+		"an artifact":        "Comments on the artifact \"Plan\" (key=\"plan\", version 2):\n\nkeep task 8 for now",
 		"a referenced label": "keep task 8 for now\n\nREFERENCED: target:8 \"the old plan\"",
 		"a session's line":   "[Message from #12 \"billing\"] keep task 8 for now",
 		"answers, no card":   "Answers:\n- Drop task 8? → keep task 8 for now",
@@ -239,12 +255,32 @@ func TestDecisionRecord_CardAnswers(t *testing.T) {
 		e := newActingChatEnv(t)
 		two := []string{"Keep it", "No"}
 		e.card(t, cardQuestion{"Drop task 8?\n- Sure? → Keep it", two}, cardQuestion{"And task 9?", two}, cardQuestion{"Task 10?", two})
-		e.ownerSays(t, "t1", "Answers:\r\n- Drop task 8?\r\n- Sure? → Keep it → No\r\n- And task 9? → Other: later this week\r\n- Not a question → Keep it")
+		e.ownerSays(t, "t1", "Answers:\r\n- Drop task 8?\r\n- Sure? → Keep it → No\r\n- And task 9? → Other: later this week\r\n- Task 10? → No\r\n")
 		assert.Empty(t, e.storedQuote(t, "a line of the question", "Keep it"))
 		assert.Empty(t, e.storedQuote(t, "the question's own answer", "Keep it → No"))
 		assert.Equal(t, "No", e.storedQuote(t, "first", "No"))
 		assert.Equal(t, "later this week", e.storedQuote(t, "second", "later this week"))
 	})
+
+	// The owner may edit the reply: an answer is kept only when the reply is
+	// the card's answers and nothing else, or the added words would be lost.
+	for name, reply := range map[string]string{
+		"words after the answers":    "Answers:\n- Drop task 8? → Keep it\n- And task 9? → Other: drop it\n\nOnly until Friday.",
+		"a line after a typed text":  "Answers:\n- Drop task 8? → Keep it\n- And task 9? → Other: drop it\nbut not before review",
+		"a line that is no question": "Answers:\n- Drop task 8? → Keep it\n- And task 9? → Other: drop it\n- Not a question → Keep it",
+		"words between the answers":  "Answers:\n- Drop task 8? → Keep it\nOnly until Friday.\n- And task 9? → Other: drop it",
+		"a question left out":        "Answers:\n- Drop task 8? → Keep it",
+		"a question with no answer":  "Answers:\n- Drop task 8? → Keep it\n- And task 9? → ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newActingChatEnv(t)
+			two := []string{"Keep it", "No"}
+			e.card(t, cardQuestion{"Drop task 8?", two}, cardQuestion{"And task 9?", two})
+			e.ownerSays(t, "t1", reply)
+			assert.Empty(t, e.storedQuote(t, "label", "Keep it"))
+			assert.Empty(t, e.storedQuote(t, "typed", "drop it"))
+		})
+	}
 
 	t.Run("a note of Watchman's after the card, an arrow in the answer", func(t *testing.T) {
 		e := newActingChatEnv(t)

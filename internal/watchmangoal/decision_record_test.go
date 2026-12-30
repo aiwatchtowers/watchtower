@@ -243,7 +243,8 @@ func TestWatchmanPrompt_DecisionRule(t *testing.T) {
 		"Do not record a decision that `owner_decisions` already holds, in any wording."
 	with, _, _ := composed(t, e.d, e.b.ConversationID, "t1", "Hi", true)
 	assert.Contains(t, with, rule)
-	assert.Contains(t, with, decisionRecordName)
+	assert.Contains(t, with, decisionRecordName+": a decision the owner made in the message you answer now, "+
+		"with the owner's whole message, or one whole card answer, copied exactly.")
 	without, _, _ := composed(t, e.d, e.b.ConversationID, "t1", "Hi", false)
 	assert.NotContains(t, without, rule)
 }

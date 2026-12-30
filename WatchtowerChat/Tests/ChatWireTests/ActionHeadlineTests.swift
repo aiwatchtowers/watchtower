@@ -78,12 +78,13 @@ final class ActionHeadlineTests: XCTestCase {
         XCTAssertEqual(ActionSummaryLines.summaryLines(for: post), ["In channel target:12:", "Use the shared helper"])
     }
 
-    /// The owner's decision shows what is recorded and the owner's words, as Go's `inboxfeed.watchmanLines` does.
-    func testWatchmanDecisionShowsTheDecisionAndTheQuote() {
+    /// The owner's decision shows what is recorded, as Go's `inboxfeed.watchmanLines` does, and not the
+    /// model's `owner_quote`: nothing has checked it against the owner's message when the card is drawn.
+    func testWatchmanDecisionShowsTheDecisionOnly() {
         XCTAssertEqual(ActionToolCatalog.title(for: "watchman_decision_record"), "Record your decision")
         let decision = ChatAgentAction(id: 5, tool: "watchman_decision_record",
                                        argsJSON: #"{"decision":"Keep task 8","owner_quote":"do all, keep T8","reason":"r"}"#)
-        XCTAssertEqual(ActionSummaryLines.summaryLines(for: decision), ["Keep task 8", "Your words: do all, keep T8"])
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: decision), ["Keep task 8"])
     }
 
     func testSettledAndFailure() {

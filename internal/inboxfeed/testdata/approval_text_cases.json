@@ -1277,8 +1277,7 @@
     "expect": {
       "title": "Record your decision",
       "summary": [
-        "Do every task, keep task 8",
-        "Your words: do all tasks, keep T8"
+        "Do every task, keep task 8"
       ],
       "edit_on_mac": false,
       "disclosure": "",
