@@ -27,7 +27,7 @@ type LineState struct {
 // ones too, that wait, or failed since ?3 with no later one that arrived;
 // oldest first. Another goal's lines do not count: a session that moved here
 // brings none along, and a goal nested in the subtree shows its lines in its
-// own progress. A row that failed before 00282 has no failed_at: the time it
+// own progress. A row that failed before 00283 has no failed_at: the time it
 // was queued stands for it.
 const linesSQL = subtree + `SELECT t.target_id, m.id, m.to_session_id, m.state,
 		CASE m.state WHEN 'failed' THEN m.reason ELSE m.hold_reason END, m.created_at

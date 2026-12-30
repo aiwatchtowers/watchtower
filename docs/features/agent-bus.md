@@ -17,7 +17,7 @@ Migration `00237_terminal_launch_gen.sql`: `terminal_sessions.launch_gen` (below
 
 Migration `00238_session_wakes_cause.sql`: `session_wakes.cause_message_id` (nullable, no foreign key), the row a wake was opened for; wakes opened before it list with an unknown cause.
 
-Migration `00277_watchman_channels.sql`: `watchman_channel_cursors(goal_target_id → targets CASCADE, channel, workbench_id → projects CASCADE, last_id)`, primary key `(goal_target_id, channel)`, and `channel_posts.from_watchman` / `watchman_goal_id`.
+Migration `00278_watchman_channels.sql`: `watchman_channel_cursors(goal_target_id → targets CASCADE, channel, workbench_id → projects CASCADE, last_id)`, primary key `(goal_target_id, channel)`, and `channel_posts.from_watchman` / `watchman_goal_id`.
 
 `workbench merge` moves the workbench-keyed tables, these cursors included (`TestMergeCoversEveryWorkbenchKeyedTable`); a claim of B whose key A holds is dropped (A's wins), and the stricter wake switch (`off`) wins.
 

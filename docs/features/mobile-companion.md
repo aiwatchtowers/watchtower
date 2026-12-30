@@ -598,7 +598,7 @@ workchat with no Watchman entry. The Not delivered list names the Watchman kinds
 
 **The Watchman chat** (ask #3450) is its own screen behind the session screen's **Chat with Watchman** row. The field
 empties at once on a send; a refused text comes back ahead of the typed one (files sent without a text wait in the
-tray, held). While a turn runs the Mac takes the message (`chat_taken_turns`, migration 00288; at most five wait in a
+tray, held). While a turn runs the Mac takes the message (`chat_taken_turns`, migration 00289; at most five wait in a
 chat, their texts share 400,000 bytes of the record): the phone says **Received**, offers **Take back** to the phone
 that sent it, and gets the text back once, without files, when the turn cannot start or the hand-over ends. The
 record carries `taken`, `checking`, and `read_only` / `pick_dropped` on messages. A message held over 30 minutes may

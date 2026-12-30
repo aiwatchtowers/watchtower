@@ -1,61 +1,50 @@
-// The signing key, read from the login keychain through macOS's own dialog. It stays in this
-// process's memory: never in a file, a log or a command's arguments.
+// The signing key, asked from the app over its socket for each press. The app checks who asks. The key is never
+// in a file, a log or a command's arguments, and the reader keeps none.
 'use strict';
-const child = require('node:child_process');
+const net = require('node:net'), os = require('node:os'), path = require('node:path');
+const DECK_SOCKET = path.join(os.homedir(), 'Library/Application Support/Watchtower/deck.sock');
+const LIMIT = 1000; // for a whole read
+const LONGEST = 4096; // bytes of a line without its end
 class KeyReader {
-  constructor({ spawn = child.spawn, log = () => {} } = {}) {
-    this.spawn = spawn; this.log = log;
-    this.id = null; this.key = null;
-    this.process = null; this.reading = null; this.readingID = null; // the one read under way
+  constructor({ connect = net.connect, path = DECK_SOCKET, log = () => {} } = {}) {
+    this.connect = connect; this.path = path; this.log = log;
+    this.reads = new Set(); // what ends each read under way
   }
-  get busy() { return this.reading !== null; }
-  // The key of this id if it is in memory. Another id drops the key and ends a read of the old one.
-  current(id) {
-    this.abandon(id);
-    if (this.id !== id) this.drop();
-    return this.key;
-  }
-  // Whether the key is in memory now. One read at a time: a second call waits for the first dialog.
-  read(id) {
-    this.abandon(id);
-    if (this.reading) return this.reading;
-    const reading = this.run(id).then((key) => {
-      if (this.reading !== reading) return false; // abandoned: the state is a newer read's
-      this.reading = null; this.process = null;
-      if (!key) return false;
-      this.id = id; this.key = key;
-      return true;
-    });
-    this.readingID = id;
-    return (this.reading = reading);
-  }
-  // Ends the read under way, and its process, when it is for another id than this one.
-  abandon(id) {
-    if (!this.reading || this.readingID === id) return;
-    this.process?.kill();
-    this.process = null; this.reading = null;
-  }
-  stop() {
-    this.abandon(null);
-    this.drop();
-  }
-  drop() { this.key?.fill(0); this.key = null; this.id = null; }
-  // The 32 bytes, or null. No time limit: the dialog waits for the owner.
-  run(id) {
+  // { id, key: the 32 bytes }, 'refused' when the app took the connection and closed it with no byte, or null. It never rejects.
+  read() {
     return new Promise((ok) => {
-      const out = [], no = (reason) => { this.log('key not read: ' + reason); ok(null); };
-      try {
-        this.process = this.spawn('/usr/bin/security', ['find-generic-password', '-s', 'com.watchtower.deck', '-a', id, '-w'], { stdio: ['ignore', 'pipe', 'ignore'] });
-      } catch { return no('security did not start'); }
-      this.process.stdout?.on('data', (d) => out.push(d));
-      this.process.on('error', () => no('security did not start'));
-      this.process.on('close', (code) => {
-        if (code !== 0) return no('exit ' + code);
-        const text = Buffer.concat(out).toString('latin1').replace(/\n$/, '');
-        if (!/^[A-Za-z0-9_-]{43}$/.test(text)) return no('not a 32-byte key'); // 43 letters of base64url are 32 bytes
-        ok(Buffer.from(text, 'base64url'));
+      let socket = null, got = Buffer.alloc(0);
+      const end = (answer, why) => {
+        if (!this.reads.delete(stop)) return; // it is over already
+        clearTimeout(timer);
+        socket?.destroy();
+        if (why) this.log(why);
+        ok(answer);
+      };
+      const no = (reason) => end(null, 'key not read: ' + reason), stop = () => no('stopped');
+      const timer = setTimeout(() => no('no answer'), LIMIT);
+      this.reads.add(stop);
+      try { socket = this.connect(this.path); } catch { no('no connection'); return; }
+      socket.on('data', (d) => {
+        got = Buffer.concat([got, d]);
+        const at = got.indexOf('\n');
+        if (at < 0 && got.length <= LONGEST) return;
+        const answer = at < 0 ? null : parsed(got.toString('utf8', 0, at));
+        if (answer) end(answer); else no('not a key');
       });
+      socket.on('end', () => (got.length ? no('cut off') : end('refused', 'key refused')));
+      socket.on('error', () => no(got.length ? 'cut off' : 'no connection'));
+      socket.on('close', () => no('cut off'));
     });
   }
+  stop() { for (const stop of [...this.reads]) stop(); }
 }
-module.exports = { KeyReader };
+// The answer in a line, or null.
+function parsed(line) {
+  let got;
+  try { got = JSON.parse(line); } catch { return null; } // its message quotes the line
+  const { id, key } = got ?? {};
+  if (typeof id !== 'string' || !id || typeof key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(key)) return null; // 43 letters of base64url are 32 bytes
+  return { id, key: Buffer.from(key, 'base64url') };
+}
+module.exports = { KeyReader, DECK_SOCKET };

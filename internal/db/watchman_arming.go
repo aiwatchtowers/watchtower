@@ -21,7 +21,7 @@ type WatchmanArming struct {
 	ArmedAt time.Time
 	ArmedBy string // desktop | cli | phone | orchestrator | watchman
 	// ReplacedBy marks the row a check-in's restart left with the session it
-	// replaced: the session that replaced it, 0 = none (00287). One Take back
+	// replaced: the session that replaced it, 0 = none (00288). One Take back
 	// of that session releases this row too (ReleaseReplacedSessionsTx).
 	ReplacedBy int64
 }

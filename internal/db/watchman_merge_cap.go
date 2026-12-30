@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// A goal's own merge rule, watchman_goals.merge_cap (00285, spec
+// A goal's own merge rule, watchman_goals.merge_cap (00286, spec
 // 2026-12-29-watchman-manager-design.md §5.8, D32): "" = as the project,
 // umbrella = Watchman merges tasks and the owner merges into main, off = the
 // owner merges everything. What is in force for a task is the narrowest of the

@@ -56,15 +56,15 @@ kind: feature
 since: 0.29.11
 -->
 
-When merging is Watchman's, it merges a session's pull request after approving its review, but only when the branch is exactly what it reviewed, the checks are green and nobody pushed since. A commit pushed after the approval cancels that merge; the new head needs a fresh review, which Watchman does not start by itself. If the agent has not opened a pull request 30 minutes after the approval, Watchman opens it. When the agent runs the merge itself, Watchman lets it through only with **Watchman merges everything**, green checks and no conflicts.
+When merging is Watchman's, it merges a session's pull request after approving its review, but only when the branch is exactly what it reviewed, the checks are green and nobody pushed since. A commit pushed after the approval cancels that merge; the new head needs a fresh review, which Watchman does not start by itself. If the agent has not opened a pull request 30 min after the approval, Watchman opens it. When the agent runs the merge itself, Watchman lets it through only with **Watchman merges everything**, green checks and no conflicts.
 
-Unless you merge everything yourself, a task branch under an umbrella branch is merged into the umbrella by the agent, locally, and the umbrella is pushed. Watchman only checks that it is there (a squash or rebase counts), and after 30 minutes asks the agent to do it. The umbrella goes into main only once every task is done (until then its card reads **Waits for the last task**) and only on a head Watchman approved; otherwise Watchman starts a session that brings the umbrella up to date, then reviews it.
+Unless you merge everything yourself, a task branch under an umbrella branch is merged into the umbrella by the agent, locally, and the umbrella is pushed. Watchman only checks that it is there (a squash or rebase counts), and after 30 min asks the agent to do it. The umbrella goes into main only once every task is done (until then its card reads **Waits for the last task**) and only on a head Watchman approved; otherwise Watchman starts a session that brings the umbrella up to date, then reviews it.
 
 A session handed over itself or by target closes once its task is done and merged, with its worktree and branch, unless its ask or item waits or it has sub-sessions. Uncommitted or unmerged work, or another session there, keeps it; the goal's chat says why.
 
 ### When it asks the agent to fix
 <!-- learn: none -->
-A conflict, red checks or (unless you merge everything yourself) a branch missing from its umbrella is sent to the session as a fix request. Watchman waits up to 6 hours for the fix, then parks it for you; it asks at most 3 times per branch, and with no live session it starts a fix session when the target is handed over. If only the session was handed over and it has ended, the request waits for you. After the third request it keeps waiting for the agent; a further fix needed after that parks for you.
+A conflict, red checks or (unless you merge everything yourself) a branch missing from its umbrella is sent to the session as a fix request. Watchman waits up to 6 h for the fix, then parks it for you; it asks at most 3 times per branch, and with no live session it starts a fix session when the target is handed over. If only the session was handed over and it has ended, the request waits for you. After the third request it keeps waiting for the agent; a further fix needed after that parks for you.
 
 ### Tasks main already covers
 <!-- learn
@@ -94,21 +94,21 @@ since: next
 replaces: [watchman-drives-target]
 changed: Several tasks of one target can now run at once.
 -->
-For the outermost handed target, Watchman starts the next open tasks, one session each, while fewer than **Sessions at once** (3 by default) run under the target. It starts at most 30 sessions per handed target in any 24 hours, fix sessions and restarts included, counting its sub-targets. A sub-target you handed over on its own has its own 30, and a fix session there may start while others run under its parent. A failed start is retried after 10 minutes, three tries in all. When the last task is merged, the journal shows a **Target finished** card.
+For the outermost handed target, Watchman starts the next open tasks, one session each, while fewer than **Sessions at once** (3 by default) run under the target. It starts at most 30 sessions per handed target in any 24 hours, fix sessions and restarts included, counting its sub-targets. A sub-target you handed over on its own has its own 30, and a fix session there may start while others run under its parent. A failed start is retried after 10 min, three tries in all. When the last task is merged, the journal shows a **Target finished** card.
 
 Under a handed-over target, a stopped agent that does not react to 3 nudges is restarted once in the same worktree, with the recent conversation; if that fails or the replacement stalls, it waits for you. "Does not react": still stopped 3 minutes after the third nudge, no new ask or commit. Any agent waits for you when a nudge sits unsent 9 minutes; a nudge held by your draft is retried. One stopped after its handover question is nudged too; a restart takes it over.
 
 ## Using it
 <!-- learn: none -->
-1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their own strip. It reviews, merges and starts tasks; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or a session's or target's instruction.
+1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their strip. It reviews, merges and starts tasks; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman-blocked.md#what-stays-yours)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or a session's or target's instruction.
 2. Read **Inbox → Watchman**: merges, closed tasks and finished targets.
-3. Press **Take back** at any time. Also take back a handed-over target that covers the session, or Watchman keeps working.
+3. Press **Take back** any time. Also take back a handed-over target that covers the session, or Watchman keeps working.
 4. On the iPhone, **Hand to Watchman** (session **⋯**) asks for a goal and **Done when** lines; **⋯** in the Watchman chat then has **Take back** and the rest. See [iPhone: Watchman](iphone-watchman.md).
 
 ## When it's empty or wrong
 <!-- learn: none -->
-- A pull request was not merged: the card under **WAITING FOR YOU** says why (closed pull request, red checks, a wrong base branch, no checks reported after 30 minutes, a pending check or a draft for 24 hours, "GitHub refused the merge", "GitHub could not be reached").
-- "no such local branch": the task's branch was deleted before its work reached the umbrella. Restoring it does not restart the merge: merge the work into the umbrella, push it, then press **Mark done** on the card. That only clears the card, so also move the task to done on the board if it is still open.
+- A pull request was not merged: the card under **WAITING FOR YOU** says why (closed pull request, red checks, a wrong base branch, no checks reported after 30 min, a pending check or a draft for 24 hours, "GitHub refused the merge", "GitHub could not be reached").
+- "no such local branch": the task's branch was deleted before its work reached the umbrella. Restoring it does not restart the merge: merge the work into the umbrella, push, then press **Mark done** on the card. That only clears the card, so also move the task to done on the board if it is still open.
 - A **Target** card that says "the target keeps restarting" (`cap`): 30 starts in 24 hours; a `start_failed` card names the failure. Start it yourself, or do what the card says.
 - A pull request you merge by hand in the workbench's home repository is learned as yours; a local merge with no PR and one Watchman made are not.
 - A finished target you hand over again does not go to main a second time.

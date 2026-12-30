@@ -21,7 +21,7 @@ type SessionMessage struct {
 	CreatedAt       string
 	State           string // queued | delivering | delivered | failed
 	Reason          string
-	// HoldReason is why a queued row is held now (00282): agent_busy,
+	// HoldReason is why a queued row is held now (00283): agent_busy,
 	// needs_approval, prompt_has_text, …; '' = nothing holds it. The
 	// deliverer is its only writer.
 	HoldReason  string

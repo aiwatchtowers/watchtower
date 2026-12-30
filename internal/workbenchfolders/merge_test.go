@@ -1211,7 +1211,7 @@ func TestMerge_ChannelCursorsRewindToMovedPosts(t *testing.T) {
 		_, err := d.Exec(`INSERT INTO channel_cursors (session_id, channel, last_id) VALUES (?, ?, ?)`, c.sess, c.channel, c.last)
 		require.NoError(t, err)
 	}
-	// A goal's Watchman chat has cursors of its own (00277), under the same rule.
+	// A goal's Watchman chat has cursors of its own (00278), under the same rule.
 	goal := func(wb int64) int64 {
 		res, err := d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('goal', '2026-01-01', '2026-12-31', ?)`, wb)
 		require.NoError(t, err)
