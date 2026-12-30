@@ -43,10 +43,10 @@ Ours, for the owner to check here:
 | C125 | Modules without a tab (Watchman, Tracks, Morning brief, Idea finder, Track my threads) are only in Settings, not in Hidden | They were never in the menu |
 | C126 | A removed module's tab cannot be opened: every link, notification and shortcut that leads there opens Home. Workbench is the exception while Watchman's Try explains the first workbench, or once there is a workbench | The rule the app has for hidden tabs. Without the exception Watchman's Try would do nothing |
 | C127 | Workbench is not removed while its tab holds a terminal: "Delete the terminals in this tab first. They have no other place." | The terminal would run with no way to reach it |
-| C128 | A removed Digests keeps its tab while Idea finder is on and in use: that tab also lists the decisions Idea finder found | Otherwise the decisions could not be opened. Digests is gone from Home. It is not in Hidden, because its tab is in the menu; over the decisions the tab says "You removed Digests." with **Bring Back** (screen 9) |
+| C128 | A removed Digests keeps its tab while it holds any decision, found by Idea finder or written by hand, whether Idea finder is on or off. Digests is gone from Home. It is not in Hidden, because its tab is in the menu; over the decisions the tab says "You removed Digests." with **Bring Back** (screen 9). With no decisions the tab goes | It is the only list of decisions. Its other leftover, a meeting recording, is also in Meetings |
 | C129 | With the menu folded to icons, Hidden is not shown | As the HIDDEN lists today |
-| C130 | Turning a removed module's switch on, in Settings, in Automations, in the offer after connecting a source or by running onboarding again, brings the module back at once, before its first result. Tracks and Track my threads share a switch: while one of them is still there the switch may be on, so it says nothing about the removed one. When both were removed, both come back | `FEAT-02`: turning a feature on gives its screen back. Changes Task 11, where only the first result did it |
-| C131 | A tab that is not empty although its module is not set up keeps what it holds, and the module's row, with Try and Remove, stands above it (screen 9). Examples: Memory's first pages about people and channels, People's cards with too few messages, meeting recordings and decisions in Digests | These are not results (spec §2.2), so the tab would otherwise show a list and no Try. Covering them would hide the owner's data |
+| C130 | Turning a removed module's switch on, in Settings, in Automations, in the offer after connecting a source or by running onboarding again, brings the module back at once, before its first result. Tracks and Track my threads share a switch: while one of them is still there the switch may be on, so it says nothing about the removed one. When both were removed, both come back. People, Tracks and Track my threads need Slack Digests, so their Try may turn it on; a removed Digests then comes back too, and the row says so before the press: "Try also brings back Digests." | `FEAT-02`: turning a feature on gives its screen back. A Digests that works out of sight would spend AI on something the owner cannot see. Changes Task 11, where only the first result did it |
+| C131 | A tab that is not empty although its module is not set up keeps what it holds, and the module's row, with Try and Remove, stands above it (screen 9). Examples: Memory's first pages about people and channels, People's cards with too few messages, meeting recordings and decisions in Digests | These are not results (spec §2.2), so the tab would otherwise show a list and no Try. Covering them would hide the owner's data. After Remove the first pages of Memory and the short cards of People are out of sight with their tab and come back with it; nothing is deleted, and they were made by the app, not by the owner |
 
 What an update changes for an existing install: tabs of modules that are off and never gave anything appear in the menu, and the big Watchman block becomes a row for someone who never used it. Remove puts either away.
 
@@ -106,7 +106,7 @@ A section with no visible tab has no header. "Hidden · N" is closed at first; i
 | Promise | Test |
 |---|---|
 | Two places, then "N more"; leaving Home folds it | `testHomeShowsTwoRowsThenMore` |
-| The five states of the table above | `testHomeRowsByState` |
+| All six states of the table above | `testHomeRowsByState` |
 | Nothing is asked for twice | `testRowsLeaveOutWhatGettingReadyNames`, `testRowsLeaveOutWhatTheConsentCardAsks` |
 | Connect goes with the first source and respects the organization | `testConnectRow` |
 | The card takes at most 15% of Home at the default window size, also with the longest sentences | `testHomeSuggestionsTakeAtMost15Percent`: the card's measured height against the visible height of Home |
@@ -115,12 +115,13 @@ A section with no visible tab has no header. "Hidden · N" is closed at first; i
 | Removed is gone everywhere, brought back is everywhere | `testRemovedModuleIsGoneEverywhere`, `testBringBackShowsItEverywhere`: Home, menu, icons, links, tour, Settings |
 | Never used and off: the tab is there. Used and off: it is not | `testOffTabIsShownOnlyWhileNeverUsed` |
 | A removed module turned on by hand is back at once; of the shared switch only when both were removed | `testTurningOnBringsBack`, `testSharedSwitchBringsBackOnlyBoth` |
+| Try of People, Tracks or Track my threads says that Digests comes back, and it does | `testTryThatNeedsDigestsBringsItBack` |
 | A tab with leftovers still offers Try and Remove, and keeps them | `testTabWithLeftoversShowsTheRow`: Memory, People, Digests with a recording, Digests with a decision |
 | The icons follow the same rule and show no Hidden | `testIconsFollowTheMenuWithoutHidden` |
 | Every way into a removed tab leads Home | `testLinksToARemovedTabGoHome`, over the module tabs |
 | Each hidden thing once | `testHiddenListHasEachItemOnce`, `testBringBackFromHiddenListKeepsTheUserHiding` |
 | Watchman never takes a place without a workbench | `testWatchmanWaitsForAWorkbench`: none yet, Workbench removed, the last one deleted, nothing else left |
-| Decisions stay reachable, Digests is in the menu once and can be brought back there | `testRemovedDigestsKeepsTheTabForDecisions` |
+| Decisions stay reachable, with Idea finder on and off and for one written by hand; Digests is in the menu once and can be brought back there; the tab goes with the last decision | `testRemovedDigestsKeepsTheTabForDecisions` |
 | Closed by the organization: not on Home, and the tab says why | `testClosedModuleIsNotOnHomeAndItsTabSaysWhy` |
 
 Task 18's ways from Home into the Inbox and `testHomeReplyOpensTheThreadFold` are not touched; neither is `testHomeIsNotEmptyWithNoGoals`.
@@ -128,7 +129,7 @@ Task 18's ways from Home into the Inbox and `testHomeReplyOpensTheThreadFold` ar
 ## Contracts
 
 - `MODULE-01`, new, in `docs/inventory/features.md`: a module that has produced something is never shown as not set up and cannot be removed; a removed one that produces something comes back.
-- `FEAT-02`, one sentence added, with D120 as its approval: "A module that has never produced anything keeps its tab while it is off; the tab explains it, offers Try and Remove, and still shows anything it holds." Its promise that turning a feature on gives its UI back holds for removed modules too (C130). What it says about data and its guards do not change.
+- `FEAT-02`, one sentence added, with D120 as its approval: "A module that has never produced anything keeps its tab while it is off; the tab explains it, offers Try and Remove, and still shows anything it holds." Its promise that turning a feature on gives its UI back holds for removed modules too (C130). The one exception has no screen of its own to give back: while only one of Tracks and Track my threads is removed, their shared switch does not bring it back. What it says about data and its guards do not change.
 
 `docs/design/desktop-style-guide.md` describes Home's layout (asks #1073 and #1074). The same commit adds the "Not set up" card between rows 2 and 3 and says that Watchman's block may be absent.
 
