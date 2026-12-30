@@ -605,7 +605,7 @@ func (t *Twin) restartBrief(ctx context.Context, s db.ArmedSession, dir string) 
 	fmt.Fprintf(&b, "Worktree: %s\n", dir)
 	if t.d.Feed != nil {
 		if lines, err := t.d.Feed(ctx, s.SessionID, restartFeedLines); err != nil {
-			log.Printf("watchman stall: session %d: reading its feed: %v", s.SessionID, err)
+			log.Printf("watchman stall: session %d: reading its feed: %v", s.SessionID, hidePaths(err))
 		} else if len(lines) > 0 {
 			b.WriteString("\nThe last lines of the previous session:\n")
 			for _, l := range lines {

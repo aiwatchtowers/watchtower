@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/logredact"
 	"watchtower/internal/proctest"
 )
 
@@ -127,7 +128,8 @@ func TestReadPRWork_CountsPastThePage(t *testing.T) {
 		if c.wantErr == "" {
 			require.NoError(t, pr.LineCommentsErr, name)
 		} else {
-			require.ErrorContains(t, pr.LineCommentsErr, c.wantErr, name)
+			require.Error(t, pr.LineCommentsErr, name)
+			assert.Contains(t, logredact.Full(pr.LineCommentsErr), c.wantErr, name)
 		}
 		assert.Equal(t, c.want, pr.CommentCount, name)
 		assert.Len(t, pr.Comments, 20, name)
@@ -147,7 +149,8 @@ func TestReadPRWork_LineCommentsFail(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "pr.json"), []byte(c.pr), 0o600))
 		pr, err := ReadPRWork(context.Background(), stubGH(t, `if [ "$1" = pr ]; then cat pr.json; else `+c.api+`; fi`), dir, "wt/billing")
 		require.NoError(t, err, name)
-		require.ErrorContains(t, pr.LineCommentsErr, c.want, name)
+		require.Error(t, pr.LineCommentsErr, name)
+		assert.Contains(t, logredact.Full(pr.LineCommentsErr), c.want, name)
 		assert.Equal(t, 7, pr.Number, name)
 		assert.Len(t, pr.Comments, 1, name)
 		assert.NoFileExists(t, filepath.Join(dir, "asked"), name)
@@ -165,7 +168,8 @@ func TestReadPRWork_NoPR(t *testing.T) {
 // asked about.
 func TestReadPRWork_Errors(t *testing.T) {
 	_, err := ReadPRWork(context.Background(), stubGH(t, `echo 'error connecting to api.example.com' >&2; exit 1`), t.TempDir(), "wt/billing")
-	require.ErrorContains(t, err, "error connecting to api.example.com")
+	require.Error(t, err)
+	assert.Contains(t, logredact.Full(err), "error connecting to api.example.com")
 	for _, answer := range []string{"not json", "{}"} {
 		_, err = ReadPRWork(context.Background(), stubGH(t, "echo '"+answer+"'"), t.TempDir(), "wt/billing")
 		require.Error(t, err, answer)

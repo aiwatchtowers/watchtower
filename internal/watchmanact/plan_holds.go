@@ -64,7 +64,7 @@ func SetPlanHolds(ctx context.Context, d *db.DB, rootID int64) (set int, err err
 func (t *Twin) HoldPlanTasks(ctx context.Context) (checked map[int64]string) {
 	checked, _, err := t.holdPlanTasks(ctx)
 	if err != nil && ctx.Err() == nil {
-		log.Printf("watchman twin: holds from the plan: %v", err)
+		log.Printf("watchman twin: holds from the plan: %v", hidePaths(err))
 	}
 	return checked
 }

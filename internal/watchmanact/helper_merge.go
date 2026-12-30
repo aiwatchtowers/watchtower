@@ -383,7 +383,7 @@ func (t *Twin) sameRepo(ctx context.Context, a, b string) (bool, error) {
 	for i, dir := range []string{a, b} {
 		out, err := t.read(ctx, dir, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
 		if err != nil {
-			return false, fmt.Errorf("reading the repository of %s: %w", dir, err)
+			return false, logredact.Errorf("reading the repository of %s: %w", logredact.Text(dir), err)
 		}
 		dirs[i] = strings.TrimSpace(string(out))
 	}

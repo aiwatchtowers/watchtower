@@ -192,7 +192,7 @@ const placeCardPrefix = "Watchman could not make a place for "
 // fix request's 6 h park shows when its last refusal was a place error. err
 // is branchCheckout's, its errPlaceDeferred lead dropped.
 func placeCard(branch string, err error) string {
-	detail := strings.TrimPrefix(err.Error(), errPlaceDeferred.Error()+": ")
+	detail := strings.TrimPrefix(logredact.Full(err), errPlaceDeferred.Error()+": ")
 	return watchman.Clip(placeCardPrefix+branch+": "+detail, errorTextLimit)
 }
 
@@ -240,7 +240,7 @@ func (t *Twin) branchCheckout(ctx context.Context, folder, branch string) (strin
 	}
 	out, err := t.read(ctx, folder, "git", "worktree", "list", "--porcelain")
 	if err != nil {
-		return "", fmt.Errorf("%w: listing the worktrees of %s: %w", errPlaceDeferred, folder, err)
+		return "", logredact.Errorf("%w: listing the worktrees of %s: %w", errPlaceDeferred, logredact.Text(folder), err)
 	}
 	if dir := worktreeOfBranch(string(out), branch); dir != "" {
 		return dir, nil
@@ -255,7 +255,7 @@ func (t *Twin) branchCheckout(ctx context.Context, folder, branch string) (strin
 	if err != nil {
 		return "", fmt.Errorf("%w: making a worktree on %s: %w", errPlaceDeferred, branch, err)
 	}
-	log.Printf("watchman start: made a worktree on %s at %s", branch, dir)
+	log.Printf("watchman start: made a worktree on %s", branch)
 	return dir, nil
 }
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmangoal"
 )
@@ -44,10 +45,10 @@ func SyncArming(ctx context.Context, workspace string, d *db.DB, armedBefore map
 	var res watchmangoal.SyncResult
 	arming, err := RefreshSidecar(ctx, workspace, d)
 	if err != nil {
-		res.SidecarError = err.Error()
+		res.SidecarError = logredact.Full(err) // the owner reads it
 		if arming == nil {
 			if arming, err = d.ListWatchmanArming(); err != nil {
-				res.SidecarError += "; " + err.Error()
+				res.SidecarError += "; " + logredact.Full(err)
 				res.ArmedUnknown = true
 			}
 		}
@@ -163,7 +164,7 @@ func restoreHooks(ctx context.Context, workspace string, d *db.DB, armedBefore m
 			continue
 		}
 		if err := restoreHooksLocked(ctx, root, workspace); err != nil {
-			log.Printf("watchman arming: the git hooks of %s were not restored (they pass through while not armed): %v", root, err)
+			log.Printf("watchman arming: the git hooks of a worktree were not restored (they pass through while not armed): %v", err)
 		}
 	}
 }

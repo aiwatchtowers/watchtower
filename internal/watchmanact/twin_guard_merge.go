@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 )
 
@@ -195,7 +196,7 @@ func (j *job) guardMergeFailed(ctx context.Context, pr db.GuardPR, err error) {
 		j.release()
 		return
 	}
-	text := watchman.Clip(watchman.Redact(err.Error()), errorTextLimit)
+	text := watchman.Clip(watchman.Redact(logredact.Full(err)), errorTextLimit)
 	if j.it.Attempts >= MaxAttempts {
 		j.guardMergeUnread(ctx, pr, text)
 		return

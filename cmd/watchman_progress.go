@@ -15,6 +15,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/diagnostics"
+	"watchtower/internal/logredact"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchmangoal"
@@ -63,7 +64,7 @@ func runWatchmanProgress(cmd *cobra.Command, _ []string) error {
 	if watchmanProgressFlagJSON {
 		out := watchmanProgressJSON{OK: err == nil, Progress: p}
 		if err != nil {
-			out.Error = err.Error()
+			out.Error = logredact.Full(err)
 		}
 		return errors.Join(err, writeJSON(w, out))
 	}

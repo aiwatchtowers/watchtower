@@ -13,6 +13,7 @@ import (
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 	"watchtower/internal/workbenchgit"
 )
@@ -1050,7 +1051,7 @@ func (j *job) mergeFailed(ctx context.Context, p mergePlace, n int, mergeErr err
 	if err != nil {
 		// Unknown whether GitHub merged it: a bounded retry (the mark kept),
 		// and the next pass reads the PR by its number.
-		j.fail(ctx, ghErr(fmt.Errorf("reading the PR after a failed merge (%s): %w", ghMessage(mergeErr), err)))
+		j.fail(ctx, ghErr(logredact.Errorf("reading the PR after a failed merge (%s): %w", logredact.Text(ghMessage(mergeErr)), err)))
 		return
 	}
 	switch {
@@ -1064,7 +1065,8 @@ func (j *job) mergeFailed(ctx context.Context, p mergePlace, n int, mergeErr err
 		// Not an explicit refusal (a transport error, a cut call): GitHub
 		// may still merge it. The mark stays and PR n is reconciled by its
 		// number, never merged again.
-		log.Printf("watchman twin: item %d: gh pr merge %d failed: %s", j.it.ID, n, ghMessage(mergeErr))
+		log.Printf("watchman twin: item %d: gh pr merge %d failed: %s (%s)", j.it.ID, n,
+			logredact.Class(mergeErr), logredact.Body([]byte(ghMessage(mergeErr))))
 		j.deferFor(ciDefer)
 		return
 	case again.State == "OPEN":
@@ -2011,7 +2013,7 @@ func BranchWorktreeIn(ctx context.Context, folder, branch string) (string, error
 		if why == "" {
 			why = strings.TrimSpace(res.Refused + " " + res.RefusedDetail)
 		}
-		return "", fmt.Errorf("making a worktree on %s: %s", branch, why)
+		return "", logredact.Errorf("making a worktree on %s: %s", branch, logredact.Text(why))
 	}
 	return res.Cwd, nil
 }
@@ -2025,12 +2027,12 @@ func fetchError(res workbenchgit.FetchResult) error {
 	case res.NoRemote:
 		return errors.New("fetching origin: the repository has no origin remote")
 	case res.Refused != "":
-		return fmt.Errorf("fetching origin: refused (%s) %s", res.Refused, res.RefusedDetail)
+		return logredact.Errorf("fetching origin: refused (%s) %s", res.Refused, logredact.Text(res.RefusedDetail))
 	}
 	if strings.Contains(res.Error, "couldn't find remote ref") {
-		return fmt.Errorf("%w: %s", errRefGone, strings.TrimSpace(res.Error))
+		return logredact.Errorf("%w: %s", errRefGone, logredact.Text(strings.TrimSpace(res.Error)))
 	}
-	return fmt.Errorf("fetching origin: %s", strings.TrimSpace(res.Error))
+	return logredact.Errorf("fetching origin: %s", logredact.Text(strings.TrimSpace(res.Error)))
 }
 
 // localHead is the commit branch points at in dir's repository.

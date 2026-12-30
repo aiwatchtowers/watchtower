@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/foldertools"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/logredact"
 	"watchtower/internal/textutil"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
@@ -308,7 +309,7 @@ func readWorkPR(ctx context.Context, d *db.DB, deps ToolDeps, s *db.TerminalSess
 		if stored == nil {
 			stored = &workPR{Stale: true}
 		}
-		stored.Error = err.Error()
+		stored.Error = logredact.Full(err) // gh's own words, for the model
 		return stored, nil
 	case pr == nil: // GitHub knows no PR of the branch, whatever is stored for it
 		return storedPR(ctx, d, s, targetPR, "")
@@ -383,7 +384,7 @@ func workPROf(pr *watchmanact.PRWork) *workPR {
 	}
 	out := &workPR{Number: int64(pr.Number), State: pr.State, Checks: checks, ReviewDecision: pr.ReviewDecision, CommentCount: pr.CommentCount}
 	if pr.LineCommentsErr != nil {
-		out.LineCommentsError = pr.LineCommentsErr.Error()
+		out.LineCommentsError = logredact.Full(pr.LineCommentsErr)
 	}
 	for _, c := range pr.Comments {
 		out.Comments = append(out.Comments, workComment{Author: c.Author, Path: c.Path, At: c.At.Format(time.RFC3339), Body: c.Body})

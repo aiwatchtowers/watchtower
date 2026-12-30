@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/textutil"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanblock"
@@ -736,7 +737,7 @@ func storeReadPR(ctx context.Context, d *db.DB, run RunFunc, id int64, pr db.Gua
 	at := now.UTC().Truncate(time.Second)
 	if readErr != nil {
 		fresh = pr
-		fresh.Tries, fresh.Error = tries, readErr.Error()
+		fresh.Tries, fresh.Error = tries, logredact.Full(readErr)
 	}
 	fresh.ReadAt = &at
 	if _, err := d.StoreGuardPR(id, pr, fresh); err != nil { // not stored: somebody read it meanwhile
@@ -757,7 +758,7 @@ func ReadGuardPR(ctx context.Context, run RunFunc, pr db.GuardPR) (db.GuardPR, e
 	read := func(into any, args ...string) error {
 		out, err := run(ctx, "", "gh", args...)
 		if err != nil {
-			return errors.New(textutil.Truncate(watchman.Redact(strings.Join(strings.Fields(commandOutput(err)), " ")), 200, "…"))
+			return logredact.Errorf("%s", logredact.Text(textutil.Truncate(watchman.Redact(strings.Join(strings.Fields(commandOutput(err)), " ")), 200, "…")))
 		}
 		if json.Unmarshal(out, into) != nil {
 			return errors.New("gh gave an answer that cannot be read")

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"watchtower/internal/gitbin"
+	"watchtower/internal/logredact"
 	"watchtower/internal/textutil"
 )
 
@@ -170,8 +171,11 @@ func readLineComments(ctx context.Context, run RunFunc, dir, prURL string) (list
 // when ctx ends; an error carries what the process wrote to stderr.
 func GroupRun(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	out, stderr, err := gitbin.Exec(gitbin.WithProcessGroup(ctx), dir, nil, name, args...)
-	if err != nil && len(stderr) > 0 {
-		err = fmt.Errorf("%w: %s", err, stderr)
+	switch {
+	case err != nil && len(stderr) > 0:
+		err = logredact.Errorf("%w: %s", startError(err), logredact.Text(stderr))
+	case err != nil:
+		err = startError(err)
 	}
 	return out, err //nolint:wrapcheck // the caller names the read
 }

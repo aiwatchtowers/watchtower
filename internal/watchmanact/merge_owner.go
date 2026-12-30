@@ -361,7 +361,7 @@ func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, erro
 	}
 	src, repo, err := tools.ResolveReviewSource(ctx, d, wb, it.SessionID)
 	if err != nil {
-		return false, err
+		return false, reviewError(err)
 	}
 	const origin = "refs/remotes/origin/"
 	ref, err := GitRead(ctx, src.Folder, "git", "symbolic-ref", "--quiet", origin+"HEAD")
@@ -376,7 +376,7 @@ func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, erro
 	branch := src.Branch()
 	if branch == "" {
 		if branch, err = repo.HeadBranch(ctx); err != nil {
-			return false, fmt.Errorf("reading the session's branch: %w", err)
+			return false, fmt.Errorf("reading the session's branch: %w", reviewError(err))
 		}
 	}
 	if branch == "" || branch == def {

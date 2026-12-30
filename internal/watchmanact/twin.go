@@ -771,7 +771,7 @@ func (j *job) fail(ctx context.Context, err error) {
 		j.release()
 		return
 	}
-	text := watchman.Clip(err.Error(), errorTextLimit)
+	text := watchman.Clip(logredact.Full(err), errorTextLimit)
 	ownersWait := false
 	switch {
 	case j.it.OwnerMergeSince != nil && j.it.OwnerMergeAsk.Ask == "settle" && errors.Is(err, errSameRepo):
