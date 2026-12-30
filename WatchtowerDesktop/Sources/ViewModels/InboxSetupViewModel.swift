@@ -449,6 +449,7 @@ final class InboxSetupViewModel {
         defer { isSaving = false }
         clearLines()
         let pressedMarks = marks
+        let sendsWords = words == sent
         do {
             try await tower.save(state: newState, words: sent, revision: revision, rules: rules)
         } catch {
@@ -466,7 +467,8 @@ final class InboxSetupViewModel {
         savedWords = sent
         if newState == "rules" { savedRules = rules }
         draftError = nil
-        forgetKept(words: sent, marks: pressedMarks)
+        // Too long words were not sent, and no mark was used: the row stays whole.
+        if sendsWords { forgetKept(words: sent, marks: pressedMarks) }
         // It is saved also when this read fails; then what was sent is shown.
         _ = await read()
         guard !isStopped else { return true }
@@ -506,8 +508,7 @@ final class InboxSetupViewModel {
     }
 
     /// A save landed. What it was pressed with is done, so the row goes; what
-    /// the owner changed since, and words too long to send, stay in it. Only
-    /// the owner changes `marks`, and `wordsAreSaved` ends only with the
+    /// the owner changed since stays in it. Only the owner changes `marks`, and `wordsAreSaved` ends only with the
     /// owner's edit, so a read during the save does not count as a change.
     private func forgetKept(words sent: String, marks pressed: [InboxSetupMark: Bool]) {
         let changed = marks.filter { pressed[$0.key] != $0.value }

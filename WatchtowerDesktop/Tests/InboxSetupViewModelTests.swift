@@ -1063,6 +1063,31 @@ final class InboxSetupViewModelTests: XCTestCase {
         XCTAssertEqual(rig.model.words, long, "Tune shows them")
     }
 
+    /// Neither the words nor the marks were used, so the row stays whole.
+    func testSkipWithTooLongWordsKeepsTheMarks() async {
+        let long = String(repeating: "a", count: 4_001)
+        let whole = InboxSetupKept(
+            words: long, important: [Self.mark(Self.personGuess)], notReally: [Self.mark(Self.channelGuess)])
+        let rig = Rig()
+        await rig.model.load()
+        rig.model.words = long
+        rig.model.setMark(true, for: Self.personGuess)
+        rig.model.setMark(false, for: Self.channelGuess)
+        await passHalfASecond(rig)
+        await eventually { rig.store.writes.count == 1 }
+        let saved = await rig.model.skip()
+        XCTAssertTrue(saved)
+        await turns()
+        XCTAssertEqual(rig.store.writes, [whole])
+        XCTAssertEqual(rig.model.words, long)
+        XCTAssertEqual(rig.model.mark(of: Self.personGuess), true)
+        XCTAssertEqual(rig.model.mark(of: Self.channelGuess), false)
+
+        rig.model.words = "less"
+        await setUp(rig)
+        XCTAssertEqual(rig.draft.calls, [.init(words: "less", important: [Self.mark(Self.personGuess)])])
+    }
+
     // MARK: - Quitting
 
     func testQuitWritesTheLastWords() async {
