@@ -706,8 +706,29 @@ func startOnYes(ctx context.Context, d *db.DB, deps ToolDeps, old int64, place w
 		}
 		return "\n" + watchmanact.InheritLine(carried)
 	}
+	// The yes takes no start claim, so a check-in may restart old while this
+	// start is placed. The hand-over is what decides: whoever makes it has the
+	// work, and the claim's hand-over then finds old not handed to Watchman, so
+	// the launch goes on. The claim wins when it was first (which reads like a
+	// Take back here), and when old stays handed over for its open work, where
+	// both hand-overs succeed.
+	place.BeforeLaunch = func(ctx context.Context, newID int64) error {
+		if handedTo != 0 && !kept {
+			return nil
+		}
+		busy, err := chainBusy(ctx, d, deps, old, newID)
+		if err != nil {
+			refused = inWords("whether a session of its chain of restarts runs could not be read", err)
+		} else if busy != "" {
+			refused = inWords(busy, errors.New("another session of the chain of restarts runs"))
+		}
+		return refused
+	}
 	id, err = deps.StartIn(ctx, place)
 	syncHandedOver(ctx, d, deps.Workspace, before, handedTo)
+	if handedTo != 0 && errors.Is(err, watchmanact.ErrAlreadyRuns) {
+		id, err = handedTo, nil // another client launched its row: it runs
+	}
 	if err == nil {
 		return id, handedTo, kept, nil
 	}
