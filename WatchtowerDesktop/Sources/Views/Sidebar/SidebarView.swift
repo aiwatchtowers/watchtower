@@ -79,8 +79,7 @@ struct SidebarView: View {
     /// The menu's Hidden list. A removed module whose tab still shows
     /// (`AppState.moduleTabs`) is not in it.
     private var hiddenList: [HiddenItem] {
-        let removed = appState.moduleTabs.modes.filter { $0.value == .hidden }.keys
-        return HiddenItems.merged(userHidden: hiddenItems, removed: Set(removed), isShown: isShown)
+        HiddenItems.merged(userHidden: hiddenItems, removed: appState.moduleTabs.hidden, isShown: isShown)
     }
 
     /// Feature ids currently disabled — read fresh on every render so a live
@@ -324,8 +323,10 @@ struct SidebarView: View {
         connected: ConnectedSources,
         modules: ModuleTabs
     ) -> [SidebarDestination] {
-        section.partition(hidden: hidden).visible
-            .filter { $0.isVisible(disabledFeatures: disabledFeatures, connected: connected, modules: modules) }
+        section.items.filter {
+            !hidden.contains($0.id)
+                && $0.isVisible(disabledFeatures: disabledFeatures, connected: connected, modules: modules)
+        }
     }
 
     /// Sum of badge counts for a section's VISIBLE items (drives the collapsed-header

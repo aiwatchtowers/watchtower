@@ -105,6 +105,9 @@ struct ModuleTabs: Equatable {
     enum Mode { case shown, hidden }
     var modes: [SidebarDestination: Mode] = [:]
     static let none = Self()
+
+    /// The tabs of removed modules, but for those something still needs.
+    var hidden: Set<SidebarDestination> { Set(modes.filter { $0.value == .hidden }.keys) }
 }
 
 extension SidebarDestination {

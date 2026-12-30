@@ -44,17 +44,6 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     /// always wins over this default once they've toggled a section.
     var collapsedByDefault: Bool { self != .today }
 
-    /// Splits this section's items into the currently visible ones and the ones
-    /// the user has hidden (matched by destination id), preserving declared order.
-    func partition(hidden: Set<String>) -> (visible: [SidebarDestination], hidden: [SidebarDestination]) {
-        var visible: [SidebarDestination] = []
-        var hiddenItems: [SidebarDestination] = []
-        for item in items {
-            if hidden.contains(item.id) { hiddenItems.append(item) } else { visible.append(item) }
-        }
-        return (visible, hiddenItems)
-    }
-
     /// The section a destination belongs to, or nil for a root/trailing/tool
     /// item that isn't in any collapsible section.
     static func containing(_ destination: SidebarDestination) -> Self? {
@@ -71,7 +60,7 @@ struct HiddenItem: Equatable, Identifiable {
     var id: String { destination.id }
 
     /// The module whose tab this is.
-    var module: ModuleID? { ModuleTable.rows.first { $0.tab == destination.rawValue }?.id }
+    var module: ModuleID? { ModuleTable.row(tab: destination.rawValue)?.id }
 }
 
 enum HiddenItems {

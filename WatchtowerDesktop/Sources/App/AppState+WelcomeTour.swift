@@ -132,7 +132,7 @@ extension AppState {
     /// The screens **Open** may lead to: the ones `openNavLink` takes, without
     /// the tabs of removed modules.
     private var tourScreenIDs: Set<String> {
-        visibleHelpScreenIDs.subtracting(moduleTabs.modes.filter { $0.value == .hidden }.keys.map(\.rawValue))
+        visibleHelpScreenIDs.subtracting(moduleTabs.hidden.map(\.rawValue))
     }
 
     /// The tour's dimmed modules (`WT_DATA.hidden`): every module whose

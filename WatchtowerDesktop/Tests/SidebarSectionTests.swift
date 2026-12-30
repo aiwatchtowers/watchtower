@@ -46,13 +46,13 @@ final class SidebarSectionTests: XCTestCase {
         XCTAssertEqual(SidebarDestination.inbox.id, "inbox")
         XCTAssertNil(SidebarSection.containing(.inbox))
         for section in SidebarSection.ordered {
-            XCTAssertFalse(section.partition(hidden: hidden).hidden.contains(.inbox), section.title)
             XCTAssertEqual(
                 SidebarView.visibleItems(in: section, hidden: hidden, disabledFeatures: [], connected: .all, modules: .none),
                 SidebarView.visibleItems(in: section, hidden: [], disabledFeatures: [], connected: .all, modules: .none),
                 "the stale entry hides nothing in \(section.title)"
             )
         }
+        XCTAssertEqual(HiddenItems.merged(userHidden: hidden, removed: []) { _ in true }, [])
         XCTAssertTrue(SidebarDestination.rootItems.contains(.inbox))
         XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: [], connected: .none))
     }
@@ -91,16 +91,16 @@ final class SidebarSectionTests: XCTestCase {
         XCTAssertFalse(SidebarDestination.toolItems.contains(.chat))
     }
 
-    func testPartitionSplitsHiddenPreservingOrder() {
-        let (visible, hidden) = SidebarSection.analytics.partition(hidden: [SidebarDestination.people.id])
-        XCTAssertEqual(visible, [.digests, .memory, .statistics])
-        XCTAssertEqual(hidden, [.people])
-    }
-
-    func testPartitionEmptyHiddenKeepsAllVisible() {
-        let (visible, hidden) = SidebarSection.today.partition(hidden: [])
-        XCTAssertEqual(visible, SidebarSection.today.items)
-        XCTAssertTrue(hidden.isEmpty)
+    func testATabHiddenByHandMovesFromItsSectionToHidden() {
+        func visible(hidden: Set<String>) -> [SidebarDestination] {
+            SidebarView.visibleItems(in: .analytics, hidden: hidden, disabledFeatures: [], connected: .all, modules: .none)
+        }
+        XCTAssertEqual(visible(hidden: ["people"]), [.digests, .memory, .statistics], "the order stays")
+        XCTAssertEqual(
+            HiddenItems.merged(userHidden: ["people"], removed: []) { _ in true },
+            [HiddenItem(destination: .people, isRemoved: false)])
+        XCTAssertEqual(visible(hidden: []), SidebarSection.analytics.items)
+        XCTAssertEqual(HiddenItems.merged(userHidden: [], removed: []) { _ in true }, [])
     }
 
     func testCollapsedByDefault() {
@@ -420,7 +420,7 @@ final class SidebarSectionTests: XCTestCase {
     /// Inbox once it was in FOCUS, is ignored.
     func testHiddenEntryOfARemovedTabIsIgnored() {
         XCTAssertEqual(insightsBadge(hidden: ["ideas", "briefings", "dayPlan", "tracks", "inbox"]), 15)
-        XCTAssertEqual(SidebarSection.today.partition(hidden: ["ideas", "dayPlan", "inbox"]).hidden, [])
+        XCTAssertEqual(HiddenItems.merged(userHidden: ["ideas", "dayPlan", "inbox"], removed: []) { _ in true }, [])
     }
 
     // MARK: - Navigation fallback
