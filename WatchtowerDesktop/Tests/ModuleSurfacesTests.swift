@@ -14,7 +14,6 @@ final class ModuleSurfacesTests: XCTestCase {
     private static let removedDigests = "You removed Digests."
     private static let digestsNote = "Try also brings back Digests."
 
-    private var paths: [String] = []
     private var window: NSWindow?
 
     override func setUp() {
@@ -26,49 +25,19 @@ final class ModuleSurfacesTests: XCTestCase {
         setAssistiveClient(false)
         window?.close()
         window = nil
-        paths.forEach(TestDatabase.cleanup(path:))
-        paths = []
         super.tearDown()
     }
 
     // MARK: - Fixtures
 
-    private struct Install {
-        let app: AppState
-        let pool: DatabasePool
-        @MainActor var context: EmptyStateContext { app.emptyStateContext }
-    }
-
-    /// The app with everything read about its modules; every switch in `off` is off.
+    /// Every switch in `off` is off.
     private func ready(
         off: Set<String> = Set(FeaturesCLI.order),
         removed: Set<ModuleID> = [],
         policy: [String: Any] = [:],
-        content: @escaping @Sendable (Database) throws -> Void = { _ in }
-    ) async throws -> Install {
-        let app = AppState.isolated(featuresRunner: FeaturesCLI(off: off), managedPolicy: policy)
-        app.managedPolicy.refresh()
-        app.daemonControlOverride = FakeDaemon()
-        app.readinessEnvironmentOverride = FakeReadinessEnvironment()
-        app.readinessCenter.tickSleep = { _ in try? await Task.sleep(for: .seconds(3600)) }
-        app.wireFeatureVisibility()
-        let (manager, path) = try TestDatabase.createDatabaseManager()
-        paths.append(path)
-        try await manager.dbPool.write { db in
-            for id in removed { _ = try ModuleStateQueries.remove(db, id, at: 50) }
-        }
-        try await manager.dbPool.write(content)
-        app.databaseManager = manager
-        app.startModules(pool: manager.dbPool)
-        addTeardownBlock { @MainActor in
-            app.readinessCenter.stop()
-            app.modules.stop()
-        }
-        await app.featureManager.load()
-        await app.refreshConnectedSources()
-        app.readinessCenter.start(pool: manager.dbPool)
-        await untilObserved { app.modules.presence(.meetings) != .unknown }
-        return Install(app: app, pool: manager.dbPool)
+        content: (Database) throws -> Void = { _ in }
+    ) async throws -> ModuleInstall {
+        try await .ready(off: off, removed: removed, policy: policy, in: self, content: content)
     }
 
     private func breakBringBack(_ pool: DatabasePool) async throws {
@@ -81,7 +50,7 @@ final class ModuleSurfacesTests: XCTestCase {
 
     // MARK: - A tab on screen
 
-    private func host(_ tab: some View, _ install: Install) -> NSView {
+    private func host(_ tab: some View, _ install: ModuleInstall) -> NSView {
         window?.close()
         let view = NSHostingView(rootView: tab.environment(install.app).frame(width: 900, height: 600))
         view.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
@@ -150,7 +119,7 @@ final class ModuleSurfacesTests: XCTestCase {
         let memory = try await ready { try TestDatabase.insertMemoryNode($0, id: "e1", title: "Colleague A") }
         let memoryVM = MemoryViewModel(dbPool: memory.pool)
         try FileManager.default.createDirectory(at: memoryVM.vaultURL, withIntermediateDirectories: true)
-        await assertRow(over: "Entities 1", in: host(MemoryView(vm: memoryVM, emptyState: memory.context), memory))
+        await assertRow(over: "Entities 1", in: host(MemoryView(vm: memoryVM, emptyState: memory.app.emptyStateContext), memory))
 
         // The feed opens on Unread and a recording is always read.
         let recording = try await ready {
@@ -170,7 +139,7 @@ final class ModuleSurfacesTests: XCTestCase {
         let memoryVM = MemoryViewModel(dbPool: install.pool)
         for (name, tab) in [
             ("People", AnyView(PeopleListView())), ("Digests", AnyView(DigestListView())),
-            ("Memory", AnyView(MemoryView(vm: memoryVM, emptyState: install.context)))
+            ("Memory", AnyView(MemoryView(vm: memoryVM, emptyState: install.app.emptyStateContext)))
         ] {
             let view = host(tab, install)
             await until("\(name) explains itself", in: view) { !buttons("Try", in: view).isEmpty }
@@ -203,7 +172,7 @@ final class ModuleSurfacesTests: XCTestCase {
         let world = ModuleWorld(FeaturesCLI(off: ["memory"]))
         await world.manager.load()
         let (pool, path) = try TestDatabase.createPool()
-        paths.append(path)
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
         let store = world.store(pool)
         let row = TabModuleRow(tab: .memory, modules: store)
         XCTAssertEqual(store.presence(.memory), .unknown)
@@ -226,7 +195,7 @@ final class ModuleSurfacesTests: XCTestCase {
         XCTAssertTrue(buttons("Try", in: view).isEmpty)
 
         // Used and empty by now: the empty state of a used feature.
-        let empty = TabEmptyState(.people, context: install.context)
+        let empty = TabEmptyState(.people, context: install.app.emptyStateContext)
         XCTAssertThrowsError(try empty.inspect().find(button: "Remove"))
     }
 
@@ -267,10 +236,31 @@ final class ModuleSurfacesTests: XCTestCase {
     /// The Digests list of a removed Digests: no Turn on beside Bring Back.
     func testRemovedDigestsWithAnEmptyFeedSaysOnlyThat() async throws {
         let install = try await ready(removed: [.digests])
-        let feed = try DigestListView.emptyFeed(.noData, context: install.context).inspect()
+        let feed = try DigestListView.emptyFeed(.noData, context: install.app.emptyStateContext).inspect()
         XCTAssertNoThrow(try feed.find(text: Self.removedDigests))
         XCTAssertEqual(feed.findAll(ViewType.Button.self).count, 1)
         XCTAssertNoThrow(try feed.find(button: "Bring Back"))
+    }
+
+    /// The marks are known before anything else is read, and Bring Back needs
+    /// nothing else.
+    func testBringBackDoesNotWaitForTheOtherReads() async throws {
+        let install = try ModuleInstall.opened(removed: [.digests, .memory], in: self) {
+            _ = try TestDatabase.insertIdea($0, kind: "decision", title: "Ship on Thursday", status: "active")
+        }
+        let modules = install.app.modules
+        install.cli.fail("list", "no config")
+        await install.app.featureManager.load()
+        XCTAssertEqual(modules.presence(.memory), .unknown)
+
+        let settings = try RemovedModulesSection(modules: modules).inspect()
+        XCTAssertEqual(settings.findAll(ViewType.Button.self).count, 2)
+        XCTAssertNoThrow(try TabModuleRow(tab: .digests, modules: modules).inspect().find(button: "Bring Back"))
+        let empty = try TabEmptyState(.memory, context: install.app.emptyStateContext).inspect()
+        XCTAssertNoThrow(try empty.find(text: "You removed Memory."))
+        XCTAssertEqual(empty.findAll(ViewType.Button.self).count, 1)
+        try empty.find(button: "Bring Back").tap()
+        await untilObserved { !modules.isRemoved(.memory) }
     }
 
     // MARK: - What Try does besides (C130)
@@ -300,7 +290,7 @@ final class ModuleSurfacesTests: XCTestCase {
         XCTAssertFalse(modules.notSetUp.contains { $0.id == .people })
         XCTAssertFalse(modules.notSetUp.isEmpty)
 
-        for view in [AnyView(TabEmptyState(.people, context: install.context)),
+        for view in [AnyView(TabEmptyState(.people, context: install.app.emptyStateContext)),
                      AnyView(TabModuleRow(tab: .people, modules: modules))] {
             XCTAssertNoThrow(try view.inspect().find(text: ModuleNotSetUpView.closedLine))
             XCTAssertThrowsError(try view.inspect().find(button: "Try"))
@@ -376,7 +366,8 @@ final class ModuleSurfacesTests: XCTestCase {
         try view.findAll(ViewType.Text.self).map { try $0.string() }
     }
 
-    private func places(_ app: AppState) throws -> [ModuleID: Places] {
+    private func places(_ install: ModuleInstall) throws -> [ModuleID: Places] {
+        let app = install.app
         // The first of the menu's two layouts: the other is the same tabs in a scroll view.
         let labels = try texts(menu(app).find(ViewType.ViewThatFits.self).vStack(0))
         let shown = labels.prefix { !$0.hasPrefix("HIDDEN") }
@@ -394,7 +385,7 @@ final class ModuleSurfacesTests: XCTestCase {
                 isOnHome: app.homeModuleRows?.modules.contains(row) ?? false,
                 isLinkedFromHome: links[row.id].map(app.homeLinksAllowed.contains) ?? false,
                 isRemovedInSettings: settings?.contains(row.name) ?? false,
-                opens: tab.map { fallback(app, from: $0) == nil } ?? false,
+                opens: tab.map(install.isVisible) ?? false,
                 tourSaysRemoved: row.tab != nil && tour.contains { $0.opens == row.tab && said.contains($0.id) }))
         })
     }
@@ -407,14 +398,8 @@ final class ModuleSurfacesTests: XCTestCase {
         return try WelcomeTourData.load(from: data).modules
     }
 
-    private func fallback(_ app: AppState, from tab: SidebarDestination) -> SidebarDestination? {
-        SidebarDestination.fallbackDestination(
-            current: tab, disabled: app.featureVisibility.disabledFeatureIDs,
-            connected: app.featureVisibility.connectedSources, modules: app.moduleTabs)
-    }
-
     /// Nothing set up; Digests is on and waits for a source, so Home links to it.
-    private func fresh() async throws -> Install {
+    private func fresh() async throws -> ModuleInstall {
         try await ready(off: Set(FeaturesCLI.order).subtracting(["slack-digests", "stream-digests"]))
     }
 
@@ -432,8 +417,9 @@ final class ModuleSurfacesTests: XCTestCase {
 
     func testRemovedModuleIsGoneEverywhere() async throws {
         for row in ModuleTable.rows {
-            let app = try await fresh().app
-            var expected = try places(app)
+            let install = try await fresh()
+            let app = install.app
+            var expected = try places(install)
             let isTab = row.tab != nil
             XCTAssertEqual(
                 expected[row.id],
@@ -442,15 +428,16 @@ final class ModuleSurfacesTests: XCTestCase {
 
             await remove(row.id, app)
             expected[row.id] = try gone(row)
-            XCTAssertEqual(try places(app), expected, "\(row.name) is gone, every other module stays")
+            XCTAssertEqual(try places(install), expected, "\(row.name) is gone, every other module stays")
         }
     }
 
     func testBringBackShowsItEverywhere() async throws {
-        let app = try await fresh().app
-        let before = try places(app)
+        let install = try await fresh()
+        let app = install.app
+        let before = try places(install)
         for row in ModuleTable.rows { await remove(row.id, app) }
-        XCTAssertEqual(try places(app), Dictionary(uniqueKeysWithValues: try ModuleTable.rows.map { ($0.id, try gone($0)) }))
+        XCTAssertEqual(try places(install), Dictionary(uniqueKeysWithValues: try ModuleTable.rows.map { ($0.id, try gone($0)) }))
         XCTAssertNil(app.homeModuleRows, "no card, no Connect row either")
 
         for row in ModuleTable.rows {
@@ -459,7 +446,7 @@ final class ModuleSurfacesTests: XCTestCase {
         }
         var expected = before
         expected[.digests]?.isLinkedFromHome = false
-        XCTAssertEqual(try places(app), expected, "Digests came back off, and Home links to content only")
+        XCTAssertEqual(try places(install), expected, "Digests came back off, and Home links to content only")
         await app.modules.runTry(.digests)
         XCTAssertEqual(app.modules.errors, [:])
         XCTAssertTrue(app.homeLinksAllowed.contains(.digests))
@@ -470,7 +457,7 @@ final class ModuleSurfacesTests: XCTestCase {
         _ = await (removed, back)
         let row = ModuleTable.row(.catchUp)
         XCTAssertEqual(
-            try places(app)[.catchUp], app.modules.isRemoved(.catchUp) ? try gone(row) : before[.catchUp])
+            try places(install)[.catchUp], app.modules.isRemoved(.catchUp) ? try gone(row) : before[.catchUp])
     }
 
     func testOpenTabOfARemovedModuleGoesHome() async throws {

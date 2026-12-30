@@ -71,7 +71,11 @@ struct TabEmptyState<Extra: View>: View {
     }
 
     var body: some View {
-        if let copy = shownCopy, let modules = context.modules, let module = moduleNotSetUp {
+        if let modules = context.modules, let module, modules.isRemoved(module.id) {
+            ModuleRemovedView(row: module, store: modules, place: .tab)
+                .frame(maxWidth: PaneWidth.narrowPage)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let copy = shownCopy, let modules = context.modules, let module = moduleNotSetUp {
             VStack(spacing: Spacing.medium) {
                 ModuleNotSetUpView(row: module, store: modules, size: .full, icon: copy.icon)
                 // The tab's own content offers to connect or turn on, which
@@ -80,13 +84,6 @@ struct TabEmptyState<Extra: View>: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding()
-        } else if let modules = context.modules, let module, modules.presence(module.id) == .removed {
-            ModuleRemovedView(row: module, store: modules, place: .tab)
-                .padding(Spacing.medium)
-                .card()
-                .frame(maxWidth: PaneWidth.narrowPage)
-                .padding()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let copy = shownCopy {
             let readiness = copy.feature.flatMap(context.readiness)
             let featureID = copy.feature.flatMap { feature in

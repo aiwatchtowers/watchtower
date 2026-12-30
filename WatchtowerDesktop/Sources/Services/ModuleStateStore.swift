@@ -90,8 +90,11 @@ final class ModuleStateStore {
     /// The writer connection's change count behind `states`: an older
     /// transaction's answer never overwrites a newer one's.
     @ObservationIgnored private var appliedVersion = -1
-    /// `bringBackTurnedOn` reads the features list: that read starts no other.
     @ObservationIgnored private var isBringingBack = false
+    /// The features list was loaded during a round of `bringBackTurnedOn`.
+    @ObservationIgnored private var listLoadedMeanwhile = false
+    /// What `removalBlocker` last said about each module it refused.
+    @ObservationIgnored private var refusals: [ModuleID: String] = [:]
 
     init(manager: FeatureManagerService, environment: Environment) {
         self.manager = manager
@@ -144,7 +147,8 @@ final class ModuleStateStore {
     /// closed are left out (spec D30).
     var notSetUp: [ModuleRow] { ModuleTable.rows.filter { presence($0.id) == .notSetUp } }
 
-    var removed: [ModuleRow] { ModuleTable.rows.filter { presence($0.id) == .removed } }
+    /// By the marks alone, as `isRemoved`: Bring Back needs no other read.
+    var removed: [ModuleRow] { ModuleTable.rows.filter { isRemoved($0.id) } }
 
     /// The first missing step; nil unless the module is not set up and open to the owner.
     func tryModule(_ id: ModuleID) -> ModuleStep? {
@@ -159,7 +163,7 @@ final class ModuleStateStore {
     /// What Try does besides its own step, said before the press: the switch
     /// it turns on brings a removed Digests back.
     func tryNote(_ id: ModuleID) -> String? {
-        guard isRemoved(.digests), case .turnOn(let ids) = tryModule(id), ids.contains(Self.slackDigestsID) else { return nil }
+        guard isRemoved(.digests), case .turnOn(let ids) = tryModule(id), ids.contains(ModuleTable.slackDigestsID) else { return nil }
         return "Try also brings back Digests."
     }
 
@@ -191,7 +195,7 @@ final class ModuleStateStore {
 
     private func readDependents(_ id: ModuleID) async -> RemovalPreview {
         guard isRemovable(id) else { return .none }
-        if let blocked = environment.removalBlocker(ModuleTable.row(id)) { return .failed(blocked) }
+        if let blocked = refusal(id) { return .failed(blocked) }
         let own = switchesToTurnOff(id)
         guard !own.isEmpty else { return .none }
         guard !manager.isApplying else { return .failed(AppState.featureChangesBusy) }
@@ -248,7 +252,7 @@ final class ModuleStateStore {
             if let reason = await turnOff(dependents + own) { return .notRemoved(reason) }
         }
         // Asked again: something may have been opened since the dialog.
-        if let blocked = environment.removalBlocker(row) { return .notRemoved(blocked) }
+        if let blocked = refusal(id) { return .notRemoved(blocked) }
         let at = timestamp
         do {
             let marked = try await write { db in try ModuleStateQueries.remove(db, id, at: at) }
@@ -258,6 +262,21 @@ final class ModuleStateStore {
         }
         environment.onRemoved(row)
         return .removed
+    }
+
+    private func refusal(_ id: ModuleID) -> String? {
+        let reason = environment.removalBlocker(ModuleTable.row(id))
+        refusals[id] = reason
+        return reason
+    }
+
+    /// Asks again about every refusal on screen, so its reason goes once it
+    /// no longer holds. The error of an action itself stays.
+    func recheckRefusals() {
+        for (id, reason) in refusals where errors[id] == reason {
+            let now = refusal(id)
+            if now != reason { errors[id] = now }
+        }
     }
 
     /// Clears the mark only: the module comes back off, with Try. The reason
@@ -278,9 +297,11 @@ final class ModuleStateStore {
     /// The modules `ModuleStateQueries.withOutput` found: the new ones are
     /// marked set up, removed or not. The first call also makes `presence` known.
     /// It comes with every readiness tick, so what another process wrote (a
-    /// decision) and a return that failed are looked at here too.
+    /// decision, a deleted terminal) and a return that failed are looked at
+    /// here too.
     func outputsChanged(_ found: Set<ModuleID>) async {
         guard let pool else { return }
+        recheckRefusals()
         let new = states.map { states in found.filter { states[$0]?.setUpAt == nil } } ?? found
         if outputsRead, new.isEmpty {
             await readDecisions(pool)
@@ -319,42 +340,49 @@ final class ModuleStateStore {
 
     /// After every load of the features list.
     func featuresListLoaded() {
-        guard !isBringingBack else { return }
+        listLoadedMeanwhile = true
         Task { await bringBackTurnedOn() }
     }
 
     /// Clears the mark of every removed module whose switch is on (spec C130).
-    /// The list at hand may have been read before Remove, so a fresh one has
-    /// to say the same. After a failure the next readiness tick tries again.
+    /// A list loaded during a round gets a round of its own: a second switch
+    /// may be on in it. After a failure the next readiness tick tries again.
     func bringBackTurnedOn() async {
-        let candidates = removedButOn()
-        guard pool != nil, !isBringingBack, !candidates.isEmpty else { return }
+        guard !isBringingBack else { return }
         isBringingBack = true
         defer { isBringingBack = false }
-        // The slot also says why the owner's last change did not land.
-        let shown = manager.loadError
-        await manager.load()
-        let isFresh = manager.loadError == nil
-        if let shown, !manager.isApplying, busy.isEmpty { manager.loadError = shown }
-        let back = candidates.intersection(removedButOn())
-        guard isFresh, !back.isEmpty else { return }
+        repeat {
+            listLoadedMeanwhile = false
+            await bringBackRound()
+        } while listLoadedMeanwhile
+    }
+
+    /// The manager's list may have been read before Remove, so a fresh one
+    /// has to say the same; the fresh one may be late, so the manager's has to
+    /// say it still.
+    private func bringBackRound() async {
+        guard pool != nil, !removedButOn(in: manager.features).isEmpty else { return }
         do {
+            let fresh = try await manager.readList()
+            let back = removedButOn(in: fresh).intersection(removedButOn(in: manager.features))
+            guard !back.isEmpty else { return }
             try await write { db in
                 for id in back { try ModuleStateQueries.bringBack(db, id) }
             }
             for id in back { errors[id] = nil }
         } catch {
-            NSLog("ModuleStateStore: bringing modules back: %@", error.localizedDescription)
+            NSLog("ModuleStateStore: bringing modules back: %@", Self.reason(error))
         }
     }
 
     /// Of a switch that several modules have, it counts only when all of them
     /// are removed. None while a change of the switches is on its way.
-    private func removedButOn() -> Set<ModuleID> {
+    private func removedButOn(in features: [FeatureInfo]) -> Set<ModuleID> {
         guard !manager.isApplying else { return [] }
+        let on = Set(features.filter { $0.state == "enabled" }.map(\.id))
         let back = ModuleTable.rows.filter { row in
             row.switchIDs.contains { switchID in
-                isOn(switchID) && ModuleTable.rows.allSatisfy {
+                on.contains(switchID) && ModuleTable.rows.allSatisfy {
                     !$0.switchIDs.contains(switchID) || (isRemoved($0.id) && !busy.contains($0.id))
                 }
             }
@@ -450,11 +478,10 @@ final class ModuleStateStore {
     }
 
     /// The database's own words, without the SQL that GRDB adds.
-    private static func reason(_ error: Error) -> String {
+    static func reason(_ error: Error) -> String {
         (error as? DatabaseError)?.message ?? error.localizedDescription
     }
 
-    private static let slackDigestsID = "slack-digests"
     private static let streamDigestsID = "stream-digests"
     static let changedMeanwhile = "What this turns off has changed. Press Remove again."
     private static let dependentsUnread = "The list of dependent features could not be read"

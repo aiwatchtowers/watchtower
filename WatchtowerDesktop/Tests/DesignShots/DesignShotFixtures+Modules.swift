@@ -11,20 +11,12 @@ import XCTest
 /// mockup's. The real views over a real store and a temporary database.
 @MainActor
 enum ModulesShotFixtures {
-    private static var apps: [AppState] = []
-    private static var paths: [String] = []
+    private static var installs: [ModuleInstall] = []
     private static var suites: [String] = []
 
     static func cleanUp() {
-        for app in apps {
-            app.readinessCenter.stop()
-            app.modules.stop()
-            app.workbenchesViewModel?.stop()
-            app.workbenchNotificationCenter?.stop()
-        }
-        apps = []
-        paths.forEach(TestDatabase.cleanup(path:))
-        paths = []
+        installs.forEach { $0.stop() }
+        installs = []
         suites.forEach { UserDefaults().removePersistentDomain(forName: $0) }
         suites = []
     }
@@ -64,31 +56,11 @@ enum ModulesShotFixtures {
         used: Set<ModuleID> = [],
         removed: Set<ModuleID> = [],
         connected: ConnectedSources = .none,
-        content: @escaping @Sendable (Database) throws -> Void = { _ in }
+        content: (Database) throws -> Void = { _ in }
     ) async throws -> AppState {
-        let app = AppState.isolated(featuresRunner: FeaturesCLI(off: off))
-        apps.append(app)
-        app.managedPolicy.refresh()
-        app.daemonControlOverride = FakeDaemon()
-        let environment = FakeReadinessEnvironment()
-        environment.connected = connected
-        environment.disabledFeatureIDs = off
-        app.readinessEnvironmentOverride = environment
-        app.readinessCenter.tickSleep = { _ in try? await Task.sleep(for: .seconds(3600)) }
-        app.wireFeatureVisibility()
-        let (manager, path) = try TestDatabase.createDatabaseManager()
-        paths.append(path)
-        try await manager.dbPool.write { db in
-            for id in removed { _ = try ModuleStateQueries.remove(db, id, at: 50) }
-            try content(db)
-        }
-        app.databaseManager = manager
-        app.startModules(pool: manager.dbPool)
-        await app.featureManager.load()
-        await app.refreshConnectedSources()
-        app.featureVisibility.connectedSources = connected
-        app.readinessCenter.start(pool: manager.dbPool)
-        await untilObserved { app.modules.presence(.meetings) != .unknown }
+        let install = try await ModuleInstall.ready(off: off, removed: removed, connected: connected, content: content)
+        installs.append(install)
+        let app = install.app
         await app.modules.outputsChanged(used)
         return app
     }

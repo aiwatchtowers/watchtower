@@ -123,12 +123,18 @@ final class FeatureManagerService {
     func load() async {
         loadError = nil
         do {
-            let data = try await runner.run(args: ["features", "list", "--json"])
-            features = try JSONDecoder().decode(FeaturesListResponse.self, from: data).features
+            features = try await readList()
             onDisabledChanged?(disabledFeatureIDs)
         } catch {
             loadError = error.localizedDescription
         }
+    }
+
+    /// The features as the CLI lists them now. Changes nothing here, so a
+    /// check in the background never replaces what the screens show.
+    func readList() async throws -> [FeatureInfo] {
+        let data = try await runner.run(args: ["features", "list", "--json"])
+        return try JSONDecoder().decode(FeaturesListResponse.self, from: data).features
     }
 
     /// Previews the cascade for disabling `id` (`disable --dry-run --json`)

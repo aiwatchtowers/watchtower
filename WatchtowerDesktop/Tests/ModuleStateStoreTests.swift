@@ -596,7 +596,90 @@ final class ModuleStateStoreTests: XCTestCase {
 
         await store.bringBackTurnedOn()
         XCTAssertTrue(store.isRemoved(.memory))
-        XCTAssertTrue(world.manager.savedDisabledFeatureIDs.contains("memory"))
+    }
+
+    /// A removed Memory whose switch is on again, and nobody has looked yet.
+    private func memoryTurnedOn(
+        alsoRemoved: [ModuleID] = [], off: Set<String> = []
+    ) async throws -> (ModuleStateStore, ModuleWorld) {
+        let (store, world, _) = try await ready(off: off)
+        for id in [.memory] + alsoRemoved { _ = await pressRemove(store, id, withDependents: false) }
+        world.manager.onDisabledChanged = nil
+        await world.manager.enableNow("memory") {}
+        world.manager.onDisabledChanged = { [weak store] _ in store?.featuresListLoaded() }
+        XCTAssertTrue(store.isRemoved(.memory))
+        return (store, world)
+    }
+
+    /// The check's own list arrives after a change of the owner's: what the
+    /// screens show is still that change and why it did not land.
+    func testALateCheckOverwritesNoNewerListOrError() async throws {
+        let (store, world) = try await memoryTurnedOn(off: ["ideas"])
+        let gate = HandOpenedSleeps()
+        world.cli.afterNextList { await gate.sleep() }
+        let check = Task { await store.bringBackTurnedOn() }
+        await gate.untilCalled(1)
+        await world.manager.enableNow("ideas") { throw Boom() }
+        gate.open()
+        await check.value
+        XCTAssertFalse(world.manager.savedDisabledFeatureIDs.contains("ideas"))
+        XCTAssertEqual(world.manager.loadError, Boom().errorDescription)
+        XCTAssertFalse(store.isRemoved(.memory))
+    }
+
+    func testAFailedCheckSaysNothingInTheManager() async throws {
+        let (store, world) = try await memoryTurnedOn()
+        world.cli.fail("list", "no config")
+        await store.bringBackTurnedOn()
+        XCTAssertNil(world.manager.loadError)
+        XCTAssertTrue(store.isRemoved(.memory))
+    }
+
+    /// The check's list says "on", and by its arrival the module was brought
+    /// back and removed again.
+    func testAModuleRemovedAgainDuringTheCheckStaysRemoved() async throws {
+        let (store, world) = try await memoryTurnedOn()
+        let gate = HandOpenedSleeps()
+        world.cli.afterNextList { await gate.sleep() }
+        let check = Task { await store.bringBackTurnedOn() }
+        await gate.untilCalled(1)
+        await store.bringBack(.memory)
+        let again = await pressRemove(store, .memory, withDependents: false)
+        XCTAssertEqual(again, .removed)
+        gate.open()
+        await check.value
+        XCTAssertTrue(store.isRemoved(.memory))
+    }
+
+    func testASecondModuleTurnedOnDuringTheCheckComesBack() async throws {
+        let (store, world) = try await memoryTurnedOn(alsoRemoved: [.people])
+        XCTAssertTrue(store.isRemoved(.people))
+        let gate = HandOpenedSleeps()
+        world.cli.afterNextList { await gate.sleep() }
+        let check = Task { await store.bringBackTurnedOn() }
+        await gate.untilCalled(1)
+        await world.manager.enableNow("people-cards") {}
+        XCTAssertTrue(store.isRemoved(.people))
+        gate.open()
+        await check.value
+        XCTAssertFalse(store.isRemoved(.memory))
+        XCTAssertFalse(store.isRemoved(.people))
+    }
+
+    /// Only the reason of a refusal goes when it no longer holds.
+    func testARefusalGoesWithItsReasonAndAnotherErrorStays() async throws {
+        let (store, world, _) = try await ready(off: ["memory"])
+        world.blocker = "Not now."
+        _ = await store.removalDependents(.catchUp)
+        world.cli.fail("memory", "config locked")
+        await store.runTry(.memory)
+        let failed = try XCTUnwrap(store.errors[.memory])
+
+        await store.outputsChanged([])
+        XCTAssertEqual(store.errors, [.catchUp: "Not now.", .memory: failed], "it still holds")
+        world.blocker = nil
+        await store.outputsChanged([])
+        XCTAssertEqual(store.errors, [.memory: failed])
     }
 
     /// A staged change is not in force.

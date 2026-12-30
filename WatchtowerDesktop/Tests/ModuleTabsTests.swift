@@ -1,4 +1,6 @@
 import GRDB
+import SwiftUI
+import WatchtowerChatText
 import WatchtowerCore
 import WatchtowerTestSupport
 import XCTest
@@ -8,96 +10,19 @@ import XCTest
 /// to Home (module surfaces spec, "When a tab is in the menu").
 @MainActor
 final class ModuleTabsTests: XCTestCase {
-    private var paths: [String] = []
-
-    override func tearDown() {
-        paths.forEach(TestDatabase.cleanup(path:))
-        paths = []
-        super.tearDown()
-    }
-
-    private struct Install {
-        let app: AppState
-        let cli: FeaturesCLI
-        let pool: DatabasePool
-
-        @MainActor
-        func isVisible(_ tab: SidebarDestination) -> Bool {
-            tab.isVisible(
-                disabledFeatures: app.featureVisibility.disabledFeatureIDs,
-                connected: app.featureVisibility.connectedSources, modules: app.moduleTabs)
-        }
-
-        @MainActor
-        func fallback(from tab: SidebarDestination) -> SidebarDestination? {
-            SidebarDestination.fallbackDestination(
-                current: tab, disabled: app.featureVisibility.disabledFeatureIDs,
-                connected: app.featureVisibility.connectedSources, modules: app.moduleTabs)
-        }
-
-        /// What the readiness tick reports.
-        @MainActor
-        func tick() async throws {
-            await app.modules.outputsChanged(try await pool.read { try ModuleStateQueries.withOutput($0) })
-        }
-    }
-
-    /// The app with its database just opened: only the marks are read.
     private func opened(
-        off: Set<String> = [],
-        removed: Set<ModuleID> = [],
-        policy: [String: Any] = [:],
-        before: (DatabasePool) throws -> Void = { _ in }
-    ) throws -> Install {
-        let cli = FeaturesCLI(off: off)
-        let app = AppState.isolated(featuresRunner: cli, managedPolicy: policy)
-        app.managedPolicy.refresh()
-        app.daemonControlOverride = FakeDaemon()
-        app.readinessEnvironmentOverride = FakeReadinessEnvironment()
-        app.readinessCenter.tickSleep = { _ in try? await Task.sleep(for: .seconds(3600)) }
-        app.wireFeatureVisibility()
-        let (manager, path) = try TestDatabase.createDatabaseManager()
-        paths.append(path)
-        try manager.dbPool.write { db in
-            for id in removed { _ = try ModuleStateQueries.remove(db, id, at: 50) }
-        }
-        try before(manager.dbPool)
-        app.databaseManager = manager
-        app.startModules(pool: manager.dbPool)
-        addTeardownBlock { @MainActor in
-            app.readinessCenter.stop()
-            app.modules.stop()
-        }
-        return Install(app: app, cli: cli, pool: manager.dbPool)
+        removed: Set<ModuleID>, content: (Database) throws -> Void = { _ in }
+    ) throws -> ModuleInstall {
+        try .opened(removed: removed, in: self, content: content)
     }
 
-    /// Everything read; `connected` is what the account tables would say.
     private func ready(
         off: Set<String> = [],
         removed: Set<ModuleID> = [],
         policy: [String: Any] = [:],
         connected: ConnectedSources = .none
-    ) async throws -> Install {
-        let install = try opened(off: off, removed: removed, policy: policy)
-        let app = install.app
-        await app.featureManager.load()
-        await app.refreshConnectedSources()
-        app.featureVisibility.connectedSources = connected
-        app.readinessCenter.start(pool: install.pool)
-        await untilObserved { app.modules.presence(.meetings) != .unknown }
-        return install
-    }
-
-    private func addWorkbenches(_ install: Install) async throws -> WorkbenchesViewModel {
-        let app = install.app
-        app.initWorkbenches(
-            dbPool: install.pool, cliRunner: FakeCLIRunner(), notifier: RecordingWorkbenchNotifier(),
-            sessionNotifier: RecordingSessionNotifier())
-        addTeardownBlock { @MainActor in
-            app.workbenchesViewModel?.stop()
-            app.workbenchNotificationCenter?.stop()
-        }
-        return try XCTUnwrap(app.workbenchesViewModel)
+    ) async throws -> ModuleInstall {
+        try await .ready(off: off, removed: removed, policy: policy, connected: connected, in: self)
     }
 
     // MARK: - Never used (D120)
@@ -144,6 +69,61 @@ final class ModuleTabsTests: XCTestCase {
             XCTAssertEqual(install.fallback(from: tab), tabs.contains(tab) ? .home : nil, tab.title)
         }
         XCTAssertTrue(install.app.homeLinksAllowed.isDisjoint(with: [.digests, .catchUp]))
+
+        let app = install.app
+        let window = mainWindow(app)
+        let ways: [(String, () -> Void)] = [
+            ("a person", { app.navigateToPerson("U1") }),
+            ("a digest", { app.navigateToDigest(1) }),
+            ("a Home link", { app.openHomeLink(.catchUp) }),
+            ("a workbench's route", { app.openHomeLink(.workbench(WorkbenchRoute(projectID: 1, pane: .board))) }),
+            ("a chat link", { app.openNavLink(NavLink.url("statistics")) })
+        ]
+        for (way, open) in ways {
+            app.selectedDestination = .targets
+            await settle(window)
+            XCTAssertEqual(app.selectedDestination, .targets, way)
+            open()
+            XCTAssertNotEqual(app.selectedDestination, .targets, "\(way) leads somewhere")
+            await settle(window)
+            XCTAssertEqual(app.selectedDestination, .home, way)
+        }
+    }
+
+    /// The last decision of a removed Digests goes while its tab is open:
+    /// neither the features, the sources nor the selection changed.
+    func testOpenTabGoesHomeWhenOnlyTheModulesChange() async throws {
+        let install = try await ready(off: ["slack-digests", "stream-digests"], removed: [.digests])
+        try await install.pool.write { _ = try TestDatabase.insertIdea($0, kind: "decision", status: "active") }
+        try await install.tick()
+        let window = mainWindow(install.app)
+        install.app.selectedDestination = .digests
+        await settle(window)
+        XCTAssertEqual(install.app.selectedDestination, .digests)
+
+        try await install.pool.write { try $0.execute(sql: "DELETE FROM ideas") }
+        try await install.tick()
+        await settle(window)
+        XCTAssertEqual(install.app.selectedDestination, .home)
+    }
+
+    /// The main window's rule for its open tab, on screen without its tabs.
+    private func mainWindow(_ app: AppState) -> NSWindow {
+        let view = NSHostingView(rootView: Color.clear.modifier(HiddenTabFallback(appState: app)))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        addTeardownBlock { @MainActor in window.close() }
+        return window
+    }
+
+    /// Turns of the main actor, not time.
+    private func settle(_ window: NSWindow) async {
+        for _ in 0..<50 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            await Task.yield()
+        }
     }
 
     func testRemovedAfterRelaunch() throws {
@@ -157,8 +137,8 @@ final class ModuleTabsTests: XCTestCase {
     }
 
     func testUnreadMarksKeepTodaysMenu() async throws {
-        let install = try opened(removed: [.catchUp]) { pool in
-            try pool.write { db in try db.execute(sql: "ALTER TABLE module_state RENAME TO parked") }
+        let install = try opened(removed: [.catchUp]) {
+            try $0.execute(sql: "ALTER TABLE module_state RENAME TO parked")
         }
         XCTAssertEqual(install.app.moduleTabs, .none)
         XCTAssertTrue(install.isVisible(.catchUp))
@@ -172,7 +152,7 @@ final class ModuleTabsTests: XCTestCase {
 
     func testFirstFolderKeepsTheRemovedWorkbenchOpen() async throws {
         let install = try await ready(removed: [.workbench])
-        let vm = try await addWorkbenches(install)
+        let vm = try install.addWorkbenches()
         await vm.reload()
         XCTAssertEqual(install.fallback(from: .workbench), .home)
 
@@ -216,15 +196,13 @@ final class ModuleTabsTests: XCTestCase {
     /// The tab's list leaves out a decision from a chat that was not
     /// approved, so it does not keep the tab.
     func testAnIdeaOrARejectedChatDecisionDoesNotKeepDigests() async throws {
-        let install = try opened(removed: [.digests]) { pool in
-            try pool.write { db in
-                try TestDatabase.insertIdea(db, kind: "idea")
-                try TestDatabase.insertIdea(db, kind: "decision", status: "rejected", source: "owner", chatBorn: true)
-            }
+        let install = try opened(removed: [.digests]) { db in
+            try TestDatabase.insertIdea(db, kind: "idea")
+            try TestDatabase.insertIdea(db, kind: "decision", status: "rejected", source: "owner", chatBorn: true)
         }
         XCTAssertFalse(install.isVisible(.digests))
-        let held = try opened(removed: [.digests]) { pool in
-            try pool.write { db in try TestDatabase.insertIdea(db, kind: "decision", status: "active") }
+        let held = try opened(removed: [.digests]) {
+            _ = try TestDatabase.insertIdea($0, kind: "decision", status: "active")
         }
         XCTAssertTrue(held.isVisible(.digests), "known when the database opens")
     }
@@ -234,16 +212,10 @@ final class ModuleTabsTests: XCTestCase {
     func testWorkbenchWithATerminalIsNotRemoved() async throws {
         let install = try await ready()
         let modules = install.app.modules
-        func addTerminal() async throws -> Int64 {
-            try await install.pool.write {
-                try TerminalSessionQueries.create(
-                    $0, .init(projectID: nil, kind: .shell, title: "zsh", folderPath: "/tmp")).id
-            }
-        }
         // The tab was never opened: its list is not read yet.
-        _ = try await addWorkbenches(install)
+        _ = try install.addWorkbenches()
         let words = "Delete the terminals in this tab first. They have no other place."
-        let first = try await addTerminal()
+        let first = try await install.addTerminal().id
         let blocked = await modules.removalDependents(.workbench)
         XCTAssertEqual(blocked, .failed(words))
         XCTAssertEqual(modules.errors[.workbench], words)
@@ -253,7 +225,7 @@ final class ModuleTabsTests: XCTestCase {
         try await install.pool.write { try $0.execute(sql: "DELETE FROM terminal_sessions WHERE id = ?", arguments: [first]) }
         let asked = await modules.removalDependents(.workbench)
         XCTAssertEqual(asked, .none)
-        let second = try await addTerminal()
+        let second = try await install.addTerminal().id
         let late = await modules.remove(.workbench, withDependents: false, asked: asked)
         XCTAssertEqual(late, .notRemoved(words), "opened while Remove was asking")
         XCTAssertFalse(modules.isRemoved(.workbench))
@@ -264,14 +236,10 @@ final class ModuleTabsTests: XCTestCase {
         XCTAssertFalse(install.isVisible(.workbench))
     }
 
-    // MARK: - The welcome tour
-
     func testATerminalBroughtBackByUndoKeepsTheRemovedWorkbenchOpen() async throws {
         let install = try await ready()
-        let vm = try await addWorkbenches(install)
-        let terminal = try await install.pool.write {
-            try TerminalSessionQueries.create($0, .init(projectID: nil, kind: .shell, title: "zsh", folderPath: "/tmp"))
-        }
+        let vm = try install.addWorkbenches()
+        let terminal = try await install.addTerminal()
         await vm.loadSessions(projectID: nil)
         await vm.delete(terminal)
         let asked = await install.app.modules.removalDependents(.workbench)
@@ -282,6 +250,50 @@ final class ModuleTabsTests: XCTestCase {
         await vm.undoPendingDeletes()
         XCTAssertTrue(install.isVisible(.workbench))
     }
+
+    /// Deleted in the app: the reason goes at once, in the Undo window too;
+    /// while another terminal is left it stays.
+    func testTheReasonGoesWithTheLastTerminal() async throws {
+        let install = try await ready()
+        let modules = install.app.modules
+        let vm = try install.addWorkbenches()
+        let (first, second) = (try await install.addTerminal(), try await install.addTerminal())
+        await vm.loadSessions(projectID: nil)
+        _ = await modules.removalDependents(.workbench)
+        let words = try XCTUnwrap(modules.errors[.workbench])
+
+        await vm.delete(first)
+        XCTAssertEqual(modules.errors[.workbench], words, "one is left")
+        await vm.delete(second)
+        XCTAssertNil(modules.errors[.workbench], "both wait for Undo")
+        await vm.undoPendingDeletes()
+        XCTAssertNil(modules.errors[.workbench], "nothing was pressed since")
+    }
+
+    /// Deleted by another process: the next tick finds it.
+    func testTheReasonGoesOnATickWhenTheTerminalWasDeletedElsewhere() async throws {
+        let install = try await ready()
+        _ = try install.addWorkbenches()
+        _ = try await install.addTerminal()
+        _ = await install.app.modules.removalDependents(.workbench)
+        try await install.tick()
+        XCTAssertNotNil(install.app.modules.errors[.workbench])
+        try await install.pool.write { try $0.execute(sql: "DELETE FROM terminal_sessions") }
+        try await install.tick()
+        XCTAssertNil(install.app.modules.errors[.workbench])
+    }
+
+    func testUnreadTerminalsSayWhyWorkbenchWasNotRemoved() async throws {
+        let install = try await ready()
+        _ = try install.addWorkbenches()
+        try await install.pool.write { try $0.execute(sql: "ALTER TABLE terminal_sessions RENAME TO parked") }
+        let preview = await install.app.modules.removalDependents(.workbench)
+        XCTAssertEqual(preview, .failed(
+            "Could not check for open terminals, so Workbench was not removed: no such table: terminal_sessions"))
+        XCTAssertFalse(install.app.modules.isRemoved(.workbench))
+    }
+
+    // MARK: - The welcome tour
 
     func testTourSaysAModuleWasRemoved() async throws {
         let install = try await ready(off: ["memory"], removed: [.catchUp, .memory], connected: .all)

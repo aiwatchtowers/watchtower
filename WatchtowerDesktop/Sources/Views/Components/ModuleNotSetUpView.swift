@@ -13,6 +13,9 @@ struct ModuleNotSetUpView: View {
     let size: Size
     /// Shown above the name in the full size.
     var icon: String?
+    /// The reason of a failed press takes the note's place, so the row grows
+    /// by one line at most (Home's folded card).
+    var hasRoomForOneNote = false
 
     static let closedLine = SidebarHiddenReason.policy.text
 
@@ -55,15 +58,20 @@ struct ModuleNotSetUpView: View {
 
     /// Why Try is absent, where it leads or what else it does, and why the last press did not land.
     @ViewBuilder private var notes: some View {
+        let error = store.errors[row.id]
+        if error == nil || !hasRoomForOneNote { note }
+        if let error {
+            Text(error).font(.caption).foregroundStyle(.red)
+        }
+    }
+
+    @ViewBuilder private var note: some View {
         if store.presence(row.id) == .closedByOrganization {
             Label(Self.closedLine, systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
         } else if store.tryModule(row.id) == .connectFullSlack {
             Text(FeatureReadiness.line(.needsFullSlack)).font(.caption).foregroundStyle(.secondary)
         } else if let note = store.tryNote(row.id) {
             Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        }
-        if let error = store.errors[row.id] {
-            Text(error).font(.caption).foregroundStyle(.red)
         }
     }
 
@@ -127,24 +135,20 @@ struct TabModuleRow: View {
 
     var body: some View {
         if let modules, let row = ModuleTable.row(tab: tab.rawValue) {
-            switch modules.presence(row.id) {
-            case .notSetUp, .closedByOrganization: card { ModuleNotSetUpView(row: row, store: modules, size: .compact) }
-            case .removed: card { ModuleRemovedView(row: row, store: modules, place: .tab) }
-            case .unknown, .gettingReady, .setUp: EmptyView()
+            if modules.isRemoved(row.id) {
+                ModuleRemovedView(row: row, store: modules, place: .tab)
+            } else if [.notSetUp, .closedByOrganization].contains(modules.presence(row.id)) {
+                ModuleNotSetUpView(row: row, store: modules, size: .compact)
+                    .padding(Spacing.medium)
+                    .card()
+                    .padding(Spacing.medium)
             }
         }
-    }
-
-    private func card(@ViewBuilder _ content: () -> some View) -> some View {
-        content()
-            .padding(Spacing.medium)
-            .card()
-            .padding(Spacing.medium)
     }
 }
 
 /// A removed module with Bring Back and the reason the last press did not
-/// land: a line in the module's own tab, its name and sentence in Settings.
+/// land: a card in the module's own tab, its name and sentence in Settings.
 struct ModuleRemovedView: View {
     enum Place { case tab, settings }
 
@@ -153,6 +157,13 @@ struct ModuleRemovedView: View {
     let place: Place
 
     var body: some View {
+        switch place {
+        case .tab: line.padding(Spacing.medium).card().padding(Spacing.medium)
+        case .settings: line
+        }
+    }
+
+    private var line: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 switch place {

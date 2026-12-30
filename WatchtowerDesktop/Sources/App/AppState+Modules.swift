@@ -55,14 +55,17 @@ extension AppState {
     }
 
     /// Why Remove may not go on (spec C127). Asks the database: the tab's own
-    /// list may not have been read yet.
+    /// list may not have been read yet. After a refusal the store asks again
+    /// whenever a session is deleted here.
     private func removalBlocker(of row: ModuleRow) -> String? {
         guard row.id == .workbench, let workbenches = workbenchesViewModel else { return nil }
         do {
             let terminals = try workbenches.dbPool.read { try TerminalSessionQueries.fetchStandalone($0) }
-            return workbenches.withoutPendingDeletes(terminals).isEmpty ? nil : Self.terminalsKeepWorkbench
+            guard !workbenches.withoutPendingDeletes(terminals).isEmpty else { return nil }
+            workbenches.onPendingDeletesChanged = { [weak self] _ in self?.modules.recheckRefusals() }
+            return Self.terminalsKeepWorkbench
         } catch {
-            return error.localizedDescription
+            return "Could not check for open terminals, so Workbench was not removed: \(ModuleStateStore.reason(error))"
         }
     }
 
