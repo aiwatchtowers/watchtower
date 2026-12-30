@@ -258,6 +258,69 @@ final class RelayUpgradeWiringTests: XCTestCase {
         XCTAssertEqual(try bed.row()?.link.relayUpgrade?.refusal, .readerNotConfirmed)
     }
 
+    /// The incident (#4056): the hub moved to the relay long ago, so iCloud's data zone keeps the marker of that switch
+    /// for good; the subscription lapsed, the phone followed to iCloud and erased its ephemeral keys, and the relay
+    /// still holds an unread keybox sealed to them. Active again, Use Relay asks: the marker in the relay's own data zone
+    /// says the hub left, whatever the old one on iCloud says.
+    func testComingBackAfterALapseAsksThoughICloudKeepsTheOldMarker() async throws {
+        let (bed, session) = try await lapsedBed()
+        try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay)
+
+        let outcome = await session.upgradeToRelay()
+
+        XCTAssertEqual(outcome, .underWay(.requested))
+        let asked = try await switchRequests(bed, session)
+        XCTAssertEqual(asked.map(\.target), ["relay"])
+    }
+
+    /// The hub was refused its marker during the lapse and writes it a moment after the phone reads: the pass before
+    /// it waits (the old marker there says relay), the next one asks.
+    func testAMarkerTheHubStillOwesTheRelayHoldsTheStepOnlyUntilItLands() async throws {
+        let (bed, session) = try await lapsedBed()
+        try await bed.writeMarker(target: .relay, epoch: 1, on: .relay)
+        let outcome = await session.upgradeToRelay()
+        XCTAssertEqual(outcome, .underWay(.awaitingReader))
+        let none = try await switchRequests(bed, session)
+        XCTAssertTrue(none.isEmpty)
+
+        try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay)
+        bed.clock.advance(31)
+        await bed.root.resumeRelayUpgrades()
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.step, .requested)
+    }
+
+    /// The app is killed while the step waits: the next launch reads the zone again and asks.
+    func testAHeldComeBackAsksAfterARelaunch() async throws {
+        let (bed, session) = try await lapsedBed()
+        try await bed.writeMarker(target: .relay, epoch: 1, on: .relay)
+        _ = await session.upgradeToRelay()
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.step, .awaitingReader)
+
+        try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay)
+        try await bed.relaunch(self)
+        let next = try await booted(bed)
+        bed.clock.advance(31)
+        await bed.root.resumeRelayUpgrades()
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.step, .requested)
+        let asked = try await switchRequests(bed, next)
+        XCTAssertEqual(asked.map(\.target), ["relay"])
+    }
+
+    /// A marker toward iCloud older than the stored one toward the relay releases nothing: the hub went back to the
+    /// relay since, so the keyless keybox still holds the step.
+    func testAnOlderMarkerTowardICloudDoesNotReleaseTheStep() async throws {
+        let (bed, session) = try await upgradeBed()
+        try await bed.writeMarker(target: .relay, epoch: 1)
+        try await fetch(bed, session)
+        XCTAssertTrue(session.runsOnRelay())
+        try await allowReader(bed, keybox: (1, false))
+        try await bed.writeMarker(target: .cloudKit, epoch: 0, on: .relay)
+
+        let outcome = await session.upgradeToRelay()
+
+        XCTAssertEqual(outcome, .underWay(.awaitingReader))
+    }
+
     // MARK: - The checks
 
     func testAnUnknownAccountStateIsANoOpAndRetried() async throws {
@@ -1183,6 +1246,28 @@ final class RelayUpgradeWiringTests: XCTestCase {
         await session.outbox.drain()
         let onOrderedPath = try await session.outbox.orderedActions()
         XCTAssertEqual(onOrderedPath, ordered)
+        return (bed, session)
+    }
+
+    /// A phone back on iCloud after its subscription lapsed, as #4056 found it: it followed the hub from the relay (its
+    /// ephemeral keys erased), iCloud's data zone still holds the marker of the hub's earlier move to the relay, and
+    /// the relay's holds a keybox sealed to the erased offer that the phone, away before the lapse, never read.
+    private func lapsedBed() async throws -> (Bed, HubSession) {
+        let bed = try await Bed.make(self, on: .relay)
+        let first = try await bed.orderedSession()
+        let offer = try XCTUnwrap(try bed.keys.hubLink(hubID)?.offeredKX?.publicKey)
+        try await bed.writeMarker(target: .relay, epoch: 1, on: .cloudKit)
+        try await bed.writeSwitch(target: .cloudKit, epoch: 2, on: .relay)
+        let session = try await bed.fetchAndFollow(first)
+        XCTAssertEqual(try bed.row()?.link.transport, .cloudKit)
+        XCTAssertNil(try bed.keys.hubLink(hubID)?.offeredKX, "erased on the follow")
+        try await bed.publishGrant(ordered: true, macRelay: true)
+        try await fetch(bed, session)
+        XCTAssertNil(try bed.row()?.link.hubOnRelayAt, "the phone knows of no hub on the relay without it")
+        XCTAssertTrue(session.runsOnRelay(), "the old marker on iCloud says relay")
+        // Published last here so that this phone's relay store never read it: one it read is compacted there, is not
+        // found again, and holds nothing.
+        try await bed.publishRelayKeybox(epoch: 1, sealedTo: offer)
         return (bed, session)
     }
 

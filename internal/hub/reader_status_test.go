@@ -300,3 +300,21 @@ func TestAReadersSyncFromUnknownToEmptyPublishesTheGrant(t *testing.T) {
 		t.Fatal("unknown to empty published nothing")
 	}
 }
+
+// A hub on iCloud still names its slotted phones readers of its relay data
+// zone (#4056): a phone coming back to the relay waits for that before it asks.
+func TestAHubOnICloudNamesReadersOfItsRelayZone(t *testing.T) {
+	r := newZoneRig(t, "cloudkit")
+	ph := r.phone()
+	rel := readersRelay{r.rel}
+	rel.setReaders()
+	account := &relayv1.AccountState{Phones: []*relayv1.SlotHolder{holder(ph, true)}}
+	h := &hubRuntime{sup: &supervisor{o: Options{Clock: r.clock}}, st: r.st, kr: r.kr, tr: rel}
+	h.acct = &accountReader{read: func(context.Context) (*relayv1.AccountState, error) { return account, nil },
+		vouched: func() bool { return true }, clock: r.clock}
+	h.center = link.NewCenter(link.Config{Store: r.st, Keys: r.kr, Opener: secure.NewOpener(r.kr, r.kr), Clock: r.clock, KeysInZone: h.keysInZone})
+	h.syncReaders(context.Background(), rel, true)
+	if got := rel.Readers(); len(got) != 1 {
+		t.Fatalf("readers %v, want the slotted phone", got)
+	}
+}

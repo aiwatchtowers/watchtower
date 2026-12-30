@@ -333,3 +333,42 @@ func TestAnUnreadPreLapseActionNeverAppliesAfterTheLapseEnds(t *testing.T) {
 		}
 	})
 }
+
+// #4056, the hub's half of coming back: the only paying phone lapses, the hub
+// moves to CloudKit and the relay refuses its marker, so the relay's data zone
+// keeps the old one (toward the relay). Once the phone pays again the owed
+// marker lands there, and a request that phone writes on the relay alone,
+// which the hub is not on, moves the hub back.
+func TestAPhoneThatPaysAgainBringsTheHubBackToTheRelay(t *testing.T) {
+	eachFlavour(t, func(t *testing.T, w *world) {
+		a := w.addPhone(true)
+		w.moveTo(a, wire.TransportRelay)
+		w.lapse(a)
+		w.relay.RefuseWrites(dataZone, transport.ErrEntitlementInactive)
+		if err := w.sw.OnControl(w.ctx, transport.Control{Kind: transport.EntitlementExpired, Detail: a.RelayDeviceID()}); err != nil {
+			t.Fatal(err)
+		}
+		w.onCloudKit(a)
+		w.settle(a)
+		w.wantActive(transport.KindCloudKit)
+		if m, ok := w.marker(a, w.relay, ""); !ok || *m.Target != wire.TransportRelay {
+			t.Fatalf("during the lapse the relay's marker is %+v %v, want the old one", m, ok)
+		}
+		if m, ok := w.marker(a, w.ckStore, transport.SharedMailboxZone(hubRelayID)); !ok || *m.Target != wire.TransportRelay {
+			t.Fatalf("CloudKit's marker is %+v %v, want the one of the move to the relay", m, ok)
+		}
+
+		w.payAgain(a)
+		w.relay.RefuseWrites(dataZone, nil)
+		w.advance(time.Hour) // past the 5 minutes between switches
+		w.sw.PollOther(w.ctx)
+		m, ok := w.marker(a, w.relay, "")
+		if !ok || *m.Target != wire.TransportCloudKit || *m.Epoch != w.epoch() {
+			t.Fatalf("the relay's marker after the lapse is %+v %v, want CloudKit in epoch %d", m, ok, w.epoch())
+		}
+		w.onRelay(a)
+		w.ask(a, wire.TransportRelay)
+		w.settle(a)
+		w.wantActive(transport.KindRelay)
+	})
+}

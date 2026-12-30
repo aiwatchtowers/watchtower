@@ -8,6 +8,23 @@ import WatchtowerSync
 private let readerStatusLogger = Logger(subsystem: "WatchtowerMobile", category: "HubSession")
 
 extension HubSession {
+    /// Opens the hub's transport marker read straight from the relay's data zone, checked as the replica checks its own
+    /// records (the hub's signature, this phone's epoch keys); nil when it does not open or is no marker (logged by
+    /// error type only). The hub writes one there at every switch, while iCloud's data zone keeps the marker of the
+    /// hub's earlier move to the relay for good (#4056).
+    func openRelayMarker(_ record: CloudRecord) -> TransportMarker? {
+        guard let keyStore, let device = linkedDevice.flatMap({ UUID(uuidString: $0.deviceID) }) else { return nil }
+        do {
+            let frame = try EnvelopeReplicaOpener(hubID: hubID, deviceID: device, keys: keyStore)
+                .open(wireName: record.recordName, envelope: record.payload)
+            guard frame.kind == TransportMarker.kind, frame.id == TransportMarker.recordName else { return nil }
+            return try TransportMarker.decode(frame.payload)
+        } catch {
+            readerStatusLogger.warning("relay transport marker does not open: \(String(describing: type(of: error)), privacy: .public)")
+            return nil
+        }
+    }
+
     /// The link's term in the foreground (relay client Phase 5, Task 17, S60): once due (`RelayTerm.isDue`) and with no
     /// recording held by this hub's recorder, `check` reads the account for this Mac (`RelayAccountCenter.termCheck`).
     /// A refusal that stands is written as the term's first read and ends nothing; a later one at least
