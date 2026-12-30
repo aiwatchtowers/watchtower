@@ -1,0 +1,146 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Inbox setup on the Mac</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#141416;color:#ececec;font-family:-apple-system,'SF Pro Text',system-ui,sans-serif;font-size:13px;line-height:1.45}
+.idx{max-width:1240px;margin:0 auto;padding:32px 24px 80px}
+.idx>h1{font-size:26px;margin:0 0 6px}
+.idx>p,.desc{color:#a1a1a6;max-width:820px;margin:0 0 14px;font-size:14px}
+.shot{padding-top:40px}
+.shot>h2{font-size:18px;margin:0 0 6px}
+.scroll{overflow-x:auto}
+/* window */
+.win{width:1190px;height:660px;display:flex;background:#1c1c1e;border:1px solid #3a3a3d;border-radius:11px;overflow:hidden}
+.win.short{height:500px}
+.side{position:relative;width:178px;flex:none;background:#252527;padding:12px 8px;display:flex;flex-direction:column;gap:2px}
+.lights{display:flex;gap:7px;padding:2px 6px 14px}
+.lights i{width:11px;height:11px;border-radius:50%;background:#55555a}
+.nav{padding:5px 10px;border-radius:6px}
+.nav.on{background:#3a3a3d;font-weight:600}
+.navh{font-size:11px;color:#8e8e93;padding:12px 10px 3px}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.bar{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid #303033}
+.bar b{font-size:14px}
+.sp{flex:1}
+.q{width:22px;height:22px;border-radius:50%;border:1px solid #4a4a4e;background:#2c2c2f;display:grid;place-items:center;font-size:12px;color:#c7c7cc;flex:none}
+.q.hot{border-color:#6aa6ff;color:#cfe0ff}
+/* buttons */
+.b1,.b2,.b3{font-size:13px;border-radius:7px;padding:4px 12px;white-space:nowrap;display:inline-block}
+.b1{background:#2f6fe0;color:#fff}
+.b2{background:#3a3a3d;border:1px solid #4a4a4e}
+.b3{color:#a1a1a6;padding:4px 8px}
+kbd{font:inherit;opacity:.7;margin-left:5px}
+.mut{color:#a1a1a6}.dim{color:#8e8e93}.amb{color:#f5c56b}
+/* setup */
+.setup{flex:1;overflow:hidden;display:flex;justify-content:center;padding:30px 24px}
+.scol{width:620px;display:flex;flex-direction:column;gap:12px}
+.scol h3{font-size:21px;margin:0}
+.field{background:#262628;border:1px solid #48484c;border-radius:10px;padding:12px 14px;min-height:128px;display:flex;flex-direction:column;font-size:14px}
+.field .foot{margin-top:auto;display:flex;align-items:center;gap:8px;font-size:12px;color:#8e8e93}
+.mic{width:24px;height:24px;border-radius:50%;background:#3a3a3d;display:grid;place-items:center}
+.mic svg{width:12px;height:12px;fill:none;stroke:#ececec;stroke-width:1.6}
+.guess{display:flex;align-items:center;gap:12px;padding:7px 4px}
+.guess div{flex:1;min-width:0}
+.strip{display:flex;align-items:center;gap:12px;background:#2f2a1e;border-radius:9px;padding:9px 14px}
+.acts{display:flex;align-items:center;gap:8px}
+/* cards */
+.card{background:#262628;border:1px solid #343437;border-radius:12px;padding:14px 18px}
+.zt{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:#c7c7cc;font-weight:600}
+.home{padding:22px 26px;display:grid;grid-template-columns:3fr 2fr;gap:16px;align-content:start}
+.home .full{grid-column:1/-1}
+.pres{display:flex;align-items:center;gap:12px}
+.pres div{flex:1;min-width:0}
+.row{display:flex;align-items:center;gap:10px;padding:6px 0}
+.row .g{flex:1;min-width:0;color:#a1a1a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.center{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:24px}
+.center h3{margin:0;font-size:17px}
+.center p{margin:0;max-width:430px;color:#a1a1a6;font-size:14px}
+/* list + pane */
+.split{flex:1;display:flex;min-height:0}
+.list{width:380px;flex:none;border-right:1px solid #303033;padding:8px 14px;overflow:hidden;display:flex;flex-direction:column}
+.pane{flex:1;padding:22px 28px;overflow:hidden}
+.gh{font-size:12px;color:#a1a1a6;font-weight:600;padding:10px 0 4px}
+.it{padding:8px 10px;border-radius:8px}
+.it.on{background:#26344d}
+.it p{margin:0;color:#a1a1a6;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brief{max-width:600px}
+.brief h3{font-size:20px;margin:0 0 2px}
+.bl{padding:13px 0;display:flex;gap:16px;align-items:flex-start}
+.bl div{flex:1}
+.bl b{font-size:14px}
+.bl p{margin:2px 0 0;color:#a1a1a6}
+/* sheets */
+.sheets{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+.sheet{width:520px;max-width:100%;background:#262628;border:1px solid #48484c;border-radius:12px;overflow:hidden}
+.sheet .sh{display:flex;padding:12px 16px;border-bottom:1px solid #343437}
+.sheet .sb{padding:16px;display:flex;flex-direction:column;gap:12px}
+.lab{font-size:13px;color:#a1a1a6;margin:0 0 8px}
+.bub{background:#323236;border-radius:12px;padding:9px 13px;max-width:88%}
+.bub.me{background:#26344d;align-self:flex-end}
+.opts{display:flex;flex-wrap:wrap;gap:8px}
+.help{position:absolute;right:16px;top:50px;width:340px;background:#2a2a2d;border:1px solid #48484c;border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:9px;box-shadow:0 18px 44px #0009}
+.hq{background:#363639;border-radius:8px;padding:7px 11px}
+.inp{background:#1f1f21;border:1px solid #48484c;border-radius:8px;padding:8px 11px;color:#8e8e93}
+.ph{width:300px;height:520px;border:7px solid #38383b;border-radius:38px;background:#000;padding:26px 16px;display:flex;flex-direction:column;gap:12px}
+.ph h3{font-size:26px;margin:0}
+.ph .card{border:0;background:#1c1c1e}
+.sw{width:30px;height:18px;border-radius:9px;background:#55555a;flex:none;position:relative}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#ececec}
+.sw.on{background:#2f6fe0}.sw.on::after{left:14px}
+.err{color:#f5c56b;font-size:13px}
+.frow{display:flex;gap:12px;align-items:flex-start;padding:9px 0;border-bottom:1px solid #343437}
+.frow:last-child{border:0}.frow>div{flex:1;min-width:0}
+.tag{font-size:11px;color:#a1a1a6;background:#363639;border-radius:9px;padding:2px 8px}
+</style>
+</head><body><div class="idx"><h1>Inbox setup on the Mac</h1>
+<p>States that the quiet start mockup does not show. Its screens 1, 2, 9, 10, 11 and 13 stay as approved.</p>
+<section class="shot"><h2>A. Opened from Home before the setup</h2>
+<p class="desc">Reply on Home opens that message, not the setup. The line on top leads back to it. The Inbox tab in the menu opens the setup itself (screen 1 of quiet start).</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="strip" style="border-radius:0"><span style="flex:1">The Inbox is not set up yet. Say what matters to you.</span><span class="b2">Set Up</span></div><div class="split"><div class="list"><div class="row"><b style="font-size:14px">Inbox</b></div><div class="gh">Waiting for you (3)</div>
+<div class="it on"><b>Colleague A</b><p>Can you look at the release review before noon?</p></div>
+<div class="it"><b>DEMO-12</b><p>Assigned to you, due tomorrow</p></div>
+<div class="it"><b>Colleague B</b><p>Which version do we send to the client?</p></div>
+<div class="gh">Today</div><div class="it"><b>Morning brief</b><p>3 things for today</p></div></div><div class="pane"><h3 style="margin:0 0 8px">Colleague A</h3><p>Can you look at the release review before noon?</p><div class="field" style="min-height:70px"><span class="dim">Reply to Colleague A…</span></div></div></div></div></div></div></section>
+
+<section class="shot"><h2>B. While the AI works</h2>
+<p class="desc">The words and the marks can be read, not changed. The owner may leave the tab: the list will wait here, unsaved. Cancel goes back to the words.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="bar"><b>Inbox</b></div><div class="setup"><div class="scol"><h3>What matters to you at work?</h3><div class="field" style="opacity:.6"><span>Anything from Colleague A. Tickets assigned to me.</span><div class="foot">Type or dictate, in any language</div></div><div class="mut">From your last 14 days. Is this important?</div><div style="opacity:.6"><div class="guess"><div><b>Colleague B</b><br><span class="mut">You answered them 14 times</span></div><span class="b2">Important ✓</span><span class="b3">Not really</span></div></div><div class="acts"><span class="mut">◌ Making your rules…</span><span class="b2">Cancel</span></div></div></div></div></div></div></section>
+
+<section class="shot"><h2>C. The check screen, with one line about what rules do</h2>
+<p class="desc">Screen 2 with the line under its title.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="bar"><b>Inbox</b></div><div class="setup"><div class="scol"><h3>This is how I understood you</h3><div class="mut">On top comes first. Folded is kept under one line, without notifications. Everything else stays as it is.</div><div class="card"><div class="row"><b>On top</b><span class="g">Messages to you from Colleague A</span><span class="b3">Remove</span></div><div class="row"><b>On top</b><span class="g">Tickets assigned to you</span><span class="b3">Remove</span></div><div class="row"><b>Folded</b><span class="g">Thread replies and reactions in #release</span><span class="b3">Remove</span></div></div><div class="mut">“Only when something breaks” can't be a rule yet. You can ask for it later in Tune.</div><div class="acts"><span class="b1">Looks Right</span><span class="b2">Edit My Words</span></div></div></div></div></div></div></section>
+
+<section class="shot"><h2>D. Every rule was removed</h2>
+<p class="desc">Looks Right still works: the Inbox is then set up, without rules.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="bar"><b>Inbox</b></div><div class="setup"><div class="scol"><h3>This is how I understood you</h3><div class="mut">No rules. The Inbox shows everything as it is.</div><div class="acts"><span class="b1">Looks Right</span><span class="b2">Edit My Words</span></div></div></div></div></div></div></section>
+
+<section class="shot"><h2>E. Tune: a new draft beside a kept rule</h2>
+<p class="desc">The words were changed and Set Up Inbox pressed again. The rule about Colleague B came from Important earlier; it stays, last in the list, until it is removed. ‹ goes one step back.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="bar"><b>Inbox</b></div><div class="split"><div class="list"><div class="row"><b style="font-size:14px">Inbox</b></div><div class="gh">Waiting for you (3)</div>
+<div class="it"><b>Colleague A</b><p>Can you look at the release review before noon?</p></div>
+<div class="it"><b>DEMO-12</b><p>Assigned to you, due tomorrow</p></div>
+<div class="it"><b>Colleague B</b><p>Which version do we send to the client?</p></div>
+<div class="gh">Today</div><div class="it"><b>Morning brief</b><p>3 things for today</p></div></div><div class="pane" style="padding:0;display:flex;flex-direction:column"><div class="bar"><span class="b3">‹</span><b>What matters to you</b><span class="sp"></span><span class="b3">✕</span></div><div style="padding:20px;display:flex;flex-direction:column;gap:12px"><b style="font-size:17px">This is how I understood you</b><div class="mut">On top comes first. Folded is kept under one line, without notifications. Everything else stays as it is.</div><div class="card"><div class="row"><b>On top</b><span class="g">Messages to you from Colleague A</span><span class="b3">Remove</span></div><div class="row"><b>Folded</b><span class="g">Reactions in #release</span><span class="b3">Remove</span></div><div class="row"><b>On top</b><span class="g">Messages to you from Colleague B</span><span class="b3">Remove</span></div></div><div class="acts"><span class="b1">Looks Right</span><span class="b2">Edit My Words</span></div></div></div></div></div></div></div><p class="desc" style="margin-top:14px">Edit My Words in Tune: ‹ returns to the rules without a new call.</p><div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="bar"><b>Inbox</b></div><div class="split"><div class="list"><div class="row"><b style="font-size:14px">Inbox</b></div><div class="gh">Waiting for you (3)</div>
+<div class="it"><b>Colleague A</b><p>Can you look at the release review before noon?</p></div>
+<div class="it"><b>DEMO-12</b><p>Assigned to you, due tomorrow</p></div>
+<div class="it"><b>Colleague B</b><p>Which version do we send to the client?</p></div>
+<div class="gh">Today</div><div class="it"><b>Morning brief</b><p>3 things for today</p></div></div><div class="pane" style="padding:0;display:flex;flex-direction:column"><div class="bar"><span class="b3">‹</span><b>What matters to you</b><span class="sp"></span><span class="b3">✕</span></div><div style="padding:20px;display:flex;flex-direction:column;gap:12px"><h3>What matters to you at work?</h3><div class="field"><span>Anything from Colleague A. Tickets assigned to me.</span><div class="foot">Type or dictate, in any language</div></div><div class="acts"><span class="b1">Set Up Inbox</span></div></div></div></div></div></div></div></section>
+
+<section class="shot"><h2>F. The setup can't be read</h2>
+<p class="desc">Without its current state nothing could be saved, so there is no field. Try Again reads it once more.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="bar"><b>Inbox</b></div><div class="setup"><div class="scol"><h3>What matters to you at work?</h3><div class="err">Watchtower's background service isn't running</div><div class="acts"><span class="b2">Try Again</span></div></div></div></div></div></div></section>
+
+<section class="shot"><h2>G. The row in Tune, its other states</h2>
+<p class="desc">“2 on top, 1 folded” with Edit is on screen 10.</p>
+<div class="card" style="max-width:620px"><div class="row" style="padding:10px 16px"><b>What matters to you</b><span class="g">No rules</span><span class="b2">Edit</span></div><div class="row" style="padding:10px 16px"><b>What matters to you</b><span class="g">Not set up yet</span><span class="b2">Set Up</span></div><div class="row" style="padding:10px 16px"><b>What matters to you</b><span class="g">Couldn't read the setup</span><span class="b2">Try Again</span></div></div></section>
+
+<section class="shot"><h2>H. The words are not saved yet</h2>
+<p class="desc">The words stay in the field, and the app keeps trying. The line leaves after a write that worked.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="bar"><b>Inbox</b></div><div class="setup"><div class="scol"><h3>What matters to you at work?</h3><div class="field"><span>Anything from Colleague A. Tickets assigned to me.</span><div class="foot">Type or dictate, in any language</div></div><div class="err">Not saved yet: Watchtower's background service isn't running</div><div class="acts"><span class="b1">Set Up Inbox</span><span class="b3">Just show what waits for me</span></div></div></div></div></div></div></section>
+</div>
+<script>
+document.querySelectorAll('.side').forEach(function(s){
+  var on=s.dataset.on;
+  s.innerHTML='<div class="lights"><i></i><i></i><i></i></div><span class="q'+(s.dataset.help?' hot':'')+'" style="position:absolute;right:10px;top:8px">?</span>'+['Home','Inbox','Targets','Workbench','Automations','Meetings'].map(function(n){return '<div class="nav'+(n===on?' on':'')+'">'+n+'</div>'}).join('')+'<div class="navh">Hidden · 2</div>';
+});
+</script>
+</body></html>
