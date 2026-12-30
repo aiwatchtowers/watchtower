@@ -110,8 +110,8 @@ type GuardState struct {
 	Passed  bool   // a pass was taken by this call
 	Open    int64  // the item still being checked; 0 = none
 	Refused string // the stored reason, when refused within GuardPassFor; "" = not refused
-	// OwnerMerges: a merge's pass is there and was left unused, the merge rule
-	// leaves the merge to the owner now (TakeMergeGuardPass only).
+	// OwnerMerges: a merge's pass is there and was left unused, the merge is
+	// the owner's now (TakeMergeGuardPass only).
 	OwnerMerges bool
 }
 
@@ -126,18 +126,24 @@ func (db *DB) TakeGuardPass(sessionID int64, keys []string, by string, now time.
 }
 
 // TakeMergeGuardPass is TakeGuardPass for Watchman's pass of a merge into the
-// default branch, by a session on targetID. The merge rule is read again in
-// the transaction that takes the pass: a rule narrowed since the caller read
-// it wins, the pass stays unused and OwnerMerges is set. A rule that cannot be
+// default branch, by a session on targetID. The merge rule and the session's
+// own right are read again in the transaction that takes the pass: a rule
+// narrowed since the caller read it, or a session no longer handed over in its
+// own right, wins, the pass stays unused and OwnerMerges is set. What cannot be
 // read is an error, and the pass stays too.
 func (db *DB) TakeMergeGuardPass(ctx context.Context, workbenchID, sessionID, targetID int64, key string, now time.Time) (GuardState, error) {
 	return db.takeGuardPass(sessionID, []string{key}, GuardByWatchman, now, watchmanMergesOn(ctx, workbenchID, sessionID, targetID))
 }
 
-// watchmanMergesOn reports, in the transaction it is given, whether the merge
-// rule leaves the session's merge into the default branch to Watchman.
+// watchmanMergesOn reports, in the transaction it is given, whether the
+// session's merge into the default branch is Watchman's: the merge rule leaves
+// it to him and the session is handed over in its own right. Through its parent
+// a session gets no merge (WATCHMAN-04).
 func watchmanMergesOn(ctx context.Context, workbenchID, sessionID, targetID int64) func(*sql.Tx) (bool, error) {
 	return func(tx *sql.Tx) (bool, error) {
+		if own, err := WatchmanItemArmedTx(tx, sessionID, 0); err != nil || !own {
+			return false, err
+		}
 		rule, err := WatchmanMergeRuleOn(ctx, tx, workbenchID, sessionID, targetID)
 		return err == nil && rule.Mode == "all", err
 	}

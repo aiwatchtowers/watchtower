@@ -462,6 +462,7 @@ func TestAnswerPrompt_MergePassReadsTheRuleAgain(t *testing.T) {
 func TestTakeMergeGuardPass_ReadsTheRuleAgain(t *testing.T) {
 	d := capTree(t)
 	capGoal(t, d, 1, "")
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: 5, ArmedAt: wmGuardNow, ArmedBy: "cli"}))
 	ctx := context.Background()
 	take := func(key string) (GuardState, error) {
 		return d.TakeMergeGuardPass(ctx, 1, 5, 3, key, wmGuardNow)
@@ -494,4 +495,51 @@ func TestTakeMergeGuardPass_ReadsTheRuleAgain(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, GuardState{Passed: true}, state)
 	assert.Zero(t, unused())
+}
+
+// A pass for a merge into the default branch counts only while the session is
+// handed over in its own right (spec 4.3a, D34): one that is left with its
+// parent's cover, or with none, leaves the pass and the merge to the owner, for
+// the guard hook and for the permission prompt.
+func TestMergePass_NeedsTheSessionsOwnRight(t *testing.T) {
+	d, pid, parent := openPermissionFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	putProjectSetting(t, d, pid, "auto_merge", "all", now)
+	arm := func(session int64) {
+		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: session, ArmedAt: now, ArmedBy: "cli"}))
+	}
+	arm(parent)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, parent_session_id)
+		SELECT project_id, kind, 'Sub', folder_path, id FROM terminal_sessions WHERE id = ?`, parent)
+	require.NoError(t, err)
+	sub, err := res.LastInsertId()
+	require.NoError(t, err)
+	arm(sub)
+	require.Positive(t, wmGuardCheck(t, d, sub, "k", true, "", now))
+	_, err = d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, question, created_at,
+		guard_key, pass_by, pass_used_at) VALUES (?, ?, 'guard', 'guard', 9999, 'done', 'q', ?, 'p', ?, ?)`, pid, sub, wmTime(now), GuardByWatchman, wmTime(now))
+	require.NoError(t, err)
+	take := func() GuardState {
+		state, err := d.TakeMergeGuardPass(context.Background(), pid, sub, 0, "k", now)
+		require.NoError(t, err)
+		return state
+	}
+	prompt := func() bool {
+		taken, err := d.AnswerPromptByWatchmansMergePass(context.Background(), PermissionRequest{TerminalSessionID: sub, WorkbenchID: pid,
+			ToolName: "Bash", Summary: "b"}, "p", nil, now)
+		require.NoError(t, err)
+		return taken
+	}
+
+	_, err = d.Exec(`DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, sub)
+	require.NoError(t, err)
+	covered, err := d.WatchmanSessionArmed(sub)
+	require.NoError(t, err)
+	require.True(t, covered, "still covered through its parent")
+	assert.Equal(t, GuardState{OwnerMerges: true}, take())
+	assert.False(t, prompt())
+
+	arm(sub)
+	assert.Equal(t, GuardState{Passed: true}, take())
+	assert.True(t, prompt())
 }

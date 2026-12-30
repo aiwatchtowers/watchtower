@@ -29,6 +29,16 @@ func (j *job) guardMergeCheck(ctx context.Context, pr db.GuardPR) {
 		j.guardMergeUnread(ctx, pr, cmp.Or(j.it.Error, guardOutOfTime))
 		return
 	}
+	// The hook queues a check for every covered session; through its parent alone
+	// a session gets no merge (WATCHMAN-04). 0: by where the session is now.
+	switch own, err := j.t.d.DB.WatchmanItemArmed(j.it.SessionID, 0); {
+	case err != nil:
+		j.guardMergeFailed(ctx, pr, err)
+		return
+	case !own:
+		j.guardMergeToOwner(ctx, pr, "this session is handed over through its parent only, and Watchman merges nothing for it")
+		return
+	}
 	rule, err := j.t.d.DB.WatchmanMergeRuleFor(ctx, j.it.WorkbenchID, j.it.SessionID, j.it.TargetID)
 	switch {
 	case err != nil:
@@ -140,8 +150,14 @@ func (j *job) guardMergeAllowed(ctx context.Context, pr db.GuardPR, folder int64
 	o := j.outcome(OutcomeAnswered)
 	o.Rationale = fmt.Sprintf("CI on pull request #%d is green and it has no conflicts; auto_merge is all.", pr.Number)
 	j.endGuard(ctx, true, guardMergeLine(pr), func(tx *sql.Tx, now time.Time) (bool, error) {
-		// Read again under the write lock: the owner may have changed it while
+		// Read again under the write lock: the owner may have changed them while
 		// GitHub was read. The check goes back to the queue and is parked there.
+		switch own, err := db.WatchmanItemArmedTx(tx, j.it.SessionID, 0); {
+		case err != nil:
+			return false, err
+		case !own:
+			return false, errors.New("the session is no longer handed over by itself")
+		}
 		switch rule, err := db.WatchmanMergeRuleOn(ctx, tx, j.it.WorkbenchID, j.it.SessionID, j.it.TargetID); {
 		case err != nil:
 			return false, err

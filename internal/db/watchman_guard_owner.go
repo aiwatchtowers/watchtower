@@ -227,9 +227,10 @@ func (db *DB) AnswerPromptByWatchmansPass(req PermissionRequest, key string, sti
 }
 
 // AnswerPromptByWatchmansMergePass is AnswerPromptByWatchmansPass for a merge
-// into the default branch. The merge rule is read again in the transaction
-// that uses the pass, after still: a rule narrowed since, or one that cannot be
-// read, leaves the pass and the prompt to the owner.
+// into the default branch. The merge rule and the session's own right are read
+// again in the transaction that uses the pass, after still: a rule narrowed
+// since, a right that is gone, or one that cannot be read, leaves the pass and
+// the prompt to the owner.
 func (db *DB) AnswerPromptByWatchmansMergePass(ctx context.Context, req PermissionRequest, key string, still func() (bool, error), now time.Time) (bool, error) {
 	return db.answerPromptByPass(req, []string{key}, GuardByWatchman, "watchman", still,
 		watchmanMergesOn(ctx, req.WorkbenchID, req.TerminalSessionID, 0), now)
