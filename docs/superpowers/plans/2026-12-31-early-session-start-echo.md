@@ -187,8 +187,11 @@ func (d *DB) SetSessionStartFailure(ctx context.Context, sessionID int64, reason
 func (h *Handlers) earlyStarted(r actions.Request, sessionID int64) error // a no-op here; Task 3: marker + ledger note
 
 type earlyForward struct{ workbench int64 }
-// earlyHooks are the attached hub's: set by StartRunning, cleared by StopRunning, under Running's lock,
-// next to its echo writer.
+// earlyHooks are the attached hub's. StartRunning sets them (and, in Task 3, the sidecar handle used for
+// markers, a field of its own: `earlySt`) as its first statement after startEchoes(), under Running's lock,
+// before the `Store == nil || LateEcho == nil` return, so a hub without late echoes has them too. StopRunning
+// clears both in the same locked block where it sets s.echo = nil. earlyFinished reads them under the lock and
+// calls them after unlocking.
 type earlyHooks struct {
     nudge        func()                     // NudgeSlices for terminal_session
     bringForward func(workbench, id int64)  // nil on a host without a window
@@ -276,11 +279,17 @@ CREATE TABLE early_starts (session_id INTEGER PRIMARY KEY, started_at INTEGER NO
   `StartRunning` sets), before the nudge; a missing marker is not an error. With no hub attached it deletes nothing:
   the marker waits for the next `StartRunning`, whose pass finds the session out of the registry and settles it
   (the port's fail call writes nothing on a row that has a run or a state), so the phone still learns the result.
-  `BringForward` of such a start is dropped: the hub that was asked for it is gone.
+  A `forward` of such a start is not lost: `Running` keeps it in memory (`owed map[int64]*earlyForward`, also
+  with a nil value for a finish that owes only the marker and the nudge), and the next `StartRunning` pays it
+  first: marker removed, nudge, `BringForward` through the new hub. Only the end of the process drops it, and a
+  process that died has no finish to follow (F6: the recovery pass settles the row).
 - `StartRunning` starts the marker pass right after `startEchoes()`, before its early returns (the pass needs only
-  the sidecar and the port), in one goroutine counted in `Running`'s wait group, so the hub's start never waits
-  for the session host and `StopRunning`'s bound covers it. The pass runs under a context cancelled by
-  `StopRunning` and bounded by `earlyRecoveryTimeout = 30 * time.Second` for the whole pass. For each marker:
+  the sidecar and the port), in one goroutine, so the hub's start never waits for the session host. The pass runs
+  under a context that `StopRunning` cancels (in its locked block; `Running` keeps the cancel func) and that is
+  bounded by `actions.LateEchoWriteTimeout` for the whole pass — the bound this package already gives one
+  background write of a starting hub; past it the marker waits for the next hub start. `StopRunning` does not
+  wait for the pass: after the cancel the pass writes nothing more through that hub (it checks the context
+  before each delete), as a late echo past the bound does today. It uses `earlySt`, read once under the lock. For each marker:
   skip it when `Deps.Starting(id)`; otherwise, when the port is an `InterruptedStartFailer`, call it and delete the
   marker on nil; on error (the bound included) keep the marker and log once. A port that is not one: leave the
   markers. After a pass that removed a marker, nudge the `terminal_session` slice once.
@@ -303,7 +312,8 @@ CREATE TABLE early_starts (session_id INTEGER PRIMARY KEY, started_at INTEGER NO
   - `TestFinishedAfterTheRecoveryIsNotAnError`: the pass removed the marker, then `Finished` → no error, one
     nudge.
   - `TestAFinishWithNoHubLeavesTheMarkerForTheNextStart` (review focus 2): `StopRunning`, `Finished`, then
-    `StartRunning` → the marker is gone, the port's fail call ran once, one nudge on the new hub.
+    `StartRunning` → the marker is gone without a call to the port, one nudge and the owed `BringForward` on the
+    new hub; the same with `forward` nil → no `BringForward`.
   - `TestTheMarkerPassDoesNotHoldTheHubsStart`: the port's fail call blocks on a channel → `StartRunning` has
     returned; the pass also runs when `LateEcho` is nil and when the running actions cannot be read;
     `StopRunning` cancels the blocked call's context and the marker stays.
@@ -455,22 +465,36 @@ no merge into `main`.
 - [ ] **Step 1: review of the whole branch** (`origin/feature/session-speed..HEAD`): Claude reviewers and the
   `codex-review` agent in parallel on the same range. Fix rounds go to an `implementer`; repeat until both have
   no finding left. If codex is unavailable, say so in the report.
-- [ ] **Step 2: merge `origin/feature/session-speed` into the branch** (the neighbours' packages may have landed)
-  and resolve conflicts here.
+- [ ] **Step 2: `git fetch`, then merge `origin/feature/session-speed` into the branch** (the neighbours' packages
+  may have landed) and resolve conflicts here. Note the umbrella's commit that was merged.
 - [ ] **Step 3: run every job of `.github/workflows/ci.yml` by its own command**, each once, in the background,
-  to a log file with its exit code: `guide-check` (its `go test` line), `deck-plugin` (`make deck-test`),
-  `go-lint` (`make lint`), `leak-check` (`scripts/leak-check.sh`), `go-test` (`go build ./...`,
-  `make gen-interface-check`, `make test-scripts`, `make test`, `make hub-smoke`), `go-coverage` (its gate
-  script and the listed `scripts/ci-go-test-run.sh` lines), `go-test-race` (`make test-race`),
-  `codeindex-full` (`make test-codeindex-full`), `swift-lint` (`make lint-all`), `swift-test`
-  (`make test-swift`, `make test-swift-strict-pool`, `make editor-bridge-check`), `swift-ui-test` (its command),
-  `mobile-app` (`make mobile-build`, `make mobile-test` on an iOS 26.4 simulator). Read the workflow file for
-  the exact lines before running. `go-build-linux` and `linux-build.yml` need Linux: named in the report as not
-  run. A red job is fixed, then only its failing test is run again.
-- [ ] **Step 4: merge.** The umbrella branch is checked out in the parent session's worktree: message #650
-  first, then `git merge --no-ff feature/session-speed-start` there (or a fast-forward push of the merge commit
-  made here: `git push origin HEAD:feature/session-speed` after Step 2 made this branch contain the umbrella).
-  Push the umbrella.
+  to a log file with its exit code. Read the workflow file for the exact lines before running; the list below is
+  the map of jobs, and the report names each as run or not run.
+
+  | Job | Local command |
+  | --- | --- |
+  | `guide-check` | its `go test ./docs/guide/ ./internal/kb/ …` line |
+  | `deck-plugin` | `make deck-test` |
+  | `go-lint` | `make lint` (the pinned golangci-lint v2.11.4) |
+  | `leak-check` | `bash scripts/leak-check.sh origin/feature/session-speed..HEAD` |
+  | `go-test` | `go build ./...`, `make gen-interface-check`, `make test-scripts`, `make test-cover SHARD=1/3`, `2/3`, `3/3` (the job's own command, with its coverage floors and profiles), `make hub-smoke` |
+  | `go-coverage` | `./scripts/coverage-gate.sh --merge <dir>` over the three shards' profiles, laid out as the job's download step does |
+  | `go-test-race` | `make test-race SHARD=1/3`, `2/3`, `3/3` |
+  | `codeindex-changes` | a path filter only (`internal/codeindex`, `internal/codewalk`, `go.mod`, `go.sum`, `Makefile`, `ci.yml`); this plan touches none, so `codeindex-full` is skipped in CI too. If the merge of Step 2 brought such a change in, run `make test-codeindex-full` |
+  | `swift-lint` | `make lint-all` and each `swift test` line of the job (the lint guard scripts `scripts/kit-lint-guard.sh`, `scripts/tests/test-ci-path-filters.sh` included) |
+  | `swift-test` | `make test-swift`, `make test-swift-strict-pool`, `scripts/fetch-monaco.sh && make editor-bridge-check` |
+  | `swift-ui-test` | the job's `swift test --filter '…'` line through `make test-swift FILTER='…'` with the same class list |
+  | `mobile-app` | `make mobile-build`, `make mobile-test` on an iOS 26.4 simulator |
+  | `go-build-linux`, `go-linux-arm64`, `linux-build.yml` | need Linux: **not run**, named so in the report. The arm64 job's Go packages (`internal/hub/...`, `internal/sessionstart/...` and the rest) are covered on macOS by `go-test` |
+  | `gate`, `prune-spm-cache`, `release.yml`, `rerun-unacquired.yml` | CI housekeeping, nothing to run |
+
+  A red job is fixed, then only its failing test is run again.
+- [ ] **Step 4: merge by a fast-forward push only.** `git fetch`; if `origin/feature/session-speed` is still the
+  commit noted in Step 2, this branch contains the umbrella: `git push origin HEAD:feature/session-speed` (git
+  refuses anything but a fast-forward), then message #650 to pull its worktree. If the umbrella moved, do not
+  merge in the parent's worktree: go back to Step 2, and run Step 3 again for the jobs whose inputs the new
+  commits or the conflict resolution touch (Go changes → the Go jobs; Swift changes → the Swift and phone jobs;
+  both → all). No `git merge` outside this worktree.
 - [ ] **Step 5:** the board (sub-targets and #4097 done), a message to #653 with the merge commit, the cleanup
   command, `finish_session` with: what was merged, the commit, what was not run.
 
@@ -508,7 +532,7 @@ The spec's table, with this plan's task numbers (T*n* = Task *n*) and the rows t
 | G4, F12: the cards; no "New session" while `starting` is true, fresh or past the limit; the "check it on the tower" line past the limit | T5 | `WorkchatStateCardTests` with an injected `now`. |
 | G5: Mac, CLI, Watchman, orchestrator unchanged | T1–T3 | New: the `handlers` test that `watchman_start` sets no `Early`, and a `sessionstart` test that `Start` without `Early` makes `Close` wait for nothing. Existing, run unchanged: `sessionstart`, `cmd` (`TestRunStarted…`, workbench session start/finish), `handlers` (`watchman_start`). |
 | Docs | T6 | `docs/features/go-hub.md`, `mobile-companion.md` (Stages), `workbench.md`, the guide's page of the phone's session start; `go test ./docs/guide`. |
-| A finish that ends after its hub stopped or changed (this plan's addition) | T2, T3 | `handlers`: `TestAFinishAfterTheHubStoppedTouchesNothing`, `TestAFinishAfterAHubChangeGoesThroughTheNewHub`, `TestAFinishWithNoHubLeavesTheMarkerForTheNextStart`. |
+| A finish that ends after its hub stopped or changed; its `BringForward` is paid by the next hub (this plan's addition) | T2, T3 | `handlers`: `TestAFinishAfterTheHubStoppedTouchesNothing`, `TestAFinishAfterAHubChangeGoesThroughTheNewHub`, `TestAFinishWithNoHubLeavesTheMarkerForTheNextStart`. |
 | The marker pass never holds the hub's start (this plan's addition) | T3 | `handlers`: `TestTheMarkerPassDoesNotHoldTheHubsStart`. |
 | The card changes at the limit with no new record (F12) | T5 | `WorkchatStateCardTests`: `flipsAt` and the card one second before it and at it. |
 | `open_existing` with no session takes the new-session early path | T1 | `sessionstart`: `TestAnEarlyOpenExistingWithNoSessionStartsANewOne`. |
