@@ -11,7 +11,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/db"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 )
 
 // TestCloseSession_AgainstFinishSessionIsNoOp: the session finished and its
@@ -315,4 +317,72 @@ func TestCloseUnattended_KeptItems(t *testing.T) {
 	assert.False(t, gone)
 	assert.Empty(t, mark)
 	assert.Zero(t, noted)
+}
+
+// A check-in's close records what it began with its mark, as the twin's does:
+// the twin's settle leaves it alone while it runs, a Take back lifts the mark
+// and the record, and the delete drops the record.
+func TestCheckin_CloseRecordsItsIntent(t *testing.T) {
+	ctx := context.Background()
+	intents := func(fx *checkinFx) []db.WatchmanCloseIntent {
+		list, err := fx.d.WatchmanCloseIntents(ctx)
+		require.NoError(t, err)
+		return list
+	}
+	t.Run("closed", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		fx.fake.stopExits = true
+		fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+			mark, _ := fx.mark(fx.in)
+			assert.NotEmpty(t, mark)
+			want := db.WatchmanCloseIntent{WorkbenchID: fx.wb, SessionID: fx.in, Stamp: mark, Stopped: true, Checkin: true}
+			assert.Equal(t, []db.WatchmanCloseIntent{want}, intents(fx))
+			lifted, err := fx.d.SettleWatchmanClose(ctx, want, func(*sql.Tx) error { return errors.New("not closed yet") })
+			assert.NoError(t, err)
+			assert.False(t, lifted, "a close under way")
+			return CloseOutcome{}, nil
+		}
+		rc, err := fx.propose(ctx, "close_session", map[string]any{"session_id": fx.in})
+		require.NoError(t, err)
+		require.Equal(t, "applied", rc.Status, rc.Error)
+		require.Len(t, fx.fake.closes, 1)
+		_, gone := fx.mark(fx.in)
+		assert.True(t, gone)
+		assert.Empty(t, intents(fx))
+	})
+	t.Run("taken back meanwhile", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		deps := watchmangoal.Deps{DB: fx.d,
+			ArmedRoots: func(context.Context) (map[string]bool, error) { return nil, nil },
+			Sync:       func(context.Context, map[string]bool) watchmangoal.SyncResult { return watchmangoal.SyncResult{} }}
+		fx.fake.stopExits = true
+		fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+			assert.Len(t, intents(fx), 1)
+			_, err := watchmangoal.TakeBack(ctx, deps, fx.in, "owner_ui")
+			assert.NoError(t, err)
+			mark, _ := fx.mark(fx.in)
+			assert.Empty(t, mark, "the Take back lifts the mark")
+			assert.Empty(t, intents(fx))
+			return CloseOutcome{}, nil
+		}
+		_, err := fx.propose(ctx, "close_session", map[string]any{"session_id": fx.in})
+		require.NoError(t, err)
+		require.Len(t, fx.fake.closes, 1)
+		mark, gone := fx.mark(fx.in)
+		assert.False(t, gone, "the row stays")
+		assert.Empty(t, mark)
+	})
+	// The owner's own close from the chat records nothing: a Take back must
+	// not undo it.
+	t.Run("the owner's turn", func(t *testing.T) {
+		fx := newGoalFx(t)
+		fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+			list, err := fx.d.WatchmanCloseIntents(ctx)
+			assert.NoError(t, err)
+			assert.Empty(t, list)
+			return CloseOutcome{}, nil
+		}
+		rc := fx.closeOn(fx.in)
+		require.Equal(t, "applied", rc.Status, rc.Error)
+	})
 }

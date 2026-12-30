@@ -295,6 +295,46 @@ func TestSettleWatchmanClose(t *testing.T) {
 	}
 }
 
+// A check-in's close is another process's: while its mark stands it is left
+// alone, and once the mark is gone only its record goes, with no line. A record
+// another close wrote since the settle read its own is not touched.
+func TestSettleWatchmanClose_Checkin(t *testing.T) {
+	ctx := context.Background()
+	a := newArmedTree(t)
+	s := driveSession(t, a.d, a.wb, a.l1)
+	i := WatchmanCloseIntent{WorkbenchID: a.wb, SessionID: s, Stamp: closeStampA, Stopped: true, Checkin: true}
+	settle := func(i WatchmanCloseIntent) (left int) {
+		t.Helper()
+		lifted, err := a.d.SettleWatchmanClose(ctx, i, func(*sql.Tx) error { t.Error("a line for a check-in's close"); return nil })
+		require.NoError(t, err)
+		assert.False(t, lifted)
+		list, err := a.d.WatchmanCloseIntents(ctx)
+		require.NoError(t, err)
+		return len(list)
+	}
+	begin := func() {
+		t.Helper()
+		marked, err := a.d.MarkTerminalClosing(ctx, s, closeStampA, func(tx *sql.Tx) error { return a.d.SetWatchmanCloseIntent(tx, i) })
+		require.NoError(t, err)
+		require.True(t, marked)
+	}
+	begin()
+	older := i
+	older.Stamp, older.Checkin = "2026-01-01T00:00:00Z", false
+	assert.Equal(t, 1, settle(older), "another close's record")
+	assert.Equal(t, 1, settle(i), "it may be under way")
+	at, err := a.d.TerminalDeleteRequestedAt(ctx, s)
+	require.NoError(t, err)
+	assert.Equal(t, closeStampA, at)
+
+	require.NoError(t, a.d.ClearTerminalDeleteRequested(ctx, s, closeStampA))
+	assert.Zero(t, settle(i), "the close was given up")
+	begin()
+	_, err = a.d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, s)
+	require.NoError(t, err)
+	assert.Zero(t, settle(i), "the app finished the delete")
+}
+
 // A group session that finished holds the group's leaves until its hand-over
 // is settled: the next session goes on with the same leaves.
 func TestClaim_NextTaskGroupHandoverNotSettled(t *testing.T) {

@@ -69,18 +69,22 @@ func WatchmanClosableSessionsOn(ctx context.Context, q Querier, only int64) ([]A
 }
 
 // watchmanCloseSource prefixes the watchman_cursors source of a close the twin
-// began; the session id follows.
+// or a check-in began; the session id follows.
 const watchmanCloseSource = "close_session:"
 
-// WatchmanCloseIntent is a close the twin began and has not settled: written
-// with the session's mark (Stamp), dropped with its delete. One that is left
-// is a close that died or was refused in between. Only the twin writes it.
+// WatchmanCloseIntent is a close that the twin, or a check-in, began and has not
+// settled: written with the session's mark (Stamp), dropped with its delete.
+// One that is left is a close that died or was refused in between. The mark is
+// taken by one close at a time, so a session has one intent.
 type WatchmanCloseIntent struct {
 	WorkbenchID int64  `json:"-"`
 	SessionID   int64  `json:"session"`
 	TargetID    int64  `json:"target"`
 	Stamp       string `json:"stamp"`
 	Stopped     bool   `json:"stopped"` // the close stopped the session's agent
+	// Checkin: a check-in's close, in another process than the twin's, which
+	// says itself how it ended.
+	Checkin bool `json:"checkin,omitempty"`
 }
 
 // SetWatchmanCloseIntent records i in the mark's transaction.
@@ -146,7 +150,7 @@ func (i WatchmanCloseIntent) liftMark(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// WatchmanCloseIntents are the closes the twin has not settled. One that
+// WatchmanCloseIntents are the closes not settled yet. One that
 // cannot be read is logged and left out: it must not keep the others hidden.
 func (db *DB) WatchmanCloseIntents(ctx context.Context) ([]WatchmanCloseIntent, error) {
 	return watchmanCloseIntentsOn(ctx, db)
@@ -190,19 +194,36 @@ func watchmanCloseIntentsOn(ctx context.Context, q Querier) ([]WatchmanCloseInte
 //   - the row still carries the close's stamp: the mark is taken back (true),
 //     so the session is listed again and closed anew with every check;
 //   - another mark, or none: the close is over and nothing is written.
+//
+// A check-in's close may be under way while its mark stands, so it is left
+// alone then: one that died there is finished by the app's launch requeue, or
+// lifted by a Take back. Once the mark is gone only the intent is dropped. An
+// intent another close wrote since i was read (another stamp) is not i's.
 func (db *DB) SettleWatchmanClose(ctx context.Context, i WatchmanCloseIntent, closed func(*sql.Tx) error) (lifted bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
-		had, err := DropWatchmanCloseIntent(ctx, tx, i.SessionID)
-		if err != nil || !had {
+		var still bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_cursors
+			WHERE source = ? AND json_valid(cursor) AND json_extract(cursor, '$.stamp') = ?)`,
+			watchmanCloseSource+strconv.FormatInt(i.SessionID, 10), i.Stamp).Scan(&still); err != nil || !still {
 			return err
 		}
 		var at sql.NullString
-		err = tx.QueryRowContext(ctx, `SELECT delete_requested_at FROM terminal_sessions WHERE id = ?`, i.SessionID).Scan(&at)
-		if errors.Is(err, sql.ErrNoRows) {
+		err := tx.QueryRowContext(ctx, `SELECT delete_requested_at FROM terminal_sessions WHERE id = ?`, i.SessionID).Scan(&at)
+		gone := errors.Is(err, sql.ErrNoRows)
+		if err != nil && !gone {
+			return err
+		}
+		if i.Checkin && !gone && at.String == i.Stamp {
+			return nil
+		}
+		if _, err := DropWatchmanCloseIntent(ctx, tx, i.SessionID); err != nil || i.Checkin {
+			return err
+		}
+		if gone {
 			return closed(tx)
 		}
-		if err != nil || at.String != i.Stamp {
-			return err
+		if at.String != i.Stamp {
+			return nil
 		}
 		err = i.liftMark(ctx, tx)
 		lifted = err == nil

@@ -100,6 +100,16 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 	by := closeBy{wb: b.WorkbenchID, goal: b.GoalTargetID, unattended: b.Unattended,
 		still:   func(ctx context.Context) error { return stillCloses(ctx, d, b, a.SessionID) },
 		covered: func(ctx context.Context, tx *sql.Tx) error { return closeScope(ctx)(tx, b, a.SessionID) }}
+	if b.Unattended { // so the owner's Take back lifts the mark (db.LiftUncoveredCloses)
+		by.onMark = func(tx *sql.Tx, stamp string, stopped bool) error {
+			return d.SetWatchmanCloseIntent(tx, db.WatchmanCloseIntent{WorkbenchID: b.WorkbenchID, SessionID: a.SessionID,
+				Stamp: stamp, Stopped: stopped, Checkin: true})
+		}
+		by.with = func(tx *sql.Tx) error {
+			_, err := db.DropWatchmanCloseIntent(ctx, tx, a.SessionID)
+			return err
+		}
+	}
 	res, stopped, err := closeSession(ctx, d, deps, by, a.SessionID)
 	switch {
 	case err == nil:

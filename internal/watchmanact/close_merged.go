@@ -91,7 +91,8 @@ func (t *Twin) CloseMerged(ctx context.Context) (closed int, err error) {
 // app's launch requeue deleted first gets its "Closed" line, once
 // (db.SettleWatchmanClose says who wins). It calls no model, so it runs while
 // background AI is paused too: a session never waits hidden for that. Only the
-// twin loop calls it, so no close of this process is under way.
+// twin loop calls it, so no close of the twin is under way; a check-in's, in a
+// process of its own, may be, and is left alone while its mark stands.
 func (t *Twin) SettleCloses(ctx context.Context) {
 	intents, err := t.d.DB.WatchmanCloseIntents(ctx)
 	if err != nil {
