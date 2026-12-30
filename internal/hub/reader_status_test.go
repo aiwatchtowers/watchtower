@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"watchtower/internal/hub/hubtest"
@@ -15,8 +17,11 @@ import (
 	"watchtower/internal/hub/secure"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/hub/state"
+	"watchtower/internal/hub/switcher"
 	"watchtower/internal/hub/transport"
+	"watchtower/internal/hub/transport/cloudkit"
 	"watchtower/internal/hub/transport/relay/relayv1"
+	"watchtower/internal/policy/policytest"
 )
 
 // Losing and regaining reader status through the runtime (relay client
@@ -301,20 +306,44 @@ func TestAReadersSyncFromUnknownToEmptyPublishesTheGrant(t *testing.T) {
 	}
 }
 
-// A hub on iCloud still names its slotted phones readers of its relay data
-// zone (#4056): a phone coming back to the relay waits for that before it asks.
+// A desktop hub whose active transport is iCloud still names its slotted
+// phones readers of its relay data zone (#4056): a phone coming back to the
+// relay waits for that before it asks. The host's own link upkeep does it.
 func TestAHubOnICloudNamesReadersOfItsRelayZone(t *testing.T) {
-	r := newZoneRig(t, "cloudkit")
-	ph := r.phone()
-	rel := readersRelay{r.rel}
-	rel.setReaders()
-	account := &relayv1.AccountState{Phones: []*relayv1.SlotHolder{holder(ph, true)}}
-	h := &hubRuntime{sup: &supervisor{o: Options{Clock: r.clock}}, st: r.st, kr: r.kr, tr: rel}
-	h.acct = &accountReader{read: func(context.Context) (*relayv1.AccountState, error) { return account, nil },
-		vouched: func() bool { return true }, clock: r.clock}
-	h.center = link.NewCenter(link.Config{Store: r.st, Keys: r.kr, Opener: secure.NewOpener(r.kr, r.kr), Clock: r.clock, KeysInZone: h.keysInZone})
-	h.syncReaders(context.Background(), rel, true)
-	if got := rel.Readers(); len(got) != 1 {
-		t.Fatalf("readers %v, want the slotted phone", got)
-	}
+	bubble(t, func(t *testing.T) {
+		policytest.Set(t, nil)
+		r := newDeskRig(t, shortDir(t))
+		setMeta(t, r.dir, state.MetaEnabled, "1", switcher.MetaTransport, string(transport.KindCloudKit))
+		ph := linkPhoneDirectly(t, r.dir)
+		ck := newAcctCK(transport.AccountAvailable)
+		r.ck = ck.Fake
+		fctx, fcancel := context.WithCancel(context.Background())
+		t.Cleanup(fcancel)
+		go ck.forward(fctx)
+		rel := readersRelay{&zoneReadersRelay{Fake: r.fake}}
+		r.fake.SetAccountState(&relayv1.AccountState{Phones: []*relayv1.SlotHolder{holder(ph, true)}})
+		o := r.options()
+		o.Desktop.newCloudKit = func(cloudkit.Config) transport.Transport {
+			r.ckDial.Add(1)
+			return ck
+		}
+		o.newTransport = func(context.Context, identity.Identity, *state.Store, []string) (transport.Transport, error) {
+			return rel, nil
+		}
+		var h *hubRuntime
+		o.started = func(rt *hubRuntime) { h = rt }
+		r.start(o)
+		r.waitStatus("running on iCloud", func(s Status) bool {
+			return s.State == StateRunning && s.Transport == string(transport.KindCloudKit)
+		})
+		synctest.Wait()
+		rel.setReaders()
+		h.kick(h.linkKick)
+		eventually(t, "the slotted phone among the relay zone's readers", func() bool {
+			return slices.Equal(rel.Readers(), []string{ph.RelayDeviceID()})
+		})
+		if !h.sw.IsActive(transport.KindCloudKit) || h.relayT().Kind() != transport.KindRelay {
+			t.Fatal("the hub is not on iCloud beside a relay transport")
+		}
+	})
 }

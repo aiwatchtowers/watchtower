@@ -8,17 +8,30 @@ import WatchtowerSync
 private let readerStatusLogger = Logger(subsystem: "WatchtowerMobile", category: "HubSession")
 
 extension HubSession {
-    /// Opens the hub's transport marker read straight from the relay's data zone, checked as the replica checks its own
-    /// records (the hub's signature, this phone's epoch keys); nil when it does not open or is no marker (logged by
-    /// error type only). The hub writes one there at every switch, while iCloud's data zone keeps the marker of the
-    /// hub's earlier move to the relay for good (#4056).
-    func openRelayMarker(_ record: CloudRecord) -> TransportMarker? {
+    /// Opens the hub's transport marker read straight from the relay's data zone; nil when it does not open or is no
+    /// marker (logged by error type only). The hub writes one there at every switch, while iCloud's data zone keeps the
+    /// marker of the hub's earlier move to the relay for good (#4056).
+    ///
+    /// Checked: the hub's signature, the hub id, and the AEAD under an epoch key this phone holds. Not checked, unlike
+    /// the replica's own records: the (epoch, seq) rollback guard, as this read has no stored row to compare with. The
+    /// relay can therefore replay an older marker the hub signed; toward iCloud it releases the upgrade only when its
+    /// epoch is above the stored iCloud marker's (`runsOnRelay(relayMarker:)`) and not below `keybox`'s.
+    ///
+    /// `keybox` is this phone's keybox of the same read. Sealed in an epoch above the marker's, it was written after the
+    /// hub went back to the relay, whose own marker did not land there yet: the marker is out of date, so nil.
+    func openRelayMarker(_ record: CloudRecord, leftBehind keybox: Data) -> TransportMarker? {
         guard let keyStore, let device = linkedDevice.flatMap({ UUID(uuidString: $0.deviceID) }) else { return nil }
         do {
-            let frame = try EnvelopeReplicaOpener(hubID: hubID, deviceID: device, keys: keyStore)
-                .open(wireName: record.recordName, envelope: record.payload)
+            let opener = EnvelopeReplicaOpener(hubID: hubID, deviceID: device, keys: keyStore)
+            let frame = try opener.open(wireName: record.recordName, envelope: record.payload)
             guard frame.kind == TransportMarker.kind, frame.id == TransportMarker.recordName else { return nil }
-            return try TransportMarker.decode(frame.payload)
+            let marker = try TransportMarker.decode(frame.payload)
+            let written = try opener.verify(wireName: Keybox.recordName(deviceID: device.uuidString), envelope: keybox)
+            guard written.epoch <= marker.epoch else {
+                readerStatusLogger.notice("relay transport marker is older than the keybox there; it does not count")
+                return nil
+            }
+            return marker
         } catch {
             readerStatusLogger.warning("relay transport marker does not open: \(String(describing: type(of: error)), privacy: .public)")
             return nil

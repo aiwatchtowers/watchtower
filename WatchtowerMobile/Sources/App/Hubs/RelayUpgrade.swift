@@ -588,7 +588,7 @@ final class RelayUpgrader {
         case .merged: return true
         case .notStored: return false
         case .noKeys:
-            let relayMarker = marker.flatMap(session.openRelayMarker)
+            let relayMarker = marker.flatMap { session.openRelayMarker($0, leftBehind: sealed) }
             let onRelay = host.followerLink(hubID: hubID)?.hubOnRelayAt != nil || session.runsOnRelay(relayMarker: relayMarker)
             if onRelay {
                 Self.logger.notice("relay upgrade: the keybox there has no keys for this phone and the hub reads as on the relay; waiting")
@@ -773,6 +773,18 @@ final class RelayUpgrader {
         case notYet
     }
 
+    /// The hub's sealed transport marker among `records`. No name (the keychain locked) is no marker: the keybox does not
+    /// open then either, and the next pass reads again.
+    private static func markerRecord(in records: [CloudRecord], _ secure: SecureTransport) -> CloudRecord? {
+        do {
+            let name = try secure.wireName(plain: TransportMarker.recordName, zone: .data)
+            return records.last { $0.recordName == name }
+        } catch {
+            logger.warning("relay upgrade: no name for the transport marker: \(String(describing: type(of: error)), privacy: .public)")
+            return nil
+        }
+    }
+
     /// One read of the Mac's data zone on the relay: `FORBIDDEN` is "not a reader yet" (as R5); any other failure
     /// is retried at the next pass too.
     private static func readData(
@@ -784,11 +796,12 @@ final class RelayUpgrader {
             guard let device, let id = UUID(uuidString: device) else { return .read(nil, marker: nil) }
             let name = Keybox.recordName(deviceID: id.uuidString)
             let records = try await relay.changes(in: .data, since: nil).changed
-            // No name while the keychain is locked: the keybox does not open then either, and the next pass reads again.
-            let markerName = try? secure.wireName(plain: TransportMarker.recordName, zone: .data)
-            return .read(
-                records.last { $0.recordName == name }?.payload,
-                marker: records.last { $0.recordName == markerName })
+            // `pull(only:)` also returns when a resync of the zone stalled or waits: the buffer may then hold a marker the
+            // hub has replaced since, so the marker counts only once the zone was read to its end.
+            let whole = await relay.dataLoadComplete()
+            if !whole { logger.notice("relay upgrade: the Mac's data zone was not read to its end; its marker does not count") }
+            let marker = whole ? markerRecord(in: records, secure) : nil
+            return .read(records.last { $0.recordName == name }?.payload, marker: marker)
         } catch HostedRelayError.server(code: .forbidden, _) {
             logger.notice("relay upgrade: not a reader of the Mac's data zone yet")
             return .notYet

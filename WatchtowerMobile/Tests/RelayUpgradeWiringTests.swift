@@ -1,8 +1,10 @@
 import CloudKit
 import CryptoKit
 import Foundation
+import os
 import WatchtowerE2ETesting
 import WatchtowerHostedRelay
+import WatchtowerRelayProto
 @testable import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
@@ -307,18 +309,95 @@ final class RelayUpgradeWiringTests: XCTestCase {
     }
 
     /// A marker toward iCloud older than the stored one toward the relay releases nothing: the hub went back to the
-    /// relay since, so the keyless keybox still holds the step.
+    /// relay since, so the keyless keybox still holds the step. A later marker releases it, so the older one was compared.
     func testAnOlderMarkerTowardICloudDoesNotReleaseTheStep() async throws {
-        let (bed, session) = try await upgradeBed()
-        try await bed.writeMarker(target: .relay, epoch: 1)
+        let (bed, session) = try await comparisonBed(stored: 3)
+        try await assertHeld(bed, session, by: try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay))
+        try await assertAsks(bed, after: try await bed.writeMarker(target: .cloudKit, epoch: 4, on: .relay))
+    }
+
+    /// The same epoch on both sides is one switch, and the stored marker says it went to the relay.
+    func testAMarkerOfTheSameEpochDoesNotReleaseTheStep() async throws {
+        let (bed, session) = try await comparisonBed(stored: 2)
+        try await assertHeld(bed, session, by: try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay))
+        try await assertAsks(bed, after: try await bed.writeMarker(target: .cloudKit, epoch: 3, on: .relay))
+    }
+
+    /// A stored marker that names no epoch cannot be compared: the hold stays.
+    func testAStoredMarkerWithNoEpochKeepsTheStep() async throws {
+        let (bed, session) = try await comparisonBed(stored: nil)
+        try await assertHeld(bed, session, by: try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay))
+    }
+
+    /// A marker the hub did not sign releases nothing; the hub's own one in its place does.
+    func testAMarkerSignedByAnotherKeyDoesNotReleaseTheStep() async throws {
+        let (bed, session) = try await lapsedBed()
+        try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay, signer: Curve25519.Signing.PrivateKey())
+        let outcome = await session.upgradeToRelay()
+        XCTAssertEqual(outcome, .underWay(.awaitingReader))
+
+        try await assertAsks(bed, after: try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay))
+    }
+
+    /// The hub seals the marker it leaves on the relay in the epoch before the switch, and the phone drops that epoch
+    /// 7 days after the switch's own. The older marker on iCloud, sealed no later, stops opening with it, so nothing
+    /// says the hub is on the relay and the step asks.
+    func testAPhoneThatDroppedTheEpochOfBothMarkersAsks() async throws {
+        let (bed, session) = try await lapsedBed()
+        let left = try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay, sealedIn: 1)
+        try dropFirstEpoch(bed)
+        XCTAssertThrowsError(try TestE2E.opener(store: bed.keys).open(wireName: left.recordName, envelope: left.payload))
+
+        let outcome = await session.upgradeToRelay()
+
+        XCTAssertEqual(outcome, .underWay(.requested))
+    }
+
+    /// The limit of #4056's fix: the relay's marker is in a dropped epoch while iCloud's still opens (the hub wrote it
+    /// late, in a later epoch). The old hold stands until the relay's marker opens or the wait ends.
+    func testARelayMarkerInADroppedEpochKeepsTheHoldWhileICloudsOpens() async throws {
+        let (bed, session) = try await lapsedBed()
+        try await bed.writeMarker(target: .relay, epoch: 1, on: .cloudKit, sealedIn: 2)
         try await fetch(bed, session)
-        XCTAssertTrue(session.runsOnRelay())
-        try await allowReader(bed, keybox: (1, false))
-        try await bed.writeMarker(target: .cloudKit, epoch: 0, on: .relay)
+        try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay, sealedIn: 1)
+        try dropFirstEpoch(bed)
+        XCTAssertTrue(session.runsOnRelay(), "iCloud's marker still opens")
 
         let outcome = await session.upgradeToRelay()
 
         XCTAssertEqual(outcome, .underWay(.awaitingReader))
+        let none = try await switchRequests(bed, session)
+        XCTAssertTrue(none.isEmpty)
+        try await assertAsks(bed, after: try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay, sealedIn: 2))
+    }
+
+    /// The hub moved to iCloud in epoch 2 and back to the relay in epoch 3, but its relay marker of that return did not
+    /// land yet, and this phone has read neither move on iCloud. The keybox of epoch 3 there says the marker is stale.
+    func testAMarkerOlderThanTheKeyboxBesideItDoesNotReleaseTheStep() async throws {
+        let (bed, session) = try await lapsedBed(keyboxEpoch: 3)
+        try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay)
+        let outcome = await session.upgradeToRelay()
+        XCTAssertEqual(outcome, .underWay(.awaitingReader))
+
+        try await assertAsks(bed, after: try await bed.writeMarker(target: .cloudKit, epoch: 4, on: .relay))
+    }
+
+    /// The relay refuses a middle page of the zone's resync: the pull ends without an error, the marker read before it
+    /// buffered. The hub may have replaced it in the pages not read, so it releases nothing.
+    func testAMarkerOfAReadThatStalledDoesNotReleaseTheStep() async throws {
+        let stall = StallingHTTP()
+        let (bed, session) = try await lapsedBed(relayHTTP: stall.wrap)
+        let marker = try await bed.writeMarker(target: .cloudKit, epoch: 2, on: .relay)
+        try await bed.publishBriefings(["after-the-marker"], on: .relay)
+        bed.fake.limits.changesPageBytes = 1
+        stall.stallAfterPage(with: marker.recordName)
+
+        let outcome = await session.upgradeToRelay()
+
+        XCTAssertTrue(stall.didStall, "the resync was refused past the marker's page")
+        XCTAssertEqual(outcome, .underWay(.awaitingReader))
+        let none = try await switchRequests(bed, session)
+        XCTAssertTrue(none.isEmpty)
     }
 
     // MARK: - The checks
@@ -1252,8 +1331,11 @@ final class RelayUpgradeWiringTests: XCTestCase {
     /// A phone back on iCloud after its subscription lapsed, as #4056 found it: it followed the hub from the relay (its
     /// ephemeral keys erased), iCloud's data zone still holds the marker of the hub's earlier move to the relay, and
     /// the relay's holds a keybox sealed to the erased offer that the phone, away before the lapse, never read.
-    private func lapsedBed() async throws -> (Bed, HubSession) {
-        let bed = try await Bed.make(self, on: .relay)
+    private func lapsedBed(
+        keyboxEpoch: UInt32 = 1, relayHTTP: ((any RelayHTTP) -> any RelayHTTP)? = nil
+    ) async throws -> (Bed, HubSession) {
+        let bed = try await Bed.make(
+            self, on: .relay, relayHTTP: relayHTTP, relaySockets: relayHTTP == nil ? nil : { _ in NoSocketDialer() })
         let first = try await bed.orderedSession()
         let offer = try XCTUnwrap(try bed.keys.hubLink(hubID)?.offeredKX?.publicKey)
         try await bed.writeMarker(target: .relay, epoch: 1, on: .cloudKit)
@@ -1267,8 +1349,53 @@ final class RelayUpgradeWiringTests: XCTestCase {
         XCTAssertTrue(session.runsOnRelay(), "the old marker on iCloud says relay")
         // Published last here so that this phone's relay store never read it: one it read is compacted there, is not
         // found again, and holds nothing.
-        try await bed.publishRelayKeybox(epoch: 1, sealedTo: offer)
+        try await bed.publishRelayKeybox(epoch: keyboxEpoch, sealedTo: offer)
         return (bed, session)
+    }
+
+    /// A phone on iCloud whose stored marker there says relay in epoch `stored`, a keyless keybox of epoch 1 on the
+    /// relay: only the comparison with the relay's own marker decides.
+    private func comparisonBed(stored: UInt32?) async throws -> (Bed, HubSession) {
+        let (bed, session) = try await upgradeBed()
+        // The phone holds epoch 4: a stored marker above its newest epoch would mark the row (`hubOnRelayAt`), which
+        // holds the step without any comparison.
+        _ = try bed.keys.updateHubLink(hubID) { try $0.adding(TestPhone.keyboxKeys(epoch: 4)) }
+        try await bed.writeMarker(target: .relay, epoch: stored)
+        try await fetch(bed, session)
+        XCTAssertTrue(session.runsOnRelay())
+        XCTAssertNil(try bed.row()?.link.hubOnRelayAt, "the stored marker alone says relay")
+        try await allowReader(bed, keybox: (1, false))
+        return (bed, session)
+    }
+
+    /// Epoch 1 superseded more than 7 days ago, dropped at this key write.
+    private func dropFirstEpoch(_ bed: Bed) throws {
+        let old = Date().addingTimeInterval(-HubLinkKeys.previousEpochGrace - 60)
+        let kept = try bed.keys.updateHubLink(hubID) { link in
+            var link = link
+            for index in link.epochs.indices where link.epochs[index].epoch == 1 { link.epochs[index].supersededAt = old }
+            return link
+        }
+        XCTAssertEqual(kept?.epochs.map(\.epoch), [2], "the switch's epoch alone is left")
+    }
+
+    /// Use Relay waits, though `marker` on the relay names iCloud and opens on this phone.
+    private func assertHeld(
+        _ bed: Bed, _ session: HubSession, by marker: CloudRecord, line: UInt = #line
+    ) async throws {
+        let opened = try TestE2E.opener(store: bed.keys).open(wireName: marker.recordName, envelope: marker.payload)
+        XCTAssertEqual(try TransportMarker.decode(opened.payload).target, .cloudKit, line: line)
+        let outcome = await session.upgradeToRelay()
+        XCTAssertEqual(outcome, .underWay(.awaitingReader), line: line)
+        let none = try await switchRequests(bed, session)
+        XCTAssertTrue(none.isEmpty, line: line)
+    }
+
+    /// The next pass, with `marker` on the relay now, asks for the switch.
+    private func assertAsks(_ bed: Bed, after marker: CloudRecord, line: UInt = #line) async throws {
+        bed.clock.advance(31)
+        await bed.root.resumeRelayUpgrades()
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.step, .requested, "\(marker.recordName) releases", line: line)
     }
 
     /// An upgrade that asked for the switch (the phone a reader).
@@ -1414,6 +1541,67 @@ final class RelayUpgradeWiringTests: XCTestCase {
 
 /// The queue step's failure in a test.
 private struct QueueFault: Error {}
+
+/// Once armed, answers the next read of a data zone from its cursor with `TOKEN_EXPIRED` (the zone's resync starts), and
+/// once more past the resync's page that holds the named record: the resync stalls there.
+private final class StallingHTTP: @unchecked Sendable {
+    private enum Step { case idle, armed(String), resyncing(String), refusing, stalled }
+
+    private let step = OSAllocatedUnfairLock(initialState: Step.idle)
+
+    var didStall: Bool { step.withLock { if case .stalled = $0 { true } else { false } } }
+
+    func stallAfterPage(with record: String) { step.withLock { $0 = .armed(record) } }
+
+    func wrap(_ inner: any RelayHTTP) -> any RelayHTTP { Wrapped(inner: inner, stall: self) }
+
+    private static func readsDataZone(_ body: Data) -> Bool {
+        guard let request = try? Relay_V1_Request(serializedBytes: body), case .changes(let changes)? = request.op else { return false }
+        return changes.zone.hasPrefix("data/") && changes.sinceSeq > 0
+    }
+
+    private func refuses() -> Bool {
+        step.withLock { step in
+            switch step {
+            case .armed(let record): step = .resyncing(record)
+            case .refusing: step = .stalled
+            case .idle, .resyncing, .stalled: return false
+            }
+            return true
+        }
+    }
+
+    private func served(_ body: Data) {
+        guard let response = try? Relay_V1_Response(serializedBytes: body), case .changes(let page)? = response.result else { return }
+        step.withLock { step in
+            if case .resyncing(let record) = step, page.changed.contains(where: { $0.name == record }) { step = .refusing }
+        }
+    }
+
+    private struct Wrapped: RelayHTTP {
+        let inner: any RelayHTTP
+        let stall: StallingHTTP
+
+        func post(_ url: URL, body: Data, headers: [String: String]) async throws -> (status: Int, body: Data) {
+            if readsDataZone(body), stall.refuses() {
+                var response = Relay_V1_Response()
+                response.error.code = .tokenExpired
+                return (410, try response.serializedData())
+            }
+            let answer = try await inner.post(url, body: body, headers: headers)
+            stall.served(answer.body)
+            return answer
+        }
+
+        func put(_ url: URL, file: URL, headers: [String: String]) async throws -> Int {
+            try await inner.put(url, file: file, headers: headers)
+        }
+
+        func get(_ url: URL, to file: URL, maxBytes: Int64, headers: [String: String]) async throws -> Int {
+            try await inner.get(url, to: file, maxBytes: maxBytes, headers: headers)
+        }
+    }
+}
 
 /// An engine whose zone poll never returns, whatever cancels it, until `release()`; everything else answers at once.
 private final class HungZonePollEngine: SyncEngineDriving, @unchecked Sendable {

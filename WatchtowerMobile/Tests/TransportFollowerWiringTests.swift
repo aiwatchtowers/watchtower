@@ -1026,20 +1026,30 @@ final class Bed {
         return record.recordName
     }
 
-    /// The marker of a switch to `target` in `epoch`, in the data zone of `route`.
-    func writeMarker(target: TransportKind, epoch: UInt32, on route: TransportKind = .cloudKit) async throws {
-        let body: [String: Any] = [
+    /// The marker of a switch to `target` in `epoch` (nil: a marker that names none), in the data zone of `route`,
+    /// sealed in `sealedIn` and signed by `signer`; the sealed record.
+    @discardableResult
+    func writeMarker(
+        target: TransportKind,
+        epoch: UInt32?,
+        on route: TransportKind = .cloudKit,
+        sealedIn: UInt32 = 1,
+        signer: Curve25519.Signing.PrivateKey = TestE2E.hubSigningKey
+    ) async throws -> CloudRecord {
+        var body: [String: Any] = [
             "id": UUID().uuidString, "kind": "transport_switched", "hub_id": hubID, "target": target.rawValue,
-            "epoch": epoch, "by": TestE2E.deviceID.uuidString, "at": Self.switchedAt.timeIntervalSince1970
+            "by": TestE2E.deviceID.uuidString, "at": Self.switchedAt.timeIntervalSince1970
         ]
+        body["epoch"] = epoch
         let plain = CloudRecord(
             recordName: TransportMarker.recordName, zone: .data, kind: TransportMarker.kind, modifiedAt: Date(),
             payload: try JSONSerialization.data(withJSONObject: body))
-        let sealed = try TestE2E.sealedDataRecord(plain, seq: TestPhone.nextSeqBlock())
+        let sealed = try TestE2E.sealedDataRecord(plain, epoch: sealedIn, seq: TestPhone.nextSeqBlock(), signer: signer)
         switch route {
         case .cloudKit: try await cloud.inner.save([sealed])
         case .relay: try await macSaveSealed(sealed, zone: "data/\(mac.deviceID)")
         }
+        return sealed
     }
 
     /// This phone's keybox of `epoch` in the Mac's relay data zone, with its keys, sealed to the phone's `offer` as a

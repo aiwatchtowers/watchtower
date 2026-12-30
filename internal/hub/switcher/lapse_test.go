@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/hub/hubtest"
 	"watchtower/internal/hub/identity"
+	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/switcher"
 	"watchtower/internal/hub/transport"
@@ -366,9 +367,39 @@ func TestAPhoneThatPaysAgainBringsTheHubBackToTheRelay(t *testing.T) {
 		if !ok || *m.Target != wire.TransportCloudKit || *m.Epoch != w.epoch() {
 			t.Fatalf("the relay's marker after the lapse is %+v %v, want CloudKit in epoch %d", m, ok, w.epoch())
 		}
+		if e := w.relayMarkerSealedIn(); e != w.epoch()-1 {
+			t.Fatalf("the late marker is sealed in epoch %d, want %d, the one before the switch", e, w.epoch()-1)
+		}
 		w.onRelay(a)
 		w.ask(a, wire.TransportRelay)
 		w.settle(a)
 		w.wantActive(transport.KindRelay)
 	})
+}
+
+// relayMarkerSealedIn is the epoch the relay's transport marker is sealed in,
+// read from its envelope's header (the payload names the switch's epoch).
+func (w *world) relayMarkerSealedIn() uint32 {
+	w.t.Helper()
+	metaKey, err := w.keys.MetaKey()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	name := secure.RecordName(metaKey, secure.ZoneData, wire.MarkerKind, "marker")
+	b, err := w.relay.Changes(w.ctx, dataZone, 0)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for _, rec := range b.Changed {
+		if rec.Name != name {
+			continue
+		}
+		h, err := secure.ParseHeader(rec.Envelope)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		return h.Epoch
+	}
+	w.t.Fatal("no transport marker on the relay")
+	return 0
 }
