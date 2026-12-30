@@ -232,18 +232,13 @@ final class ModuleStateStoreTests: XCTestCase {
         XCTAssertNoThrow(try unknown.inspect().find(button: "Turn on"))
     }
 
-    /// Workbench's Try would only lead to its own tab, so there the tab's button stays.
-    func testWorkbenchTabKeepsItsOwnButton() async throws {
+    /// Workbench's tab has its own explanation (`WorkbenchFirstFolderTests`);
+    /// its row elsewhere has Try as every other.
+    func testWorkbenchRowOffersTry() async throws {
         let (store, _, _) = try await ready()
-        var context = EmptyStateContext()
-        context.modules = store
-        var pressed = 0
-        let tab = TabEmptyState(.workbench, context: context, onTabAction: { pressed += 1 }, extra: { EmptyView() })
-        try tab.inspect().find(button: "Add a folder").tap()
-        XCTAssertEqual(pressed, 1)
-        XCTAssertThrowsError(try tab.inspect().find(button: "Try"))
         let row = ModuleNotSetUpView(row: ModuleTable.row(.workbench), store: store, size: .compact)
         XCTAssertNoThrow(try row.inspect().find(button: "Try"))
+        XCTAssertNoThrow(try row.inspect().find(button: "Remove"))
     }
 
     /// The daemon made the first memory while the app was closed: the first

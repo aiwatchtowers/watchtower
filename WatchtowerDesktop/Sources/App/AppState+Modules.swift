@@ -75,6 +75,7 @@ extension AppState {
             if row.id == .watchman {
                 Task { await turnOnWatchman() }
             } else {
+                workbenchesViewModel?.showFirstWorkbenchExplanation()
                 selectedDestination = .workbench
             }
         }

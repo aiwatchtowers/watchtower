@@ -3,8 +3,8 @@ import WatchtowerCore
 
 /// A module that is not set up, the same everywhere: what it does, Try and
 /// Remove (quiet start spec §2.1). `compact` is a row on Home and in the
-/// Inbox, `full` the module's tab. It owns Remove whole, its dialog and its
-/// reason included, so a screen only places it.
+/// Inbox, `full` the module's tab. Remove, its dialog and its reason are
+/// inside, so a screen only places it.
 struct ModuleNotSetUpView: View {
     enum Size { case compact, full }
 
@@ -13,10 +13,6 @@ struct ModuleNotSetUpView: View {
     let size: Size
     /// Shown above the name in the full size.
     var icon: String?
-    /// The tab's own button, in place of Try where Try would only lead to
-    /// this tab's explanation (Workbench).
-    var ownAction: (label: String, run: () -> Void)?
-    @State private var question: ModuleRemovalQuestion?
 
     static let closedLine = SidebarHiddenReason.policy.text
 
@@ -26,9 +22,6 @@ struct ModuleNotSetUpView: View {
             case .compact: compact
             case .full: full
             }
-        }
-        .moduleRemovalDialog($question) { question, withDependents in
-            Task { _ = await store.remove(row.id, withDependents: withDependents, asked: question.asked) }
         }
     }
 
@@ -82,18 +75,29 @@ struct ModuleNotSetUpView: View {
                 tryButton.buttonStyle(.kitSecondary).disabled(isBusy)
             }
         }
+        ModuleRemoveButton(row: row, store: store)
+    }
+
+    private var tryButton: some View {
+        Button("Try") { Task { await store.runTry(row.id) } }
+    }
+}
+
+/// Remove whole, its dialog included; the reason it did not land is in
+/// `store.errors`, shown by the view around it.
+struct ModuleRemoveButton: View {
+    let row: ModuleRow
+    let store: ModuleStateStore
+    @State private var question: ModuleRemovalQuestion?
+
+    var body: some View {
         Button("Remove") {
             Task { question = await Self.askOrRemove(row, store: store) }
         }
         .buttonStyle(.kitQuiet)
-        .disabled(isBusy)
-    }
-
-    @ViewBuilder private var tryButton: some View {
-        if let ownAction, store.tryModule(row.id) == .explain {
-            Button(ownAction.label, action: ownAction.run)
-        } else {
-            Button("Try") { Task { await store.runTry(row.id) } }
+        .disabled(store.busy.contains(row.id))
+        .moduleRemovalDialog($question) { question, withDependents in
+            Task { _ = await store.remove(row.id, withDependents: withDependents, asked: question.asked) }
         }
     }
 

@@ -70,6 +70,11 @@ Numbers 26–29, 33–49 and 52–69 are not used; Task 9 was given 70 and up.
 73. **A kept event's row moves to account 0** by an `UPDATE` of its `account_id`, before the account's other rows are deleted. In the Google purge it is a chunked step after the events' own delete, so only kept events still have a row in `calendar_events`. The step matches rows still under the account and with no row under 0 yet, so every chunk moves new rows, a resumed purge goes on, and its count form ends at 0. `DeleteGoogleAccount` runs one statement in its transaction. The always-on host's journal logs the move as a delete of the old key and an upsert of the new one.
 74. **The daemon's own mention backfill** (`onSlackBackfillDone`) leaves out each Slack account whose `history_backfill` row stopped before `T`: `done_at` of a `done` row, `updated_at` of an `off` one. An account with no row goes by the common rule. The accounts to leave out are an argument of `BackfillMentions`; the CLI passes none, so a run by hand covers every account. When `T` or the rows cannot be read, the step returns the error, no stamp is written, and the next Step tries again. With every account left out the step counts as done.
 
+Task 13 was given 90 and up.
+
+90. **The entries of Task 13 are two, not five.** With no workbench, Home has no workbench block and no menu has an item for adding one; the tab, Home's Try and Watchman only open the Workbench tab. What could open the panel was the empty state's button and the folder button over the list. So `WorkbenchEntry` is `openFolder` and `chooseFolderButton`, and `Views/Home` is not touched.
+91. **The Workbench tab has its own view, `FirstWorkbenchView`**, not `TabEmptyState`: it follows the list of workbenches, not the module's state, which never goes back after the last workbench is deleted. `ModuleRemoveButton`, taken out of `ModuleNotSetUpView`, is shared by both.
+
 ## Review Focus
 
 - **An item is snoozed, the rules change, then the snooze ends:** it follows the rules of now, not of then (T2 `TestSnoozeEnds_FollowsCurrentRules`).
