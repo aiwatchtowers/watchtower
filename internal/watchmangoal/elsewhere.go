@@ -38,8 +38,11 @@ func Elsewhere(ctx context.Context, q db.Querier, goalTargetID int64) ([]Elsewhe
 // the owner. The start turn waits for every group with no card yet as well
 // (db.WatchmanGroupHolds, which create_targets asks).
 func GroupUnsettled(ctx context.Context, q db.Querier, goalTargetID int64) (groupID int64, unsettled bool, err error) {
-	groupID, err = db.WatchmanGroupHolds(ctx, q, goalTargetID, false)
-	return groupID, groupID != 0, err //nolint:wrapcheck // names the goal
+	g, err := db.WatchmanGroupHolds(ctx, q, goalTargetID, false)
+	if err != nil || g == nil {
+		return 0, false, err //nolint:wrapcheck // names the goal
+	}
+	return g.ID, true, nil
 }
 
 func (s snapshot) elsewhere(ctx context.Context, p *Progress) (err error) {

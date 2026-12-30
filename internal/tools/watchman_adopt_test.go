@@ -119,6 +119,11 @@ func (fx *adoptFx) held(group int64) string {
 	return fmt.Sprintf("The tasks exist under #%d. Move that group first.", group)
 }
 
+// waits is held while the group's card has no answer.
+func (fx *adoptFx) waits(group int64) string {
+	return fmt.Sprintf("The tasks exist under #%d. The move of that group waits for the owner's answer; add no tasks until then.", group)
+}
+
 // TestWatchmanBoard_AdoptsACleanGroup: Watchman puts a group its goal's
 // sessions work on under the goal, at once only when the group is clean and
 // the turn is the start turn or the owner's; else on a card that says what it
@@ -316,8 +321,8 @@ func TestWatchmanBoard_NoNewTasksWhileAGroupIsElsewhere(t *testing.T) {
 	t.Run("a pending card, then the owner's no", func(t *testing.T) {
 		fx := newAdoptFx(t)
 		id, _ := fx.card(t, fx.checkin(), fx.group)
-		fx.refused(t, fx.startTurn(), "create_targets", create(), fx.held(fx.group))
-		fx.refused(t, fx.checkin(), "create_targets", create(), fx.held(fx.group))
+		fx.refused(t, fx.startTurn(), "create_targets", create(), fx.waits(fx.group))
+		fx.refused(t, fx.checkin(), "create_targets", create(), fx.waits(fx.group))
 		fx.decline(t, id)
 		fx.applied(t, fx.checkin(), "create_targets", create())
 		fx.refused(t, fx.startTurn(), "update_target", fx.move(fx.group), "the owner keeps group")
@@ -334,7 +339,7 @@ func TestWatchmanBoard_NoNewTasksWhileAGroupIsElsewhere(t *testing.T) {
 		fx.applied(t, fx.checkin(), "create_targets", create())
 		fx.refused(t, fx.startTurn(), "create_targets", create(), fx.held(fx.group))
 		fx.card(t, fx.startTurn(), fx.group)
-		fx.refused(t, fx.startTurn(), "create_targets", create(), fx.held(fx.group))
+		fx.refused(t, fx.startTurn(), "create_targets", create(), fx.waits(fx.group))
 	})
 	t.Run("the owner's turn", func(t *testing.T) {
 		fx := newAdoptFx(t)
@@ -349,7 +354,7 @@ func TestWatchmanBoard_NoNewTasksWhileAGroupIsElsewhere(t *testing.T) {
 		db.SeedTestWorkbenchTarget(t, fx.d, fx.a, under, "Own two")
 		_, reason := fx.card(t, fx.startTurn(), fx.group)
 		assert.Contains(t, reason, "The goal already has 2 tasks of its own; the group has 3. Check for doubles before you approve.")
-		fx.refused(t, fx.checkin(), "create_targets", create(), fx.held(fx.group))
+		fx.refused(t, fx.checkin(), "create_targets", create(), fx.waits(fx.group))
 	})
 	t.Run("another surface", func(t *testing.T) {
 		fx := newAdoptFx(t)
@@ -372,13 +377,9 @@ func TestWatchmanBoard_AdoptionReadFails(t *testing.T) {
 	assert.ErrorIs(t, checkAdoptsNow(ctx, fx.d, b, move), context.Canceled)
 	raw, err := json.Marshal(move)
 	require.NoError(t, err)
-	filed := int64(0)
-	move.filedParent = &filed
+	move.filed = &filedGroup{}
 	assert.ErrorIs(t, groupStands(ctx, fx.d, b, move), context.Canceled)
-	b.TurnRunning, filed = nil, fx.aTarget
-	_, err = adoptionMayClose(ctx, fx.d, b, move)
-	assert.ErrorIs(t, err, context.Canceled)
-	_, err = closedByAdoption(ctx, fx.d, b, &db.WatchmanGroup{ID: fx.group, ParentID: fx.aTarget})
+	_, _, err = tryAdoption(ctx, fx.d, b, fx.group)
 	assert.ErrorIs(t, err, context.Canceled)
 	require.NoError(t, fx.d.WithTx(func(tx *sql.Tx) error {
 		_, err := settleAdoptionCards(ctx, fx.d, tx, b, move)

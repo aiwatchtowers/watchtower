@@ -51,7 +51,7 @@ func targetIDs(groups []ElsewhereTarget) (ids []int64) {
 func moveRow(t *testing.T, d *db.DB, goal, group int64, status string) {
 	t.Helper()
 	exec(t, d, `INSERT INTO agent_actions (tool, args_json, context_type, context_id, status) VALUES ('update_target', ?, 'watchman_goal', ?, ?)`,
-		fmt.Sprintf(`{"target_id":%d,"parent_id":%d}`, group, goal), fmt.Sprint(goal), status)
+		fmt.Sprintf(`{"target_id":%d,"parent_id":%d,"group_parent_id":0}`, group, goal), fmt.Sprint(goal), status)
 }
 
 // elsewhereFx is an empty goal whose session is bound to two of a top-level
@@ -249,6 +249,34 @@ func TestElsewhere_ACardHoldsOutsideTheNamed(t *testing.T) {
 	require.NotContains(t, targetIDs(named(t, d, goal)), group)
 	assert.Equal(t, group, holds(t, d, goal), "the fourth")
 	exec(t, d, `UPDATE agent_actions SET status = 'rejected'`)
+	assert.Zero(t, holds(t, d, goal))
+}
+
+// A card for a group that is not the bound task's any more holds the new tasks
+// while the work is inside it, and changes nothing in what the goal names.
+func TestElsewhere_ACardHoldsItsGroupAfterASplit(t *testing.T) {
+	d, wb, goal, s, group, tasks := elsewhereFx(t)
+	exec(t, d, `DELETE FROM terminal_session_targets`)
+	bind(t, d, s, tasks[0])
+	moveRow(t, d, goal, group, "pending")
+	part := newTarget(t, d, wb, tasks[0])
+	bind(t, d, s, part)
+	require.Equal(t, []int64{tasks[0]}, targetIDs(named(t, d, goal)))
+	assert.Equal(t, group, holds(t, d, goal))
+	exec(t, d, `UPDATE targets SET status = 'dismissed' WHERE id = ?`, tasks[0])
+	assert.Zero(t, holds(t, d, goal), "no work is left inside")
+	exec(t, d, `UPDATE targets SET status = 'todo' WHERE id = ?`, tasks[0])
+	exec(t, d, `UPDATE targets SET parent_id = ? WHERE id = ?`, goal, group)
+	assert.Zero(t, holds(t, d, goal), "it is under the goal")
+}
+
+// An edit that names the goal as the parent, with no group_parent_id, is no
+// move of a group.
+func TestElsewhere_AnOrdinaryEditHoldsNothing(t *testing.T) {
+	d, wb, goal, _, group, tasks := elsewhereFx(t)
+	newSession(t, d, wb, "codex", tasks[2]) // not clean
+	exec(t, d, `INSERT INTO agent_actions (tool, args_json, context_type, context_id) VALUES ('update_target', ?, 'watchman_goal', ?)`,
+		fmt.Sprintf(`{"target_id":%d,"parent_id":%d,"text":"Renamed"}`, group, goal), fmt.Sprint(goal))
 	assert.Zero(t, holds(t, d, goal))
 }
 
