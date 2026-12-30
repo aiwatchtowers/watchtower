@@ -23,13 +23,20 @@ final class InboxSetupCenter {
 
     /// Every assignment of the tab ends the mark, also one of the same tab:
     /// a second press on a notification sends the open Inbox to its message.
+    /// A refused save the owner was told of ends with it; one that came while
+    /// they were elsewhere waits for the Inbox to open by itself.
     func destinationSet() {
-        if openedByItself { openedByItself = false }
+        guard openedByItself else { return }
+        openedByItself = false
+        model?.forgetRefusal()
     }
 
-    /// Right after a save the model knows better than the feed does.
+    /// Right after a save the model knows better than the feed does. After a
+    /// refused one the setup is not new any more, here or in the feed, and
+    /// stays all the same: the usual Inbox would look like a save.
     func showsSetup(_ feed: Feed?) -> Bool {
-        openedByItself && feed?.setup?.isNew == true && model?.isDone != true
+        guard openedByItself else { return false }
+        return model?.wasRefused == true || (feed?.setup?.isNew == true && model?.isDone != true)
     }
 
     /// Another database's model. The one before ends at once, but for the
@@ -94,8 +101,10 @@ extension AppState {
     }
 
     /// The Inbox by itself: the setup while there is none yet. The mark comes
-    /// after the tab, whose assignment clears it.
+    /// after the tab, whose assignment clears it. Pressed again it leaves the
+    /// screen as it is.
     func openInboxByItself() {
+        guard selectedDestination != .inbox || !inboxSetup.openedByItself else { return }
         selectedDestination = .inbox
         inboxSetup.openedByItself = true
     }

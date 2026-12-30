@@ -16,6 +16,7 @@ final class InboxSetupViewTests: XCTestCase {
     private typealias Sample = InboxSetupSample
 
     private static let cleared: Int64 = 1_763_290_000
+    private static let changed = "The rules changed meanwhile. Look again."
     private static let suite = "InboxSetupViewTests"
     private var pool: DatabasePool!
     private var path = ""
@@ -96,6 +97,90 @@ final class InboxSetupViewTests: XCTestCase {
         XCTAssertThrowsError(try sut.inspect().find(text: InboxSetupLine.notSetUp))
         XCTAssertEqual(sample.model.words, Sample.words)
         XCTAssertEqual(sample.store.row, .kept(InboxSetupKept(words: Sample.words, important: [], notReally: [])))
+    }
+
+    /// The refused list is gone and other rules are in force: the usual Inbox
+    /// here would look like a save.
+    func testARefusedSaveKeepsTheSetupOnTheScreen() async throws {
+        for state in ["new", "rules"] {
+            let (app, vm, sample) = try await opened(on: .check)
+            sample.changeElsewhere(rules: [Sample.tickets.saved("k1"), Sample.release.saved("k2")])
+            let saved = await sample.model.looksRight()
+            XCTAssertFalse(saved)
+            vm.receiveTowerFeed(try feed(state)) // before the feed heard, and after
+            let shown = { app.inboxSetup.showsSetup(vm.towerFeed) }
+            XCTAssertTrue(shown(), state)
+            let sut = tab(vm, sample.model, showsSetup: shown())
+            XCTAssertTrue(try texts(sut).contains(Self.changed), state)
+
+            try sut.inspect().find(button: "Remove").tap()
+            XCTAssertEqual(sample.model.rules.count, 1)
+            XCTAssertTrue(shown(), "Remove")
+            sample.model.editWords()
+            XCTAssertTrue(shown(), "Edit My Words")
+            _ = sample.model.backFromWords()
+            sample.tower.saveError = nil
+            let after = await sample.model.looksRight()
+            XCTAssertTrue(after)
+            XCTAssertFalse(shown(), "the save worked")
+        }
+    }
+
+    func testARefusedSkipKeepsTheSetupOnTheScreen() async throws {
+        for (rules, screen) in [([Sample.tickets.saved("k1")], InboxSetupViewModel.Screen.check), ([], .words)] {
+            let (app, vm, sample) = try await opened(on: .words)
+            sample.changeElsewhere(rules: rules)
+            let skipped = await sample.model.skip()
+            XCTAssertFalse(skipped)
+            vm.receiveTowerFeed(try feed(sample.model.state))
+            XCTAssertTrue(app.inboxSetup.showsSetup(vm.towerFeed))
+            XCTAssertEqual(sample.model.screen, screen)
+            XCTAssertTrue(try texts(tab(vm, sample.model, showsSetup: true)).contains(Self.changed))
+            sample.tower.saveError = nil
+            let after = screen == .check ? await sample.model.looksRight() : await sample.model.skip()
+            XCTAssertTrue(after)
+            XCTAssertFalse(app.inboxSetup.showsSetup(vm.towerFeed))
+        }
+    }
+
+    func testARefusedSaveIsToldAfterAFailedRead() async throws {
+        let (app, vm, sample) = try await opened(on: .check)
+        sample.changeElsewhere(rules: [Sample.tickets.saved("k1")])
+        sample.tower.getError = TowerWriteError(Sample.down)
+        await sample.model.looksRight()
+        vm.receiveTowerFeed(try feed("rules"))
+        XCTAssertEqual(sample.model.screen, .unreadable(Sample.down))
+        XCTAssertTrue(app.inboxSetup.showsSetup(vm.towerFeed))
+        sample.tower.getError = nil
+        try tab(vm, sample.model, showsSetup: true).inspect().find(button: "Try Again").tap()
+        try await wait { sample.model.screen == .check }
+        XCTAssertTrue(app.inboxSetup.showsSetup(vm.towerFeed))
+        XCTAssertTrue(try texts(tab(vm, sample.model, showsSetup: true)).contains(Self.changed))
+    }
+
+    /// Leaving the tab ends a refusal that was seen; one that came while the
+    /// owner was away waits for them.
+    func testLeavingTheTabEndsOnlyARefusalThatWasSeen() async throws {
+        let (app, vm, sample) = try await opened(on: .check)
+        sample.changeElsewhere(rules: [Sample.tickets.saved("k1")])
+        await sample.model.looksRight()
+        app.pickedDestination = .inbox
+        XCTAssertTrue(app.inboxSetup.showsSetup(vm.towerFeed), "Inbox pressed again is not leaving")
+        app.selectedDestination = .targets
+        XCTAssertFalse(app.inboxSetup.showsSetup(vm.towerFeed))
+        app.pickedDestination = .inbox
+        XCTAssertFalse(app.inboxSetup.showsSetup(vm.towerFeed), "the usual Inbox")
+
+        let (away, strip, late) = try await opened(on: .check)
+        late.changeElsewhere(rules: [Sample.tickets.saved("k1")])
+        away.selectedDestination = .targets
+        await late.model.looksRight()
+        strip.receiveTowerFeed(try feed("rules"))
+        away.selectedDestination = .inbox
+        XCTAssertFalse(away.inboxSetup.showsSetup(strip.towerFeed), "opened on something: the usual Inbox")
+        away.pickedDestination = .inbox
+        XCTAssertTrue(away.inboxSetup.showsSetup(strip.towerFeed))
+        XCTAssertTrue(try texts(tab(strip, late.model, showsSetup: true)).contains(Self.changed))
     }
 
     func testNotSetUpLineOnlyWhileNew() async throws {
@@ -319,6 +404,17 @@ final class InboxSetupViewTests: XCTestCase {
         await vm.follow(try FeedCaseTransport.serving(feed, pool: pool))
         XCTAssertNotNil(vm.towerFeed)
         return vm
+    }
+
+    /// The Inbox opened by itself, its setup on `screen`.
+    private func opened(on screen: Sample.Screen) async throws -> (AppState, ActionStripViewModel, Sample) {
+        let app = AppState.isolated()
+        let sample = try await Sample.on(screen)
+        app.inboxSetup.attach(sample.model)
+        app.openInboxByItself()
+        let vm = try await strip(feed("new"))
+        XCTAssertTrue(app.inboxSetup.showsSetup(vm.towerFeed))
+        return (app, vm, sample)
     }
 
     private func tab(_ vm: ActionStripViewModel, _ setup: InboxSetupViewModel, showsSetup: Bool = false) -> ActionStripActionsView {

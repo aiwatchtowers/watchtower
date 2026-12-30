@@ -63,6 +63,9 @@ final class InboxSetupViewModel {
     private(set) var draftError: String?
     private(set) var saveError: String?
     private(set) var changedLine: String?
+    /// A save was refused, since the setup is another one by now, and none has
+    /// worked after it. Outlives `changedLine`, which goes with the next press.
+    private(set) var wasRefused = false
     private(set) var unsavedLine: String?
     private(set) var isSaving = false
     /// `stop()` was called: the words go nowhere from here on.
@@ -469,6 +472,7 @@ final class InboxSetupViewModel {
         guard !isStopped else { return true }
         appliedRead = reads // an answer asked for before the save is old
         state = newState
+        wasRefused = false
         savedWords = sent
         if newState == "rules" { savedRules = rules }
         draftError = nil
@@ -484,12 +488,18 @@ final class InboxSetupViewModel {
     /// The rules changed since the list was made: the current ones, or the
     /// words when there are none. An old list never stands for the current.
     private func showChanged() async {
+        wasRefused = true // before the read, which may say that the setup is done
         let failure = await read()
         guard !isStopped else { return }
         draftError = nil
         land()
         if let failure { screen = .unreadable(failure) }
         changedLine = "The rules changed meanwhile. Look again."
+    }
+
+    /// The owner has left the screen that told them.
+    func forgetRefusal() {
+        if wasRefused { wasRefused = false }
     }
 
     // MARK: - The kept row

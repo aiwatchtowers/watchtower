@@ -131,11 +131,18 @@ struct InboxSetupSample {
             await model.looksRight()
         case .checkWordsChanged: model.receive(words: "less of #release")
         case .checkChanged, .wordsChanged:
-            tower.saveError = TowerWriteError("The rules changed meanwhile.", code: .changed)
-            if screen == .checkChanged { tower.setup.rules = [Self.tickets.saved("k1")] }
+            changeElsewhere(rules: screen == .checkChanged ? [Self.tickets.saved("k1")] : [])
             await model.looksRight()
         default: break
         }
+    }
+
+    /// Set up in another window since: the next save is refused.
+    func changeElsewhere(rules: [InboxRule]) {
+        tower.setup.state = rules.isEmpty ? "skipped" : "rules"
+        tower.setup.rules = rules
+        tower.setup.revision += 1
+        tower.saveError = TowerWriteError("The rules changed meanwhile. Look again.", code: .changed)
     }
 
     private struct NeverSettled: Error {}
@@ -200,7 +207,7 @@ struct InboxSetupSample {
     }
 }
 
-private extension InboxRule {
+extension InboxRule {
     func saved(_ key: String) -> Self {
         var rule = self
         rule.key = key
