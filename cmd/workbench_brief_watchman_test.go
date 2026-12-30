@@ -197,8 +197,8 @@ func TestBriefWatchmanLine_UnreadDefaultBranchIsLogged(t *testing.T) {
 
 	out, errOut := runBriefHook(t, pid, "")
 	require.Contains(t, out, mergeClaimLine("feature/acme"))
-	require.Contains(t, errOut, "brief: merge claim: default branch: ")
-	require.NotContains(t, errOut, "canary")
+	require.Contains(t, errOut, fmt.Sprintf("watchtower: workbench %d brief: merge claim: default branch: other\n", pid))
+	require.NotContains(t, errOut, "bad config") // git's own words for it
 }
 
 // The claim names the branch the merge goes to: a parent's branch in another
