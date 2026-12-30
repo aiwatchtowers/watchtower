@@ -36,8 +36,10 @@ import (
 
 // ClientHookNames are the client-side hook names of githooks(5) — every
 // hook git runs in a working repository; the server-side ones (pre-receive,
-// update, proc-receive, post-receive, post-update) are left out. Pinned
-// against the installed git's `git help hooks` by
+// update, proc-receive, post-receive, post-update, receive-report) are left
+// out. With no previous hook, a pass-through receive-report would even break
+// pushes: its empty stdout replaces the status report sent to the client.
+// Pinned against the installed git's `git help hooks` by
 // TestClientHookNames_CoverInstalledGit.
 var ClientHookNames = []string{
 	"applypatch-msg", "pre-applypatch", "post-applypatch",
