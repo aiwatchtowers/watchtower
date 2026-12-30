@@ -212,6 +212,7 @@ final class HelpChatTests: XCTestCase {
         help.composer.draft = "How"
         await help.draftStarted()
         let id = try XCTUnwrap(help.landingDraftID)
+        await help.engineCallsSettled()
         stop(app)
         _ = engine.remove(id)
         engine.now = Date().addingTimeInterval(60)
@@ -305,6 +306,9 @@ final class HelpChatTests: XCTestCase {
         await help.draftStarted()
         let helps = try XCTUnwrap(help.landingDraftID)
         XCTAssertNotEqual(mine, helps)
+        // Both drafts are saved, with when they were created.
+        await work.engineCallsSettled()
+        await help.engineCallsSettled()
 
         for (role, stale) in [(ChatViewModel.Role.help, helps), (.work, mine)] {
             let before = engine.discarded
@@ -508,6 +512,18 @@ final class HelpChatTests: XCTestCase {
         XCTAssertEqual(engine.chatIDs.count, 1, "sent by hand, it goes to that chat")
         XCTAssertNil(help.landingDraftID)
         XCTAssertEqual(help.composer.draft, "")
+    }
+
+    /// Quitting before that draft is left: the next launch discards it, as any new chat's draft.
+    func testARefusedFirstQuestionsChatGoesAtTheNextLaunch() async throws {
+        engine.refusesTurns = true
+        await ask()
+        let id = try XCTUnwrap(help.landingDraftID)
+        await help.engineCallsSettled()
+        stop(app)
+        app = try await launch()
+        await help.flushDiscards()
+        XCTAssertTrue(engine.discarded.contains(id))
     }
 
     // MARK: - The panel

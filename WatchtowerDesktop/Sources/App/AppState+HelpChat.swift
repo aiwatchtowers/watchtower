@@ -104,9 +104,9 @@ extension AppState {
         defaults.removeObject(forKey: key)
         guard let id else { return }
         Task {
-            let chat = try? await databaseManager.dbPool.read { try ChatConversationQueries.fetchByID($0, id: id) }
+            let chat = try? await databaseManager.dbPool.read { try SavedChat.read($0, id: id) }
             guard let chat, helpChat.lastID == id else { return }
-            defaults.set(["id": Int(id), "createdAt": chat.createdAt] as [String: Any], forKey: key)
+            defaults.set(chat.defaultsValue, forKey: key)
         }
     }
 
@@ -114,16 +114,15 @@ extension AppState {
     private func readHelpChatNote() async {
         guard !helpChat.knowsLast, let databaseManager else { return }
         let key = Self.lastHelpChatKey(databaseManager)
-        let note = chatEnvironment.defaults.dictionary(forKey: key)
-        guard let id = (note?["id"] as? Int).map(Int64.init), let notedAt = note?["createdAt"] as? Double else {
+        guard let note = SavedChat(defaultsValue: chatEnvironment.defaults.object(forKey: key)) else {
             helpChat.knowsLast = true
             return
         }
         do {
-            let chat = try await databaseManager.dbPool.read { try ChatConversationQueries.fetchByID($0, id: id) }
+            let isCurrent = try await databaseManager.dbPool.read { try note.isCurrent($0) }
             guard !helpChat.knowsLast else { return }
             helpChat.knowsLast = true
-            if chat?.createdAt == notedAt { helpChat.lastID = id } else { chatEnvironment.defaults.removeObject(forKey: key) }
+            if isCurrent { helpChat.lastID = note.id } else { chatEnvironment.defaults.removeObject(forKey: key) }
         } catch {
             // Nobody knows: this question starts a new chat.
         }
@@ -265,14 +264,9 @@ extension AppState {
     /// leaves it first (`enterHelpPopup`): the popup is outside projects.
     private func resumeLastChatIfUnopened() {
         guard let chatViewModel else { return }
-        let defaults = chatEnvironment.defaults
-        let workspace = databaseManager?.dbPool.path ?? ""
-        let sameWorkspace = defaults.string(forKey: "chat.lastWorkspace") == workspace
-        let lastID = defaults.integer(forKey: "chat.lastConversationID")
-        let viewedAt = defaults.double(forKey: "chat.lastViewedAt")
+        let last = LastChatNote(defaults: chatEnvironment.defaults, workspace: databaseManager?.dbPool.path ?? "")
         chatViewModel.enterHelpPopup(
-            rememberedConversationID: sameWorkspace && lastID != 0 ? Int64(lastID) : nil,
-            lastViewedAt: sameWorkspace && viewedAt != 0 ? Date(timeIntervalSince1970: viewedAt) : nil,
+            rememberedConversationID: last.id, rememberedCreatedAt: last.createdAt, lastViewedAt: last.viewedAt,
             now: chatEnvironment.now())
     }
 

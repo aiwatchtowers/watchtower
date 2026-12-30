@@ -523,8 +523,11 @@ final class ChatViewModelShellTests: XCTestCase {
     }
 
     /// Entering the tab resumes a chat the list shows as answering, whatever the time; else the landing.
-    func testEnterTabResumesAnAnsweringChat() {
+    func testEnterTabResumesAnAnsweringChat() throws {
         let old = Date().addingTimeInterval(-10 * 3600)
+        try pool.write { db in
+            for id in [Int64(3), 4] { try TestDatabase.insertMainChat(db, id: id, createdAt: old.timeIntervalSince1970 - 60) }
+        }
         vm.list.store.apply(.snapshot(ChatList(conversations: [
             ChatList.Conversation(id: 3, title: "Running", updatedAt: old, state: .answering),
             ChatList.Conversation(id: 4, title: "Idle", updatedAt: old, state: .read)
@@ -702,6 +705,10 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
             default: nil
             }
         }
+        // The rows of the chats the engine's `.new` answers with.
+        try pool.write { db in
+            for id in [Int64(9), 10] { try TestDatabase.insertMainChat(db, id: id, createdAt: Self.madeAt) }
+        }
         suite = "ChatViewModelKeptBehaviourTests.\(UUID().uuidString)"
         vm = ChatViewModel(client: client, dbPool: pool, provider: .claude, defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
     }
@@ -711,6 +718,8 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
         UserDefaults().removePersistentDomain(forName: suite)
         TestDatabase.cleanup(path: path)
     }
+
+    private static let madeAt = Date().timeIntervalSince1970 - 3600
 
     private static let isDiscard: @Sendable (ChatOperation) -> Bool = { op in
         if case .manage(_, .discard, _, _) = op { return true }
@@ -816,6 +825,7 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
     func testAnAbandonedDraftIsDiscardedAtTheNextStart() async throws {
         vm.showLanding()
         await vm.draftStarted()
+        await vm.engineCallsSettled()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let next = ChatViewModel(client: client, dbPool: pool, provider: .claude, defaults: defaults)
         next.start()
@@ -833,7 +843,7 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
         client.disconnected = true
         vm.select(conversationID: 4)
         await vm.engineCallsSettled()
-        XCTAssertEqual(vm.draftsToDiscard, [9], "kept while the engine has not answered")
+        XCTAssertEqual(vm.draftsToDiscard.map(\.id), [9], "kept while the engine has not answered")
         XCTAssertEqual(discards(), [9], "tried once")
 
         client.disconnected = false
@@ -852,13 +862,14 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         vm.showLanding()
         await vm.draftStarted()
+        await vm.engineCallsSettled()
         XCTAssertEqual(vm.landingDraftID, 9, "stored: the app now crashes")
 
         client.disconnected = true
         let next = ChatViewModel(client: client, dbPool: pool, provider: .claude, defaults: defaults)
         next.start()
         await next.engineCallsSettled()
-        XCTAssertEqual(next.draftsToDiscard, [9], "not connected yet: kept")
+        XCTAssertEqual(next.draftsToDiscard.map(\.id), [9], "not connected yet: kept")
         client.disconnected = false
         client.report(.connected)
         await client.sent(2, matching: Self.isDiscard)
@@ -866,6 +877,161 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
         XCTAssertEqual(discards(), [9, 9], "tried at the start, sent again on the connect")
         XCTAssertTrue(next.draftsToDiscard.isEmpty, "answered: off the list")
         next.conversation.stop()
+    }
+
+    // MARK: Start fresh (#1478): a new database at the same path, its ids from 1 again
+
+    /// Quits, puts a new database at the same path (the old one is set aside, as `db start-fresh` does) with an empty
+    /// chat under `id`, and starts the app again.
+    private func startFresh(chat id: Int64?) throws -> ChatViewModel {
+        vm.conversation.stop()
+        try pool.close()
+        for suffix in ["", "-wal", "-shm"] where FileManager.default.fileExists(atPath: path + suffix) {
+            try FileManager.default.moveItem(atPath: path + suffix, toPath: path + suffix + ".unreadable-1")
+        }
+        pool = try DatabasePool(path: path)
+        try pool.write { db in
+            try db.execute(sql: TestDatabase.schema)
+            if let id { try TestDatabase.insertMainChat(db, id: id, createdAt: Date().timeIntervalSince1970) }
+        }
+        return try relaunch()
+    }
+
+    private func relaunch() throws -> ChatViewModel {
+        vm.conversation.stop()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        vm = ChatViewModel(client: client, dbPool: pool, provider: .claude, defaults: defaults)
+        vm.start()
+        return vm
+    }
+
+    private func makeLandingDraft() async {
+        vm.showLanding()
+        await vm.draftStarted()
+        await vm.engineCallsSettled()
+        XCTAssertEqual(vm.landingDraftID, 9)
+    }
+
+    func testStartFreshDiscardsNoChatForTheOldLandingDraft() async throws {
+        await makeLandingDraft()
+        let next = try startFresh(chat: 9)
+        await next.engineCallsSettled()
+        XCTAssertEqual(discards(), [], "chat 9 is another chat now")
+        XCTAssertTrue(next.draftsToDiscard.isEmpty)
+        let later = try relaunch()
+        await later.engineCallsSettled()
+        XCTAssertEqual(discards(), [], "nor at a later start")
+    }
+
+    func testStartFreshDiscardsNoChatForAnOldPendingDiscard() async throws {
+        await makeLandingDraft()
+        client.disconnected = true
+        vm.select(conversationID: 4)
+        await vm.engineCallsSettled()
+        XCTAssertEqual(discards(), [9], "not delivered: kept for later")
+        client.disconnected = false
+        let next = try startFresh(chat: 9)
+        await next.engineCallsSettled()
+        XCTAssertEqual(discards(), [9], "only the one before Start fresh")
+        XCTAssertTrue(next.draftsToDiscard.isEmpty)
+    }
+
+    /// A database restored from an older copy has no chat of that id yet; one made later is not the noted one.
+    func testADraftTheDatabaseDoesNotHaveIsForgotten() async throws {
+        await makeLandingDraft()
+        let next = try startFresh(chat: nil)
+        await next.engineCallsSettled()
+        XCTAssertEqual(discards(), [])
+        XCTAssertTrue(next.draftsToDiscard.isEmpty)
+    }
+
+    /// Ids saved by an earlier version have no creation time: nobody knows which chat they name, so none is deleted.
+    func testIdsSavedByAnEarlierVersionDiscardNothing() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(9, forKey: "chat.landingDraft.engine.\(pool.path)")
+        defaults.set([10], forKey: "chat.landingDraftsToDiscard.engine.\(pool.path)")
+        let next = try relaunch()
+        await next.engineCallsSettled()
+        await next.flushDiscards()
+        XCTAssertEqual(discards(), [])
+        XCTAssertNil(defaults.object(forKey: "chat.landingDraft.engine.\(pool.path)"))
+        XCTAssertNil(defaults.object(forKey: "chat.landingDraftsToDiscard.engine.\(pool.path)"))
+    }
+
+    /// While the database cannot tell, nothing is deleted and the discard waits.
+    func testAnUnreadableDatabaseKeepsTheDiscardForLater() async throws {
+        await makeLandingDraft()
+        try await pool.write { try $0.execute(sql: "ALTER TABLE chat_conversations RENAME TO chats_away") }
+        vm.select(conversationID: 4)
+        await vm.engineCallsSettled()
+        XCTAssertEqual(discards(), [])
+        XCTAssertEqual(vm.draftsToDiscard.map(\.id), [9])
+        try await pool.write { try $0.execute(sql: "ALTER TABLE chats_away RENAME TO chat_conversations") }
+        await vm.flushDiscards()
+        XCTAssertEqual(discards(), [9])
+        XCTAssertTrue(vm.draftsToDiscard.isEmpty)
+    }
+
+    /// The landing left at once, before the draft's creation time was read: still discarded.
+    func testADraftLeftAtOnceIsDiscarded() async throws {
+        vm.showLanding()
+        await vm.draftStarted()
+        vm.select(conversationID: 4)
+        await vm.engineCallsSettled()
+        XCTAssertEqual(discards(), [9])
+        XCTAssertTrue(vm.draftsToDiscard.isEmpty)
+    }
+
+    /// Its creation time could not be read when it was made: read again when the landing leaves it.
+    func testADraftThatCouldNotBeReadIsDiscardedOnceLeft() async throws {
+        try await pool.write { try $0.execute(sql: "ALTER TABLE chat_conversations RENAME TO chats_away") }
+        await makeLandingDraft()
+        try await pool.write { try $0.execute(sql: "ALTER TABLE chats_away RENAME TO chat_conversations") }
+        vm.select(conversationID: 4)
+        await vm.engineCallsSettled()
+        XCTAssertEqual(discards(), [9])
+    }
+
+    /// A sent draft is saved nowhere: the next start discards nothing.
+    func testASentDraftIsNotSaved() async throws {
+        vm.showLanding()
+        vm.composer.draft = "Hi"
+        await vm.draftStarted()
+        await vm.sendDraft()
+        await vm.engineCallsSettled()
+        let next = try relaunch()
+        await next.engineCallsSettled()
+        XCTAssertEqual(discards(), [])
+    }
+
+    func testStartFreshDoesNotOpenTheLastChatsNumber() async throws {
+        let viewedAt = Date().addingTimeInterval(-60)
+        let list = ChatListUpdate.snapshot(ChatList(conversations: [
+            ChatList.Conversation(id: 9, title: "Plan", updatedAt: Date(), state: .read)
+        ]))
+        vm.list.store.apply(list)
+        vm.enterTab(rememberedConversationID: 9, lastViewedAt: viewedAt, now: Date())
+        XCTAssertEqual(vm.conversationID, 9, "the same database: the last chat goes on")
+
+        let next = try startFresh(chat: 9)
+        next.list.store.apply(list)
+        next.enterTab(rememberedConversationID: 9, lastViewedAt: viewedAt, now: Date())
+        XCTAssertTrue(next.isOnLanding, "chat 9 was made after the last look at the old one")
+        XCTAssertNil(next.conversationID)
+    }
+
+    /// An older database put back at the path: its chat of that number was made before the last view too, so only the
+    /// saved creation time tells the two apart.
+    func testAnOlderDatabaseBackAtThePathDoesNotOpenTheLastChatsNumber() async throws {
+        vm.list.store.apply(.snapshot(ChatList(conversations: [
+            ChatList.Conversation(id: 9, title: "Plan", updatedAt: Date(), state: .read)
+        ])))
+        vm.enterTab(rememberedConversationID: 9, rememberedCreatedAt: Self.madeAt + 60, lastViewedAt: Date(), now: Date())
+        XCTAssertTrue(vm.isOnLanding)
+        vm.enterTab(rememberedConversationID: 9, rememberedCreatedAt: Self.madeAt, lastViewedAt: Date(), now: Date())
+        XCTAssertEqual(vm.conversationID, 9)
+        let shown = await vm.shownChat()
+        XCTAssertEqual(shown, SavedChat(id: 9, createdAt: Self.madeAt), "remembered with its creation time")
     }
 
     /// I4c: a search hit opens its chat and brings its message into view, loading earlier pages until it is there.

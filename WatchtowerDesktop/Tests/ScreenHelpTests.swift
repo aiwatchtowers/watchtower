@@ -356,9 +356,9 @@ final class ScreenHelpTests: XCTestCase {
     func testNoToolOpensTheGuideAndMakesNoChatCall() async throws {
         // New chats an earlier run left behind: a starting model discards them.
         let stale = [(ChatViewModel.Role.work, 7), (.help, 8)].map {
-            (key: ChatViewModel.savedKey("landingDraft.engine", role: $0.0, manager.dbPool), id: $0.1)
+            (key: ChatViewModel.savedKey("landingDraft.engine", role: $0.0, manager.dbPool), chat: SavedChat(id: $0.1, createdAt: 1))
         }
-        for draft in stale { defaults.set(draft.id, forKey: draft.key) }
+        for draft in stale { defaults.set(draft.chat.defaultsValue, forKey: draft.key) }
         try await openWithoutATool()
         try card().find(button: "How do I split a target into steps?").tap()
         await until("the guide opens") { !self.opened.isEmpty }
@@ -368,7 +368,7 @@ final class ScreenHelpTests: XCTestCase {
         XCTAssertNil(app.chatPanel)
         XCTAssertFalse(app.isScreenHelpShown)
         XCTAssertEqual(tool.asked, ["claude"], "the preferred provider's tool")
-        XCTAssertEqual(stale.map { defaults.integer(forKey: $0.key) }, [7, 8], "left for the first real use")
+        XCTAssertEqual(stale.map { SavedChat(defaultsValue: defaults.object(forKey: $0.key))?.id }, [7, 8], "left for the first real use")
     }
 
     /// The models are there by the press when the tool is; a late answer about a card that is gone makes none.
