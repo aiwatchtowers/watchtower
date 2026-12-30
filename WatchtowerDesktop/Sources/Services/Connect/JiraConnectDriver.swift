@@ -92,7 +92,7 @@ final class JiraConnectDriver: ConnectServiceDriving {
         steps: any JiraConnectSteps,
         policy: @escaping @MainActor () -> ManagedPolicy,
         companySlug: @escaping @MainActor () -> String?,
-        daemon: any DaemonRestarting = LiveDaemonRestarter(),
+        daemon: any DaemonRestarting,
         daemonPolicy: @escaping @MainActor () -> DaemonRestartPolicy = { .restart }
     ) {
         self.model = model

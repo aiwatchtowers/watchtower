@@ -181,6 +181,50 @@ func SetSessionTargetTx(tx *sql.Tx, sessionID int64, targetID sql.NullInt64) err
 	return upsertStatusLink(tx, sessionID, targetID.Int64, now)
 }
 
+// SessionAdoptableTargetsTx is the ids, in id order, of workbench
+// workbenchID's targets that a hand-over of session sessionID to Watchman
+// moves under the goal's new target: top-level and open, with a status written
+// by this session, and, on them and anywhere below, no goal, no other session
+// bound and no status written by another session (one being deleted does not
+// count). A target moves with its whole subtree, so another session's work in
+// it would land under this goal.
+func SessionAdoptableTargetsTx(tx *sql.Tx, sessionID, workbenchID int64) ([]int64, error) {
+	// taken is every target with a goal or another session's work on it or below it.
+	rows, err := tx.Query(`WITH RECURSIVE taken(id) AS (
+			SELECT target_id FROM watchman_goals
+			UNION
+			SELECT target_id FROM terminal_sessions
+			WHERE target_id IS NOT NULL AND id != ?1 AND `+NotDeletingSQL+`
+			UNION
+			SELECT o.target_id FROM terminal_session_targets o JOIN terminal_sessions s ON s.id = o.session_id
+			WHERE o.session_id != ?1 AND o.status_at IS NOT NULL AND s.`+NotDeletingSQL+`
+			UNION
+			SELECT t.parent_id FROM targets t JOIN taken ON t.id = taken.id WHERE t.parent_id IS NOT NULL
+		)
+		SELECT t.id FROM targets t
+		JOIN terminal_session_targets l ON l.target_id = t.id AND l.session_id = ?1 AND l.status_at IS NOT NULL
+		WHERE t.project_id = ?2 AND t.parent_id IS NULL
+			AND t.status IN ('todo', 'in_progress', 'in_review', 'blocked')
+			AND t.id NOT IN (SELECT id FROM taken)
+		ORDER BY t.id`, sessionID, workbenchID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the own targets of session %d: %w", sessionID, err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading the own targets of session %d: %w", sessionID, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the own targets of session %d: %w", sessionID, err)
+	}
+	return ids, nil
+}
+
 // SessionLinkedTargets is the ids of the targets session sessionID's agent
 // wrote to, in id order.
 func (db *DB) SessionLinkedTargets(sessionID int64) ([]int64, error) {

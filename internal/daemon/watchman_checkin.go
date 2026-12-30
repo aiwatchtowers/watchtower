@@ -47,10 +47,12 @@ type CheckinResult struct {
 // (another run owns the slot now: no write) and a CheckinDone result with
 // its ReplyID (the reply landed: finished). Now is the clock, time.Now when
 // nil; a CheckinDone with a zero ReplyAt finishes at Now, and one with a zero
-// DigestAt takes ReplyAt as its digest time.
+// DigestAt takes ReplyAt as its digest time. Feed writes the lines the goal
+// chats lack (#3907) and returns how many; nil writes none.
 type CheckinDeps struct {
-	Run func(ctx context.Context, c db.WatchmanCheckinClaim) (CheckinResult, error)
-	Now func() time.Time
+	Run  func(ctx context.Context, c db.WatchmanCheckinClaim) (CheckinResult, error)
+	Feed func(ctx context.Context, now time.Time) (int, error)
+	Now  func() time.Time
 }
 
 // SetWatchmanCheckin wires the goal check-in (#3048) over deps; a nil Run
@@ -99,12 +101,19 @@ func (d *Daemon) startWatchmanCheckin(ctx context.Context) (stop func()) {
 // (BGAI-01), named for its own phase.
 func (d *Daemon) watchmanCheckinAllowed() bool { return d.watchmanJudgeAllowed() }
 
-// phaseWatchmanCheckin is one pass under the current routing, only while
-// background AI is allowed (BGAI-01): paused, nothing is claimed and the due
-// times stand, so a resume fires one report per goal.
+// phaseWatchmanCheckin is one pass: the goal chats' lines first, then the
+// reports under the current routing. The reports run only while background AI
+// is allowed (BGAI-01): paused, nothing is claimed and the due times stand,
+// so a resume fires one report per goal. The lines take no model turn, so
+// they are written while it is paused too.
 func (d *Daemon) phaseWatchmanCheckin(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
+	}
+	if d.watchmanCheckin.Feed != nil {
+		if _, err := d.watchmanCheckin.Feed(ctx, d.watchmanCheckin.Now()); err != nil {
+			d.logger.Printf("watchman feed: %v", err)
+		}
 	}
 	if d.routingJob != nil {
 		ctx, _ = d.routingJob(ctx, ctx)

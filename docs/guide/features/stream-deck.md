@@ -23,7 +23,7 @@ A **+N** key turns a full row, and **all** opens every session. Pressing anythin
 
 A press that answers or runs something counts as your click in Watchtower. It works only while the switch in Settings is on, Watchtower is running and your Mac is unlocked. A locked Mac shows an animated logo, black after 30 minutes.
 
-A key in your Mac's Keychain signs each press, so a program without it can't answer for you. It can't stop a harmful program that already runs under your account.
+The plugin signs each press with a key Watchtower keeps in memory and gives only to it, so a program without the key can't answer for you. It can't stop a harmful program that already runs under your account.
 
 The deck answers **Quick** asks: one question with two or three short options (see [Asks](workbench/asks.md)). Other items show **Open on Mac**, some with why.
 
@@ -46,6 +46,8 @@ The plugin doesn't come with the app or its updates. It needs a Stream Deck XL a
 2. Open the file to install it.
 3. Choose the **Watchtower** profile if the deck doesn't show it.
 
+After an update of Watchtower that changes the deck, build and install the plugin again.
+
 The deck acts on your Mac only while Watchtower runs from the **Applications** folder.
 
 ### Turn answering on
@@ -60,7 +62,7 @@ since: 0.36.0
 -->
 
 1. Open **Settings → General**. The **Stream Deck** section appears once the plugin is installed.
-2. Turn on **Answer asks, approve reviews, allow agents' requests and run automations from the Stream Deck**.
+2. Turn on **Answer asks, approve reviews, allow agents' requests and run automations from the Stream Deck**. Its caption reads **Works while Watchtower is running and the Mac is unlocked.**
 
 ### Answer an ask from the deck
 
@@ -74,10 +76,6 @@ since: 0.36.0
 1. Press the review. It opens on your Mac.
 2. Read the document there. The deck can't check that you did.
 3. Press **Approve** on the deck. Your comments and note on the Mac go with it.
-
-### Why Allow and not Always Allow
-
-The first press that needs the Keychain key after the Stream Deck software starts shows **Allow on Mac** and sends nothing. In the macOS dialog, from `security` and naming `com.watchtower.deck`, press **Allow**, then press the key again. **Always Allow** lets any program read the key, so Watchtower makes a new one: the next press that sends shows **Not sent**, the one after it asks again.
 
 ### Allow or deny an agent's request
 <!-- learn
@@ -110,8 +108,8 @@ A running light means it runs, **Waits** that it needs you, **Done** or **Failed
 
 | Key | What it means |
 |---|---|
-| **Allow on Mac** | Nothing was sent. Answer the macOS dialog, then press again. |
 | **Sending** | On its way, up to 8 seconds. |
+| **See Mac** | Look at your Mac. An automation's start form is open there; otherwise the plugin got no key and nothing was sent: see **Settings → General**. |
 | **Sent**, **Approved**, **Allowed** or **Denied** | It is saved, also if it was decided elsewhere. |
 | **Already closed** | It was closed or replaced elsewhere. |
 | **Not sent** | Watchtower refused or did not confirm it. An answer may still be saved. |
@@ -125,9 +123,9 @@ A running light means it runs, **Waits** that it needs you, **Done** or **Failed
 - **No Allow or Deny** for a waiting session. For a computer-use request, or with no card in Workchat, as in Codex: answer in the session's terminal. Any other card: install the plugin again.
 - **Not sent** after a press. Look on the Mac before you press again. Check that Watchtower is up to date and runs from **Applications**, your Mac is unlocked and **Settings → General** shows no error under the switch. A stopped session can't be answered. A settings file reached through a symlink is answered in the session's terminal.
 - **Not sent** after **Approve**. The sentence above the review's buttons on the Mac says why. **a comment is not finished** or **you have an unsent message**: save, send or clear it, or wait for a Fix comment still being drafted. No comment box? Select the passage again (**Section text** or **Read the spec**) and press **Comment**. **a Fix comment could not be saved** or **open the review here**: approve on the Mac.
-- **Allow on Mac** again. The dialog was denied, closed or is still open, or the Stream Deck software restarted. If no dialog appears, turn the switch off and on.
-- **Could not read the key from the Keychain.** Turn the switch off and on again.
-- **Could not save the key in the Keychain.** The switch stays off; try again.
+- **See Mac**, and under the switch **Watchtower did not give the key to a program at …**. If the deck doesn't work, update Watchtower and the plugin. The line stays until Watchtower restarts.
+- A key shows **Allow on Mac** and no window appears. The plugin is older than Watchtower (**Settings → General** shows **The Stream Deck plugin is old. Build and install it again.**): build and install the plugin again.
+- **Not sent** on every key. With **Could not start. Turn this off and on.** under the switch, do that. Without it, after installing the plugin again, update Watchtower: it may be older than the plugin.
 - **No data** on the deck. Check that Watchtower is installed and has been opened.
 - **Sent, but the agent did not get it.** See [A Workbench session or ask is stuck](../troubleshooting/workbench-session-or-ask-stuck.md).
 

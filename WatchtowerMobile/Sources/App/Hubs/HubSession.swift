@@ -463,7 +463,7 @@ final class HubSession {
     @ObservationIgnored private(set) var stopped = false
     /// The phone's key store for this hub (relay client Phase 5): the merge, the offer and the clear go through its
     /// `updateHubLink`. nil without device keys (the session seals nothing).
-    @ObservationIgnored private let keyStore: (any PhoneKeyStore)?
+    @ObservationIgnored let keyStore: (any PhoneKeyStore)?
     /// This link reseals its own sealed bytes across epochs (ask #1066): a relay route, or a link that has moved
     /// routes. An iCloud-only link keeps today's bytes: its static keys exist for every epoch.
     @ObservationIgnored let resealsAcrossEpochs: Bool
@@ -1721,17 +1721,20 @@ final class HubSession {
         try await secure.seal(record)
     }
 
-    /// This session has seen its hub run over Relay (relay client Phase 3 Task 10, R4): a `hub_on_relay` control
-    /// in its mailbox, or the newest transport marker in its data zone (plain kind `transport`, id `marker`) with
-    /// `target: relay`. Rows stored but not opened yet are opened first.
-    func runsOnRelay() -> Bool {
+    /// This session has seen its hub run over Relay (relay client Phase 3 Task 10, R4): a `hub_on_relay` control, or
+    /// the newest transport marker in its data zone (rows not opened yet are opened first) with `target: relay`, unless
+    /// `relayMarker`, read from the relay's own data zone, names iCloud in a later epoch (#4056).
+    func runsOnRelay(relayMarker: TransportMarker? = nil) -> Bool {
         if hubOnRelay.seen { return true }
         indexStoredRows()
         let store = store
         do {
             return try store.reader.read { db in
                 guard let payload = try store.payload(forRecordName: Self.transportMarkerName, from: db) else { return false }
-                return try RelayCoder.makeDecoder().decode(TransportMarkerTarget.self, from: payload).target == TransportKind.relay.rawValue
+                let stored = try RelayCoder.makeDecoder().decode(TransportMarkerTarget.self, from: payload)
+                guard stored.target == TransportKind.relay.rawValue else { return false }
+                guard let relayMarker, relayMarker.target == .cloudKit, let epoch = stored.epoch else { return true }
+                return relayMarker.epoch <= epoch
             }
         } catch {
             Self.logger.warning("transport marker unreadable: \(String(describing: type(of: error)), privacy: .public)")
@@ -1918,9 +1921,10 @@ final class HubSession {
         _ = await queuedPushTask?.value
     }
 
-    /// The one field of the marker the link flow reads.
+    /// The fields of the stored marker `runsOnRelay` reads.
     private struct TransportMarkerTarget: Decodable {
         let target: String?
+        let epoch: UInt32?
     }
 
     /// This phone's keybox as the replica holds it (the epoch keys

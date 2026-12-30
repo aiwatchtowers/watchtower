@@ -1543,10 +1543,9 @@ final class AppState {
         return failure
     }
 
-    /// Ensure the daemon is running against the current CLI binary.
-    /// If an old instance is already running (e.g. from a stale dev rebuild), stop it first,
-    /// then start a fresh one. Paired with the QuitCoordinator daemon stop on app terminate
-    /// so UI quit/launch cycles the daemon lifecycle. On the one start chain.
+    /// Ensure the daemon is running against the current CLI binary. If an old instance is already running (e.g. from a
+    /// stale dev rebuild), stop it first, then start a fresh one. Paired with the QuitCoordinator daemon stop on app
+    /// terminate so UI quit/launch cycles the daemon lifecycle. On the one start chain.
     /// `noSync` starts it with `--no-sync` (before onboarding finishes).
     func ensureDaemonRunning(noSync: Bool = false) {
         let daemon = daemonControl
@@ -1558,14 +1557,15 @@ final class AppState {
                 await daemon.stopDaemonNow()
                 try? await Task.sleep(for: .milliseconds(500))
             }
+            let oldStillRunning = daemon.daemonIsRunning()
             if await daemon.startDetached(noSync: noSync) {
+                await self.waitForStartedDaemon(daemon)
                 self.daemonStartQueue.succeeded()
-            } else if daemon.daemonIsRunning() {
-                // The old daemon is still there (still exiting, or it did not
-                // stop): the new one never came up. Retry restarts it.
+            } else if oldStillRunning, daemon.daemonIsRunning() {
+                // The old daemon is still there (still exiting, or it did not stop): the new one never came up. Retry restarts it.
                 self.daemonStartFailure = Self.daemonOldStillRunningText(manager.errorMessage)
             } else {
-                self.daemonStartFailure = Self.daemonStartFailureText(manager.errorMessage)
+                self.startRefused(daemon)
             }
         }
         ensureDaemonTask = Task { _ = await item.value }

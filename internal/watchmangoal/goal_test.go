@@ -386,7 +386,7 @@ func TestGoalShownTarget(t *testing.T) {
 	leaf := newTarget(t, d, wb, mid)
 	shown := func(target int64) int64 {
 		t.Helper()
-		got, err := ShownGoalTarget(context.Background(), d, target)
+		got, err := ShownGoalTarget(context.Background(), d, 0, target)
 		require.NoError(t, err)
 		return got
 	}
@@ -427,4 +427,43 @@ func TestGoalShownTarget(t *testing.T) {
 	exec(t, d, `UPDATE targets SET parent_id = ? WHERE id = ?`, leaf, top) // a cycle ends the walk
 	exec(t, d, `DELETE FROM watchman_goals WHERE target_id IN (?, ?)`, leaf, mid)
 	assert.Equal(t, top, shown(leaf))
+}
+
+// A handed-over session that moved to a task under its goal still shows that
+// goal and opens its chat; another session on the same task shows the task.
+// testOwnRowKeepsTheGoalAfterAMove in WatchmanGoalPanelTests.swift takes the
+// same steps.
+func TestGoalShownTarget_OwnRowAfterAMove(t *testing.T) {
+	ctx := context.Background()
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	mid := newTarget(t, d, wb, goal)
+	task := newTarget(t, d, wb, mid)
+	mustSet(t, d, goal, 0, "a")
+	mine, other := newSession(t, d, wb, "claude", goal), newSession(t, d, wb, "claude", task)
+	arm(t, d, mine, "desktop")
+	exec(t, d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, task, mine)
+	shown := func(session int64) int64 {
+		t.Helper()
+		got, err := ShownGoalTarget(ctx, d, session, task)
+		require.NoError(t, err)
+		return got
+	}
+
+	assert.Equal(t, goal, shown(mine), "its own row: the goal above")
+	assert.Equal(t, task, shown(other), "not handed over: the own target")
+	_, err := OpenChat(ctx, d, mine, goal)
+	assert.NoError(t, err)
+	_, err = OpenChat(ctx, d, other, goal)
+	assert.ErrorIs(t, err, ErrStale)
+
+	mustSet(t, d, mid, 0, "b")
+	assert.Equal(t, mid, shown(mine), "the nearest goal")
+	exec(t, d, `DELETE FROM watchman_goals WHERE target_id = ?`, mid)
+
+	exec(t, d, `DELETE FROM watchman_arming`)
+	assert.Equal(t, task, shown(mine), "taken back: the own target")
+	exec(t, d, `UPDATE watchman_goals SET reached_at = '2026-12-10T10:00:00Z' WHERE target_id = ?`, goal)
+	assert.Equal(t, goal, shown(mine), "reached: as before")
+	assert.Equal(t, goal, shown(other), "reached: as before")
 }

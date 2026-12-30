@@ -1,16 +1,23 @@
 // The keys of the workbench screen, the picker and the bottom row, each drawn on its own.
 'use strict';
-const test = require('node:test'), assert = require('node:assert/strict'), path = require('node:path');
+const test = require('node:test'), assert = require('node:assert/strict'), path = require('node:path'), fs = require('node:fs');
 const { BIN, matches, wellFormed } = require('./support.js');
 const D = require(path.join(BIN, 'draw.js'));
 
 const AMBER = '#ff8f0a', RUN_LIGHT = 'y="139"';
-const LOOKS = ['ready', 'running', 'waits', 'runAgain', 'sending', 'seeMac', 'done', 'failed', 'notSent', 'off', 'allow'];
+const LOOKS = ['ready', 'running', 'waits', 'runAgain', 'sending', 'seeMac', 'done', 'failed', 'notSent', 'off'];
 const lines = (image) => [...image.matchAll(/<text x="([\d.]+)"[^>]*font-size="([\d.]+)" text-anchor="(\w+)"[^>]*>([^<]*)<\/text>/g)]
   .map(([, x, size, anchor, s]) => ({ x: +x, size: +size, anchor, s: s.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&amp;', '&') }));
 const said = (image) => lines(image).map((l) => l.s).join(' ');
 const auto = (look, where = null, t = 0, label = 'Nightly check') => D.auto({ label, where, look }, t);
 const sheet = (images) => images.map((image) => ({ image }));
+
+test('no key says Allow on Mac', () => {
+  const drawn = [...LOOKS.map((look) => auto(look)), ...['approve', 'open', 'sending', 'sent', 'closed', 'failed', 'seeMac'].map(D.state)].map(said);
+  assert.ok(drawn.includes('See Mac'));
+  for (const words of drawn) assert.doesNotMatch(words, /Allow on/);
+  for (const file of fs.readdirSync(BIN).filter((f) => f.endsWith('.js'))) assert.doesNotMatch(fs.readFileSync(path.join(BIN, file), 'utf8'), /Allow on Mac/, file);
+});
 
 test('every look of an automation', () => {
   const images = LOOKS.map((look) => auto(look));
@@ -23,7 +30,6 @@ test('every look of an automation', () => {
   assert.match(words.waits, /^Waits /);
   assert.deepEqual([words.sending, words.done, words.failed, words.notSent], ['Sending', 'Done', 'Failed', 'Not sent']);
   assert.equal(images[LOOKS.indexOf('off')], D.state('off'));
-  assert.equal(images[LOOKS.indexOf('allow')], D.state('allow'));
 });
 
 test('the workbench of an automation', () => {
@@ -147,7 +153,7 @@ test('the pictures of the new keys', () => {
   ]));
   matches('automation-looks.svg', sheet([
     auto('waits', null, 4), auto('ready', null, 4), auto('running', null, 4), auto('ready', 'Personal', 4), auto('ready', 'Mobile app', 4), D.more(3), auto('waits', 'Personal', 4), auto('waits', 'acme', 4, 'Release'),
-    ...['off', 'allow', 'runAgain', 'sending', 'seeMac', 'done', 'failed', 'notSent'].map((look) => auto(look))
+    ...['off', 'runAgain', 'sending', 'seeMac', 'done', 'failed', 'notSent'].map((look) => auto(look))
   ]));
   matches('bottom-row.svg', sheet([
     D.logo(), D.benches(true), D.others(5, 0, false), D.plan('CPU', 34), D.plan('RAM', 64, D.TONE.green.c), D.plan('SSD', 78), D.plan('Claude', 22), D.plan('Codex', 11),

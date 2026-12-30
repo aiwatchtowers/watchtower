@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/watchmangoal"
 )
 
 func progressCLI(t *testing.T, args ...string) (string, error) {
@@ -298,4 +299,70 @@ func TestWatchmanProgress_NowOfCodex(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "second_tool", read(t.Context(), session).Text, "no current id: the ledger's last")
 	assert.Empty(t, stderr.String())
+}
+
+// feedToolResult completes the call id of a Claude transcript.
+func feedToolResult(id string) string {
+	return jsonRec(map[string]any{"type": "user", "uuid": "r-" + id, "timestamp": "2026-10-01T10:00:12Z",
+		"message": map[string]any{"role": "user", "content": []map[string]any{{"type": "tool_result", "tool_use_id": id, "content": "ok"}}}})
+}
+
+// feedTurnEnd is the reply that ends a Claude turn.
+func feedTurnEnd() string {
+	return jsonRec(map[string]any{"type": "assistant", "uuid": "end", "timestamp": "2026-10-01T10:00:20Z",
+		"message": map[string]any{"id": "m-end", "role": "assistant", "stop_reason": "end_turn",
+			"content": []map[string]any{{"type": "text", "text": "done"}}}})
+}
+
+// A working turn always has a now line: the open call, else the last completed
+// one, else "thinking"; an ended turn has none.
+func TestSessionActivity(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	call := feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make lint"})
+	read := sessionActivity(fx.database, t.Output())
+	for name, tc := range map[string]struct {
+		lines []string
+		want  watchmangoal.Activity
+	}{
+		"open call": {[]string{call}, watchmangoal.Activity{Text: "make lint", Tool: "Bash"}},
+		"open call after a completed one": {[]string{call, feedToolResult("toolu_b"),
+			feedToolUse("a3", "toolu_c", "Read", map[string]any{"file_path": "plan.md"})},
+			watchmangoal.Activity{Text: "plan.md", Tool: "Read", Detail: "plan.md"}},
+		"completed call": {[]string{call, feedToolResult("toolu_b")},
+			watchmangoal.Activity{Text: "last: make lint", Tool: "Bash", Last: true}},
+		"no call yet": {nil, watchmangoal.Activity{Text: "thinking", Tool: "thinking"}},
+		"ended turn":  {[]string{call, feedToolResult("toolu_b"), feedTurnEnd()}, watchmangoal.Activity{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx.transcript(t, "conv-1", append([]string{feedUser("u1", "go")}, tc.lines...)...)
+			assert.Equal(t, tc.want, read(t.Context(), fx.session))
+		})
+	}
+}
+
+// What `watchman progress` prints of a task's now once its call completed:
+// the tool's name, never the command; before the first call, "thinking".
+func TestWatchmanProgress_PrintsTheLastAction(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	root, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb)
+	lead, _ := armSession(t, fx.wb, "claude", root, false)
+	_, err := fx.database.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, task)
+	require.NoError(t, err)
+	_, err = fx.database.Exec(`UPDATE terminal_sessions SET target_id = ?, agent_state = 'working' WHERE id = ?`, task, fx.session)
+	require.NoError(t, err)
+	now := func() string {
+		t.Helper()
+		out, err := progressCLI(t, "--workbench", strconv.FormatInt(fx.wb, 10), "--session", strconv.FormatInt(lead, 10), "--json")
+		require.NoError(t, err, out)
+		assert.NotContains(t, out, "make lint")
+		var r watchmanProgressJSON
+		require.NoError(t, json.Unmarshal([]byte(out), &r))
+		require.Len(t, r.Progress.Items, 1)
+		return r.Progress.Items[0].Now
+	}
+	fx.transcript(t, "conv-1", feedUser("u1", "go"))
+	assert.Equal(t, "thinking", now())
+	fx.transcript(t, "conv-1", feedUser("u1", "go"),
+		feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make lint"}), feedToolResult("toolu_b"))
+	assert.Equal(t, "last: Bash", now())
 }

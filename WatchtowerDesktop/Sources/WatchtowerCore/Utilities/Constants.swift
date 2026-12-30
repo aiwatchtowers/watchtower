@@ -452,6 +452,12 @@ package enum Constants {
         return nil
     }
 
+    /// This process is a test run: XCTest's configuration is set, or XCTest
+    /// itself is loaded (swift-testing suites).
+    package nonisolated static var runsUnderXCTest: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil
+    }
+
     /// Resolve the watchtower CLI binary path.
     /// Priority: Application Support store copy → app bundle → resolved PATH.
     /// The store copy is used only while it matches the bundled CLI (the

@@ -257,4 +257,29 @@ final class WatchmanSessionChatTests: XCTestCase {
         await chat.follow()
         XCTAssertFalse(chat.engine.canRetry, "a note after it: the CLI would refuse the rerun")
     }
+
+    /// The hand-over note is Watchman's row from its own key: the read of the notes failed, and it still has no
+    /// message buttons. A reply and a decision note do not become one.
+    func testPlainNoteIsKnownWhileTheNotesAreNotRead() async throws {
+        let chat = try chat()
+        let note = try await pool.write { db -> Int64 in
+            try db.execute(sql: """
+                INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
+                VALUES (1, 'assistant', '**Handed over**', 100, '', 'watchman:handover:1796895600000000000')
+                """)
+            let note = db.lastInsertedRowID
+            try db.execute(sql: """
+                INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
+                VALUES (1, 'assistant', 'Parked: needs you', 101, '', 'watchman:item:7')
+                """)
+            _ = try TestDatabase.insertChatMessage(db, conversationID: 1, role: "assistant", text: "Done",
+                                                   turnID: "t1", createdAt: 102)
+            return note
+        }
+        chat.afterNotesRead = { throw CancellationError() }
+        await chat.follow()
+        XCTAssertEqual(chat.engine.messages.count, 3)
+        XCTAssertTrue(chat.marks.isEmpty, "the notes are not read")
+        XCTAssertEqual(chat.rowMarks, [note: .note])
+    }
 }
