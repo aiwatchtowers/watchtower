@@ -67,6 +67,7 @@ const (
 	MediaDescribe              = "media.describe"
 	WatchmanDecide             = "watchman.decide"
 	WatchmanDraft              = "watchman.draft"
+	InboxSetup                 = "inbox.setup"
 	WatchmanGoalJudge          = "watchman.goal_judge" // its calls are tagged WatchmanJudge in the ledger
 	WatchmanJudge              = "watchman.judge"
 	WatchmanLabel              = "watchman.label"

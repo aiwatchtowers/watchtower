@@ -34,6 +34,7 @@ package enum ModelCommands {
         ["digest", "summary"],
         ["ideas", "mine"],
         ["inbox", "generate"],
+        ["inbox", "setup", "draft"],
         ["jira", "boards", "analyze"],
         ["jira", "fields", "discover"],
         ["jira", "fields", "map"],

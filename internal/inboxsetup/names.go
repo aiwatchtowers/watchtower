@@ -1,6 +1,7 @@
 package inboxsetup
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -12,11 +13,32 @@ import (
 // slackbot is Slack's own bot; its user row does not say it is one.
 const slackbot = "USLACKBOT"
 
-// readPeople is the name of every Slack person a rule may name: bots,
-// deactivated people and the owner, under the id of any account ever
-// connected, are left out, and so is a person whose profile is not synced
-// yet: the name is then only an id, and nothing says it is not a bot.
+// profile is what Slack says about one person.
+type profile struct{ display, real, username, email string }
+
+// fullName is the name that tells namesakes apart: the display name may be
+// only "Boris".
+func (p profile) fullName() string { return cmp.Or(p.real, p.display, p.username) }
+
+// readPeople is the name of every Slack person a rule may name, as Slack
+// shows it.
 func readPeople(ctx context.Context, d *db.DB) (map[string]string, error) {
+	profiles, err := readProfiles(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]string, len(profiles))
+	for id, p := range profiles {
+		names[id] = cmp.Or(p.display, p.real, p.username)
+	}
+	return names, nil
+}
+
+// readProfiles is every Slack person a rule may name: bots, deactivated
+// people and the owner, under the id of any account ever connected, are left
+// out, and so is a person whose profile is not synced yet: the name is then
+// only an id, and nothing says it is not a bot.
+func readProfiles(ctx context.Context, d *db.DB) (map[string]profile, error) {
 	accounts, err := d.ListSlackAccounts()
 	if err != nil {
 		return nil, err
@@ -27,23 +49,24 @@ func readPeople(ctx context.Context, d *db.DB) (map[string]string, error) {
 			self[watchtowerslack.RawID(a.CurrentUserID)] = true
 		}
 	}
-	rows, err := d.QueryContext(ctx, `SELECT id, COALESCE(NULLIF(display_name, ''), NULLIF(real_name, ''), name)
+	rows, err := d.QueryContext(ctx, `SELECT id, display_name, real_name, name, email
 		FROM users WHERE COALESCE(is_bot_override, is_bot) = 0 AND is_deleted = 0 AND is_stub = 0`)
 	if err != nil {
 		return nil, fmt.Errorf("reading the names of people: %w", err)
 	}
 	defer rows.Close()
-	names := map[string]string{}
+	out := map[string]profile{}
 	for rows.Next() {
-		var id, name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var id string
+		var p profile
+		if err := rows.Scan(&id, &p.display, &p.real, &p.username, &p.email); err != nil {
 			return nil, fmt.Errorf("reading the names of people: %w", err)
 		}
 		if !self[watchtowerslack.RawID(id)] {
-			names[id] = name
+			out[id] = p
 		}
 	}
-	return names, rows.Err()
+	return out, rows.Err()
 }
 
 type channel struct {

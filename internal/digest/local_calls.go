@@ -78,7 +78,11 @@ var localCalls = map[string]LocalCall{
 
 	// Inbox snippets or pasted messages: Slack and mail.
 	"meeting.prep": {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Reasoning: true, Limit: LimitOnce},
-	SourceLight:    {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
+	// inbox.setup holds names and addresses only, which LOCAL-01 does not count
+	// as raw text; the owner still keeps them on this Mac when either source is
+	// ticked (quiet start spec §1.5).
+	"inbox.setup": {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitOnce},
+	SourceLight:   {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
 
 	// Images come from Slack or mail, or from places with nothing raw; the
 	// media pass names the item's source (WithRawSources).

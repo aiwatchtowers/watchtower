@@ -19,6 +19,7 @@ var pinnedLocalCalls = map[string]LocalCall{
 	"memory.extract_episodes":       {Raw: []RawSource{RawSlack}, Reply: ReplySchema, Limit: LimitExisting},
 	"memory.extract_episodes_batch": {Raw: []RawSource{RawSlack}, Reply: ReplySchema, Limit: LimitExisting},
 	"inbox.style_sample":            {Raw: []RawSource{RawSlack}, Reply: ReplyText, Limit: LimitOnce},
+	"inbox.setup":                   {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitOnce},
 	"memory.render_channel_digest":  {Raw: []RawSource{RawSlack}, Reply: ReplySchema, Limit: LimitOnce},
 
 	"memory.extract_email_episodes": {Raw: []RawSource{RawEmail}, Reply: ReplySchema, Limit: LimitThree},

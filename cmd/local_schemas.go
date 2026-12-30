@@ -11,6 +11,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/guide"
 	"watchtower/internal/ideas"
+	"watchtower/internal/inboxsetup"
 	"watchtower/internal/meeting"
 	"watchtower/internal/memory"
 	"watchtower/internal/reactioncmd"
@@ -26,6 +27,7 @@ func localReplySchemas() map[string]*jsonschema.Schema {
 		digest.ReplySchemas, tracks.ReplySchemas, guide.ReplySchemas, memory.ReplySchemas,
 		reactioncmd.ReplySchemas, ideas.ReplySchemas, meeting.ReplySchemas, briefing.ReplySchemas,
 		customtracks.ReplySchemas, targets.ReplySchemas, catchup.ReplySchemas,
+		inboxsetup.ReplySchemas,
 	} {
 		maps.Copy(all, of())
 	}

@@ -35,7 +35,7 @@ var ownCommands = []ownCommand{
 	{path: "hub adopt"}, {path: "hub allow"}, {path: "hub desktop heartbeat"}, {path: "hub disable"}, {path: "hub enable"}, {path: "hub keychain-probe"},
 	{path: "hub name"}, {path: "hub pair"}, {path: "hub recording claim"}, {path: "hub recording discard"}, {path: "hub recording finish"},
 	{path: "hub recording list"}, {path: "hub recording progress"}, {path: "hub recordings"}, {path: "hub unlink"},
-	{path: "inbox folders create"}, {path: "inbox folders delete"}, {path: "inbox folders move"}, {path: "inbox folders route"}, {path: "inbox folders update"},
+	{path: "inbox folders create"}, {path: "inbox folders delete"}, {path: "inbox folders move"}, {path: "inbox folders route"}, {path: "inbox folders update"}, {path: "inbox setup draft"},
 	{path: "service install"}, {path: "service uninstall"},
 	{path: "tracks enable"}, {path: "tracks instruction"}, {path: "tracks start"},
 	{path: "workbench folder automations", flags: []string{"--push"}},
