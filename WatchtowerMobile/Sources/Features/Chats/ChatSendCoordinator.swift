@@ -617,17 +617,18 @@ final class ChatSendCoordinator {
         case lost
     }
 
-    static let couldNotSend = "Couldn't send that. Try again."
+    static let couldNotSend = ChatConversationModel.couldNotSend
     /// How long a send waits for one echo before it gives the text back. Sending is only possible while the hub
     /// answers, so a missing echo is a lost one.
     static let echoPatience: Duration = .seconds(120)
 
-    /// By conversation. Writers: `sendTurn` (starts it; applied, it names the message or goes), `refuse` and `lose` (it
-    /// goes, or awaits the resend), `resendEnded` (no resend: it goes), `giveUp` and `waitRecovered` (stalled; the
-    /// latter also ends a recovered one), `recover` and `receiveApplied` (a previous run's send) and `settle` (the feed
-    /// has the message). The winner: one send per chat, the later `sendTurn` replaces the entry (nothing else sends
-    /// while one is on its way), a recovered send never replaces a live one, and `resendEnded` ends only the send of
-    /// its own client key.
+    /// By conversation, one entry a chat. Writers: `sendTurn` (starts it, moves a new chat's from 0; applied, it names
+    /// the message or goes), `refuse` and `lose` (it goes, or awaits the resend), `resendEnded` (no resend: it goes),
+    /// `giveUp` and `waitRecovered` (stalled; the latter also ends a recovered one), `recover` and `receiveApplied` (a
+    /// previous run's send) and `settle` (the feed has the message). The winner: a later `sendTurn` replaces the entry,
+    /// and `recover` adds none over one that is there. The ends (a refusal, a loss, an applied answer, the end of a
+    /// recovered send) clear the chat's entry whichever send it shows; only `resendEnded` and `lose`'s wait for a
+    /// resend check the client key.
     private(set) var pending: [Int64: PendingTurn] = [:]
     /// The sends applied since the last report, by client key, with the owner message each became (0: not named, as
     /// only a Tune echo names it). An end that is not here gave its text back.
