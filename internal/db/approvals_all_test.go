@@ -134,3 +134,29 @@ func TestOwnerKnownTx_AgreesWithResolveOwner(t *testing.T) {
 		})
 	}
 }
+
+// OwnerAccountsTx lists every account that is neither removed nor purged,
+// with the owner's own id on it.
+func TestOwnerAccountsTx(t *testing.T) {
+	d := openTestDB(t)
+	for _, q := range []string{
+		`INSERT INTO slack_accounts (id, current_user_id, enabled, status) VALUES (1, '1:U1', 1, 'connected'), (2, '2:U9', 0, 'connected'), (3, '3:U3', 1, 'removed')`,
+		`INSERT INTO jira_accounts (id, owner_account_id, status) VALUES (1, '', 'connected'), (2, 'j-gone', 'purged')`,
+		`INSERT INTO linear_accounts (id, owner_user_id) VALUES (4, 'l-owner')`,
+	} {
+		_, err := d.Exec(q)
+		require.NoError(t, err)
+	}
+	ctx := context.Background()
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	got, err := OwnerAccountsTx(ctx, tx)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []OwnerAccount{
+		{Source: OwnerSourceSlack, ID: 1, Enabled: true, UserID: "1:U1"},
+		{Source: OwnerSourceSlack, ID: 2, UserID: "2:U9"},
+		{Source: OwnerSourceJira, ID: 1, Enabled: true},
+		{Source: OwnerSourceLinear, ID: 4, Enabled: true, UserID: "l-owner"},
+	}, got)
+}

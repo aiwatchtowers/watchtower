@@ -86,7 +86,7 @@ func (s *snapshot) readShortBriefs(ctx context.Context, tx *sql.Tx, days []store
 	}
 	withToday := slices.ContainsFunc(days, func(d storedBrief) bool { return d.day.Date == r.today })
 	for _, read := range []func(context.Context, *sql.Tx, []storedBrief, bool) error{
-		r.readMessages, r.readTargets, r.readIssues, r.readTracks, r.readWorkbenches, r.readMeeting, r.readWaiting,
+		r.readMessages, r.readTracks, r.readTargets, r.readIssues, r.readWorkbenches, r.readMeeting, r.readWaiting, r.resolveIssues,
 	} {
 		if err := read(ctx, tx, days, withToday); err != nil {
 			return err
@@ -111,6 +111,8 @@ type briefReader struct {
 	// finds their open tickets, one filter per tracker that names them.
 	slackIDs []string
 	assigned []db.TrackerIssueFilter
+	// accounts are the trackers' accounts that are neither removed nor purged.
+	accounts map[string]bool
 	facts    briefFacts
 }
 
@@ -125,28 +127,28 @@ func (r *briefReader) readOwner(ctx context.Context, tx *sql.Tx) error {
 	if owner.SlackUserID != "" {
 		r.slackIDs = append(r.slackIDs, owner.SlackUserID)
 	}
+	accounts, err := db.OwnerAccountsTx(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("inboxfeed: %w", err)
+	}
 	ids := map[string][]string{}
 	r.facts.known = true
-	const on = ` WHERE enabled = 1 AND status NOT IN ('removed', 'purged')`
-	err = eachRow(ctx, tx, `SELECT 'slack', current_user_id FROM slack_accounts`+on+`
-		UNION ALL SELECT '`+db.TrackerJira+`', owner_account_id FROM jira_accounts`+on+`
-		UNION ALL SELECT '`+db.TrackerLinear+`', owner_user_id FROM linear_accounts`+on, nil, func(rows *sql.Rows) error {
-		var source, id string
-		if err := rows.Scan(&source, &id); err != nil {
-			return err
-		}
+	r.accounts = map[string]bool{}
+	for _, a := range accounts {
+		r.accounts[accountName(string(a.Source), a.ID)] = true
+		// A Slack account that is switched off still has the owner's threads.
+		// A tracker's id counts only while connected, as its tickets do.
 		switch {
-		case id == "":
-			r.facts.known = false
-		case source != "slack":
-			ids[source] = append(ids[source], id)
-		case !slices.Contains(r.slackIDs, id):
-			r.slackIDs = append(r.slackIDs, id)
+		case a.UserID == "":
+			r.facts.known = r.facts.known && !a.Enabled
+		case !a.Enabled && a.Source != db.OwnerSourceSlack:
+		case a.Source == db.OwnerSourceJira:
+			ids[db.TrackerJira] = append(ids[db.TrackerJira], a.UserID)
+		case a.Source == db.OwnerSourceLinear:
+			ids[db.TrackerLinear] = append(ids[db.TrackerLinear], a.UserID)
+		case !slices.Contains(r.slackIDs, a.UserID):
+			r.slackIDs = append(r.slackIDs, a.UserID)
 		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("inboxfeed: reading who the owner is: %w", err)
 	}
 	for _, tracker := range []string{db.TrackerJira, db.TrackerLinear} {
 		f := db.TrackerIssueFilter{Tracker: tracker, AssigneeIDs: ids[tracker], OpenOnly: true, Connected: true}
@@ -202,10 +204,6 @@ func (r *briefReader) readMessages(ctx context.Context, tx *sql.Tx, days []store
 // readTargets reads the targets the brief names and, for today, the
 // personal ones due by today. A workbench's target is never a line.
 func (r *briefReader) readTargets(ctx context.Context, tx *sql.Tx, days []storedBrief, withToday bool) error {
-	issues, err := targetIssues(ctx, tx)
-	if err != nil {
-		return err
-	}
 	ids := briefRefs(days, api.BriefTarget)
 	where, args := `id IN (`+marks(ids)+`)`, anys(ids)
 	if withToday {
@@ -215,7 +213,8 @@ func (r *briefReader) readTargets(ctx context.Context, tx *sql.Tx, days []stored
 	// A snoozed target whose time has come waits, also before the daemon
 	// reopens it (db.UnsnoozeExpiredTargets' own comparison).
 	args = append(args, r.s.now.UTC().Format("2006-01-02T15:04"))
-	err = eachRow(ctx, tx, `SELECT id, text, intent, priority, due_date, source_type, source_id, project_id IS NULL
+	var targets []targetRow
+	err := eachRow(ctx, tx, `SELECT id, text, intent, priority, due_date, source_type, source_id, project_id IS NULL
 		FROM targets WHERE (`+where+`) AND status NOT IN ('done', 'dismissed')
 		  AND (status != 'snoozed' OR (snooze_until != '' AND snooze_until <= ?)) ORDER BY id`, args, func(rows *sql.Rows) error {
 		var id int64
@@ -228,49 +227,137 @@ func (r *briefReader) readTargets(ctx context.Context, tx *sql.Tx, days []stored
 		rec.title, rec.line = text, personal
 		rec.due, rec.rank = dueDate(due, r.loc), priorityRank(priority)
 		rec.detail = strings.TrimSpace(text + "\n" + intent)
-		rec.issues = issues[id]
-		switch sourceType {
-		case "inbox", "track":
-			if key := attentionKey(sourceType, sourceID); key != "" {
-				rec.from = []string{key}
-			}
-		case db.TrackerJira, db.TrackerLinear:
-			rec.issues = append(rec.issues, issueName(sourceType, sourceID))
-		}
-		if slices.Contains(ids, rec.id) {
-			r.facts.records[rec.key] = rec
-		}
-		r.addDue(rec, withToday)
+		targets = append(targets, newTargetRow(rec, id, sourceType, sourceID))
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("inboxfeed: reading the brief's targets: %w", err)
 	}
+	links, err := r.linkedTargets(ctx, tx, targets)
+	if err != nil {
+		return err
+	}
+	all := append(targets, links...)
+	if err := addMessageIssues(ctx, tx, all); err != nil {
+		return err
+	}
+	for i, t := range all {
+		if i >= len(targets) {
+			r.facts.links = append(r.facts.links, t.rec)
+			continue
+		}
+		if slices.Contains(ids, t.rec.id) {
+			r.facts.records[t.rec.key] = t.rec
+		}
+		r.addDue(t.rec, withToday)
+	}
 	return nil
 }
 
-// targetIssues are the tickets the targets are about through a tracker's
-// message: the one a target was made from, or one linked to it, whether or
-// not the message is still open.
-func targetIssues(ctx context.Context, tx *sql.Tx) (map[int64][]string, error) {
-	out := map[int64][]string{}
-	const tracker = ` AND (substr(i.trigger_type, 1, 5) = 'jira_' OR substr(i.trigger_type, 1, 7) = 'linear_')`
-	err := eachRow(ctx, tx, `SELECT i.target_id, i.trigger_type, i.channel_id FROM inbox_items i
-			WHERE i.target_id IS NOT NULL`+tracker+`
-		UNION SELECT t.id, i.trigger_type, i.channel_id FROM targets t JOIN inbox_items i ON i.id = CAST(t.source_id AS INTEGER)
-			WHERE t.source_type = 'inbox'`+tracker, nil, func(rows *sql.Rows) error {
-		var target int64
-		var trigger, channel string
-		if err := rows.Scan(&target, &trigger, &channel); err != nil {
-			return err
+// targetRow is one target the short brief reads; message is the inbox item
+// it was made from (0 = none).
+type targetRow struct {
+	id, message int64
+	rec         briefRecord
+}
+
+// newTargetRow is target id as rec, linked to what it was made from.
+func newTargetRow(rec briefRecord, id int64, sourceType, sourceID string) targetRow {
+	row := targetRow{id: id, rec: rec}
+	switch sourceType {
+	case "inbox", "track":
+		if key := attentionKey(sourceType, sourceID); key != "" {
+			row.rec.from = []string{key}
 		}
-		out[target] = append(out[target], messageIssue(trigger, channel))
-		return nil
-	})
+		if n, err := strconv.ParseInt(sourceID, 10, 64); err == nil && sourceType == "inbox" {
+			row.message = n
+		}
+	case db.TrackerJira, db.TrackerLinear:
+		row.rec.issues = []string{issueName(sourceType, sourceID)}
+	}
+	return row
+}
+
+// linkedTargets reads, whatever their state, the targets that the messages
+// and the threads are linked to and that are not among read: two records
+// linked to one target are one, though the target itself is no line.
+func (r *briefReader) linkedTargets(ctx context.Context, tx *sql.Tx, read []targetRow) ([]targetRow, error) {
+	have := map[string]bool{}
+	for _, t := range read {
+		have[t.rec.key] = true
+	}
+	var ids []string
+	for _, rec := range r.facts.records {
+		for _, key := range rec.from {
+			if id, ok := strings.CutPrefix(key, recordKey(api.BriefTarget, "")); ok && !have[key] {
+				have[key] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var out []targetRow
+	err := eachRow(ctx, tx, `SELECT id, source_type, source_id FROM targets WHERE id IN (`+marks(ids)+`)`, anys(ids),
+		func(rows *sql.Rows) error {
+			var id int64
+			var sourceType, sourceID string
+			if err := rows.Scan(&id, &sourceType, &sourceID); err != nil {
+				return err
+			}
+			out = append(out, newTargetRow(newRecord(api.BriefTarget, id), id, sourceType, sourceID))
+			return nil
+		})
 	if err != nil {
-		return nil, fmt.Errorf("inboxfeed: reading the targets' tickets: %w", err)
+		return nil, fmt.Errorf("inboxfeed: reading the linked targets: %w", err)
 	}
 	return out, nil
+}
+
+// addMessageIssues adds to each target the tickets it is about through a
+// tracker's message: the one it was made from, open or not (by id), and an
+// open one linked to it. The closed ones linked to it are not looked for: no
+// index finds them, and they are every message there ever was.
+func addMessageIssues(ctx context.Context, tx *sql.Tx, targets []targetRow) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	ids, messages := make([]int64, 0, len(targets)), make([]int64, 0, len(targets))
+	for _, t := range targets {
+		ids = append(ids, t.id)
+		if t.message != 0 {
+			messages = append(messages, t.message)
+		}
+	}
+	about := func(where string, args []int64, is func(t targetRow, id, target int64) bool) error {
+		if len(args) == 0 {
+			return nil
+		}
+		return eachRow(ctx, tx, `SELECT id, COALESCE(target_id, 0), trigger_type, channel_id FROM inbox_items WHERE `+
+			where+` (`+marks(args)+`)`, anys(args), func(rows *sql.Rows) error {
+			var id, target int64
+			var trigger, channel string
+			if err := rows.Scan(&id, &target, &trigger, &channel); err != nil {
+				return err
+			}
+			name := messageIssue(trigger, channel)
+			for i := range targets {
+				if name != "" && is(targets[i], id, target) {
+					targets[i].rec.issues = append(targets[i].rec.issues, name)
+				}
+			}
+			return nil
+		})
+	}
+	err := about(`id IN`, messages, func(t targetRow, id, _ int64) bool { return t.message == id })
+	if err == nil {
+		err = about(`status = 'pending' AND target_id IN`, ids, func(t targetRow, _, target int64) bool { return t.id == target })
+	}
+	if err != nil {
+		return fmt.Errorf("inboxfeed: reading the targets' tickets: %w", err)
+	}
+	return nil
 }
 
 // readIssues reads the tickets the brief names, whoever they are assigned
@@ -312,9 +399,74 @@ func (r *briefReader) readIssues(ctx context.Context, tx *sql.Tx, days []storedB
 	return nil
 }
 
+// issueKey is a ticket's record key: accounts may share an issue key.
+func issueKey(i db.TrackerIssue) string {
+	return recordKey(api.BriefIssue, i.Tracker+":"+strconv.FormatInt(i.AccountID, 10)+":"+i.Key)
+}
+
+// resolveIssues turns the tickets the messages and the targets name by key
+// alone into the ones they are. A key that more than one account has names
+// none: a line about it must not hide the other account's ticket. A removed
+// or purged account does not count, a switched-off one does.
+func (r *briefReader) resolveIssues(ctx context.Context, tx *sql.Tx, _ []storedBrief, _ bool) error {
+	var keys []string
+	name := func(rec briefRecord) {
+		for _, n := range rec.issues {
+			if _, key, _ := strings.Cut(strings.TrimPrefix(n, issueNamePrefix), ":"); !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	for _, rec := range r.facts.records {
+		name(rec)
+	}
+	for _, rec := range slices.Concat(r.facts.live, r.facts.links) {
+		name(rec)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	issues, err := db.ListTrackerIssuesTx(ctx, tx, db.TrackerIssueFilter{Keys: keys})
+	if err != nil {
+		return fmt.Errorf("inboxfeed: %w", err)
+	}
+	named := map[string][]string{}
+	for _, i := range issues {
+		if r.accounts[accountName(i.Tracker, i.AccountID)] {
+			n := issueName(i.Tracker, i.Key)
+			named[n] = append(named[n], issueKey(i))
+		}
+	}
+	resolved := func(rec briefRecord) briefRecord {
+		var out []string
+		for _, n := range rec.issues {
+			switch tickets := named[n]; len(tickets) {
+			case 0:
+				out = append(out, n) // a ticket nobody has: its messages are still one
+			case 1:
+				out = append(out, tickets[0])
+			}
+		}
+		rec.issues = out
+		return rec
+	}
+	for key, rec := range r.facts.records {
+		r.facts.records[key] = resolved(rec)
+	}
+	for i, rec := range r.facts.live {
+		r.facts.live[i] = resolved(rec)
+	}
+	for i, rec := range r.facts.links {
+		r.facts.links[i] = resolved(rec)
+	}
+	return nil
+}
+
+func accountName(source string, id int64) string { return source + ":" + strconv.FormatInt(id, 10) }
+
 func (r *briefReader) issueRecord(i db.TrackerIssue) briefRecord {
-	rec := briefRecord{kind: api.BriefIssue, id: i.Key, issues: []string{issueName(i.Tracker, i.Key)}, line: true,
-		key:   recordKey(api.BriefIssue, i.Tracker+":"+strconv.FormatInt(i.AccountID, 10)+":"+i.Key),
+	rec := briefRecord{kind: api.BriefIssue, id: i.Key, line: true,
+		key:   issueKey(i),
 		title: i.Key + ": " + i.Title, due: dueDate(i.DueDate, r.loc), rank: issueRank(i.PriorityRank)}
 	// A page that is not one opens nothing: the line then has no button.
 	if strings.HasPrefix(i.URL, "https://") || strings.HasPrefix(i.URL, "http://") {
@@ -341,8 +493,14 @@ func issueRank(rank int) int {
 func (r *briefReader) readTracks(ctx context.Context, tx *sql.Tx, _ []storedBrief, withToday bool) error {
 	var folded map[int64]bool
 	if !foldedThreadMayBeLine {
+		var ids []int64
+		for _, t := range r.s.legacy.tracks {
+			if slices.Contains(r.slackIDs, t.BallOn) {
+				ids = append(ids, t.ID)
+			}
+		}
 		var err error
-		if folded, err = foldedThreads(ctx, tx); err != nil {
+		if folded, err = foldedThreads(ctx, tx, ids); err != nil {
 			return err
 		}
 	}
@@ -362,16 +520,22 @@ func (r *briefReader) readTracks(ctx context.Context, tx *sql.Tx, _ []storedBrie
 	return nil
 }
 
-// foldedThreads are the active threads a rule folds a message of: one of the
-// messages a thread was made from is the folded inbox item's, or its thread's.
-func foldedThreads(ctx context.Context, tx *sql.Tx) (map[int64]bool, error) {
+// foldedThreads are those of the threads ids that a rule folds an open
+// message of: one of the messages a thread was made from is the inbox item's,
+// or its thread's.
+func foldedThreads(ctx context.Context, tx *sql.Tx, ids []int64) (map[int64]bool, error) {
 	out := map[int64]bool{}
-	err := eachRow(ctx, tx, `SELECT t.id FROM tracks t WHERE t.dismissed_at = '' AND EXISTS (
+	if len(ids) == 0 {
+		return out, nil
+	}
+	// The unary + keeps the plan on the open items' index: by channel it
+	// would walk every closed message of it.
+	err := eachRow(ctx, tx, `SELECT t.id FROM tracks t WHERE t.id IN (`+marks(ids)+`) AND EXISTS (
 			SELECT 1 FROM inbox_items i,
 				json_each(CASE WHEN json_valid(t.channel_ids) THEN t.channel_ids ELSE '[]' END) c,
 				json_each(CASE WHEN json_valid(t.source_refs) THEN t.source_refs ELSE '[]' END) m
-			WHERE i.rule_action = 'fold' AND c.value = i.channel_id AND m.type = 'object'
-			  AND json_extract(m.value, '$.ts') IN (i.message_ts, NULLIF(i.thread_ts, '')))`, nil, func(rows *sql.Rows) error {
+			WHERE i.status = 'pending' AND i.rule_action = 'fold' AND c.value = +i.channel_id AND m.type = 'object'
+			  AND json_extract(m.value, '$.ts') IN (+i.message_ts, NULLIF(i.thread_ts, '')))`, anys(ids), func(rows *sql.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return err
@@ -598,9 +762,9 @@ func targetLink(id int64) []string {
 	return []string{numberKey(api.BriefTarget, strconv.FormatInt(id, 10))}
 }
 
-func marks(ids []string) string { return strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") }
+func marks[T any](ids []T) string { return strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") }
 
-func anys(ids []string) []any {
+func anys[T any](ids []T) []any {
 	out := make([]any, 0, len(ids)+2)
 	for _, id := range ids {
 		out = append(out, id)

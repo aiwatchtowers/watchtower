@@ -53,9 +53,9 @@ type briefRecord struct {
 	// from are the keys of the records it was made from or is linked to:
 	// they and it are one record.
 	from []string
-	// issues are the tickets it is about (issueName): a ticket's own, the
-	// one a tracker message tells of, the ones a target was made from.
-	// Records about one ticket are one record.
+	// issues are the tickets a tracker message tells of or a target was made
+	// from: by the ticket's key alone (issueName) as read, by the ticket's own
+	// record key once resolveIssues found the one it is.
 	issues []string
 	// line: it may be a line. Otherwise it is open, but not the owner's to
 	// act on (a thread where somebody else is next). A record that is
@@ -84,6 +84,9 @@ type briefFacts struct {
 	// nearest one the owner runs. Both empty for a past day.
 	live    []briefRecord
 	meeting *briefRecord
+	// links are targets that may be no line themselves, closed ones too, yet
+	// join the records linked to them (groups).
+	links []briefRecord
 	// known: the owner is known on every connected Slack, Jira and Linear
 	// account.
 	known bool
@@ -103,9 +106,10 @@ func shortBrief(items []briefItem, f briefFacts, today string, past bool) *api.S
 		room-- // the meeting always has a line of its own (C80)
 	}
 	var lines []briefRecord
+	group, taken := f.groups(), map[string]bool{}
 	for _, r := range append(chosen, livePart(f.live, today)...) {
-		if len(lines) < room && !slices.ContainsFunc(lines, r.same) {
-			lines = append(lines, r)
+		if g := group(r.key); len(lines) < room && !taken[g] {
+			lines, taken[g] = append(lines, r), true
 		}
 	}
 	if f.meeting != nil {
@@ -236,17 +240,31 @@ func livePart(live []briefRecord, today string) []briefRecord {
 	return out
 }
 
-// same reports whether r and o are one record: the same one, one made from
-// the other, or both about one ticket. Two tickets are never one: accounts
-// may share a key.
-func (r briefRecord) same(o briefRecord) bool {
-	if r.key == o.key || slices.Contains(r.from, o.key) || slices.Contains(o.from, r.key) {
-		return true
+// groups tells which records are one: a record and what it was made from or
+// is linked to, and through that everything else linked to it. It answers a
+// record key with its group's.
+func (f briefFacts) groups() func(key string) string {
+	parent := map[string]string{}
+	root := func(name string) string {
+		for parent[name] != "" {
+			name = parent[name]
+		}
+		return name
 	}
-	if r.kind == api.BriefIssue && o.kind == api.BriefIssue {
-		return false
+	join := func(r briefRecord) {
+		for _, name := range slices.Concat(r.from, r.issues) {
+			if a, b := root(r.key), root(name); a != b {
+				parent[a] = b
+			}
+		}
 	}
-	return slices.ContainsFunc(r.issues, func(name string) bool { return slices.Contains(o.issues, name) })
+	for _, r := range f.records {
+		join(r)
+	}
+	for _, r := range slices.Concat(f.live, f.links) {
+		join(r)
+	}
+	return root
 }
 
 func (r briefRecord) apiLine() api.BriefLine {
@@ -359,7 +377,9 @@ func waitReason(questions int) string {
 func recordKey(kind api.BriefRefKind, id string) string { return string(kind) + ":" + id }
 
 // issueName is an issue by its key alone, as a target and a message name it.
-func issueName(tracker, key string) string { return "issue-key:" + tracker + ":" + key }
+func issueName(tracker, key string) string { return issueNamePrefix + tracker + ":" + key }
+
+const issueNamePrefix = "issue-key:"
 
 // storedAttention is one attention item of a stored briefing.
 type storedAttention struct {

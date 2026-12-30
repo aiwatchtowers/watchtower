@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"watchtower/internal/tower/api"
 )
@@ -108,26 +109,57 @@ func TestShortBrief_SharedCases(t *testing.T) {
 // (foldedThreadMayBeLine) working while nothing else runs it.
 func TestFoldedThreads(t *testing.T) {
 	d := seeded(t, []string{
-		`INSERT INTO inbox_items (id, channel_id, message_ts, thread_ts, sender_user_id, trigger_type, rule_action) VALUES
-			(1, '1:C1', '10.0', '', '1:U2', 'mention', 'fold'), (2, '1:C1', '20.0', '19.0', '1:U2', 'thread_reply', 'fold'),
-			(3, '1:C1', '30.0', '', '1:U2', 'mention', '')`,
+		`INSERT INTO inbox_items (id, channel_id, message_ts, thread_ts, sender_user_id, trigger_type, rule_action, status) VALUES
+			(1, '1:C1', '10.0', '', '1:U2', 'mention', 'fold', 'pending'), (2, '1:C1', '20.0', '19.0', '1:U2', 'thread_reply', 'fold', 'pending'),
+			(3, '1:C1', '30.0', '', '1:U2', 'mention', '', 'pending'), (4, '1:C1', '40.0', '', '1:U2', 'mention', 'fold', 'resolved')`,
 		`INSERT INTO tracks (id, text, channel_ids, source_refs) VALUES
 			(1, 'The folded message', '["1:C1"]', '[{"ts":"9.0"},{"ts":"10.0"}]'),
 			(2, 'Its thread', '["1:C1"]', '[{"ts":"19.0"}]'),
 			(3, 'A message no rule folds', '["1:C1"]', '[{"ts":"30.0"}]'),
 			(4, 'The same ts in another channel', '["1:C2"]', '[{"ts":"10.0"}]'),
-			(5, 'Does not read', 'x', '[1')`,
+			(5, 'Does not read', 'x', '[1'),
+			(6, 'A folded message that is closed', '["1:C1"]', '[{"ts":"40.0"}]'),
+			(7, 'Folded, not asked for', '["1:C1"]', '[{"ts":"10.0"}]')`,
 	})
 	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	got, err := foldedThreads(context.Background(), tx)
+	got, err := foldedThreads(context.Background(), tx, []int64{1, 2, 3, 4, 5, 6})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 2 || !got[1] || !got[2] {
 		t.Errorf("folded threads %v, want 1 and 2", got)
+	}
+}
+
+// TestClipShortBrief: every text is cut to the limit; a link is kept whole or
+// dropped with its button, since half of one opens nothing.
+func TestClipShortBrief(t *testing.T) {
+	long := strings.Repeat("я", 100)
+	in := &api.ShortBrief{Waiting: 2, Lines: []api.BriefLine{
+		{Title: long, Reason: long, Detail: long, Action: api.BriefOpen, Link: "https://acme.example.com/" + strings.Repeat("x", 100)},
+		{Title: "Short", Action: api.BriefOpen, Link: "https://acme.example.com/1"},
+	}}
+	out := ClipShortBrief(in, 50)
+	first := out.Lines[0]
+	for _, text := range []string{first.Title, first.Reason, first.Detail} {
+		if len(text) > 50 || !strings.HasSuffix(text, "…") || !utf8.ValidString(text) {
+			t.Errorf("clipped to %q", text)
+		}
+	}
+	if first.Link != "" || first.Action != "" {
+		t.Errorf("a cut link stays: %q, %q", first.Link, first.Action)
+	}
+	if out.Lines[1] != in.Lines[1] || out.Waiting != 2 {
+		t.Errorf("changed %+v", out)
+	}
+	if in.Lines[0].Title != long {
+		t.Error("the input was changed")
+	}
+	if ClipShortBrief(nil, 50) != nil {
+		t.Error("nil is not nil")
 	}
 }
