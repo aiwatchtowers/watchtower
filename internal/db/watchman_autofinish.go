@@ -333,10 +333,20 @@ const (
 	WatchmanClaimMade     WatchmanClaim = iota // a row was written
 	WatchmanClaimCapped                        // the daily cap is reached
 	WatchmanClaimDisarmed                      // the target (and its ancestors) is no longer armed
-	WatchmanClaimMoved                         // the target's nearest armed ancestor changed since the caller read it, or it left the DriveRoot
-	WatchmanClaimHeld                          // a next task's start or one with AskHold, and a hold stands (WatchmanDriveHeld, WatchmanStartHeld)
-	WatchmanClaimAtLimit                       // the goal has parallel_sessions live sessions, or (Alone) its target has one
-	WatchmanClaimTaken                         // a next task's start, and its leaf is no longer free (watchmanNextTaskFreeOn) or has another Intent; or a restart of a session restarted, or started by a restart, within WatchmanRestartAgainAfter
+	// WatchmanClaimMoved: the target's nearest armed ancestor changed since
+	// the caller read it, or it left the DriveRoot.
+	WatchmanClaimMoved
+	// WatchmanClaimHeld: a next task's start or one with AskHold, and a hold
+	// stands (WatchmanDriveHeld, WatchmanStartHeld).
+	WatchmanClaimHeld
+	// WatchmanClaimAtLimit: the goal has parallel_sessions live sessions, or
+	// (Alone) its target has one.
+	WatchmanClaimAtLimit
+	// WatchmanClaimTaken: a next task's start, and its leaf is no longer free
+	// (watchmanNextTaskFreeOn) or has another Intent; or a restart of a
+	// session restarted, or started by a restart, within
+	// WatchmanRestartAgainAfter.
+	WatchmanClaimTaken
 )
 
 // ClaimWatchmanStartArmed is ClaimWatchmanStart with the target's nearest
@@ -344,15 +354,17 @@ const (
 // back since the caller's own check (none left) is WatchmanClaimDisarmed, and
 // a target moved under another armed target (one other than s.RootID), or a
 // next task's no longer under s.DriveRoot, is WatchmanClaimMoved — never a
-// claim or a cap, so the count and the arming read the same tree. A next task's start held by a plugin stop recorded since the
-// caller's look is WatchmanClaimHeld, and one whose leaf was taken since then
-// is WatchmanClaimTaken, so two passes never start one leaf twice. Unless
-// s.Replacing, the claim also counts, in the same transaction, the goal's live sessions and the starts in
-// flight against the project's parallel_sessions (watchmanStartRoom):
-// WatchmanClaimAtLimit, so two processes never both take the last place. A
-// restart asks no room, but one session is restarted once within
-// WatchmanRestartAgainAfter, and so is its replacement (WatchmanRestartedSince): when the stall watch and a check-in both decide to
-// restart it, the later claim is WatchmanClaimTaken.
+// claim or a cap, so the count and the arming read the same tree. A next
+// task's start held by a plugin stop recorded since the caller's look is
+// WatchmanClaimHeld, and one whose leaf was taken since then is
+// WatchmanClaimTaken, so two passes never start one leaf twice. Unless
+// s.Replacing, the claim also counts, in the same transaction, the goal's
+// live sessions and the starts in flight against the project's
+// parallel_sessions (watchmanStartRoom): WatchmanClaimAtLimit, so two
+// processes never both take the last place. A restart asks no room, but one
+// session is restarted once within WatchmanRestartAgainAfter, and so is its
+// replacement (WatchmanRestartedSince): when the stall watch and a check-in
+// both decide to restart it, the later claim is WatchmanClaimTaken.
 func (db *DB) ClaimWatchmanStartArmed(ctx context.Context, s WatchmanStart, limit int, since time.Time) (int64, WatchmanClaim, error) {
 	return db.claimWatchmanStart(ctx, s, limit, since, true)
 }
