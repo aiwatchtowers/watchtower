@@ -1,6 +1,6 @@
 # The Inbox setup on the Mac (quiet start, Task 7)
 
-Builds screens 1, 2, 9, 10, 11 and 13 of the [quiet start spec](2026-12-27-quiet-start-design.md), §1.5 and §1.7. Those screens and their words stay as approved. This file adds what they leave open and changes three points of §1.5, named below. The new states are drawn in [this task's mockup](../../design/mockups/inbox-setup-mac/index.html), A–J.
+Builds screens 1, 2, 9, 10, 11 and 13 of the [quiet start spec](2026-12-27-quiet-start-design.md), §1.5 and §1.7. Those screens and their words stay as approved. This file adds what they leave open and changes three points of §1.5, named below. The new states are drawn in [this task's mockup](../../design/mockups/inbox-setup-mac/index.html), A–L.
 
 ## Why
 
@@ -81,6 +81,11 @@ New words can say the opposite of a kept rule: "fold Colleague B" beside "On top
 | The command hangs past its own 90 seconds | ended after 100 seconds, with the same line as at 90 | `testWatchdogEndsAHungCall` |
 | Cancel while the answer is arriving | screen 1; the late answer is dropped | `testLateAnswerAfterCancelIsDropped` |
 | Quit during the call | the command is ended with everything it started; next time screen 1 with the words | `testQuitDuringTheCallKeepsTheWords` |
+| Quit right after typing | the last words are written before Watchtower's background process is stopped; the quit waits for that at most 2 seconds | `testQuitWritesTheLastWords` |
+| Looks Right fails (K) | the check screen stays, with the reason above the buttons and **Try Again** in the place of Looks Right | `testSaveFailureStaysOnTheCheckScreen` |
+| Just show what waits for me fails (L) | screen 1 stays, with "Couldn't save: " and the reason under the field; the same button tries again | `testSkipFailureStaysWithTheReason` |
+| The words are too long when **Just show what waits for me** is pressed | it works: the state is saved with the words saved before, and the long ones stay kept, so Tune shows them | `testSkipWithTooLongWordsKeepsThem` |
+| The words are too long on the check screen (after ‹ in Tune, or added by a chat) | Looks Right is off, with "Your words are too long: 4,000 characters at most" above the buttons | `testLooksRightIsOffWithTooLongWords` |
 | Looks Right gets no answer | "Try Again"; pressed again, the same save is not made twice | `testRetrySendsTheSameRequest` |
 | The answer was lost but the save was made, and then the owner changed the list | "The rules changed meanwhile. Look again." with the saved list | `testChangedListAfterALostAnswer` |
 | The rules changed elsewhere (another Mac, a disconnected account, Learned Rules), and there are saved rules now | the same line, the current list, the words behind Edit My Words; the same in Tune | `testStaleSaveReloadsAndKeepsWords` |
@@ -121,7 +126,7 @@ One row of `chat_queued_drafts`, key `inbox_setup.draft`: the words and the mark
 
 ## What other tasks get
 
-- **T8:** `receive(words:)` puts the words on a new line after those in the field, and opens the setup: on the first setup while the state is `new`, in Tune otherwise. A running call goes on (D101); its list then says that the words changed (C108). It calls no AI and saves nothing.
+- **T8:** `receive(words:)` puts the words on a new line after those in the field (a second press with the words that already end the field adds nothing), and opens the setup: on the first setup while the state is `new`, in Tune otherwise. A running call goes on (D101); its list then says that the words changed (C108). It calls no AI and saves nothing.
 - **T10:** the line about the clearing in both states, and its `closedAt`. The clearing must not touch the kept words (the row `inbox_setup.draft`).
 - **T19:** its line belongs in the usual list only when the state is not `new`.
 - **T20a:** `features/inbox.md` and `features/inbox-tune.md` need the setup, D100–D103 and the two known limits below.

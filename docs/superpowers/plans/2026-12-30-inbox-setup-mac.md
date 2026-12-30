@@ -8,14 +8,14 @@
 
 **Tech Stack:** Swift 5.10 mode, SwiftUI, macOS 14, GRDB, `WatchtowerInterface`, DesignKit. Go only for two tests.
 
-**Spec:** `docs/superpowers/specs/2026-12-30-inbox-setup-mac-design.md` (approved, ask #1714), on top of `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.5 and §1.7. Screens 1, 2, 9, 10, 11, 13 are in `docs/design/mockups/quiet-start/index.html`, A–J in `docs/design/mockups/inbox-setup-mac/index.html`.
+**Spec:** `docs/superpowers/specs/2026-12-30-inbox-setup-mac-design.md` (approved, ask #1714), on top of `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.5 and §1.7. Screens 1, 2, 9, 10, 11, 13 are in `docs/design/mockups/quiet-start/index.html`, A–L in `docs/design/mockups/inbox-setup-mac/index.html`.
 
 ## Global Constraints
 
 - UI words are copied from the spec and the two mockups, character for character. Repo text and UI strings are in English.
 - No migration. No change of a Go command, a tower type or a guard test.
 - `AppState.swift` and `ActionStripViewModel.swift` are at their limit of 2,100 lines: each ends this work with no more lines than now. New code goes into extensions and new files.
-- Not touched: `Views/Home/*`, the sidebar's contents, Settings, `TabEmptyState` calls (T12); `ChatViewModel`, `ChatView`, `AppState+HelpChat` (#1478), except the one line of Task 3.
+- Not touched: `Views/Home/*`, the sidebar's contents, Settings, `TabEmptyState` calls (T12); `ChatViewModel`, `ChatView`, `AppState+HelpChat` (#1478), except the one line of Task 3, asked for first.
 - At most 20 rules; words at most 4,000 characters.
 - Nothing calls the save before Looks Right or Skip.
 - Words are never logged and never in a process's arguments (`CHAT-04`).
@@ -148,7 +148,7 @@ enum InboxSetupRules {
     private(set) var waiting: Int
     private(set) var state: String                      // "new", "rules", "skipped"; "" before the first read
     private(set) var draftError: String?                // screen 9's reason
-    private(set) var saveError: String?
+    private(set) var saveError: String?                 // Looks Right's (K); Skip's is "Couldn't save: …" on the words screen (L)
     private(set) var changedLine: String?               // "The rules changed meanwhile. Look again."
     private(set) var unsavedLine: String?               // "Not saved yet: …"
     private(set) var isSaving: Bool
@@ -156,6 +156,7 @@ enum InboxSetupRules {
     var tooManyLine: String? { get }
     var wordsChangedLine: String? { get }               // C108
     var canSetUp: Bool { get }                          // (words or an Important) and not too long
+    var canLookRight: Bool { get }                      // not too many, not too long, not saving
     var canSaveGuesses: Bool { get }                    // an Important one, after a failure
     var skipTitle: String { get }                       // "Just show what waits for me · N", without it at 0
     func mark(of guess: InboxGuess) -> Bool?            // true Important, false Not really
@@ -174,7 +175,8 @@ enum InboxSetupRules {
     @discardableResult func skip() async -> Bool
     func openEdit() async                               // Tune's Edit: the check screen with saved rules, or the words
     func receive(words: String)                         // T8
-    func stop()                                         // quit, another workspace
+    func stop()                                         // another workspace, and every way the app ends
+    func finishForQuit() async                          // stop(), then the unwritten words, at most 2 s on the clock
 }
 ```
 
@@ -187,9 +189,10 @@ Rules that the signatures do not say:
 - `RefusalCode.changed`: read again; with saved rules the check screen, else the words screen; both with `changedLine`. It is cleared by the next action of the owner.
 - After a successful save: `write(nil)`, state and rules read again. A failed `write(nil)` is tried again like any other write.
 - Empty words and no marks also remove the row. When there is no kept row the field starts with the saved words.
+- Too long words: `canLookRight` is false, with the line. Skip then saves the words read last and leaves the kept row.
 - The retry of a failed write waits 5 s on the injected clock and writes the newest text.
 
-- [ ] **Step 1: Write the failing tests** — every test named in the spec's failure table that is not in Tasks 1, 3, 6 or 7, and:
+- [ ] **Step 1: Write the failing tests** — every test named in either table of the spec that is not in Tasks 1, 3, 4, 6 or 7, `testKeptWordsGoOnlyAfterASave` among them, and:
 
 ```swift
 // InboxSetupRulesTests
@@ -202,6 +205,11 @@ func testRemovedRuleDoesNotComeBack()
 func testTooManyLine()                            // 20 nil; 22 "Up to 20 rules. Remove 2 to go on"
 func testSummary()
 // InboxSetupViewModelTests
+func testKeptWordsGoOnlyAfterASave() async        // cancel, failure, ‹, stop: the row stays; Looks Right, Skip, all emptied: gone
+func testQuitWritesTheLastWords() async           // typed, no 0.5 s passed: finishForQuit writes them; a hanging store: returns after 2 s
+func testSkipFailureStaysWithTheReason() async
+func testSkipWithTooLongWordsKeepsThem() async    // the old words are sent, no write(nil)
+func testLooksRightIsOffWithTooLongWords()
 func testNothingIsSavedBeforeLooksRight() async   // load, setUp, cancel, failure, saveGuesses, remove, edit, ‹: 0 saves
 func testSetUpNeedsWordsOrAGuess()
 func testWordsTooLong()                           // 4,000 on; 4,001 off with "Your words are too long: 4,000 characters at most"
@@ -216,7 +224,7 @@ func testTypingDuringAWriteKeepsTheLastText() async
 func testMarkOnAGoneGuessIsDropped() async
 func testWordsChangedLine() async
 func testBackFromWordsKeepsTheList() async
-func testReceiveAddsANewLineAndCallsNothing() async // "a" + "b" → "a\nb"; the same words twice are added once
+func testReceiveAddsANewLineAndCallsNothing() async // "a" + "b" → "a\nb"; words that already end the field are not added again
 func testSetUpWhilePendingThenCleared() async     // a later get with fresh_start done: the rules are still there
 ```
 
@@ -231,7 +239,7 @@ func testSetUpWhilePendingThenCleared() async     // a later get with fresh_star
 
 **Depends on:** Task 2
 
-**Files:** Create `Sources/App/AppState+InboxSetup.swift`, `Tests/InboxSetupRoutingTests.swift`. Modify `AppState.swift:21-23` and one line at `initActionStrip`'s end, `Navigation.swift:405`, `AppState+HelpChat.swift:352`, `TrayAppDelegate.applicationWillTerminate`.
+**Files:** Create `Sources/App/AppState+InboxSetup.swift`, `Tests/InboxSetupRoutingTests.swift`. Modify `AppState.swift:21-23` and one line at `initActionStrip`'s end, `Navigation.swift:405`, `AppState+HelpChat.swift:352`, `TrayAppDelegate.swift` (`applicationShouldTerminate`, `applicationWillTerminate`).
 
 **Interfaces — Produces:**
 
@@ -265,11 +273,12 @@ func testSetupShowsNothingWhenRulesOrSkipped()
 func testTheMarkEndsWithTheTab()             // Inbox → Targets → a card's link
 func testTwoViewsShareOneModel()             // same instance after leaving the tab
 func testAnotherWorkspaceGetsItsOwnModel() async // the old call is cancelled, its answer changes nothing
+func testQuitFinishesTheSetupBeforeTheDaemonStops() async // the order of the quit's steps
 func testReceiveOpensTheRightPlace()         // new → the setup; rules → tuneRequests + 1
 ```
 
 - [ ] **Step 2:** Run `make test-swift FILTER=InboxSetupRoutingTests`. Expected: FAIL.
-- [ ] **Step 3:** Implement. `applicationWillTerminate` calls `inboxSetup.model?.stop()`; the process group ends with the app on every way out.
+- [ ] **Step 3:** Ask #276 for the one line of `AppState+HelpChat.swift` before editing it, and wait for the answer. Implement. The first step of `applicationShouldTerminate`'s `shutdownChat` awaits `finishForQuit()`, while the background process still runs. `applicationWillTerminate` calls `stop()` for the ways out that skip those steps.
 - [ ] **Step 4:** Run the same, `wc -l` on `AppState.swift` (at most 2,100), `make lint-swift`. Expected: PASS.
 - [ ] **Step 5:** Commit `feat(inbox): the tab opens on the setup only by itself`.
 
@@ -311,7 +320,7 @@ func testLooksRightClosesTheDoneClearing() async
 func testDefaultsDrawTodaysInbox()
 ```
 
-Shots, light and dark: `inbox-setup-` + `words`, `words-long`, `drafting`, `failed`, `check`, `check-empty`, `check-many`, `check-unreadable`, `check-changed`, `words-changed`, `unreadable`, `damaged`, `unsaved`, `approvals`, `clearing`, `from-home`.
+Shots, light and dark: `inbox-setup-` + `words`, `words-long`, `drafting`, `failed`, `check`, `check-empty`, `check-many`, `check-unreadable`, `check-changed`, `check-save-failed`, `skip-failed`, `words-changed`, `unreadable`, `damaged`, `unsaved`, `approvals`, `clearing`, `from-home`.
 
 - [ ] **Step 2:** Run `make test-swift FILTER='InboxSetupViewTests|ComposedTextRedrawTests'`. Expected: FAIL.
 - [ ] **Step 3:** Implement; read `docs/design/desktop-style-guide.md` first.
@@ -397,3 +406,4 @@ func testLearnedRulesNoSectionBeforeSetup() async
 - [ ] **Step 3:** Merge the fresh umbrella (after #1495) and run the inner loop again.
 - [ ] **Step 4:** Take the claim `quiet-start:full-gate`; run every job of the umbrella plan's gate list one at a time, `cmd` apart from Swift; release the claim. A failure that is not on the known list stops the merge.
 - [ ] **Step 5:** Merge `--no-ff` into `feature/quiet-start` as `quiet start T07: The setup screens on the Mac`. Never into `main`.
+- [ ] **Step 6:** Target #1458 to `done`. Write to #276: the merge commit, the review's verdict, the gate's result, what was not run, and the contracts of the spec's "What other tasks get" for T8, T10, T19 and T20a with the final names. Clean up with the session's own cleanup command, then `finish_session`.
