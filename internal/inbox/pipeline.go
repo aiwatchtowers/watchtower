@@ -11,6 +11,7 @@ import (
 	"html"
 	"log"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/freshstart"
 	"watchtower/internal/prompts"
 	watchtowerslack "watchtower/internal/slack"
 )
@@ -405,7 +407,7 @@ func (p *Pipeline) detectAll(ctx context.Context, owner db.Owner, own trackerOwn
 		}
 	}
 	var e error
-	slack, e = p.detectSlackAccounts(lastTS)
+	slack, e = p.detectSlackAccounts(ctx, lastTS)
 	record("slack", e)
 	jira, e = detectJira(ctx, p.db, owner, own.jira, sinceTime)
 	record("jira", e)
@@ -443,7 +445,7 @@ func (p *Pipeline) detectAll(ctx context.Context, owner db.Owner, own trackerOwn
 // retries syncCurrentUser whenever current_user_id is empty,
 // internal/sync/orchestrator.go), so the residual exposure is at most the
 // messages synced during that single cycle, not an unbounded window.
-func (p *Pipeline) detectSlackAccounts(lastTS float64) (int, error) {
+func (p *Pipeline) detectSlackAccounts(ctx context.Context, lastTS float64) (int, error) {
 	accounts, err := p.db.ListEnabledSlackAccounts()
 	if err != nil {
 		return 0, fmt.Errorf("listing enabled slack accounts: %w", err)
@@ -456,7 +458,7 @@ func (p *Pipeline) detectSlackAccounts(lastTS float64) (int, error) {
 			p.logger.Printf("inbox: slack account %d: current_user_id not yet resolved, skipping", acct.ID)
 			continue
 		}
-		n, e := p.detectSlackTriggers(acct.ID, acct.CurrentUserID, lastTS)
+		n, e := p.detectSlackTriggers(ctx, acct.ID, acct.CurrentUserID, lastTS)
 		created += n
 		if e != nil {
 			errs = append(errs, fmt.Errorf("account %d: %w", acct.ID, e))
@@ -466,9 +468,11 @@ func (p *Pipeline) detectSlackAccounts(lastTS float64) (int, error) {
 }
 
 // detectSlackTriggers detects @mentions, DMs, thread replies and reactions
-// from Slack messages for one connected account. Returns the count of newly
-// created inbox items.
-func (p *Pipeline) detectSlackTriggers(accountID int64, currentUserID string, lastTS float64) (int, error) {
+// from Slack messages for one connected account. A message known to be stored
+// before the Inbox was cleared is left out (freshstart); a reaction carries no
+// storing time and is not checked. Returns the count of newly created inbox
+// items.
+func (p *Pipeline) detectSlackTriggers(ctx context.Context, accountID int64, currentUserID string, lastTS float64) (int, error) {
 	mentions, err := p.db.FindPendingMentions(accountID, currentUserID, lastTS)
 	if err != nil {
 		return 0, fmt.Errorf("finding mentions: %w", err)
@@ -493,8 +497,13 @@ func (p *Pipeline) detectSlackTriggers(accountID int64, currentUserID string, la
 		errs = append(errs, fmt.Errorf("finding reaction requests: %w", err))
 	}
 
+	fresh, err := freshstart.Load(ctx, p.db)
+	if err != nil {
+		return 0, errors.Join(append(errs, err)...)
+	}
 	candidates := append(mentions, dms...)
 	candidates = append(candidates, threadReplies...)
+	candidates = slices.DeleteFunc(candidates, func(c db.InboxCandidate) bool { return fresh.MessageSeen(c.SyncedAt, c.TSUnix) })
 	candidates = append(candidates, reactions...)
 
 	created, err := p.createItemsFromCandidates(candidates, currentUserID)

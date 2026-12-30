@@ -9,12 +9,15 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/freshstart"
 )
 
 // DetectJira scans jira_issues for signals targeting the owner since sinceTS
 // and inserts new inbox_items. Returns the count of items created. An owner
 // with neither a Jira nor a Slack id is a graceful no-op, not an error
-// (INBOX-09: a skip for missing identity never freezes the watermark).
+// (INBOX-09: a skip for missing identity never freezes the watermark). An
+// issue or a comment stored before the Inbox was cleared mints nothing, until
+// the issue changes (freshstart).
 //
 // Implemented signals:
 //   - jira_assigned: issues where assignee_account_id = ownerAssigneeID(owner) and updated_at > sinceTS
@@ -36,7 +39,7 @@ func DetectJira(ctx context.Context, database *db.DB, owner db.Owner, sinceTS ti
 
 // detectJira is DetectJira with the cycle's shared view of the owner's own
 // Jira comments (Pipeline.Run builds it once for detection and auto-resolve).
-func detectJira(_ context.Context, database *db.DB, owner db.Owner, own *ownJiraComments, sinceTS time.Time) (int, error) {
+func detectJira(ctx context.Context, database *db.DB, owner db.Owner, own *ownJiraComments, sinceTS time.Time) (int, error) {
 	assigneeID := ownerAssigneeID(owner)
 	if assigneeID == "" {
 		return 0, nil
@@ -53,8 +56,8 @@ func detectJira(_ context.Context, database *db.DB, owner db.Owner, own *ownJira
 		return 0, own.err
 	}
 	// Both signals run even when one fails; their errors are joined.
-	assigned, assignedErr := detectJiraAssigned(database, assigneeID, own, sinceISO)
-	mentions, mentionsErr := detectJiraCommentMentions(database, own.ids, sinceISO)
+	assigned, assignedErr := detectJiraAssigned(ctx, database, assigneeID, own, sinceISO)
+	mentions, mentionsErr := detectJiraCommentMentions(ctx, database, own.ids, sinceISO)
 	created := assigned + mentions
 	if err := errors.Join(assignedErr, mentionsErr); err != nil {
 		return created, err
@@ -76,6 +79,7 @@ func detectJira(_ context.Context, database *db.DB, owner db.Owner, own *ownJira
 
 // jiraAssignedCandidate is one issue assigned to the owner updated in the window.
 type jiraAssignedCandidate struct {
+	accountID               int64
 	key, summary, updatedAt string
 }
 
@@ -85,7 +89,7 @@ type jiraAssignedCandidate struct {
 // deferred Close is just a safety net for the scan/rows-error paths.
 func queryJiraAssigned(database *db.DB, assigneeID, sinceISO string) ([]jiraAssignedCandidate, error) {
 	rows, err := database.Query(`
-		SELECT key, summary, updated_at
+		SELECT account_id, key, summary, updated_at
 		FROM jira_issues
 		WHERE assignee_account_id = ?
 		  AND updated_at > ?
@@ -98,7 +102,7 @@ func queryJiraAssigned(database *db.DB, assigneeID, sinceISO string) ([]jiraAssi
 	var out []jiraAssignedCandidate
 	for rows.Next() {
 		var c jiraAssignedCandidate
-		if err := rows.Scan(&c.key, &c.summary, &c.updatedAt); err != nil {
+		if err := rows.Scan(&c.accountID, &c.key, &c.summary, &c.updatedAt); err != nil {
 			return nil, fmt.Errorf("jira detector: scan jira_issues: %w", err)
 		}
 		out = append(out, c)
@@ -112,10 +116,14 @@ func queryJiraAssigned(database *db.DB, assigneeID, sinceISO string) ([]jiraAssi
 // detectJiraAssigned mints jira_assigned items: issues assigned to the owner
 // updated since sinceISO, minus the owner's own comment bumps. A failed
 // insert does not stop the remaining issues; all failures are joined.
-func detectJiraAssigned(database *db.DB, assigneeID string, own *ownJiraComments, sinceISO string) (int, error) {
+func detectJiraAssigned(ctx context.Context, database *db.DB, assigneeID string, own *ownJiraComments, sinceISO string) (int, error) {
 	candidates, err := queryJiraAssigned(database, assigneeID, sinceISO)
 	if err != nil {
 		return 0, err
+	}
+	fresh, err := freshstart.Load(ctx, database)
+	if err != nil {
+		return 0, fmt.Errorf("jira detector: %w", err)
 	}
 	keys := make([]string, len(candidates))
 	for i, c := range candidates {
@@ -138,6 +146,15 @@ func detectJiraAssigned(database *db.DB, assigneeID string, own *ownJiraComments
 		// dismissed one does not block a later update from surfacing again.
 		if jiraInboxExists(database, c.key, c.updatedAt, "jira_assigned") ||
 			jiraPendingExists(database, c.key, "jira_assigned") {
+			continue
+		}
+		seen, err := fresh.Seen(ctx, freshstart.Record{Source: freshstart.SourceJira, AccountID: c.accountID,
+			Kind: freshstart.KindIssue, Ref: c.key, Version: c.updatedAt})
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if seen {
 			continue
 		}
 		item := db.InboxItem{
@@ -165,15 +182,28 @@ func detectJiraAssigned(database *db.DB, assigneeID string, own *ownJiraComments
 // then empty) means we cannot recognize a mention at all, so it is a
 // graceful no-op. A failed read or insert is returned, never treated as "no
 // mentions" (INBOX-09).
-func detectJiraCommentMentions(database *db.DB, atlassianIDs []string, sinceISO string) (int, error) {
+func detectJiraCommentMentions(ctx context.Context, database *db.DB, atlassianIDs []string, sinceISO string) (int, error) {
 	candidates, err := collectJiraCommentCandidates(database, atlassianIDs, sinceISO)
 	if err != nil {
 		return 0, err
+	}
+	fresh, err := freshstart.Load(ctx, database)
+	if err != nil {
+		return 0, fmt.Errorf("jira detector: %w", err)
 	}
 	created := 0
 	var errs []error
 	for _, c := range candidates {
 		if jiraInboxExists(database, c.issueKey, c.createdAt, "jira_comment_mention") {
+			continue
+		}
+		seen, err := fresh.Seen(ctx, freshstart.Record{Source: freshstart.SourceJira, AccountID: c.accountID,
+			Kind: freshstart.KindComment, Ref: c.commentID})
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if seen {
 			continue
 		}
 		item := db.InboxItem{
@@ -380,6 +410,7 @@ func jiraCommentsTableExists(d *db.DB) (bool, error) {
 }
 
 type commentCandidate struct {
+	accountID                            int64
 	issueKey, commentID, body, createdAt string
 }
 
@@ -406,7 +437,7 @@ func collectJiraCommentCandidates(database *db.DB, atlassianIDs []string, sinceI
 	args = append(args, sinceISO)
 
 	query := fmt.Sprintf(`
-		SELECT issue_key, id, body_text, created_at
+		SELECT account_id, issue_key, id, body_text, created_at
 		FROM jira_comments
 		WHERE (%s)
 		  AND created_at > ?`, strings.Join(whereParts, " OR "))
@@ -419,7 +450,7 @@ func collectJiraCommentCandidates(database *db.DB, atlassianIDs []string, sinceI
 	var candidates []commentCandidate
 	for cRows.Next() {
 		var c commentCandidate
-		if err := cRows.Scan(&c.issueKey, &c.commentID, &c.body, &c.createdAt); err != nil {
+		if err := cRows.Scan(&c.accountID, &c.issueKey, &c.commentID, &c.body, &c.createdAt); err != nil {
 			return nil, fmt.Errorf("jira detector: scan jira_comments: %w", err)
 		}
 		candidates = append(candidates, c)

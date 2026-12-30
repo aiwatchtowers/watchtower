@@ -339,3 +339,30 @@ func TestAOH_FreshSeenReachesTheHost(t *testing.T) {
 		"linear/107/comment/c1/",
 	}, rows())
 }
+
+// TestAOH_KeptEventMovesToAccountZero: the wipe of a Google account moves the
+// remembered row of an event kept for a recording to account 0
+// (db.PurgeSteps). The host gets the move: the row under 0 is there and the
+// one under the account is gone.
+func TestAOH_KeptEventMovesToAccountZero(t *testing.T) {
+	p, a := journalDB(t), aohDB(t)
+	mustExec(t, p, `INSERT INTO inbox_fresh_seen (source, account_id, kind, ref, version) VALUES ('google', 5, 'event', 'ev1', 'v')`)
+	w := testWriter(p)
+	w.Keys = zeroGoneKeys{}
+	s := &fakeSaver{}
+	land := func() {
+		t.Helper()
+		for _, b := range send(t, w, s) {
+			res, err := Apply(context.Background(), a, atAOH, b, plus100Accounts{})
+			require.NoError(t, err)
+			require.True(t, res.Applied, "%+v", res)
+		}
+	}
+	land()
+	require.Equal(t, 1, count(t, a, `SELECT COUNT(*) FROM inbox_fresh_seen WHERE account_id = 105`))
+
+	mustExec(t, p, `UPDATE inbox_fresh_seen SET account_id = 0 WHERE ref = 'ev1'`)
+	land()
+	assert.Equal(t, 1, count(t, a, `SELECT COUNT(*) FROM inbox_fresh_seen WHERE account_id = 0 AND ref = 'ev1' AND version = 'v'`))
+	assert.Equal(t, 1, count(t, a, `SELECT COUNT(*) FROM inbox_fresh_seen`))
+}

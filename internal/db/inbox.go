@@ -562,7 +562,7 @@ const (
 // primary key (walked whole to skip the grouping sort).
 // TestInboxDetectors_ReadARangeNotTheTable pins the plans.
 const (
-	pendingMentionsHead = `SELECT m.channel_id, m.ts, COALESCE(m.thread_ts, ''), m.user_id, m.text, m.permalink, m.ts_unix
+	pendingMentionsHead = `SELECT m.channel_id, m.ts, COALESCE(m.thread_ts, ''), m.user_id, m.text, m.permalink, m.ts_unix, m.synced_at
 		FROM messages m
 		WHERE (m.text LIKE ? OR m.text LIKE ?)
 		AND m.channel_id LIKE ? || ':%'
@@ -580,7 +580,7 @@ const (
 	pendingMentionsStoredSQL = pendingMentionsHead + sinceStored + pendingMentionsTail
 	pendingMentionsPostedSQL = pendingMentionsHead + sincePosted + pendingMentionsTail
 
-	pendingDMsSQL = `SELECT m.channel_id, m.ts, COALESCE(m.thread_ts, ''), m.user_id, m.text, m.permalink, m.ts_unix
+	pendingDMsSQL = `SELECT m.channel_id, m.ts, COALESCE(m.thread_ts, ''), m.user_id, m.text, m.permalink, m.ts_unix, m.synced_at
 		FROM messages m
 		CROSS JOIN channels c ON c.id = m.channel_id
 		WHERE c.type = 'dm'
@@ -596,7 +596,7 @@ const (
 		AND ` + notListedInMentionsHead + `'dm', 'mention'` + notListedInMentionsTail + `
 		ORDER BY +m.ts_unix DESC`
 
-	threadRepliesSQL = `SELECT m.channel_id, m.ts, COALESCE(m.thread_ts, ''), m.user_id, m.text, m.permalink, m.ts_unix
+	threadRepliesSQL = `SELECT m.channel_id, m.ts, COALESCE(m.thread_ts, ''), m.user_id, m.text, m.permalink, m.ts_unix, m.synced_at
 		FROM messages m
 		WHERE m.thread_ts != ''
 		  AND m.thread_ts != m.ts
@@ -621,7 +621,7 @@ const (
 
 	reactionRequestsSQL = `SELECT m.channel_id, m.ts, COALESCE(m.thread_ts, ''),
 		   MIN(r.user_id) as reactor_id,
-		   m.text, m.permalink, m.ts_unix
+		   m.text, m.permalink, m.ts_unix, m.synced_at
 		FROM messages m
 		CROSS JOIN reactions r ON r.channel_id = m.channel_id AND r.message_ts = m.ts
 		WHERE +m.user_id = ?
@@ -649,7 +649,7 @@ func (db *DB) findPendingMentions(accountID int64, currentUserID, query string, 
 	var candidates []InboxCandidate
 	for rows.Next() {
 		var c InboxCandidate
-		if err := rows.Scan(&c.ChannelID, &c.MessageTS, &c.ThreadTS, &c.SenderUserID, &c.Text, &c.Permalink, &c.TSUnix); err != nil {
+		if err := rows.Scan(&c.ChannelID, &c.MessageTS, &c.ThreadTS, &c.SenderUserID, &c.Text, &c.Permalink, &c.TSUnix, &c.SyncedAt); err != nil {
 			return nil, fmt.Errorf("scanning mention candidate: %w", err)
 		}
 		c.TriggerType = "mention"
@@ -680,7 +680,7 @@ func (db *DB) FindPendingDMs(accountID int64, currentUserID string, sinceTS floa
 	var candidates []InboxCandidate
 	for rows.Next() {
 		var c InboxCandidate
-		if err := rows.Scan(&c.ChannelID, &c.MessageTS, &c.ThreadTS, &c.SenderUserID, &c.Text, &c.Permalink, &c.TSUnix); err != nil {
+		if err := rows.Scan(&c.ChannelID, &c.MessageTS, &c.ThreadTS, &c.SenderUserID, &c.Text, &c.Permalink, &c.TSUnix, &c.SyncedAt); err != nil {
 			return nil, fmt.Errorf("scanning DM candidate: %w", err)
 		}
 		c.TriggerType = "dm"
@@ -706,7 +706,7 @@ func (db *DB) FindThreadRepliesToUser(accountID int64, currentUserID string, sin
 	var candidates []InboxCandidate
 	for rows.Next() {
 		var c InboxCandidate
-		if err := rows.Scan(&c.ChannelID, &c.MessageTS, &c.ThreadTS, &c.SenderUserID, &c.Text, &c.Permalink, &c.TSUnix); err != nil {
+		if err := rows.Scan(&c.ChannelID, &c.MessageTS, &c.ThreadTS, &c.SenderUserID, &c.Text, &c.Permalink, &c.TSUnix, &c.SyncedAt); err != nil {
 			return nil, fmt.Errorf("scanning thread reply candidate: %w", err)
 		}
 		c.TriggerType = "thread_reply"
@@ -732,7 +732,7 @@ func (db *DB) FindReactionRequests(accountID int64, currentUserID string, sinceT
 	var candidates []InboxCandidate
 	for rows.Next() {
 		var c InboxCandidate
-		if err := rows.Scan(&c.ChannelID, &c.MessageTS, &c.ThreadTS, &c.SenderUserID, &c.Text, &c.Permalink, &c.TSUnix); err != nil {
+		if err := rows.Scan(&c.ChannelID, &c.MessageTS, &c.ThreadTS, &c.SenderUserID, &c.Text, &c.Permalink, &c.TSUnix, &c.SyncedAt); err != nil {
 			return nil, fmt.Errorf("scanning reaction candidate: %w", err)
 		}
 		c.TriggerType = "reaction"

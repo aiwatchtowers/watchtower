@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/freshstart"
 )
 
 // DetectGmailAccounts scans gmail_messages synced after sinceTS across every
@@ -23,7 +24,8 @@ import (
 // the account's own email is a To recipient, otherwise email_cc (Cc only); a
 // message FROM the account's own address (sent by the owner, not received)
 // mints nothing. Each message is deduplicated on (channel_id, message_id,
-// trigger_type) so repeated calls are idempotent.
+// trigger_type) so repeated calls are idempotent. One stored before the Inbox
+// was cleared mints nothing (freshstart).
 func DetectGmailAccounts(ctx context.Context, database *db.DB, sinceTS time.Time) (int, error) {
 	accounts, err := database.ListGoogleAccounts()
 	if err != nil {
@@ -39,7 +41,7 @@ func DetectGmailAccounts(ctx context.Context, database *db.DB, sinceTS time.Time
 		if acct.Email == "" {
 			return created, fmt.Errorf("gmail_detector: account %d: gmail enabled but email still unresolved", acct.ID)
 		}
-		n, err := detectGmailAccount(database, acct, sinceISO)
+		n, err := detectGmailAccount(ctx, database, acct, sinceISO)
 		if err != nil {
 			return created, fmt.Errorf("gmail_detector: account %d: %w", acct.ID, err)
 		}
@@ -48,13 +50,17 @@ func DetectGmailAccounts(ctx context.Context, database *db.DB, sinceTS time.Time
 	return created, nil
 }
 
-func detectGmailAccount(database *db.DB, acct db.GoogleAccount, sinceISO string) (int, error) {
+func detectGmailAccount(ctx context.Context, database *db.DB, acct db.GoogleAccount, sinceISO string) (int, error) {
 	// GmailMessagesSyncedAfter fully drains its rows into a slice before we
 	// issue any dedup/insert query below — required for in-memory SQLite with
 	// MaxOpenConns(1) (see calendar_detector.go).
 	msgs, err := database.GmailMessagesSyncedAfter(acct.ID, sinceISO)
 	if err != nil {
 		return 0, fmt.Errorf("querying messages: %w", err)
+	}
+	fresh, err := freshstart.Load(ctx, database)
+	if err != nil {
+		return 0, err
 	}
 
 	created := 0
@@ -83,6 +89,14 @@ func detectGmailAccount(database *db.DB, acct db.GoogleAccount, sinceISO string)
 			return created, fmt.Errorf("dedup check: %w", err)
 		}
 		if exists {
+			continue
+		}
+		seen, err := fresh.Seen(ctx, freshstart.Record{Source: freshstart.SourceGoogle, AccountID: acct.ID,
+			Kind: freshstart.KindMail, Ref: m.ID})
+		if err != nil {
+			return created, err
+		}
+		if seen {
 			continue
 		}
 
