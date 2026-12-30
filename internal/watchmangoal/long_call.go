@@ -32,10 +32,12 @@ type stallMark struct {
 func (m stallMark) longCall(a Activity) bool { return !a.Since.IsZero() && m.card.Equal(a.Since) }
 
 // stallMarks reads the marks of sessions in one query; a session the stall
-// watch wrote nothing of is left out. Only the daemon writes or clears a parked
-// row (the stall watch, its restarts, a hand-over or Take back, the session's
-// deletion); this read shares the progress's transaction, so it sees the row
-// as it was before such a write or after it, never half of one.
+// watch wrote nothing of is left out. The rows are written by the daemon (the
+// stall watch, its restarts, and the upkeep prune, which is when a taken-back
+// session's row goes), by the transaction that hands a session over (it drops
+// the row of a newly armed one, in whichever process arms) and by the session's
+// deletion (cascade). This read shares the progress's transaction, so it sees
+// the row as it was before such a write or after it, never half of one.
 func stallMarks(ctx context.Context, tx *sql.Tx, sessions []int64) (map[int64]stallMark, error) {
 	ids, err := json.Marshal(sessions)
 	if err != nil {
