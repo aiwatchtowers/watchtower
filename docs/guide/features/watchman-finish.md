@@ -39,6 +39,8 @@ Each workbench has its own choice. Hand-over asks for it the first time; later, 
 - **Watchman merges tasks, I merge into main**: tasks go into their umbrella branch without you; the pull request into main is yours.
 - **Watchman merges everything**: the default for a workbench where you never chose.
 
+One goal can have a stricter rule, never a wider one: `watchtower watchman goal merge-cap --target N --mode umbrella` (or `off`; `project` follows the workbench again). Asked in the goal's chat, Watchman can only make it stricter.
+
 When a merge is yours, Watchman still reviews and asks for fixes, then shows a card when ready, atop **Waiting for you** in **Inbox → Watchman** (iPhone: atop **Sessions**). Merge it (and push, for a task's branch) and Watchman notices, or press **I merged it** to have it look now. If it cannot find a task's work in the umbrella (say, a squash with resolved conflicts), **Settle anyway** closes the task on your word. A pull request has no **Settle anyway**: GitHub says whether it is merged.
 
 On the iPhone, **Project Setup…** in the title's workbench menu reads **Me**, **Tasks: Watchman** or **All: Watchman**; saving needs your Mac on, and with no answer in 10 minutes the old value returns.

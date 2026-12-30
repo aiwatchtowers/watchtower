@@ -29,12 +29,15 @@ func (j *job) guardMergeCheck(ctx context.Context, pr db.GuardPR) {
 		j.guardMergeUnread(ctx, pr, cmp.Or(j.it.Error, guardOutOfTime))
 		return
 	}
-	mode, err := mergeModeFor(j.t.d.DB, j.it.WorkbenchID)
-	if err != nil {
+	rule, err := j.t.d.DB.WatchmanMergeRuleFor(ctx, j.it.WorkbenchID, j.it.SessionID, j.it.TargetID)
+	switch {
+	case err != nil:
 		j.guardMergeFailed(ctx, pr, err)
 		return
-	}
-	if mode != "all" {
+	case rule.Mode != "all" && rule.ByGoal():
+		j.guardMergeToOwner(ctx, pr, "the owner's merge rule for this goal does not cover it")
+		return
+	case rule.Mode != "all":
 		j.guardMergeToOwner(ctx, pr, "auto_merge of this project does not cover it")
 		return
 	}
@@ -136,10 +139,10 @@ func (j *job) guardMergeAllowed(ctx context.Context, pr db.GuardPR, folder int64
 	j.endGuard(ctx, true, guardMergeLine(pr), func(tx *sql.Tx, now time.Time) (bool, error) {
 		// Read again under the write lock: the owner may have changed it while
 		// GitHub was read. The check goes back to the queue and is parked there.
-		switch s, err := db.WatchmanEffectiveSettings(tx, j.it.WorkbenchID); {
+		switch rule, err := db.WatchmanMergeRuleOn(ctx, tx, j.it.WorkbenchID, j.it.SessionID, j.it.TargetID); {
 		case err != nil:
 			return false, err
-		case s.Values["auto_merge"].Value != "all":
+		case rule.Mode != "all":
 			return false, errors.New("auto_merge changed during the check")
 		}
 		return j.t.d.DB.AllowGuardMergeTx(tx, j.it.ID, j.lease, MergePassKey(PinnedMerge(pr)), pr, folder, o, now)

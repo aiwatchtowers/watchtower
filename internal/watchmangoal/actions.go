@@ -76,11 +76,16 @@ type goalSetInput struct {
 }
 
 type instructionSetInput struct {
-	Scope  string `json:"scope" jsonschema:"target or session"`
-	RefID  int64  `json:"ref_id" jsonschema:"the target_id of the data, or a session_id of its sessions"`
-	Text   string `json:"text" jsonschema:"the whole instruction, at most 2000 characters; it replaces the stored one, empty removes it"`
-	Reason string `json:"reason" jsonschema:"why, in one line"`
+	Scope string `json:"scope" jsonschema:"target or session"`
+	RefID int64  `json:"ref_id" jsonschema:"the target_id of the data, or a session_id of its sessions"`
+	Text  string `json:"text" jsonschema:"the whole instruction, at most 2000 characters; it replaces the stored one, empty removes it (with merge_cap, empty leaves it as it is)"`
+	// MergeCap is nil when the call is about the instruction alone.
+	MergeCap *string `json:"merge_cap,omitempty" jsonschema:"scope target only, and only when the owner asks for it: who merges for this goal, narrower than now. umbrella: Watchman merges tasks and the owner merges into main; off: the owner merges everything. Leave it out otherwise; only the owner widens it, in the panel"`
+	Reason   string  `json:"reason" jsonschema:"why, in one line"`
 }
+
+// keepsText reports a call about the merge rule alone: the instruction stays.
+func (in instructionSetInput) keepsText() bool { return in.MergeCap != nil && in.Text == "" }
 
 type agentLineInput struct {
 	SessionID int64  `json:"session_id" jsonschema:"a session_id of the data's sessions"`
@@ -112,7 +117,9 @@ type decisionRecordInput struct {
 // the model saw, so the first commit wins (an owner's edit in Desktop since
 // the model read it fails the call); an instruction is the last write, as
 // with every writer of watchman_instructions, and its result carries the
-// text it replaced; a line is its own session_messages row, queued after the
+// text it replaced; the goal's merge rule in the same call only narrows, in
+// one conditional update, so the owner's own rule wins every race it is
+// narrower in (db.NarrowWatchmanMergeCapTx); a line is its own session_messages row, queued after the
 // rows before it; a decision is one session_decisions row that nobody changes,
 // and the first of two calls with the same decision writes it.
 func ChatTools(deps ChatDeps) []*tools.Tool {
@@ -171,7 +178,8 @@ var errGoalChanged = errors.New("Goal changed — ask again")
 
 func instructionSetTool() *tools.Tool {
 	return chatTool(instructionSetName, "Set the owner's instruction to Watchman for this chat's target or one of its sessions. "+
-		"The result carries the instruction it replaced.",
+		"With merge_cap it also narrows who merges for the target's goal. "+
+		"The result carries the instruction it replaced, and merges, the merge rule in force after a merge_cap.",
 		func(in *instructionSetInput) error {
 			in.Text = strings.TrimSpace(in.Text)
 			if in.Scope != "target" && in.Scope != "session" {
@@ -184,11 +192,20 @@ func instructionSetTool() *tools.Tool {
 			if strings.ContainsRune(in.Text, 0) {
 				return errors.New("the instruction contains a NUL character")
 			}
+			if in.MergeCap == nil {
+				return nil
+			}
+			if in.Scope != "target" {
+				return errors.New("merge_cap goes with scope target only: a session follows its goal's rule")
+			}
+			if *in.MergeCap != "umbrella" && *in.MergeCap != "off" {
+				return db.ErrMergeCapOwnerOnly
+			}
 			return nil
 		},
 		instructionWithin,
 		func(ctx context.Context, d *db.DB, in instructionSetInput, call tools.Call) (any, error) {
-			var previous string
+			out := map[string]any{"scope": in.Scope, "ref_id": in.RefID}
 			err := d.WithTx(func(tx *sql.Tx) error {
 				// Checked again under the write lock: a take-back, a re-bind or
 				// a delete since Apply's check fails the call.
@@ -199,7 +216,20 @@ func instructionSetTool() *tools.Tool {
 				if err := instructionWithin(in, s); err != nil {
 					return err
 				}
-				if previous, err = db.WatchmanInstructionText(tx, in.Scope, in.RefID); err != nil {
+				if in.MergeCap != nil {
+					if err := db.NarrowWatchmanMergeCapTx(ctx, tx, in.RefID, *in.MergeCap); err != nil {
+						return err //nolint:wrapcheck // the refusal's own words
+					}
+					rule, err := db.WatchmanMergeRuleOn(ctx, tx, call.Binding.WorkbenchID, 0, in.RefID)
+					if err != nil {
+						return err //nolint:wrapcheck // names what was read
+					}
+					out["merge_cap"], out["previous_merge_cap"], out["merges"] = *in.MergeCap, s.mergeCap, rule.Mode
+				}
+				if in.keepsText() {
+					return nil
+				}
+				if out["previous"], err = db.WatchmanInstructionText(tx, in.Scope, in.RefID); err != nil {
 					return err //nolint:wrapcheck // names the scope
 				}
 				return db.SetWatchmanInstructionTx(tx, in.Scope, in.RefID, in.Text)
@@ -207,7 +237,7 @@ func instructionSetTool() *tools.Tool {
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"scope": in.Scope, "ref_id": in.RefID, "previous": previous}, nil
+			return out, nil
 		})
 }
 
@@ -217,6 +247,14 @@ func instructionWithin(in instructionSetInput, s chatScope) error {
 	}
 	if in.RefID != s.target {
 		return fmt.Errorf("this chat is about target %d only", s.target)
+	}
+	// Refused before a card is filed; the write checks it again.
+	switch {
+	case in.MergeCap == nil:
+	case s.revision == 0:
+		return db.ErrNoWatchmanGoal
+	case s.mergeCap == "off" && *in.MergeCap != "off":
+		return db.ErrMergeCapOwnerOnly
 	}
 	return nil
 }
@@ -440,6 +478,7 @@ func checkLine(in *agentLineInput) error {
 type chatScope struct {
 	target   int64
 	revision int
+	mergeCap string // the goal's own merge rule, "" = as the project
 	sessions []int64
 	// checkin: the call is a check-in's, which reports what it may not touch.
 	checkin bool
@@ -480,8 +519,9 @@ func readScopeTx(ctx context.Context, tx *sql.Tx, b tools.Binding) (chatScope, e
 		return chatScope{}, err
 	}
 	s := chatScope{target: target, checkin: b.Unattended}
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(g.revision, 0) FROM targets t LEFT JOIN watchman_goals g ON g.target_id = t.id WHERE t.id = ?`,
-		target).Scan(&s.revision)
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(g.revision, 0), COALESCE(g.merge_cap, '')
+		FROM targets t LEFT JOIN watchman_goals g ON g.target_id = t.id WHERE t.id = ?`,
+		target).Scan(&s.revision, &s.mergeCap)
 	if errors.Is(err, sql.ErrNoRows) {
 		return chatScope{}, &tools.ValidationError{Msg: fmt.Sprintf("target %d was deleted", target)}
 	}

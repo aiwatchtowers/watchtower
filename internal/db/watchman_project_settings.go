@@ -12,8 +12,8 @@ import (
 
 // A project's Watchman settings (00223, spec 2026-12-08-watchman-settings-design.md
 // §4): one row per (workbench, key), a missing row is the key's default.
-// Nothing is cached: every reader goes through WatchmanEffectiveSettings or,
-// for the merge call, NoteWatchmanMergeCall's own condition.
+// Nothing is cached: every reader goes through WatchmanEffectiveSettings. Who
+// merges a piece of work is WatchmanMergeRuleOn, which adds the goal's own rule.
 
 // WatchmanProjectSettingKeys lists every project setting and its values,
 // strictest first. A missing row is the key's default
@@ -242,6 +242,8 @@ func WatchmanEffectiveSettings(q Querier, workbenchID int64) (WatchmanSettings, 
 }
 
 // WatchmanAutoMerge is workbenchID's effective auto_merge: off, umbrella or all.
+// It is the project's setting alone; whether a merge is Watchman's is
+// WatchmanEffectiveMerge's to say (TestMergeMode_OneReader).
 func (db *DB) WatchmanAutoMerge(workbenchID int64) (string, error) {
 	s, err := WatchmanEffectiveSettings(db, workbenchID)
 	if err != nil {

@@ -73,7 +73,9 @@ const chatReadRules = "When the data block is cut, old or does not hold the answ
 
 const chatToolRules = "All of this chat's tools act at once unless the owner's trust setting for one asks for a card, which the owner approves or rejects:\n" +
 	"- " + goalSetName + ": a new goal text and the whole list of criteria, with the revision from the data (0 without a goal); its result carries the goal it replaced.\n" +
-	"- " + instructionSetName + ": the owner's instruction for this target or one of its sessions; its result carries the instruction it replaced.\n" +
+	"- " + instructionSetName + ": the owner's instruction for this target or one of its sessions; its result carries the instruction it replaced. " +
+	"When the owner says that they merge this goal's work themselves, give merge_cap with the target: umbrella when they merge into main, off when they merge everything; " +
+	"with an empty text the instruction stays as it is. It only narrows: to let you merge more again is the owner's, in the panel.\n" +
 	"- " + agentLineName + ": one line to a session's agent as the owner's words, queued and typed when the session can take a line.\n" +
 	"- " + decisionRecordName + ": a decision the owner made in the message you answer now, with the owner's whole message, or one whole card answer, copied exactly.\n" +
 	"- create_targets and update_target: new tasks under the goal's target, and a change to a task under it; neither finishes a task.\n" +

@@ -4508,7 +4508,8 @@ CREATE TABLE IF NOT EXISTS watchman_goals (
     checkin_reply_id INTEGER,                  -- chat_messages id of the last check-in's reply, no FK (the push reads it)
     checkin_armed_at TEXT,                     -- the handover the due time belongs to: the arming target row's armed_at, 'sessions:' and the hand-over's time when only rows below arm it; NULL = not armed
     checkin_digest  TEXT NOT NULL DEFAULT '',  -- SHA-256 of what the last check-in read (00279); '' = none yet
-    checkin_pr_seen TEXT NOT NULL DEFAULT ''   -- JSON {session id: "state|CI|review decision|comment count"}, the last PR line read of each armed session (00279)
+    checkin_pr_seen TEXT NOT NULL DEFAULT '',  -- JSON {session id: "state|CI|review decision|comment count"}, the last PR line read of each armed session (00279)
+    merge_cap TEXT NOT NULL DEFAULT '' CHECK (merge_cap IN ('', 'umbrella', 'off')) -- the goal's own merge rule (00285): '' = as the project; what is in force is the narrower of it and the project's auto_merge (db.WatchmanEffectiveMerge)
 );
 
 CREATE TABLE IF NOT EXISTS watchman_criteria (
