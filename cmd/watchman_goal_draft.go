@@ -224,6 +224,9 @@ func (r *draftReader) build(ctx context.Context, conv sessionfeed.Conversation) 
 		// A program ended by ctx may say only "signal: killed".
 		return nil, errors.Join(ctx.Err(), err)
 	}
+	if feed.Partial {
+		watchmangoal.LogSkipped(r.sess.ID, "part of one conversation", sessionfeed.ErrPartial)
+	}
 	return feed.Entries, nil
 }
 

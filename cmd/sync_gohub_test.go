@@ -286,6 +286,36 @@ func TestPhoneWatchmanDeps_DraftSlowTranscripts(t *testing.T) {
 	assert.NotContains(t, logged.String(), "canary")
 }
 
+// A transcript read only in part still drafts from what was read, and the log
+// says a part was left out.
+func TestPhoneWatchmanDeps_DraftLogsAPartialRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	home := draftFeedHome(t)
+	d := db.OpenTestDB(t)
+	sid := phoneTitleSession(t, d, "claude", "auto")
+	dir := filepath.Join(home, "projects", agentfiles.Slug("/tmp/acme"))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, terminalTestSessionUUID+".jsonl"), []byte(claudeLine("canary")), 0o600))
+	old := draftFeedBuild
+	t.Cleanup(func() { draftFeedBuild = old })
+	draftFeedBuild = func(context.Context, []sessionfeed.Conversation, *sessionfeed.Cursor, sessionfeed.AskLookup) (*sessionfeed.Feed, error) {
+		return &sessionfeed.Feed{Entries: []sessionfeed.Entry{draftEntry("fix the login", 1)}, Partial: true}, nil
+	}
+	gen := &phoneTitleGen{reply: `{"goal":"Ship it","criteria":["Tests pass"]}`}
+	stubDaemonTerminalTitleGenerator(t, gen)
+	deps := phoneWatchmanDeps(&config.Config{ActiveWorkspace: "acme"}, d, log.New(io.Discard, "", 0))
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	_, _, err := deps.Draft(context.Background(), draftTestTarget(t, d), sid)
+	require.NoError(t, err)
+	require.Len(t, gen.calls, 1)
+	assert.Contains(t, gen.calls[0], `"owner_prompts":"- fix the login"`)
+	assert.Contains(t, logged.String(), "part of one conversation left out")
+	assert.NotContains(t, logged.String(), "canary")
+}
+
 // So does the draft of a session not started yet, from the text it is given.
 func TestPhoneWatchmanDeps_DraftFromIsTheOwners(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
