@@ -42,7 +42,7 @@ Ours, for the owner to check here:
 
 | # | Decision | Why |
 |---|---|---|
-| C80 | The brief's own items come first, except that the meeting has a line of its own: the third when there are more than two others. Other live records only fill free lines | The model has weighed the whole day, but it cannot name a meeting. Without its own line Prepare would be missing on every busy day |
+| C80 | The brief's own items come first, except that the meeting always has a line of its own. It is the last line: the first when it is alone, the third when there are two or more others. Other live records only fill free lines | The model has weighed the whole day, but it cannot name a meeting. Without its own line Prepare would be missing on every busy day |
 | C81 | Free lines are filled in this order: due today, agents' questions, overdue (latest date first), threads (newest first) | Something overdue for months is less likely to be today's work. Any of them still keeps "nothing" from being said |
 | C82 | A past day's brief gets no live lines, no meeting and no sentence. With no line left it shows the full brief | It is a record of that day |
 | C83 | A record closed after the brief was written gives up its line, and the next item takes it | A line must have a working button |
@@ -54,7 +54,7 @@ Ours, for the owner to check here:
 **Example.** A rule folds everything from #release-acme. Colleague B asks there, in a thread, which date to announce, and Track my threads marks the next move as the owner's. The message itself stays in "Folded by your rules" and is never a line (D23). The brief names the thread, so it could take one of the three lines: "Pick the release date for Colleague B. The next move is yours."
 
 **Proposal:** it may. The rule folds messages, not threads, and the brief's full text may already tell of it (C28).
-**If the owner refuses:** a thread is not a line while a folded open message comes from one of its channels. It stays in "What else happened".
+**If the owner refuses:** a thread is not a line while a folded open message comes from one of its channels. It stays in "What else happened". A day with no lines but such a thread says "Nothing is due today.", never "Nothing of yours is urgent today".
 
 ## Which items become lines
 
@@ -84,10 +84,11 @@ Every waiting target, ticket, thread, question and meeting named above would hav
 |---|---|---|
 | Nothing | "Nothing of yours is urgent today" | closed |
 | Something waits in the Inbox | "Nothing is due today. 3 in your Inbox wait for you." | closed |
-| A high-priority item in the brief (a digest, a person) | no sentence | open |
-| Both | "Nothing is due today. 3 in your Inbox wait for you." | open |
+| Open messages the Inbox does not show, because the owner turned Waiting for me off | "Nothing is due today." | closed |
+| A high-priority item in the brief (a digest, a person), nothing waits | no sentence | open |
+| A high-priority item, and one of the two rows above it | that row's sentence | open |
 
-The number is the sum of the folders' `waiting`, the same as "Waiting for you".
+**The number** is the sum of the folders' `waiting`, the same as "Waiting for you". While the Messages card stands in for Waiting for me (before its first run, after a failed one, or when it was stopped), its messages are not in `waiting`, so they are added: the open messages by `db.OpenInboxClause`, each once. A folded message is in neither.
 
 ## Buttons
 
@@ -120,7 +121,8 @@ Go computes the lines in the feed's own read and sends them as `LegacySection.sh
 | New Mac with an older phone | the phone ignores `short` | wire compatibility test |
 | The brief's JSON cannot be read | no `short`: the present card | Go case |
 | A live record cannot be read (a database error) | the whole feed read fails, as for any other table: the app keeps the last feed and says it is not current. "Nothing of yours is urgent today" is never made from a failed read | Go case: a missing table gives an error, not an empty day |
-| The owner's identity is not known, so their tickets, threads and meetings cannot be told apart | no `short`: the present card | Go case |
+| No account names the owner (`db.OwnerKnownTx` is false) | no `short`: the present card, as today | Go case |
+| Only some accounts are connected | the brief is short. Threads need the owner's Slack account, tickets their Jira or Linear account, a meeting any connected address. A kind with no account gives no lines, because Watchtower has no such records of theirs | Go cases: only a calendar; only Jira |
 | Today has a plan but no brief | no `short`: the present card with its Make button | Go case |
 | The record closes while the line is on screen | the press answers as any press on a closed record; the next feed drops the line | Go case, Mac and phone tests |
 | The meeting starts while the brief is open | the line stays until the next read, which the Mac makes at the start time; Go then sends the next line or the sentence | Go case at the start time; Mac test of the re-read |
@@ -134,7 +136,7 @@ Go and the interface package read the same cases from `internal/inboxfeed/testda
 | Promise | Test |
 |---|---|
 | At most three lines, each with a reason and a button | shared cases: none, seven, no reason |
-| "Nothing of yours is urgent today" is never said while something waits | shared cases, each with an otherwise empty day: a thread the brief does not name, an open ask, an overdue target, a waiting message, an approval, a failed read |
+| "Nothing of yours is urgent today" is never said while something waits | shared cases, each with an otherwise empty day: a thread the brief does not name, an open ask, an overdue target, a waiting message, an approval, a failed read; waiting messages before Waiting for me's first run, after its failed run, after it was stopped, and with it turned off; the thread of C84 if the owner refuses it |
 | A folded message is never a line | shared case: named by the brief, then folded |
 | One record, one line | shared cases: attention and `your_day`; brief and live; a target and its message, ticket or thread; two asks of one workbench |
 | The meeting keeps its line on a busy day | shared case: five brief items and a meeting |

@@ -991,7 +991,7 @@ The questions and their sections are the table of §4.1, word for word. If `Scre
 ```go
 type ShortBrief struct { // LegacySection.Short, omitempty; nil = the present card
 	Lines    []BriefLine // at most 3
-	Waiting  int         // the folders' waiting, for the sentence with no lines
+	Waiting  int         // the folders' waiting plus the Messages stand-in's; 0 with nothing_due: no number
 	Sentence string      // nothing_urgent, nothing_due or "" (none)
 	RestOpen bool
 }
