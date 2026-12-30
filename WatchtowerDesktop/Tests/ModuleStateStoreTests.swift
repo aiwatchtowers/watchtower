@@ -299,6 +299,22 @@ final class ModuleStateStoreTests: XCTestCase {
         XCTAssertEqual(fresh.tryModule(.memory), .turnOn(["memory"]))
     }
 
+    func testFailedBringBackKeepsTheReason() async throws {
+        let (store, _, pool) = try await ready()
+        _ = await pressRemove(store, .memory, withDependents: false)
+        try await pool.write { db in
+            try db.execute(sql: "CREATE TRIGGER refuse BEFORE UPDATE ON module_state BEGIN SELECT RAISE(ABORT, 'refused'); END")
+            try db.execute(sql: "CREATE TRIGGER refuse_delete BEFORE DELETE ON module_state BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        }
+        let reason = await store.bringBack(.memory)
+        XCTAssertNotNil(reason)
+        XCTAssertEqual(store.errors[.memory], reason)
+        XCTAssertTrue(store.isRemoved(.memory))
+        try await pool.write { try $0.execute(sql: "DROP TRIGGER refuse; DROP TRIGGER refuse_delete") }
+        await store.bringBack(.memory)
+        XCTAssertNil(store.errors[.memory])
+    }
+
     func testBringBackLeavesItOffAndTryTurnsItOn() async throws {
         let (store, world, pool) = try await ready { $0.connected = .none }
         _ = await pressRemove(store, .memory, withDependents: false)
