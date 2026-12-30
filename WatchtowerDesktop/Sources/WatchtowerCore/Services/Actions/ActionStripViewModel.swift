@@ -842,10 +842,15 @@ package final class ActionStripViewModel {
         return Task { await self.select(opening) }
     }
 
+    /// The days whose "What else happened" the owner opened or closed (`+ShortBrief`), never saved.
+    var briefRest: [String: Bool] = [:]
+
     // MARK: - Opened from Home (Task 15; the functions: `ActionStripViewModel+HomeOpen.swift`)
 
     /// Home's Reply whose composer opens after a read holds its item.
     package internal(set) var pendingReply: Int?
+    /// The message whose row Home or a brief's line opens (`pendingReply`'s own included).
+    @ObservationIgnored var pendingMessage: Int?
     /// The card Home opened, waiting for a read that lists it.
     @ObservationIgnored var pendingHomeCard: String?
     /// The loader's `requested` at Home's press: only a read asked for after it settles the open.

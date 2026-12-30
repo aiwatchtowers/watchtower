@@ -129,7 +129,11 @@ struct ActionStripView: View {
             onOpenConnections: { appState.openConnections() },
             onMade: { await vm.refresh() },
             briefingOn: vm.feed.briefingOn,
-            dayPlanOn: vm.feed.dayPlanOn
+            dayPlanOn: vm.feed.dayPlanOn,
+            short: vm.shortBrief(of: day.date),
+            restOpen: Binding(get: { vm.isBriefRestOpen(day.date) }, set: { vm.setBriefRestOpen($0, of: day.date) }),
+            onOpenLine: { appState.openBriefLine($0) },
+            onMeetingStart: { await vm.rereadBrief() }
         )
     }
 

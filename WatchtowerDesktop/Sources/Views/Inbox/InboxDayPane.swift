@@ -1,8 +1,12 @@
 import SwiftUI
 import WatchtowerCore
+import WatchtowerInterface
 
 /// The Inbox's Your day card (spec §6.3, R3, R10): the day's plan on top,
 /// its briefing below, either half alone when the day has only that one.
+/// When the feed sends a short brief (`ShortBrief`, quiet start Task 18) the
+/// card is the Morning brief: its few lines or its sentence, then **What else
+/// happened**, which opens all of the above under them, unchanged.
 /// Header: **Discuss in Chat** only: in the folder model nothing pins a day
 /// card, so it has no Done (ask #607).
 /// Opening the card marks its briefing read (`ActionStripViewModel.select`),
@@ -41,46 +45,78 @@ struct InboxDayPane: View {
     /// The briefing and day-plan features are on (`InboxFeedSnapshot`).
     var briefingOn = true
     var dayPlanOn = true
+    /// The feed's short brief of this day; nil draws the card without one.
+    var short: ShortBrief?
+    /// "What else happened" is open (`ActionStripViewModel.isBriefRestOpen`).
+    var restOpen: Binding<Bool> = .constant(true)
+    /// A meeting's hour is told in it.
+    var timeZone: TimeZone = .current
+    /// A line's button (`AppState.openBriefLine`).
+    var onOpenLine: (BriefLine) -> Void = { _ in }
+    /// The shown meeting has started: the feed is read again.
+    var onMeetingStart: () async -> Void = {}
 
     @State private var openRow: InboxDayPlanRow?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.page) {
             header
-            if showsNothingReady {
-                InboxDayNothingReady(
-                    owner: owner,
-                    briefing: briefing,
-                    plan: plan,
-                    emptyState: emptyState,
-                    briefingOn: briefingOn,
-                    dayPlanOn: dayPlanOn,
-                    onMake: { Task { await makeBriefAndPlan() } },
-                    onOpenConnections: onOpenConnections
-                )
-            }
-            // The view model holds one date; until it has read this
-            // card's, the plan half waits rather than show another day.
-            // Today with no plan yet still shows it, to make one.
-            if showsPlan {
-                InboxDayPlanBlock(
-                    plan: plan,
-                    isToday: card.date == today,
-                    owner: owner,
-                    openRow: $openRow,
-                    onOpenSource: onOpenSource
-                )
-            }
-            if let briefing = card.briefing {
-                BriefingSectionsView(briefing: briefing, onOpen: onOpenBriefingLink, onMakeTask: onMakeTask)
-            } else if showsPlan, briefingOn, card.date == today, owner.isKnown, let briefing {
-                InboxDayBriefRow(briefing: briefing) { Task { await makeBrief() } }
+            if let short {
+                InboxShortBriefView(short: short, timeZone: timeZone, onOpen: onOpenLine)
+                InboxBriefRestButton(isOpen: restOpen)
+                if restOpen.wrappedValue { fullDay }
+            } else {
+                fullDay
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: card.date) {
             openRow = initialRow
             await plan.loadFor(date: card.date)
+        }
+        // One wait, gone with the pane or with the meeting it waits for.
+        .task(id: meetingStart) {
+            guard let meetingStart, await InboxBriefWait.until(meetingStart) else { return }
+            await onMeetingStart()
+        }
+    }
+
+    /// When the shown meeting's line leaves the brief; nil without one.
+    private var meetingStart: Date? {
+        short?.lines.compactMap(ShortBriefText.start).min()
+    }
+
+    /// The day in full: the plan, every section of the briefing and the Make rows.
+    @ViewBuilder
+    private var fullDay: some View {
+        if showsNothingReady {
+            InboxDayNothingReady(
+                owner: owner,
+                briefing: briefing,
+                plan: plan,
+                emptyState: emptyState,
+                briefingOn: briefingOn,
+                dayPlanOn: dayPlanOn,
+                onMake: { Task { await makeBriefAndPlan() } },
+                onOpenConnections: onOpenConnections
+            )
+        }
+        // The view model holds one date; until it has read this
+        // card's, the plan half waits rather than show another day.
+        // Today with no plan yet still shows it, to make one.
+        if showsPlan {
+            InboxDayPlanBlock(
+                plan: plan,
+                isToday: card.date == today,
+                owner: owner,
+                openRow: $openRow,
+                onOpenSource: onOpenSource
+            )
+        }
+        if let briefing = card.briefing {
+            BriefingSectionsView(briefing: briefing, onOpen: onOpenBriefingLink, onMakeTask: onMakeTask)
+        } else if showsPlan, briefingOn, card.date == today, owner.isKnown, let briefing {
+            InboxDayBriefRow(briefing: briefing) { Task { await makeBrief() } }
         }
     }
 
@@ -118,10 +154,15 @@ struct InboxDayPane: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
             VStack(alignment: .leading, spacing: Spacing.tight) {
-                Text("Your day").font(.headline)
-                Text(Self.dateLabel(card.date)).font(.caption).foregroundStyle(.secondary)
-                if let role = card.briefing?.role, !role.isEmpty {
-                    Text(role).font(.caption).foregroundStyle(.secondary)
+                if short != nil {
+                    Text(InboxListRow.briefTitle).font(.title3.weight(.semibold))
+                    Text(Self.longDateLabel(card.date)).font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Text("Your day").font(.headline)
+                    Text(Self.dateLabel(card.date)).font(.caption).foregroundStyle(.secondary)
+                    if let role = card.briefing?.role, !role.isEmpty {
+                        Text(role).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             Spacer()
@@ -149,6 +190,19 @@ struct InboxDayPane: View {
         guard let day = dayFormatter.date(from: date) else { return date }
         return labelFormatter.string(from: day)
     }
+
+    /// "Tuesday, December 8" for "2026-12-08"; the raw string when it does not parse.
+    static func longDateLabel(_ date: String) -> String {
+        guard let day = dayFormatter.date(from: date) else { return date }
+        return longLabelFormatter.string(from: day)
+    }
+
+    private static let longLabelFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "EEEE, MMMM d"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter
+    }()
 
     private static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
