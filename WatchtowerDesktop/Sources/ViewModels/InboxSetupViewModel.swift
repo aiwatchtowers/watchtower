@@ -434,23 +434,33 @@ final class InboxSetupViewModel {
 
     // MARK: - Saving
 
+    /// `onSaved` runs as soon as the save has worked, before the setup is read
+    /// again: the usual Inbox is on the screen from then on.
     @discardableResult
-    func looksRight() async -> Bool {
+    func looksRight(onSaved: () -> Void = {}) async -> Bool {
         guard screen == .check, canLookRight, let list else { return false }
-        return await save(state: "rules", words: words, revision: list.revision, rules: list.rules) { $0 }
+        return await save(
+            state: "rules", words: words, revision: list.revision, rules: list.rules, onSaved: onSaved) { $0 }
     }
 
     /// Too long words are not sent: the saved ones stay, and the row keeps
     /// the long ones.
     @discardableResult
-    func skip() async -> Bool {
+    func skip(onSaved: () -> Void = {}) async -> Bool {
         guard screen == .words, !isSaving else { return false }
         let sent = tooLongLine == nil ? words : savedWords
-        return await save(state: "skipped", words: sent, revision: revision, rules: []) { "Couldn't save: \($0)" }
+        return await save(state: "skipped", words: sent, revision: revision, rules: [], onSaved: onSaved) {
+            "Couldn't save: \($0)"
+        }
     }
 
     private func save(
-        state newState: String, words sent: String, revision: Int64, rules: [InboxRule], failureLine: (String) -> String
+        state newState: String,
+        words sent: String,
+        revision: Int64,
+        rules: [InboxRule],
+        onSaved: () -> Void,
+        failureLine: (String) -> String
     ) async -> Bool {
         guard !isStopped else { return false }
         isSaving = true
@@ -469,6 +479,7 @@ final class InboxSetupViewModel {
             }
             return false
         }
+        onSaved()
         guard !isStopped else { return true }
         appliedRead = reads // an answer asked for before the save is old
         state = newState

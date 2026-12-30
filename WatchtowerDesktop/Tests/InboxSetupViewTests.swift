@@ -43,6 +43,8 @@ final class InboxSetupViewTests: XCTestCase {
                 var sut = InboxSetupView(model: model, place: .first, approvals: count)
                 sut.onOpenApprovals = { opened += 1 }
                 XCTAssertEqual(try texts(sut).first, line, "\(screen)")
+                let plate = try sut.inspect().find(InboxSetupLine.self)
+                XCTAssertThrowsError(try plate.find(ViewType.ScrollView.self, relation: .parent), "\(screen): it scrolls away")
                 try sut.inspect().find(button: "Open").tap()
                 XCTAssertEqual(opened, 1, "\(screen)")
             }
@@ -60,6 +62,25 @@ final class InboxSetupViewTests: XCTestCase {
         try sut.inspect().find(button: "Open").tap()
         XCTAssertEqual(vm.listFilter, .needsApproval)
         XCTAssertEqual(leaves, 1)
+    }
+
+    /// The "?" card's cheat sheet opens in the usual Inbox, not under the setup.
+    func testTheCheatSheetLeavesTheSetup() async throws {
+        let vm = try await strip(feed("new"))
+        var leaves = 0
+        var sut = tab(vm, try await Sample.on(.words).model, showsSetup: true)
+        sut.onShowInbox = { leaves += 1 }
+        let app = AppState.isolated()
+        let host = NSHostingView(rootView: sut.environment(app))
+        let window = window(host)
+        defer { window.close() }
+        XCTAssertEqual(leaves, 0)
+        sut.cheatSheetRequests += 1
+        host.rootView = sut.environment(app)
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return leaves == 1
+        }
     }
 
     func testFeedFailureKeepsTheWords() async throws {
@@ -258,6 +279,23 @@ final class InboxSetupViewTests: XCTestCase {
         }
     }
 
+    /// The usual Inbox is there at once: the line must not flash on it while
+    /// the setup is read again.
+    func testTheClearingClosesBeforeTheReadAfterTheSave() async throws {
+        for (screen, button) in [(Sample.Screen.check, "Looks Right"), (.words, "Just show what waits for me")] {
+            UserDefaults.standard.removeObject(forKey: InboxFreshStartClosed.key(dbPath: pool.path))
+            let sample = try await Sample.on(screen)
+            let gate = HeldGate()
+            defer { gate.release() }
+            sample.tower.getGate = gate
+            let vm = try await strip(feed("new", freshStart: "done"))
+            try tab(vm, sample.model, showsSetup: true).inspect().find(button: button).tap()
+            try await wait { gate.isHolding }
+            XCTAssertTrue(sample.model.isDone)
+            XCTAssertEqual(InboxFreshStartClosed.at(dbPath: pool.path), Self.cleared, button)
+        }
+    }
+
     func testAFailedSaveClosesNothing() async throws {
         let sample = try await Sample.on(.check)
         sample.tower.saveError = TowerWriteError(Sample.down)
@@ -304,6 +342,12 @@ final class InboxSetupViewTests: XCTestCase {
         }
         let tune = InboxSetupView(model: try await Sample.on(.words).model, place: .tune)
         XCTAssertFalse(try texts(tune).contains("Just show what waits for me"))
+    }
+
+    func testRemoveNamesItsRule() async throws {
+        let sut = InboxSetupView(model: try await Sample.on(.check).model, place: .first)
+        XCTAssertEqual(try sut.inspect().find(button: "Remove").accessibilityLabel().string(),
+                       "Remove, Messages to you from Colleague A")
     }
 
     func testWhatIsOffWhenItCannotGoOn() async throws {
@@ -428,7 +472,10 @@ final class InboxSetupViewTests: XCTestCase {
 
     /// In a window that is never put on screen.
     private func host(_ view: some View) -> NSWindow {
-        let host = NSHostingView(rootView: view)
+        window(NSHostingView(rootView: view))
+    }
+
+    private func window(_ host: NSView) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false

@@ -156,6 +156,8 @@ struct InboxSetupSample {
         var setup: InboxSetupGetResponse
         var getError: TowerWriteError?
         var saveError: TowerWriteError?
+        /// Holds the next read's answer.
+        var getGate: HeldGate?
         private(set) var reads = 0
         private(set) var saves: [(state: String, words: String)] = []
 
@@ -165,6 +167,7 @@ struct InboxSetupSample {
 
         func get() async throws -> InboxSetupGetResponse {
             reads += 1
+            await getGate?.pass()
             if let getError { throw getError }
             return setup
         }
@@ -238,6 +241,7 @@ enum InboxSetupShotFixtures {
         ]
         return screens.map { name, screen in shot(name) { try await tab(screen) } } + [
             shot("approvals") { try await tab(.words, approvals: 1) },
+            shot("approvals-long") { try await tab(.long, approvals: 3, freshStart: "pending", error: "the disk is full") },
             shot("clearing") { try await tab(.words, freshStart: "pending", error: "the disk is full") },
             shot("clearing-done") { try await tab(.words, freshStart: "done") },
             shot("from-home") { try await tab(.words, showsSetup: false) },

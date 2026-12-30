@@ -13,7 +13,7 @@ struct InboxSetupView: View {
     var approvals = 0
     var onOpenApprovals: () -> Void = {}
     var notice: InboxFreshStartNotice?
-    /// After a save that went through: Looks Right or Just show what waits for me.
+    /// As soon as a save went through: Looks Right or Just show what waits for me.
     var onSaved: () -> Void = {}
 
     static let question = "What matters to you at work?"
@@ -24,12 +24,19 @@ struct InboxSetupView: View {
     private static let restingOpacity = 0.6
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            // Outside of what scrolls, so an approval never leaves the sight.
+            if let line = approvalsLine {
+                inColumn { InboxSetupLine(text: line, button: "Open", onPress: onOpenApprovals) }
+                    .padding(.top, Spacing.wide)
+                    .padding(.bottom, Spacing.medium)
+            }
             if model.screen == .check {
                 // It scrolls its own list.
-                inColumn { InboxSetupCheckView(model: model, onSaved: onSaved) }
+                underTheLine { InboxSetupCheckView(model: model, onSaved: onSaved) }
+                    .frame(maxHeight: .infinity, alignment: .top)
             } else {
-                ScrollView { inColumn { screen } }
+                ScrollView { underTheLine { screen } }
             }
         }
         // The app is ending and the last words are on their way out: what is
@@ -38,18 +45,22 @@ struct InboxSetupView: View {
         .accessibilityIdentifier("inbox.setup")
     }
 
-    private func inColumn(@ViewBuilder _ screen: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.medium) {
-            if let line = InboxSetupLine.approvals(approvals) {
-                InboxSetupLine(text: line, button: "Open", onPress: onOpenApprovals)
-            }
+    private var approvalsLine: String? { InboxSetupLine.approvals(approvals) }
+
+    private func underTheLine(@ViewBuilder _ screen: () -> some View) -> some View {
+        inColumn {
             if let notice { InboxFreshStartLine(notice: notice) }
             screen()
         }
-        .frame(maxWidth: InboxCardColumn<EmptyView>.readableWidth, alignment: .leading)
-        .padding(.horizontal, Spacing.page)
-        .padding(.vertical, Spacing.wide)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, approvalsLine == nil ? Spacing.wide : 0)
+        .padding(.bottom, Spacing.wide)
+    }
+
+    private func inColumn(@ViewBuilder _ content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.medium, content: content)
+            .frame(maxWidth: InboxCardColumn<EmptyView>.readableWidth, alignment: .leading)
+            .padding(.horizontal, Spacing.page)
+            .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
@@ -170,7 +181,7 @@ struct InboxSetupView: View {
             if place == .first {
                 Button(model.skipTitle) {
                     ComposedText.commit()
-                    Task { if await model.skip() { onSaved() } }
+                    Task { await model.skip(onSaved: onSaved) }
                 }
                 .buttonStyle(KitQuietButtonStyle(label: .secondary))
             }

@@ -85,13 +85,13 @@ struct InboxSetupCheckView: View {
             Button("Remove") { model.remove(rule) }
                 .buttonStyle(KitQuietButtonStyle(label: .secondary))
                 .disabled(model.isSaving)
-                .accessibilityHint(rule.label)
+                .accessibilityLabel("Remove, \(rule.label)")
         }
     }
 
     private func looksRight() {
         ComposedText.commit()
-        Task { if await model.looksRight() { onSaved() } }
+        Task { await model.looksRight(onSaved: onSaved) }
     }
 }
 
