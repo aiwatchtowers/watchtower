@@ -9,6 +9,7 @@ extension AppState {
             self?.actionStripViewModel?.disabledFeatures = ids
             self?.syncAutomationSessionCenter()
             self?.syncPlanUsageFeatureState()
+            self?.modules.featuresListLoaded()
         }
     }
 

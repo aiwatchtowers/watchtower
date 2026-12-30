@@ -31,13 +31,16 @@ extension AppState {
     }
 
     /// The links Home's links zone may show: each only while its tab is
-    /// visible (and, for the brief and the plan, their feature is on).
+    /// visible (and, for the brief and the plan, their feature is on). They
+    /// lead to content, so a tab that only explains its module has no link,
+    /// and neither has a removed module, also while its tab holds decisions.
     var homeLinksAllowed: Set<HomeLinkKind> {
         let disabled = featureVisibility.disabledFeatureIDs
         let connected = featureVisibility.connectedSources
         return Set(Self.homeLinkTabs
             .filter { _, tab, feature in
-                tab.isVisible(disabledFeatures: disabled, connected: connected)
+                tab.isVisible(disabledFeatures: disabled, connected: connected, modules: .none)
+                    && ModuleTable.row(tab: tab.rawValue).map { modules.isRemoved($0.id) } != true
                     && feature?.featureID.map(disabled.contains) != true
             }
             .map(\.0))

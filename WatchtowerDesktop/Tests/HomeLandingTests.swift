@@ -104,7 +104,7 @@ final class HomeLandingTests: XCTestCase {
             where !destination.isVisible(disabledFeatures: install.disabled, connected: install.connected) {
                 XCTAssertEqual(
                     SidebarDestination.fallbackDestination(
-                        current: destination, disabled: install.disabled, connected: install.connected
+                        current: destination, disabled: install.disabled, connected: install.connected, modules: .none
                     ),
                     .home, "\(destination) \(install.why)"
                 )

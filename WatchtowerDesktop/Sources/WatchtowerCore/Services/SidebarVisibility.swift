@@ -124,12 +124,15 @@ package enum SidebarVisibility {
 package enum SidebarHiddenReason: Equatable, Sendable {
     case policy
     case settings
+    /// The owner removed the tab's module.
+    case removed
     case notConnected([SidebarSource])
 
     package var text: String {
         switch self {
         case .policy: "Turned off by your organization."
         case .settings: "Turned off in Settings → Features."
+        case .removed: "You removed it. Bring it back in Settings → Features."
         case let .notConnected(sources):
             "Shows up once you connect \(Self.connectList(sources))."
         }

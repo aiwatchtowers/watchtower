@@ -146,6 +146,13 @@ package enum IdeaQueries {
             """, arguments: [limit])
     }
 
+    /// Whether `fetchDecisionLedger` has anything to list.
+    package static func holdsDecisions(_ db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: """
+            SELECT EXISTS(SELECT 1 FROM ideas WHERE kind = 'decision' AND \(knowledgeVisibleSQL))
+            """) ?? false
+    }
+
     /// Decisions still needing the owner's attention: never seen, or seen but
     /// re-flagged since (a later mention resurfaced it) — seeing a decision
     /// once doesn't excuse a fresh flag.

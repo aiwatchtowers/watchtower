@@ -99,6 +99,14 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
     }
 }
 
+/// What the modules say about their tabs (`AppState.moduleTabs`): a tab that
+/// is not listed follows its feature and source rules.
+struct ModuleTabs: Equatable {
+    enum Mode { case shown, hidden }
+    var modes: [SidebarDestination: Mode] = [:]
+    static let none = Self()
+}
+
 extension SidebarDestination {
     /// Feature ids that keep this tab visible; visible iff ANY is enabled.
     /// nil = no feature gate (core tabs, and tabs with no single owning
@@ -131,11 +139,12 @@ extension SidebarDestination {
         }
     }
 
-    /// Whether this tab should render: its feature rule (`requiredFeatures`
-    /// against the disabled ids) AND its source rule (`requiredSources`
-    /// against what is connected) both hold.
-    func isVisible(disabledFeatures: Set<String>, connected: ConnectedSources) -> Bool {
-        SidebarVisibility.isVisible(
+    /// Whether this tab should render: what its module says, else its feature
+    /// rule (`requiredFeatures` against the disabled ids) AND its source rule
+    /// (`requiredSources` against what is connected).
+    func isVisible(disabledFeatures: Set<String>, connected: ConnectedSources, modules: ModuleTabs) -> Bool {
+        if let mode = modules.modes[self] { return mode == .shown }
+        return SidebarVisibility.isVisible(
             requiredFeatures: requiredFeatures,
             requiredSources: requiredSources,
             disabledFeatures: disabledFeatures,
@@ -143,9 +152,15 @@ extension SidebarDestination {
         )
     }
 
+    /// Without the modules, for `AppState.visibleHelpScreenIDs`; quiet start
+    /// Task 12e passes them there and removes this.
+    func isVisible(disabledFeatures: Set<String>, connected: ConnectedSources) -> Bool {
+        isVisible(disabledFeatures: disabledFeatures, connected: connected, modules: .none)
+    }
+
     /// The destination navigation should fall back to when `current` is no
     /// longer visible (its feature was just turned off, its source is gone,
-    /// or a persisted selection from a previous launch points at a now-hidden
+    /// its module was removed, or a persisted selection from a previous launch points at a now-hidden
     /// tab), or nil when `current` is still visible and no fallback is
     /// needed: always Home, which has no feature or source gate, so it shows
     /// on every install. Pure — no AppState dependency — so the selection
@@ -153,8 +168,9 @@ extension SidebarDestination {
     static func fallbackDestination(
         current: SidebarDestination,
         disabled: Set<String>,
-        connected: ConnectedSources
+        connected: ConnectedSources,
+        modules: ModuleTabs
     ) -> SidebarDestination? {
-        current.isVisible(disabledFeatures: disabled, connected: connected) ? nil : .home
+        current.isVisible(disabledFeatures: disabled, connected: connected, modules: modules) ? nil : .home
     }
 }

@@ -21,7 +21,7 @@ final class SidebarAutomationsVisibilityTests: XCTestCase {
                       "no source gate: recipes read whatever they declare")
         XCTAssertTrue(SidebarDestination.automations.isVisible(disabledFeatures: ["automations"], connected: .none),
                       "an old disabled id means nothing")
-        XCTAssertNil(SidebarDestination.fallbackDestination(current: .automations, disabled: [], connected: .none))
+        XCTAssertNil(SidebarDestination.fallbackDestination(current: .automations, disabled: [], connected: .none, modules: .none))
     }
 
     func testBadgeColor() {

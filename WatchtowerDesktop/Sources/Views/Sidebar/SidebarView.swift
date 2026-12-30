@@ -72,7 +72,7 @@ struct SidebarView: View {
 
     /// Both visibility axes for `item` (`SidebarDestination.isVisible`).
     private func isShown(_ item: SidebarDestination) -> Bool {
-        item.isVisible(disabledFeatures: disabledFeatures, connected: connectedSources)
+        item.isVisible(disabledFeatures: disabledFeatures, connected: connectedSources, modules: appState.moduleTabs)
     }
 
     private var counts: SidebarCountsViewModel? { appState.sidebarCountsViewModel }
@@ -276,10 +276,11 @@ struct SidebarView: View {
         in section: SidebarSection,
         hidden: Set<String>,
         disabledFeatures: Set<String>,
-        connected: ConnectedSources
+        connected: ConnectedSources,
+        modules: ModuleTabs
     ) -> [SidebarDestination] {
         section.partition(hidden: hidden).visible
-            .filter { $0.isVisible(disabledFeatures: disabledFeatures, connected: connected) }
+            .filter { $0.isVisible(disabledFeatures: disabledFeatures, connected: connected, modules: modules) }
     }
 
     /// Sum of badge counts for a section's VISIBLE items (drives the collapsed-header
@@ -291,9 +292,10 @@ struct SidebarView: View {
         hidden: Set<String>,
         disabledFeatures: Set<String>,
         connected: ConnectedSources,
+        modules: ModuleTabs,
         count: (SidebarDestination) -> Int
     ) -> Int {
-        visibleItems(in: section, hidden: hidden, disabledFeatures: disabledFeatures, connected: connected)
+        visibleItems(in: section, hidden: hidden, disabledFeatures: disabledFeatures, connected: connected, modules: modules)
             .reduce(0) { $0 + count($1) }
     }
 
@@ -303,6 +305,7 @@ struct SidebarView: View {
             hidden: hiddenItems,
             disabledFeatures: disabledFeatures,
             connected: connectedSources,
+            modules: appState.moduleTabs,
             count: count(for:)
         )
     }
@@ -313,7 +316,8 @@ struct SidebarView: View {
     /// that used to turn it red are no longer shown on that tab.
     private func sectionBadgeColor(_ section: SidebarSection) -> Color {
         let visible = Self.visibleItems(
-            in: section, hidden: hiddenItems, disabledFeatures: disabledFeatures, connected: connectedSources
+            in: section, hidden: hiddenItems, disabledFeatures: disabledFeatures, connected: connectedSources,
+            modules: appState.moduleTabs
         )
         if visible.contains(.digests), digestsBadgeCount > 0 { return .red }
         if visible.contains(.statistics), recommendationCount > 0 { return .red }
@@ -540,7 +544,8 @@ struct SidebarView: View {
     @ViewBuilder
     private func railSectionView(_ section: SidebarSection) -> some View {
         let items = Self.visibleItems(
-            in: section, hidden: hiddenItems, disabledFeatures: disabledFeatures, connected: connectedSources
+            in: section, hidden: hiddenItems, disabledFeatures: disabledFeatures, connected: connectedSources,
+            modules: appState.moduleTabs
         )
         if !items.isEmpty {
             let expanded = !isCollapsed(section)

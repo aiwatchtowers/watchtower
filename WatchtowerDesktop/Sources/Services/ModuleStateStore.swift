@@ -39,7 +39,8 @@ enum RemovalResult: Equatable {
 ///
 /// Nothing is said about any module until four things have each been read
 /// once: the features list, the connected sources, readiness and
-/// `module_state` with the first outputs marked in it (spec C32).
+/// `module_state` with the first outputs marked in it (spec C32). Only the
+/// removal marks are known from the start (`isRemoved`).
 @MainActor
 @Observable
 final class ModuleStateStore {
@@ -61,13 +62,19 @@ final class ModuleStateStore {
         var restart: () async throws -> Void
         /// Opens a step that is not a switch.
         var open: (ModuleStep, ModuleRow) -> Void
+        /// Why this module may not be removed now, or nil.
+        var removalBlocker: (ModuleRow) -> String? = { _ in nil }
         /// A module was removed: its open tab closes.
         var onRemoved: (ModuleRow) -> Void = { _ in }
         var now: () -> Date = { Date() }
     }
 
-    /// nil until `module_state` was read with the first outputs marked in it.
+    /// nil until `module_state` was read.
     private var states: [ModuleID: ModuleState]?
+    /// The first outputs are marked in `states`.
+    private var outputsRead = false
+    /// Digests' tab lists a decision.
+    private(set) var holdsDecisions = false
     /// The module a Try or a Remove runs for.
     private(set) var busy: Set<ModuleID> = []
     /// Why the last Try or Remove of a module did not land.
@@ -83,28 +90,39 @@ final class ModuleStateStore {
     /// The writer connection's change count behind `states`: an older
     /// transaction's answer never overwrites a newer one's.
     @ObservationIgnored private var appliedVersion = -1
+    /// `bringBackTurnedOn` reads the features list: that read starts no other.
+    @ObservationIgnored private var isBringingBack = false
 
     init(manager: FeatureManagerService, environment: Environment) {
         self.manager = manager
         self.environment = environment
     }
 
-    /// The table is read with the first outputs, not here.
+    /// Reads the marks at once, before the main screen shows, so the tab of a
+    /// removed module does not flash. After a failed read the first outputs
+    /// bring them.
     func start(pool: DatabasePool) {
         stop()
         self.pool = pool
+        do {
+            apply(try pool.read(Self.read))
+        } catch {
+            NSLog("ModuleStateStore: reading the modules' marks: %@", error.localizedDescription)
+        }
     }
 
     func stop() {
         pool = nil
         appliedVersion = -1
         if states != nil { states = nil }
+        if outputsRead { outputsRead = false }
+        if holdsDecisions { holdsDecisions = false }
     }
 
     // MARK: - Reading
 
     func presence(_ id: ModuleID) -> Presence {
-        guard environment.featuresRead(), environment.sourcesRead(),
+        guard environment.featuresRead(), environment.sourcesRead(), outputsRead,
               let inputs = environment.inputs(), let states else { return .unknown }
         let state = states[id] ?? ModuleState()
         if state.setUpAt != nil { return .setUp }
@@ -114,6 +132,12 @@ final class ModuleStateStore {
         case .closed: return .closedByOrganization
         case .step: return .notSetUp
         }
+    }
+
+    /// By the mark alone, so it is known before `presence` is.
+    func isRemoved(_ id: ModuleID) -> Bool {
+        guard let state = states?[id] else { return false }
+        return state.removedAt != nil && state.setUpAt == nil
     }
 
     /// Offered to the owner, in the table's order; the ones the organization
@@ -131,6 +155,13 @@ final class ModuleStateStore {
     }
 
     // MARK: - Try
+
+    /// What Try does besides its own step, said before the press: the switch
+    /// it turns on brings a removed Digests back.
+    func tryNote(_ id: ModuleID) -> String? {
+        guard isRemoved(.digests), case .turnOn(let ids) = tryModule(id), ids.contains(Self.slackDigestsID) else { return nil }
+        return "Try also brings back Digests."
+    }
 
     /// Does the module's next step. Never opens a macOS panel by itself.
     func runTry(_ id: ModuleID) async {
@@ -160,6 +191,7 @@ final class ModuleStateStore {
 
     private func readDependents(_ id: ModuleID) async -> RemovalPreview {
         guard isRemovable(id) else { return .none }
+        if let blocked = environment.removalBlocker(ModuleTable.row(id)) { return .failed(blocked) }
         let own = switchesToTurnOff(id)
         guard !own.isEmpty else { return .none }
         guard !manager.isApplying else { return .failed(AppState.featureChangesBusy) }
@@ -215,6 +247,8 @@ final class ModuleStateStore {
             let dependents = withDependents ? asked.dependents.map(\.id) : []
             if let reason = await turnOff(dependents + own) { return .notRemoved(reason) }
         }
+        // Asked again: something may have been opened since the dialog.
+        if let blocked = environment.removalBlocker(row) { return .notRemoved(blocked) }
         let at = timestamp
         do {
             let marked = try await write { db in try ModuleStateQueries.remove(db, id, at: at) }
@@ -240,11 +274,21 @@ final class ModuleStateStore {
     }
 
     /// The modules `ModuleStateQueries.withOutput` found: the new ones are
-    /// marked set up, removed or not. The first call also makes the table known.
+    /// marked set up, removed or not. The first call also makes `presence` known.
+    /// It comes with every readiness tick, so what another process wrote (a
+    /// decision) and a return that failed are looked at here too.
     func outputsChanged(_ found: Set<ModuleID>) async {
-        guard pool != nil else { return }
+        guard let pool else { return }
         let new = states.map { states in found.filter { states[$0]?.setUpAt == nil } } ?? found
-        guard states == nil || !new.isEmpty else { return }
+        if outputsRead, new.isEmpty {
+            await readDecisions(pool)
+        } else {
+            await markSetUp(new, in: pool)
+        }
+        await bringBackTurnedOn()
+    }
+
+    private func markSetUp(_ new: Set<ModuleID>, in pool: DatabasePool) async {
         let at = timestamp
         do {
             try await write { db in
@@ -253,27 +297,98 @@ final class ModuleStateStore {
                     try ModuleStateQueries.markSetUp(db, id, at: at)
                 }
             }
+            if self.pool === pool, !outputsRead { outputsRead = true }
         } catch {
             // Nothing is claimed about a module on a failed write; the next tick tries again.
             NSLog("ModuleStateStore: marking modules set up: %@", error.localizedDescription)
         }
     }
 
+    private func readDecisions(_ pool: DatabasePool) async {
+        do {
+            let holds = try await pool.read { try IdeaQueries.holdsDecisions($0) }
+            if self.pool === pool, holds != holdsDecisions { holdsDecisions = holds }
+        } catch {
+            NSLog("ModuleStateStore: looking for decisions: %@", error.localizedDescription)
+        }
+    }
+
+    // MARK: - A removed module turned on
+
+    /// After every load of the features list.
+    func featuresListLoaded() {
+        guard !isBringingBack else { return }
+        Task { await bringBackTurnedOn() }
+    }
+
+    /// Clears the mark of every removed module whose switch is on (spec C130).
+    /// The list at hand may have been read before Remove, so a fresh one has
+    /// to say the same. After a failure the next readiness tick tries again.
+    func bringBackTurnedOn() async {
+        let candidates = removedButOn()
+        guard pool != nil, !isBringingBack, !candidates.isEmpty else { return }
+        isBringingBack = true
+        defer { isBringingBack = false }
+        // The slot also says why the owner's last change did not land.
+        let shown = manager.loadError
+        await manager.load()
+        let isFresh = manager.loadError == nil
+        if let shown, !manager.isApplying, busy.isEmpty { manager.loadError = shown }
+        let back = candidates.intersection(removedButOn())
+        guard isFresh, !back.isEmpty else { return }
+        do {
+            try await write { db in
+                for id in back { try ModuleStateQueries.bringBack(db, id) }
+            }
+            for id in back { errors[id] = nil }
+        } catch {
+            NSLog("ModuleStateStore: bringing modules back: %@", error.localizedDescription)
+        }
+    }
+
+    /// Of a switch that several modules have, it counts only when all of them
+    /// are removed. None while a change of the switches is on its way.
+    private func removedButOn() -> Set<ModuleID> {
+        guard !manager.isApplying else { return [] }
+        let back = ModuleTable.rows.filter { row in
+            row.switchIDs.contains { switchID in
+                isOn(switchID) && ModuleTable.rows.allSatisfy {
+                    !$0.switchIDs.contains(switchID) || (isRemoved($0.id) && !busy.contains($0.id))
+                }
+            }
+        }
+        return Set(back.map(\.id))
+    }
+
     // MARK: - Pieces
 
     private var timestamp: Int64 { Int64(environment.now().timeIntervalSince1970) }
+
+    private struct Marks: Sendable {
+        let states: [ModuleID: ModuleState]
+        let holdsDecisions: Bool
+    }
+
+    nonisolated private static func read(_ db: Database) throws -> Marks {
+        Marks(states: try ModuleStateQueries.fetch(db), holdsDecisions: try IdeaQueries.holdsDecisions(db))
+    }
+
+    private func apply(_ marks: Marks) {
+        if marks.states != states { states = marks.states }
+        if marks.holdsDecisions != holdsDecisions { holdsDecisions = marks.holdsDecisions }
+    }
 
     /// One transaction: the change and the table as it left it, so `states`
     /// never lags behind a write that landed.
     private func write<T: Sendable>(_ change: @escaping @Sendable (Database) throws -> T) async throws -> T {
         guard let pool else { throw NoDatabase() }
-        let (value, fetched, version) = try await pool.write { db in
+        let (value, marks, version) = try await pool.write { db in
             let value = try change(db)
-            return (value, try ModuleStateQueries.fetch(db), db.totalChangesCount)
+            return (value, try Self.read(db), db.totalChangesCount)
         }
         if self.pool === pool, version >= appliedVersion {
             appliedVersion = version
-            if fetched != states { states = fetched }
+            apply(marks)
         }
         return value
     }
@@ -332,6 +447,7 @@ final class ModuleStateStore {
         ids.map { id in manager.features.first { $0.id == id }?.title ?? id }
     }
 
+    private static let slackDigestsID = "slack-digests"
     private static let streamDigestsID = "stream-digests"
     static let changedMeanwhile = "What this turns off has changed. Press Remove again."
     private static let dependentsUnread = "The list of dependent features could not be read"

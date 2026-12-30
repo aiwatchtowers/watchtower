@@ -45,8 +45,8 @@ final class SidebarSectionTests: XCTestCase {
         for section in SidebarSection.ordered {
             XCTAssertFalse(section.partition(hidden: hidden).hidden.contains(.inbox), section.title)
             XCTAssertEqual(
-                SidebarView.visibleItems(in: section, hidden: hidden, disabledFeatures: [], connected: .all),
-                SidebarView.visibleItems(in: section, hidden: [], disabledFeatures: [], connected: .all),
+                SidebarView.visibleItems(in: section, hidden: hidden, disabledFeatures: [], connected: .all, modules: .none),
+                SidebarView.visibleItems(in: section, hidden: [], disabledFeatures: [], connected: .all, modules: .none),
                 "the stale entry hides nothing in \(section.title)"
             )
         }
@@ -296,16 +296,16 @@ final class SidebarSectionTests: XCTestCase {
 
     func testDevOnlyFallbackIsHome() {
         XCTAssertEqual(
-            SidebarDestination.fallbackDestination(current: .catchUp, disabled: Self.devOnlyDisabled, connected: .none),
+            SidebarDestination.fallbackDestination(current: .catchUp, disabled: Self.devOnlyDisabled, connected: .none, modules: .none),
             .home
         )
-        XCTAssertNil(SidebarDestination.fallbackDestination(current: .targets, disabled: Self.devOnlyDisabled, connected: .none))
-        XCTAssertNil(SidebarDestination.fallbackDestination(current: .inbox, disabled: Self.devOnlyDisabled, connected: .none))
+        XCTAssertNil(SidebarDestination.fallbackDestination(current: .targets, disabled: Self.devOnlyDisabled, connected: .none, modules: .none))
+        XCTAssertNil(SidebarDestination.fallbackDestination(current: .inbox, disabled: Self.devOnlyDisabled, connected: .none, modules: .none))
     }
 
     func testFallbackIsHomeEvenWhenInboxShows() {
         XCTAssertEqual(
-            SidebarDestination.fallbackDestination(current: .statistics, disabled: [], connected: ConnectedSources(jira: true)),
+            SidebarDestination.fallbackDestination(current: .statistics, disabled: [], connected: ConnectedSources(jira: true), modules: .none),
             .home
         )
     }
@@ -346,7 +346,7 @@ final class SidebarSectionTests: XCTestCase {
     /// A Jira-only install that lands on a hidden tab falls back to Home.
     func testJiraOnlyFallbackIsHome() {
         XCTAssertEqual(
-            SidebarDestination.fallbackDestination(current: .statistics, disabled: [], connected: ConnectedSources(jira: true)),
+            SidebarDestination.fallbackDestination(current: .statistics, disabled: [], connected: ConnectedSources(jira: true), modules: .none),
             .home
         )
     }
@@ -387,7 +387,8 @@ final class SidebarSectionTests: XCTestCase {
             in: .analytics,
             hidden: hidden,
             disabledFeatures: disabled,
-            connected: connected
+            connected: connected,
+            modules: .none
         ) { Self.insightsCounts[$0] ?? 0 }
     }
 
@@ -422,11 +423,11 @@ final class SidebarSectionTests: XCTestCase {
     // MARK: - Navigation fallback
 
     func testFallbackDestinationSwitchesAwayWhenCurrentBecomesHidden() {
-        XCTAssertEqual(SidebarDestination.fallbackDestination(current: .memory, disabled: ["memory"], connected: .all), .home)
+        XCTAssertEqual(SidebarDestination.fallbackDestination(current: .memory, disabled: ["memory"], connected: .all, modules: .none), .home)
     }
 
     func testFallbackDestinationNilWhenCurrentStillVisible() {
-        XCTAssertNil(SidebarDestination.fallbackDestination(current: .targets, disabled: ["ideas"], connected: .all))
+        XCTAssertNil(SidebarDestination.fallbackDestination(current: .targets, disabled: ["ideas"], connected: .all, modules: .none))
     }
 
     // MARK: - Icon rail
