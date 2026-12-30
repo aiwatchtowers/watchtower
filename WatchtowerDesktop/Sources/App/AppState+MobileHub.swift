@@ -17,11 +17,8 @@ extension AppState {
         Task { _ = await driver.run() }
     }
 
-    /// This process is a test run (`startHostRestart`'s check, plus XCTest
-    /// being loaded, as the retired Swift hub's gate had it).
-    nonisolated static var runsUnderXCTest: Bool {
-        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil
-    }
+    /// This process is a test run (`Constants.runsUnderXCTest`).
+    nonisolated static var runsUnderXCTest: Bool { Constants.runsUnderXCTest }
 
     /// A phone asks to type into sessions (PROJ-16, spec §10, OD-2): Settings
     /// → Mobile shows the request, and while the app is in the background a

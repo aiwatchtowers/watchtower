@@ -162,6 +162,75 @@ final class DaemonBannerTests: XCTestCase {
         XCTAssertEqual(appState.daemonStartFailure, AppState.daemonStartFailureText(nil))
     }
 
+    /// Another process starts the daemon between the check and the detach, so
+    /// the CLI refuses with "daemon already running": a daemon runs, which is
+    /// what was asked for, so the banner stays quiet.
+    func testStartThatLosesToAnotherDaemonIsNoFailure() async {
+        let starts: [(AppState) -> Void] = [
+            { $0.startDaemonFromBanner() }, { $0.startDaemonIfDown(caller: "test") }, { $0.ensureDaemonRunning() },
+            { app in app.enqueueDaemonStart { await app.startAfterStop(app.daemonControl) } } // Slack disconnect's start
+        ]
+        for start in starts {
+            let daemon = FakeDaemon()
+            daemon.startSucceeds = false
+            daemon.onStart = { daemon.running = true }
+            let appState = makeAppState(daemon)
+            appState.daemonManager.errorMessage = "Failed to start daemon (exit code 1): daemon already running (PID 1)"
+            start(appState)
+            await appState.daemonStartChain?.value
+            XCTAssertEqual(daemon.starts, 1)
+            XCTAssertNil(appState.daemonStartFailure)
+            XCTAssertNil(appState.daemonManager.errorMessage, "the tray shows no error either")
+            XCTAssertTrue(appState.daemonManager.isRunning, "the banner does not wait for the next poll")
+        }
+    }
+
+    /// Slack's disconnect: a daemon that outlived the stop still syncs the
+    /// removed account, so it is restarted, and a failure of that is shown.
+    func testStartAfterAStopThatDidNotTakeRestarts() async {
+        let daemon = FakeDaemon()
+        daemon.running = true
+        let appState = makeAppState(daemon)
+        await appState.startAfterStop(daemon)
+        XCTAssertEqual([daemon.starts, daemon.restarts], [0, 1])
+        XCTAssertNil(appState.daemonStartFailure)
+
+        daemon.restartError = DaemonRestartError.timedOut
+        await appState.startAfterStop(daemon)
+        XCTAssertEqual(appState.daemonStartFailure, AppState.daemonRestartFailureText(DaemonRestartError.timedOut))
+    }
+
+    /// Onboarding's finish needs a daemon that read what the steps wrote: one
+    /// another process started meanwhile is restarted, not reported.
+    func testBringUpThatLosesToAnotherDaemonRestartsIt() async {
+        let daemon = FakeDaemon()
+        daemon.startSucceeds = false
+        daemon.onStart = { daemon.running = true }
+        let appState = makeAppState(daemon)
+        appState.bringUpDaemonInBackground(startOnly: false)
+        await appState.daemonStartChain?.value
+        XCTAssertEqual([daemon.starts, daemon.restarts], [1, 1])
+        XCTAssertNil(appState.daemonStartFailure)
+    }
+
+    /// A start's queue item ends only once its daemon shows up, so whatever
+    /// is queued behind it finds that daemon.
+    func testStartsHoldTheQueueUntilTheDaemonIsUp() async {
+        let starts: [(AppState) -> Void] = [
+            { $0.startDaemonIfDown(caller: "test") }, { $0.ensureDaemonRunning() },
+            { $0.bringUpDaemonInBackground(startOnly: false) }
+        ]
+        for start in starts {
+            let daemon = FakeDaemon()
+            daemon.runningAfterChecks = 5
+            let appState = makeAppState(daemon)
+            appState.daemonStartWaitBound = .seconds(5)
+            start(appState)
+            let seen = await appState.enqueueDaemonStart { daemon.daemonIsRunning() }.value
+            XCTAssertTrue(seen)
+        }
+    }
+
     /// Two paths at once run one after the other: the second sees the
     /// first's daemon and starts nothing.
     func testStartsAreSerialized() async {

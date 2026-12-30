@@ -68,7 +68,7 @@ package struct ProcessEncryptionCLI: EncryptionCLI, DatabaseRestoreCLI {
     }
 
     package func chatShutdown() async {
-        await DaemonManager.chatShutdownBounded(cliPath: executablePath ?? Constants.findCLIPath())
+        await DaemonManager.chatShutdownBounded(cliPath: executablePath ?? DaemonManager.ownerCLIPath())
     }
 
     /// `db encrypt --restore-plaintext --json`, with no timeout: the restore
