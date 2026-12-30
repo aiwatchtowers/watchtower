@@ -56,7 +56,7 @@ Opening a day card marks its briefing read, the same mark **I'm caught up** in [
 <!-- learn
 id: briefings-read
 title: Read your morning brief
-text: Open the Inbox at the start of the day: **Morning brief** shows at most three things that are yours, each with one button.
+text: Open the Inbox in the morning: **Morning brief** shows at most three things that are yours, each with one button.
 area: planning
 level: basics
 kind: feature
