@@ -461,6 +461,122 @@ func TestStallWatch_CallOfAnEarlierRunIsNotOpen(t *testing.T) {
 	assert.Empty(t, e.cards())
 }
 
+// TestLongCallCard_CloseTellsNeedsApproval: the pass's close of a long-call
+// card is an approval write outside the registry (db.SettleAgentActionsTx), so
+// each path that closes one fires the approval hook once, after the commit; a
+// close that closed nothing fires none.
+func TestLongCallCard_CloseTellsNeedsApproval(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before func(e *longCallEnv)
+		closed bool
+	}{
+		"the call ended":      {func(e *longCallEnv) { e.run(time.Time{}) }, true},
+		"the session is gone": {func(e *longCallEnv) { e.exec(`DELETE FROM terminal_sessions WHERE id = ?`, e.session) }, true},
+		"taken back":          {func(e *longCallEnv) { e.exec(`DELETE FROM watchman_arming`) }, true},
+		"the owner's answer came first": {func(e *longCallEnv) {
+			e.run(time.Time{})
+			e.exec(`UPDATE agent_actions SET status = 'approved'`)
+		}, false},
+		"the close rolled back": {func(e *longCallEnv) {
+			e.exec(`DELETE FROM watchman_arming`)
+			e.exec(`CREATE TRIGGER keep_call BEFORE DELETE ON watchman_long_calls BEGIN SELECT RAISE(ABORT, 'disk'); END`)
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newLongCallEnv(t, true)
+			e.run(stallT0)
+			e.check(stallT0.Add(2 * time.Hour))
+			cards, err := e.db.PendingLongCallCards()
+			require.NoError(t, err)
+			require.Len(t, cards, 1)
+
+			heard := e.hear(t)
+			tc.before(e)
+			// The card as the pass read it, before the owner's answer.
+			open := func(id int64) openCall { return e.twin.openCall(t.Context(), id) }
+			err = e.twin.closeLongCall(t.Context(), cards[0], open)
+			assert.Equal(t, name == "the close rolled back", err != nil, "%v", err)
+
+			if tc.closed {
+				assert.Equal(t, []string{db.ActionRef(cards[0].ActionID) + " failed"}, *heard)
+			} else {
+				assert.Empty(t, *heard)
+				assert.NotEqual(t, "failed", e.cards()[0].Status)
+			}
+		})
+	}
+}
+
+// hear sets the approval hook and returns what it heard: each ref with the
+// status its row has at that moment.
+func (e *longCallEnv) hear(t *testing.T) *[]string {
+	t.Helper()
+	heard := new([]string)
+	e.db.SetApprovalHook(func(ref string) {
+		// The one connection is free only once the transaction ended; a read
+		// inside it would hang the test.
+		if !assert.Zero(t, e.db.Stats().InUse, "the hook ran inside the transaction") {
+			return
+		}
+		status := "no row"
+		for _, c := range e.cards() {
+			if db.ActionRef(c.ID) == ref {
+				status = c.Status
+			}
+		}
+		*heard = append(*heard, ref+" "+status)
+	})
+	t.Cleanup(func() { e.db.SetApprovalHook(nil) })
+	return heard
+}
+
+// TestLongCallCard_FilingTellsNeedsApproval: the pass files the card with
+// db.InsertAgentAction outside the registry, so a filed card fires the
+// approval hook once, after the commit; a pass that files none fires none.
+func TestLongCallCard_FilingTellsNeedsApproval(t *testing.T) {
+	now := stallT0.Add(2 * time.Hour)
+	for name, tc := range map[string]struct {
+		noChat  bool
+		before  func(e *longCallEnv) // after the pass read its sessions
+		wantErr error
+		filed   int
+	}{
+		"filed": {before: func(*longCallEnv) {}, filed: 1},
+		"asked about already": {before: func(e *longCallEnv) {
+			e.exec(`INSERT INTO watchman_long_calls (session_id, call_started_at, card_at) VALUES (?, ?, 'x')`,
+				e.session, db.WatchmanLongCallTime(stallT0))
+		}},
+		"another pass was first": {before: func(e *longCallEnv) {
+			e.exec(`CREATE TRIGGER other_pass AFTER INSERT ON agent_actions BEGIN
+				INSERT INTO watchman_long_calls (session_id, call_started_at, card_at) VALUES (` +
+				fmt.Sprintf("%d, '%s', 'x'", e.session, db.WatchmanLongCallTime(stallT0)) + `); END`)
+		}, wantErr: errLongCallCarded},
+		"taken back":            {before: func(e *longCallEnv) { e.exec(`DELETE FROM watchman_arming`) }, wantErr: errLongCallReleased},
+		"moved out of the goal": {before: func(e *longCallEnv) { e.exec(`UPDATE terminal_sessions SET target_id = NULL`) }, wantErr: errLongCallMoved},
+		"the goal has no chat":  {noChat: true, before: func(*longCallEnv) {}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newLongCallEnv(t, !tc.noChat)
+			e.run(stallT0)
+			sessions, err := e.db.WatchmanArmedSessions()
+			require.NoError(t, err)
+			require.Len(t, sessions, 1)
+			tc.before(e)
+			heard := e.hear(t)
+
+			require.ErrorIs(t, e.twin.askLongCall(t.Context(), sessions[0], e.activity, now), tc.wantErr)
+
+			cards := e.cards()
+			require.Len(t, cards, tc.filed)
+			if tc.filed == 0 {
+				assert.Empty(t, *heard)
+				return
+			}
+			assert.Equal(t, []string{db.ActionRef(cards[0].ID) + " pending"}, *heard)
+		})
+	}
+}
+
 // The owner's yes landed first: the close leaves it alone.
 func TestLongCallCard_AYesBeforeTheCloseStands(t *testing.T) {
 	e := newLongCallEnv(t, true)

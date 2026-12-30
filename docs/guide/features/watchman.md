@@ -103,7 +103,7 @@ Per project, a design, spec or plan review goes to you (your asks) or Watchman: 
 <!-- learn
 id: watchman-first-report
 title: Get a progress report from Watchman
-text: Watchman reports about 5 minutes after you hand over a new goal, then every 30 minutes if something changed; see **Progress report**.
+text: Get a **Progress report** about 5 minutes after you hand over a new goal, then every 30 minutes if something changed.
 area: development
 level: power
 kind: feature
