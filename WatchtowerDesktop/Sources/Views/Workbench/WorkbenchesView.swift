@@ -127,6 +127,8 @@ struct WorkbenchesView: View {
             consumeRoute()
             Task { await vm.tabAppeared() }
         }
+        // Also when the explanation never came on screen (a failed read).
+        .onDisappear { vm.explanationDisappeared() }
         .onChange(of: appState.pendingWorkbenchRoute) { _, _ in consumeRoute() }
         .sensitiveLocationAlert($sensitiveLocation, onConfirm: startPending) { pendingFolder = nil }
         .benchMergeDialogs(vm: vm)

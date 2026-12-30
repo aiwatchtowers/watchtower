@@ -408,7 +408,7 @@ The words are "Choose a folder with your project, or make an empty one. Watchtow
 
 **Remove** is there only while the module is not set up: not after a deleted workbench, and not when Workbench was removed and is reached through Watchman. A first folder brings a removed Workbench back.
 
-Reached from Watchman's Try or its Turn On on Home, the explanation also says "Watchman answers agents in a workbench. Make one first, then turn Watchman on from Home." The line goes when the tab is left (D92).
+Reached from Watchman's Try or its Turn On on Home, the explanation also says "Watchman answers agents in a workbench. Make one first, then turn Watchman on from Home." The line goes when the explanation leaves the screen or the tab is left (D92).
 
 ### 2.6 Onboarding goals
 
