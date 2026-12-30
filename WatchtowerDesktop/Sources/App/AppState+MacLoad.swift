@@ -17,8 +17,8 @@ extension MacLoadModel {
     }
 }
 
-/// The Mac's load in the app (mac load spec §5): Usage → This Mac and the
-/// tray popup's line.
+/// The Mac's load in the app (mac load spec §5): Usage → This Mac, the tray
+/// popup's card and the bottom bar.
 extension AppState {
     /// A test run never reaches a daemon.
     func makeMacLoadModel() -> MacLoadModel {
@@ -26,28 +26,28 @@ extension AppState {
             return MacLoadModel(get: { nil }, history: { _ in nil })
         }
         let model = MacLoadModel.over(SocketTransport { Constants.activeWorkspaceDir() })
-        dropMacLoadWhenSwitchedOff(model)
+        followMacLoadSwitch(model)
         return model
     }
 
-    /// Forgets the kept charts when the switch is saved as off, whether or
-    /// not a view shows them then.
-    func dropMacLoadWhenSwitchedOff(_ model: MacLoadModel) {
-        withObservationTracking {
-            _ = sharedConfig.savedMacLoadEnabled
+    /// Tells the model the saved switch, now and after each change of it,
+    /// whether or not a view shows the load then.
+    func followMacLoadSwitch(_ model: MacLoadModel) {
+        let saved = withObservationTracking {
+            sharedConfig.savedMacLoadEnabled
         } onChange: {
             Task { @MainActor [weak self, weak model] in
                 guard let self, let model else { return }
-                if !self.sharedConfig.savedMacLoadEnabled { model.drop() }
-                self.dropMacLoadWhenSwitchedOff(model)
+                self.followMacLoadSwitch(model)
             }
         }
+        model.setSaved(on: saved)
     }
 
     /// Usage → This Mac, or Plans while the switch is off.
     func openMacLoad() {
         let tab = UsageView.Tab.thisMac.shown(macLoad: sharedConfig.savedMacLoadEnabled)
-        UserDefaults.standard.set(tab.rawValue, forKey: UsageView.selectedTabKey)
+        usageTabDefaults.set(tab.rawValue, forKey: UsageView.selectedTabKey)
         selectedDestination = .usage
     }
 

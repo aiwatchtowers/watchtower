@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mac load: the new look</title>
+<meta name="claude:search" content="Mockup of a redesigned Mac load screen in a desktop app: CPU, memory and disk tiles with meters and sparklines, four filled history charts, a compact indicator in the window's bottom bar, a menu bar popup line and a settings section. Dark theme. All numbers are made up.">
+<meta name="viewport" content="width=1240">
+<style>
+  :root {
+    --bg: #131314; --win: #1b1b1d; --card: #232326; --line: #34343a; --grid: #2e2e33;
+    --text: #ececee; --dim: #9a9aa2; --faint: #6c6c74;
+    --blue: #4c9dff; --purple: #b07cff; --green: #3ecf6e; --orange: #ff9f0a; --red: #ff5a52; --accent: #2f6fde;
+  }
+  * { box-sizing: border-box; }
+  body { font: 13px -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif; margin: 0; padding: 28px; background: var(--bg); color: var(--text); width: 1240px; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  h2 { font-size: 15px; margin: 34px 0 6px; }
+  p { color: var(--dim); margin: 6px 0 12px; max-width: 900px; line-height: 1.45; }
+  .num { font-variant-numeric: tabular-nums; }
+  .win { background: var(--win); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .pad { padding: 20px; }
+
+  .seg { display: inline-flex; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+  .seg i { font-style: normal; padding: 4px 14px; border-radius: 6px; color: var(--dim); }
+  .seg .on { background: #25406e; color: #fff; }
+
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 16px 0; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .tile .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .tile small { color: var(--dim); font-size: 11px; display: block; }
+  .tile b { font-size: 26px; font-weight: 600; display: block; margin-top: 2px; }
+  .tile .sub { color: var(--dim); font-size: 12px; margin-top: 2px; }
+  .tile svg.spark { width: 150px; height: 44px; flex: none; }
+  .meter { height: 6px; border-radius: 3px; background: var(--grid); margin-top: 12px; overflow: hidden; }
+  .meter u { display: block; height: 100%; border-radius: 3px; }
+
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+  .chart { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px 10px; }
+  .chart header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+  .chart header b { font-size: 13px; font-weight: 600; }
+  .chart header span { color: var(--dim); font-size: 12px; }
+  .chart header .right { margin-left: auto; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
+  .chart svg { width: 100%; height: 170px; display: block; }
+  .chart text { fill: var(--faint); font-size: 10px; font-family: inherit; }
+  .tip { fill: #0d0d0e; stroke: var(--line); }
+  .tiptext { fill: var(--text) !important; font-size: 11px !important; }
+
+  .bar { display: flex; align-items: center; gap: 14px; padding: 6px 12px; font-size: 11px; color: var(--dim); border-top: 1px solid var(--line); background: #1e1e20; }
+  .bar .sep { width: 1px; height: 12px; background: var(--line); }
+  .bar .sp { flex: 1; }
+  .load { display: flex; align-items: center; gap: 12px; }
+  .load span { display: flex; align-items: center; gap: 5px; }
+  .mini { width: 26px; height: 5px; border-radius: 3px; background: var(--grid); overflow: hidden; display: inline-block; }
+  .mini u { display: block; height: 100%; }
+  .gdot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); display: inline-block; }
+  .fake { height: 90px; display: flex; align-items: center; justify-content: center; color: var(--faint); }
+  .row { display: flex; gap: 22px; align-items: flex-start; flex-wrap: wrap; }
+  .pop { width: 340px; }
+  .plan { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; color: var(--dim); }
+  .trayload { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .trayload small { color: var(--dim); font-size: 10px; display: block; }
+  .trayload b { font-size: 13px; font-weight: 600; }
+  .trayload .meter { margin-top: 6px; height: 4px; }
+  .set { width: 560px; }
+  .set h3 { font-size: 12px; color: var(--dim); font-weight: 600; margin: 0 0 8px; }
+  .setrow { display: flex; align-items: center; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .setrow:first-of-type { border-top: 0; }
+  .setrow div { flex: 1; }
+  .setrow small { color: var(--dim); display: block; margin-top: 2px; }
+  .tog { width: 34px; height: 20px; border-radius: 10px; background: var(--accent); position: relative; flex: none; }
+  .tog::after { content: ""; position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; }
+  .legend { display: flex; gap: 18px; color: var(--dim); font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>Mac load: the new look</h1>
+<p>What changes against today's screen. The window, the tab bar, the bottom bar and the settings row are drawn after the app as it is now (dark theme); the new parts are named under each picture. All numbers are made up.</p>
+
+<h2 id="tab">1. Usage → This Mac</h2>
+<p>Today: three text tiles and four thin lines, 84 pt high, one under another. New: each tile has a meter and the last hour as a sparkline; the four charts are filled, twice as high, two in a row, each with its own numbers; disk space is drawn as free space on a scale that fits it, so a change is visible; pointing at a chart shows the value at that time.</p>
+<div class="win"><div class="pad">
+  <div class="seg"><i>Plans</i><i>Watchtower</i><i>Progress</i><i>Usage</i><i class="on">This Mac</i></div>
+  <div class="tiles">
+    <div class="tile"><div class="top"><div><small>CPU</small><b class="num">34%</b><div class="sub num">average 31% · peak 88%</div></div><svg class="spark" id="s-cpu"></svg></div><div class="meter"><u style="width:34%;background:var(--green)"></u></div></div>
+    <div class="tile"><div class="top"><div><small>Memory</small><b class="num">41 of 64 GB</b><div class="sub num">swap 2 GB · pressure normal</div></div><svg class="spark" id="s-mem"></svg></div><div class="meter"><u style="width:64%;background:var(--green)"></u></div></div>
+    <div class="tile"><div class="top"><div><small>Disk</small><b class="num">212 GB free</b><div class="sub num">78% used of 994 GB</div></div><svg class="spark" id="s-disk"></svg></div><div class="meter"><u style="width:78%;background:var(--orange)"></u></div></div>
+  </div>
+  <div class="seg"><i>Hour</i><i class="on">Day</i><i>Week</i><i>Year</i></div>
+  <div class="charts">
+    <div class="chart"><header><b>CPU</b><span class="num">average 31%</span><span class="right num">peak 88% at 14:20</span></header><svg id="c-cpu" viewBox="0 0 560 170" preserveAspectRatio="none"></svg></div>
+    <div class="chart"><header><b>Memory</b><span><i class="dot" style="background:var(--purple)"></i>used</span><span><i class="dot" style="background:var(--orange)"></i>swap</span><span class="right num">of 64 GB</span></header><svg id="c-mem" viewBox="0 0 560 170" preserveAspectRatio="none"></svg></div>
+    <div class="chart"><header><b>Disk space</b><span class="num">free, 212 GB</span><span class="right num">−9 GB today</span></header><svg id="c-disk" viewBox="0 0 560 170" preserveAspectRatio="none"></svg></div>
+    <div class="chart"><header><b>Disk speed</b><span><i class="dot" style="background:var(--blue)"></i>read</span><span><i class="dot" style="background:var(--green)"></i>write</span><span class="right">MB/s</span></header><svg id="c-speed" viewBox="0 0 560 170" preserveAspectRatio="none"></svg></div>
+  </div>
+  <div class="legend"><span>The break in the lines is a time when the Mac slept: a gap, not a zero.</span></div>
+</div></div>
+
+<h2 id="bar">2. The bottom bar of the window</h2>
+<p>New: CPU, RAM and SSD with small meters, left of the plan limits. Colours as on the Stream Deck: green, orange from 70%, red from 90%; RAM takes its colour from the memory pressure. A click opens This Mac. The rest of the bar is as today.</p>
+<div class="win">
+  <div class="fake">the window's content</div>
+  <div class="bar">
+    <span><i class="gdot"></i> Daemon running</span><i class="sep"></i><span>Synced 2 min ago</span>
+    <i class="sp"></i>
+    <span class="load num">
+      <span>CPU <i class="mini"><u style="width:34%;background:var(--green)"></u></i> 34%</span>
+      <span>RAM <i class="mini"><u style="width:64%;background:var(--green)"></u></i> 64%</span>
+      <span>SSD <i class="mini"><u style="width:78%;background:var(--orange)"></u></i> 78%</span>
+    </span>
+    <i class="sep"></i>
+    <span class="num">Claude 7d 9% · Codex 7d 0% · Antigravity 7d 0%</span><i class="sep"></i>
+    <span class="num"># 0 &nbsp; 👥 0 &nbsp; 💬 0</span><i class="sep"></i><span>v0.37.0</span>
+  </div>
+</div>
+<p>Under load:</p>
+<div class="win">
+  <div class="bar">
+    <span><i class="gdot"></i> Daemon running</span><i class="sep"></i><span>Synced 2 min ago</span>
+    <i class="sp"></i>
+    <span class="load num">
+      <span style="color:var(--red)">CPU <i class="mini"><u style="width:96%;background:var(--red)"></u></i> 96%</span>
+      <span style="color:var(--orange)">RAM <i class="mini"><u style="width:91%;background:var(--orange)"></u></i> 91%</span>
+      <span>SSD <i class="mini"><u style="width:78%;background:var(--orange)"></u></i> 78%</span>
+    </span>
+    <i class="sep"></i>
+    <span class="num">Claude 7d 9% · Codex 7d 0% · Antigravity 7d 0%</span><i class="sep"></i>
+    <span class="num"># 0 &nbsp; 👥 0 &nbsp; 💬 0</span><i class="sep"></i><span>v0.37.0</span>
+  </div>
+</div>
+
+<p>Before the first answer, and while the background service does not answer: the group stays, so the bar does not jump.</p>
+<div class="win">
+  <div class="bar">
+    <span><i class="gdot" style="background:var(--faint)"></i> Daemon stopped</span><i class="sep"></i><span>Synced 2 min ago</span>
+    <i class="sp"></i>
+    <span class="load num">
+      <span>CPU <i class="mini"></i> –</span>
+      <span>RAM <i class="mini"></i> –</span>
+      <span>SSD <i class="mini"></i> –</span>
+    </span>
+    <i class="sep"></i>
+    <span class="num">Claude 7d 9% · Codex 7d 0% · Antigravity 7d 0%</span><i class="sep"></i>
+    <span class="num"># 0 &nbsp; 👥 0 &nbsp; 💬 0</span><i class="sep"></i><span>v0.37.0</span>
+  </div>
+</div>
+
+<h2 id="more">3. The menu bar popup and Settings</h2>
+<p>Popup: the text line under the plan cards becomes three numbers with meters. Settings → General: the switch is on for a new install, and one new switch, also on for a new install, hides the indicator in the bottom bar.</p>
+<div class="row">
+  <div class="win pop"><div class="pad" style="padding:12px">
+    <div class="plan">Claude · 7d 9%</div><div class="plan">Codex · 7d 0%</div>
+    <div class="trayload num">
+      <div><small>CPU</small><b>34%</b><div class="meter"><u style="width:34%;background:var(--green)"></u></div></div>
+      <div><small>RAM</small><b>41 of 64 GB</b><small>swap 2 GB</small><div class="meter"><u style="width:64%;background:var(--green)"></u></div></div>
+      <div><small>SSD</small><b>212 GB free</b><div class="meter"><u style="width:78%;background:var(--orange)"></u></div></div>
+    </div>
+  </div></div>
+  <div class="win set"><div class="pad">
+    <h3>This Mac</h3>
+    <div class="setrow"><div>Show this Mac's load<small>CPU, memory and disk in Usage, the menu bar popup, on the iPhone and on the Stream Deck.</small></div><i class="tog"></i></div>
+    <div class="setrow"><div>Show it in the bottom bar<small>CPU, RAM and SSD at the bottom of the window.</small></div><i class="tog"></i></div>
+  </div></div>
+</div>
+
+<script>
+// Made-up series, the same on every load.
+let seed = 7;
+const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+function series(n, base, swing, drift) {
+  const out = []; let v = base;
+  for (let i = 0; i < n; i++) { v += (rnd() - 0.5) * swing + (base + drift * i / n - v) * 0.08; out.push(Math.max(0, v)); }
+  return out;
+}
+const W = 560, H = 170, L = 0, R = 40, T = 8, B = 20;
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+function chart(id, lines, top, unit, tip, low = 0) {
+  const el = document.getElementById(id), pw = W - L - R, ph = H - T - B;
+  const x = (i, n) => L + pw * i / (n - 1), y = v => T + ph * (1 - (Math.min(Math.max(v, low), top) - low) / (top - low));
+  let s = "";
+  for (const g of [0, 0.5, 1]) {
+    const gy = T + ph * (1 - g);
+    s += `<line x1="${L}" x2="${L + pw}" y1="${gy}" y2="${gy}" stroke="${css("--grid")}" stroke-width="1"/>`;
+    s += `<text x="${L + pw + 6}" y="${gy + 3}">${Math.round(low + (top - low) * g)}${unit}</text>`;
+  }
+  ["00:00", "06:00", "12:00", "18:00", "now"].forEach((t, i) => {
+    const a = i === 0 ? "start" : i === 4 ? "end" : "middle";
+    s += `<text x="${L + pw * i / 4}" y="${H - 5}" text-anchor="${a}">${t}</text>`;
+  });
+  lines.forEach((ln, k) => {
+    const n = ln.v.length, gap = [Math.round(n * 0.43), Math.round(n * 0.55)];
+    for (const [a, b] of [[0, gap[0]], [gap[1], n]]) {
+      let d = "";
+      for (let i = a; i < b; i++) d += (i === a ? "M" : "L") + x(i, n).toFixed(1) + " " + y(ln.v[i]).toFixed(1);
+      if (ln.fill) s += `<path d="${d}L${x(b - 1, n)} ${T + ph}L${x(a, n)} ${T + ph}Z" fill="${ln.c}" fill-opacity="0.16"/>`;
+      s += `<path d="${d}" fill="none" stroke="${ln.c}" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+    }
+  });
+  if (tip) {
+    const n = lines[0].v.length, i = Math.round(n * 0.78), tx = x(i, n), ty = y(lines[0].v[i]);
+    s += `<line x1="${tx}" x2="${tx}" y1="${T}" y2="${T + ph}" stroke="${css("--faint")}" stroke-dasharray="3 3"/>`;
+    s += `<circle cx="${tx}" cy="${ty}" r="3.5" fill="${lines[0].c}"/>`;
+    s += `<rect class="tip" x="${tx - 98}" y="${T + 4}" width="90" height="22" rx="5"/>`;
+    s += `<text class="tiptext" x="${tx - 53}" y="${T + 19}" text-anchor="middle">18:40 · ${Math.round(lines[0].v[i])}${unit}</text>`;
+  }
+  el.innerHTML = s;
+}
+function spark(id, v, top, c, low = 0) {
+  const el = document.getElementById(id), w = 150, h = 44;
+  el.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  let d = "";
+  v.forEach((p, i) => d += (i ? "L" : "M") + (w * i / (v.length - 1)).toFixed(1) + " " + (h - 2 - (h - 6) * (Math.min(Math.max(p, low), top) - low) / (top - low)).toFixed(1));
+  el.innerHTML = `<path d="${d}L${w} ${h}L0 ${h}Z" fill="${c}" fill-opacity="0.18"/><path d="${d}" fill="none" stroke="${c}" stroke-width="1.5" stroke-linejoin="round"/>`;
+}
+const blue = css("--blue"), purple = css("--purple"), green = css("--green"), orange = css("--orange");
+chart("c-cpu", [{ v: series(120, 32, 16, 6), c: blue, fill: true }], 100, "%", true);
+chart("c-mem", [{ v: series(120, 40, 3, 2), c: purple, fill: true }, { v: series(120, 2, 0.6, 0.5), c: orange }], 64, " GB");
+chart("c-disk", [{ v: series(120, 221, 2.5, -9), c: green, fill: true }], 240, " GB", false, 200);
+chart("c-speed", [{ v: series(120, 14, 10, -4), c: blue, fill: true }, { v: series(120, 9, 7, -2), c: green }], 40, "");
+spark("s-cpu", series(60, 30, 18, 6), 100, blue);
+spark("s-mem", series(60, 40, 2, 1), 64, purple);
+spark("s-disk", series(60, 214, 1.2, -2), 225, green, 205);
+</script>
+</body>
+</html>

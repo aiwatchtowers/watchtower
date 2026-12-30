@@ -74,7 +74,7 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(QuickCaptureShotFixtures.shots)
     }
 
-    /// This Mac's load alone, against docs/design/mockups/mac-load.
+    /// This Mac's load alone, against docs/design/mockups/mac-load-look.
     func testMacLoadShotsRender() throws {
         try renderShots(MacLoadShotFixtures.shots)
     }

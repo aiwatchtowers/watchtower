@@ -9,12 +9,53 @@ struct StatusBarView: View {
     @State private var backfillLine: String?
     @State private var refreshTask: Task<Void, Never>?
     @State private var refreshGate = ForegroundRefreshGate()
+    @AppStorage(MacLoadBarSwitch.key) private var showsMacLoad = MacLoadBarSwitch.isOnByDefault
 
     /// The app's one `DaemonManager`, polled from `AppState.initialize()`
     /// for the tray too: this bar never starts or stops its poll (board #731).
     private var daemonManager: DaemonManager { appState.daemonManager }
 
+    /// Nil while the saved `mac_load.enabled` is off.
+    private var macLoad: MacLoadModel? { appState.sharedConfig.savedMacLoadEnabled ? appState.macLoad : nil }
+
     var body: some View {
+        // A window too narrow for the whole bar loses the Mac's load, not what
+        // was there before it. The viewer is on the bar that has the group:
+        // one hidden for its width asks for nothing, one hidden by the
+        // daemon's "off" still asks, and so comes back by itself.
+        ViewThatFits(in: .horizontal) {
+            if let macLoad {
+                items(load: macLoad).macLoadViewer(.bar, of: macLoad, active: showsMacLoad)
+            }
+            items(load: nil)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color(.windowBackgroundColor))
+        .onAppear {
+            loadStats()
+            // Every 30 s while a window is on screen; back on screen after
+            // a skipped one, the stats load at once (board #731).
+            refreshGate = ForegroundRefreshGate(isOnScreen: appState.uiVisibility.isOnScreen)
+            refreshTask = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(30))
+                    if refreshGate.tick() { loadStats() }
+                }
+            }
+        }
+        .onChange(of: appState.uiVisibility.isOnScreen) { _, onScreen in
+            if refreshGate.setOnScreen(onScreen) { loadStats() }
+        }
+        .onDisappear {
+            refreshTask?.cancel()
+            refreshTask = nil
+        }
+    }
+
+    private func items(load: MacLoadModel?) -> some View {
         HStack(spacing: 16) {
             // Daemon status
             HStack(spacing: 4) {
@@ -46,6 +87,8 @@ struct StatusBarView: View {
 
             Spacer()
 
+            if let load { MacLoadBarGroup(model: load, open: appState.openMacLoad) }
+
             // Subscription plan limits — the menu bar's text, shown here even
             // when the menu bar toggle hides it; nil when the feature is off
             // or no provider has numbers. Click opens Usage → Plans.
@@ -74,30 +117,6 @@ struct StatusBarView: View {
 
             Text("v\(Constants.appVersion)")
                 .foregroundStyle(.tertiary)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color(.windowBackgroundColor))
-        .onAppear {
-            loadStats()
-            // Every 30 s while a window is on screen; back on screen after
-            // a skipped one, the stats load at once (board #731).
-            refreshGate = ForegroundRefreshGate(isOnScreen: appState.uiVisibility.isOnScreen)
-            refreshTask = Task {
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(30))
-                    if refreshGate.tick() { loadStats() }
-                }
-            }
-        }
-        .onChange(of: appState.uiVisibility.isOnScreen) { _, onScreen in
-            if refreshGate.setOnScreen(onScreen) { loadStats() }
-        }
-        .onDisappear {
-            refreshTask?.cancel()
-            refreshTask = nil
         }
     }
 

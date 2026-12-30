@@ -286,6 +286,7 @@ var knownConfigKeys = map[string]bool{
 	"transcripts.audio_retention_days":     true,
 	"features.migrated":                    true,
 	"hub.relay_origin":                     true,
+	"mac_load.enabled":                     true,
 }
 
 // retiredConfigKeys were once accepted but nothing reads them any more;

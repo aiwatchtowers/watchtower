@@ -571,7 +571,9 @@ final class AppState {
     @ObservationIgnored var daemonControlOverride: (any DaemonControl)?
     /// The tower client the screens share (`AppState+Tower`); tests set their own. Only the Mac's load has another (`AppState+MacLoad`).
     @ObservationIgnored lazy var towerClient: TowerClient = makeTowerClient()
-    @ObservationIgnored lazy var macLoad = makeMacLoadModel() // AppState+MacLoad: Usage → This Mac and the tray line
+    @ObservationIgnored lazy var macLoad = makeMacLoadModel() // AppState+MacLoad: Usage → This Mac, the tray card, the bottom bar
+    /// Where `openMacLoad` writes Usage's tab: the defaults `UsageView` reads. Tests set their own.
+    @ObservationIgnored var usageTabDefaults: UserDefaults = .standard
     @ObservationIgnored lazy var notificationsViewModel = makeNotificationsViewModel() // AppState+Tower
     /// The owner's pause, from `tower.hello` or the last Pause/Resume (the tray).
     var syncPaused = false

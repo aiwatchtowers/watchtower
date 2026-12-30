@@ -88,8 +88,9 @@ const (
 	// Needs approval's cards (Inbox builder B): on — no AI, no cost.
 	DefaultApprovalCardsEnabled = true
 
-	// Mac load (spec 2026-12-27): off — the owner turns it on in Settings.
-	DefaultMacLoadEnabled = false
+	// Mac load (spec 2026-12-29 §3): on — no AI, no cost; the owner can turn
+	// it off in Settings.
+	DefaultMacLoadEnabled = true
 
 	// Tracks and people pipelines
 	DefaultTracksEnabled          = true
