@@ -48,7 +48,8 @@ func OffersPick(provider string) bool {
 //
 // Two writers set these columns: the Mac's chat.set_model (the tower
 // command) and the hub's tune_turn `routing` (the phone, stored before the
-// turn's spawn). Neither reads before it writes; the last write wins, and a
+// turn's spawn, or with the message in TakeTurn, also when that refuses it as
+// one too many). Neither reads before it writes; the last write wins, and a
 // turn reads the pick once, at its start under the turn lock (ReadModelPick
 // in the compose child, which decides the turn's provider and its tools from
 // that one read), so a pick written during a turn applies from the next turn.

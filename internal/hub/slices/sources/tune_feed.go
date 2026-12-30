@@ -307,7 +307,7 @@ func encodeTuneFeed(p TuneFeedPayload) ([]byte, error) {
 			p.Feed.Conversation.Title, _ = clipText(p.Feed.Conversation.Title, maxChatLabel)
 		case slices.ContainsFunc(p.Taken, failedTaken):
 			i := slices.IndexFunc(p.Taken, failedTaken)
-			p.Taken = slices.Concat(p.Taken[:i], p.Taken[i+1:])
+			p.Taken = slices.Delete(slices.Clone(p.Taken), i, i+1) // never nil: the key stays
 		case p.Feed.Conversation.Title != "":
 			p.Feed.Conversation.Title = chatengine.ClipBytes(p.Feed.Conversation.Title, max(len(p.Feed.Conversation.Title)-over, 0))
 		default:

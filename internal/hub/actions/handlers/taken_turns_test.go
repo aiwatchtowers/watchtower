@@ -225,19 +225,34 @@ func TestTuneTurn_SixthWaitingMessageIsRefused(t *testing.T) {
 		c.wantSent(conv, fmt.Sprint("K", i))
 		want = append(want, fmt.Sprint("hub-K", i))
 	}
-	o := c.send(conv, "K9")
-	if wantOutcome(t, o, wire.StatusFailed, reasonConversationBusy); o.Message != takenFullMessage {
-		t.Fatalf("%+v", o)
-	}
+	c.refusedFull(conv, "K9", "text K9")
 	c.wantTaken(conv, want...)
-	// A failed message waits no more.
+	// A failed message waits no more. The retry carries no pick (the phone
+	// takes a busy answer as "the pick is stored") and still runs on it.
 	c.exec(`UPDATE chat_taken_turns SET error = 'taken back' WHERE turn_id = 'hub-K0'`)
 	c.wantSent(conv, "K9")
+	if n := c.count(`SELECT COUNT(*) FROM chat_taken_turns WHERE turn_id = 'hub-K9' AND provider = 'codex' AND model = 'x'`); n != 1 {
+		t.Fatal("the retry does not carry the refused send's pick")
+	}
+}
+
+// refusedFull sends text with a new model pick into a full chat: the message
+// is refused, and the pick is the chat's, as after every busy answer.
+func (c *chatEnv) refusedFull(conv int64, key, text string) {
+	c.t.Helper()
+	o := c.send(conv, key, "text", text, "routing", map[string]any{"mode": "pinned", "provider": "codex", "model": "x"})
+	if wantOutcome(c.t, o, wire.StatusFailed, reasonConversationBusy); o.Message != takenFullMessage {
+		c.t.Fatalf("%+v", o)
+	}
+	if n := c.count(`SELECT COUNT(*) FROM chat_conversations WHERE id = ? AND provider = 'codex' AND model = 'x'`, conv); n != 1 {
+		c.t.Fatal("the refusal did not store the pick")
+	}
 }
 
 // TestTuneTurn_WaitingTextsOverTheirShareAreRefused: fewer than five long
 // messages fill the share of the chat's record their texts have; the next one
-// is refused as a sixth is, with nothing stored, and a short one still fits.
+// is refused as a sixth is, with only its pick stored, and a short one still
+// fits.
 func TestTuneTurn_WaitingTextsOverTheirShareAreRefused(t *testing.T) {
 	c := newChatEnv(t, false)
 	conv := c.armedGoalChat()
@@ -246,14 +261,8 @@ func TestTuneTurn_WaitingTextsOverTheirShareAreRefused(t *testing.T) {
 	for i := range 3 {
 		c.wantSent(conv, fmt.Sprint("K", i), "text", long)
 	}
-	o := c.send(conv, "K3", "text", long, "routing", map[string]any{"mode": "pinned", "provider": "codex", "model": "x"})
-	if wantOutcome(t, o, wire.StatusFailed, reasonConversationBusy); o.Message != takenFullMessage {
-		t.Fatalf("%+v", o)
-	}
+	c.refusedFull(conv, "K3", long)
 	c.wantTaken(conv, "hub-K0", "hub-K1", "hub-K2")
-	if n := c.count(`SELECT COUNT(*) FROM chat_conversations WHERE provider IS NOT NULL`); n != 0 {
-		t.Fatal("a refused message stored its pick")
-	}
 	if o := c.send(conv, "K2", "text", long); o.Result["already"] != true {
 		t.Fatalf("a resend in a full chat: %+v", o)
 	}

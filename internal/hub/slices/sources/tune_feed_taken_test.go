@@ -220,6 +220,19 @@ func TestTuneFeed_FullRecordKeepsEveryWaitingText(t *testing.T) {
 	}
 }
 
+// TestTuneFeed_LastTakenLeftOutKeepsTheKey: a record whose only taken message
+// is left out has an empty list, not a missing key, which the phone reads as
+// an older Mac.
+func TestTuneFeed_LastTakenLeftOutKeepsTheKey(t *testing.T) {
+	r := newTuneRig(t)
+	conv, _, _ := branchedGoalFeedChat(t, r)
+	r.seed.taken(conv, "hub-F0", strings.Repeat("f", MaxTuneFeedBytes), chatNow)
+	exec(t, r.d, `UPDATE chat_taken_turns SET error = 'taken back'`)
+	if w, _, _ := r.takenRecord(t); string(w.Taken) != "[]" {
+		t.Fatalf("taken is %q, want []", w.Taken)
+	}
+}
+
 // TestTuneFeed_OneChatsTakenTextsStopNoOther: a chat whose waiting texts are
 // over the whole budget (rows of a hub without the refusal) keeps its last
 // record; the other watched chats still publish.
