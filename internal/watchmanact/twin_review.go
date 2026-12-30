@@ -834,15 +834,20 @@ func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*d
 // approval stands (WATCHMAN-04). Any other via, one taken back that then went
 // included, cannot be told from a dropped one: dropped.
 //
-// Known limit: the sessions are read as they are now, and the upkeep dropped
-// the row on what they were then. Two ways a dropped row reads as taken back,
-// the round approved with no merge and no card:
-//   - via came back before this Approve (its delete undone or not completed,
-//     its agent at work again): the branch is the live parent's to merge;
-//   - via is finished, and the item's session was not covered through it when
-//     the upkeep ran (moved under another armed target, or its delete
-//     requested) and is its live child again now: nobody merges the branch,
-//     which stays as it is until the owner looks.
+// Known limit. coverDropped reads the sessions as they are at the approval,
+// and the upkeep pruned by what they were then. Past the review's lease the
+// upkeep drops the row of a parent that at that moment is finished, deleted or
+// being deleted, when nothing else keeps the row and nothing is covered
+// through the parent any more. For example, the parent's or the sub-session's
+// delete was requested, the sub-session was finished with no work left, or it
+// sat under another armed target. If by the late approval the parent is listed
+// and unfinished, or listed and finished with the sub-session its live direct
+// child, and Watchman does not have the sub-session in another way, the
+// missing row reads as a Take back that did not happen. The round is then
+// approved with no cover named: no merge by Watchman and no card. What follows
+// depends only on the session directly above the sub-session: an unfinished
+// one still has the branch to merge; a finished one does not merge it, so
+// nobody does, and the owner is not told until he looks.
 func (j *job) coverDropped(ctx context.Context, tx *sql.Tx, via int64) (bool, error) {
 	if via == 0 || !j.now().Truncate(time.Second).After(j.lease) {
 		return false, nil
