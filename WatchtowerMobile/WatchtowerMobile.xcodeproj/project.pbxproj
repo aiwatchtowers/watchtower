@@ -309,6 +309,7 @@
 		8257E69F67175889318C77E0 /* TuneWireTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDD32515CBADC42F19EFD005 /* TuneWireTests.swift */; };
 		82E1B2966847B84D12131831 /* NotifyContent.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C3F9240000D56B30D4AB7332 /* NotifyContent.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		83344E27BED18AD67EDE5946 /* DemoTourFrameTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 865C0C4BBB1334C5D7199FA5 /* DemoTourFrameTests.swift */; };
+		83AABDCF0407FFEE72C24053 /* WatchmanSendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C0572FED8F0D519830873AD /* WatchmanSendTests.swift */; };
 		83E54C7910CD4FD323B27158 /* ChatsGateModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8349EEC6E4D08022C76D9B89 /* ChatsGateModel.swift */; };
 		83F6C97B186026D626D2BDBF /* RelayBannerModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4155D18D7CC6D321AF695AA4 /* RelayBannerModelTests.swift */; };
 		8542588116A6D6C91B918388 /* OutboxBacklog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AD41B1E3AB91B5552C46EF2 /* OutboxBacklog.swift */; };
@@ -961,6 +962,7 @@
 		8A5DA6C998498C912D2D36C9 /* SwipeRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeRow.swift; sourceTree = "<group>"; };
 		8AC5C38598DF31C3BD382645 /* FlatRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlatRow.swift; sourceTree = "<group>"; };
 		8AE856C04E56DC5BC73E2622 /* MultiHubEnvironmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultiHubEnvironmentTests.swift; sourceTree = "<group>"; };
+		8C0572FED8F0D519830873AD /* WatchmanSendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchmanSendTests.swift; sourceTree = "<group>"; };
 		8C16B55E71B360AC75DB5207 /* MacsModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacsModelTests.swift; sourceTree = "<group>"; };
 		8C60292582C6EF728807BF04 /* SessionInputSenderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionInputSenderTests.swift; sourceTree = "<group>"; };
 		8CA776536A469BF58598553A /* SideMailboxReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SideMailboxReader.swift; sourceTree = "<group>"; };
@@ -1580,6 +1582,7 @@
 				74735C878ABC978550C31535 /* WatchmanModeTests.swift */,
 				2CB384FC72838DF48A502F64 /* WatchmanProgressRowsTests.swift */,
 				43A8CCB9EFDE0D3B47A3E2CD /* WatchmanQuoteTests.swift */,
+				8C0572FED8F0D519830873AD /* WatchmanSendTests.swift */,
 				2E15F9BAC062436BCD922455 /* WatchmanSettingsCenterTests.swift */,
 				3C8A932670A43E8E8AAF4EE3 /* WatchmanShots.swift */,
 				FF61975766C3099B8480D2BD /* WatchmanStartEndTests.swift */,
@@ -2865,6 +2868,7 @@
 				1177442F90343340859C9AC8 /* WatchmanModeTests.swift in Sources */,
 				48E7C51E102811678CD1C052 /* WatchmanProgressRowsTests.swift in Sources */,
 				B69D147E7EDA1E4EE01E3982 /* WatchmanQuoteTests.swift in Sources */,
+				83AABDCF0407FFEE72C24053 /* WatchmanSendTests.swift in Sources */,
 				234FBC395874F391F10FDAB2 /* WatchmanSettingsCenterTests.swift in Sources */,
 				AD4B114FC8BD882C1EE3DFAB /* WatchmanSetupFixture.swift in Sources */,
 				5061869CD252E3324EF89808 /* WatchmanShots.swift in Sources */,

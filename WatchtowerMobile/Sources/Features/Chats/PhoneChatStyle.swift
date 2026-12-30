@@ -65,6 +65,8 @@ struct PhoneChatStyle: ChatUIStyle {
 extension PhoneChatStyle {
     /// Model and project are in the chat's title.
     var routingInTitle: Bool { true }
+    /// The Watchman chat's way down sits in its own strip under the feed, never over a line.
+    var jumpButtonInStrip: Bool { look == .watchman }
 
     /// One round button: an arrow to send, a square to stop.
     func sendStopButton(isStreaming: Bool, active: Bool, action: @escaping () -> Void) -> AnyView {

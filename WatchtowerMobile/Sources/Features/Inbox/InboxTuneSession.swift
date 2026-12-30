@@ -86,7 +86,35 @@ final class InboxTuneSession: Identifiable {
                 restore: { [weak center] key in center?.drafts.restoreFrozenFiles(key) },
                 discard: { [weak center] key in center?.drafts.discardFrozenFiles(key) }
             )
+            composer.hidesSentDraft = true
         }
+    }
+
+    /// A Watchman message on its way that this composer did not send itself (the chat opened again, or built again)
+    /// is hidden from the field too: the kept draft starts with it, and the coordinator still waits for its answer.
+    private func syncSentPart() {
+        guard composer.inFlightKey == nil else { return }
+        composer.hideSent(composer.editing == nil ? keptPartOnItsWay : nil)
+    }
+
+    /// The message on its way at the start of the kept draft (nil in the Inbox Tune sheet, whose field shows it).
+    private var keptPartOnItsWay: ChatSentPart? {
+        guard composer.hidesSentDraft, let id = conversation.conversationID, let center,
+              let turn = center.sending.pending[id], !turn.isApplied, let key = turn.clientKey else { return nil }
+        let kept = center.drafts.draft(id).followUp
+        guard let held = kept.held, held.key == key, let offset = held.endOffset,
+              offset + held.text.count == kept.text.count else { return nil }
+        return ChatSentPart(key: key, text: held.text, quoteIDs: Set(held.quoteIDs))
+    }
+
+    /// The hidden message as the kept draft carries it, with what was typed behind it: its applied echo takes exactly
+    /// it out, also when no composer of the chat is on screen then.
+    private var carriedPart: ChatDraftAside.Carried? {
+        guard composer.keptDraft.clientKey == nil, let part = composer.hiddenPart else { return nil }
+        return ChatDraftAside.Carried(
+            key: part.key, text: part.text, quoteIDs: part.quoteIDs.sorted { $0.uuidString < $1.uuidString },
+            endOffset: composer.draft.count - part.text.count
+        )
     }
 
     /// The chat's id is known: the composer takes its kept draft (what was typed, or a send a relaunch gave back
@@ -121,10 +149,13 @@ final class InboxTuneSession: Identifiable {
             composer.absorb(ChatComposerDraft(text: kept, quotes: keptDraft.quotes, clientKey: keptDraft.clientKey))
             composer.editing = nil
         } else {
-            if !kept.isEmpty, kept != composer.draft { composer.draft = kept + "\n\n" + composer.draft }
+            // Behind a message on its way it goes as text typed during a send does, so the message stays hidden.
+            let separator = keptPartOnItsWay == nil ? "\n\n" : "\n"
+            if !kept.isEmpty, kept != composer.draft { composer.draft = kept + separator + composer.draft }
             let added = keptDraft.quotes.filter { quote in !composer.quotes.contains { $0.id == quote.id } }
             composer.quotes = added + composer.quotes
         }
+        syncSentPart()
         keepDraft()
         followed = keptFollowUp
         registerComposer()
@@ -174,6 +205,9 @@ final class InboxTuneSession: Identifiable {
                 leaveTakenEdit(taken)
             } else if composer.editing == nil {
                 let kept = keptDraft.followUp
+                // The message on its way left the kept draft (applied): it leaves this composer too, and what is in
+                // the field stays exactly.
+                if let part = composer.hiddenPart, kept.held?.key != part.key { composer.dropHiddenPart() }
                 if composer.draft == followed.text, composer.draft != kept.text { composer.draft = kept.text }
                 if composer.quotes == followed.quotes, composer.quotes != kept.quotes { composer.quotes = kept.quotes }
             }
@@ -206,12 +240,19 @@ final class InboxTuneSession: Identifiable {
             startChat()
             return
         }
-        let editing = composer.editing
-        Task { [weak self] in
-            guard let self, let editing else {
-                _ = await self?.composer.send()
-                return
+        guard let editing = composer.editing else {
+            let (composer, conversation) = (composer, conversation)
+            Task { [weak center] in
+                // Refused after the Watchman chat closed: the kept draft has the text, and the reason with it, for the
+                // chat opened again.
+                guard await !composer.send(), composer.hidesSentDraft, composer.hasLeft,
+                      let notice = composer.notice, let id = conversation.conversationID else { return }
+                center?.drafts.setNotice(notice, conversation: id)
             }
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
             let applied = await composer.send()
             if applied, composer.editing == nil {
                 endEdit(editing)
@@ -237,6 +278,7 @@ final class InboxTuneSession: Identifiable {
     }
 
     func updateHold() {
+        syncSentPart()
         let hold = currentHold
         if composer.hold != hold { composer.hold = hold }
     }
@@ -246,6 +288,8 @@ final class InboxTuneSession: Identifiable {
     var notice: String? {
         guard let id = conversation.conversationID, let draft = center?.drafts.draft(id) else { return nil }
         if let kept = draft.editing, draft.editOwner == self.id, composer.editing != kept { return nil }
+        // The composer that heard the refusal itself shows it already (its chat closed meanwhile and is open again).
+        if composer.hidesSentDraft, draft.notice == composer.notice { return nil }
         return draft.notice
     }
 
@@ -263,12 +307,13 @@ final class InboxTuneSession: Identifiable {
             center.drafts.update(id) { draft in
                 let kept = draft.followUp
                 // The message it carries keeps its place only while the text is the same (`Carried.kept`).
-                let carried = key == nil ? kept.carried?.kept(from: kept.text, as: composer.draft) : nil
+                let carried = key == nil ? carriedPart ?? kept.carried?.kept(from: kept.text, as: composer.draft) : nil
                 draft.followUp = ChatDraftAside(text: composer.draft, quotes: composer.quotes,
                                                 attachments: kept.attachments, clientKey: key, carried: carried)
             }
         } else {
-            center.keepDraft(id, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
+            center.keepDraft(id, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey,
+                             carried: carriedPart)
         }
     }
 
