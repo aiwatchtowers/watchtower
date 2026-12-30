@@ -44,8 +44,7 @@ func TestDispatcher_TuneTurnStoppedAfterItsEchoRunsAgain(t *testing.T) {
 					}
 					return Outcome{Status: wire.StatusApplied}
 				}, KindOptions{})
-				first := w.act("tune_turn")
-				second := w.act("test_noop")
+				first := w.act("tune_turn") // alone: no later action makes the hub ask for it again
 				if stop == "done_commit" {
 					w.proc.fault = func(point string) error {
 						if point == "done" {
@@ -66,9 +65,8 @@ func TestDispatcher_TuneTurnStoppedAfterItsEchoRunsAgain(t *testing.T) {
 					t.Fatalf("the handler ran %d times, want 2", calls)
 				}
 				w.wantEcho(first, wire.StatusApplied, "")
-				w.wantEcho(second, wire.StatusApplied, "")
-				if d := w.device(w.phone); d.LastAppliedActionSeq != second {
-					t.Fatalf("last applied %d, want %d", d.LastAppliedActionSeq, second)
+				if d := w.device(w.phone); d.LastAppliedActionSeq != first {
+					t.Fatalf("last applied %d, want %d", d.LastAppliedActionSeq, first)
 				}
 				if n, err := w.st.HeldCount(w.phone.ID().String()); err != nil || n != 0 {
 					t.Fatalf("%d held actions left, %v", n, err)
