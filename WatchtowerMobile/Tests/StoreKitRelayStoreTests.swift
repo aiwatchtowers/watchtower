@@ -344,6 +344,30 @@ final class StoreKitRelayStoreTests: XCTestCase {
         XCTAssertEqual(again.expiresAt, record.expirationDate)
     }
 
+    /// Why `RelayAccountCenter.buy()` finishes dead rows first: StoreKit answers a buy with the row it holds unfinished,
+    /// expired or not, and sells a new period only once that row is finished.
+    func testABuyAfterExpiryAnswersTheOldRowUntilItIsFinished() async throws {
+        let first = try await newSubscription()
+        try session.expireSubscription(productIdentifier: Self.productID)
+        let expired = await eventually { () -> RelayTransaction? in
+            await self.store.unfinished().first { $0.id == first.id && $0.expiresAt <= Date() }
+        }
+        let held = try XCTUnwrap(expired, "the expired row stays unfinished")
+
+        let blocked = try await store.purchase(accountToken: UUID())
+        guard case .purchased(let same) = blocked else { return XCTFail("the blocked buy answered \(blocked)") }
+        XCTAssertEqual(same.id, first.id, "the old row, no new purchase")
+        XCTAssertLessThanOrEqual(same.expiresAt, Date())
+
+        await store.finish(held)
+        let token = UUID()
+        let sold = try await store.purchase(accountToken: token)
+        guard case .purchased(let fresh) = sold else { return XCTFail("the buy after the finish answered \(sold)") }
+        XCTAssertNotEqual(fresh.id, first.id)
+        XCTAssertEqual(fresh.appAccountToken, token)
+        XCTAssertGreaterThan(fresh.expiresAt, Date())
+    }
+
     /// The stream ended without the update.
     private struct NoUpdate: Error {}
 

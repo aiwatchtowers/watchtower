@@ -52,6 +52,7 @@ extension AppState {
                 : await OnboardingFinishPlan.bringUpDaemon(daemon)
             guard let self else { return }
             if up {
+                await waitForStartedDaemon(daemon)
                 daemonStartQueue.succeeded()
             } else {
                 daemonStartFailure = Self.daemonStartFailureText(daemonManager.errorMessage)
@@ -92,8 +93,7 @@ extension AppState {
                 return
             }
             guard await daemon.startDetached(noSync: self?.daemonRunsWithoutSync ?? false) else {
-                guard let self else { return }
-                daemonStartFailure = Self.daemonStartFailureText(daemonManager.errorMessage)
+                self?.startRefused(daemon)
                 return
             }
             let up = await Self.waitUntilRunning(daemon, bound: bound, interval: interval, now: now, sleep: sleep)
@@ -103,6 +103,52 @@ extension AppState {
                 self?.daemonStartFailure = Self.daemonDiedAfterStartText
             }
         }
+    }
+
+    /// One start inside a queue item, no daemon running: done once the daemon
+    /// is up, or by `startRefused`.
+    func startInItem(_ daemon: any DaemonControl) async {
+        if await daemon.startDetached(noSync: daemonRunsWithoutSync) {
+            await waitForStartedDaemon(daemon)
+            daemonStartQueue.succeeded()
+        } else {
+            startRefused(daemon)
+        }
+    }
+
+    /// The start half of a stop-then-start item. A daemon that outlived the
+    /// stop still has what it wired at its own start: it is restarted.
+    func startAfterStop(_ daemon: any DaemonControl) async {
+        guard daemon.daemonIsRunning() else { return await startInItem(daemon) }
+        do {
+            try await daemon.restartWaiting(noSync: daemonRunsWithoutSync)
+            daemonStartQueue.succeeded()
+        } catch {
+            daemonStartFailure = Self.daemonRestartFailureText(error)
+        }
+    }
+
+    /// A start made because no daemon ran, refused by the CLI. When one runs
+    /// now, another process started it in between ("daemon already running"):
+    /// what was asked for is there, so nothing is shown. Else the banner says why.
+    func startRefused(_ daemon: any DaemonControl) {
+        if daemon.daemonIsRunning() {
+            daemonManager.errorMessage = nil
+            daemonManager.isRunning = true
+            daemonStartQueue.succeeded()
+        } else {
+            daemonStartFailure = Self.daemonStartFailureText(daemonManager.errorMessage)
+        }
+    }
+
+    /// Keeps a start's queue item open until its daemon shows up (the detach
+    /// exits before the pid file is there), so a restart queued behind it
+    /// finds a daemon to stop. One not up by the bound is left to the status
+    /// poll.
+    func waitForStartedDaemon(_ daemon: any DaemonControl) async {
+        _ = await Self.waitUntilRunning(
+            daemon, bound: min(daemonStartWaitBound, DaemonManager.daemonUpBound), interval: daemonStartPollInterval,
+            now: daemonStartWaitNow, sleep: daemonStartWaitSleep)
     }
 
     private static func waitUntilRunning(

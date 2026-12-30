@@ -59,6 +59,13 @@ final class WatchmanCenter {
     /// What the last command of a scope said: a failed arm or take back, a
     /// warning. The control shows `armNotice`.
     private(set) var armNotices: [WatchmanArmScope: String] = [:]
+    /// The unprotected main branch a scope's notice warns of. Read through
+    /// `protectionRisk`: a newer notice without that line leaves it stale.
+    private var armRisks: [WatchmanArmScope: WatchmanProtectionRisk] = [:]
+    /// Scopes whose `accept-unprotected` runs, and what the last one said
+    /// when it failed.
+    private(set) var acceptingRisk: Set<WatchmanArmScope> = []
+    private(set) var acceptErrors: [WatchmanArmScope: String] = [:]
     /// Sessions taken back here while finished, with the armed targets still
     /// over each, from the database; empty until the first read after the
     /// Take back. A session leaves once no target is left. In memory only.
@@ -403,6 +410,7 @@ final class WatchmanCenter {
         guard armingHere.insert(scope).inserted, let generation = beginOpening(scope) else { return false }
         defer { endOpening(scope, generation) }
         armNotices[scope] = nil
+        acceptErrors[scope] = nil
         var goal: WatchmanArmSheetModel?
         if scope != .allRunning {
             switch await goalSnapshot(scope, shown: false) {
@@ -648,7 +656,7 @@ final class WatchmanCenter {
                     instructions[.session(id)] = stored
                 }
             }
-            armNotices[scope] = outcome.notice
+            showNotice(scope, outcome)
         }
         await load()
     }
@@ -750,7 +758,11 @@ final class WatchmanCenter {
     @discardableResult
     func arm(_ scope: WatchmanArmScope, only: [Int64] = [], instruction: String? = nil) async -> WatchmanArmReply? {
         guard let outcome = await runArm(scope, only: only, instruction: instruction) else { return nil }
-        armNotices[scope] = outcome.failure.map(WatchmanArmingCopy.armFailed) ?? outcome.notice
+        if let failure = outcome.failure {
+            armNotices[scope] = WatchmanArmingCopy.armFailed(failure)
+        } else {
+            showNotice(scope, outcome)
+        }
         await load()
         return outcome.failure == nil ? outcome.reply : nil
     }
@@ -765,6 +777,46 @@ final class WatchmanCenter {
         /// reread when the reply could not be read.
         var notice: String? {
             reply.map(WatchmanArmingCopy.armedNotice) ?? WatchmanArmingCopy.rereading
+        }
+    }
+
+    /// What a successful arm leaves under the scope's control.
+    private func showNotice(_ scope: WatchmanArmScope, _ outcome: ArmOutcome) {
+        armNotices[scope] = outcome.notice
+        armRisks[scope] = outcome.reply?.protectionRisk
+        acceptErrors[scope] = nil
+    }
+
+    // MARK: - An unprotected main branch (#1490)
+
+    /// The unprotected main branch the scope's notice warns of now.
+    func protectionRisk(_ scope: WatchmanArmScope) -> WatchmanProtectionRisk? {
+        guard let risk = armRisks[scope], armNotices[scope]?.contains(risk.warning) == true else { return nil }
+        return risk
+    }
+
+    /// Accept for this repository: `watchman accept-unprotected`, then the
+    /// warning goes from the open sheet and from every control whose own is
+    /// only about repositories accepted here. A failure stays beside the button.
+    func acceptRisk(_ risk: WatchmanProtectionRisk, scope: WatchmanArmScope) async {
+        guard acceptingRisk.insert(scope).inserted else { return }
+        defer { acceptingRisk.remove(scope) }
+        acceptErrors[scope] = nil
+        let outcome = await call(["watchman", "accept-unprotected"] + risk.repos.flatMap { ["--repo", $0] } + ["--json"],
+                                 timeout: Self.editTimeout)
+        if let failure = outcome.failure {
+            acceptErrors[scope] = WatchmanArmingCopy.acceptFailed(failure)
+            return
+        }
+        let accepted = Set(risk.repos)
+        if let content = sheet?.content, let shown = content.protection, accepted.isSuperset(of: shown.repos) {
+            sheet?.content = content.acceptingProtection()
+        }
+        for (other, shown) in armRisks where accepted.isSuperset(of: shown.repos) {
+            let rest = armNotices[other]?.replacingOccurrences(of: shown.warning, with: "") ?? ""
+            let left = rest.split(whereSeparator: \.isNewline).joined(separator: "\n")
+            armNotices[other] = left.isEmpty ? nil : left
+            armRisks[other] = nil
         }
     }
 
@@ -977,8 +1029,8 @@ final class WatchmanCenter {
         } else {
             if sheet?.token == request.token { sheet = nil }
             if let instruction { instructions[scope] = Self.stored(instruction) }
-            armNotices[scope] = ArmOutcome(
-                failure: nil, reply: try? JSONDecoder().decode(WatchmanArmReply.self, from: outcome.stdout)).notice
+            showNotice(scope, ArmOutcome(
+                failure: nil, reply: try? JSONDecoder().decode(WatchmanArmReply.self, from: outcome.stdout)))
         }
         if armingPool != nil { await load() }
     }
@@ -1021,8 +1073,8 @@ final class WatchmanCenter {
         } else {
             if sheet?.token == request.token { sheet = nil }
             if let instruction { instructions[scope] = Self.stored(instruction) }
-            armNotices[scope] = ArmOutcome(
-                failure: nil, reply: try? JSONDecoder().decode(WatchmanArmReply.self, from: outcome.stdout)).notice
+            showNotice(scope, ArmOutcome(
+                failure: nil, reply: try? JSONDecoder().decode(WatchmanArmReply.self, from: outcome.stdout)))
         }
         await load()
     }
@@ -1534,7 +1586,7 @@ final class WatchmanCenter {
         if ownsBar { takeBackToast = nil }
         if outcome.failure == nil {
             let reply = try? JSONDecoder().decode(WatchmanArmReply.self, from: outcome.stdout)
-            armNotices[scope] = ArmOutcome(failure: nil, reply: reply).notice
+            showNotice(scope, ArmOutcome(failure: nil, reply: reply))
         }
     }
 

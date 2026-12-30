@@ -95,14 +95,15 @@ func TestParse_WatchmanLinesAreWatchtower(t *testing.T) {
 	res := parseStr(t, join(
 		userStr("u1", "Watchman: The PR conflicts with main. Merge main into the branch, resolve, push, finish the session; Watchman reviews and merges again. Fix it on branch task/x, push, then finish_session."),
 		userStr("u2", "Watchman: task #4 is obsolete: dropped (abc1234). It is closed; take the next one."),
+		userStr("u4", "Watchman: The owner handed this session to Watchman with goal #31; asks are answered by his twin; do not wait, keep working. Create this goal's tasks under #31. Break the goal into tasks under #31 (create_targets) and set their statuses as you work."),
 		userStr("u3", "Watchman was wrong here"),
 	), 0)
-	require.Len(t, res.Entries, 3)
-	for _, e := range res.Entries[:2] {
+	require.Len(t, res.Entries, 4)
+	for _, e := range res.Entries[:3] {
 		assert.Equal(t, KindWatchtower, e.Kind, e.Text)
 		assert.Equal(t, ViaWatchman, e.Via)
 	}
-	assert.Equal(t, KindOwner, res.Entries[2].Kind)
+	assert.Equal(t, KindOwner, res.Entries[3].Kind)
 }
 
 // A message the project's Watchman chat queued into a session is relayed by

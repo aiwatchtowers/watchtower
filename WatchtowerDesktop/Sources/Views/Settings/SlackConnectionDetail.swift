@@ -24,7 +24,6 @@ final class SlackAuthFlowState {
     /// trust-cert and right after the launch. Replaced per reconnect.
     @ObservationIgnored var cancelRequested = OSAllocatedUnfairLock(initialState: false)
     var disconnecting = false
-    let daemonManager = DaemonManager()
 }
 
 /// Slack detail pane in the Connections tab (screens spec
@@ -295,11 +294,11 @@ struct SlackConnectionDetail: View {
             // phase. Same semantics as `slack remove` (revoke at Slack, data
             // kept for now, deleted after the notice with the purge on).
             // Stop, disconnect and start as one item on the app's start queue.
-            let daemon = flow.daemonManager
+            let daemon = appState.daemonControl
             let disconnected = await appState.disconnectSlackOnQueue(
-                stop: { await daemon.stopDaemon() },
+                stop: { await daemon.stopDaemonNow() },
                 disconnect: { await slackAuth.disconnect() },
-                start: { await daemon.startDaemon() }
+                start: { await appState.startAfterStop(daemon) }
             )
             // Either way the config and the Workspaces list are re-read, so
             // a failed or partial disconnect never leaves them stale.

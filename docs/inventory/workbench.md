@@ -1014,6 +1014,8 @@ its status (PROJ-19); PROJ-05's rollup is suspended for that one update (the
 trees move whole) and works on the moved tree afterwards. This is the only way
 a target leaves its workbench; a single target's move stays within its own.
 
+*2026-12-29 amendment (#3907, additive, no guard relaxed):* a session handed to Watchman with a goal (armed, goal not reached) has the new top-level targets of its `create_targets` nested under the target it is bound to (the goal's target or one under it), and the result carries a `note`; a failed session or arming lookup fails the call and creates nothing (they are never created at the top level instead). `set_session_target` warns when the session leaves the goal (a target outside its subtree, or none) and never refuses for it. Guard of the nesting, the warning and the failed arming read: `internal/tools` `TestCreateTargets_ArmedSessionNestsUnderGoal`, `TestCreateTargets_NoSessionStaysTopLevel`, `TestCreateTargets_ArmingReadFailureWritesNothing`, `TestSetSessionTarget_*`.
+
 ## PROJ-10 — a branch switch from the header never loses work, never runs unconfirmed, never pops the install dialog
 
 **Status:** Enforced (Go and Desktop; the rule lives in Go; owner approved 2026-10-03; amended 2026-10-12 to the session's worktree, owner approved in ask #188, board #569; amended 2026-10-16 for fetching origin and checking out a remote-only branch, owner approved 2026-10-12, ask #175, board #563)
@@ -1945,6 +1947,8 @@ with `LineKey.review`, under exactly the gates above, and only after `review
 send` stored the round as `sent` (REVIEW-04).
 
 Since 2026-11-18 (Watchman phase 2, **owner approved in ask #1373**): Watchman, the owner's twin, is one more writer of `owner_asks.answer` for a session the owner handed to it (armed). It answers through `askanswer.Answerer`, the answer core moved out of the Go hub's handlers (the hub keeps its own instance): the same guarded `status = 'open'` compare-and-set, its item's outcome in the same transaction, the line typed under exactly the gates above, held while the session cannot take it — the twin's held lines persist in `<workspace>/watchman_held_asks.json`, apart from the hub's. A twin answer that loses the compare-and-set writes and types nothing (WATCHMAN-02). The brief of an armed session's own run (a row of this agent and workbench) carries the line `The owner handed this session to Watchman; asks are answered by his twin; do not wait, keep working.`; an unarmed session's brief is unchanged, and a failed arming read leaves the line out (logged).
+
+*2026-12-29 amendment (#3907, additive):* with a goal that is not reached, that line names it (`… to Watchman with goal #G; …`) and asks to break it into tasks under #G (`watchmangoal.HandedOverText`); the message the session gets at the hand-over is `Watchman: ` and the same text. A handed session's `create_targets` nests its new top-level targets under the target it is bound to, the goal's or one under it (a failed session or arming lookup fails the call), and `set_session_target` warns when the session leaves the goal (PROJ-09 amendment of the same date).
 
 An option pressed on the Stream Deck (AGENT-07) calls the same `answerQuick` as the card's button: the same guarded update first, then the same delivery under the same gates. **Approve** pressed on the Stream Deck sends the answer the review drawer would build through the same `answerQuick`, under the same gates.
 
@@ -3569,6 +3573,7 @@ owner never saw.
 
 ## Changelog
 
+- 2026-12-29 (#3907, the Watchman live hand-over): additive, no guard relaxed or renamed — **PROJ-09** and **PROJ-12**: a handed-over session's `create_targets` nests its new top-level targets under its bound target, the goal's or one under it (a failed session or arming lookup fails it, nothing created), and `set_session_target` warns when the session leaves the goal.
 - 2026-12-28 (Antigravity CLI, board #3033, final review): **PROJ-04** — the Antigravity paragraph says what the install does: our MCP entry is known by its name, as Claude Code's registration is, and an install record is never written over a file that is not one, or through a link. New guard: `TestFolderRecord_WriteKeepsWhatIsNotARecord`.
 - 2026-12-28 (Antigravity CLI, board #3033, final review): **PROJ-12** — an owner's Return pressed while a line's Return is held leaves that line's end unknown in every case, a give-up included: it is never shown as sent, never offered as unsent and never sent again. This replaces fix round 4's "the owner's own Return wins", text of the branch that no release had; no released guard relaxed or renamed.
 - 2026-12-28 (Antigravity CLI, board #3033, the workbench brief): guard names only, no contract text changed — an Antigravity session now gets the same session brief, the owner's instructions (**PROJ-22**) and the channel hint line (**PROJ-26**) included, from its `SessionStart` hook, or from the first `PreInvocation` of a resumed run, which has no `SessionStart`. **PROJ-22** lists three supporting tests.

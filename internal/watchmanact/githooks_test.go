@@ -333,7 +333,7 @@ func TestRestoreHooks_UnreadableRecordLeavesHook(t *testing.T) {
 }
 
 // serverHookNames are githooks(5)'s hooks of the receiving repository.
-var serverHookNames = []string{"pre-receive", "update", "proc-receive", "post-receive", "post-update"}
+var serverHookNames = []string{"pre-receive", "update", "proc-receive", "post-receive", "post-update", "receive-report"}
 
 func TestClientHookNames_CoverInstalledGit(t *testing.T) {
 	cmd := exec.Command("git", "help", "hooks")

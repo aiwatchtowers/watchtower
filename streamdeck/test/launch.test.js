@@ -1,16 +1,16 @@
 // What a press on an automation sends, and what its key shows after it: the tables of the spec, section 5.
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), path = require('node:path');
-const { BIN, FIXTURE, KEY_ID, LOCKED, auto, starter, settle } = require('./support.js');
+const { BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, keyLine, LOCKED, auto, starter, settle } = require('./support.js');
 const { automationMessage } = require(path.join(BIN, 'sign.js'));
 
 const PLAIN = auto(7, 1, 'Nightly check', [10, 'succeeded']), CAREFUL = { ...PLAIN, asksFirst: true }, FORM = { ...PLAIN, form: 'readable' };
 const having = (a, ...runs) => ({ ...a, runs: auto(a.id, 1, '', ...runs).runs });
 const closed = async () => { throw new Error('Watchtower is not running'); };
-// The automations are read, and the key is in memory.
+// The automations are read, and the app answers every read of the key.
 async function ready(automations = [PLAIN], options) {
   const r = starter(options);
-  await r.key();
+  r.trusted = true;
   r.read(automations);
   return r;
 }
@@ -18,19 +18,20 @@ async function sending(a = PLAIN, options) {
   const r = await ready([a], options);
   assert.equal(r.launches.press(a), undefined);
   assert.equal(r.look(a), 'sending');
+  await settle();
   return r;
 }
 // The app's answer to the n-th message.
 const answered = (r, result, n = 0) => ({ reply: { nonce: r.posted[n].nonce, result } });
 
-// The press table. In each row the later ones are true as well: the switch is off, there is no key, the app is closed, a form, asks first.
+// The press table. In each row the later ones are true as well: the switch is off, the app is closed, a form, asks first.
 const ALL = { ...FORM, asksFirst: true };
 test('row 1: an active run opens on the Mac', () => {
   for (const status of ['queued', 'running', 'waiting']) {
     const r = starter(), a = having(ALL, [12, status], [10, 'succeeded']);
     r.read([a], { keyID: null, appUp: false });
     assert.deepEqual(r.launches.press(a), { type: 'automation_run', automationId: '7', runId: '12' });
-    assert.deepEqual([r.children.length, r.posted.length], [0, 0]);
+    assert.deepEqual([r.sockets.length, r.posted.length], [0, 0]);
   }
   // It started after the key was drawn, or ended after that: a key that showed a run never starts another one.
   for (const [drawn, read] of [[ALL, having(ALL, [12, 'running'])], [having(ALL, [12, 'running']), having(ALL, [12, 'succeeded'])]]) {
@@ -45,65 +46,43 @@ test('row 2: the switch is off', () => {
   r.read([ALL], { keyID: null, appUp: false });
   assert.deepEqual(r.launches.press(ALL), {}, 'the app comes to the front');
   assert.equal(r.look(ALL), 'off');
-  assert.deepEqual([r.children.length, r.posted.length], [0, 0]);
+  assert.deepEqual([r.sockets.length, r.posted.length], [0, 0]);
   r.pass(1999);
   assert.equal(r.look(ALL), 'off');
   r.pass(1);
   assert.equal(r.look(ALL), 'ready');
 });
 
-test('row 3: no key yet, so the press only asks for it', async () => {
-  for (const end of ['allow', 'deny']) {
-    const r = starter();
-    r.read([ALL], { appUp: false });
-    assert.equal(r.launches.press(ALL), undefined);
-    assert.equal(r.look(ALL), 'allow');
-    assert.equal(r.children.length, 1);
-    r.pass(3600e3);
-    assert.equal(r.look(ALL), 'allow', 'as long as the dialog is open');
-    await r[end]();
-    r.pass(0);
-    assert.equal(r.look(ALL), 'ready');
-    assert.deepEqual(r.posted, []);
-  }
-  // Two automations wait for one dialog.
-  const r = starter(), other = auto(8, 1, 'Release');
-  r.read([PLAIN, other]);
-  r.launches.press(PLAIN); r.launches.press(other);
-  assert.deepEqual([r.children.length, r.look(PLAIN), r.look(other)], [1, 'allow', 'allow']);
-  await r.allow(); r.pass(0);
-  assert.deepEqual([r.look(PLAIN), r.look(other), r.posted.length], ['ready', 'ready', 0]);
-});
-
-test('row 4: the app is not running', async () => {
+test('row 3: the app is not running', async () => {
   for (const a of [PLAIN, FORM, CAREFUL]) {
     const r = await ready([a]);
     r.read([a], { appUp: false });
-    assert.equal(r.launches.press(a), undefined);
+    assert.equal(r.launches.press(a), undefined); await settle();
     assert.equal(r.look(a), 'notSent');
-    await settle();
-    assert.deepEqual(r.posted, []);
+    assert.deepEqual([r.posted, r.sockets], [[], []], 'no connection either');
     r.pass(2000);
     assert.equal(r.look(a), 'ready');
   }
 });
 
-test('row 5: a start form is its own confirmation', async () => {
+test('row 4: a start form is its own confirmation', async () => {
   for (const form of ['readable', 'unreadable']) {
     const r = await sending({ ...ALL, form });
     assert.deepEqual(r.posted.map((m) => m.confirmed), [0]);
   }
 });
 
-test('row 6: it asks first', async () => {
+test('row 5: it asks first', async () => {
   const r = await ready([CAREFUL]);
-  assert.equal(r.launches.press(CAREFUL), undefined);
+  assert.equal(r.launches.press(CAREFUL), undefined); await settle();
   assert.equal(r.look(CAREFUL), 'runAgain');
-  assert.deepEqual(r.posted, []);
+  assert.deepEqual([r.posted, r.sockets], [[], []], 'the key is read for the second press');
   assert.equal(r.launches.unsettled, false);
+  r.launches.press(CAREFUL); await settle();
+  assert.deepEqual([r.posted.length, r.sockets.length], [1, 1]);
 });
 
-test('row 7: the signed message', async () => {
+test('row 6: the signed message', async () => {
   const ids = [], r = await sending(PLAIN, { post: async (_json, id) => { ids.push(id); } }), nonce = '00000000-0000-4000-8000-000000000001';
   const expected = automationMessage({ key: Buffer.from(FIXTURE.key, 'base64url'), keyID: KEY_ID, automation: 7, label: 'Nightly check', hash: 'h', confirmed: 0, nonce, at: 1700000000 });
   assert.deepEqual(r.posted, [JSON.parse(expected)]);
@@ -112,11 +91,11 @@ test('row 7: the signed message', async () => {
 
 test('the second press in time sends confirmed 1', async () => {
   const r = await ready([CAREFUL]);
-  r.launches.press(CAREFUL);
+  r.launches.press(CAREFUL); await settle();
   r.pass(4999);
   assert.equal(r.look(CAREFUL), 'runAgain');
   r.read([CAREFUL]); // a read between the presses changes nothing
-  r.launches.press(CAREFUL);
+  r.launches.press(CAREFUL); await settle();
   assert.equal(r.look(CAREFUL), 'sending');
   assert.deepEqual(r.posted.map((m) => m.confirmed), [1]);
 });
@@ -124,9 +103,9 @@ test('the second press in time sends confirmed 1', async () => {
 test('the second press at 5 s is a first one', async () => {
   for (const ticks of [true, false]) { // the clock counts, not the frame
     const r = await ready([CAREFUL]);
-    r.launches.press(CAREFUL);
+    r.launches.press(CAREFUL); await settle();
     if (ticks) { r.pass(5000); assert.equal(r.look(CAREFUL), 'ready'); } else r.clock.ms += 5000;
-    r.launches.press(CAREFUL);
+    r.launches.press(CAREFUL); await settle();
     assert.deepEqual([r.look(CAREFUL), r.posted.length], ['runAgain', 0]);
   }
 });
@@ -144,19 +123,19 @@ test('what cancels the second press', async () => {
   };
   for (const [way, cancel] of Object.entries(ways)) {
     const r = await ready([CAREFUL, other]);
-    r.launches.press(CAREFUL);
+    r.launches.press(CAREFUL); await settle();
     cancel(r);
     r.read([CAREFUL, other]);
     assert.equal(r.look(CAREFUL), 'ready', way);
-    r.launches.press(CAREFUL);
+    r.launches.press(CAREFUL); await settle();
     assert.deepEqual([r.look(CAREFUL), r.posted.length], ['runAgain', 0], way);
   }
   // The key was drawn with the new recipe, or label, before a read could say so.
   for (const change of [{ hash: 'i' }, { label: 'Nightly' }]) {
     const r = await ready([CAREFUL]), changed = { ...CAREFUL, ...change };
-    r.launches.press(CAREFUL);
+    r.launches.press(CAREFUL); await settle();
     assert.equal(r.look(changed), 'ready');
-    r.launches.press(changed);
+    r.launches.press(changed); await settle();
     assert.deepEqual([r.look(changed), r.posted.length], ['runAgain', 0]);
   }
 });
@@ -164,16 +143,16 @@ test('what cancels the second press', async () => {
 test('the row moves under the finger', async () => {
   // The automation that came there starts with one press, so only the question of the key holds it back.
   const other = auto(8, 1, 'Release'), r = await ready([CAREFUL, other]);
-  r.launches.press(CAREFUL, 16);
+  r.launches.press(CAREFUL, 16); await settle();
   r.read([other, CAREFUL]);
-  r.launches.press(other, 16);
+  r.launches.press(other, 16); await settle();
   assert.deepEqual([r.launches.look(CAREFUL, 17), r.launches.look(other, 16), r.posted.length], ['ready', 'runAgain', 0]);
 });
 
 test('two presses at once: one answer value', async () => {
   const other = auto(8, 1, 'Release'), both = async () => {
     const r = await ready([PLAIN, other]);
-    r.launches.press(PLAIN); r.launches.press(other);
+    r.launches.press(PLAIN); await settle(); r.launches.press(other); await settle();
     assert.equal(new Set(r.posted.map((m) => m.nonce)).size, 2);
     r.read([PLAIN, other], answered(r, 'refused', 1));
     assert.deepEqual([r.look(PLAIN), r.look(other)], ['sending', 'notSent']);
@@ -192,7 +171,7 @@ test('two presses at once: one answer value', async () => {
 test('sending: more presses post nothing', async () => {
   const r = await sending();
   assert.deepEqual([r.launches.unsettled, r.launches.wantsReply], [true, true]);
-  assert.equal(r.launches.press(PLAIN), undefined);
+  assert.equal(r.launches.press(PLAIN), undefined); await settle();
   assert.equal(r.posted.length, 1);
 });
 
@@ -204,7 +183,7 @@ test('sending: opened, refused, another nonce, nothing', async () => {
     r.read([FORM], answered(r, result));
     assert.equal(r.look(FORM), look);
     assert.deepEqual([r.launches.unsettled, r.launches.wantsReply], [false, false]);
-    r.launches.press(FORM);
+    r.launches.press(FORM); await settle();
     assert.equal(r.posted.length, 1, 'a result is not a live key');
     r.pass(1999);
     r.read([FORM], answered(r, result));
@@ -258,14 +237,14 @@ test('refused after Not sent is over, with a run that ended: nothing is shown', 
 
 test('a second press while the app is closed starts nothing and keeps the question', async () => {
   const r = await ready([CAREFUL]);
-  r.launches.press(CAREFUL, 16);
+  r.launches.press(CAREFUL, 16); await settle();
   r.read([CAREFUL], { appUp: false });
-  r.launches.press(CAREFUL, 16);
+  r.launches.press(CAREFUL, 16); await settle();
   assert.equal(r.launches.look(CAREFUL, 16), 'notSent');
   r.read([CAREFUL]);
   r.pass(2000);
   assert.equal(r.launches.look(CAREFUL, 16), 'runAgain');
-  r.launches.press(CAREFUL, 16);
+  r.launches.press(CAREFUL, 16); await settle();
   assert.deepEqual(r.posted.map((m) => m.confirmed), [1]);
 });
 
@@ -342,7 +321,7 @@ test('runs: those that ended before the plugin started, or before the press, sho
   assert.equal(r.look(PLAIN), 'ready');
   // The key was drawn before the last read brought run 11.
   r.read([having(PLAIN, [11, 'failed'], [10, 'succeeded'])]);
-  r.launches.press(PLAIN);
+  r.launches.press(PLAIN); await settle();
   r.read([having(PLAIN, [11, 'failed'], [10, 'succeeded'])]);
   assert.equal(r.look(PLAIN), 'sending');
 });
@@ -373,7 +352,7 @@ test('the app quits after the poll', async () => {
   await settle();
   assert.equal(one.look(PLAIN), 'notSent');
   const two = await ready([CAREFUL], { post });
-  two.launches.press(CAREFUL); two.launches.press(CAREFUL);
+  two.launches.press(CAREFUL); await settle(); two.launches.press(CAREFUL); await settle();
   await settle();
   assert.equal(two.look(CAREFUL), 'notSent');
   assert.deepEqual(ids, ['m7', 'm7']);
@@ -386,7 +365,7 @@ test('the app quits after the poll', async () => {
 test('a post that fails late does not touch a newer press', async () => {
   const fails = [], r = await sending(PLAIN, { post: () => new Promise((_, no) => fails.push(no)) });
   r.pass(8000); r.pass(2000);
-  r.launches.press(PLAIN);
+  r.launches.press(PLAIN); await settle();
   fails[0](new Error('osascript failed'));
   await settle();
   assert.equal(r.look(PLAIN), 'sending');
@@ -403,13 +382,93 @@ test('a lock while sending', async () => {
   }
 });
 
-test('a lock while the dialog is open: nothing is sent, then or later', async () => {
+// The key is read for each start.
+function pressed(a = PLAIN) {
   const r = starter();
+  r.read([a]);
+  assert.equal(r.launches.press(a), undefined);
+  assert.deepEqual([r.look(a), r.sockets.length, r.posted.length], ['sending', 1, 0]);
+  return r;
+}
+
+test('the first press is sent once the key came, with the time of the press', async () => {
+  const r = pressed();
+  r.clock.ms += 900;
+  await r.give();
+  assert.deepEqual([r.look(PLAIN), r.posted.length, r.posted[0].at], ['sending', 1, 1700000000]);
+});
+
+test('no key: Not sent, nothing is posted, and the app is not opened', async () => {
+  const r = pressed();
+  await r.cut();
+  assert.equal(r.look(PLAIN), 'notSent');
+  r.pass(1999);
+  assert.equal(r.look(PLAIN), 'notSent');
+  r.pass(1);
+  assert.deepEqual([r.look(PLAIN), r.posted, r.refusals], ['ready', [], 0]);
+});
+
+test('the app refuses the key: See Mac for 2 s, and the app is asked for once', async () => {
+  const r = pressed();
+  await r.refuse();
+  assert.deepEqual([r.look(PLAIN), r.launches.unsettled], ['seeMac', false]);
+  r.pass(1999);
+  assert.equal(r.look(PLAIN), 'seeMac');
+  r.pass(1);
+  assert.deepEqual([r.look(PLAIN), r.posted, r.refusals], ['ready', [], 1]);
+});
+
+test('a key that comes after the press is over is not used', async () => {
+  const active = having(PLAIN, [12, 'running']), over = {
+    'the Mac locked': [(r) => { r.launches.update(LOCKED); r.read([PLAIN]); }, 'ready'],
+    'the screen changed': [(r) => r.launches.leave(), 'ready'],
+    'the switch went off': [(r) => r.read([PLAIN], { keyID: null }), 'ready'],
+    'it runs already': [(r) => r.read([active]), 'ready']
+  };
+  for (const [what, [end, look]] of Object.entries(over)) for (const how of ['give', 'refuse', 'cut']) {
+    const r = pressed();
+    end(r);
+    await r[how]();
+    assert.deepEqual([r.look(PLAIN), r.posted, r.refusals], [look, [], 0], what + ', ' + how);
+  }
+  // Nothing was sent, so a run that ends later is not the run of this press.
+  const r = pressed();
+  r.launches.leave();
+  await r.give();
+  r.read([having(PLAIN, [12, 'succeeded'])]);
+  assert.equal(r.look(PLAIN), 'ready');
+});
+
+test('a newer press while an older one is still read: only the newer one is sent', async () => {
+  const r = pressed(), edited = { ...PLAIN, hash: 'i' };
+  r.launches.leave();
+  r.launches.press(edited);
+  await r.give(undefined, r.sockets[0]);
+  assert.deepEqual([r.posted, r.look(PLAIN)], [[], 'sending']);
+  await r.give(undefined, r.sockets[1]);
+  const nonce = r.posted[0].nonce;
+  assert.deepEqual(r.posted, [JSON.parse(automationMessage({ key: Buffer.from(FIXTURE.key, 'base64url'), keyID: KEY_ID, automation: 7, label: 'Nightly check', hash: 'i', confirmed: 0, nonce, at: 1700000000 }))]);
+});
+
+test('a new screen does not take back what was sent', async () => {
+  const r = await sending();
+  r.launches.leave();
+  assert.equal(r.look(PLAIN), 'sending');
+});
+
+test('the message carries the id that came with the key, not the one read before the press', async () => {
+  const r = pressed();
+  await r.give(keyLine(OTHER_KEY_ID));
+  assert.deepEqual(r.posted.map((m) => m.key), [OTHER_KEY_ID]);
+});
+
+test('the key is wiped once the message is signed', async () => {
+  const r = starter(), read = r.keys.read.bind(r.keys);
+  let key;
+  r.keys.read = () => read().then((got) => { key = got.key; return got; });
   r.read([PLAIN]);
   r.launches.press(PLAIN);
-  r.launches.update(LOCKED);
-  await r.allow();
-  r.pass(0);
-  r.read([PLAIN]);
-  assert.deepEqual([r.look(PLAIN), r.posted.length], ['ready', 0]);
+  await r.give();
+  assert.equal(r.posted.length, 1);
+  assert.deepEqual(key, Buffer.alloc(32));
 });

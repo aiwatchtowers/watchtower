@@ -21,7 +21,6 @@ final class StreamDeckPermissionTests: XCTestCase {
     private var suite = ""
     private var folder: URL!
     private var defaults: UserDefaults!
-    private var keychain: FakeStreamDeckKeychain!
     private var keys: StreamDeckKeyStore!
     private var center: TerminalCenter!
     private var processes: [FakeTerminalSession] = []
@@ -183,9 +182,9 @@ final class StreamDeckPermissionTests: XCTestCase {
         for running in sessions.prefix(2) { center.start(running, fresh: true) }
         XCTAssertEqual(center.liveIDs, [session, otherSession])
 
-        keychain = FakeStreamDeckKeychain()
-        keys = StreamDeckKeyStore(defaults: defaults, keychain: keychain) { _ in }
-        try keys.turnOn()
+        keys = StreamDeckKeyStore(
+            defaults: defaults, keychain: FakeStreamDeckKeychain(), listener: FakeStreamDeckKeyListener()) { _ in }
+        keys.turnOn()
         mac.workbenches = vm
         receiver = StreamDeckAnswerReceiver(keys: keys, environment: mac.environment)
     }
@@ -255,7 +254,7 @@ final class StreamDeckPermissionTests: XCTestCase {
     /// The switch turned off and on: a new key under a new id.
     private func renewKey() {
         keys.turnOff()
-        do { try keys.turnOn() } catch { XCTFail("\(error)") }
+        keys.turnOn()
     }
 
     /// A press as the plugin signs it. `tool` and `summary` nil sign the stored ones.
@@ -407,7 +406,7 @@ final class StreamDeckPermissionTests: XCTestCase {
 
         keys.turnOff()
         try await assertRefused(signed, .off, "off")
-        try keys.turnOn()
+        keys.turnOn()
         try await assertRefused(try press(request, key: oldKey), .otherKey, "off and on, the old key")
 
         mac.locked = true
@@ -509,7 +508,7 @@ final class StreamDeckPermissionTests: XCTestCase {
         // During the read: the key is read after it, so a new one signs nothing here.
         mac.beforeRead = { keys.turnOff() }
         try await assertRefused(try press(request), .off, "off during the read")
-        try keys.turnOn()
+        keys.turnOn()
         mac.beforeRead = { [weak self] in self?.renewKey() }
         try await assertRefused(try press(request), .badMAC, "off and on during the read")
         mac.beforeRead = { mac.now += 2 }
@@ -521,7 +520,7 @@ final class StreamDeckPermissionTests: XCTestCase {
         // After the MAC: only the last check sees it.
         mac.afterMAC = { keys.turnOff() }
         try await assertRefused(try press(request), .off, "off after the MAC")
-        try keys.turnOn()
+        keys.turnOn()
         mac.afterMAC = { [weak self] in self?.renewKey() }
         try await assertRefused(try press(request), .off, "off and on after the MAC")
         mac.afterMAC = { mac.now += 2 }

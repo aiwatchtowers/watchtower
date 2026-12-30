@@ -55,7 +55,7 @@ package struct ProcessCompactionCLI: CompactionCLI {
     }
 
     package func chatShutdown() async {
-        await DaemonManager.chatShutdownBounded(cliPath: executablePath ?? Constants.findCLIPath())
+        await DaemonManager.chatShutdownBounded(cliPath: executablePath ?? DaemonManager.ownerCLIPath())
     }
 
     private func makeProcess(_ arguments: [String]) throws -> Process {

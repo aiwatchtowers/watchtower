@@ -15,7 +15,7 @@
 ## Global Constraints
 
 - UI words are copied verbatim from the spec and the mockup. Repo text and UI strings are in English.
-- One migration file, Task 1. No other task adds one. Its number is one above the highest in `origin/main`, in the umbrella and in every open PR: 00274 is in `main` (PR #1359, merged 2026-12-28), so it was 00275; 00275 and 00276 went to `main` first, so since the merge of 2026-12-29 it is 00277. Task 1 merges `origin/main` into its branch before it writes the file, so 00274 is there first. It is checked before Task 1 merges into the umbrella and again before the umbrella's PR.
+- One migration file, Task 1. No other task adds one. Its number is one above the highest in `origin/main`, in the umbrella and in every open PR: 00274 is in `main` (PR #1359, merged 2026-12-28), so it was 00275; 00275 and 00276 went to `main` first, so since the merge of 2026-12-29 it was 00277; `main` then took 00277 (`00277_folder_protection_accepted.sql`), so since the merge of 2026-12-30 it is 00278. Task 1 merges `origin/main` into its branch before it writes the file, so 00274 is there first. It is checked before Task 1 merges into the umbrella and again before the umbrella's PR.
 - **Lower numbers go into `main` first.** goose refuses a database where a lower number appears after a higher one was applied, and the app then does not open. So while an open PR holds a number below the umbrella's, the umbrella does not merge: that PR merges first or is renumbered above. A gap in the numbers is harmless. The same holds for test databases: when a lower number reaches the umbrella from `main`, they are made again.
 - A column found missing later goes into that same file, with `schema.sql`, the snapshots and the AOH declarations, in the task that needs it, and only until the umbrella is in `main`. goose does not replay a file, so every test database that already ran it is made again. Others learn it from git: the merge commit into the umbrella is then named `quiet start TNN: <title> (migration changed)`, and whoever merges the umbrella into a task branch and sees that name deletes their test databases. Go and Swift unit tests make theirs on every run and need nothing.
 - At most 20 rules: "Up to 20 rules. Remove 2 to go on" (the number is how many are too many). Nothing is dropped silently.
@@ -127,7 +127,7 @@ Compare the list with `.github/workflows/*.yml` before the first gate: the workf
 **Depends on:** none. **Weight:** hard. **Covers:** §1.1, §2.2 (first two bullets), P16, P18 (first half), P18a (migration).
 
 **Files:**
-- Create: `internal/db/testdata/module_output_cases.json`, `internal/db/migrations/00277_quiet_start.sql` (the number by the rule in Global Constraints), `internal/db/quiet_start_migration_test.go`
+- Create: `internal/db/testdata/module_output_cases.json`, `internal/db/migrations/00278_quiet_start.sql` (the number by the rule in Global Constraints), `internal/db/quiet_start_migration_test.go`
 - Modify: `internal/db/schema.sql`, `internal/db/db_test.go` (`TestAllTablesExist`), `internal/aoh/journal/tables.go`, `account.go`, `internal/aoh/config/{publish,apply}.go`, `internal/db/account_purge_steps.go`, `calendar_accounts.go` (`DeleteCalendarAccount`), `email_accounts.go` (`DeleteEmailAccount`)
 - Regenerate: schema golden, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift`, AOH golden rows
 - Test: also `internal/aoh/journal/tables_test.go`, `account_purge_steps_test.go`
@@ -197,7 +197,7 @@ Rows are inserted at the version before this file and then migrated, as the exis
 **Files:**
 - Create: `internal/inboxrules/match.go`, `internal/inboxrules/match_test.go`, `internal/db/inbox_rules.go`, `internal/db/inbox_rules_test.go`
 - Modify: `internal/db/inbox.go:64` (`CreateInboxItem`), `:115` (`UpdateInboxItemSnippet`), `:331` (`DeduplicateThreadInboxItems`), `internal/db/inbox_mentions.go:246,253`, `internal/db/slack_deletions.go:90`, `internal/db/models.go` (`InboxItem.UnlistedMessages`), `internal/inbox/pipeline.go` (`surfaceGroup`, `foldInto`), `internal/daemon/aoh_gate.go`, `cmd/sync.go` (before `wireBuiltins`, :1419)
-- The column `inbox_items.unlisted_messages TEXT NOT NULL DEFAULT ''`: `internal/db/migrations/00277_quiet_start.sql`, `schema.sql`, both snapshots, `internal/aoh/journal/tables.go` (the column, and the account mapping of `unlisted_messages:$[*].sender` and `mentions:$[*].sender`) with its golden rows. The merge into the umbrella is named `quiet start T02: … (migration changed)`
+- The column `inbox_items.unlisted_messages TEXT NOT NULL DEFAULT ''`: `internal/db/migrations/00278_quiet_start.sql`, `schema.sql`, both snapshots, `internal/aoh/journal/tables.go` (the column, and the account mapping of `unlisted_messages:$[*].sender` and `mentions:$[*].sender`) with its golden rows. The merge into the umbrella is named `quiet start T02: … (migration changed)`
 - Modify, for the wipe: `internal/purge/run.go`, `internal/db/google_accounts.go` (`DeleteGoogleAccount`), `internal/db/email_accounts.go` (`DeleteEmailAccount`), `docs/features/revoke-purge.md`, `docs/inventory/account-purge.md` (a changelog line; `PURGE-02` is extended)
 - Test: `internal/daemon/aoh_gate_test.go`, `internal/purge/run_test.go`
 

@@ -51,6 +51,24 @@ final class WatchmanArmingQueriesTests: XCTestCase {
         }
     }
 
+    /// Handed over itself, then moved to a task under its goal: the nearest
+    /// goal still counts, so its Watchman view stays; its neighbour on the
+    /// task is not armed.
+    func testDirectSessionOnATaskTakesTheNearestGoal() throws {
+        try pool.write { db in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: goal)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["met", "open"])
+            let id = try session(db, target: task)
+            _ = try session(db, target: task)
+            try TestDatabase.armWatchman(db, "session", id, at: Self.early)
+            XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db), [
+                id: WatchmanArmedState(arming: .direct(since: date(Self.early)), ownRow: true, goal: .init(met: 1, total: 2))
+            ])
+            XCTAssertEqual(try WatchmanArmingQueries.session(db, showing: task), id)
+        }
+    }
+
     /// A session on a task of an armed group: the nearest goal counts, the
     /// oldest arming gives the time, every armed target over it is named, and
     /// its own row is still known.

@@ -132,6 +132,60 @@ final class DaemonManagerStartTests: XCTestCase {
         }
     }
 
+    /// `--detach` exits before the child writes its pid file: a restart ends
+    /// only once the daemon shows up, so the next one queued behind it finds
+    /// a daemon to stop instead of being refused with "already running".
+    func testRestartWaitsForTheNewDaemonsPid() async throws {
+        let script = try makeScript("exit 0")
+        var reads = 0
+        try await DaemonManager.restart(noSync: false, cliPath: script) {
+            reads += 1
+            return reads < 3 ? nil : 42
+        }
+        XCTAssertEqual(reads, 3)
+    }
+
+    /// Another process starts a daemon after the restart's stop: no failure.
+    /// Refused with none running stays one.
+    func testRestartRefusedNextToAnotherDaemonIsNoFailure() async throws {
+        let script = try makeScript("[ \"$2\" = stop ] && exit 0\necho 'daemon already running (PID 42)' >&2\nexit 1")
+        try await DaemonManager.restart(noSync: false, cliPath: script) { 42 }
+        do {
+            try await DaemonManager.restart(noSync: false, cliPath: script) { nil }
+            XCTFail("a refused start with no daemon is a failure")
+        } catch {
+            XCTAssertEqual(
+                error as? DaemonRestartError, .startFailed(status: 1, stderr: "daemon already running (PID 42)\n"))
+        }
+    }
+
+    /// A daemon that never shows up ends the wait at its bound.
+    func testRestartWaitForThePidIsBounded() async throws {
+        let script = try makeScript("exit 0")
+        var reads = 0
+        try await DaemonManager.restart(noSync: false, cliPath: script, upBound: .zero) {
+            reads += 1
+            return nil
+        }
+        XCTAssertEqual(reads, 1)
+    }
+
+    /// A test that forgot its stand-in must never stop, start or restart the
+    /// daemon of the Mac it runs on.
+    @MainActor
+    func testATestRunNeverReachesTheOwnersDaemon() async {
+        XCTAssertNil(DaemonManager.ownerCLIPath())
+        let manager = DaemonManager()
+        await manager.startDaemon()
+        XCTAssertEqual(manager.errorMessage, "watchtower binary not found in PATH")
+        do {
+            try await DaemonManager.restart()
+            XCTFail("a test run restarted the real daemon")
+        } catch {
+            XCTAssertEqual(error as? DaemonRestartError, .cliNotFound)
+        }
+    }
+
     /// The app's start before onboarding finishes (mobile Inbox spec §3).
     func testNoSyncStartPassesTheFlag() async throws {
         let seen = SeenArguments()
