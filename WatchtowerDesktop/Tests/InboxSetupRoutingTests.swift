@@ -3,6 +3,7 @@ import ChatUI
 import GRDB
 import os
 import SwiftUI
+import WatchtowerChatText
 import WatchtowerCore
 import WatchtowerInterface
 import WatchtowerTestSupport
@@ -37,6 +38,8 @@ final class InboxSetupRoutingTests: XCTestCase {
             refKind: BriefRefKind(rawValue: "inbox_item"), refID: "1", link: "", detail: "", due: "", start: "")
         let ways: [Way] = [
             ("the menu", true, { $0.pickedDestination = .inbox }),
+            ("the bare link", true, { $0.openNavLink(NavLink.url("inbox")) }),
+            ("a link to an old screen", false, { $0.openNavLink(NavLink.url("briefings")) }),
             ("Home's Inbox link", false, { $0.openHomeLink(.inbox) }),
             ("Home's brief link", false, { $0.openHomeLink(.briefing(id: 1)) }),
             ("Home's Inbox ›", false, { $0.openInboxFromHome(.inbox) }),
