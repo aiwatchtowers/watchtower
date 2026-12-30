@@ -231,43 +231,91 @@ func TestInboxSetupDraft_TerminationLeavesNoProviderProcess(t *testing.T) {
 				"active_workspace: test\n%s_path: %q\ndb: {schema_format: %d}\nai: {provider: %s, workers: 1}\n",
 				provider, stub, db.CurrentSchemaFormat, provider)), 0o600))
 
-			var out strings.Builder
-			c := exec.Command(os.Args[0], "--config", flagConfig, "inbox", "setup", "draft", "--json")
-			c.Env = append(os.Environ(), runCLIEnv+"=1")
-			c.Stdin, c.Stdout, c.Stderr = strings.NewReader(setupWords), &out, &out
-			c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-			c.WaitDelay = time.Second
-			require.NoError(t, c.Start())
-			exited := make(chan struct{})
-			go func() { _ = c.Wait(); close(exited) }()
-			var pids [2]int
-			t.Cleanup(func() {
-				_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
-				for _, pid := range pids {
-					if pid > 0 {
-						_ = syscall.Kill(pid, syscall.SIGKILL)
-					}
-				}
-				<-exited
-			})
-
-			require.Eventually(t, func() bool {
-				b, err := os.ReadFile(pidFile)
-				if err != nil {
-					return false
-				}
-				n, _ := fmt.Sscan(string(b), &pids[0], &pids[1])
-				return n == 2
-			}, 30*time.Second, 10*time.Millisecond, "the provider's CLI never started")
-			require.NoError(t, syscall.Kill(-c.Process.Pid, syscall.SIGTERM))
-			for _, pid := range pids {
-				require.Eventually(t, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) },
-					10*time.Second, 10*time.Millisecond, "process %d outlived the command", pid)
-			}
-			<-exited
-			assert.NotEqual(t, 0, c.ProcessState.ExitCode(), out.String())
+			startSetupDraft(t, pidFile).endLikeTheApp(t, 8*time.Second)
 		})
 	}
+}
+
+// An ACP provider runs in a process group of its own, so the app's signals
+// never reach it: only the command ends it. This one is deaf to a cancel, to
+// signals and to the end of its input. The app kills the command only after
+// InboxSetupDraftCLI.terminationGrace (10 s), which must stay above this bound.
+func TestInboxSetupDraft_TerminationEndsADeafProvider(t *testing.T) {
+	stub, cfg := newOpenCodeFolderStub(t, "", `
+case "$line" in *'"method":"session/prompt"'*)
+	trap '' INT TERM HUP
+	/bin/sleep 600 </dev/null >/dev/null 2>&1 &
+	echo "$$ $!" > pids.tmp; /bin/mv pids.tmp pids
+	while :; do wait; done ;;
+esac`)
+	newSetupDraftEnv(t)
+	require.NoError(t, os.WriteFile(flagConfig, []byte(fmt.Sprintf(
+		"active_workspace: test\nagents: {opencode: {path: %q}}\ndb: {schema_format: %d}\nai: {provider: opencode, workers: 1}\n",
+		cfg.Agents["opencode"].Path, db.CurrentSchemaFormat)), 0o600))
+	r := startSetupDraft(t, filepath.Join(stub.dir, "pids"))
+	require.NotEqual(t, r.cmd.Process.Pid, r.pids[0])
+	group, err := syscall.Getpgid(r.pids[0])
+	require.NoError(t, err)
+	require.NotEqual(t, r.cmd.Process.Pid, group, "the provider is in the command's group: the test proves nothing")
+	r.endLikeTheApp(t, 8*time.Second)
+}
+
+// setupDraftRun is the command as the app starts it, in its own process group,
+// once the provider's stub has written its pid and its child's.
+type setupDraftRun struct {
+	cmd    *exec.Cmd
+	pids   [2]int
+	exited chan struct{}
+	out    *strings.Builder
+}
+
+func startSetupDraft(t *testing.T, pidFile string) *setupDraftRun {
+	t.Helper()
+	r := &setupDraftRun{exited: make(chan struct{}), out: &strings.Builder{}}
+	r.cmd = exec.Command(os.Args[0], "--config", flagConfig, "inbox", "setup", "draft", "--json")
+	r.cmd.Env = append(os.Environ(), runCLIEnv+"=1")
+	r.cmd.Stdin, r.cmd.Stdout, r.cmd.Stderr = strings.NewReader(setupWords), r.out, r.out
+	r.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	r.cmd.WaitDelay = time.Second
+	require.NoError(t, r.cmd.Start())
+	go func() { _ = r.cmd.Wait(); close(r.exited) }()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-r.cmd.Process.Pid, syscall.SIGKILL)
+		for _, pid := range r.pids {
+			if pid > 0 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+		<-r.exited
+	})
+	late := time.After(30 * time.Second)
+	for {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if n, _ := fmt.Sscan(string(b), &r.pids[0], &r.pids[1]); n == 2 {
+				return r
+			}
+		}
+		select {
+		case <-r.exited:
+			t.Fatalf("the command ended before the call: %s", r.out)
+		case <-late:
+			t.Fatal("the provider's CLI never started")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// endLikeTheApp sends SIGTERM to the command's group; within the bound neither
+// the provider's CLI nor its child is left.
+func (r *setupDraftRun) endLikeTheApp(t *testing.T, bound time.Duration) {
+	t.Helper()
+	require.NoError(t, syscall.Kill(-r.cmd.Process.Pid, syscall.SIGTERM))
+	for _, pid := range r.pids {
+		require.Eventually(t, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) },
+			bound, 10*time.Millisecond, "process %d outlived the command", pid)
+	}
+	<-r.exited
+	assert.NotEqual(t, 0, r.cmd.ProcessState.ExitCode(), r.out.String())
 }
 
 func TestInboxSetupDraft_Timeout(t *testing.T) {
