@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 )
 
 // A helper (a session that inherited its target) that works on its parent's
@@ -289,7 +290,7 @@ func (t *Twin) leaveToParent(ctx context.Context, it db.WatchmanItem, parent int
 	case err != nil:
 		// The owner is told all the same: with the parent gone nobody else
 		// looks at the branch again.
-		log.Printf("watchman twin: item %d: whether the parent took branch %s: %v", it.ID, branch, err)
+		log.Printf("watchman twin: item %d: whether the parent took branch %s is not known (%s)", it.ID, branch, logredact.Class(err))
 	}
 	parked, err := t.d.DB.ParkLeftBranch(it, db.WatchmanItem{WorkbenchID: it.WorkbenchID, SessionID: it.SessionID,
 		TargetID: it.TargetID, RefKind: "round", RefID: round.ID, ApprovedHead: round.HeadSHA, Question: branch},

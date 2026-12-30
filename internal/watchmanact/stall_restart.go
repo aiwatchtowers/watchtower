@@ -518,7 +518,7 @@ func RestartPlace(ctx context.Context, d *db.DB, s db.ArmedSession) (dir string,
 	}
 	dir, err = agentWorktree(ctx, d, s, bench)
 	if err != nil {
-		log.Printf("watchman restart: session %d starts in its own folder: %v", s.SessionID, err)
+		log.Printf("watchman restart: session %d starts in its own folder: its agent's directory cannot be resolved (%s)", s.SessionID, logredact.Class(err))
 		return s.Folder, folderID, nil
 	}
 	return dir, folderID, nil

@@ -517,6 +517,20 @@ func TestSubSession_ApprovedBranchWithoutParentIsACard(t *testing.T) {
 			card(t, e) // one card, once
 		})
 	}
+	// The log says what kind of failure it was, never git's words or a folder
+	// (FILES-01).
+	t.Run("the log of a place that cannot be read", func(t *testing.T) {
+		e := newThroughEnv(t)
+		e.approve()
+		e.finishParent()
+		e.aboveErr = errors.New("fatal: not a git repository: /home/dev/acme")
+		out := captureLog(t)
+		e.passAfter(time.Hour)
+		card(t, e)
+		assert.Contains(t, out.String(), "whether the parent took branch task/export is not known (other)")
+		assert.NotContains(t, out.String(), "/home/dev/acme")
+		assert.NotContains(t, out.String(), "fatal:")
+	})
 	t.Run("its agent exited without finishing", func(t *testing.T) {
 		e := newThroughEnv(t)
 		e.approve()
