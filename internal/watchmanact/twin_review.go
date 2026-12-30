@@ -769,8 +769,14 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 // (db.NoteHeldReview) then tells a deleted parent, whose mark leads to the
 // owner's card, from a Take back, whose mark names no cover and leads to
 // nothing. Past the item's lease (a Mac that slept) the upkeep may have dropped
-// the row the note named, and the two look the same: errLeaseLost, so nothing
-// is approved. nil = the merge is Watchman's.
+// the row the note named, and the two look the same once that session is gone:
+// errLeaseLost, so nothing is approved (coverDropped). nil = the merge is
+// Watchman's.
+//
+// Other writers: a Take back deletes the row, the upkeep prunes it, another
+// decider leases the expired item. The first to commit wins: the first two are
+// read here in the Approve's transaction, and the third fails its finish
+// (finishTx, a compare-and-set on the lease) whatever this returns.
 func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*db.HelperMergeMark, error) {
 	above, err := db.ParentSessionID(ctx, tx, j.it.SessionID)
 	if err != nil {
@@ -798,7 +804,13 @@ func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*d
 		}
 		if held {
 			mark.Via, mark.Target = note.Via, note.Target
-		} else if j.now().Truncate(time.Second).After(j.lease) {
+			return mark, nil
+		}
+		dropped, err := j.coverDropped(ctx, tx, note.Via)
+		if err != nil {
+			return nil, err
+		}
+		if dropped {
 			return nil, errLeaseLost
 		}
 		return mark, nil
@@ -811,6 +823,24 @@ func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*d
 		return nil, err
 	}
 	return mark, nil
+}
+
+// coverDropped reports whether the upkeep, and not the owner, may have dropped
+// the row of via, the session a review's note names. The upkeep keeps that row
+// while the review's lease runs, and drops the row of a session only when it is
+// finished, deleted or being deleted. So before the lease ends, or with via
+// still at work (WATCHMAN-04), the row went by a Take back or with its goal,
+// and the approval stands. A via taken back that then went too cannot be told
+// from a dropped one: dropped.
+func (j *job) coverDropped(ctx context.Context, tx *sql.Tx, via int64) (bool, error) {
+	if via == 0 || !j.now().Truncate(time.Second).After(j.lease) {
+		return false, nil
+	}
+	chain, err := db.SessionWithReplacements(ctx, tx, via)
+	if err != nil {
+		return false, err
+	}
+	return !slices.ContainsFunc(chain, func(s db.ReplacedSession) bool { return s.ID == via && s.Live }), nil
 }
 
 // sharesParentBranch is the working, covered parent of a helper (a session
