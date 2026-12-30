@@ -52,6 +52,9 @@ func TestWorkbenchSkill_NothingLostSinceV30(t *testing.T) {
 var v30Rewrites = strings.NewReplacer(
 	// The Chat bullet names the section that now holds "Raised from chat".
 	`(see "Raised from chat")`, "(section `Design, spec and plan reviews`)",
+	// Watchman runs several sessions under one goal: the wake rule counts them.
+	"and one under an armed Watchman target where another session runs are not woken;",
+	"one that Watchman replaced while its replacement runs or starts, and one under an armed Watchman target that already runs its limit of sessions (`parallel_sessions`, 3 by default; a sub-session is woken at the limit too) are not woken;",
 )
 
 func changedOnPurpose(line string) bool {
