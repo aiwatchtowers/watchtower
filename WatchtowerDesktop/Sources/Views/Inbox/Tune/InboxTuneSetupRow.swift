@@ -62,7 +62,6 @@ struct InboxTuneSetupRow: View {
         .controlSize(.small)
         .padding(.horizontal, Spacing.medium)
         .padding(.bottom, Spacing.regular)
-        .task(id: ObjectIdentifier(model)) { await model.load() }
         .accessibilityIdentifier("inbox.tune.setup")
     }
 

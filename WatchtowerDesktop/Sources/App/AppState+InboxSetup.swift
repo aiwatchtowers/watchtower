@@ -128,9 +128,11 @@ extension AppState {
 
     /// The Inbox by itself: the setup while there is none yet. The mark comes
     /// after the tab, whose assignment clears it. Pressed again it leaves the
-    /// screen as it is.
+    /// screen as it is. The setup may take the place of a field, so what is
+    /// still being composed or dictated there is written first.
     func openInboxByItself() {
         guard selectedDestination != .inbox || !inboxSetup.openedByItself else { return }
+        ComposedText.commit()
         selectedDestination = .inbox
         inboxSetup.openedByItself = true
     }
@@ -150,6 +152,8 @@ extension AppState {
     @discardableResult
     func receiveInboxSetup(words: String) -> Task<Void, Never>? {
         guard let model = inboxSetup.model else { return nil }
+        // A phrase still in the setup's field or the chat's goes before them.
+        ComposedText.commit()
         model.receive(words: words)
         let listed = actionStripViewModel?.towerFeed?.setup?.state
         openInboxSetup(state: model.isDone ? model.state : listed ?? model.state)

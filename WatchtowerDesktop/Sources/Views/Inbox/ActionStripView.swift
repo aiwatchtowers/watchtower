@@ -411,6 +411,8 @@ struct ActionStripActionsView: View {
         guard let setup, makeTuneChat != nil, takeTuneRequest() else { return }
         guard !(tuneOpen && tuneSetupOpen && setup.screen == .words) else { return }
         Task {
+            // The setup takes the chat's field away.
+            ComposedText.commit()
             (tuneOpen, tuneSetupOpen) = (true, true)
             await setup.openWords()
         }
@@ -450,8 +452,10 @@ struct ActionStripActionsView: View {
         closedClearing = closes
     }
 
-    /// Looks Right, here or in Tune, or Just show what waits for me went through.
+    /// Looks Right, here or in Tune, or Just show what waits for me went
+    /// through. The setup may have been open in Tune under the one here.
     private func setupSaved() {
+        tuneSetupOpen = false
         closeClearing()
         vm.feedLoader?.reload()
     }

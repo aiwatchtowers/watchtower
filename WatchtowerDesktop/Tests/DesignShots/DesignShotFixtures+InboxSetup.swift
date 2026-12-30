@@ -128,11 +128,11 @@ struct InboxSetupSample {
         case .checkEmpty: model.remove(Self.colleague)
         case .checkSaveFailed:
             tower.saveError = TowerWriteError(Self.down)
-            await model.looksRight()
+            await model.looksRight(in: .first)
         case .checkWordsChanged: model.receive(words: "less of #release")
         case .checkChanged, .wordsChanged:
             changeElsewhere(rules: screen == .checkChanged ? [Self.tickets.saved("k1")] : [])
-            await model.looksRight()
+            await model.looksRight(in: .first)
         default: break
         }
     }

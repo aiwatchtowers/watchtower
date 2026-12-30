@@ -101,6 +101,24 @@ final class InboxTuneSetupTests: XCTestCase {
         XCTAssertLessThan(title, row)
     }
 
+    /// The setup does not depend on the chat.
+    func testTheRowIsThereWithoutTheChat() async throws {
+        struct NoChat: Error {}
+        let sample = try await set()
+        let tune = try await tune(sample.model, loads: false)
+        XCTAssertTrue(try texts(tune.host).contains("2 on top, 1 folded"), "the chat is loading")
+        await tune.loader.load(folderID: 1) { _ in throw NoChat() }
+        XCTAssertNoThrow(try tune.host.inspect().find(button: "Retry"))
+        try tune.press("Edit")
+        try await wait { tune.isOpen && sample.model.screen == .check }
+        XCTAssertTrue(try texts(tune.host).contains("This is how I understood you"))
+        tune.isOpen = false
+        XCTAssertNoThrow(try tune.host.inspect().find(button: "Retry"))
+
+        let without = try await self.tune(nil, loads: false)
+        XCTAssertThrowsError(try without.host.inspect().find(InboxTuneSetupRow.self))
+    }
+
     /// The tab and Tune show one model: a second reader changes nothing on
     /// the screen and starts no call.
     func testThePanelReadsTheSetupAsItAppears() async throws {
@@ -291,6 +309,84 @@ final class InboxTuneSetupTests: XCTestCase {
         }
     }
 
+    /// The setup was open in Tune too when it was finished over the whole tab.
+    func testASaveOverTheTabClosesTheSetupInTune() async throws {
+        for (screen, button) in [(Sample.Screen.check, "Looks Right"), (.words, "Just show what waits for me")] {
+            let sample = try await Sample.on(screen)
+            let (app, vm) = try await inbox(sample, state: "new")
+            app.openInboxByItself()
+            let window = window(Tab(app: app, vm: vm, tuneOpen: true, tuneSetupOpen: true))
+            defer { window.close() }
+            try press(button, in: window)
+            try await wait { sample.tower.saves.count == 1 && sample.model.isDone }
+            try await wait { self.fields(in: window).isEmpty }
+            XCTAssertNil(find("Back", in: window), "\(button): the chat is back")
+            XCTAssertEqual(fields(in: window), [], button)
+        }
+    }
+
+    /// Another card, a filter and the "?" card's sheet replace Tune, and the
+    /// setup with it: opened again, Tune starts at its chat.
+    func testWhatReplacesTuneClosesTheSetup() async throws {
+        let ways: [(name: String, go: (ActionStripViewModel, Box) -> Void)] = [
+            ("a card", { vm, _ in _ = vm.selectListEntryNow(nil, byOwner: true) }),
+            ("a filter", { vm, _ in vm.setListFilter(.needsApproval) }),
+            ("the sheet", { _, box in box.sheets += 1 })
+        ]
+        for way in ways {
+            let sample = try await set()
+            let (app, vm) = try await inbox(sample, state: "rules")
+            let box = Box()
+            let window = window(Tab(app: app, vm: vm, box: box, tuneOpen: true, tuneSetupOpen: true))
+            defer { window.close() }
+            XCTAssertNotNil(find("Back", in: window), way.name)
+            way.go(vm, box)
+            XCTAssertNil(find("Back", in: window), way.name)
+            try press("Tune", in: window)
+            XCTAssertNotNil(find("Edit, What matters to you", in: window), way.name)
+            XCTAssertNil(find("Back", in: window), way.name)
+        }
+    }
+
+    // MARK: - A phrase still being composed
+
+    /// Edit, the line's Set Up and another chat's words take the chat's field
+    /// away.
+    func testThePhraseInTheChatsFieldIsKept() async throws {
+        let edit = "Edit, What matters to you"
+        for (state, button) in [("rules", edit), ("new", "Set Up"), ("rules", nil)] {
+            let sample = Sample(state: state, rules: state == "rules" ? Self.saved : [])
+            await sample.model.load()
+            let (app, vm) = try await inbox(sample, state: state)
+            app.selectedDestination = .inbox
+            let chat = try await InboxTuneShotFixtures.chat(pool)
+            chats.append(chat)
+            chat.engine.draft = "Make the brief"
+            let window = window(Tab(app: app, vm: vm, chat: chat, tuneOpen: true))
+            defer { window.close() }
+            try await wait { self.fields(in: window) == ["Make the brief"] }
+            // The list takes the keyboard as it first appears.
+            XCTAssertNotNil(find(button ?? edit, in: window))
+            try compose(" quieter", in: window)
+            XCTAssertEqual(chat.engine.draft, "Make the brief", "the chat does not have the phrase yet")
+            if let button { try press(button, in: window) } else { app.receiveInboxSetup(words: "less of #release") }
+            XCTAssertEqual(chat.engine.draft, "Make the brief quieter", button ?? "words")
+        }
+    }
+
+    func testWordsFromAChatKeepThePhraseInTheSetupsField() async throws {
+        let sample = try await set()
+        let (app, vm) = try await inbox(sample, state: "rules")
+        app.receiveInboxSetup(words: "less of")
+        let window = window(Tab(app: app, vm: vm))
+        defer { window.close() }
+        try await wait { self.fields(in: window) == ["less of"] }
+        try compose(" #release", in: window)
+        app.receiveInboxSetup(words: "and DEMO-12")
+        XCTAssertEqual(sample.model.words, "less of #release\nand DEMO-12")
+        try await wait { self.fields(in: window) == ["less of #release\nand DEMO-12"] }
+    }
+
     // MARK: - Words from a chat
 
     func testTuneRequestOpensTheEditor() async throws {
@@ -402,16 +498,22 @@ final class InboxTuneSetupTests: XCTestCase {
     }
 
     private func setUpApp() async throws -> (AppState, ActionStripViewModel, Sample) {
-        let app = AppState.isolated()
         let sample = try await set()
+        let (app, vm) = try await inbox(sample, state: "rules")
+        return (app, vm, sample)
+    }
+
+    /// The app's Inbox with `sample` as its setup and a feed that says `state`.
+    private func inbox(_ sample: Sample, state: String) async throws -> (AppState, ActionStripViewModel) {
+        let app = AppState.isolated()
         app.initActionStrip(dbPool: pool, cliRunner: FakeCLIRunner(),
                             defaults: try XCTUnwrap(UserDefaults(suiteName: Self.suite)))
         app.inboxSetup.attach(sample.model)
         let vm = try XCTUnwrap(app.actionStripViewModel)
         var feed = InboxListFeeds.feed(folders: [InboxListFeeds.root], cards: [])
-        feed.setup = FeedSetup(state: "rules", freshStart: "none", freshStartAt: 0, freshStartError: "", waiting: 0)
+        feed.setup = FeedSetup(state: state, freshStart: "none", freshStartAt: 0, freshStartError: "", waiting: 0)
         await vm.follow(try FeedCaseTransport.serving(feed, pool: pool))
-        return (app, vm, sample)
+        return (app, vm)
     }
 
     private func shownRules(_ tune: Tune) throws -> [String] {
@@ -446,6 +548,44 @@ final class InboxTuneSetupTests: XCTestCase {
     /// What the fields on the screen hold: the setup's or the chat's.
     private func fields(in window: NSWindow) -> [String] {
         textViews(in: window).filter(\.isEditable).map(\.string)
+    }
+
+    private func compose(_ phrase: String, in window: NSWindow) throws {
+        let field = try XCTUnwrap(textViews(in: window).first(where: \.isEditable))
+        XCTAssertTrue(window.makeFirstResponder(field))
+        field.setSelectedRange(NSRange(location: field.string.utf16.count, length: 0))
+        field.setMarkedText(phrase, selectedRange: NSRange(location: phrase.utf16.count, length: 0),
+                            replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(field.hasMarkedText())
+    }
+
+    private func press(_ label: String, in window: NSWindow) throws {
+        XCTAssertEqual(try XCTUnwrap(find(label, in: window), label).accessibilityPerformPress?(), true)
+        settle(window)
+    }
+
+    /// The button with this accessibility label. SwiftUI builds that tree only
+    /// for an assistive client.
+    private func find(_ label: String, in window: NSWindow) -> AnyObject? {
+        func assistiveClient(_ isOn: Bool) {
+            (NSApplication.shared as AnyObject).accessibilitySetValue?(
+                isOn, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        }
+        func find(_ element: AnyObject) -> AnyObject? {
+            if element.accessibilityRole?() == .button, element.accessibilityLabel?() == label { return element }
+            return (element.accessibilityChildren?() ?? []).lazy.compactMap { find($0 as AnyObject) }.first
+        }
+        assistiveClient(true)
+        defer { assistiveClient(false) }
+        settle(window)
+        return window.contentView.flatMap { find($0) }
+    }
+
+    private func settle(_ window: NSWindow) {
+        for _ in 0..<5 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.main.run(mode: .default, before: Date())
+        }
     }
 
     private func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
@@ -503,16 +643,29 @@ private struct TuneBox: View {
     var body: some View { tune.host }
 }
 
+/// The presses of "Which reactions are commands?".
+@MainActor
+@Observable
+private final class Box {
+    var sheets = 0
+}
+
 /// The Inbox tab with the app's setup, as `ActionStripView` wires it.
 private struct Tab: View {
     let app: AppState
     let vm: ActionStripViewModel
+    var box = Box()
+    var chat: InboxTuningChat?
+    var tuneOpen = false
+    var tuneSetupOpen = false
 
     var body: some View {
         ActionStripActionsView(
             vm: vm, cheatSheetRows: [], feature: .on(lastCheck: nil), isEnabling: false, featureError: nil,
-            onEnable: {}, onOpenSettings: {}, onOpen: { _ in }, makeTuneChat: { _ in nil },
-            setup: app.inboxSetup.model, tuneRequests: app.inboxSetup.tuneRequests,
-            takeTuneRequest: app.inboxSetup.takeTuneRequest)
+            onEnable: {}, onOpenSettings: {}, onOpen: { _ in }, makeTuneChat: { _ in chat },
+            cheatSheetRequests: box.sheets, setup: app.inboxSetup.model, showsSetup: app.inboxSetup.showsSetup(vm.towerFeed),
+            onSetUp: { app.openInboxByItself() }, onShowInbox: { app.selectedDestination = .inbox },
+            tuneRequests: app.inboxSetup.tuneRequests, takeTuneRequest: app.inboxSetup.takeTuneRequest,
+            tuneOpen: tuneOpen, tuneSetupOpen: tuneSetupOpen)
     }
 }

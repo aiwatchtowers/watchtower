@@ -126,7 +126,7 @@ final class InboxSetupViewTests: XCTestCase {
         for state in ["new", "rules"] {
             let (app, vm, sample) = try await opened(on: .check)
             sample.changeElsewhere(rules: [Sample.tickets.saved("k1"), Sample.release.saved("k2")])
-            let saved = await sample.model.looksRight()
+            let saved = await sample.model.looksRight(in: .first)
             XCTAssertFalse(saved)
             vm.receiveTowerFeed(try feed(state)) // before the feed heard, and after
             let shown = { app.inboxSetup.showsSetup(vm.towerFeed) }
@@ -141,7 +141,7 @@ final class InboxSetupViewTests: XCTestCase {
             XCTAssertTrue(shown(), "Edit My Words")
             _ = sample.model.backFromWords()
             sample.tower.saveError = nil
-            let after = await sample.model.looksRight()
+            let after = await sample.model.looksRight(in: .first)
             XCTAssertTrue(after)
             XCTAssertFalse(shown(), "the save worked")
         }
@@ -158,7 +158,7 @@ final class InboxSetupViewTests: XCTestCase {
             XCTAssertEqual(sample.model.screen, screen)
             XCTAssertTrue(try texts(tab(vm, sample.model, showsSetup: true)).contains(Self.changed))
             sample.tower.saveError = nil
-            let after = screen == .check ? await sample.model.looksRight() : await sample.model.skip()
+            let after = screen == .check ? await sample.model.looksRight(in: .first) : await sample.model.skip()
             XCTAssertTrue(after)
             XCTAssertFalse(app.inboxSetup.showsSetup(vm.towerFeed))
         }
@@ -168,7 +168,7 @@ final class InboxSetupViewTests: XCTestCase {
         let (app, vm, sample) = try await opened(on: .check)
         sample.changeElsewhere(rules: [Sample.tickets.saved("k1")])
         sample.tower.getError = TowerWriteError(Sample.down)
-        await sample.model.looksRight()
+        await sample.model.looksRight(in: .first)
         vm.receiveTowerFeed(try feed("rules"))
         XCTAssertEqual(sample.model.screen, .unreadable(Sample.down))
         XCTAssertTrue(app.inboxSetup.showsSetup(vm.towerFeed))
@@ -184,7 +184,7 @@ final class InboxSetupViewTests: XCTestCase {
     func testLeavingTheTabEndsOnlyARefusalThatWasSeen() async throws {
         let (app, vm, sample) = try await opened(on: .check)
         sample.changeElsewhere(rules: [Sample.tickets.saved("k1")])
-        await sample.model.looksRight()
+        await sample.model.looksRight(in: .first)
         app.pickedDestination = .inbox
         XCTAssertTrue(app.inboxSetup.showsSetup(vm.towerFeed), "Inbox pressed again is not leaving")
         app.selectedDestination = .targets
@@ -195,7 +195,7 @@ final class InboxSetupViewTests: XCTestCase {
         let (away, strip, late) = try await opened(on: .check)
         late.changeElsewhere(rules: [Sample.tickets.saved("k1")])
         away.selectedDestination = .targets
-        await late.model.looksRight()
+        await late.model.looksRight(in: .first)
         strip.receiveTowerFeed(try feed("rules"))
         away.selectedDestination = .inbox
         XCTAssertFalse(away.inboxSetup.showsSetup(strip.towerFeed), "opened on something: the usual Inbox")
@@ -232,7 +232,7 @@ final class InboxSetupViewTests: XCTestCase {
         sample.changeElsewhere(rules: [Sample.tickets.saved("k1")])
         let gate = HeldGate()
         sample.tower.getGate = gate
-        let press = Task { await sample.model.looksRight() }
+        let press = Task { await sample.model.looksRight(in: .first) }
         try await wait { gate.isHolding }
         app.selectedDestination = .targets
         gate.release()
@@ -268,7 +268,7 @@ final class InboxSetupViewTests: XCTestCase {
         let sample = try await Sample.on(.check)
         sample.changeElsewhere(rules: [Sample.tickets.saved("k1")])
         sample.tower.getError = TowerWriteError(Sample.down)
-        await sample.model.looksRight()
+        await sample.model.looksRight(in: .first)
         let window = host(InboxSetupView(model: sample.model, place: .first))
         defer { window.close() }
         for _ in 0..<500 { await Task.yield() }

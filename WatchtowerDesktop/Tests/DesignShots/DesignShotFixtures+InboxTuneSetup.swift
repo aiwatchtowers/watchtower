@@ -25,6 +25,7 @@ enum InboxTuneSetupShotFixtures {
         let tab = NSSize(width: 1010, height: 620)
         return [
             shot("row", tab) { try await inbox(try await rules(), isOpen: false) },
+            shot("no-chat", tab) { try await inbox(try await rules(), isOpen: false, opensChat: false) },
             shot("row-states", NSSize(width: 620, height: 0)) { try await rows(width: 620) },
             shot("row-states-narrow", NSSize(width: narrow, height: 0)) { try await rows(width: narrow) },
             shot("check", tab) { try await inbox(try await newDraft(), isOpen: true) },
@@ -100,8 +101,8 @@ enum InboxTuneSetupShotFixtures {
             .detailBackground())
     }
 
-    /// The Inbox tab with Tune open.
-    private static func inbox(_ sample: Sample, isOpen: Bool) async throws -> AnyView {
+    /// The Inbox tab with Tune open; `opensChat` false: its chat could not be made.
+    private static func inbox(_ sample: Sample, isOpen: Bool, opensChat: Bool = true) async throws -> AnyView {
         let (pool, path) = try TestDatabase.createPool()
         paths.append(path)
         let defaults = UserDefaults(suiteName: defaultsSuite) ?? .standard
@@ -115,7 +116,7 @@ enum InboxTuneSetupShotFixtures {
         let chat = try await InboxTuneShotFixtures.chat(pool)
         var inbox = ActionStripActionsView(
             vm: vm, cheatSheetRows: [], feature: .on(lastCheck: nil), isEnabling: false, featureError: nil,
-            onEnable: {}, onOpenSettings: {}, onOpen: { _ in }, makeTuneChat: { _ in chat }, tuneOpen: true,
+            onEnable: {}, onOpenSettings: {}, onOpen: { _ in }, makeTuneChat: { _ in opensChat ? chat : nil }, tuneOpen: true,
             tuneSetupOpen: isOpen)
         inbox.now = InboxListFeeds.now
         inbox.setup = sample.model

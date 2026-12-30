@@ -460,7 +460,7 @@ final class InboxSetupViewModel {
     /// `onSaved` runs as soon as the save has worked, before the setup is read
     /// again: the usual Inbox is on the screen from then on.
     @discardableResult
-    func looksRight(in place: Place = .first, onSaved: () -> Void = {}) async -> Bool {
+    func looksRight(in place: Place, onSaved: () -> Void = {}) async -> Bool {
         guard screen == .check, canLookRight, let list else { return false }
         return await save(
             state: "rules", words: words, revision: list.revision, rules: list.rules, in: place, onSaved: onSaved) { $0 }

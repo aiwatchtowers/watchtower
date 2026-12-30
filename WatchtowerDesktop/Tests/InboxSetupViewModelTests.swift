@@ -318,7 +318,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         // Looks Right, Just show what waits for me, and all emptied: gone.
         let right = await typed("less of #release")
         await setUp(right)
-        let saved = await right.model.looksRight()
+        let saved = await right.model.looksRight(in: .first)
         XCTAssertTrue(saved)
         await eventually { right.store.row == .none }
 
@@ -337,7 +337,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         let rig = await typed("less of #release")
         await setUp(rig)
         rig.store.writeError = TowerWriteError(Self.down)
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertTrue(saved)
         let retry = rig.clock.now.offset + .seconds(5)
         await sleeper(rig, at: retry)
@@ -557,7 +557,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         XCTAssertEqual(rig.model.rules.count, 22)
         XCTAssertEqual(rig.model.tooManyLine, "Up to 20 rules. Remove 2 to go on")
         XCTAssertFalse(rig.model.canLookRight)
-        let refused = await rig.model.looksRight()
+        let refused = await rig.model.looksRight(in: .first)
         XCTAssertFalse(refused)
         XCTAssertEqual(rig.tower.saves, [])
 
@@ -615,7 +615,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         XCTAssertNil(rig.model.wordsChangedLine, "trimmed, they are the same")
 
         rig.model.receive(words: "and DEMO-12")
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertTrue(saved)
         XCTAssertEqual(rig.tower.saves.map(\.words), [rig.model.words], "saves both")
         XCTAssertNil(rig.model.wordsChangedLine)
@@ -690,7 +690,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         XCTAssertEqual(rig.model.savedRules, [Self.savedGuess], "Tune's row is right")
         XCTAssertEqual(rig.model.rules, [Self.drafted], "the list under the owner's eyes is not")
 
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertFalse(saved)
         XCTAssertEqual(rig.tower.saves.map(\.revision), [1])
         XCTAssertEqual(rig.tower.setup.rules, [Self.savedGuess], "not written over")
@@ -761,7 +761,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         await rig.model.load()
         gate.release()
         await eventually { rig.model.screen == .check }
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertFalse(saved)
         XCTAssertEqual(rig.tower.setup.rules, [Self.savedGuess])
     }
@@ -771,7 +771,7 @@ final class InboxSetupViewModelTests: XCTestCase {
     func testLooksRightSavesTheListAndReadsAgain() async {
         let rig = await typed("less of #release")
         await setUp(rig)
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertTrue(saved)
         XCTAssertEqual(rig.tower.saves, [.init(state: "rules", words: "less of #release", revision: 1, rules: [Self.drafted])])
         XCTAssertEqual(rig.model.state, "rules")
@@ -785,7 +785,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         let rig = await typed("less of #release")
         await setUp(rig)
         rig.tower.failsReadsAfterASave = true
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertTrue(saved)
         XCTAssertEqual(rig.model.state, "rules")
         XCTAssertEqual(rig.model.savedRules, [Self.drafted])
@@ -798,7 +798,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         rig.model.remove(Self.drafted)
         XCTAssertEqual(rig.model.screen, .check)
         XCTAssertTrue(rig.model.canLookRight)
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertTrue(saved)
         XCTAssertEqual(rig.tower.saves.map(\.state), ["rules"])
         XCTAssertEqual(rig.tower.saves.map(\.rules), [[]])
@@ -810,11 +810,11 @@ final class InboxSetupViewModelTests: XCTestCase {
         await setUp(rig)
         let gate = HeldGate()
         rig.tower.saveGate = gate
-        let first = Task { await rig.model.looksRight() }
+        let first = Task { await rig.model.looksRight(in: .first) }
         await eventually { gate.isHolding }
         XCTAssertTrue(rig.model.isSaving)
         XCTAssertFalse(rig.model.canLookRight)
-        let second = await rig.model.looksRight()
+        let second = await rig.model.looksRight(in: .first)
         XCTAssertFalse(second)
         rig.model.remove(Self.drafted)
         rig.model.editWords()
@@ -831,7 +831,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         await setUp(rig)
         let gate = HeldGate()
         rig.tower.saveGate = gate
-        let press = Task { await rig.model.looksRight() }
+        let press = Task { await rig.model.looksRight(in: .first) }
         await eventually { gate.isHolding }
         rig.model.receive(words: "and DEMO-12")
         gate.release()
@@ -851,7 +851,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         await setUp(rig)
         let gate = HeldGate()
         rig.tower.saveGate = gate
-        let press = Task { await rig.model.looksRight() }
+        let press = Task { await rig.model.looksRight(in: .first) }
         await eventually { gate.isHolding }
         rig.tower.setup.guesses = []
         await rig.model.load()
@@ -869,7 +869,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         await setUp(rig)
         let gate = HeldGate()
         rig.tower.saveGate = gate
-        let press = Task { await rig.model.looksRight() }
+        let press = Task { await rig.model.looksRight(in: .first) }
         await eventually { gate.isHolding }
         rig.model.receive(words: "and DEMO-12")
         gate.release()
@@ -910,7 +910,7 @@ final class InboxSetupViewModelTests: XCTestCase {
             rig.store.writeGate = gate
             if isSkip { await passHalfASecond(rig) } else { await setUp(rig) }
             await eventually { gate.isHolding }
-            let saved = isSkip ? await rig.model.skip() : await rig.model.looksRight()
+            let saved = isSkip ? await rig.model.skip() : await rig.model.looksRight(in: .first)
             XCTAssertTrue(saved)
             XCTAssertEqual(rig.store.attempts, 1)
             gate.release()
@@ -927,7 +927,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         rig.model.receive(words: String(repeating: "a", count: 4_000))
         XCTAssertEqual(rig.model.tooLongLine, Self.tooLong)
         XCTAssertFalse(rig.model.canLookRight)
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertFalse(saved)
         XCTAssertEqual(rig.tower.saves, [])
     }
@@ -936,7 +936,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         let rig = await typed("less of #release")
         await setUp(rig)
         rig.tower.nextSaves = [.refused(TowerWriteError(Self.down))]
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertFalse(saved)
         XCTAssertEqual(rig.model.screen, .check)
         XCTAssertEqual(rig.model.saveError, Self.down)
@@ -945,7 +945,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         XCTAssertTrue(rig.model.canLookRight, "Try Again")
         XCTAssertEqual(rig.store.row, .kept(kept("less of #release")))
 
-        let again = await rig.model.looksRight()
+        let again = await rig.model.looksRight(in: .first)
         XCTAssertTrue(again)
         XCTAssertNil(rig.model.saveError)
     }
@@ -954,11 +954,11 @@ final class InboxSetupViewModelTests: XCTestCase {
         let rig = await typed("less of #release")
         await setUp(rig)
         rig.tower.nextSaves = [.lostAnswer]
-        let lost = await rig.model.looksRight()
+        let lost = await rig.model.looksRight(in: .first)
         XCTAssertFalse(lost)
         XCTAssertNotNil(rig.model.saveError)
         await rig.model.load() // the tab was left and opened: a newer revision is known now
-        let again = await rig.model.looksRight()
+        let again = await rig.model.looksRight(in: .first)
         XCTAssertTrue(again)
         XCTAssertEqual(rig.tower.saves.count, 2)
         XCTAssertEqual(rig.tower.saves[0], rig.tower.saves[1], "one key, so not made twice")
@@ -970,10 +970,10 @@ final class InboxSetupViewModelTests: XCTestCase {
         rig.draft.answer = .success(InboxSetupDraft(rules: [Self.drafted, Self.draftedProject], wishes: []))
         await setUp(rig)
         rig.tower.nextSaves = [.lostAnswer]
-        _ = await rig.model.looksRight()
+        _ = await rig.model.looksRight(in: .first)
         rig.model.remove(Self.draftedProject)
         XCTAssertNil(rig.model.saveError, "another list, another save")
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertFalse(saved)
         XCTAssertEqual(rig.model.screen, .check)
         XCTAssertEqual(rig.model.changedLine, Self.changed)
@@ -981,7 +981,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         XCTAssertEqual(rig.model.rules.map(\.key), ["k0", "k1"], "the saved list")
         rig.model.remove(rig.model.rules[1])
         XCTAssertNil(rig.model.changedLine, "gone with the next press")
-        let after = await rig.model.looksRight()
+        let after = await rig.model.looksRight(in: .first)
         XCTAssertTrue(after)
     }
 
@@ -993,7 +993,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         rig.model.words = "less of #release"
         await setUp(rig)
         rig.tower.changeElsewhere(rules: [Self.savedGuess], words: "elsewhere")
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertFalse(saved)
         XCTAssertEqual(rig.model.screen, .check)
         XCTAssertEqual(rig.model.changedLine, Self.changed)
@@ -1041,7 +1041,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         let rig = await typed("less of #release")
         await setUp(rig)
         rig.tower.changeElsewhere(rules: [Self.savedGuess], words: "")
-        await rig.model.looksRight()
+        await rig.model.looksRight(in: .first)
         XCTAssertTrue(rig.model.wasRefused)
         await rig.model.openEdit()
         XCTAssertEqual(rig.model.changedLine, Self.changed)
@@ -1064,14 +1064,14 @@ final class InboxSetupViewModelTests: XCTestCase {
         let rig = await typed("less of #release")
         await setUp(rig)
         rig.tower.changeElsewhere(rules: [], words: "")
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertFalse(saved)
         XCTAssertEqual(rig.model.screen, .words)
         XCTAssertEqual(rig.model.changedLine, Self.changed)
         XCTAssertEqual(rig.model.words, "less of #release")
         XCTAssertEqual(rig.model.rules, [])
         await setUp(rig)
-        let again = await rig.model.looksRight()
+        let again = await rig.model.looksRight(in: .first)
         XCTAssertTrue(again, "made again on the current revision")
     }
 
@@ -1081,7 +1081,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         await rig.model.openEdit()
         rig.tower.changeElsewhere(rules: [Self.savedGuess], words: "old")
         rig.tower.getError = TowerWriteError(Self.down)
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertFalse(saved)
         XCTAssertEqual(rig.model.screen, .unreadable(Self.down), "an old list is not shown as the current one")
         rig.tower.getError = nil
@@ -1095,7 +1095,7 @@ final class InboxSetupViewModelTests: XCTestCase {
         let rig = await typed("less of #release")
         rig.tower.setup.freshStart = "pending"
         await setUp(rig)
-        let saved = await rig.model.looksRight()
+        let saved = await rig.model.looksRight(in: .first)
         XCTAssertTrue(saved)
         rig.tower.setup.freshStart = "done"
         rig.tower.setup.waiting = 0

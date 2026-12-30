@@ -274,7 +274,9 @@ struct InboxTuningPanelHost: View {
                 InboxTuneSetupPane(model: setup, onBack: { isSetupOpen.wrappedValue = false }, onClose: onClose,
                                    onSaved: setupSaved)
             } else {
-                chatPanel
+                // One reading of the setup, however the chat's opening goes.
+                VStack(spacing: 0) { chatPanel }
+                    .task(id: setup.map(ObjectIdentifier.init)) { await setup?.load() }
             }
         }
         .task(id: loader.attempt) { await loader.load(folderID: folderID, makeChat: makeChat) }
@@ -283,9 +285,11 @@ struct InboxTuningPanelHost: View {
     }
 
     /// Opened in the turn that begins the reading: a line told before does not
-    /// flash up as if it were new.
+    /// flash up as if it were new. The chat's field goes with the chat, so what
+    /// is still being composed or dictated there is written first.
     private func openSetup() {
         guard let setup else { return }
+        ComposedText.commit()
         Task {
             isSetupOpen.wrappedValue = true
             await setup.openEdit()
@@ -297,13 +301,25 @@ struct InboxTuningPanelHost: View {
         onSetupSaved()
     }
 
-    private var chatPanel: some View {
+    @ViewBuilder private var chatPanel: some View {
+        if let chat = loader.chat {
+            InboxTuningPanel(chat: chat, vm: vm, onClose: onClose, onOpenSaveDraft: onOpenSaveDraft,
+                             onOpenSettings: onOpenSettings, sharedCardHooks: sharedCardHooks, setup: setup,
+                             onOpenSetup: openSetup)
+        } else {
+            // The setup does not depend on the chat.
+            if let setup {
+                InboxTuneSetupRow(model: setup, onOpen: openSetup).padding(.top, Spacing.regular)
+                Divider()
+            }
+            noChat
+        }
+    }
+
+    /// The chat is being made, or why it could not be.
+    private var noChat: some View {
         Group {
-            if let chat = loader.chat {
-                InboxTuningPanel(chat: chat, vm: vm, onClose: onClose, onOpenSaveDraft: onOpenSaveDraft,
-                                 onOpenSettings: onOpenSettings, sharedCardHooks: sharedCardHooks, setup: setup,
-                                 onOpenSetup: openSetup)
-            } else if let error = loader.error {
+            if let error = loader.error {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.caption)
