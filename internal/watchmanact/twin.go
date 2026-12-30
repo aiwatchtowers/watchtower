@@ -735,11 +735,13 @@ func (j *job) drop() {
 // reasonGitHubDown (another gh or git failure) or failedReason; one whose
 // owner-merge card is up is held for mergeRetry on a failed gh or git read,
 // however many there are, while the setting leaves the merge to the owner or
-// cannot be read. What a pass established (no branch, no PR to open) is an
-// attempt like any other. A stopping worker releases the item instead
-// (no park, the attempt given back). A park whose answer cannot be written
-// is queued again, and from the MaxAttempts-th attempt finished parked
-// without its answer (the ask stays the owner's).
+// cannot be read. So is the owner's "Settle anyway" while git cannot say which
+// repository the umbrella is in, and the card says so. What a pass
+// established (no branch, no PR to open) is an attempt like any other. A
+// stopping worker releases the item instead (no park, the attempt given
+// back). A park whose answer cannot be written is queued again, and from the
+// MaxAttempts-th attempt finished parked without its answer (the ask stays
+// the owner's).
 func (j *job) fail(ctx context.Context, err error) {
 	if j.parent.Err() != nil {
 		j.release()
@@ -747,7 +749,13 @@ func (j *job) fail(ctx context.Context, err error) {
 	}
 	text := watchman.Clip(err.Error(), errorTextLimit)
 	ownersWait := false
-	if j.it.OwnerMergeSince != nil && errors.Is(err, errGitHub) {
+	switch {
+	case j.it.OwnerMergeSince != nil && j.it.OwnerMergeAsk.Ask == "settle" && errors.Is(err, errSameRepo):
+		ownersWait = true
+		if _, nerr := j.t.d.DB.NoteWatchmanSettleHeld(j.it.ID, j.lease); nerr != nil {
+			log.Printf("watchman twin: %v", nerr)
+		}
+	case j.it.OwnerMergeSince != nil && errors.Is(err, errGitHub):
 		owner, rerr := j.leftToOwner()
 		ownersWait = owner || rerr != nil
 	}

@@ -444,7 +444,7 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, c closing) (res 
 		if g, _ := closeRowMark(ctx, d, id); g {
 			return sessionResult{}, out.Summary, true, nil
 		}
-		return kept(ctx, d, c, takenBack(why, out.Summary)), "", false, nil
+		return notCovered(ctx, d, c, why, out.Summary)
 	}
 	if err != nil {
 		// The Desktop's launch recovery of marked rows may have run the same
@@ -458,19 +458,22 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, c closing) (res 
 	}
 	// 5. Decide.
 	if len(out.Kept) > 0 {
-		return kept(ctx, d, c, "kept: "+strings.Join(out.Kept, "; ")), "", false, nil
+		return notDone(ctx, d, c, "kept: "+strings.Join(out.Kept, "; "))
 	}
 	children, err := childRows(ctx, d, id)
 	if err != nil {
-		return kept(ctx, d, c, "kept the row: its sub-sessions could not be read"), "", false, nil
+		return notDone(ctx, d, c, "kept the row: its sub-sessions could not be read")
 	}
 	if len(children) > 0 {
 		return kept(ctx, d, c, "kept the row: sub-sessions "+idList(children)+" still exist"), "", false, nil
 	}
 	// A run started again since the stop (a restart from elsewhere) keeps
 	// the row, as the phone close does.
-	if _, live, err := runOf(ctx, deps, id); err != nil || live {
-		return kept(ctx, d, c, "kept the row: its agent is running again"), "", false, nil
+	const runsAgain = "kept the row: its agent is running again"
+	if _, live, err := runOf(ctx, deps, id); err != nil {
+		return notDone(ctx, d, c, runsAgain)
+	} else if live {
+		return kept(ctx, d, c, runsAgain), "", false, nil
 	}
 	// The delete re-checks the children in its own statement: a sub-session
 	// launched since the check above keeps the row. So does a Take back that
@@ -485,11 +488,11 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, c closing) (res 
 	}
 	deleted, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, stamp, check, c.with)
 	if why != nil {
-		return kept(ctx, d, c, takenBack(why, out.Summary)), "", false, nil
+		return notCovered(ctx, d, c, why, out.Summary)
 	}
 	if err != nil {
 		log.Printf("orchestrator: close_session: deleting #%d failed (%T)", id, err)
-		return kept(ctx, d, c, "kept the row: deleting it failed"), "", false, nil
+		return notDone(ctx, d, c, "kept the row: deleting it failed")
 	}
 	if !deleted {
 		g, mark := closeRowMark(ctx, d, id)
@@ -508,6 +511,31 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, c closing) (res 
 		return kept(ctx, d, c, "kept the row: another delete holds it"), "", false, nil
 	}
 	return sessionResult{}, out.Summary, true, nil
+}
+
+// notDone is settleMarked's answer for a step that failed or left something:
+// kept with what, or, for a close nobody asked for whose process is stopping,
+// an error. Its context was cancelled, so what may be only the cut, not a
+// reason to keep the session: the mark is taken back and the next pass tries
+// again.
+func notDone(ctx context.Context, d *db.DB, c closing, what string) (sessionResult, string, bool, error) {
+	if err := ctx.Err(); c.covered != nil && errors.Is(err, context.Canceled) {
+		return sessionResult{}, "", false, wordedf("#%d was not closed: %w; %s", c.id,
+			inWords("the close was cut short", err), clearCloseMark(ctx, d, c.id, c.stamp))
+	}
+	return kept(ctx, d, c, what), "", false, nil
+}
+
+// notCovered is settleMarked's answer for a session the close may not take any
+// more (why, uncovered's). A read that failed is notDone; a real answer stays
+// one while the process stops, since the next pass may never ask again.
+func notCovered(ctx context.Context, d *db.DB, c closing, why error, summary string) (sessionResult, string, bool, error) {
+	var refused *tools.ValidationError
+	what := takenBack(why, summary)
+	if errors.As(why, &refused) || errors.Is(why, watchmanact.ErrNotClosable) || errors.Is(why, db.ErrCloseMarkLost) {
+		return kept(ctx, d, c, what), "", false, nil
+	}
+	return notDone(ctx, d, c, what)
 }
 
 // closed is a close whose row is gone: the Desktop hears of it (5) and the

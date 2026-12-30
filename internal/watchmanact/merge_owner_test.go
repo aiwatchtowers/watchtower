@@ -608,6 +608,37 @@ func TestWatchmanMerge_SettleAnywayAfterTheUmbrellaMoved(t *testing.T) {
 	assert.NotEqual(t, "done", e.targetStatus(e.target))
 }
 
+// The daemon restarted, so nobody remembers the umbrella's folder is the
+// task's repository, and git cannot say it: "Settle anyway" waits, however many
+// passes fail, with the reason on the card, and settles once git answers.
+func TestWatchmanMerge_SettleAnywayKeptWhenTheRepositoryCannotBeRead(t *testing.T) {
+	e := stoppedTask(t)
+	_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE branch = 'feature/billing'`, e.addFolder("/tmp/other"))
+	e.must(err)
+	e.notLanded()
+	e.ask("settle")
+	e.twin = NewTwin(e.twin.d)
+	e.set(func(g *fakeGH) { g.repoErr = errors.New("git is locked") })
+	for range MaxAttempts + 1 {
+		e.run()
+		it := e.full(e.itemID)
+		require.Equal(t, "queued", it.State, "park reason %q", it.ParkReason)
+		assert.Zero(t, it.Attempts)
+		assert.Equal(t, "settle", it.OwnerMergeAsk.Ask, "the owner's word is kept")
+		require.NotNil(t, it.OwnerMergeCard)
+		assert.True(t, it.OwnerMergeCard.SettleHeld, "the card says why nothing happened")
+		assert.NotEmpty(t, it.OwnerMergeCard.NotLandedAt)
+		e.advance(mergeRetry)
+	}
+	e.set(func(g *fakeGH) { g.repoErr = nil })
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeMerged)
+	assert.Equal(t, db.WatchmanSettledByOwner, it.Rationale)
+	assert.Equal(t, "done", e.targetStatus(e.target))
+	e.wantOffGate()
+}
+
 // A settle forced into the row where it is not allowed is not served: the
 // pass checks the card itself, clears the gesture and waits on.
 func TestWatchmanMerge_SettleRefusedByPassOnPR(t *testing.T) {

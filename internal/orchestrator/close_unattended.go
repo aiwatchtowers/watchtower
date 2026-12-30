@@ -17,7 +17,8 @@ import (
 // the chat's scope. nil means the row is gone, whoever closed it; r.With was
 // then written only if this close deleted it. What the checks or the cleanup
 // would not take, and anything that held the close after it stopped the agent,
-// is a *watchmanact.CloseRefusal; any other error may pass. The call is safe to
+// is a *watchmanact.CloseRefusal; any other error may pass, one of a close cut
+// by ctx being cancelled among them (notDone). The call is safe to
 // repeat: a session it stopped and did not close is closed by the next one.
 func CloseUnattended(ctx context.Context, d *db.DB, deps ToolDeps, r watchmanact.CloseRequest) error {
 	if gone, _ := closeRowMark(ctx, d, r.SessionID); gone {

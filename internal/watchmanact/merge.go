@@ -150,6 +150,10 @@ var errPROpen = errors.New("the PR could not be opened")
 // reasonGitHubDown. Any other failure parks with the neutral failedReason.
 var errGitHub = errors.New("gh or git failed")
 
+// errSameRepo marks a failed look at whether an ancestor's folder and the
+// item's are one repository (umbrellaIn).
+var errSameRepo = errors.New("the umbrella task's repository could not be read")
+
 // errRefGone marks a fetch of a branch origin no longer has.
 var errRefGone = errors.New("the branch is not on origin")
 
@@ -526,7 +530,7 @@ func (t *Twin) mergePlaceOf(ctx context.Context, it db.WatchmanItem) (mergePlace
 	// Looked up anew for "Settle anyway" too: the owner's word is for the place
 	// on his card, and the umbrella's target may have moved since. That pass
 	// runs no git for a pair of folders an earlier one found to be one
-	// repository.
+	// repository; after a restart it does, and waits while git fails (fail).
 	known := t.oneRepo
 	if it.OwnerMergeAsk.Ask != "settle" {
 		known = nil
@@ -594,10 +598,13 @@ func umbrellaIn(ctx context.Context, t *Twin, dir string, known map[folderPair]b
 			return true, nil
 		}
 		same, err := t.sameRepo(ctx, folder, dir)
-		if err == nil && t.oneRepo != nil {
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", errSameRepo, err)
+		}
+		if t.oneRepo != nil {
 			t.oneRepo[pair] = same
 		}
-		return same, err
+		return same, nil
 	}
 	var own string
 	var ownID int64

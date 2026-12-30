@@ -489,10 +489,11 @@ extension WorkbenchesViewModel {
             // A quit stops the queue before it stops the applies: nothing is
             // spawned in between, only to be ended part-way.
             guard !autoCleanupStopped else { return nil }
-            guard fromStop else { return [] }
-            // The wait for the slot can take minutes: checked again, and the
-            // keys taken out (a confirmation stops processes once), right
-            // before the command starts.
+            guard fromStop || remembered != nil else { return [] }
+            // The wait for the slot can take minutes, and a Take back or the
+            // hub may clear a re-queued row's mark meanwhile: checked again,
+            // and the keys taken out (a confirmation stops processes once),
+            // right before the command starts.
             check = await checkRow(id, mark: remembered)
             guard case .ours = check, !autoCleanupStopped else { return nil }
             return autoCleanupStopKeys.removeValue(forKey: id) ?? []

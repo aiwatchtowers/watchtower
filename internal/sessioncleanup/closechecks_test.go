@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,8 +39,9 @@ func TestCloseChecks(t *testing.T) {
 	exec(`UPDATE terminal_sessions SET id = ? WHERE id = ?`, testSession, session)
 	f.store.activity = []SessionActivity{{ID: testSession, WorkbenchID: testWorkbench, Title: "own", AgentCwd: root}}
 
+	deps, ctx := f.deps(), context.Background()
 	check := func() (string, bool) {
-		err := CloseChecks(context.Background(), d, f.deps(),
+		err := CloseChecks(ctx, d, deps,
 			Request{SessionID: testSession, WorkbenchID: testWorkbench, LiveSessions: []int64{testSession}})
 		if err == nil {
 			return "", false
@@ -63,5 +66,20 @@ func TestCloseChecks(t *testing.T) {
 	writeFile(t, filepath.Join(root, "draft.txt"), "wip")
 	if why, kept := check(); !kept || !strings.Contains(why, "uncommitted changes") {
 		t.Fatalf("unsaved work: %q, kept %v", why, kept)
+	}
+	// The daemon stops while git reads: what could not be checked is a read
+	// cut short, not work the close would lose.
+	if err := os.Remove(filepath.Join(root, "draft.txt")); err != nil {
+		t.Fatal(err)
+	}
+	stopping, stop := context.WithCancel(ctx)
+	defer stop()
+	ctx, deps.Git = stopping, &hookGit{after: func(args []string) {
+		if slices.Contains(args, "status") {
+			stop()
+		}
+	}}
+	if why, kept := check(); kept || why == "" {
+		t.Fatalf("cut by the shutdown: %q, kept %v", why, kept)
 	}
 }

@@ -70,6 +70,14 @@ func (fx *goalFx) unattended(noted *int, still func(context.Context, *sql.Tx) er
 	})
 }
 
+// unattendedIn is unattended under ctx, with nothing to note.
+func (fx *goalFx) unattendedIn(ctx context.Context, still func(context.Context, *sql.Tx) error) error {
+	fx.t.Helper()
+	fx.fake.stopExits = true
+	return CloseUnattended(ctx, fx.d, fx.fake.deps(), watchmanact.CloseRequest{
+		WorkbenchID: fx.wb, SessionID: fx.in, Still: still})
+}
+
 func handed(context.Context, *sql.Tx) error { return nil }
 
 // takeable is a coverage check whose answer turns to "taken back" once back is
@@ -214,6 +222,81 @@ func TestCloseUnattended_TakenBack(t *testing.T) {
 		why := refusal(t, fx, fx.unattended(&noted, still), noted)
 		assert.Contains(t, why, "it was taken back or is no longer to be closed")
 		assert.Contains(t, why, "the cleanup had already done: removed worktree wt")
+	})
+}
+
+// A close the daemon's shutdown cut is no refusal, wherever past the stop the
+// cut fell: the row is shown again and the next pass closes it.
+func TestCloseUnattended_CutByTheShutdown(t *testing.T) {
+	cleaned := CloseOutcome{Summary: "removed worktree wt"}
+	for name, cut := range map[string]func(t *testing.T, fx *goalFx, stop func()){
+		"at a removal's guard": func(t *testing.T, fx *goalFx, stop func()) {
+			fx.fake.closeFn = func(ctx context.Context, _, _ int64) (CloseOutcome, error) {
+				stop()
+				require.Error(t, CloseGuard(ctx))
+				return CloseOutcome{Kept: []string{"worktree wt"}}, nil
+			}
+		},
+		"in the cleanup": func(_ *testing.T, fx *goalFx, stop func()) {
+			fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+				stop()
+				return CloseOutcome{Kept: []string{"worktree wt: its state could not be checked"}}, nil
+			}
+		},
+		"before the sub-sessions are read": func(_ *testing.T, fx *goalFx, stop func()) {
+			fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+				stop()
+				return cleaned, nil
+			}
+		},
+		"at the last read of the run": func(_ *testing.T, fx *goalFx, stop func()) {
+			fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+				fx.fake.probe = func(string) { stop(); fx.fake.runErr = context.Canceled }
+				return cleaned, nil
+			}
+		},
+		"before the delete": func(_ *testing.T, fx *goalFx, stop func()) {
+			fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+				fx.fake.probe = func(string) { stop() }
+				return cleaned, nil
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newGoalFx(t)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			cut(t, fx, stop)
+			err := fx.unattendedIn(ctx, handed)
+			var refused *watchmanact.CloseRefusal
+			require.Error(t, err)
+			require.NotErrorAs(t, err, &refused)
+			mark, gone := fx.mark(fx.in)
+			assert.False(t, gone)
+			assert.Empty(t, mark, "the row is shown again")
+
+			fx.fake.closeFn, fx.fake.probe, fx.fake.runErr = nil, nil, nil
+			require.NoError(t, fx.unattendedIn(context.Background(), handed))
+			_, gone = fx.mark(fx.in)
+			assert.True(t, gone, "the next pass closes it")
+		})
+	}
+	// What the close did learn while the daemon stops is still said: the next
+	// process may never ask about a session taken back.
+	t.Run("a real answer stays a refusal", func(t *testing.T) {
+		fx := newGoalFx(t)
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		still, back := takeable()
+		fx.fake.closeFn = func(ctx context.Context, _, _ int64) (CloseOutcome, error) {
+			back()
+			require.Error(t, CloseGuard(ctx))
+			stop()
+			return CloseOutcome{Kept: []string{"worktree wt"}}, nil
+		}
+		var refused *watchmanact.CloseRefusal
+		require.ErrorAs(t, fx.unattendedIn(ctx, still), &refused)
+		assert.Contains(t, refused.Why, "it was taken back or is no longer to be closed")
 	})
 }
 

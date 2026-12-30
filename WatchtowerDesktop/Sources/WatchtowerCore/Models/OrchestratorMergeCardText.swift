@@ -4,8 +4,9 @@ import WatchtowerInterface
 /// What a "Merge is yours" card says and offers (spec 2026-12-09 §4.2, the
 /// texts #2730's): the PR form, the umbrella task form with its command, the
 /// "not landed" form, and the "Checking…" state while `watchman.merged`'s
-/// check runs. One copy for the Mac's journal (`WatchmanMergeCard`, #3058);
-/// the phone draws its own from the same card fields.
+/// check runs ("Not settled yet" while a "Settle anyway" waits for git). One
+/// copy for the Mac's journal (`WatchmanMergeCard`, #3058); the phone draws
+/// its own from the same card fields.
 package struct OrchestratorMergeCardText: Equatable, Sendable {
     package enum Button: Equatable, Sendable {
         /// Opens PR #n in the browser.
@@ -38,7 +39,10 @@ package struct OrchestratorMergeCardText: Equatable, Sendable {
         let card = merge.card
             ?? WatchmanOwnerMerge.Card(pr: -1, prURL: nil, base: "", branch: "", title: "", hasCI: false, notLandedAt: nil)
         if !merge.ask.isEmpty {
-            self.init(line: "Checking…", command: nil, buttons: [])
+            self.init(line: card.settleHeld
+                        ? "Not settled yet: Watchman could not read the umbrella task's repository. It keeps trying."
+                        : "Checking…",
+                      command: nil, buttons: [])
             return
         }
         let base = card.base.isEmpty ? "the base branch" : card.base
