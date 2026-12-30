@@ -50,7 +50,7 @@ type Goal struct {
 	Goal          string      `json:"goal"`
 	Revision      int         `json:"revision"`
 	UpdatedAt     time.Time   `json:"updated_at"`
-	UpdatedBy     string      `json:"updated_by"` // owner_ui | owner_chat | owner_phone | orchestrator
+	UpdatedBy     string      `json:"updated_by"` // owner_ui | owner_chat | owner_phone | orchestrator | watchman_start
 	Criteria      []Criterion `json:"criteria"`
 	JudgeDueAt    *time.Time  `json:"judge_due_at"`
 	JudgedAt      *time.Time  `json:"judged_at"`
@@ -89,7 +89,16 @@ type SetRequest struct {
 	// those carry the draft mark, not one the owner typed next to them. Nil
 	// (a client older than the list) marks every new criterion.
 	DraftedCriteria []string
+	// StartTurn is the start turn's one rewrite of the goal and its criteria
+	// (spec 2026-12-29-watchman-manager D20): the goal and the events of its
+	// new criteria are written by startTurnBy, whatever By says, so no reader
+	// takes them for the owner's words.
+	StartTurn bool
 }
+
+// startTurnBy is the writer of the start turn's rewrite, in updated_by and in
+// watchman_criterion_events.by.
+const startTurnBy = "watchman_start"
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
@@ -269,7 +278,8 @@ func Set(ctx context.Context, d *db.DB, r SetRequest) (Goal, error) {
 // SetTx writes the goal and replaces the criteria list inside tx: ErrStale
 // when the stored revision is not r.Revision, else the refusals of
 // normalize. A criterion whose text is unchanged keeps its row and verdict;
-// any other starts open with an owner_edit event. Every write bumps the
+// any other starts open with an owner_edit event (watchman_start for the
+// start turn's rewrite). Every write bumps the
 // revision, clears reached_at and makes the judge due; the owner's own write
 // gets its run even when the day's runs are used up.
 func SetTx(tx *sql.Tx, r SetRequest, now time.Time) (Goal, error) {
@@ -277,10 +287,14 @@ func SetTx(tx *sql.Tx, r SetRequest, now time.Time) (Goal, error) {
 	if err != nil {
 		return Goal{}, err
 	}
+	openedBy := "owner_edit"
+	if r.StartTurn {
+		r.By, openedBy = startTurnBy, startTurnBy
+	}
 	if err := setGoal(tx, r, goal, now); err != nil {
 		return Goal{}, err
 	}
-	if err := setCriteria(tx, r.TargetID, criteria, r.openedEvidence, now); err != nil {
+	if err := setCriteria(tx, r.TargetID, criteria, openedBy, r.openedEvidence, now); err != nil {
 		return Goal{}, fmt.Errorf("setting the criteria of target %d: %w", r.TargetID, err)
 	}
 	if err := MarkJudgeDue(tx, r.TargetID, now); err != nil {
@@ -410,9 +424,9 @@ func deleteGoalChatsTx(ctx context.Context, tx *sql.Tx, targetID int64, born tim
 	return convs, nil
 }
 
-// setCriteria replaces the list; a new criterion's owner_edit event carries
+// setCriteria replaces the list; a new criterion's event is by's and carries
 // the evidence (JSON) opened gives for its text.
-func setCriteria(tx *sql.Tx, targetID int64, criteria []string, opened func(text string) string, now time.Time) error {
+func setCriteria(tx *sql.Tx, targetID int64, criteria []string, by string, opened func(text string) string, now time.Time) error {
 	// Out of the way of UNIQUE (target_id, pos); what stays negative is gone
 	// from the list.
 	if _, err := tx.Exec(`UPDATE watchman_criteria SET pos = -1 - pos WHERE target_id = ?`, targetID); err != nil {
@@ -440,7 +454,7 @@ func setCriteria(tx *sql.Tx, targetID int64, criteria []string, opened func(text
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, evidence, by)
-			VALUES (?, ?, ?, 'open', ?, 'owner_edit')`, targetID, id, stamp(now), opened(text)); err != nil {
+			VALUES (?, ?, ?, 'open', ?, ?)`, targetID, id, stamp(now), opened(text), by); err != nil {
 			return err
 		}
 	}

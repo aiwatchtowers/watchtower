@@ -78,6 +78,9 @@ func TestComposeCheckin_ToolRulesAreTheCheckinsOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, bare, chatNoToolRules)
 	assert.NotContains(t, bare, checkinToolRules)
+	// Such a refusal files no card: the reply is the only place it shows.
+	assert.Equal(t, 1, strings.Count(system, "A refusal only the owner can fix (the session's folder is gone, its agent is not installed) files no card "+
+		"and the owner sees it nowhere else: do not repeat the call, report it in the reply with its cause and what the owner has to do."))
 	owner, _, _, _, err := Compose(context.Background(), d, conv, "t1", "Hi", 0, false, true, nil, nil, t.Logf)
 	require.NoError(t, err)
 	assert.Contains(t, owner, chatToolRules)

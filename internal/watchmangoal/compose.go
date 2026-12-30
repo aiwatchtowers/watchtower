@@ -105,6 +105,9 @@ type goalData struct {
 	Today         []TimelineEvent `json:"today"` // newest first
 	TodayNotShown int             `json:"today_not_shown,omitempty"`
 	Items         []itemData      `json:"items"` // oldest first
+	// SessionReply is the end of what the goal's sessions wrote since they read
+	// the hand-over, in the start turn only (startTurn).
+	SessionReply string `json:"session_reply,omitempty"`
 	// Proposals are this chat's earlier proposals, oldest first.
 	Proposals         []proposalData `json:"proposals"`
 	ProposalsNotShown int            `json:"proposals_not_shown,omitempty"`
@@ -184,16 +187,33 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, fro
 // (#3048 §3, D4): the owner message is the slot's trigger row (from; its
 // text db.CheckinTriggerText), and with tools the rules say what a check-in
 // may do on its own (checkinToolRules), never the owner turn's
-// chatToolRules. An owner's rerun of a check-in is the owner's turn and
-// composes with ComposeCheckinRerun.
+// chatToolRules. The goal's start turn, while db.WatchmanStartPending, gets
+// StartTurnRules and what its sessions answered as well. An owner's rerun of a
+// check-in is the owner's turn and composes with ComposeCheckinRerun.
 func ComposeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, trigger int64, withTools bool,
 	activity ActivityFunc, live func(context.Context) (map[int64]bool, error), logf func(string, ...any)) (system, prompt string,
 	workbench int64, anchor db.ChatAnchor, err error) {
-	rules := chatNoToolRules
-	if withTools {
-		rules = checkinToolRules
+	ref, err := ContextID(ctx, d, conv)
+	if err != nil {
+		return "", "", 0, db.ChatAnchor{}, err
 	}
-	return composeTurn(ctx, d, conv, turnID, db.CheckinTriggerText, trigger, false, rules, false, time.Now(), activity, live, logf)
+	goal, err := strconv.ParseInt(ref, 10, 64)
+	if err != nil {
+		return "", "", 0, db.ChatAnchor{}, ErrNotAGoalChat
+	}
+	starting, reply, err := startTurn(ctx, d, goal, logf)
+	if err != nil {
+		return "", "", 0, db.ChatAnchor{}, err
+	}
+	rules, startRules := chatNoToolRules, startTurnNoToolRules
+	if withTools {
+		rules, startRules = checkinToolRules, StartTurnRules
+	}
+	if system, prompt, workbench, anchor, err = composeTurn(ctx, d, conv, turnID, db.CheckinTriggerText, trigger, false, rules, false, reply,
+		time.Now(), activity, live, logf); err != nil || !starting {
+		return system, prompt, workbench, anchor, err
+	}
+	return system + "\n\n" + startRules, prompt, workbench, anchor, nil
 }
 
 // ComposeCheckinRerun is Compose for the owner's Retry or Regenerate of a
@@ -202,7 +222,7 @@ func ComposeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 func ComposeCheckinRerun(ctx context.Context, d *db.DB, conv int64, turnID string, trigger int64, withTools bool,
 	activity ActivityFunc, live func(context.Context) (map[int64]bool, error), logf func(string, ...any)) (system, prompt string,
 	workbench int64, anchor db.ChatAnchor, err error) {
-	return composeTurn(ctx, d, conv, turnID, db.CheckinTriggerText, trigger, false, ownerToolRules(withTools), false, time.Now(), activity, live, logf)
+	return composeTurn(ctx, d, conv, turnID, db.CheckinTriggerText, trigger, false, ownerToolRules(withTools), false, "", time.Now(), activity, live, logf)
 }
 
 // ownerToolRules are the tool rules of an owner's turn.
@@ -216,13 +236,14 @@ func ownerToolRules(withTools bool) string {
 func composeWorkbenchAt(ctx context.Context, d *db.DB, conv int64, turnID, text string, from int64, retry bool, toolRules string,
 	now time.Time, activity ActivityFunc, live func(context.Context) (map[int64]bool, error), logf func(string, ...any)) (system,
 	prompt string, workbench int64, anchor db.ChatAnchor, err error) {
-	return composeTurn(ctx, d, conv, turnID, text, from, retry, toolRules, true, now, activity, live, logf)
+	return composeTurn(ctx, d, conv, turnID, text, from, retry, toolRules, true, "", now, activity, live, logf)
 }
 
 // composeTurn composes a goal chat's turn; questions says whether the
 // question card contract goes into the system prompt (an owner turn: yes;
-// a check-in turn: no, its ask is the owner-ask fence).
-func composeTurn(ctx context.Context, d *db.DB, conv int64, turnID, text string, from int64, retry bool, toolRules string, questions bool,
+// a check-in turn: no, its ask is the owner-ask fence). reply is the data's
+// session_reply.
+func composeTurn(ctx context.Context, d *db.DB, conv int64, turnID, text string, from int64, retry bool, toolRules string, questions bool, reply string,
 	now time.Time, activity ActivityFunc, live func(context.Context) (map[int64]bool, error), logf func(string, ...any)) (system,
 	prompt string, workbench int64, anchor db.ChatAnchor, err error) {
 	data, rows, anchor, err := loadChat(ctx, d, conv, turnID, from, now)
@@ -245,6 +266,7 @@ func composeTurn(ctx context.Context, d *db.DB, conv int64, turnID, text string,
 	if ctx.Err() != nil {
 		return "", "", 0, db.ChatAnchor{}, ctx.Err()
 	}
+	data.SessionReply = reply
 	data.SessionTree, data.SessionTreeNote = renderTree(data.tree, running, liveErr, now)
 	body, err := json.Marshal(data)
 	if err != nil {

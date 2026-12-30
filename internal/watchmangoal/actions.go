@@ -48,7 +48,8 @@ type ChatDeps struct {
 	// check-in cannot type.
 	SendCheckinLine func(ctx context.Context, d *db.DB, wb, session, goal int64, text string, runs func() error) (messageID int64, err error)
 	// CheckText refuses a line that asks the session for a hard limit's act
-	// (the check message_session runs), when it is proposed. nil: none.
+	// (the check message_session runs), when it is proposed, and the goal and
+	// criteria a start turn writes on its own. nil: none.
 	CheckText func(text string) error
 	// ApplyLock is the conversation's apply lock (Tool.ApplyLock), held from
 	// a row's claim to its outcome, so the chat's writes run one after
@@ -86,7 +87,8 @@ type agentLineInput struct {
 // (orchestrator.WatchmanTurnGate) and the owner's trust setting decide, and
 // a trust of ask files a card the owner approves (ask #2543). In a check-in's
 // turn the first two are cards whatever the trust
-// (orchestrator.Access.CardOnly) and a line is Watchman's
+// (orchestrator.Access.CardOnly), save the goal in the start turn, which is
+// rewritten once (mayRewrite), and a line is Watchman's
 // (ChatDeps.SendCheckinLine). Each finishes
 // inside its Execute (a goal or instruction write commits in its own
 // transaction, a line is one queued row), under deps.ApplyLock. NoRetry: a
@@ -101,14 +103,14 @@ type agentLineInput struct {
 // text it replaced; a line is its own session_messages row, queued after the
 // rows before it.
 func ChatTools(deps ChatDeps) []*tools.Tool {
-	all := []*tools.Tool{goalSetTool(), instructionSetTool(), agentLineTool(deps)}
+	all := []*tools.Tool{goalSetTool(deps), instructionSetTool(), agentLineTool(deps)}
 	for _, t := range all {
 		t.ApplyLock = deps.ApplyLock
 	}
 	return all
 }
 
-func goalSetTool() *tools.Tool {
+func goalSetTool(deps ChatDeps) *tools.Tool {
 	return chatTool(goalSetName, "Replace the goal text and criteria of this chat's target. "+
 		"The result carries the goal it replaced.",
 		func(in *goalSetInput) (err error) {
@@ -124,9 +126,25 @@ func goalSetTool() *tools.Tool {
 			}
 			return nil
 		},
-		func(ctx context.Context, d *db.DB, in goalSetInput, _ tools.Call) (any, error) {
+		func(ctx context.Context, d *db.DB, in goalSetInput, call tools.Call) (any, error) {
+			// Only a start turn's write runs in a turn nobody watches: any
+			// other check-in files a card (orchestrator.Access.CardOnly), and
+			// its approval is the owner's own write.
+			start := call.Binding.Unattended
+			if start {
+				if err := startTurnText(in, deps.CheckText); err != nil {
+					return nil, err
+				}
+			}
 			var g, previous Goal
 			err := d.WithTx(func(tx *sql.Tx) error {
+				if start {
+					// Asked again under the write lock: the turn may have ended,
+					// or the owner took the goal back, since the call's check.
+					if err := mayRewrite(ctx, tx, in.TargetID); err != nil {
+						return err
+					}
+				}
 				// The goal it replaces, read in the write's transaction: the
 				// revision compare-and-set below refuses any other.
 				var err error
@@ -137,7 +155,8 @@ func goalSetTool() *tools.Tool {
 						return err
 					}
 				}
-				g, err = SetTx(tx, SetRequest{TargetID: in.TargetID, Goal: in.Goal, Criteria: in.Criteria, By: "owner_chat", Revision: in.Revision}, time.Now())
+				g, err = SetTx(tx, SetRequest{TargetID: in.TargetID, Goal: in.Goal, Criteria: in.Criteria, By: "owner_chat", StartTurn: start,
+					Revision: in.Revision}, time.Now())
 				return err
 			})
 			if errors.Is(err, ErrStale) {
@@ -149,6 +168,41 @@ func goalSetTool() *tools.Tool {
 			was := map[string]any{"goal": previous.Goal, "criteria": criterionTexts(previous.Criteria)}
 			return map[string]any{"target_id": g.TargetID, "revision": g.Revision, "previous": was}, nil
 		})
+}
+
+// startTurnText refuses a rewrite whose goal or criteria ask for a hard
+// limit's act.
+func startTurnText(in goalSetInput, check func(string) error) error {
+	if check == nil {
+		return nil
+	}
+	for _, text := range append([]string{in.Goal}, in.Criteria...) {
+		if err := check(text); err != nil {
+			return &tools.ValidationError{Msg: err.Error()}
+		}
+	}
+	return nil
+}
+
+// mayRewrite refuses the rewrite of target's goal in a turn nobody watches,
+// unless its start turn is still open, has not rewritten it yet, and the goal
+// is still handed to Watchman and not reached.
+func mayRewrite(ctx context.Context, tx *sql.Tx, target int64) error {
+	may, err := db.WatchmanStartMayWriteGoal(ctx, tx, target)
+	if err != nil {
+		return err
+	}
+	if !may {
+		return &tools.ValidationError{Msg: "the goal is rewritten once, in the start turn; report what you would change"}
+	}
+	armed, _, err := db.WatchmanFeedStillValidTx(ctx, tx, target, 0)
+	if err != nil {
+		return err
+	}
+	if !armed {
+		return &tools.ValidationError{Msg: fmt.Sprintf("goal #%d is not handed to Watchman; report it", target)}
+	}
+	return nil
 }
 
 // errGoalChanged is the stale card's text (spec §4).

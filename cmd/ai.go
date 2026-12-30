@@ -551,6 +551,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	// turn's final write (defers run in reverse).
 	if aiFlagCompose != "" {
 		composeLive = func(ctx context.Context) (map[int64]bool, error) { return checkinRuns(ctx, cfg) }
+		composeReplies = sessionReplies
 		ignoreSIGPIPE()
 		composed, err := beginCompose(ctx, cfg, dbPath, prompt)
 		if err != nil {

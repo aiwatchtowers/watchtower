@@ -1950,6 +1950,8 @@ Since 2026-11-18 (Watchman phase 2, **owner approved in ask #1373**): Watchman, 
 
 *2026-12-29 amendment (#3907, additive):* with a goal that is not reached, that line names it (`… to Watchman with goal #G; …`) and asks to break it into tasks under #G (`watchmangoal.HandedOverText`); the message the session gets at the hand-over is `Watchman: ` and the same text. A handed session's `create_targets` nests its new top-level targets under the target it is bound to, the goal's or one under it (a failed session or arming lookup fails the call), and `set_session_target` warns when the session leaves the goal (PROJ-09 amendment of the same date).
 
+*2026-12-30 amendment (#3950, additive):* that line also asks for an answer in the session's next turn (what done means, the tasks left, what blocks it) and for a target under #G for every task that is not on the board; Watchman's first check-in reads the answer from the session's transcript. Guard: `internal/watchmangoal/handover_test.go::TestHandOver_QueuesTheMessage`.
+
 An option pressed on the Stream Deck (AGENT-07) calls the same `answerQuick` as the card's button: the same guarded update first, then the same delivery under the same gates. **Approve** pressed on the Stream Deck sends the answer the review drawer would build through the same `answerQuick`, under the same gates.
 
 **Why locked:** Owner decisions (spec 2026-10-03, decision 3; board #379,
@@ -3573,6 +3575,7 @@ owner never saw.
 
 ## Changelog
 
+- 2026-12-30 (#3950, the start turn): additive, no guard relaxed or renamed — **PROJ-12**: the hand-over line of a session with a goal also asks what done means, which tasks are left and what blocks the work.
 - 2026-12-29 (#3907, the Watchman live hand-over): additive, no guard relaxed or renamed — **PROJ-09** and **PROJ-12**: a handed-over session's `create_targets` nests its new top-level targets under its bound target, the goal's or one under it (a failed session or arming lookup fails it, nothing created), and `set_session_target` warns when the session leaves the goal.
 - 2026-12-28 (Antigravity CLI, board #3033, final review): **PROJ-04** — the Antigravity paragraph says what the install does: our MCP entry is known by its name, as Claude Code's registration is, and an install record is never written over a file that is not one, or through a link. New guard: `TestFolderRecord_WriteKeepsWhatIsNotARecord`.
 - 2026-12-28 (Antigravity CLI, board #3033, final review): **PROJ-12** — an owner's Return pressed while a line's Return is held leaves that line's end unknown in every case, a give-up included: it is never shown as sent, never offered as unsent and never sent again. This replaces fix round 4's "the owner's own Return wins", text of the branch that no release had; no released guard relaxed or renamed.

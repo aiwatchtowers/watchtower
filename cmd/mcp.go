@@ -26,6 +26,7 @@ import (
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
+	"watchtower/internal/diagnostics"
 	"watchtower/internal/fsutil"
 	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/orchestrator"
@@ -434,6 +435,9 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 			origin, grants = ownerTurnOrigin(database, binding.ConversationID, turn, access), access.Grants
 		}
 		access := orchestrator.ParseAccess(origin, grants)
+		if access.Origin == orchestrator.OriginWatchman {
+			access.StartTurn = startTurnWrites(database, binding.ContextID)
+		}
 		binding.TurnGate = orchestrator.WatchmanTurnGate(access)
 		if access.Origin == orchestrator.OriginWatchman {
 			// A check-in acts inside its bounds (spec
@@ -455,6 +459,26 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 	}
 	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return binding, nil
+}
+
+// startTurnWrites reports whether a check-in of goal (its context id) may
+// write the goal at once: it is the start turn and none wrote it before. An
+// unreadable answer is no: the write then files a card.
+func startTurnWrites(database *db.DB, goal string) bool {
+	id, err := strconv.ParseInt(goal, 10, 64)
+	if err != nil {
+		return false
+	}
+	pending, err := database.WatchmanStartPending(context.Background(), id)
+	if err == nil && pending {
+		pending, err = db.WatchmanStartMayWriteGoal(context.Background(), database, id)
+	}
+	if err != nil {
+		fmt.Fprintf(mcpStderr, "watchtower: goal %d: whether this is its start turn is not known (%s); a new goal is filed as a card\n",
+			id, diagnostics.ErrorClass(err.Error()))
+		return false
+	}
+	return pending
 }
 
 // ownerTurnOrigin is the origin a checked owner turn writes with: the

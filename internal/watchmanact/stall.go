@@ -264,6 +264,7 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 		if err := t.d.DB.MarkWatchmanGoalsDueAtIdle(ctx, s.TargetID, stoppedAt, now); err != nil {
 			log.Printf("watchman stall: %v", err)
 		}
+		t.pullFirstCheckin(ctx, id, s.TargetID, stoppedAt, now)
 	}
 	if now.Sub(stoppedAt) < StallAfter || parked {
 		return
@@ -441,4 +442,17 @@ func (t *Twin) readHead(ctx context.Context, s db.ArmedSession) string {
 		return ""
 	}
 	return head
+}
+
+// pullFirstCheckin has the start turn run now, not at the end of its five
+// minutes, once the session read the hand-over's questions and stopped. A
+// failure is logged: the check-in then runs at its time.
+func (t *Twin) pullFirstCheckin(ctx context.Context, session, target int64, stoppedAt, now time.Time) {
+	answered, err := t.d.DB.WatchmanStopEndsInterview(ctx, session, target, stoppedAt)
+	if err == nil && answered {
+		err = t.d.DB.PullWatchmanFirstCheckin(ctx, target, now)
+	}
+	if err != nil {
+		log.Printf("watchman stall: %v", err)
+	}
 }

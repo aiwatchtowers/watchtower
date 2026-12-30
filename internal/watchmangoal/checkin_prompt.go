@@ -66,7 +66,13 @@ const checkinToolRules = "This turn is the timer's, not the owner's: nobody aske
 	"report their stored results. A refusal that says a call did not run means it is not done: say so. " +
 	"A refusal that says the call was interrupted, has an unknown result or is still executing means nobody knows yet whether it was done: " +
 	"say so and do not repeat it, even when the refusal also calls it already done. Any other failed call may be tried again. " +
+	ownerFixRule + " " +
 	"Do not propose again what is pending, approved or executing, nor what was rejected or applied."
+
+// ownerFixRule is for a refusal that files no card and that no later call gets
+// past (workbenchfolders.Refusal): only the reply brings it to the owner.
+const ownerFixRule = "A refusal only the owner can fix (the session's folder is gone, its agent is not installed) files no card and the owner " +
+	"sees it nowhere else: do not repeat the call, report it in the reply with its cause and what the owner has to do."
 
 // checkinRerunToolRules are an owner's rerun's tool rules: the rerun is the
 // owner's own turn, with chatToolRules and the owner's trust. No rule of the

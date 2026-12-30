@@ -385,8 +385,8 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 	if res.New {
 		// As the effects: a caller that went away does not lose these.
 		// The hand-over stands without the list of tasks. A process death here
-		// loses the line: the start turn writes it again, and a goal whose start
-		// is done gets none until its set of tasks changes.
+		// loses the line: the check-in that ends the start turn writes it
+		// (finishCheckin in cmd), and a goal whose start is done gets none.
 		if err := WriteUnderControl(context.WithoutCancel(ctx), deps.DB, res.TargetID); err != nil {
 			log.Printf("watchman: listing the tasks under goal #%d: %v", res.TargetID, err)
 		}
