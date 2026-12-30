@@ -212,15 +212,38 @@ func WatchmanChainStartingIn(ctx context.Context, q Querier, sessionID, except i
 	return replaced, true, nil
 }
 
+// WatchmanRestartOwed reports whether the stall watch still owes session id a
+// restart (WatchmanStallRestarting): Watchman has it in its own right.
+func (db *DB) WatchmanRestartOwed(ctx context.Context, id int64) (owed bool, err error) {
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM terminal_sessions ts
+			WHERE ts.id = ? AND ts.`+NotDeletingSQL+` AND `+watchmanRestartOwedSQL()+`)`, id).Scan(&owed); err != nil {
+		return false, fmt.Errorf("reading whether session %d is owed a restart: %w", id, err)
+	}
+	return owed, nil
+}
+
+// WatchmanChainRestartOwedIn reports whether the stall watch owes a restart
+// (WatchmanStallRestarting) of another session of sessionID's chain of restarts
+// (WatchmanRestartChainIn): it will start one once it can. As the stall watch,
+// it counts a session Watchman has in its own right only, and none being deleted.
+func WatchmanChainRestartOwedIn(ctx context.Context, q Querier, sessionID int64) (owed bool, err error) {
+	if err := q.QueryRowContext(ctx, watchmanChainSQL+` SELECT EXISTS (SELECT 1 FROM terminal_sessions ts
+			WHERE ts.id <> ?1 AND ts.`+NotDeletingSQL+` AND ts.id IN (SELECT id FROM r) AND `+watchmanRestartOwedSQL()+`)`, sessionID).Scan(&owed); err != nil {
+		return false, fmt.Errorf("reading the owed restarts of session %d: %w", sessionID, err)
+	}
+	return owed, nil
+}
+
 // ClaimWatchmanOwnerRestart claims the owner's restart of session oldID, on
 // target, as a start of cause restart: from then on a check-in's or the stall
 // watch's claim to restart oldID is WatchmanClaimTaken. No cap and no hold
 // refuses the owner. busy, with nothing claimed, while another start of oldID's
 // chain of restarts may still get its agent: an unsettled claim within
-// WatchmanStartInFlight whose session, or the one it replaces, Watchman acts
-// for. A claim of a session taken back is refused its hand-over, so it does not
-// count. The look and the insert are one write transaction: of two claims the
-// first has the restart.
+// WatchmanStartInFlight that names its session already, or whose session
+// Watchman acts for. A claim of a session taken back that names none yet does
+// not count: the stall watch and a check-in both look at the hand-over once
+// their session's row is there, before its agent, and give way. The look and
+// the insert are one write transaction: of two claims the first has the restart.
 func (db *DB) ClaimWatchmanOwnerRestart(ctx context.Context, oldID, target int64, now time.Time) (id int64, busy bool, err error) {
 	fail := func(err error) (int64, bool, error) {
 		return 0, false, fmt.Errorf("claiming the owner's restart of session %d: %w", oldID, err)
@@ -233,7 +256,8 @@ func (db *DB) ClaimWatchmanOwnerRestart(ctx context.Context, oldID, target int64
 	if err := tx.QueryRowContext(ctx, watchmanChainSQL+` SELECT EXISTS (SELECT 1 FROM watchman_starts s
 			WHERE s.ok = 0 AND s.failed = 0 AND s.started_at > ?2 AND s.session_id <> ?1
 				AND (s.replaces_session_id IN (SELECT id FROM r) OR s.session_id IN (SELECT id FROM r))
-				AND EXISTS (SELECT 1 FROM (`+armedSessionsFrom()+`) a WHERE a.id IN (s.session_id, s.replaces_session_id)))`,
+				AND (s.session_id <> 0
+					OR EXISTS (SELECT 1 FROM (`+armedSessionsFrom()+`) a WHERE a.id = s.replaces_session_id)))`,
 		oldID, wmTime(now.Add(-WatchmanStartInFlight))).Scan(&busy); err != nil {
 		return fail(err)
 	}
@@ -429,6 +453,9 @@ var ErrWatchmanTakenBack = errors.New("the session is no longer handed to Watchm
 //     not by a target. An arming newID has already is kept;
 //   - oldID's own instruction, when Watchman acts for newID and newID has none.
 //
+// The restart the stall watch still owed oldID ends with it: newID is that
+// restart, also when oldID keeps its arming.
+//
 // The twin acts on an item only under the arming of the item's own session
 // (watchmanItemArmed), and an approved round's merge names the round's
 // session. So while oldID has an open item or a handover start still owed, or
@@ -461,6 +488,10 @@ func (db *DB) HandOverCheckinRestart(oldID, newID int64) (kept bool, err error) 
 		}
 		if !covered {
 			return ErrWatchmanTakenBack
+		}
+		if _, err := tx.Exec(`UPDATE watchman_stalls SET last_delivery = '' WHERE session_id = ? AND last_delivery = ?`,
+			oldID, WatchmanStallRestarting); err != nil {
+			return fmt.Errorf("ending the owed restart of session %d: %w", oldID, err)
 		}
 		return copySessionInstructionTx(tx, oldID, newID)
 	})

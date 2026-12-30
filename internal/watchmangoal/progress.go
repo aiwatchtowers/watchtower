@@ -150,6 +150,9 @@ type Activity struct {
 	// Others are the calls open beside that one: an agent may run several at
 	// once, and those of one reply share their start.
 	Others []OpenCall
+	// TurnAt is, while its turn runs with no call open, the turn's last sign:
+	// its start or the end of its last call. Zero in any other case.
+	TurnAt time.Time
 	// Known is that the agent's log was read: with a zero Since, no call is
 	// open. Without it nobody may say that a call ended.
 	Known bool

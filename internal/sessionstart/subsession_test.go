@@ -30,13 +30,17 @@ func TestSubSession_StartRefreshesSidecar(t *testing.T) {
 	}))
 	t.Cleanup(func() { log.SetOutput(prev) })
 	for _, c := range []struct {
-		name   string
-		armed  bool
-		child  bool
-		place  string
-		broken string // a table the read of the cover needs, gone
-		fail   error
-		want   bool
+		name  string
+		armed bool
+		child bool
+		// handOver is a restart's hand-over, which arms the new session itself
+		// when armed is set.
+		handOver bool
+		onGoal   bool // it starts on a target that is handed to Watchman
+		place    string
+		broken   string // a table the read of the cover needs, gone
+		fail     error
+		want     bool
 	}{
 		{name: "a covered sub-session", armed: true, child: true, place: "folder", want: true},
 		{name: "in a worktree of its own", armed: true, child: true, place: "worktree", want: true},
@@ -44,6 +48,9 @@ func TestSubSession_StartRefreshesSidecar(t *testing.T) {
 		{name: "the cover cannot be read", armed: true, child: true, place: "folder", broken: "watchman_arming"},
 		{name: "its parent is not handed over", child: true, place: "folder"},
 		{name: "a session without a parent", armed: true, place: "folder"},
+		{name: "a root session handed over as it starts", handOver: true, armed: true, place: "folder", want: true},
+		{name: "a root session on a goal handed to Watchman", onGoal: true, place: "folder", want: true},
+		{name: "a root session whose hand-over leaves it to the owner", handOver: true, place: "folder"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			logMu.Lock()
@@ -60,6 +67,11 @@ func TestSubSession_StartRefreshesSidecar(t *testing.T) {
 			if c.child {
 				r.ParentSessionID = parent
 			}
+			if c.onGoal {
+				tid := w.target("Ship it")
+				w.armTarget(tid)
+				r.Target = ptr(tid)
+			}
 			id := w.begin(r)
 			var guarded []string
 			d := w.deps()
@@ -75,7 +87,18 @@ func TestSubSession_StartRefreshesSidecar(t *testing.T) {
 				_, err := w.db.Exec(`ALTER TABLE ` + c.broken + ` RENAME TO gone`)
 				require.NoError(t, err)
 			}
-			err := Finish(context.Background(), d, id, c.place, "", false)
+			ctx := context.Background()
+			if c.handOver {
+				ctx = WithHandOver(ctx, func(_ context.Context, newID int64) error {
+					assert.Empty(t, guarded, "the guard follows the hand-over")
+					if !c.armed {
+						return nil
+					}
+					_, err := w.db.ArmWatchman(db.WatchmanArming{Scope: "session", RefID: newID, ArmedAt: time.Now(), ArmedBy: "cli"})
+					return err
+				})
+			}
+			err := Finish(ctx, d, id, c.place, "", false)
 			if c.broken == "" {
 				require.NoError(t, err)
 				w.launched(id)

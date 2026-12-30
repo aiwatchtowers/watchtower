@@ -41,7 +41,9 @@ const (
 // session covered through its parent alone (a restart is a start, spec 4.3a),
 // one that is itself a restart, one with no target, or a twin without a
 // stop or a placed start parks with StallReason; with background AI paused
-// nothing happens (the decision comes again next tick); a start that is not
+// nothing happens (the decision comes again next tick); so it is while
+// another session of its chain of restarts is being started, and one that runs
+// parks with StallReason (chainRestartBusy); a start that is not
 // allowed now parks with StallReason without stopping anything — except at
 // the cap, with the retries spent or for an agent Watchman may not start,
 // where the start path's own open card stands for the stall and the row is
@@ -69,6 +71,14 @@ func (t *Twin) restartOrPark(ctx context.Context, s db.ArmedSession, st *db.Watc
 		return
 	}
 	if !t.aiAllowed() {
+		return
+	}
+	// Before the start path, whose retry rule would park on such a claim.
+	if busy, err := t.chainRestartBusy(ctx, s.SessionID, 0); err != nil {
+		log.Printf("watchman stall: session %d: restart deferred: %v", s.SessionID, err)
+		return
+	} else if busy {
+		t.parkStall(s, st, StallReason, now)
 		return
 	}
 	req := StartReq{WorkbenchID: s.WorkbenchID, TargetID: s.TargetID, Cause: db.WatchmanStartRestart, Replacing: s.SessionID, Agent: s.Kind,
@@ -290,11 +300,23 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 // startReplacement starts the session replacing s (already stopped) and
 // settles the restart; a start that did not happen parks s's stall at once,
 // so the stopped agent has its card. Two failures defer without parking,
-// the restart marker kept for reconcileRestart's next tick: the carried
-// asks' read failing (before the start, and only for a time:
+// the restart marker kept for reconcileRestart's next tick: a failed read
+// before the start (of the chain, of the carried asks; only for a time:
 // deferReplacement) and errStartStale (another start under way, a target
-// moved meanwhile).
+// moved meanwhile, stillOwed's refusal at the last look).
 func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.WatchmanStallRow, now time.Time, req StartReq) {
+	busy, err := t.chainRestartBusy(ctx, s.SessionID, 0)
+	switch {
+	case errors.Is(err, errStartStale): // it ends in db.WatchmanStartInFlight at most
+		log.Printf("watchman stall: session %d: replacement deferred: %v", s.SessionID, err)
+		return
+	case err != nil:
+		t.deferReplacement(s, st, err, now)
+		return
+	case busy:
+		t.parkRestart(s, st, errChainRuns, now)
+		return
+	}
 	brief, err := t.restartBrief(ctx, s, req.Dir)
 	if err != nil {
 		t.deferReplacement(s, st, err, now)
@@ -302,6 +324,7 @@ func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.W
 	}
 	t.memo(s.SessionID).restartFailing = time.Time{}
 	req.Brief = brief
+	req.BeforeLaunch = func(ctx context.Context, newID int64) error { return t.stillOwed(ctx, s.SessionID, newID) }
 	started, sid, err := t.startForTarget(ctx, req)
 	if errors.Is(err, errStartStale) { // the marker stays: reconcileRestart starts it next tick
 		log.Printf("watchman stall: session %d: replacement deferred: %v", s.SessionID, err)
@@ -320,6 +343,83 @@ func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.W
 		return
 	}
 	t.completeRestart(s, sid, now)
+}
+
+// errChainRuns is why an owed restart parks while another session of the
+// stopped one's chain of restarts runs.
+var errChainRuns = errors.New("another session of its chain of restarts runs")
+
+// chainRestartBusy tells what keeps the stall watch from putting a session in
+// id's place: another session of id's chain of Watchman's restarts runs, by the
+// session host (busy), or a start of the chain may still get its agent
+// (errStartStale: it settles, or counts for db.WatchmanStartInFlight at most).
+// starting is the session about to replace id (0 = none yet), left out with its
+// claim. The claims are read before the host, so a start that ends in between
+// is seen as a run.
+//
+// The other writers of those claims are a check-in's restart and the owner's
+// yes. This side looks at claims and runs only, so an owed restart waits for no
+// other owed one; a check-in also gives way to an owed restart of the chain
+// (orchestrator.chainBusy); the yes waits for a pending claim too
+// (db.ClaimWatchmanOwnerRestart), but not for an owed restart: it wins over that.
+func (t *Twin) chainRestartBusy(ctx context.Context, id, starting int64) (busy bool, err error) {
+	_, pending, err := db.WatchmanChainStartingIn(ctx, t.d.DB, id, starting, t.d.Clock())
+	if err != nil {
+		return false, err //nolint:wrapcheck // names the session
+	}
+	if pending {
+		return false, fmt.Errorf("%w: another start of its chain of restarts is under way", errStartStale)
+	}
+	chain, err := db.WatchmanRestartChainIn(ctx, t.d.DB, id)
+	if err != nil {
+		return false, err //nolint:wrapcheck // names the session
+	}
+	for _, o := range chain {
+		if o == starting {
+			continue
+		}
+		if run, ok, err := t.d.Live(ctx, o); err != nil {
+			return false, fmt.Errorf("whether session %d of its chain of restarts runs: %w", o, err)
+		} else if ok && !run.Exited {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// stillOwed is the last look before the agent of newID, which replaces the
+// stopped id: id does not run again, nothing of its chain runs or starts, and
+// id's restart is still owed: Watchman has id by itself (a Take back since the
+// claim wins) and no other restart was handed its work. That is read last, for
+// the session host is slow to answer. What comes between that read and the
+// launch does not stop the agent: completeRestart ends id all the same, and the
+// new session is Watchman's only while its own target or parent is, which every
+// decision of his reads anew. Every refusal, a failed read too, is
+// errStartStale: the claim and newID go, the marker stays, and the next tick
+// decides what became of the restart.
+func (t *Twin) stillOwed(ctx context.Context, id, newID int64) error {
+	if run, ok, err := t.d.Live(ctx, id); err != nil {
+		return fmt.Errorf("%w: whether session %d runs: %w", errStartStale, id, err)
+	} else if ok && !run.Exited {
+		return fmt.Errorf("%w: session %d runs again", errStartStale, id)
+	}
+	busy, err := t.chainRestartBusy(ctx, id, newID)
+	switch {
+	case errors.Is(err, errStartStale):
+		return err
+	case err != nil:
+		return fmt.Errorf("%w: %w", errStartStale, err)
+	case busy:
+		return fmt.Errorf("%w: %w", errStartStale, errChainRuns)
+	}
+	owed, err := t.d.DB.WatchmanRestartOwed(ctx, id)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errStartStale, err)
+	}
+	if !owed {
+		return fmt.Errorf("%w: the restart of session %d is not owed any more", errStartStale, id)
+	}
+	return nil
 }
 
 // deferReplacement keeps the owed restart of the stopped s for the next tick:

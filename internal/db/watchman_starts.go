@@ -381,6 +381,44 @@ func (db *DB) DropWatchmanStart(ctx context.Context, id int64) error {
 	return dropWatchmanStart(ctx, db, id)
 }
 
+// DropWatchmanStartSession is DropWatchmanStart for a start refused at its last
+// look, with its session's row, which never ran an agent. The row stays when
+// somebody launched it since (launch_gen) or deletes it already. An owner's line
+// that its unsent prompt still held waits for the next session.
+func (db *DB) DropWatchmanStartSession(ctx context.Context, id, sessionID int64) error {
+	fail := func(err error) error {
+		return fmt.Errorf("dropping the unused session %d of watchman start %d: %w", sessionID, id, err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	lines, err := openedLinesOf(ctx, tx, sessionID) // the delete unties them from the row
+	if err != nil {
+		return fail(err)
+	}
+	var held string
+	var target int64
+	err = tx.QueryRowContext(ctx, `DELETE FROM terminal_sessions WHERE id = ? AND launch_gen = 0 AND `+NotDeletingSQL+`
+		RETURNING COALESCE(held_prompt, ''), COALESCE(target_id, 0)`, sessionID).Scan(&held, &target)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fail(err)
+	}
+	if err == nil {
+		if err := reopenHeldLines(ctx, tx, lines, held, target); err != nil {
+			return fail(err)
+		}
+	}
+	if err := dropWatchmanStart(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(err)
+	}
+	return nil
+}
+
 func dropWatchmanStart(ctx context.Context, q watchmanExec, id int64) error {
 	if _, err := q.ExecContext(ctx, `DELETE FROM watchman_starts WHERE id = ? AND ok = 0`, id); err != nil {
 		return fmt.Errorf("dropping the refused watchman start %d: %w", id, err)

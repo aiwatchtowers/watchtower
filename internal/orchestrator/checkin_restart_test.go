@@ -359,6 +359,58 @@ func TestCheckin_RestartWhileAnotherOfItsChainStarts(t *testing.T) {
 	}
 }
 
+// owedRestart is the stall watch's restart of session id, handed over by itself,
+// that it still owes: a stopped agent, no claim yet.
+func (fx *checkinFx) owedRestart(id int64) {
+	fx.t.Helper()
+	require.NoError(fx.t, fx.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: id, ArmedAt: workNow, ArmedBy: "cli"}))
+	require.NoError(fx.t, fx.d.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: id, StoppedAt: workNow, Pings: 3, LastDelivery: db.WatchmanStallRestarting}))
+}
+
+// TestCheckin_RestartWhileOneOfItsChainIsOwed: the stall watch stopped another
+// session of the chain and will start its replacement: a check-in gives way to
+// it. Taken back or being deleted, it is owed no restart.
+func TestCheckin_RestartWhileOneOfItsChainIsOwed(t *testing.T) {
+	const starting = "another session of its chain of restarts is starting"
+	for name, tc := range map[string]struct {
+		running, takenBack, deleting bool
+		want                         string
+	}{
+		"stopped":    {false, false, false, "#%d was not running and " + starting + "; nothing was started"},
+		"running":    {true, false, false, "#%d is not restarted: " + starting + "; nothing was stopped"},
+		"taken back": {false, true, false, ""},
+		"deleted":    {false, false, true, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			next := fx.restartedOnce()
+			fx.owedRestart(fx.in)
+			if tc.takenBack {
+				exec(t, fx.d, `DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, fx.in)
+			}
+			if tc.deleting {
+				exec(t, fx.d, `UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, "2026-12-01T09:00:00Z", fx.in)
+			}
+			if tc.running {
+				fx.running(next, 2)
+			}
+			stops := len(fx.fake.stops)
+
+			rc, err := fx.propose(context.Background(), "restart_session", map[string]any{"session_id": next})
+			require.NoError(t, err)
+			if tc.want == "" {
+				assert.Equal(t, "applied", rc.Status, rc.Error)
+				assert.Len(t, fx.fake.launched, 2)
+				return
+			}
+			assert.Equal(t, "failed", rc.Status)
+			assert.Contains(t, rc.Error, fmt.Sprintf(tc.want, next))
+			assert.Len(t, fx.fake.stops, stops)
+			assert.Equal(t, []int64{next}, fx.fake.launched)
+		})
+	}
+}
+
 // TestCheckin_RestartOfARunningOneBesideItsChain: the replaced session runs
 // again beside its replacement: the replacement is not stopped for a start that
 // the last look would refuse.
@@ -386,6 +438,8 @@ func TestCheckin_RestartLastLook(t *testing.T) {
 		"the owner opened an earlier one of the chain": {func(fx *checkinFx) { fx.running(fx.in, 3) },
 			"#%d runs in its worktree already"},
 		"another writer restarts an earlier one": {func(fx *checkinFx) { fx.claimedRestart(fx.in) },
+			"another session of its chain of restarts is starting"},
+		"the stall watch owes a restart of an earlier one": {func(fx *checkinFx) { fx.owedRestart(fx.in) },
 			"another session of its chain of restarts is starting"},
 		"the host cannot be read": {func(fx *checkinFx) { fx.fake.runErr = errors.New("the host is closed") },
 			"whether a session of its chain of restarts runs could not be read"},

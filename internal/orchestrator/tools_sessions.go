@@ -901,6 +901,9 @@ const (
 
 // chainBusy says in the owner's words which other session of id's chain of
 // Watchman's restarts runs, by the session host, or is being started; "" = none.
+// A restart the stall watch owes one of them counts as a start: that one waits
+// for claims and runs alone (watchmanact.chainRestartBusy), so of the two the
+// check-in gives way.
 // starting is the session about to replace id (0 = none yet): it and its claim
 // are left out, and id itself must not run. Without it a start that replaces id
 // is not told here: the start claim refuses a second one with its own words
@@ -912,6 +915,15 @@ func chainBusy(ctx context.Context, d *db.DB, deps ToolDeps, id, starting int64)
 		return "", err //nolint:wrapcheck // names the session
 	}
 	if pending && (replaced != id || starting != 0) {
+		return chainStarting, nil
+	}
+	// After the claims: the stall watch claims under its marker, which goes only
+	// once that claim is settled and its session runs.
+	owed, err := db.WatchmanChainRestartOwedIn(ctx, d, id)
+	if err != nil {
+		return "", err //nolint:wrapcheck // names the session
+	}
+	if owed {
 		return chainStarting, nil
 	}
 	return chainRuns(ctx, d, deps, id, starting, starting != 0)

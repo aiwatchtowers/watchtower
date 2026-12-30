@@ -138,8 +138,8 @@ type Deps struct {
 	// gone); nil skips the backstop.
 	Reinstall func(ctx context.Context, workbenchID int64, dir string, agent agentkind.Kind, stale []int64) error
 	// GuardFolder rewrites Watchman's sidecar and puts his git hooks in
-	// folder, the one a sub-session of a session handed to him is about to
-	// start in (guardCovered); nil leaves both to the daemon's upkeep.
+	// folder, the one a session of his is about to start in (guardCovered);
+	// nil leaves both to the daemon's upkeep.
 	GuardFolder func(ctx context.Context, folder string) error
 	// SkillKnowsGroups reports whether the folder's agent skill knows the
 	// group work-on prompt (`integrate status`); nil = it does (the shipped
@@ -1303,12 +1303,13 @@ func (s *newStart) finish(ctx context.Context) error {
 const guardTimeout = 15 * time.Second
 
 // guardCovered puts Watchman's guard (Deps.GuardFolder) in the folder of a
-// sub-session that is Watchman's through its parent, before its agent's first
-// turn. The start goes on whatever fails here: the log names it, and the
-// daemon's next upkeep repairs it. Until then the agent's guard hook works all
-// the same, for it reads the database.
+// session that is Watchman's before its agent's first turn: through its parent,
+// its target, or the arming a hand-over just gave it. The start goes on
+// whatever fails here: the log names it, and the daemon's next upkeep repairs
+// it. Until then the agent's guard hook works all the same, for it reads the
+// database.
 func (s *newStart) guardCovered(ctx context.Context, dir string) {
-	if s.parent == 0 || s.d.GuardFolder == nil {
+	if s.d.GuardFolder == nil {
 		return
 	}
 	covered, err := s.d.DB.WatchmanSessionArmed(s.id)

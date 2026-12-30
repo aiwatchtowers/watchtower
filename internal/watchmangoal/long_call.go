@@ -99,10 +99,14 @@ func (a Activity) OpenedAt(started time.Time) bool {
 }
 
 // OfRun is a without the calls begun before start: the run before left them
-// open in the log. A dropped call takes its words with it.
+// open in the log. A dropped call takes its words with it. A turn whose last
+// sign is older is that run's too.
 func (a Activity) OfRun(start time.Time) Activity {
 	if !a.Since.IsZero() && a.Since.Before(start) {
 		a = Activity{Others: a.Others, Known: a.Known}
+	}
+	if a.TurnAt.Before(start) {
+		a.TurnAt = time.Time{}
 	}
 	a.Others = slices.DeleteFunc(slices.Clone(a.Others), func(c OpenCall) bool { return c.Since.Before(start) })
 	return a
