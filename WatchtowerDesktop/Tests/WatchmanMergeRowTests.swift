@@ -174,8 +174,9 @@ final class WatchmanMergeRowTests: XCTestCase {
         XCTAssertFalse(model.isSavingMerge)
     }
 
-    /// The panel closed while the command ran, or the app restarted after it: the row is read from the database.
-    func testAPanelClosedMeanwhileReadsTheStoredRuleAgain() async throws {
+    /// Nothing keeps the model once its write ended (the running call holds it until then), and a new one reads the
+    /// stored rule.
+    func testNothingKeepsTheModelAfterAWriteAndANewOneReadsTheRule() async throws {
         let gate = AsyncGate()
         let (pool, goal, saved) = (try XCTUnwrap(pool), goal, saved)
         let runner = Runner {
@@ -186,15 +187,50 @@ final class WatchmanMergeRowTests: XCTestCase {
         let center = WatchmanCenter(runner: runner)
         var closed: WatchmanSessionViewModel? = model(center)
         await closed?.load()
-        let write: Task<Void, Never> = Task { [closed, goal] in await closed?.setMergeCap(.umbrella, on: goal) }
+        weak let gone = closed
+        let write: Task<Void, Never> = Task { [weak closed] in await closed?.setMergeCap(.umbrella, on: goal) }
         await runner.untilCalled(by: write)
+        XCTAssertEqual(runner.invocations.count, 1, "the command is under way")
         closed = nil
         gate.release()
         await write.value
-        let reopened = model(WatchmanCenter(runner: runner))
+        XCTAssertNil(gone, "something kept the model after its write")
+        XCTAssertTrue(center.savingMergeCaps.isEmpty)
+        let reopened = model(center)
         await reopened.load()
         XCTAssertEqual(text(reopened), "Watchman merges tasks, I merge into main")
+        XCTAssertFalse(reopened.isSavingMerge)
         XCTAssertNil(reopened.mergeError)
+    }
+
+    /// The app restarted while the command ran (the CLI finishes on its own): a new center knows of no write, says the
+    /// rule that is stored, and the new one once it is.
+    func testARestartMidWriteReadsTheStoredRule() async throws {
+        let gate = AsyncGate()
+        let (pool, goal, saved) = (try XCTUnwrap(pool), goal, saved)
+        let runner = Runner {
+            await gate.wait()
+            try await pool.write { try TestDatabase.setMergeCap($0, target: goal, "umbrella") }
+            return saved
+        }
+        let old = WatchmanCenter(runner: runner)
+        let before = model(old)
+        await before.load()
+        let write = Task { await before.setMergeCap(.umbrella, on: goal) }
+        await runner.untilCalled(by: write)
+        XCTAssertEqual(runner.invocations.count, 1, "the command is under way")
+        let new = WatchmanCenter(runner: Runner { saved })
+        let restarted = model(new)
+        await restarted.load()
+        XCTAssertEqual(text(restarted), "Watchman merges everything, main included", "not stored yet")
+        XCTAssertFalse(restarted.isSavingMerge)
+        gate.release()
+        await write.value
+        await restarted.load()
+        XCTAssertEqual(text(restarted), "Watchman merges tasks, I merge into main")
+        XCTAssertNil(restarted.mergeError)
+        // The views hold their center weakly: without these it is gone at the last use above.
+        withExtendedLifetime((old, new)) {}
     }
 
     /// The panel moved to another goal with the menu open: the menu closes, and a press already made writes the goal it
@@ -268,8 +304,22 @@ final class WatchmanMergeRowTests: XCTestCase {
         await model.load()
         let write = Task { await model.setMergeCap(.off, on: goal) }
         await reads.reread.untilStarted(by: write)
+        // A write that skips its reread: the poll below would take the reread's gate and never be let go.
+        guard reads.count == 2 else {
+            reads.reread.end.release()
+            reads.poll.end.release()
+            await write.value
+            return XCTFail("\(reads.count) reads: the write never reread the panel")
+        }
         let poll = Task { await model.load() }
         await reads.poll.untilStarted(by: poll)
+        guard reads.count == 3 else {
+            reads.reread.end.release()
+            reads.poll.end.release()
+            await write.value
+            await poll.value
+            return XCTFail("\(reads.count) reads: the reread or the panel's own never came")
+        }
         reads.reread.end.release()
         await write.value
         XCTAssertNotNil(model.mergeError, "not known yet")
@@ -298,12 +348,13 @@ final class WatchmanMergeRowTests: XCTestCase {
         let reread = Held()
         let poll = Held()
         private let lock = NSLock()
-        private var count = 0
+        private var reads = 0
+        var count: Int { lock.withLock { reads } }
 
         func next() async {
             let number = lock.withLock { () -> Int in
-                count += 1
-                return count
+                reads += 1
+                return reads
             }
             guard let held = [2: reread, 3: poll][number] else { return }
             held.start.release()
@@ -326,8 +377,36 @@ final class WatchmanMergeRowTests: XCTestCase {
         XCTAssertFalse(model.isSavingMerge)
     }
 
-    /// Reached in between: the verb still writes it, and the row stays with the stored rule.
+    /// Watchman reached the goal and narrowed its rule while the owner's command, which then stored nothing, ran: the
+    /// row says the stored rule, never the choice.
     func testAGoalReachedMeanwhileShowsTheStoredRule() async throws {
+        let gate = AsyncGate()
+        let runner = Runner {
+            await gate.wait()
+            return CLICapturedResult(stdout: Data(), exitCode: 1)
+        }
+        let center = WatchmanCenter(runner: runner)
+        let model = model(center)
+        await model.load()
+        let write = Task { [goal] in await model.setMergeCap(.umbrella, on: goal) }
+        await runner.untilCalled(by: write)
+        XCTAssertEqual(runner.invocations.count, 1, "the command is under way")
+        try await pool.write { [goal] db in
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-10T09:00:00Z' WHERE target_id = ?",
+                           arguments: [goal])
+            try TestDatabase.setMergeCap(db, target: goal, "off")
+        }
+        gate.release()
+        await write.value
+        XCTAssertTrue(model.isReached)
+        XCTAssertEqual(text(model), "I merge everything")
+        XCTAssertEqual(model.mergeError, "Couldn't save who merges.")
+        XCTAssertFalse(model.isSavingMerge)
+        withExtendedLifetime(center) {}
+    }
+
+    /// The same reach, and the verb succeeds: the stored rule and no error.
+    func testAChoiceSavedOnAGoalReachedMeanwhileShowsIt() async throws {
         let (pool, goal, saved) = (try XCTUnwrap(pool), goal, saved)
         let center = WatchmanCenter(runner: Runner {
             try await pool.write { db in
@@ -342,6 +421,7 @@ final class WatchmanMergeRowTests: XCTestCase {
         await model.setMergeCap(.off, on: goal)
         XCTAssertTrue(model.isReached)
         XCTAssertEqual(text(model), "I merge everything")
+        XCTAssertNil(model.mergeError)
     }
 
     /// The row and the open menu draw what the plan says; a press gives its rule.

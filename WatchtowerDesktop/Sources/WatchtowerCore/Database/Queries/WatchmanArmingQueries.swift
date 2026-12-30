@@ -66,6 +66,22 @@ package enum WatchmanArmingQueries {
             """, arguments: [session]) == true
     }
 
+    /// The goals of `session` and of the sessions above it on the same workbench, up to the one held in its own right.
+    /// Mirrors Go's `coveringTargets` (internal/db/watchman_merge_cap.go) — change them together.
+    static func coveringTargets(_ db: Database, session: Int64) throws -> [Int64] {
+        try Int64.fetchAll(db, sql: """
+            \(armedSubtrees), \(coveredCTE), above(id, parent, project_id, target, depth) AS (
+              SELECT id, parent_session_id, project_id, target_id, 0 FROM terminal_sessions
+              WHERE id = ? AND delete_requested_at IS NULL
+              UNION
+              SELECT p.id, p.parent_session_id, p.project_id, p.target_id, above.depth + 1
+              FROM above JOIN terminal_sessions p ON p.id = above.parent AND p.project_id = above.project_id
+              WHERE above.depth < 64 AND p.delete_requested_at IS NULL AND above.id NOT IN (SELECT id FROM own)
+            )
+            SELECT DISTINCT target FROM above WHERE target IS NOT NULL
+            """, arguments: [session])
+    }
+
     /// Every live session with the session above it that covers it, one row
     /// per armed target of that one (none when it has a row of its own),
     /// the oldest arming first.

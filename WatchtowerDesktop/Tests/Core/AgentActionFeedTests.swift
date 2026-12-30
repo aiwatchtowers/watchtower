@@ -6,41 +6,63 @@ import Observation
 import WatchtowerTestSupport
 
 /// The feed's poll wait: records each interval and returns only when the test
-/// wakes it or the poll task is cancelled. Observable, so a test waits for a
-/// call with `untilObserved`. No clock.
+/// wakes it or the poll task is cancelled. Several may wait at once (an old and
+/// a new poll task): a wake lets all go, a cancel only its own. Observable, so
+/// a test waits for a call with `untilObserved`. No clock.
 @MainActor
 @Observable
 private final class PollSleeper {
     private(set) var intervals: [Duration] = []
     private(set) var cancelled = 0
     var calls: Int { intervals.count }
-    @ObservationIgnored private var waiter: CheckedContinuation<Void, Never>?
+    @ObservationIgnored private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    var waiting: Int { waiters.count }
 
     func sleep(_ interval: Duration) async {
         intervals.append(interval)
+        let call = intervals.count
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                if Task.isCancelled { continuation.resume() } else { waiter = continuation }
+                if Task.isCancelled { continuation.resume() } else { waiters[call] = continuation }
             }
         } onCancel: {
-            Task { @MainActor in self.cancel() }
+            Task { @MainActor in self.cancel(call) }
         }
     }
 
     func wake() {
-        waiter?.resume()
-        waiter = nil
+        let woken = waiters.values
+        waiters = [:]
+        woken.forEach { $0.resume() }
     }
 
-    private func cancel() {
+    private func cancel(_ call: Int) {
         cancelled += 1
-        wake()
+        waiters.removeValue(forKey: call)?.resume()
     }
 }
 
 @MainActor
 final class AgentActionFeedTests: XCTestCase {
     private func makePool() throws -> (DatabasePool, String) { try TestDatabase.createPool() }
+
+    /// A second wait does not drop the first: both return on a wake.
+    func testPollSleeperHoldsSeveralWaiters() async {
+        let sleeper = PollSleeper()
+        let first = Task { await sleeper.sleep(.seconds(1)) }
+        await untilObserved { sleeper.calls == 1 }
+        let second = Task { await sleeper.sleep(.seconds(2)) }
+        await untilObserved { sleeper.calls == 2 }
+        guard sleeper.waiting == 2 else {
+            first.cancel()
+            second.cancel()
+            return XCTFail("one wait is kept of two")
+        }
+        sleeper.wake()
+        await first.value
+        await second.value
+        XCTAssertEqual(sleeper.waiting, 0)
+    }
 
     /// sha256 of "{}", the args the approve tests say the card showed.
     private static let emptyDigest = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"

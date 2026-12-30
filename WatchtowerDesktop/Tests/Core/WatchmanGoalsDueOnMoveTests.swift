@@ -111,4 +111,15 @@ final class WatchmanGoalsDueOnMoveTests: XCTestCase {
             XCTAssertEqual(parent, tree.mid, writer.name)
         }
     }
+
+    /// A database from before the Watchman goals: the move goes through, with nothing to mark.
+    func testMoveWithoutTheGoalsTable() throws {
+        for writer in writers {
+            try TestDatabase.create().write { db in
+                let tree = try Tree(db)
+                try db.execute(sql: "DROP TABLE watchman_goals")
+                XCTAssertNoThrow(try writer.move(db, tree.workbench, tree.task, tree.to), writer.name)
+            }
+        }
+    }
 }

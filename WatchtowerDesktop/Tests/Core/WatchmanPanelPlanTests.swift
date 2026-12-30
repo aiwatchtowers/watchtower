@@ -457,6 +457,17 @@ extension WatchmanPanelPlanTests {
         }
     }
 
+    /// The task's detail: the stuck line or the stall its row says, not what runs (the detail shows that itself).
+    func testStuckNoteOfATask() throws {
+        func note(_ facts: String, stage: String = "code") throws -> String? {
+            WatchmanPanelPlan.stuckNote(try item(7, stage, facts), now: Self.now, calendar: Self.utc)
+        }
+        let stall = #""stalled":true,"stalled_since":"\#(Self.ago(45))","restarted_at":"\#(Self.ago(20))""#
+        XCTAssertEqual(try note(stall), "Stalled: no step for 45 min · restarted at 10:33")
+        XCTAssertNil(try note(#""now":"Running tests","now_since":"\#(Self.ago(20))""#), "what runs is not stuck")
+        XCTAssertNil(try note(stall, stage: "merged"), "nothing is left to do")
+    }
+
     /// The session on the goal itself has no row: its line stands under the goal.
     func testLineOfTheGoalsOwnSession() throws {
         func root(_ line: String, tasks: String = "", reached: Bool = false) throws -> String? {
@@ -473,7 +484,9 @@ extension WatchmanPanelPlanTests {
         XCTAssertEqual(try root(rootLine("failed", "not_found"), tasks: #"{"target_id":5,"title":"a","stage":"code"}"#),
                        "Watchman’s line was not delivered: the session is closed", "with tasks too")
         XCTAssertNil(try root(rootLine("queued", "agent_busy", minutes: 4)), "said from 5 min on")
-        XCTAssertNil(try root(rootLine("failed", "not_found"), reached: true), "nothing is left to do")
+        XCTAssertEqual(try root(rootLine("failed", "not_found"), reached: true),
+                       "Watchman’s line was not delivered: the session is closed", "a failure is said after the reach too")
+        XCTAssertNil(try root(rootLine("queued", "agent_busy"), reached: true), "nothing is left to wait for")
         XCTAssertNil(try root(""), "an older tower, or no such line")
     }
 

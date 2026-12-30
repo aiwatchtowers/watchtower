@@ -246,6 +246,67 @@ final class WatchmanGoalPanelTests: XCTestCase {
         }
     }
 
+    /// The evidence is of the reached goal the session shows: what Watchman did for another goal says nothing about it.
+    func testHadWatchmanIsScopedToTheReachedGoalShown() throws {
+        let project = self.project
+        try queue.write { db in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: goal)
+            let other = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            for target in [goal, other] {
+                try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["met"])
+                try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-09T15:05:00Z' WHERE target_id = ?",
+                               arguments: [target])
+            }
+            func item(on target: Int64) -> (Int64) throws -> Void {
+                { id in
+                    try db.execute(sql: """
+                        INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, created_at)
+                        VALUES (?, ?, ?, 'ask', 'ask', ?, '2026-12-09T14:00:00Z')
+                        """, arguments: [project, id, target, id])
+                }
+            }
+            func start(on target: Int64) -> (Int64) throws -> Void {
+                { id in
+                    try db.execute(sql: """
+                        INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok)
+                        VALUES (?, 'drive', ?, '2026-12-09T14:00:00Z', 1)
+                        """, arguments: [target, id])
+                }
+            }
+            let cases: [(name: String, had: Bool, write: (Int64) throws -> Void)] = [
+                ("a line about another reached goal", false,
+                 { try TestDatabase.insertHandOverLine(db, session: $0, goal: other) }),
+                ("an item of another goal", false, item(on: other)),
+                ("a start for another goal", false, start(on: other)),
+                ("an item of a task under the goal", true, item(on: task)),
+                ("a start for a task under the goal", true, start(on: task))
+            ]
+            let ids = try cases.map { _ in try session(db, target: goal) }
+            for (one, id) in zip(cases, ids) { try one.write(id) }
+            let had = try WatchmanGoalQueries.hadWatchman(db, among: Set(ids))
+            for (one, id) in zip(cases, ids) { XCTAssertEqual(had.contains(id), one.had, one.name) }
+        }
+    }
+
+    /// As Go's `WatchmanMergeRuleOn`: a sub-session held through its parent merges under the parent's goals too.
+    func testTreeMergeCapCountsTheCoveringSessionsGoals() throws {
+        try queue.write { db in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let above = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            for target in [goal, above] { try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"]) }
+            try TestDatabase.setMergeCap(db, target: above, "off")
+            let parent = try session(db, target: above)
+            let sub = try session(db, target: goal)
+            try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [parent, sub])
+            try TestDatabase.armWatchman(db, "session", parent)
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: sub)?.treeMergeCap, .off)
+            try TestDatabase.armWatchman(db, "session", sub)
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: sub)?.treeMergeCap, .project,
+                           "held in its own right, the walk stops at it")
+        }
+    }
+
     /// Edit opens the goal the view shows: after the reach the arming rows are gone, yet the view keeps the group's
     /// reached goal — the sheet must too, not the session's own target (the panel's rule).
     func testShownSnapshotIsThePanelsGoal() throws {
