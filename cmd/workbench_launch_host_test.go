@@ -217,6 +217,7 @@ func TestLaunchArgs_SIGTERMEndsAHungLookup(t *testing.T) {
 // The MCP entry names the binary that launches, the hook file the stable
 // copy; the global flags follow only when they are not the defaults.
 func TestSessionLaunchHostMCPEntry(t *testing.T) {
+	t.Setenv(configPathEnv, "") // an exported one adds a --config of its own
 	setupPerSessionLaunch(t, "")
 	support, err := config.AppSupportDir()
 	require.NoError(t, err)
