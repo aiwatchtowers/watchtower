@@ -456,7 +456,7 @@ enum DesignShotCatalog {
             DesignShot(name: "inbox-builtin-notice", prepare: {
                 await OneInboxShotFixtures.builtinNotice()
             }, size: NSSize(width: 1180, height: 720))
-        ] + InboxFeedStateShotFixtures.shots + ChatArtifactsShotFixtures.shots + [
+        ] + OneInboxShotFixtures.shortBriefShots + InboxFeedStateShotFixtures.shots + ChatArtifactsShotFixtures.shots + [
             // Built-in automations (C2): the Built in section and Morning brief's card.
             DesignShot(name: "automation-builtin-list", size: NSSize(width: 1280, height: 760)) {
                 BuiltinShotFixtures.list()

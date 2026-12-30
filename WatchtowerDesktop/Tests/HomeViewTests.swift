@@ -621,7 +621,7 @@ final class HomeViewTests: XCTestCase {
             onOpenInbox: { opened.append($0) }, brief: HomeBriefState(brief: brief))
         XCTAssertTrue(try texts(page).contains("Urgent: acme 2.0 release review, Q1 budget"))
         try page.inspect().find(button: "Whole brief ›").tap()
-        XCTAssertEqual(opened, [.card("brief-2027-01-15")])
+        XCTAssertEqual(opened, [.brief(cardID: "brief-2027-01-15")])
 
         // The placeholder (no item, no attention) and another day's card are no brief.
         let placeholder = InboxListFeeds.feed(cards: [try InboxListFeeds.todaysBrief(

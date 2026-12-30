@@ -91,11 +91,14 @@ final class InboxCenter {
         didSet {
             closeOlderWithNothingInIt()
             closeFoldedOnceAllHasNone()
+            takeInBriefs(feed?.cards ?? [])
         }
     }
     /// The past brief days the hub keeps for the phone (`inbox_brief_day`), by date: read off the main actor at
     /// start and whenever that kind's version moves, never with the feed.
-    private(set) var briefDays: [String: InboxCard] = [:]
+    private(set) var briefDays: [String: InboxCard] = [:] {
+        didSet { takeInBriefs(Array(briefDays.values)) }
+    }
     private(set) var hidden = InboxHiddenRows() {
         // The last folded row answered here takes the group off the list with no new feed.
         didSet { closeFoldedOnceAllHasNone() }
@@ -110,6 +113,9 @@ final class InboxCenter {
     /// a hub switch, never remembered. It stays open over a filter change, which only stops drawing the group; it
     /// closes once All itself has no group (the feed lost it, or its last row was answered here).
     var listFoldedOpen = false
+    /// What the owner opened on each brief (today's and the past days'), by card id, here for the same reason.
+    /// Closed at launch and on a hub switch, never remembered.
+    var briefFolds: [String: InboxBriefFolds] = [:]
     /// The clearing (`FeedSetup.freshStartAt`) whose line this phone closed (quiet start spec §1.5), 0 for none:
     /// `InboxFreshStartNotice.line`'s `closedAt`. The phone's own, kept for this hub across launches; an always-on
     /// workspace's two hubs keep the same one (`AppEnvironment.shareFreshStartClosed`).
@@ -436,6 +442,15 @@ final class InboxCenter {
         settleReads(feed, published: published)
         self.feed = feed
         retryBriefDays()
+    }
+
+    /// Every brief's fold takes in its `restOpen`, on screen or not; the one on screen follows it itself.
+    private func takeInBriefs(_ cards: [InboxCard]) {
+        for card in cards {
+            guard let short = card.legacy?.short, var folds = briefFolds[card.id] else { continue }
+            folds.rest.takeIn(short)
+            if folds != briefFolds[card.id] { briefFolds[card.id] = folds }
+        }
     }
 
     /// Each awaited read against `feed`: settled when its card reads as read, is gone or was redrawn; counted when
@@ -790,6 +805,7 @@ final class InboxCenter {
         listFilter = .all
         listOlderOpen = false
         listFoldedOpen = false
+        briefFolds = [:]
     }
 
     private func closeOlderWithNothingInIt() {

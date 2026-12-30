@@ -127,7 +127,7 @@
       "id": "your-day",
       "name": "Briefing & Day plan",
       "hook": "Start the day with one read instead of three apps.",
-      "what": "Every morning the Your day card holds a plan of time blocks plus a backlog, then a briefing: what needs you, your day, what happened. Each line links to its source.",
+      "what": "Every morning the Morning brief card shows at most three things that are yours, each with one button. What else happened opens the rest: a plan of time blocks plus a backlog, then the full briefing.",
       "example": "You sit down at 09:00. The plan fits two focus blocks between three meetings for the targets due today; below, the brief lists the two threads waiting on you and yesterday's decision in a channel you don't follow.",
       "under_the_hood": "The built-in Morning brief rolls up what other pipelines already produced, so it is quick and cheap.",
       "needs": "Morning brief on, and Slack, Google, Jira, Linear or an email account connected.",

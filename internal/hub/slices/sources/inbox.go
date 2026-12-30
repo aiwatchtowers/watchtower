@@ -29,6 +29,10 @@ const PhoneInboxLimit = 300
 // card. The older ones show their title only.
 const PhoneBriefDays = 7
 
+// shortBriefClip is the most bytes a text of the short brief keeps on a card
+// over the record budget.
+const shortBriefClip = 256
+
 // inboxRecordBudget is the most a card's payload may be: the envelope cap
 // less its header, signature and padding.
 const inboxRecordBudget = secure.MaxEnvelopeBytes - 4096
@@ -353,9 +357,11 @@ func cardItems(feed *api.Feed) ([]slices.Item, error) {
 			// A long legacy list: its document (capped) stands alone, with
 			// only the facts of the rows it draws (BoundFacts, clipped). The
 			// brief's History page (at most 30 small rows) and its day title
-			// stay: the phone opens the inbox_brief_day records from it.
+			// stay: the phone opens the inbox_brief_day records from it. So
+			// does its short brief, which the phone draws first.
 			c.Legacy = &api.LegacySection{Kind: c.Legacy.Kind, Items: []api.LegacyItem{}, Attention: []api.LegacyAttention{},
-				History: c.Legacy.History, HistoryMore: c.Legacy.HistoryMore, DayTitle: c.Legacy.DayTitle}
+				History: c.Legacy.History, HistoryMore: c.Legacy.HistoryMore, DayTitle: c.Legacy.DayTitle,
+				Short: inboxfeed.ClipShortBrief(c.Legacy.Short, shortBriefClip)}
 			if payload, err = wire.Marshal(c); err != nil {
 				return nil, err
 			}

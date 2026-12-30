@@ -75,7 +75,7 @@ changed: Daily brief became Day, with a timeline and Today, Tomorrow and Week.
 
 **Today** and **Tomorrow** draw the day's meetings on an hour timeline. Overlapping meetings sit side by side in amber; a red line marks now. All-day events share one line above; a click opens the meeting in **Meetings**.
 
-Under Today: **Urgent:** from today's brief, **Due today:**, **Overdue:**, the overlaps, and **Whole brief ›**, which opens it in the [Inbox](inbox.md), marked read. Before the brief exists its time takes Urgent's place ("Brief at 8:00 AM"). Under Tomorrow: **Due tomorrow:** and the overlaps.
+Under Today: **Urgent:** from today's brief, **Due today:**, **Overdue:**, the overlaps, and **Whole brief ›**, which opens the full brief in the [Inbox](inbox.md), marked read. Before the brief exists its time takes Urgent's place ("Brief at 8:00 AM"). Under Tomorrow: **Due tomorrow:** and the overlaps.
 
 **Week** lists Monday to Sunday with each day's meetings, overlaps and span; click a day to open its timeline in place. A day without meetings says "No meetings" and the next one within 14 days. A failed read says "Couldn't read today's plan." with **Retry**.
 
@@ -141,7 +141,7 @@ A zero shows 0; a number whose source is off is left out, one that couldn't be r
 ### Links
 <!-- learn: none -->
 
-The line under the blocks has **Briefing**, **Day plan**, **Catch-Up** and **Digests**, each while its tab (for the first two, the Inbox) is in the menu. Hover one for its status: "ready 08:05", "2 of 5 done", or "new recap" until **I'm caught up**. **Briefing** and **Day plan** open today's **Your day** card in the [Inbox](inbox.md).
+The line under the blocks has **Briefing**, **Day plan**, **Catch-Up** and **Digests**, each while its tab (for the first two, the Inbox) is in the menu. Hover one for its status: "ready 08:05", "2 of 5 done", or "new recap" until **I'm caught up**. **Briefing** opens today's **Morning brief** in the [Inbox](inbox.md), **Day plan** its plan.
 
 ### Data scheduled for deletion
 

@@ -126,6 +126,45 @@ enum OneInboxShotFixtures {
         }
     }
 
+    /// The Morning brief card alone with the short brief of Go's shared case
+    /// `name` (`short_brief_cases.json`), over the shot database's own day.
+    static func shortBrief(_ name: String) -> AnyView {
+        do {
+            let manager = try freshDatabase()
+            _ = try InboxShotFeed.seeded("desktop_shot_one_inbox_default", manager.dbPool)
+            let card = try XCTUnwrap(manager.dbPool.read { db in
+                try BriefingQueries.fetchDayCards(db, limit: 1).first
+            })
+            let short = try XCTUnwrap(ShortBriefCases.short(name))
+            let plan = DayPlanViewModel(databasePool: manager.dbPool, cliRunner: FakeCLIRunner(), tower: manager.fakeTower)
+            var pane = dayPane(card, manager: manager, plan: plan, row: nil)
+            pane.short = short
+            pane.restOpen = .constant(short.restOpen)
+            pane.timeZone = .gmt
+            return AnyView(InboxCardColumn { pane }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .environment(AppState())
+                .detailBackground())
+        } catch {
+            return failure(error)
+        }
+    }
+
+    /// The short brief's states (mockup short-brief §1–§4), then a long line
+    /// at the pane's narrowest.
+    static let shortBriefShots: [DesignShot] = [
+        ("lines", "screen 3: an answer, a ticket and the meeting"),
+        ("nothing-urgent", "nothing waits, every account knows the owner"),
+        ("nothing-due", "messages after Waiting for me's failed run, and an approval"),
+        ("rest-open", "a high-priority item is left")
+    ].map { state, name in
+        DesignShot(name: "inbox-short-brief-\(state)", size: NSSize(width: 640, height: 420)) { shortBrief(name) }
+    } + [
+        DesignShot(name: "inbox-short-brief-narrow", size: NSSize(width: 420, height: 420)) {
+            shortBrief("screen 3: an answer, a ticket and the meeting")
+        }
+    ]
+
     // MARK: - The Inbox
 
     private static func inbox(_ scene: Scene) async -> AnyView {
@@ -154,7 +193,12 @@ enum OneInboxShotFixtures {
             return AnyView(ActionStripActionsView(
                 vm: vm, cheatSheetRows: cheatSheetRows, feature: .on(lastCheck: nil),
                 isEnabling: false, featureError: nil, onEnable: {}, onOpenSettings: {}, onOpen: { _ in },
-                dayPane: { card in dayPane(card, manager: manager, plan: plan, row: scene.dayRow) },
+                dayPane: { card in
+                    var pane = dayPane(card, manager: manager, plan: plan, row: scene.dayRow)
+                    pane.short = vm.shortBrief(of: card.date)
+                    pane.restOpen = .constant(vm.isBriefRestOpen(card.date))
+                    return pane
+                },
                 ideas: ideas,
                 ideaPane: { idea in
                     var pane = InboxIdeaPane(idea: idea, ideas: ideas, allIdeas: vm.feed.ideas)

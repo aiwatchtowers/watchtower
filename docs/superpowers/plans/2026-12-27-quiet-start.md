@@ -1023,29 +1023,36 @@ The questions and their sections are the table of §4.1, word for word. If `Scre
 
 ### Task 18: The short brief
 
-**Depends on:** none (merges with T3 as the lanes section says). **Weight:** hard. **Covers:** §4.2, C4, P28.
+**Depends on:** none (T3 is merged). **Weight:** hard. **Covers:** §4.2, C4, P28. **Design:** [2026-12-30-short-brief-design.md](../specs/2026-12-30-short-brief-design.md) holds the rules, the texts and the failures; it wins over this task where they differ. Approved in ask #1699.
 
-**Files:** Create `internal/inboxfeed/shortbrief.go`, `shortbrief_test.go`, `internal/inboxfeed/testdata/short_brief_cases.json`. Modify `internal/tower/api/inbox.go`, `internal/inboxfeed/legacy.go:153,549`, `WatchtowerInterface/…/Inbox/`, the Mac's brief card, `WatchtowerMobile/Sources/Features/Inbox/`. Test the interface package, `Tests/InboxShortBriefTests.swift`, a phone test.
+**Files:** Create `internal/inboxfeed/shortbrief.go` (the rules, pure), `shortbrief_read.go` (the records, in the feed's own read transaction), `shortbrief_test.go`, `internal/inboxfeed/testdata/short_brief_cases.json`; `WatchtowerInterface/…/Inbox/ShortBriefText.swift`. Modify `internal/tower/api/inbox.go`, `internal/inboxfeed/{legacy,changetables}.go`, `internal/hub/slices/sources/inbox.go` (`short` survives the record budget), `Views/Inbox/InboxDayPane.swift`, `WatchtowerMobile/Sources/Features/Inbox/InboxCardDetailView.swift` with a new `InboxShortBrief.swift`, `docs/features/inbox-core.md`, `docs/guide/`.
 
 **Interfaces — Produces:**
 
 ```go
-type BriefLine struct { // LegacySection.Short *ShortBrief, omitempty
-	Title, Reason string
-	Action        BriefAction // reply, prepare, open
-	RefKind       string      // inbox_item, target, track, issue, event
-	RefID         string
+type ShortBrief struct { // LegacySection.Short, omitempty; nil = the present card
+	Lines    []BriefLine // at most 3
+	Waiting  int         // the folders' waiting plus the Messages stand-in's; 0 with nothing_due: no number
+	Sentence string      // nothing_urgent, nothing_due or "" (none)
+	RestOpen bool
 }
-type ShortBrief struct{ Lines []BriefLine } // non-nil with no lines: "Nothing of yours is urgent today"
-func shortBrief(b *briefing.DailyBriefing, facts briefFacts, today time.Time) *api.ShortBrief
+type BriefLine struct {
+	Title, Reason string
+	Action        string // reply, prepare, open
+	RefKind       string // inbox_item, target, track, issue, event, workbench
+	RefID         string
+	Link          string // issue
+	Detail        string // a target's text and intent, clipped; the phone's Open
+	Due           string // yyyy-MM-dd
+	Start         string // event, RFC 3339 UTC: the client writes the hour in its own zone
+}
+func shortBrief(b briefItems, facts briefFacts, today string, now time.Time) *api.ShortBrief
 ```
 
-JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `target`, `jira`, and `calendar` or `event`; `track`, `digest`, `people`, `project` and `automation` do not. An attention item without a reason does not qualify. Reply needs an open inbox item from a person whose source can be answered; else Open. `issue` opens through the present issue link. Reasons for dates: "Overdue since <date>", "Due today", "Due tomorrow", "Due <weekday, date>". "One record" is the same kind and id; a target and the inbox item it was made from are one record. The attention item's reason is kept.
-
-- [ ] **Step 1: Write the failing tests**, all from `short_brief_cases.json`, read by Go and by the interface package: none → empty lines; seven → three in the spec's order; attention and `your_day` about one target → one line; a deleted item, a done target, a cancelled event → not a line; no reason, no due date → not a line; an old brief without the newer fields; a `source_id` that is not a number; the same brief the day after (yesterday's "Due today" reads "Overdue since …"). Then `testNoShortBriefFromAnOlderTowerDrawsTheOldCard`, `testWhatElseHappenedHoldsTheRestUnchanged`, `testEachActionOpensItsRecord`, and on the phone `testShortBriefMatchesTheMac`. **Step 2:** `go test ./internal/inboxfeed/ -run ShortBrief`: FAIL.
-- [ ] **Step 3:** Implement; facts come from the feed's own read transaction; `make gen-interface`. **Step 4:** `go test ./internal/inboxfeed/ ./internal/tower/... ./internal/hub/slices/...`, `go test ./internal/db/ -run LIVE01`, `make interface-test`, `make test-swift FILTER='InboxShortBrief|InboxDayPaneTests|InboxBrief'`, `make mobile-test MOBILE_FILTER=Brief`: PASS. **Step 5:** compare with screen 3, commit `feat(inbox): a brief of at most three lines`.
-
-**Race:** a record closed after the feed was built: the press answers as any press on a closed record does, and the next feed has no such line. **Failure:** a brief that cannot be read gives `Short` nil and the present card.
+- [ ] **Step 1: Write the failing tests** from `short_brief_cases.json`: every row of the design's tables "Failures and races" and "Promises and their tests". **Step 2:** `go test ./internal/inboxfeed/ -run ShortBrief`: FAIL.
+- [ ] **Step 3: Go.** Implement; `ChangeTables` gains `calendar_events`, `linear_issues`, `owner_asks`; `make gen-interface`. Run `go test ./internal/inboxfeed/ ./internal/tower/... ./internal/hub/slices/...`, `go test ./internal/db/ -run LIVE01`, `make interface-test`; `BenchmarkInboxFeedBuild` before and after. Commit `feat(inbox): the short brief's lines in the feed`.
+- [ ] **Step 4: Mac**, then **Step 5: phone** (they may run side by side after Step 3). `make test-swift FILTER='InboxShortBrief|InboxDayPaneTests|InboxBrief'`, `make mobile-test MOBILE_FILTER=Brief`. Compare with screen 3 and the task's mockup. Commit each.
+- [ ] **Step 6:** docs, review, gate, merge.
 
 ---
 

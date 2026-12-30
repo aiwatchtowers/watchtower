@@ -19,7 +19,9 @@ import (
 // The db readers Build calls (ReadNeedsApprovalTx, OpenInboxItemsTx,
 // OwnerKnownTx, WatchmanJournalSummaryTx) are listed by hand: users and
 // channels name a message's sender and channel, the account tables find the
-// owner, the watchman tables make the journal's card.
+// owner, the watchman tables make the journal's card; ResolveOwnerTx reads
+// jira_user_map, ListTrackerIssuesTx the tracker_issues view's jira_issues
+// and linear_issues, AskInSpecLoopSQL spec_reviews.
 func TestChangeTables_CoverEveryTableBuildReads(t *testing.T) {
 	read := []string{
 		"automation_outputs", "automation_runs", "automations", "agent_actions", "briefings",
@@ -28,6 +30,7 @@ func TestChangeTables_CoverEveryTableBuildReads(t *testing.T) {
 		"targets", "projects", "users", "channels",
 		"slack_accounts", "google_accounts", "jira_accounts", "linear_accounts", "email_accounts",
 		"watchman_items", "watchman_workbenches", "inbox_rules", "inbox_setup",
+		"calendar_events", "calendar_calendars", "linear_issues", "owner_asks", "spec_reviews", "jira_user_map",
 	}
 	views := map[string][]string{"inbox_artifact_folders": {"automation_outputs", "inbox_folder_routes", "inbox_folders"}}
 	ref := regexp.MustCompile(`(?:FROM|JOIN)\s+([a-z_]+)`)

@@ -15413,7 +15413,11 @@
             "items": [],
             "attention": [],
             "history": [],
-            "day_title": "Your day"
+            "day_title": "Your day",
+            "short": {
+              "lines": [],
+              "rest_open": true
+            }
           }
         },
         {
@@ -15616,7 +15620,11 @@
             "items": [],
             "attention": [],
             "history": [],
-            "day_title": "Your day"
+            "day_title": "Your day",
+            "short": {
+              "lines": [],
+              "rest_open": true
+            }
           }
         },
         {
@@ -20595,7 +20603,12 @@
             "items": [],
             "attention": [],
             "history": [],
-            "day_title": "Your day"
+            "day_title": "Nothing due today",
+            "short": {
+              "lines": [],
+              "waiting": 7,
+              "sentence": "nothing_due"
+            }
           }
         },
         {
@@ -21055,7 +21068,12 @@
                 "items": [],
                 "attention": [],
                 "history": [],
-                "day_title": "Your day"
+                "day_title": "Nothing due today",
+                "short": {
+                  "lines": [],
+                  "waiting": 7,
+                  "sentence": "nothing_due"
+                }
               }
             },
             {
@@ -22228,7 +22246,13 @@
                 "title": "1 urgent"
               }
             ],
-            "day_title": "3 meetings · 1 urgent"
+            "day_title": "Nothing due today",
+            "short": {
+              "lines": [],
+              "waiting": 2,
+              "sentence": "nothing_due",
+              "rest_open": true
+            }
           }
         },
         {
@@ -22749,7 +22773,13 @@
                 "title": "1 urgent"
               }
             ],
-            "day_title": "3 meetings · 1 urgent"
+            "day_title": "Nothing due today",
+            "short": {
+              "lines": [],
+              "waiting": 2,
+              "sentence": "nothing_due",
+              "rest_open": true
+            }
           }
         }
       ],
@@ -23231,7 +23261,13 @@
                 "title": "1 urgent"
               }
             ],
-            "day_title": "3 meetings · 1 urgent"
+            "day_title": "Nothing due today",
+            "short": {
+              "lines": [],
+              "waiting": 2,
+              "sentence": "nothing_due",
+              "rest_open": true
+            }
           }
         }
       ],
@@ -24056,7 +24092,13 @@
                 "title": "1 urgent"
               }
             ],
-            "day_title": "3 meetings · 1 urgent"
+            "day_title": "Nothing due today",
+            "short": {
+              "lines": [],
+              "waiting": 2,
+              "sentence": "nothing_due",
+              "rest_open": true
+            }
           }
         }
       ],
@@ -24539,7 +24581,13 @@
                 "title": "1 urgent"
               }
             ],
-            "day_title": "3 meetings · 1 urgent"
+            "day_title": "Nothing due today",
+            "short": {
+              "lines": [],
+              "waiting": 2,
+              "sentence": "nothing_due",
+              "rest_open": true
+            }
           }
         }
       ],
@@ -25134,7 +25182,13 @@
                 "title": "1 urgent"
               }
             ],
-            "day_title": "3 meetings · 1 urgent"
+            "day_title": "Nothing due today",
+            "short": {
+              "lines": [],
+              "waiting": 2,
+              "sentence": "nothing_due",
+              "rest_open": true
+            }
           }
         }
       ],
@@ -25589,7 +25643,13 @@
                     "title": "1 urgent"
                   }
                 ],
-                "day_title": "3 meetings · 1 urgent"
+                "day_title": "Nothing due today",
+                "short": {
+                  "lines": [],
+                  "waiting": 2,
+                  "sentence": "nothing_due",
+                  "rest_open": true
+                }
               }
             }
           ],
@@ -26072,7 +26132,13 @@
                 "title": "1 urgent"
               }
             ],
-            "day_title": "3 meetings · 1 urgent"
+            "day_title": "Nothing due today",
+            "short": {
+              "lines": [],
+              "waiting": 2,
+              "sentence": "nothing_due",
+              "rest_open": true
+            }
           }
         }
       ],
@@ -26527,7 +26593,13 @@
                     "title": "1 urgent"
                   }
                 ],
-                "day_title": "3 meetings · 1 urgent"
+                "day_title": "Nothing due today",
+                "short": {
+                  "lines": [],
+                  "waiting": 2,
+                  "sentence": "nothing_due",
+                  "rest_open": true
+                }
               }
             }
           ],

@@ -69,6 +69,7 @@ final class DuoLinkGuardTests: XCTestCase {
         "Features/Inbox/InboxPhoneText.swift",
         "Features/Inbox/InboxRefRow.swift",
         "Features/Inbox/InboxReplySheet.swift",
+        "Features/Inbox/InboxShortBrief.swift",
         "Features/Inbox/InboxSwipeActions.swift",
         "Features/Inbox/InboxTuneSession.swift",
         "Features/Inbox/InboxTuneSheet.swift",

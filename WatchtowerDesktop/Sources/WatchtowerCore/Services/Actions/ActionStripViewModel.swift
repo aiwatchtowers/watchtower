@@ -348,6 +348,7 @@ package final class ActionStripViewModel {
         let before = sections
         let entriesBefore = folderEntries.map(\.id)
         towerFeed = feed
+        takeInBriefRests(feed)
         feedRevision += 1
         // A read that answered with the History day open: that day's answer.
         if historyDayOpen, let openDay, feedLoader?.failure == nil {
@@ -842,10 +843,14 @@ package final class ActionStripViewModel {
         return Task { await self.select(opening) }
     }
 
+    /// The days whose "What else happened" the owner opened or closed (`+ShortBrief`), never saved.
+    var briefRest: [String: ShortBriefRest] = [:]
+
     // MARK: - Opened from Home (Task 15; the functions: `ActionStripViewModel+HomeOpen.swift`)
 
     /// Home's Reply whose composer opens after a read holds its item.
     package internal(set) var pendingReply: Int?
+    @ObservationIgnored var pendingMessage: Int? // the message whose row opens, `pendingReply`'s own included
     /// The card Home opened, waiting for a read that lists it.
     @ObservationIgnored var pendingHomeCard: String?
     /// The loader's `requested` at Home's press: only a read asked for after it settles the open.
@@ -1261,12 +1266,12 @@ package final class ActionStripViewModel {
     ///   reminder, a notice or one of Needs approval's cards opens Needs
     ///   approval.
     /// Anything not listed selects nothing, so the pane never opens on a
-    /// card the next refresh would drop. The route's folder is not
-    /// remembered (`inbox.folder` keeps the owner's own pick).
+    /// card the next refresh would drop. The route's folder is not remembered
+    /// (`inbox.folder` keeps the owner's own pick). A waiting Home open ends.
     package func open(folder: Int64?, select entry: InboxRoute.Entry?) async {
         routing = true
         defer { routing = false }
-        dropWatchmanRoute()
+        cancelHomeOpen()
         let route = watchmanRoutes
         await refresh()
         closeLegacy()

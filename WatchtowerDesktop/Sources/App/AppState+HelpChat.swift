@@ -30,8 +30,8 @@ final class HelpChatState {
     @ObservationIgnored fileprivate var knowsLast = false
     /// The help chat the engine's list has shown: once it is off the list, it was deleted or archived.
     @ObservationIgnored fileprivate var listedID: Int64?
-    /// The last question's choice of a chat: the next one chooses after it.
-    @ObservationIgnored fileprivate var asking: Task<ChatViewModel?, Never>?
+    /// Ends when the last question goes to its chat: the next one chooses after it.
+    @ObservationIgnored fileprivate var asking: AsyncStream<Never>?
     /// Which owner messages are ready questions, with their guide sections. In memory only.
     @ObservationIgnored let guides = HelpGuideLinks()
     /// The window with the keyboard; a test's window is never key.
@@ -138,17 +138,18 @@ extension AppState {
         ensureChatViewModels()
         let screen = currentScreenContext()
         let (previous, panel) = (helpChat.asking, chatPanel)
-        let asking = Task {
-            _ = await previous?.value
-            return await chatForHelp(panelAtPress: panel)
-        }
+        let (asking, goes) = AsyncStream.makeStream(of: Never.self)
         helpChat.asking = asking
-        var asked = await asking.value
+        defer { goes.finish() }
+        if let previous { for await _ in previous {} }
+        var asked = await chatForHelp(panelAtPress: panel)
         // Chats shows another chat by now: chosen again, never sent there.
         while let work = asked, work.role == .work, work.conversationID != helpChat.lastID || !work.isChatOnScreen {
             asked = await chatForHelp(panelAtPress: panel)
         }
-        // Behind a send on its way it queues there: two presses never make two chats.
+        // The next press goes on only once this send has begun: nothing suspends in between, so it never overtakes, and
+        // behind a send on its way it queues there: two presses never make two chats.
+        goes.finish()
         await asked?.ask(question, guide: guide, screen: screen)
     }
 

@@ -74,6 +74,7 @@ var inboxItemsWriters = map[string]struct {
 	// Rows no rule matches.
 	"internal/db/targets_remind.go:NotifyDueTargets": {1, "inserts target_due rows, which are not in the feed and which no rule matches"},
 	"internal/inboxfeed/feedtest/seed.go:seed":       {1, "a fixture for tests of the feed; it seeds no rule"},
+	"internal/inboxfeed/feedtest/seed.go:seedBrief":  {1, "closed messages of the same fixture"},
 }
 
 // TestInboxWriters_AreAllDecided: every INSERT or UPDATE of inbox_items in

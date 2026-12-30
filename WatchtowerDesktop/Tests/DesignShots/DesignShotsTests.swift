@@ -79,6 +79,13 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(MacLoadShotFixtures.shots)
     }
 
+    /// The day card and its short brief alone (mockups quiet-start screen 3, short-brief).
+    func testShortBriefShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter {
+            $0.name.hasPrefix("inbox-short-brief-") || $0.name.hasPrefix("inbox-day-card")
+        })
+    }
+
     /// Inbox builder A's shots alone (mockups a-01 … a-11).
     func testInboxBuilderAShotsRender() throws {
         try renderShots(InboxBuilderAShotFixtures.shots)

@@ -516,9 +516,106 @@ type LegacySection struct {
 	HistoryMore bool `json:"history_more,omitempty" swift:"zero"`
 	// DayTitle is a Morning brief day card's own day in one line, the
 	// title its BriefDay carries in History once the day is past ("3
-	// meetings · 1 urgent", "Your day"); "" on every other card. Omitted
-	// when "" (swift:"zero": a payload without it decodes as "").
+	// meetings · 1 urgent", "Your day"); "" on every other card. Today's
+	// says what Short does: "3 things for today", "Nothing urgent today",
+	// "Nothing due today". Omitted when "" (swift:"zero": a payload without
+	// it decodes as "").
 	DayTitle string `json:"day_title,omitempty" swift:"zero"`
+	// Short is a Morning brief day card's short brief; nil on every other
+	// card, on a day without a readable brief, while no account names the
+	// owner, and from an older tower: the client then draws Items and
+	// Attention as before.
+	Short *ShortBrief `json:"short,omitempty"`
+}
+
+// ShortBrief is a brief's few lines of the owner's own
+// (docs/superpowers/specs/2026-12-30-short-brief-design.md). Go decides all
+// of it; the clients only draw it.
+type ShortBrief struct {
+	// Lines are at most three, in the order they are drawn.
+	Lines []BriefLine `json:"lines"`
+	// Waiting is the number in the sentence nothing_due: what waits in the
+	// Inbox. 0 = the sentence names no number.
+	Waiting int `json:"waiting,omitempty" swift:"zero"`
+	// Sentence is what is said when today has no lines; "" = nothing is.
+	Sentence BriefSentence `json:"sentence,omitempty" swift:"zero"`
+	// RestOpen: the full brief ("What else happened") starts open.
+	RestOpen bool `json:"rest_open,omitempty" swift:"zero"`
+}
+
+// BriefSentence is the sentence of a brief without lines.
+type BriefSentence string
+
+const (
+	// BriefNothingUrgent: "Nothing of yours is urgent today".
+	BriefNothingUrgent BriefSentence = "nothing_urgent"
+	// BriefNothingDue: "Nothing is due today.", and with ShortBrief.Waiting
+	// how many wait in the Inbox.
+	BriefNothingDue BriefSentence = "nothing_due"
+)
+
+// EnumValues lists every BriefSentence.
+func (BriefSentence) EnumValues() []string { return []string{"nothing_urgent", "nothing_due"} }
+
+// BriefLine is one line of the short brief: a record, why it matters and
+// its one button.
+type BriefLine struct {
+	Title string `json:"title"`
+	// Reason is why it is here. A meeting's is without its hour, which the
+	// client adds from Start in its own zone.
+	Reason string `json:"reason"`
+	// Action is the line's button; "" (or one the client does not know) = a
+	// line without a button.
+	Action  BriefAction  `json:"action,omitempty" swift:"zero"`
+	RefKind BriefRefKind `json:"ref_kind"`
+	// RefID is the record's id: a number, an issue's key, or an event's id.
+	RefID string `json:"ref_id"`
+	// Link is an issue's page.
+	Link string `json:"link,omitempty" swift:"zero"`
+	// Detail is a target's text and intent, clipped: what the phone's Open
+	// shows in place.
+	Detail string `json:"detail,omitempty" swift:"zero"`
+	// Due is a target's or an issue's due date (yyyy-MM-dd, the client's day).
+	Due string `json:"due,omitempty" swift:"zero"`
+	// Start is a meeting's start, RFC 3339 UTC. The line leaves then, so the
+	// client reads the feed again at that time.
+	Start string `json:"start,omitempty" swift:"zero"`
+}
+
+// BriefAction is a brief line's button.
+type BriefAction string
+
+const (
+	// BriefReply opens the Reply of an inbox item.
+	BriefReply BriefAction = "reply"
+	// BriefPrepare opens a meeting with its preparation.
+	BriefPrepare BriefAction = "prepare"
+	// BriefOpen opens the record.
+	BriefOpen BriefAction = "open"
+)
+
+// EnumValues lists every BriefAction.
+func (BriefAction) EnumValues() []string { return []string{"reply", "prepare", "open"} }
+
+// BriefRefKind is the kind of a brief line's record.
+type BriefRefKind string
+
+const (
+	BriefInboxItem BriefRefKind = "inbox_item"
+	BriefTarget    BriefRefKind = "target"
+	// BriefTrack is a thread (Track my threads).
+	BriefTrack BriefRefKind = "track"
+	// BriefIssue is a Jira or a Linear issue.
+	BriefIssue BriefRefKind = "issue"
+	// BriefEvent is a calendar event (calendar_events.id).
+	BriefEvent BriefRefKind = "event"
+	// BriefWorkbench is a workbench (projects.id).
+	BriefWorkbench BriefRefKind = "workbench"
+)
+
+// EnumValues lists every BriefRefKind.
+func (BriefRefKind) EnumValues() []string {
+	return []string{"inbox_item", "target", "track", "issue", "event", "workbench"}
 }
 
 // BriefDay is one past day of the brief card's History: it opens through

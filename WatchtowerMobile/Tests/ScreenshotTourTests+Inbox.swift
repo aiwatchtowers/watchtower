@@ -43,7 +43,11 @@ enum InboxTourFrames {
         ("C1 Tune sheet above its newest end", "inbox-tune-scrolled-back"),
         ("C1 Watchman chat above its newest end", "inbox-watchman-scrolled-back"),
         ("Q8 Not set up — the setup line below what waits", "inbox-setup-line"),
-        ("Q13 After the clearing — its line, and the folded group open", "inbox-fresh-start-folded")
+        ("Q13 After the clearing — its line, and the folded group open", "inbox-fresh-start-folded"),
+        ("Short brief 6 — three lines", "inbox-short-brief"),
+        ("Short brief 6 — a target open in place", "inbox-short-brief-target"),
+        ("Short brief 6 — no lines, something waits", "inbox-short-brief-waiting"),
+        ("Short brief 4 — no lines, the full brief open", "inbox-short-brief-rest-open")
     ]
 }
 
@@ -89,6 +93,13 @@ extension ScreenshotTourTests {
         }
         env.navigation.inboxPath = NavigationPath()
         return InboxTourFrames.all.compactMap { rows[$0.slug] }
+    }
+
+    /// The demo feed with `brief` as today's brief.
+    private static func showBrief(_ brief: InboxCard, in center: InboxCenter, now: Date) {
+        var feed = DemoSeed.Inbox.feed(now: now)
+        feed.cards = feed.cards.map { $0.id == brief.id ? brief : $0 }
+        center.showForTour(feed: feed, briefDays: DemoSeed.Inbox.briefDays(now: now))
     }
 
     // swiftlint:disable:next cyclomatic_complexity function_body_length
@@ -154,6 +165,21 @@ extension ScreenshotTourTests {
         case "inbox-card-unsupported":
             frame.path = [.folder(Seed.blockersID), .card(Seed.sprintBoard)]
         case "inbox-legacy-brief":
+            // From a tower without the short brief.
+            showBrief(Seed.legacyBrief(now: now), in: center, now: now)
+            frame.path = [.card(Seed.brief)]
+        case "inbox-short-brief":
+            frame.path = [.card(Seed.brief)]
+        case "inbox-short-brief-target":
+            center.briefFolds[Seed.brief, default: InboxBriefFolds()].toggle(line: "target:431")
+            frame.path = [.card(Seed.brief)]
+        case "inbox-short-brief-waiting":
+            let short = ShortBrief(lines: [], waiting: 3, sentence: .nothingDue, restOpen: false)
+            showBrief(Seed.legacyBrief(now: now, short: short, dayTitle: "Nothing due today"), in: center, now: now)
+            frame.path = [.card(Seed.brief)]
+        case "inbox-short-brief-rest-open":
+            let short = ShortBrief(lines: [], waiting: 0, sentence: .unknown(""), restOpen: true)
+            showBrief(Seed.legacyBrief(now: now, short: short, dayTitle: "2 meetings · 1 urgent"), in: center, now: now)
             frame.path = [.card(Seed.brief)]
         case "inbox-legacy-tracks":
             frame.path = [.card(Seed.tracks)]

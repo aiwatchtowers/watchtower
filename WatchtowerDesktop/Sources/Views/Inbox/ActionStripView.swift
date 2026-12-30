@@ -129,7 +129,12 @@ struct ActionStripView: View {
             onOpenConnections: { appState.openConnections() },
             onMade: { await vm.refresh() },
             briefingOn: vm.feed.briefingOn,
-            dayPlanOn: vm.feed.dayPlanOn
+            dayPlanOn: vm.feed.dayPlanOn,
+            short: vm.shortBrief(of: day.date),
+            restOpen: Binding(get: { vm.isBriefRestOpen(day.date) }, set: { vm.setBriefRestOpen($0, of: day.date) }),
+            onRestShown: { vm.briefRestShown(of: day.date) },
+            onOpenLine: { appState.openBriefLine($0) },
+            onMeetingStart: { await vm.rereadBrief() }
         )
     }
 
@@ -424,9 +429,9 @@ struct ActionStripActionsView: View {
     }
 
     /// The header's title: the shown card's (the gone card's as it was
-    /// listed), else the list's.
+    /// listed, if it was), else the list's.
     private var paneTitle: String {
-        if aux == nil, vm.selectedCardGone { return vm.lastSelectedEntry?.title ?? "" }
+        if aux == nil, vm.selectedCardGone, let last = vm.lastSelectedEntry { return last.title }
         if aux == nil, let entry = vm.paneEntry { return entry.title }
         return vm.listModel?.title ?? vm.folderMenu.tree.root.title
     }

@@ -264,7 +264,7 @@ struct HomeContent: View {
                         next.day = view
                         onSwitches(next)
                     },
-                    onLink: onLink, onOpenBrief: { onOpenInbox(.card($0)) }, onRetry: onRetryBrief, calendar: calendar)
+                    onLink: onLink, onOpenBrief: { onOpenInbox(.brief(cardID: $0)) }, onRetry: onRetryBrief, calendar: calendar)
                     .homeGridSlot(.day)
                 if Self.showsWorkbench(snapshot, coachNote: coachNote) {
                     WorkbenchZoneView(

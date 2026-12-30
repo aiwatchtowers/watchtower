@@ -189,6 +189,70 @@
       "link": ""
     },
     {
+      "id": "brief-2026-11-16",
+      "folder_id": 1,
+      "card_kind": "legacy",
+      "title": "Morning brief",
+      "source_line": "Your day · Mon 16 Nov",
+      "preview": "",
+      "stamp": "2026-11-16T09:00:00Z",
+      "living": false,
+      "unread": false,
+      "priority": "medium",
+      "pinned": false,
+      "group": "today",
+      "blocks": "",
+      "body": "",
+      "body_clipped": false,
+      "content_hash": "",
+      "actions": [],
+      "ref_facts": [],
+      "legacy": {
+        "kind": "morning_brief",
+        "items": [],
+        "attention": [
+          {
+            "text": "Answer colleague A about the release review",
+            "reason": "They asked yesterday.",
+            "priority": "high",
+            "source_type": "inbox",
+            "source_id": "7"
+          }
+        ],
+        "history": [],
+        "day_title": "3 things for today",
+        "short": {
+          "lines": [
+            {
+              "title": "Answer colleague A about the release review",
+              "reason": "They asked yesterday.",
+              "action": "reply",
+              "ref_kind": "inbox_item",
+              "ref_id": "7"
+            },
+            {
+              "title": "DEMO-12: Publish the notes",
+              "reason": "Due today",
+              "action": "open",
+              "ref_kind": "issue",
+              "ref_id": "DEMO-12",
+              "link": "https://acme.example.com/browse/DEMO-12",
+              "due": "2026-11-16"
+            },
+            {
+              "title": "Prepare for \"Release planning\"",
+              "reason": "You run it",
+              "action": "prepare",
+              "ref_kind": "event",
+              "ref_id": "e1",
+              "start": "2026-11-16T13:00:00Z"
+            }
+          ]
+        }
+      },
+      "link": ""
+    },
+    {
       "id": "o2",
       "folder_id": 10,
       "card_kind": "artifact",

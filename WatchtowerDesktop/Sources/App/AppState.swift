@@ -1638,8 +1638,8 @@ final class AppState {
         calendarViewModel = CalendarViewModel(dbPool: dbPool, defaults: defaults)
     }
 
-    private func initDayPlan(dbPool: DatabasePool) {
-        guard let runner = ProcessCLIRunner.makeDefault() else { return }
+    func initDayPlan(dbPool: DatabasePool, runner: (any CLIRunnerProtocol)? = nil) {
+        guard let runner = runner ?? ProcessCLIRunner.makeDefault() else { return }
         dayPlanViewModel = DayPlanViewModel(databasePool: dbPool, cliRunner: runner, tower: screenTower)
     }
 

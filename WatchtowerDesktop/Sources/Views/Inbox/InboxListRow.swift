@@ -103,10 +103,12 @@ struct InboxListRow: View {
     /// A built-in's failed move to Automations: where it is fixed.
     static let builtinNoticeSource = "Automations · Built in"
 
+    static let briefTitle = "Morning brief"
+
     /// The day card: its briefing, or the plan alone; today's placeholder
     /// before either exists.
     static func dayTitle(_ card: InboxDayCard) -> String {
-        if card.briefing != nil { return "Morning brief" }
+        if card.briefing != nil { return briefTitle }
         return card.plan != nil ? "Day plan" : "Nothing ready yet"
     }
 

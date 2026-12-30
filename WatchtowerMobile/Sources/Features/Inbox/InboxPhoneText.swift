@@ -205,6 +205,25 @@ enum InboxPhoneText {
     static let historyHeader = "History"
     /// A past brief day whose record the hub deleted while it was open.
     static let nothingForThisDay = "Nothing for this day."
+
+    /// A target's due date in the short brief's details: "Due December 9", with the year when it is not this one; nil
+    /// without a date.
+    static func briefDue(_ date: String, now: Date, timeZone: TimeZone) -> String? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let thisYear = date.hasPrefix("\(calendar.component(.year, from: now))-")
+        return InboxBriefHistory.text(date, thisYear ? "MMMM d" : "MMMM d, yyyy").map { "Due \($0)" }
+    }
+
+    /// A short brief line's button as VoiceOver reads it: "Open, Finish the budget draft".
+    static func briefButton(_ title: String, line: String) -> String {
+        "\(title), \(line)"
+    }
+
+    /// A fold's state as VoiceOver reads it.
+    static func foldState(isOpen: Bool) -> String {
+        isOpen ? "Expanded" : "Collapsed"
+    }
 }
 
 /// How long a snooze lasts (the Mac's `InboxMessagePane.snoozeChoices`, the reminder's hour) and its `until`.
