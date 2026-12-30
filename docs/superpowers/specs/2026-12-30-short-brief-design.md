@@ -48,13 +48,7 @@ Ours, for the owner to check here:
 | C83 | A record closed after the brief was written gives up its line, and the next item takes it | A line must have a working button |
 | C85 | A new sentence for a day with no lines while the Inbox has something waiting | "Nothing urgent" next to "Waiting for you (3)" reads as a mistake |
 | C86 | With no lines and a high-priority item left, the full brief is open | An outage in a digest should not be hidden behind a press |
-
-### For the owner to decide: C84, a thread with a folded message
-
-**Example.** A rule folds everything from #release-acme. Colleague B asks there, in a thread, which date to announce, and Track my threads marks the next move as the owner's. The message itself stays in "Folded by your rules" and is never a line (D23). The brief names the thread, so it could take one of the three lines: "Pick the release date for Colleague B. The next move is yours."
-
-**Proposal:** it may. The rule folds messages, not threads, and the brief's full text may already tell of it (C28).
-**If the owner refuses:** a thread is not a line while a folded open message comes from one of its channels. It stays in "What else happened". A day with no lines but such a thread says "Nothing is due today.", never "Nothing of yours is urgent today".
+| C84 | A thread where the next move is the owner's may be a line even when a rule folds its message. The message itself never is (D23). Approved with this design, ask #1699 | The rule folds messages, not threads, and the brief's full text may already tell of it (C28) |
 
 ## Which items become lines
 
@@ -138,8 +132,8 @@ Go and the interface package read the same cases from `internal/inboxfeed/testda
 | Promise | Test |
 |---|---|
 | At most three lines, each with a reason and a button | shared cases: none, seven, no reason |
-| "Nothing of yours is urgent today" is never said while something waits | shared cases, each with an otherwise empty day: a thread the brief does not name, an open ask, an overdue target, a waiting message, an approval, a failed read; waiting messages before Waiting for me's first run, after its failed run, after it was stopped, and with it turned off; the thread of C84 if the owner refuses it; a connected tracker that does not know the owner |
-| A folded message is never a line | shared case: named by the brief, then folded |
+| "Nothing of yours is urgent today" is never said while something waits | shared cases, each with an otherwise empty day: a thread the brief does not name, an open ask, an overdue target, a waiting message, an approval, a failed read; waiting messages before Waiting for me's first run, after its failed run, after it was stopped, and with it turned off; a connected tracker that does not know the owner |
+| A folded message is never a line, its thread may be | shared cases: a message named by the brief, then folded; the thread of a folded message |
 | One record, one line | shared cases: attention and `your_day`; brief and live; a target and its message, ticket or thread; two asks of one workbench |
 | The meeting keeps its line on a busy day | shared case: five brief items and a meeting |
 | The Mac and the phone draw the same lines | both read the shared cases |

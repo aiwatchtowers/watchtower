@@ -982,7 +982,7 @@ The questions and their sections are the table of §4.1, word for word. If `Scre
 
 ### Task 18: The short brief
 
-**Depends on:** none (T3 is merged). **Weight:** hard. **Covers:** §4.2, C4, P28. **Design:** [2026-12-30-short-brief-design.md](../specs/2026-12-30-short-brief-design.md) holds the rules, the texts and the failures; it wins over this task where they differ. No code before the owner approves it (ask #1696 and its next rounds).
+**Depends on:** none (T3 is merged). **Weight:** hard. **Covers:** §4.2, C4, P28. **Design:** [2026-12-30-short-brief-design.md](../specs/2026-12-30-short-brief-design.md) holds the rules, the texts and the failures; it wins over this task where they differ. Approved in ask #1699.
 
 **Files:** Create `internal/inboxfeed/shortbrief.go` (the rules, pure), `shortbrief_read.go` (the records, in the feed's own read transaction), `shortbrief_test.go`, `internal/inboxfeed/testdata/short_brief_cases.json`; `WatchtowerInterface/…/Inbox/ShortBriefText.swift`. Modify `internal/tower/api/inbox.go`, `internal/inboxfeed/{legacy,changetables}.go`, `internal/hub/slices/sources/inbox.go` (`short` survives the record budget), `Views/Inbox/InboxDayPane.swift`, `WatchtowerMobile/Sources/Features/Inbox/InboxCardDetailView.swift` with a new `InboxShortBrief.swift`, `docs/features/inbox-core.md`, `docs/guide/`.
 
