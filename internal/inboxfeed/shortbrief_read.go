@@ -200,10 +200,6 @@ func (r *briefReader) readMessages(ctx context.Context, tx *sql.Tx, days []store
 // readTargets reads the targets the brief names and, for today, the
 // personal ones due by today. A workbench's target is never a line.
 func (r *briefReader) readTargets(ctx context.Context, tx *sql.Tx, days []storedBrief, withToday bool) error {
-	issues, err := targetIssues(ctx, tx)
-	if err != nil {
-		return err
-	}
 	ids := briefRefs(days, api.BriefTarget)
 	where, args := `id IN (`+marks(ids)+`)`, anys(ids)
 	if withToday {
@@ -213,7 +209,8 @@ func (r *briefReader) readTargets(ctx context.Context, tx *sql.Tx, days []stored
 	// A snoozed target whose time has come waits, also before the daemon
 	// reopens it (db.UnsnoozeExpiredTargets' own comparison).
 	args = append(args, r.s.now.UTC().Format("2006-01-02T15:04"))
-	err = eachRow(ctx, tx, `SELECT id, text, intent, priority, due_date, source_type, source_id, project_id IS NULL
+	var targets []targetRow
+	err := eachRow(ctx, tx, `SELECT id, text, intent, priority, due_date, source_type, source_id, project_id IS NULL
 		FROM targets WHERE (`+where+`) AND status NOT IN ('done', 'dismissed')
 		  AND (status != 'snoozed' OR (snooze_until != '' AND snooze_until <= ?)) ORDER BY id`, args, func(rows *sql.Rows) error {
 		var id int64
@@ -226,49 +223,87 @@ func (r *briefReader) readTargets(ctx context.Context, tx *sql.Tx, days []stored
 		rec.title, rec.line = text, personal
 		rec.due, rec.rank = dueDate(due, r.loc), priorityRank(priority)
 		rec.detail = strings.TrimSpace(text + "\n" + intent)
-		rec.issues = issues[id]
+		row := targetRow{id: id}
 		switch sourceType {
 		case "inbox", "track":
 			if key := attentionKey(sourceType, sourceID); key != "" {
 				rec.from = []string{key}
 			}
+			if n, err := strconv.ParseInt(sourceID, 10, 64); err == nil && sourceType == "inbox" {
+				row.message = n
+			}
 		case db.TrackerJira, db.TrackerLinear:
-			rec.issues = append(rec.issues, issueName(sourceType, sourceID))
+			rec.issues = []string{issueName(sourceType, sourceID)}
 		}
-		if slices.Contains(ids, rec.id) {
-			r.facts.records[rec.key] = rec
-		}
-		r.addDue(rec, withToday)
+		row.rec = rec
+		targets = append(targets, row)
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("inboxfeed: reading the brief's targets: %w", err)
 	}
+	if err := addMessageIssues(ctx, tx, targets); err != nil {
+		return err
+	}
+	for _, t := range targets {
+		if slices.Contains(ids, t.rec.id) {
+			r.facts.records[t.rec.key] = t.rec
+		}
+		r.addDue(t.rec, withToday)
+	}
 	return nil
 }
 
-// targetIssues are the tickets the targets are about through a tracker's
-// message: the one a target was made from, or one linked to it, whether or
-// not the message is still open.
-func targetIssues(ctx context.Context, tx *sql.Tx) (map[int64][]string, error) {
-	out := map[int64][]string{}
-	const tracker = ` AND (substr(i.trigger_type, 1, 5) = 'jira_' OR substr(i.trigger_type, 1, 7) = 'linear_')`
-	err := eachRow(ctx, tx, `SELECT i.target_id, i.trigger_type, i.channel_id FROM inbox_items i
-			WHERE i.target_id IS NOT NULL`+tracker+`
-		UNION SELECT t.id, i.trigger_type, i.channel_id FROM targets t JOIN inbox_items i ON i.id = CAST(t.source_id AS INTEGER)
-			WHERE t.source_type = 'inbox'`+tracker, nil, func(rows *sql.Rows) error {
-		var target int64
-		var trigger, channel string
-		if err := rows.Scan(&target, &trigger, &channel); err != nil {
-			return err
-		}
-		out[target] = append(out[target], messageIssue(trigger, channel))
+// targetRow is one target the short brief reads; message is the inbox item
+// it was made from (0 = none).
+type targetRow struct {
+	id, message int64
+	rec         briefRecord
+}
+
+// addMessageIssues adds to each target the tickets it is about through a
+// tracker's message: the one it was made from, open or not (by id), and an
+// open one linked to it. The closed ones linked to it are not looked for: no
+// index finds them, and they are every message there ever was.
+func addMessageIssues(ctx context.Context, tx *sql.Tx, targets []targetRow) error {
+	if len(targets) == 0 {
 		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("inboxfeed: reading the targets' tickets: %w", err)
 	}
-	return out, nil
+	ids, messages := make([]int64, 0, len(targets)), make([]int64, 0, len(targets))
+	for _, t := range targets {
+		ids = append(ids, t.id)
+		if t.message != 0 {
+			messages = append(messages, t.message)
+		}
+	}
+	about := func(where string, args []int64, is func(t targetRow, id, target int64) bool) error {
+		if len(args) == 0 {
+			return nil
+		}
+		return eachRow(ctx, tx, `SELECT id, COALESCE(target_id, 0), trigger_type, channel_id FROM inbox_items WHERE `+
+			where+` (`+marks(args)+`)`, anys(args), func(rows *sql.Rows) error {
+			var id, target int64
+			var trigger, channel string
+			if err := rows.Scan(&id, &target, &trigger, &channel); err != nil {
+				return err
+			}
+			name := messageIssue(trigger, channel)
+			for i := range targets {
+				if name != "" && is(targets[i], id, target) {
+					targets[i].rec.issues = append(targets[i].rec.issues, name)
+				}
+			}
+			return nil
+		})
+	}
+	err := about(`id IN`, messages, func(t targetRow, id, _ int64) bool { return t.message == id })
+	if err == nil {
+		err = about(`status = 'pending' AND target_id IN`, ids, func(t targetRow, _, target int64) bool { return t.id == target })
+	}
+	if err != nil {
+		return fmt.Errorf("inboxfeed: reading the targets' tickets: %w", err)
+	}
+	return nil
 }
 
 // readIssues reads the tickets the brief names, whoever they are assigned
@@ -339,8 +374,14 @@ func issueRank(rank int) int {
 func (r *briefReader) readTracks(ctx context.Context, tx *sql.Tx, _ []storedBrief, withToday bool) error {
 	var folded map[int64]bool
 	if !foldedThreadMayBeLine {
+		var ids []int64
+		for _, t := range r.s.legacy.tracks {
+			if slices.Contains(r.slackIDs, t.BallOn) {
+				ids = append(ids, t.ID)
+			}
+		}
 		var err error
-		if folded, err = foldedThreads(ctx, tx); err != nil {
+		if folded, err = foldedThreads(ctx, tx, ids); err != nil {
 			return err
 		}
 	}
@@ -360,16 +401,22 @@ func (r *briefReader) readTracks(ctx context.Context, tx *sql.Tx, _ []storedBrie
 	return nil
 }
 
-// foldedThreads are the active threads a rule folds a message of: one of the
-// messages a thread was made from is the folded inbox item's, or its thread's.
-func foldedThreads(ctx context.Context, tx *sql.Tx) (map[int64]bool, error) {
+// foldedThreads are those of the threads ids that a rule folds an open
+// message of: one of the messages a thread was made from is the inbox item's,
+// or its thread's.
+func foldedThreads(ctx context.Context, tx *sql.Tx, ids []int64) (map[int64]bool, error) {
 	out := map[int64]bool{}
-	err := eachRow(ctx, tx, `SELECT t.id FROM tracks t WHERE t.dismissed_at = '' AND EXISTS (
+	if len(ids) == 0 {
+		return out, nil
+	}
+	// The unary + keeps the plan on the open items' index: by channel it
+	// would walk every closed message of it.
+	err := eachRow(ctx, tx, `SELECT t.id FROM tracks t WHERE t.id IN (`+marks(ids)+`) AND EXISTS (
 			SELECT 1 FROM inbox_items i,
 				json_each(CASE WHEN json_valid(t.channel_ids) THEN t.channel_ids ELSE '[]' END) c,
 				json_each(CASE WHEN json_valid(t.source_refs) THEN t.source_refs ELSE '[]' END) m
-			WHERE i.rule_action = 'fold' AND c.value = i.channel_id AND m.type = 'object'
-			  AND json_extract(m.value, '$.ts') IN (i.message_ts, NULLIF(i.thread_ts, '')))`, nil, func(rows *sql.Rows) error {
+			WHERE i.status = 'pending' AND i.rule_action = 'fold' AND c.value = +i.channel_id AND m.type = 'object'
+			  AND json_extract(m.value, '$.ts') IN (+i.message_ts, NULLIF(i.thread_ts, '')))`, anys(ids), func(rows *sql.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return err
@@ -596,9 +643,9 @@ func targetLink(id int64) []string {
 	return []string{numberKey(api.BriefTarget, strconv.FormatInt(id, 10))}
 }
 
-func marks(ids []string) string { return strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") }
+func marks[T any](ids []T) string { return strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") }
 
-func anys(ids []string) []any {
+func anys[T any](ids []T) []any {
 	out := make([]any, 0, len(ids)+2)
 	for _, id := range ids {
 		out = append(out, id)

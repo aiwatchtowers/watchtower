@@ -294,4 +294,4 @@ Both clients draw the feed through the Foundation-only `InboxListModel` (`Watcht
 
 ## Speed
 
-`BenchmarkInboxFeedBuild` runs over the gate fixture, `feedtest.SeedGate`: 2 000 outputs, 200 approvals, 500 open items and 30 folders, plus what the short brief reads (`feedtest.SeedBrief`): 2 000 events, 5 000 issues, 500 targets, 200 threads, 400 asks. It measured about 34 ms/op on a loaded M5 Pro, about 6 of them the short brief. The gate (≤ 100 ms median) is checked over the socket.
+`BenchmarkInboxFeedBuild` runs over the gate fixture, `feedtest.SeedGate`: 2 000 outputs, 200 approvals, 500 open items and 30 folders, plus what the short brief reads (`feedtest.SeedBrief`): 2 000 events, 5 000 issues, 500 targets, 200 threads, 400 asks, and 100 000 closed messages, which no read may walk (`TestShortBrief_ReadsNoHistory` checks the plan of every query of the short brief). It measured about 26 ms/op on a loaded M5 Pro, about 2 of them the short brief. The gate (≤ 100 ms median) is checked over the socket.

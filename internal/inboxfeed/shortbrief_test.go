@@ -108,22 +108,24 @@ func TestShortBrief_SharedCases(t *testing.T) {
 // (foldedThreadMayBeLine) working while nothing else runs it.
 func TestFoldedThreads(t *testing.T) {
 	d := seeded(t, []string{
-		`INSERT INTO inbox_items (id, channel_id, message_ts, thread_ts, sender_user_id, trigger_type, rule_action) VALUES
-			(1, '1:C1', '10.0', '', '1:U2', 'mention', 'fold'), (2, '1:C1', '20.0', '19.0', '1:U2', 'thread_reply', 'fold'),
-			(3, '1:C1', '30.0', '', '1:U2', 'mention', '')`,
+		`INSERT INTO inbox_items (id, channel_id, message_ts, thread_ts, sender_user_id, trigger_type, rule_action, status) VALUES
+			(1, '1:C1', '10.0', '', '1:U2', 'mention', 'fold', 'pending'), (2, '1:C1', '20.0', '19.0', '1:U2', 'thread_reply', 'fold', 'pending'),
+			(3, '1:C1', '30.0', '', '1:U2', 'mention', '', 'pending'), (4, '1:C1', '40.0', '', '1:U2', 'mention', 'fold', 'resolved')`,
 		`INSERT INTO tracks (id, text, channel_ids, source_refs) VALUES
 			(1, 'The folded message', '["1:C1"]', '[{"ts":"9.0"},{"ts":"10.0"}]'),
 			(2, 'Its thread', '["1:C1"]', '[{"ts":"19.0"}]'),
 			(3, 'A message no rule folds', '["1:C1"]', '[{"ts":"30.0"}]'),
 			(4, 'The same ts in another channel', '["1:C2"]', '[{"ts":"10.0"}]'),
-			(5, 'Does not read', 'x', '[1')`,
+			(5, 'Does not read', 'x', '[1'),
+			(6, 'A folded message that is closed', '["1:C1"]', '[{"ts":"40.0"}]'),
+			(7, 'Folded, not asked for', '["1:C1"]', '[{"ts":"10.0"}]')`,
 	})
 	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	got, err := foldedThreads(context.Background(), tx)
+	got, err := foldedThreads(context.Background(), tx, []int64{1, 2, 3, 4, 5, 6})
 	if err != nil {
 		t.Fatal(err)
 	}

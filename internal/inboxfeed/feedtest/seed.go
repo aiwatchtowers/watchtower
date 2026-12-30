@@ -28,13 +28,17 @@ const (
 	Threads = 200
 	Benches = 20
 	Asks    = 400
+	// ClosedItems are old answered messages: they are never deleted, so an
+	// install gathers them for years.
+	ClosedItems = 100_000
 )
 
 // SeedBrief writes what today's short brief reads into d (after SeedGate),
 // in one transaction: an owner known on Slack, Google and Jira, today's
 // briefing, Events meetings over 200 days, Issues tickets (every fifth one
 // the owner's, half of them open), Targets personal targets, Threads active
-// threads and Asks asks (every fourth one open) over Benches workbenches.
+// threads and Asks asks (every fourth one open) over Benches workbenches. Beside
+// them ClosedItems answered messages, which no read of the feed may walk.
 func SeedBrief(d *db.DB, now time.Time) error {
 	tx, err := d.Begin()
 	if err != nil {
@@ -80,6 +84,9 @@ func seedBrief(tx *sql.Tx, now time.Time) error {
 		{rows + `INSERT INTO owner_asks (project_id, kind, title, status, answer)
 			SELECT i % ? + 1, 'question', 'Ask ' || i, CASE i % 4 WHEN 0 THEN 'open' ELSE 'answered' END,
 				CASE i % 4 WHEN 0 THEN '' ELSE '{}' END FROM n`, []any{Asks, Benches}},
+		{rows + `INSERT INTO inbox_items (channel_id, message_ts, sender_user_id, trigger_type, status, raw_text, created_at)
+			SELECT 'C' || (i % 50), 'old-' || i, 'U1', 'mention', 'resolved', hex(zeroblob(400)), ? FROM n`,
+			[]any{ClosedItems, now.AddDate(-1, 0, 0).Format(time.RFC3339)}},
 		{`INSERT INTO briefings (user_id, date, attention, your_day, created_at) VALUES ('1:U1', ?,
 			'[{"text":"Answer the review","source_type":"inbox","source_id":"1","priority":"high","reason":"They asked yesterday"},
 			  {"text":"An outage","source_type":"digest","source_id":"4","priority":"high","reason":"It is still open"}]',

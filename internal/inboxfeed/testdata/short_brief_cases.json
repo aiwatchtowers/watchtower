@@ -1623,7 +1623,7 @@
         "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, 'DEMO-3', '1.0', '1:U2', 'jira_assigned', 'Can you look?', '', 'resolved', '', NULL, '', '2026-12-07T10:00:00Z')",
         "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'Do three', '', '2026-12-01', '2026-12-31', 'todo', 'high', '2026-12-08', '', 'inbox', '1', NULL)",
         "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (2, 'Do four', '', '2026-12-01', '2026-12-31', 'todo', 'high', '2026-12-08', '', 'manual', '', NULL)",
-        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (2, 'DEMO-4', '2.0', '1:U2', 'jira_assigned', 'Can you look?', '', 'resolved', '', 2, '', '2026-12-07T10:00:00Z')"
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (2, 'DEMO-4', '2.0', '1:U2', 'jira_assigned', 'Can you look?', '', 'pending', '', 2, '', '2026-12-07T10:00:00Z')"
       ],
       "short": {
         "lines": [
