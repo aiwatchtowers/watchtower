@@ -528,6 +528,20 @@ final class HelpChatTests: XCTestCase {
 
     // MARK: - The panel
 
+    /// ⌘/ after a relaunch goes on with the last chat, and not with another one a database at the same path has under its id.
+    func testThePopupResumesOnlyTheVeryChatLastSeen() async throws {
+        let id = engine.addChat("Quarter plan")
+        let created = engine.now.timeIntervalSince1970
+        let last = LastChatNote(defaults: defaults, workspace: manager.dbPool.path)
+        for (noted, resumed) in [(created, id), (created - 60, nil)] {
+            last.seen(SavedChat(id: id, createdAt: noted), now: engine.now)
+            stop(app)
+            app = try await launch()
+            app.toggleHelpChat()
+            XCTAssertEqual(work.conversationID, resumed)
+        }
+    }
+
     func testOnePanelAtATime() async throws {
         await ask()
         XCTAssertNoThrow(try panel().inspect().find(text: "Help"))

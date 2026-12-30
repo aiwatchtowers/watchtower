@@ -358,6 +358,9 @@ final class ScreenHelpTests: XCTestCase {
         let stale = [(ChatViewModel.Role.work, 7), (.help, 8)].map {
             (key: ChatViewModel.savedKey("landingDraft.engine", role: $0.0, manager.dbPool), chat: SavedChat(id: $0.1, createdAt: 1))
         }
+        try await manager.dbPool.write { db in
+            for draft in stale { try TestDatabase.insertMainChat(db, id: draft.chat.id, createdAt: draft.chat.createdAt) }
+        }
         for draft in stale { defaults.set(draft.chat.defaultsValue, forKey: draft.key) }
         try await openWithoutATool()
         try card().find(button: "How do I split a target into steps?").tap()
