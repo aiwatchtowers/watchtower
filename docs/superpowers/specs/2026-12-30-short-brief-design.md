@@ -149,6 +149,14 @@ Go and the interface package read the same cases from `internal/inboxfeed/testda
 
 `INBOX-10` is used and not changed: a folded item does not wait and is not in the brief's list; its guards stay. No other contract is touched. P28 of the quiet start spec is covered by the table above.
 
+## What Home must keep
+
+Home's look does not change; three of its ways into the Inbox do. Later work on Home keeps them:
+
+- "Whole brief ›" (`HomeInboxDestination.brief`) and the "Day plan" link open the day's card with "What else happened" open, because the full brief and the plan are there. "Briefing" opens the card as it is.
+- A message or a reply opened from Home opens "N more threads" when its row is under that fold. Before, the pane said "This card is gone" about an open message. Test: `testHomeReplyOpensTheThreadFold`.
+- A message closed meanwhile says "This card is gone" under the list's name, not under the name of the card shown before.
+
 ## Not in this work
 
-A personal target screen on the phone, a change to the brief's prompt, and changes to Home.
+A personal target screen on the phone and a change to the brief's prompt.
