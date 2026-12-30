@@ -1,6 +1,6 @@
 # Day Plan
 
-The Day Plan turns your calendar, targets and briefing into a schedule for today: time blocks plus a short backlog for whatever fits if time allows. It is the top half of the **Your day** card in the [Inbox](inbox.md), above the briefing. It is for people whose day is more than a list of meetings.
+The Day Plan turns your calendar, targets and briefing into a schedule for today: time blocks plus a short backlog for whatever fits if time allows. It is on the **Morning brief** card in the [Inbox](inbox.md), under **What else happened**, above the full briefing. It is for people whose day is more than a list of meetings.
 
 ## Why use it
 

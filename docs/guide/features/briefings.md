@@ -1,10 +1,10 @@
 # Briefings
 
-A briefing is one morning read written for you: what needs your attention, what your day holds, what happened in your channels and how your people are doing. It is the lower half of the **Your day** card in the [Inbox](inbox.md), under today's plan. It rolls up the work the other pipelines have already done, so it is quick and cheap to produce.
+A briefing is one morning read written for you: what needs your attention, what your day holds, what happened in your channels and how your people are doing. It opens on the **Morning brief** card in the [Inbox](inbox.md) with at most three things that are yours; the rest and today's plan are one press away. It rolls up the work the other pipelines have already done, so it is quick and cheap to produce.
 
 ## Why use it
 
-You sit down at 09:00 with coffee. Instead of opening Slack, mail and Jira in turn, you open the Inbox and read today's **Your day** card: the two threads waiting on you, the tasks due today, yesterday's decision in a channel you don't follow, and a note that a colleague's activity dropped. Each line links to the digest, track, target or person it came from.
+You sit down at 09:00 with coffee. Instead of opening Slack, mail and Jira in turn, you open **Morning brief**: a colleague waits for your answer, a ticket is due tomorrow, and you run a meeting at 11:00. Each has one button. **What else happened** holds yesterday's decision in a channel you don't follow and the rest of the day.
 
 ## How it works
 
@@ -31,6 +31,20 @@ Your Jira and Linear issues feed these sections when that tracker is switched on
 
 Rules you teach through [Catch Up](catch-up.md) feedback are applied to the briefing too.
 
+### The short brief
+
+The card shows at most three lines, each with its reason and one button. They come from the brief and from what is due or waits for you now, so a line leaves when you finish the thing it names. A meeting you run is always the last line, until it starts.
+
+| Button | Opens |
+|---|---|
+| **Reply** | The message, with its reply field |
+| **Prepare** | The meeting's page with its preparation |
+| **Open** | The message or thread in the Inbox, the target in Targets, the ticket in your browser, or the workbench's board |
+
+With no lines it says "Nothing of yours is urgent today", or "Nothing is due today." and how many in your Inbox wait for you. It says neither when it cannot be sure, for example when Watchtower does not know who you are on a connected account.
+
+**What else happened** opens and closes the full brief and plan. It starts open when something important is only there.
+
 ### When a day card is read
 
 Opening a day card marks its briefing read, the same mark **I'm caught up** in [Catch Up](catch-up.md) sets. The Inbox's root keeps one **Morning brief** entry: today's, or else the newest day; past days sit behind **History** on its card (30 days, **Older…** for more). Today's unread briefing adds one to the root's unread number, never to the sidebar badge.
@@ -40,7 +54,7 @@ Opening a day card marks its briefing read, the same mark **I'm caught up** in [
 <!-- learn
 id: briefings-read
 title: Read your morning brief
-text: Open the Inbox at the start of the day: today's **Your day** card holds the brief, under today's plan.
+text: Open the Inbox at the start of the day: **Morning brief** shows at most three things that are yours, each with one button.
 area: planning
 level: basics
 kind: feature
@@ -71,7 +85,8 @@ action: nav:automations
 -->
 
 - In the Inbox, open the root's **Morning brief** entry for today, or **History** on its card for an earlier day. A briefing notification, Home's **Briefing** link and **Whole brief ›** on Home open it too.
-- Click an item to jump to its track, digest, target or person. Items that suggest new work show **Make a Task**, which creates the target and opens it. While the item's source is ticked in Settings → AI → **On This Mac Only**, the target names the sender and the channel but does not quote the message.
+- Press a line's button to act on it. Press **What else happened** for the full brief and the day's plan.
+- In the full brief, click an item to jump to its track, digest, target or person. Items that suggest new work show **Make a Task**, which creates the target and opens it. While the item's source is ticked in Settings → AI → **On This Mac Only**, the target names the sender and the channel but does not quote the message.
 - The card's header has **Discuss in Chat**.
 - Change the time with **Time** under **When** on the **Morning brief** card (Automations → **Built in**). To change what the briefing says, use **Edit in Chat** there; see [Built-in automations](automations-built-in.md).
 
