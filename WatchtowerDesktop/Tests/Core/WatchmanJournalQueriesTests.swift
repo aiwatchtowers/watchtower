@@ -204,11 +204,12 @@ final class WatchmanJournalQueriesTests: XCTestCase {
         let queue = try TestDatabase.create()
         try queue.write { db in
             let wb = try TestDatabase.insertWorkbench(db)
-            for (question, lease) in [
-                ("runs", "2026-11-16T01:50:00Z"), ("last second", "2026-11-16T01:45:00Z"),
-                ("expired", "2026-11-16T01:44:59Z"), ("no lease", nil)
+            for (question, state, lease) in [
+                ("runs", "deciding", "2026-11-16T01:50:00Z"), ("last second", "deciding", "2026-11-16T01:45:00Z"),
+                ("expired", "deciding", "2026-11-16T01:44:59Z"), ("no lease", "deciding", nil),
+                ("queued", "queued", "2026-11-16T01:50:00Z")
             ] {
-                let id = try item(db, workbench: wb, created: "2026-11-16T01:40:00Z", state: "deciding", outcome: "",
+                let id = try item(db, workbench: wb, created: "2026-11-16T01:40:00Z", state: state, outcome: "",
                                   question: question)
                 try db.execute(sql: "UPDATE watchman_items SET lease_until = ? WHERE id = ?", arguments: [lease, id])
             }
