@@ -3455,6 +3455,32 @@
       }
     },
     {
+      "name": "a thread of a removed Slack account is not told apart",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO slack_accounts (id, current_user_id, status) VALUES (3, '3:U3', 'removed')",
+        "INSERT INTO tracks (id, text, ball_on, updated_at, created_at, dismissed_at, linked_target_id) VALUES (1, 'Release date', '3:U3', '2026-12-07T10:00:00Z', '2026-12-07T10:00:00Z', '', NULL)"
+      ],
+      "short": {
+        "lines": [],
+        "sentence": "nothing_urgent"
+      },
+      "shown": {
+        "row": "Nothing urgent today",
+        "sentence": "Nothing of yours is urgent today",
+        "lines": []
+      }
+    },
+    {
       "name": "a switched-off or removed account that does not know the owner: the sentence stays",
       "now": "2026-12-08T07:00:00Z",
       "tz": "Europe/Berlin",
