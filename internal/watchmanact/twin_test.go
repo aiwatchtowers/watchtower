@@ -473,17 +473,13 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		// a hard limit's.
 		t.Run(c.name+"/no permission-evaluate opinion", func(t *testing.T) {
 			e := newTwinEnv(t)
-			branch := func(context.Context, string) string { return "feature/x" }
 			for command, armed := range map[string]string{"go test ./...": PermissionAllow, "git push origin main": PermissionDeny} {
 				e.arm()
-				q := PermissionQuestion{Tool: "Bash", Summary: command}
-				if got, _, err := EvaluatePermission(context.Background(), e.db, e.session, q, branch, nil, time.Now()); err != nil || got != armed {
-					t.Fatalf("%s, armed: %q, %v, want %q", command, got, err, armed)
-				}
+				e.wantOpinion(e.session, command, "armed", armed)
 				_, err := e.db.Exec(`DELETE FROM watchman_items`)
 				e.must(err)
 				c.unarm(e)
-				got, _, err := EvaluatePermission(context.Background(), e.db, e.session, q, branch, nil, time.Now())
+				got, err := e.hookOpinion(e.session, command)
 				var parked int
 				e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items`).Scan(&parked))
 				if err != nil || got != "" || parked != 0 {
@@ -529,11 +525,7 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 			}
 			e.wantUntouched(ask, item)
 			for _, command := range []string{"go test ./...", "git push origin main"} {
-				got, _, err := EvaluatePermission(context.Background(), e.db, sub, PermissionQuestion{Tool: "Bash", Summary: command},
-					func(context.Context, string) string { return "feature/x" }, nil, time.Now())
-				if err != nil || got != "" {
-					t.Fatalf("%s: %q, %v, want no opinion", command, got, err)
-				}
+				e.wantOpinion(sub, command, "a sub-session under no armed one", "")
 			}
 		})
 	}
@@ -551,26 +543,14 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		m.disarm() // the target's only armed session goes too: nothing covers the target
 		id := m.queueMerge(never, m.target, m.approvedRound(never, "h1"), "task/export", "h1")
 		m.twin.oweLeaves([]int64{m.target}, "/tmp/acme", "main", m.full(id))
-		m.twin.RelevancePass(context.Background())
-		m.twin.rel.mu.Lock()
-		owed := len(m.twin.rel.leaves)
-		m.twin.rel.mu.Unlock()
-		if m.calls != 0 || owed != 0 || m.gh.called("git fetch") != 0 {
-			t.Fatalf("acted for a never-armed session: %d calls, %d owed, %d fetches", m.calls, owed, m.gh.called("git fetch"))
-		}
+		m.wantOwedCheckDropped("never-armed", 0)
 	})
 	t.Run("disarmed/no owed merge-gate check", func(t *testing.T) {
 		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
 		m.run() // the gate waits and owes the leaf
 		fetches := m.gh.called("git fetch")
 		m.disarm() // Take back
-		m.twin.RelevancePass(context.Background())
-		m.twin.rel.mu.Lock()
-		owed := len(m.twin.rel.leaves)
-		m.twin.rel.mu.Unlock()
-		if m.calls != 0 || owed != 0 || m.gh.called("git fetch") != fetches {
-			t.Fatalf("acted for a taken-back session: %d calls, %d owed, fetches %d → %d", m.calls, owed, fetches, m.gh.called("git fetch"))
-		}
+		m.wantOwedCheckDropped("taken-back", fetches)
 	})
 	// Armed, but the owner merges on this project (auto_merge off, or umbrella
 	// for a merge into main): no merge is called, however often the item runs.
@@ -690,6 +670,36 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 	e.stallTwin().CheckStalls(context.Background())
 	if n := e.port.delivered(); n != 1 {
 		t.Fatalf("armed stopped session: %d pings, want 1", n)
+	}
+}
+
+// hookOpinion is the permission-evaluate hook's answer to a Bash command of
+// session, on a feature branch.
+func (e *twinEnv) hookOpinion(session int64, command string) (string, error) {
+	got, _, err := EvaluatePermission(context.Background(), e.db, session, PermissionQuestion{Tool: "Bash", Summary: command},
+		func(context.Context, string) string { return "feature/x" }, nil, time.Now())
+	return got, err
+}
+
+// wantOpinion: the hook answers want ("" is no opinion); who names the
+// session in the failure.
+func (e *twinEnv) wantOpinion(session int64, command, who, want string) {
+	e.t.Helper()
+	if got, err := e.hookOpinion(session, command); err != nil || got != want {
+		e.t.Fatalf("%s, %s: %q, %v, want %q", command, who, got, err, want)
+	}
+}
+
+// wantOwedCheckDropped runs the relevance pass: it calls no model, keeps no
+// owed leaf and fetches nothing past the fetches made before it.
+func (m *relevantMerge) wantOwedCheckDropped(who string, fetches int) {
+	m.t.Helper()
+	m.twin.RelevancePass(context.Background())
+	m.twin.rel.mu.Lock()
+	owed := len(m.twin.rel.leaves)
+	m.twin.rel.mu.Unlock()
+	if m.calls != 0 || owed != 0 || m.gh.called("git fetch") != fetches {
+		m.t.Fatalf("acted for a %s session: %d calls, %d owed, fetches %d → %d", who, m.calls, owed, fetches, m.gh.called("git fetch"))
 	}
 }
 

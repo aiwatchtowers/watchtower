@@ -155,25 +155,43 @@ func TestWakeStopGraceOutlastsTheUndoWindow(t *testing.T) {
 
 // #2965 final review: admit reads liveness under the session's reopen
 // lock: a session of the same armed Watchman subtree that started since
-// the tick's list holds the subtree, so the wake is skipped (no row).
+// the tick's list takes its place, so at parallel_sessions 1 the wake is
+// skipped (no row). At 2 one such start leaves a place, two leave none.
 func TestWake_AdmitSeesASubtreeSessionStartedMeanwhile(t *testing.T) {
-	w := newWorld(t)
-	root := w.target(t, 0)
-	leafA, leafB := w.target(t, root), w.target(t, root)
-	_, err := w.d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, ?, 'cli')`,
-		root, w.now.Format(time.RFC3339))
-	require.NoError(t, err)
-	from := w.session(t, "Lead", "waiting", 0)
-	a, b := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
-	w.bind(t, a, leafA)
-	w.bind(t, b, leafB)
-	w.port.atLock = func() { w.port.setRun(b, w.now, true) } // Watchman started B meanwhile
-	id := w.queue(t, sessionmsg.KindMessage, from, a, "one")
+	for _, tc := range []struct {
+		name, limit string
+		started     int // of B and C, by Watchman meanwhile
+		wakes       bool
+	}{
+		{"limit 1, one started", "1", 1, false},
+		{"limit 2, one started", "2", 1, true},
+		{"limit 2, two started", "2", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			ids, msgs := w.armedSubtree(t, tc.limit, "A")
+			a := ids[0]
+			var root int64
+			require.NoError(t, w.d.QueryRow(`SELECT ref_id FROM watchman_arming WHERE scope = 'target'`).Scan(&root))
+			b, c := w.session(t, "B", "waiting", 0), w.session(t, "C", "waiting", 0)
+			w.bind(t, b, w.target(t, root))
+			w.bind(t, c, w.target(t, root))
+			w.port.atLock = func() {
+				for _, id := range []int64{b, c}[:tc.started] {
+					w.port.setRun(id, w.now, true)
+				}
+			}
 
-	w.del.Tick(t.Context())
-	assert.Empty(t, w.port.resumes())
-	assert.Empty(t, w.wakeStates(t, a), "no wake row")
-	assert.Equal(t, "queued", w.row(t, id).state)
+			w.del.Tick(t.Context())
+			if tc.wakes {
+				assert.Equal(t, []int64{a}, w.port.resumes(), "a place is left")
+				return
+			}
+			assert.Empty(t, w.port.resumes())
+			assert.Empty(t, w.wakeStates(t, a), "no wake row")
+			assert.Equal(t, "queued", w.row(t, msgs[0]).state)
+		})
+	}
 }
 
 // #2965 final review: the wake switch turned off after the admission

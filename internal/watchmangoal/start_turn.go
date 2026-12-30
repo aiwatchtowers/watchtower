@@ -125,55 +125,51 @@ func startTurn(ctx context.Context, d *db.DB, goal int64, logf func(string, ...a
 // Callers: the check-in that ends the start turn, and every later slot before
 // its digest is compared, so a quiet slot moves it too and one whose process
 // died picks it up (cmd). Each move is a compare-and-set on the state it
-// leaves, in one transaction with the line, and committed before the send: of
-// two callers one moves it, and only that one sends. A death between the
-// commit and the send loses the reminder and never repeats it; the next slot
-// still writes the line. A goal taken back or reached stays where it is.
+// leaves, in one transaction with what it writes, the line or the reminders:
+// of two callers one moves it, and the other finds the reminders on their way
+// and waits for them. A failure or a death before the commit leaves the state
+// and queues nothing, so the next slot does the whole move; after it the
+// deliverer has the reminders. A goal taken back or reached stays where it is.
 func NoTasksStep(ctx context.Context, d *db.DB, targetID int64, now time.Time) error {
 	state, err := d.WatchmanStartTasksState(ctx, targetID)
 	if err != nil || state == db.WatchmanStartTasksClosed {
 		return err
 	}
-	remind, err := moveNoTasks(ctx, d, targetID, now)
-	if err != nil {
+	if err := moveNoTasks(ctx, d, targetID, now); err != nil {
 		return err
 	}
-	var failed []error
-	for _, s := range remind {
-		// Queued whether the session runs or not: a stopped one's line fails,
-		// wakes nothing, and the goal chat says so.
-		if _, _, err := sessionmsg.SendFromOwnerChat(ctx, d, func(context.Context, int64) (bool, error) { return true, nil },
-			s.WorkbenchID, s.ID, noTasksReminder(targetID), sessionmsg.Goal{TargetID: targetID, Armed: true}); err != nil {
-			failed = append(failed, fmt.Errorf("reminding session %d: %w", s.ID, err))
-		}
-	}
-	return errors.Join(failed...)
+	noTasksMoved()
+	return nil
 }
 
-// moveNoTasks is NoTasksStep's transaction: the sessions to remind, when it
-// was the one that moved the goal to reminded.
-func moveNoTasks(ctx context.Context, d *db.DB, targetID int64, now time.Time) (remind []db.WatchmanGoalSession, err error) {
+// noTasksMoved runs when NoTasksStep's transaction has ended (a test seam for a
+// second caller that arrives right then).
+var noTasksMoved = func() {}
+
+// moveNoTasks is NoTasksStep's transaction.
+func moveNoTasks(ctx context.Context, d *db.DB, targetID int64, now time.Time) error {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("checking the tasks under goal %d: %w", targetID, err)
+		return fmt.Errorf("checking the tasks under goal %d: %w", targetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	armed, _, err := db.WatchmanFeedStillValidTx(ctx, tx, targetID, 0)
 	if err != nil || !armed {
-		return nil, err
+		return err
 	}
 	s, err := db.WatchmanStartTasksTx(ctx, tx, targetID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	to, line := db.WatchmanStartTasksClosed, false
+	var remind []db.WatchmanGoalSession
 	switch {
 	case s.State == db.WatchmanStartTasksClosed:
-		return nil, nil
+		return nil
 	case s.Open, s.HasTask && s.State == db.WatchmanStartTasksReminded: // named, open or done: nothing to wait for
 	case s.State == db.WatchmanStartTasksOpen:
 		if remind, err = db.WatchmanInterviewSessions(ctx, tx, targetID, maxInterviewed); err != nil {
-			return nil, err
+			return err
 		}
 		if len(remind) > 0 {
 			to = db.WatchmanStartTasksReminded
@@ -182,27 +178,33 @@ func moveNoTasks(ctx context.Context, d *db.DB, targetID int64, now time.Time) (
 	default:
 		waiting, err := db.WatchmanLineUnansweredTx(ctx, tx, targetID, noTasksReminder(targetID), now.Add(-reminderWait))
 		if err != nil || waiting {
-			return nil, err
+			return err
 		}
 		line = true
 	}
 	moved, err := db.MoveWatchmanStartTasksTx(ctx, tx, targetID, s.State, to)
 	if err != nil || !moved {
-		return nil, err
+		return err
+	}
+	for _, r := range remind {
+		if err := sessionmsg.QueueFromOwnerChatTx(ctx, tx, r.WorkbenchID, r.ID, noTasksReminder(targetID),
+			sessionmsg.Goal{TargetID: targetID, Armed: true}); err != nil {
+			return fmt.Errorf("reminding session %d: %w", r.ID, err)
+		}
 	}
 	if line && !s.HasTask { // tasks that are all done were named: no line
 		conv, err := ConversationFor(tx, targetID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if _, err := db.InsertWatchmanChatNoteTx(tx, conv, noTasksText, noTasksKey); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("checking the tasks under goal %d: %w", targetID, err)
+		return fmt.Errorf("checking the tasks under goal %d: %w", targetID, err)
 	}
-	return remind, nil
+	return nil
 }
 
 // EndStartTurn ends the start turn of claim c's goal once its reply landed.
