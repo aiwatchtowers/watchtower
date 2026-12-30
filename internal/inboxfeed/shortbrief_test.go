@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"watchtower/internal/tower/api"
 )
@@ -131,5 +132,34 @@ func TestFoldedThreads(t *testing.T) {
 	}
 	if len(got) != 2 || !got[1] || !got[2] {
 		t.Errorf("folded threads %v, want 1 and 2", got)
+	}
+}
+
+// TestClipShortBrief: every text is cut to the limit; a link is kept whole or
+// dropped with its button, since half of one opens nothing.
+func TestClipShortBrief(t *testing.T) {
+	long := strings.Repeat("я", 100)
+	in := &api.ShortBrief{Waiting: 2, Lines: []api.BriefLine{
+		{Title: long, Reason: long, Detail: long, Action: api.BriefOpen, Link: "https://acme.example.com/" + strings.Repeat("x", 100)},
+		{Title: "Short", Action: api.BriefOpen, Link: "https://acme.example.com/1"},
+	}}
+	out := ClipShortBrief(in, 50)
+	first := out.Lines[0]
+	for _, text := range []string{first.Title, first.Reason, first.Detail} {
+		if len(text) > 50 || !strings.HasSuffix(text, "…") || !utf8.ValidString(text) {
+			t.Errorf("clipped to %q", text)
+		}
+	}
+	if first.Link != "" || first.Action != "" {
+		t.Errorf("a cut link stays: %q, %q", first.Link, first.Action)
+	}
+	if out.Lines[1] != in.Lines[1] || out.Waiting != 2 {
+		t.Errorf("changed %+v", out)
+	}
+	if in.Lines[0].Title != long {
+		t.Error("the input was changed")
+	}
+	if ClipShortBrief(nil, 50) != nil {
+		t.Error("nil is not nil")
 	}
 }

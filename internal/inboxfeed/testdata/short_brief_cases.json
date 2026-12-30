@@ -2696,6 +2696,90 @@
       }
     },
     {
+      "name": "a card in a hidden folder waits, and no message does",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO tracks (id, text, ball_on, updated_at, created_at, dismissed_at, linked_target_id) VALUES (1, 'Theirs', '1:U2', '2026-12-07T10:00:00Z', '2026-12-07T10:00:00Z', '', NULL)",
+        "INSERT INTO inbox_folders (id, kind, parent_id, slug, title, position, hidden) VALUES (50, 'owner', (SELECT id FROM inbox_folders WHERE kind = 'root'), 'side', 'Side', 9, 1)",
+        "INSERT INTO automations (id, slug, scope, path, name, enabled) VALUES (2, 'other', 'personal', '/recipes/other.md', 'Other', 1)",
+        "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (2, 2, 'manual', 'succeeded')",
+        "INSERT INTO automation_outputs (automation_id, run_id, kind, title, body, created_at, blocks_json, output_key, written_at, changed_at, folder_id) VALUES (2, 2, 'inbox', 'Mine', '', '2026-12-08T06:00:00Z', '{\"v\": 1, \"blocks\": [{\"type\": \"list\", \"rows\": [{\"title\": \"Row\", \"ref\": {\"kind\": \"track\", \"id\": 1}}]}]}', 'k', '2026-12-08T06:00:00Z', '2026-12-08T06:00:00Z', 50)"
+      ],
+      "short": {
+        "lines": [],
+        "sentence": "nothing_due"
+      },
+      "shown": {
+        "row": "Nothing due today",
+        "sentence": "Nothing is due today.",
+        "lines": []
+      }
+    },
+    {
+      "name": "an approval waits in a hidden Needs approval",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO agent_actions (id, tool, args_json, reason, status, created_at) VALUES (1, 'create_target', '{\"text\":\"Follow up\"}', 'Follow up', 'pending', '2026-12-08T06:00:00Z')",
+        "UPDATE inbox_folders SET hidden = 1 WHERE kind = 'approvals'"
+      ],
+      "short": {
+        "lines": [],
+        "sentence": "nothing_due"
+      },
+      "shown": {
+        "row": "Nothing due today",
+        "sentence": "Nothing is due today.",
+        "lines": []
+      }
+    },
+    {
+      "name": "a message that a Needs approval card lists is still counted",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, '1:C1', '1.0', '1:U2', 'mention', 'Can you look?', 'https://acme.example.com/p1', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (2, '1:C1', '2.0', '1:U2', 'mention', 'Can you look?', 'https://acme.example.com/p1', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')",
+        "INSERT INTO automations (id, slug, scope, path, name, enabled) VALUES (2, 'other', 'personal', '/recipes/other.md', 'Other', 1)",
+        "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (2, 2, 'manual', 'succeeded')",
+        "INSERT INTO automation_outputs (automation_id, run_id, kind, title, body, created_at, blocks_json, output_key, written_at, changed_at, folder_id) VALUES (2, 2, 'inbox', 'Mine', '', '2026-12-08T06:00:00Z', '{\"v\": 1, \"blocks\": [{\"type\": \"list\", \"rows\": [{\"title\": \"Row\", \"ref\": {\"kind\": \"inbox_item\", \"id\": 1}}]}]}', 'k', '2026-12-08T06:00:00Z', '2026-12-08T06:00:00Z', (SELECT id FROM inbox_folders WHERE kind = 'approvals'))"
+      ],
+      "short": {
+        "lines": [],
+        "sentence": "nothing_due",
+        "waiting": 2
+      },
+      "shown": {
+        "row": "Nothing due today",
+        "sentence": "Nothing is due today. 2 in your Inbox wait for you.",
+        "lines": []
+      }
+    },
+    {
       "name": "only folded messages: nothing waits",
       "now": "2026-12-08T07:00:00Z",
       "tz": "Europe/Berlin",
@@ -3395,6 +3479,308 @@
         "row": "Nothing urgent today",
         "sentence": "Nothing of yours is urgent today",
         "lines": []
+      }
+    },
+    {
+      "name": "a switched-off Jira account with the same owner: its tickets are no lines",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Finish DEMO-1\", \"source_type\": \"jira\", \"source_id\": \"DEMO-1\", \"priority\": \"medium\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_accounts (id, site_url, owner_account_id, enabled) VALUES (2, 'https://old.example.com', 'j-owner', 0)",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (2, 'DEMO-1', 'DEMO', 'One', 'Open', 'todo', 'j-owner', '2026-12-08', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (1, 'DEMO-2', 'DEMO', 'Two', 'Open', 'todo', 'j-owner', '2026-12-08', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "DEMO-2: Two",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "issue",
+            "ref_id": "DEMO-2",
+            "link": "https://acme.example.com/browse/DEMO-2",
+            "due": "2026-12-08"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "DEMO-2: Two",
+            "reason": "Due today",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
+      "name": "due this evening far west of UTC",
+      "now": "2026-12-08T18:00:00Z",
+      "tz": "America/Los_Angeles",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'Late call', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-09T03:00', '', 'manual', '', NULL)"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Late call",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "1",
+            "detail": "Late call",
+            "due": "2026-12-08"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "Late call",
+            "reason": "Due today",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
+      "name": "snoozed until later today",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'T1', '', '2026-12-01', '2026-12-31', 'snoozed', 'medium', '2026-12-08', '2026-12-08T09:00', 'manual', '', NULL)"
+      ],
+      "short": {
+        "lines": [],
+        "sentence": "nothing_urgent"
+      },
+      "shown": {
+        "row": "Nothing urgent today",
+        "sentence": "Nothing of yours is urgent today",
+        "lines": []
+      }
+    },
+    {
+      "name": "one due date: the higher priority first",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'Low', '', '2026-12-01', '2026-12-31', 'todo', 'low', '2026-12-08', '', 'manual', '', NULL)",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (2, 'High', '', '2026-12-01', '2026-12-31', 'todo', 'high', '2026-12-08', '', 'manual', '', NULL)",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (3, 'Medium', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-08', '', 'manual', '', NULL)"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "High",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "2",
+            "detail": "High",
+            "due": "2026-12-08"
+          },
+          {
+            "title": "Medium",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "3",
+            "detail": "Medium",
+            "due": "2026-12-08"
+          },
+          {
+            "title": "Low",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "1",
+            "detail": "Low",
+            "due": "2026-12-08"
+          }
+        ]
+      },
+      "shown": {
+        "row": "3 things for today",
+        "lines": [
+          {
+            "title": "High",
+            "reason": "Due today",
+            "button": "Open"
+          },
+          {
+            "title": "Medium",
+            "reason": "Due today",
+            "button": "Open"
+          },
+          {
+            "title": "Low",
+            "reason": "Due today",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a meeting with nobody but a room",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO calendar_events (id, calendar_id, title, start_time, end_time, organizer_email, attendees, event_status, is_all_day, ical_uid, conference_url) VALUES ('e1', 'c1', 'Release planning', '2026-12-08T10:00:00Z', '2026-12-08T11:00:00Z', 'owner@example.com', '[{\"email\":\"owner@example.com\"},{\"email\":\"room1@resource.calendar.google.com\",\"note\":\"leak-check:allow\"}]', 'confirmed', 0, '', '')"
+      ],
+      "short": {
+        "lines": [],
+        "sentence": "nothing_urgent"
+      },
+      "shown": {
+        "row": "Nothing urgent today",
+        "sentence": "Nothing of yours is urgent today",
+        "lines": []
+      }
+    },
+    {
+      "name": "a meeting organised from the owner's mailbox",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO email_accounts (id, provider, email_address) VALUES (1, 'imap', 'Me@example.org')",
+        "INSERT INTO calendar_events (id, calendar_id, title, start_time, end_time, organizer_email, attendees, event_status, is_all_day, ical_uid, conference_url) VALUES ('e1', 'c1', 'Release planning', '2026-12-08T10:00:00Z', '2026-12-08T11:00:00Z', 'me@example.org', '[{\"email\":\"owner@example.com\"},{\"email\":\"a@example.com\"}]', 'confirmed', 0, '', '')"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Prepare for \"Release planning\"",
+            "reason": "You run it",
+            "action": "prepare",
+            "ref_kind": "event",
+            "ref_id": "e1",
+            "start": "2026-12-08T10:00:00Z"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "Prepare for \"Release planning\"",
+            "reason": "You run it, starts at 11:00",
+            "button": "Prepare"
+          }
+        ]
+      }
+    },
+    {
+      "name": "the address of a purged Google account is not the owner's",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO google_accounts (id, email, status) VALUES (2, 'old@example.com', 'purged')",
+        "INSERT INTO calendar_events (id, calendar_id, title, start_time, end_time, organizer_email, attendees, event_status, is_all_day, ical_uid, conference_url) VALUES ('e1', 'c1', 'Release planning', '2026-12-08T10:00:00Z', '2026-12-08T11:00:00Z', 'old@example.com', '[{\"email\":\"owner@example.com\"},{\"email\":\"a@example.com\"}]', 'confirmed', 0, '', '')"
+      ],
+      "short": {
+        "lines": [],
+        "sentence": "nothing_urgent"
+      },
+      "shown": {
+        "row": "Nothing urgent today",
+        "sentence": "Nothing of yours is urgent today",
+        "lines": []
+      }
+    },
+    {
+      "name": "a meeting stored with another zone's hour",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO calendar_events (id, calendar_id, title, start_time, end_time, organizer_email, attendees, event_status, is_all_day, ical_uid, conference_url) VALUES ('e1', 'c1', 'Release planning', '2026-12-08T02:00:00-08:00', '2026-12-08T02:00:00-08:00', 'owner@example.com', '[{\"email\":\"owner@example.com\"},{\"email\":\"a@example.com\"}]', 'confirmed', 0, '', '')"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Prepare for \"Release planning\"",
+            "reason": "You run it",
+            "action": "prepare",
+            "ref_kind": "event",
+            "ref_id": "e1",
+            "start": "2026-12-08T10:00:00Z"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "Prepare for \"Release planning\"",
+            "reason": "You run it, starts at 11:00",
+            "button": "Prepare"
+          }
+        ]
       }
     },
     {
