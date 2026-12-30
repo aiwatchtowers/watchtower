@@ -195,7 +195,11 @@ func (j *job) stopForOwner(ctx context.Context, p mergePlace, pr *PRInfo) {
 func (j *job) tellOwnerMerges(ctx context.Context, session int64, p mergePlace) bool {
 	// "Watchman: " as in fixLine: never read as the owner's words.
 	where := "on this project"
-	if r, err := j.t.d.DB.WatchmanMergeRuleFor(ctx, j.it.WorkbenchID, j.it.SessionID, j.it.TargetID); err == nil && r.ByGoal() {
+	switch r, err := j.t.d.DB.WatchmanMergeRuleFor(ctx, j.it.WorkbenchID, j.it.SessionID, j.it.TargetID); {
+	case err != nil:
+	case r.Above:
+		where = "by the rule of a goal above this one"
+	case r.ByGoal():
 		where = "for this goal"
 	}
 	line := fmt.Sprintf("Watchman: Merging into %s is the owner's %s: do not merge it; the owner will.", p.umbrella, where)
@@ -339,7 +343,7 @@ var beforeMergeCall = func() {}
 // (leftToOwner). The branch is the one a review of the session would read now
 // (tools.ResolveReviewSource), since the gate merges a reviewed branch; while
 // that is no work branch (the default branch, a detached HEAD) it is the one
-// the session's target records. There is no gh call on a decision: the default
+// the work's target (workTarget) records. There is no gh call on a decision: the default
 // branch is the one origin/HEAD names locally, and without it the base is not
 // known and the owner merges.
 func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, error) {
@@ -347,7 +351,7 @@ func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, erro
 	if err != nil || mode != "umbrella" {
 		return mode == "all", err
 	}
-	start, err := d.SessionTicket(it.SessionID)
+	start, err := workTarget(d, it.SessionID, it.TargetID)
 	if err != nil || start == 0 {
 		return false, err
 	}

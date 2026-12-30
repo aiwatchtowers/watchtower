@@ -53,6 +53,9 @@ type WatchmanMergeRule struct {
 	Cap string
 	// Mode is what is in force: the narrower of the two; off after an error.
 	Mode string
+	// Above: only the cap of a goal above the work's own one (the nearest goal
+	// over it) sets Mode; with ByGoal it says whose rule a text names.
+	Above bool
 }
 
 // ByGoal reports whether a goal's rule, not the project's, sets Mode.
@@ -117,6 +120,7 @@ func WatchmanMergeRuleOn(ctx context.Context, q Querier, workbenchID, sessionID,
 	}
 	r := WatchmanMergeRule{Project: s.Values["auto_merge"].Value}
 	r.Mode = r.Project
+	own, ownRead := r.Project, false // who merges by the project and the work's own goal alone
 	for _, target := range targets {
 		if target == 0 {
 			continue
@@ -126,28 +130,40 @@ func WatchmanMergeRuleOn(ctx context.Context, q Querier, workbenchID, sessionID,
 			return off, err
 		}
 		for _, c := range caps {
+			nearest := !ownRead
+			ownRead = true
+			if c == "" {
+				continue
+			}
 			if r.Cap == "" {
 				r.Cap = c
 			}
 			r.Cap = narrowerMerge(r.Cap, c)
 			r.Mode = narrowerMerge(r.Mode, c)
+			if nearest {
+				own = r.Mode
+			}
 		}
 	}
+	r.Above = r.Mode != own
 	return r, nil
 }
 
-// capsOver is the merge_cap of every goal at or above target that has one. A
-// walk cut at watchmanUpLimit adds off: a goal it did not reach may narrow the
-// rule. A parent loop is no cut, its next target was read.
+// capsOver is the merge_cap of every goal at or above target, the nearest goal
+// first, "" for one that has none. A walk cut at watchmanUpLimit adds off as
+// the last: a goal it did not reach may narrow the rule. A parent loop is no
+// cut, its next target was read.
 func capsOver(ctx context.Context, q Querier, target int64) ([]string, error) {
 	fail := func(err error) error {
 		return fmt.Errorf("reading the merge rules of the goals over target %d: %w", target, err)
 	}
 	rows, err := q.QueryContext(ctx, watchmanUpCTE+`
-		SELECT merge_cap FROM watchman_goals WHERE target_id IN (SELECT id FROM up) AND merge_cap != ''
-		UNION
-		SELECT 'off' FROM up JOIN targets t ON t.id = up.id
-		WHERE up.depth = `+watchmanUpLimit+` AND t.parent_id IS NOT NULL AND t.parent_id NOT IN (SELECT id FROM up)`, target)
+		SELECT merge_cap FROM (
+			SELECT g.merge_cap, MIN(up.depth) AS depth FROM up JOIN watchman_goals g ON g.target_id = up.id GROUP BY g.target_id
+			UNION ALL
+			SELECT 'off', up.depth + 1 FROM up JOIN targets t ON t.id = up.id
+			WHERE up.depth = `+watchmanUpLimit+` AND t.parent_id IS NOT NULL AND t.parent_id NOT IN (SELECT id FROM up)
+		) ORDER BY depth`, target)
 	if err != nil {
 		return nil, fail(err)
 	}
@@ -182,8 +198,8 @@ func markCapChangedOn(ctx context.Context, tx *sql.Tx, targetID int64) error {
 	return nil
 }
 
-// coveringTargets is the target of sessionID and of each session above it, up
-// to and with the one it is covered through; a session covered by none goes to
+// coveringTargets is the target of sessionID and of each session above it, the
+// nearest first, up to and with the one it is covered through; a session covered by none goes to
 // the top. A session being deleted ends the walk, as it ends the cover.
 func coveringTargets(ctx context.Context, q Querier, sessionID int64) ([]int64, error) {
 	ids, err := readSessionIDs(ctx, q, armedTargetsCTE(watchmanArmingTable)+`, `+coveredCTE(watchmanArmingTable)+`,
@@ -193,7 +209,7 @@ func coveringTargets(ctx context.Context, q Querier, sessionID int64) ([]int64, 
 			SELECT p.id, p.parent_session_id, p.project_id, p.target_id, above.depth + 1
 			FROM above JOIN terminal_sessions p ON p.id = above.parent AND p.project_id = above.project_id
 			WHERE above.depth < 64 AND p.`+NotDeletingSQL+` AND above.id NOT IN (SELECT id FROM own)
-		) SELECT DISTINCT target FROM above WHERE target IS NOT NULL`, sessionID)
+		) SELECT target FROM above WHERE target IS NOT NULL GROUP BY target ORDER BY MIN(depth)`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("reading the targets over session %d: %w", sessionID, err)
 	}
