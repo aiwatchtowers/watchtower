@@ -20,18 +20,18 @@ Not a cause: the publisher's debounce (150 ms trailing, `internal/hub/slices/pub
 ## Goals
 
 - G1. The phone shows a fresh tail the moment its record arrives.
-- G2. The earlier history of the kept copy and the reader's place survive until the full chat arrives.
-- G3. A warm hub read costs the appended bytes, not the file.
-- G4. A newly requested feed waits for at most the one read in flight.
+- G2. The earlier history of the kept copy and the reader's place survive until the full chat arrives, when the tail overlaps the kept copy. When it does not (the agent wrote more than a tail since the copy was kept), the fresh end wins: the history comes back with the full chat (owner decision 5).
+- G3. A hub read of a feed opened before in this hub run costs the appended bytes, not the file, however long ago it was opened (H1 with H4).
+- G4. A newly requested feed is read next: it waits for the one read in flight, not for the pass. This is "next", not "at once": the brief's "out of the queue" is narrowed to it (owner decision 6).
 - G5. On the relay route the phone reads the answer itself, without waiting for the socket.
 
 ## Non-goals
 
-- **No preload of feeds.** A hub that parses feeds nobody opened loads the Mac for a guess, and publishing them would break mobile-companion I-4 ("only while the phone has that Chat open"). G3 with the retention below covers repeat opens.
-- **No tail parse on a cold cache.** The first read of a feed after a hub start (or after its cache entry was dropped) still parses the whole feed and cuts the tail from it, as today. A tail parsed from the end of the file would not know the exact `entries_more`, would need a second parser entry with its own state rules, and is paid once per feed per hub run. This is my call, not the owner's; see Decisions.
+- **No preload of feeds nobody opened.** A hub that parses feeds on a guess loads the Mac, and publishing them would break mobile-companion I-4 ("only while the phone has that Chat open"). What is kept warm is only what the owner opened (H4), and nothing of it is published.
+- **No tail parse on a cold cache.** The first read of a feed in a hub run (after a hub start, or after the feed fell out of the cache's bound) still parses the whole feed and cuts the tail from it, as today. So the first open of each session after a hub restart is as slow on the hub as it is now; every later one is warm, after any pause (H4). A tail parsed from the end of the file would not know the exact `entries_more`, would need a second parser entry with its own state rules, and is paid once per feed per hub run. This is my call (owner decision 4).
 - No change to the wire payload, the caps (300 entries, 4000 chars, 600 000 bytes), the 5-minute watch, the debounce, or the feed's look. No mockup: the screen uses the rows it has today.
 - No change to the `applyBuffered` gate (`fetchesAwaitingRemote`), the outbox, the wake, or CloudKit.
-- No measurement work: package D.
+- No measurement work and no new timing field: package D.
 
 ## Anti-goals
 
@@ -86,11 +86,11 @@ A read:
 | A conversation removed or reordered | read whole |
 | Read fails or `ctx` ends midway | the entry is left as it was before the read (state is replaced only after a full success); the error goes to the runner as today |
 | Session deleted (`db.ErrTerminalSessionNotFound`) | the entry is dropped |
-| Session closed | no special path: its file stops growing; the entry ages out |
+| Session closed | no special path: its file stops growing; a keep-warm read is then one `stat` per file; the entry leaves by the bound |
 | Hub restart | memory only; the first read is whole |
 | Unlink (`dropAll`) | every entry dropped (`FeedCache.DropAll`), beside `sessionfeed.DropAll` |
 
-**Retention and memory.** An entry not read for 30 minutes is dropped at the next read of any feed (clock injected). The sum of the entries' text bytes is capped at 64 MiB; past it the least recently read entries go first, and a feed larger than the cap alone is not kept. The watch's end (`Drop`) does not drop the entry: that is what makes the next open warm.
+**Retention and memory.** There is no idle timer: a feed opened once stays until the bound pushes it out. The bound is the 8 most recently opened sessions and 64 MiB of entry text in all; past either, the least recently opened goes first, and a feed larger than the byte cap alone is not kept. "Opened" is a read for a watch, not a keep-warm read (H4). The watch's end (`Drop`) does not drop the entry: that is what makes the next open warm.
 
 **Writers and races.** One writer per entry: `FeedCache.Read`, under the cache's mutex for the state swap. Two reads of one session can overlap (a read past its 30 s timeout may still run when the next pass starts): each session entry has its own lock held for the whole read, so the second waits, bounded by its `ctx`; a waiter whose `ctx` ends returns the error and changes nothing.
 
@@ -102,9 +102,19 @@ Nothing is written to disk or the database (FEED-01 keeps "built on demand"; its
 - After each read the pass asks for watches opened since it began that have no payload and are not in its list, and reads them next.
 - Still one read at a time, the same generation guard, `store` remains the only arbiter.
 
-A new request therefore waits for at most the read in flight. With H1 a warm read is short; a cold one is bounded by `ChatTiming.Timeout`.
+A new request therefore waits for the read in flight and no more. That read is short when warm. It is long only when it is itself a cold read of another feed (the first open of that session in this hub run, at worst `ChatTiming.Timeout`): two first-opens of large sessions within seconds of each other, which the design accepts. No number is promised for it; the parent's measurement shows whether it matters.
 
-**Failure.** The hub stops mid-pass: nothing stored for the cut read, as today. A drop mid-pass (`generation`): the pass stops before the next read, late joiners included (T3).
+**Failure.** The hub stops mid-pass (`ctx` ends): nothing is stored for the cut read and no late joiner is read (T4). A drop mid-pass (`generation`): the pass stops before the next read, late joiners included (T4).
+
+### H4. Opened feeds are kept warm
+
+While the cache holds entries, the hub reads each on once a minute (`FeedCache.KeepWarm`, driven by the session-chat loop's own timer, clock injected). Nothing is published and no watch is opened: only the cache moves. A file that did not grow costs one `stat`; one that grew costs its appended bytes. At most 8 sessions (the cache's bound), one after the other, never beside a pass's read of the same session (the per-session lock).
+
+This is the "preload only if simple" of the brief, cut down to what the owner already opened: an open after hours of agent work then reads at most a minute of new bytes.
+
+**Failure.** A keep-warm read fails: the entry stays as it was (H1's rule) and the next minute tries again; nothing is logged per failure beyond the existing read-error line. The hub restarts: the cache is empty and nothing is kept warm until a feed is opened. The loop stops with the source.
+
+**Writers.** `KeepWarm` and `Read` are the same writer path under the same per-session lock; whichever runs second reads on from the first one's cursor.
 
 ### H3. Hooks for package D (agreed with session #653)
 
@@ -113,7 +123,7 @@ A new request therefore waits for at most the read in flight. With H1 a warm rea
 
 ### P1. The phone shows the tail at once (`SessionChatViewModel.show`)
 
-`holdsKept` and the kept-copy expiry timer go. A record is shown as soon as it arrives.
+`holdsKept` goes. A record is shown as soon as it arrives. The kept copy's age timer (`scheduleKeptExpiry`, the recheck at `KeptChats.maxAge`) stays as it is for a kept copy on screen (`testAKeptCopyOnScreenGoesWhenItAgesOut` is not touched).
 
 When the record is partial and the chat on screen is the kept copy (`keptAt != nil`):
 - **Overlap:** the id of the tail's first entry is in the kept copy at index *i*. Shown: kept entries before *i*, then the tail's entries. The tail's versions win for every shared id.
@@ -121,33 +131,37 @@ When the record is partial and the chat on screen is the kept copy (`keptAt != n
 
 In both cases `keptAt` becomes nil (the end is fresh, no "kept" caption), `partial` stays true, and the earlier line still says `Loading earlier messages…`. The join uses the kept copy already in memory; it opens no envelope (`testAWriteOfAnotherKindDoesNotOpenTheKeptEnvelopeAgain` stays).
 
+A joined view is a new state built from today's rows: entries from the kept copy stand above the fresh tail without the "as of" caption, under the loading line. Their late data (an ask's answer, a task's result) may be older than the tail until the full chat replaces them; the loading line is what says the top is not final. No new control or text is drawn (owner decision 7).
+
+The model remembers the stamp of the copy it borrowed from. The existing age timer runs on that stamp: when the copy passes `KeptChats.maxAge` the borrowed entries go and the record alone stays, as a kept copy on screen goes today.
+
 The full chat replaces the joined view by the existing path; row ids are the same, so the reading-place code keeps the place as it does today for kept → fresh.
 
-The joined history stays until the full chat. There is no timer: a join is honest about its end (fresh) and about its top (still loading).
+The joined history stays until the full chat, the age limit above, or a wipe.
 
-**Kept row.** `ReplicaStore.keepIfChat` no longer replaces a kept row with a partial record; the full record replaces it. Otherwise the tail overwrites the fuller copy and the next open has nothing to join.
+**Kept row: unchanged.** `ReplicaStore.keepIfChat` keeps the last record received, a tail included, as FEED-06 says. The full chat normally follows within the same open and replaces it. Only when it never comes is the kept row a tail, and the next open then joins less or shows the tail alone. That is a failure case, and not worth a change to the FEED-06 rule.
 
 **Writers and races (phone).**
 
 | Data | Writers | Who wins |
 |---|---|---|
 | Replica record | `ReplicaStore.apply` only | higher (epoch, seq); a tail never follows its own full chat because the hub's `store` refuses a tail over a payload |
-| Kept row | `keepIfChat`, `promoteCandidates`; removed by `pruneKeptChats`, `dropKeptChat`, `dropAllKeptChats` | a full record over anything; a partial record over nothing |
+| Kept row | `keepIfChat`, `promoteCandidates`; removed by `pruneKeptChats`, `dropKeptChat`, `dropAllKeptChats` | unchanged: the last record received |
 | Chat on screen | `show()` only | a record over the kept copy, always; full over joined |
 
 A wipe while a joined view is shown removes the borrowed history: the view falls back to the record alone.
 
-**Failure.** The full chat never comes (hub closed, app killed): the joined view stays for this screen; the next open starts from the kept row (untouched by the tail) and the tail again. The kept copy is read after the tail arrived: no join, the record wins as today.
+**Failure.** The full chat never comes (hub closed mid-read, app killed): the joined view stays for this screen, until the age limit; the next open starts from the kept row (now the tail) and the next tail. The kept copy is read after the tail arrived: no join, the record wins as today.
 
 ### P2. Pull series after a chat request (relay route only)
 
 New small type `ChatAnswerChase` (phone, `App/Hubs`), owned by `HubSession`.
 
-- **Start:** when a `session_chat_request` of this hub leaves the outbox as sent.
-- **Pulls:** `HostedRelayTransport.pull(only: [.data])` at 0.3 s, 0.8 s, 1.8 s and 3.8 s after the start: four attempts, 3.8 s in all. Then the normal paths.
-- **One at a time per hub.** A new request while a series runs (a second tap, another chat) restarts its schedule; it never runs two. A pull already in flight is joined, not doubled (`pullZones`).
-- **Stop:** the record for the requested chat arrived (`recordArrived`); the chat was closed; the app left the foreground; the session stopped; the fourth attempt ran.
-- **No socket check.** With a live socket the record normally arrives inside the event before the first attempt, so the series costs nothing; with a socket that only looks alive it still helps. This is simpler than tracking the socket's state.
+- **Start:** when a `session_chat_request` of this hub leaves the outbox as sent **and** no record of that chat arrived since its screen appeared. The requester repeats its request every 60 s while the screen is open; those repeats start nothing, because the record is already there. So: one series per open of a chat screen.
+- **Pulls:** `HostedRelayTransport.pull(only: [.data])` every 0.5 s from 0.3 s to 3.8 s after the start: eight attempts at most, 3.8 s in all, no gap longer than 0.5 s. Then the normal paths.
+- **Skipped with a live socket.** An attempt is skipped (and still counted) while the connection has a socket with the data zone subscribed: the record then comes inside the event, and a pull in flight would only turn that inline delivery into a read. The series therefore reads only while the socket is down or still subscribing.
+- **One at a time per hub.** A second tap or another chat opened while a series runs restarts its schedule for the newest chat; it never runs two. A pull already in flight is joined, not doubled (`pullZones`).
+- **Stop:** the record for the requested chat arrived (`recordArrived`); the chat was closed; the app left the foreground; the session stopped; the eighth attempt ran.
 
 **Is it a fetch?** No. It does not touch `fetchesAwaitingRemote`, so it never closes the `applyBuffered` gate. Its pages apply through `applyPulledPage` (the per-page path, not gated by a running fetch). While a pull is in flight a socket event's inline records are refused (`pullInFlight`) and read by the same pull: nothing is lost. The gate itself stays as it is.
 
@@ -155,11 +169,11 @@ New small type `ChatAnswerChase` (phone, `App/Hubs`), owned by `HubSession`.
 
 **CloudKit.** Not there. On CloudKit the hub sends a push and `CKSyncEngine` fetches; there is no `pull(only:)` and no dead-socket gap.
 
-**Relay load.** At most four extra `changes` reads per open, each from the cursor (empty when nothing changed). The relay's per-device bucket is far above that (documented defaults: 50 ops/s, burst 100). A refusal (`rateLimited`, held transport) ends the series; it never retries on its own.
+**Relay load.** At most eight extra `changes` reads per open of a chat screen, none while the socket is live, none for the 60 s repeats; each reads from the cursor (empty when nothing changed). The relay's per-device bucket is far above that (documented defaults: 50 ops/s, burst 100). A refusal (`rateLimited`, held transport) ends the series; it never retries on its own.
 
-**Failure.** A pull fails or is cancelled: the pages stored so far stay, the series goes on to its next attempt unless stopped. The app is killed: nothing persists; the next open sends a new request.
+**Failure.** A pull fails for another reason (network) or is cancelled: the pages stored so far stay, the series goes on to its next attempt unless stopped. The app is killed: nothing persists; the next open sends a new request.
 
-**Timing field.** The phone's open timing gains `chase_pulls` (attempts made before the record arrived). Field name and place are agreed with package D before code.
+No timing field is added here; how an open's answer arrived is package D's to record.
 
 ## Guard tests that read the touched code
 
@@ -170,7 +184,7 @@ Owner's permission (ask #3509) covers the first two groups. None is split.
 | Test | Pins now | Pins after |
 |---|---|---|
 | `testAPartialRecordKeepsTheFullerKeptCopyUntilTheFullChat` | a partial record leaves the fuller kept copy on screen (`keptAt` set, first frame from the kept copy) until the full chat | the partial record shows at once, joined: the kept entries above it, the record's version of the shared entry, `keptAt == nil`, the earlier line says loading; the full chat then replaces it and adds the new entry. Same fixtures, same length, stronger end state. Renamed `testAPartialRecordJoinsTheFullerKeptCopyUntilTheFullChat` |
-| `testAHeldKeptCopyAgesOutToThePartialRecord` | after the wait the held copy gives way to the partial record alone | there is no hold and no timer: after the same clock advance the joined view is unchanged (same entries, `partial`, `keptAt == nil`). Renamed `testAJoinedKeptCopyDoesNotAgeOut` |
+| `testAHeldKeptCopyAgesOutToThePartialRecord` | past `KeptChats.maxAge` the held copy gives way to the partial record alone | before the age limit the view is joined (kept entries above the record's, `keptAt == nil`); past it the borrowed entries go and the partial record alone stays: the same end state as today. Renamed `testAJoinedKeptCopyAgesOutToThePartialRecord` |
 
 **FEED-05, permitted.**
 
@@ -192,7 +206,8 @@ Owner's permission (ask #3509) covers the first two groups. None is split.
 | `testAWriteOfAnotherKindDoesNotOpenTheKeptEnvelopeAgain` | no: the join opens nothing | — |
 | `testAPartialRecordWithoutAFullerCopySaysLoading`, `testEarlierLineOfAPartialChat` | no | — |
 | `ChatReadingPlacePhoneTests` (`testTheKeptCopyThenTheFreshOneKeepThePlace`, `testAPlaceBeforeAWorkchatsTailWaitsForTheWholeChatUnlessTheReaderTypes`, `testNoEndIsKeptOverAnEntryThatMayGrow`) | not expected: they publish records without a fuller kept copy, or full after kept | if one fails, stop and ask |
-| `KeptChatsTests` | no (none uses a partial record); one test is added | — |
+| `KeptChatsTests` (`testANewerRecordReplacesTheKeptOne` and the rest) | no: the kept row's rule is not changed | — |
+| `testAKeptCopyOnScreenGoesWhenItAgesOut` (FEED-06 guard) | no: the age timer for a kept copy on screen is not changed | — |
 | `testAConditionalWriteFlushesQueuedPlainWritesFirst` (R8), `testASwitchReevaluatesTheStaleNoticeWithoutAFetch` | no: the save path and the notice are not touched; `pull(only:)` flushes nothing | — |
 | `FetchCadenceWiringTests` (apply skipped during a fetch) | no: the gate is not touched | — |
 
@@ -203,7 +218,11 @@ Approving the spec approves these; a comment on one changes it.
 1. **`testAWipeReleasesTheHeldKeptCopy`** (FEED-06 guard, not in ask #3509). There is no held copy any more. Proposed: same test, the setup shows a joined view instead of a held one, and the wipe must remove the borrowed history (the view shows the record alone). Renamed `testAWipeRemovesTheJoinedKeptHistory`.
 2. **FEED-01 wording.** "built on demand … and kept nowhere" becomes "…kept only in the hub's memory (`FeedCache`), never on disk or in the database", with a Changelog entry. Precedent: the OpenCode feed hold.
 3. **Scope.** The relay pull series (P2) is in this package: the phone-to-hub and hub-to-phone path has no package of its own (umbrella controller's ruling, an agent's, put to the owner here).
-4. **A cold read stays whole** (Non-goals). The brief asked for a tail without a full parse; this design gives it for every read but the first after a hub start or 30 idle minutes.
+4. **A cold read stays whole** (Non-goals). The brief asked for a tail without a full parse. This design gives a cheap read for every open but the first one of each session after a hub restart (or after the session fell out of the 8-session, 64 MiB bound); that first one is as slow on the hub as today.
+5. **A gap shows the tail alone** (P1). After long agent work the tail often does not overlap the kept copy. Then the fresh end shows at once and the kept history is off the screen until the full chat. The other way, kept history, a "loading" row in the middle, then the tail, is a new look and needs a mockup first.
+6. **"Next", not "out of the queue"** (H2). A new feed waits for the one read in flight. Reading it beside that read needs a second reader and changes six runner guard tests outside ask #3509.
+7. **A joined view carries no "as of" caption** (P1), though its top comes from the kept copy.
+8. **Bounds chosen by me:** the cache keeps 8 sessions and 64 MiB and is kept warm once a minute (H4); the series is eight pulls, 0.5 s apart, 3.8 s in all (P2).
 
 ## Promises → tasks → tests
 
@@ -215,30 +234,32 @@ Weights: H = hard (opus), M = mechanical (sonnet).
 | 2 | a warm read parses only appended bytes | T1 | `TestFeedCacheWarmReadParsesOnlyTheAppendedBytes` (counting reader; cost does not grow with the file) |
 | 3 | cut / replaced / reordered file reads whole | T1 | `TestFeedCacheCutFile…`, `…ReplacedFile…`, `…ReorderedConversations…` |
 | 4 | a failed or cancelled read leaves the entry | T1 | `TestFeedCacheFailedReadKeepsTheEntry` |
-| 5 | idle drop, byte cap, deleted session, `DropAll` | T2 (M) | `TestFeedCacheIdleDrop` (fake clock), `…ByteCap`, `…DeletedSession`, `…DropAll` |
+| 5 | bound of 8 sessions and 64 MiB, least recently opened first; deleted session; `DropAll` | T2 (M) | `TestFeedCacheSessionBound`, `…ByteCap`, `…DeletedSession`, `…DropAll` |
+| 5a | keep-warm: once a minute, reads on, publishes nothing, does not count as an open, a failed read keeps the entry, stops with the source | T2, T3 | `TestFeedCacheKeepWarmReadsOn`, `…KeepWarmFailureKeepsTheEntry`, `TestSessionChatKeepWarmPublishesNothing` (fake clock) |
 | 6 | overlapping reads of one session | T2 | `TestFeedCacheSecondReaderWaits` (`synctest`) |
-| 7 | hub default `Fetch` uses the cache; unlink drops it | T3 (M) | `TestSessionChatDefaultFetchUsesTheFeedCache`, extended `TestSessionChatTailThenFullParsesOnce` |
-| 8 | a new feed is read first and next | T4 (H) | `TestSessionChatANewFeedIsReadFirst`, `TestSessionChatAFeedRequestedMidPassIsReadNext`, `TestSessionChatALateJoinerStopsWithTheDrop` |
+| 7 | hub default `Fetch` uses the cache; a subagent's feed is read as today; unlink drops it | T3 (M) | `TestSessionChatDefaultFetchUsesTheFeedCache`, `TestSessionChatSubagentFeedSkipsTheCache`, extended `TestSessionChatTailThenFullParsesOnce` |
+| 8 | a new feed is read first and next; a drop or a stopped hub mid-pass reads no late joiner | T4 (H) | `TestSessionChatANewFeedIsReadFirst`, `TestSessionChatAFeedRequestedMidPassIsReadNext`, `TestSessionChatALateJoinerStopsWithTheDrop`, `TestSessionChatALateJoinerStopsWithTheContext` |
 | 9 | D's hooks | T5 (M) | `TestSessionChatItemsReadAt`, `TestSessionChatOnRead` |
-| 10 | the tail shows at once, joined on overlap | T6 (H) | the two renamed FEED-06 tests, `testAPartialRecordOverAGapShowsTheTailAlone` (new fixture) |
+| 10 | the tail shows at once, joined on overlap; borrowed entries go at the age limit | T6 (H) | the two renamed FEED-06 tests, `testAPartialRecordOverAGapShowsTheTailAlone` (new fixture) |
+| 10a | the full chat never comes: the joined view stays; a kept copy read after the tail does not join | T6 | `testAJoinedViewStaysWithoutTheFullChat`, `testAKeptCopyReadAfterTheTailDoesNotJoin` |
 | 11 | no envelope opened by the join; place kept | T6 | existing `testAWriteOfAnotherKind…`, new `testTheJoinedCopyThenTheFullChatKeepThePlace` |
 | 12 | a wipe removes the borrowed history | T6 | decision 1's test |
-| 13 | a partial record does not replace a kept row | T7 (M) | `KeptChatsTests.testAPartialRecordLeavesTheKeptRow`, `…AFullRecordReplacesIt` |
-| 14 | series: schedule, bound, one per hub | T8 (H) | `ChatAnswerChaseTests` with a fake clock: `testFourPullsThenStops`, `testASecondRequestRestartsNotDoubles` |
+| 14 | series: schedule, bound, one per hub, none for a repeat request, skipped with a live socket | T8 (H) | `ChatAnswerChaseTests` with a fake clock: `testEightPullsThenStops`, `testASecondRequestRestartsNotDoubles`, `testARepeatRequestStartsNothing`, `testAnAttemptIsSkippedWithALiveSocket` |
 | 15 | series stops: record, close, background, stop | T8 | `testStopsWhenTheRecordArrives`, `…WhenTheChatCloses`, `…WhenTheAppLeaves`, `…WhenTheSessionStops` |
-| 16 | series is not a fetch; a refusal ends it | T8 | `testTheGateStaysOpenDuringTheSeries`, `testARefusedPullEndsTheSeries` |
+| 16 | series is not a fetch; a refusal ends it; another failure does not | T8 | `testTheGateStaysOpenDuringTheSeries`, `testARefusedPullEndsTheSeries`, `testAFailedPullGoesOnToTheNextAttempt` |
 | 17 | wiring in `HubSession`; relay only | T9 (M) | `ChatAnswerChaseWiringTests`: relay starts it, CloudKit does not |
 | 18 | docs and inventory | T10 (M) | `go test ./docs/...` |
 
-T10 updates `docs/features/session-chat-feed.md` (cache, join, the stale debounce numbers near the publish cadence), `go-hub.md` (the pass takes a new feed next), `live-link.md` and `relay-client.md` (the series), `mobile-companion.md` (kept row rule), and `docs/inventory/session-feed.md` (FEED-01, FEED-05, FEED-06 with Changelog entries citing ask #3509 and this spec's ask). No user-guide page changes: nothing the owner clicks or reads changes.
+T10 updates `docs/features/session-chat-feed.md` (cache, join, the stale debounce numbers near the publish cadence), `go-hub.md` (the pass takes a new feed next), `live-link.md` and `relay-client.md` (the series), and `docs/inventory/session-feed.md` (FEED-01, FEED-05, FEED-06 with Changelog entries citing ask #3509 and this spec's ask). No user-guide page changes: nothing the owner clicks or reads changes.
 
-Shared files: `HubSession.swift` (T9) under a `claim`, with notice to sessions #651 and #653; `SessionChatViewModel.swift` (T6) before package D's two one-line inserts.
+There is no T7 (the kept row is not changed). Shared files: `HubSession.swift` (T9) under a `claim`, with notice to sessions #651 and #653; `SessionChatViewModel.swift` (T6) before package D's two one-line inserts.
 
 ## Left to the builder
 
 - The exact shape of `FeedCache`'s per-file identity and how task results are re-applied cheaply.
 - How `RunDue` learns of late joiners (a second `takeDue`-like call or a channel), inside the rules of H2.
-- Where the series learns that the request was sent (the outbox's existing completion point).
+- Where the series learns that the request was sent (the outbox's existing completion point), and the accessor that tells it the data zone is subscribed on a live socket.
+- Which timer of the session-chat loop drives `KeepWarm`.
 
 ## Decisions
 
@@ -247,4 +268,5 @@ Shared files: `HubSession.swift` (T9) under a `claim`, with notice to sessions #
 - Preload only if simple and light on the Mac, otherwise left out and said so — conversation (session brief). Left out.
 - No GitHub PR; local merge into `feature/session-speed` after the local CI run — conversation (session brief).
 - The phone↔hub transport piece belongs to this package — umbrella controller (session #650, an agent); put to the owner as decision 3.
-- A cold read stays a full parse; retention 30 min, cap 64 MiB; series of four pulls in 3.8 s; no socket check in the series — mine, for the owner to overturn in this review.
+- Mine, for the owner to overturn in this review (owner decisions 4 to 8): a cold read stays a full parse; the cache keeps 8 sessions and 64 MiB and is kept warm once a minute; a gap shows the tail alone; a new feed is read next, not beside; a joined view has no "as of" caption and its borrowed entries go at the kept copy's age limit; the series is eight pulls in 3.8 s, skipped with a live socket, one per open.
+- The kept row's rule (FEED-06) and the kept copy's age timer are not changed — mine.
