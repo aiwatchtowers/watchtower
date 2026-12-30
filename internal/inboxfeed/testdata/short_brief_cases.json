@@ -1413,6 +1413,312 @@
       }
     },
     {
+      "name": "one record: a brief's tracker message and its live ticket",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Look at DEMO-3\", \"source_type\": \"inbox\", \"source_id\": \"1\", \"priority\": \"high\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (1, 'DEMO-3', 'DEMO', 'Three', 'Open', 'todo', 'j-owner', '2026-12-08', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, 'DEMO-3', '1.0', '1:U2', 'jira_assigned', 'Can you look?', '', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Look at DEMO-3",
+            "reason": "It matters today",
+            "action": "reply",
+            "ref_kind": "inbox_item",
+            "ref_id": "1"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "Look at DEMO-3",
+            "reason": "It matters today",
+            "button": "Reply"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one record: a brief's tracker message and the brief's ticket",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Finish DEMO-3\", \"source_type\": \"jira\", \"source_id\": \"DEMO-3\", \"priority\": \"high\", \"reason\": \"It matters today\"}, {\"text\": \"Look at DEMO-3\", \"source_type\": \"inbox\", \"source_id\": \"1\", \"priority\": \"medium\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (1, 'DEMO-3', 'DEMO', 'Three', 'Open', 'todo', 'j-owner', '', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, 'DEMO-3', '1.0', '1:U2', 'jira_assigned', 'Can you look?', '', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Finish DEMO-3",
+            "reason": "It matters today",
+            "action": "open",
+            "ref_kind": "issue",
+            "ref_id": "DEMO-3",
+            "link": "https://acme.example.com/browse/DEMO-3"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "Finish DEMO-3",
+            "reason": "It matters today",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one record: a Linear message and its live ticket",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Look at OPS-4\", \"source_type\": \"inbox\", \"source_id\": \"1\", \"priority\": \"high\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO linear_issues (account_id, id, key, title, status_category, assignee_id, due_date, url, created_at, updated_at) VALUES (1, 'l4', 'OPS-4', 'Renew', 'todo', 'l-owner', '2026-12-08', 'https://linear.example.com/OPS-4', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, 'OPS-4', '1.0', '1:U2', 'linear_assigned', 'Can you look?', '', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Look at OPS-4",
+            "reason": "It matters today",
+            "action": "reply",
+            "ref_kind": "inbox_item",
+            "ref_id": "1"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "Look at OPS-4",
+            "reason": "It matters today",
+            "button": "Reply"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one record: two messages of one ticket",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Look at DEMO-3\", \"source_type\": \"inbox\", \"source_id\": \"1\", \"priority\": \"high\", \"reason\": \"It matters today\"}, {\"text\": \"They mention you in DEMO-3\", \"source_type\": \"inbox\", \"source_id\": \"2\", \"priority\": \"medium\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (1, 'DEMO-3', 'DEMO', 'Three', 'Open', 'todo', 'j-owner', '', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, 'DEMO-3', '1.0', '1:U2', 'jira_assigned', 'Can you look?', '', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (2, 'DEMO-3', '2.0', '1:U2', 'jira_comment_mention', 'Can you look?', '', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Look at DEMO-3",
+            "reason": "It matters today",
+            "action": "reply",
+            "ref_kind": "inbox_item",
+            "ref_id": "1"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "Look at DEMO-3",
+            "reason": "It matters today",
+            "button": "Reply"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one record: a ticket's target and its message",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Look at DEMO-3\", \"source_type\": \"inbox\", \"source_id\": \"1\", \"priority\": \"high\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (1, 'DEMO-3', 'DEMO', 'Three', 'Open', 'todo', 'j-owner', '', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, 'DEMO-3', '1.0', '1:U2', 'jira_assigned', 'Can you look?', '', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'Do three', '', '2026-12-01', '2026-12-31', 'todo', 'medium', '2026-12-08', '', 'jira', 'DEMO-3', NULL)"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Look at DEMO-3",
+            "reason": "It matters today",
+            "action": "reply",
+            "ref_kind": "inbox_item",
+            "ref_id": "1"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "Look at DEMO-3",
+            "reason": "It matters today",
+            "button": "Reply"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one record: a live ticket and the target made from its message, either link",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (1, 'DEMO-3', 'DEMO', 'Three', 'Open', 'todo', 'j-owner', '2026-12-08', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (1, 'DEMO-4', 'DEMO', 'Four', 'Open', 'todo', 'j-owner', '2026-12-08', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, 'DEMO-3', '1.0', '1:U2', 'jira_assigned', 'Can you look?', '', 'resolved', '', NULL, '', '2026-12-07T10:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'Do three', '', '2026-12-01', '2026-12-31', 'todo', 'high', '2026-12-08', '', 'inbox', '1', NULL)",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (2, 'Do four', '', '2026-12-01', '2026-12-31', 'todo', 'high', '2026-12-08', '', 'manual', '', NULL)",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (2, 'DEMO-4', '2.0', '1:U2', 'jira_assigned', 'Can you look?', '', 'resolved', '', 2, '', '2026-12-07T10:00:00Z')"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Do three",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "1",
+            "detail": "Do three",
+            "due": "2026-12-08"
+          },
+          {
+            "title": "Do four",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "2",
+            "detail": "Do four",
+            "due": "2026-12-08"
+          }
+        ]
+      },
+      "shown": {
+        "row": "2 things for today",
+        "lines": [
+          {
+            "title": "Do three",
+            "reason": "Due today",
+            "button": "Open"
+          },
+          {
+            "title": "Do four",
+            "reason": "Due today",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one key in two accounts: two tickets, two lines",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_accounts (id, site_url, owner_account_id) VALUES (2, 'https://acme.example.com', 'j-owner')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (1, 'DEMO-1', 'DEMO', 'One', 'Open', 'todo', 'j-owner', '2026-12-08', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (2, 'DEMO-1', 'DEMO', 'Another', 'Open', 'todo', 'j-owner', '2026-12-07', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "DEMO-1: One",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "issue",
+            "ref_id": "DEMO-1",
+            "link": "https://acme.example.com/browse/DEMO-1",
+            "due": "2026-12-08"
+          },
+          {
+            "title": "DEMO-1: Another",
+            "reason": "Overdue since Dec 7",
+            "action": "open",
+            "ref_kind": "issue",
+            "ref_id": "DEMO-1",
+            "link": "https://acme.example.com/browse/DEMO-1",
+            "due": "2026-12-07"
+          }
+        ]
+      },
+      "shown": {
+        "row": "2 things for today",
+        "lines": [
+          {
+            "title": "DEMO-1: One",
+            "reason": "Due today",
+            "button": "Open"
+          },
+          {
+            "title": "DEMO-1: Another",
+            "reason": "Overdue since Dec 7",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
       "name": "one workbench, two questions",
       "now": "2026-12-08T07:00:00Z",
       "tz": "Europe/Berlin",

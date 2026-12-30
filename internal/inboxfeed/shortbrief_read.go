@@ -170,10 +170,12 @@ func (r *briefReader) readMessages(ctx context.Context, tx *sql.Tx, days []store
 	if len(ids) == 0 {
 		return nil
 	}
-	err := eachRow(ctx, tx, `SELECT id, COALESCE(target_id, 0) FROM inbox_items WHERE id IN (`+marks(ids)+`)`, anys(ids),
+	err := eachRow(ctx, tx, `SELECT id, COALESCE(target_id, 0), trigger_type, channel_id
+		FROM inbox_items WHERE id IN (`+marks(ids)+`)`, anys(ids),
 		func(rows *sql.Rows) error {
 			var id, target int64
-			if err := rows.Scan(&id, &target); err != nil {
+			var trigger, channel string
+			if err := rows.Scan(&id, &target, &trigger, &channel); err != nil {
 				return err
 			}
 			st := r.s.refState
@@ -185,6 +187,9 @@ func (r *briefReader) readMessages(ctx context.Context, tx *sql.Tx, days []store
 				rec.action = api.BriefReply
 			}
 			rec.from = targetLink(target)
+			if name := messageIssue(trigger, channel); name != "" {
+				rec.issues = []string{name}
+			}
 			r.facts.records[rec.key] = rec
 			return nil
 		})
@@ -197,6 +202,10 @@ func (r *briefReader) readMessages(ctx context.Context, tx *sql.Tx, days []store
 // readTargets reads the targets the brief names and, for today, the
 // personal ones due by today. A workbench's target is never a line.
 func (r *briefReader) readTargets(ctx context.Context, tx *sql.Tx, days []storedBrief, withToday bool) error {
+	issues, err := targetIssues(ctx, tx)
+	if err != nil {
+		return err
+	}
 	ids := briefRefs(days, api.BriefTarget)
 	where, args := `id IN (`+marks(ids)+`)`, anys(ids)
 	if withToday {
@@ -206,7 +215,7 @@ func (r *briefReader) readTargets(ctx context.Context, tx *sql.Tx, days []stored
 	// A snoozed target whose time has come waits, also before the daemon
 	// reopens it (db.UnsnoozeExpiredTargets' own comparison).
 	args = append(args, r.s.now.UTC().Format("2006-01-02T15:04"))
-	err := eachRow(ctx, tx, `SELECT id, text, intent, priority, due_date, source_type, source_id, project_id IS NULL
+	err = eachRow(ctx, tx, `SELECT id, text, intent, priority, due_date, source_type, source_id, project_id IS NULL
 		FROM targets WHERE (`+where+`) AND status NOT IN ('done', 'dismissed')
 		  AND (status != 'snoozed' OR (snooze_until != '' AND snooze_until <= ?)) ORDER BY id`, args, func(rows *sql.Rows) error {
 		var id int64
@@ -219,13 +228,14 @@ func (r *briefReader) readTargets(ctx context.Context, tx *sql.Tx, days []stored
 		rec.title, rec.line = text, personal
 		rec.due, rec.rank = dueDate(due, r.loc), priorityRank(priority)
 		rec.detail = strings.TrimSpace(text + "\n" + intent)
+		rec.issues = issues[id]
 		switch sourceType {
 		case "inbox", "track":
 			if key := attentionKey(sourceType, sourceID); key != "" {
 				rec.from = []string{key}
 			}
 		case db.TrackerJira, db.TrackerLinear:
-			rec.from = []string{issueName(sourceType, sourceID)}
+			rec.issues = append(rec.issues, issueName(sourceType, sourceID))
 		}
 		if slices.Contains(ids, rec.id) {
 			r.facts.records[rec.key] = rec
@@ -237,6 +247,30 @@ func (r *briefReader) readTargets(ctx context.Context, tx *sql.Tx, days []stored
 		return fmt.Errorf("inboxfeed: reading the brief's targets: %w", err)
 	}
 	return nil
+}
+
+// targetIssues are the tickets the targets are about through a tracker's
+// message: the one a target was made from, or one linked to it, whether or
+// not the message is still open.
+func targetIssues(ctx context.Context, tx *sql.Tx) (map[int64][]string, error) {
+	out := map[int64][]string{}
+	const tracker = ` AND (substr(i.trigger_type, 1, 5) = 'jira_' OR substr(i.trigger_type, 1, 7) = 'linear_')`
+	err := eachRow(ctx, tx, `SELECT i.target_id, i.trigger_type, i.channel_id FROM inbox_items i
+			WHERE i.target_id IS NOT NULL`+tracker+`
+		UNION SELECT t.id, i.trigger_type, i.channel_id FROM targets t JOIN inbox_items i ON i.id = CAST(t.source_id AS INTEGER)
+			WHERE t.source_type = 'inbox'`+tracker, nil, func(rows *sql.Rows) error {
+		var target int64
+		var trigger, channel string
+		if err := rows.Scan(&target, &trigger, &channel); err != nil {
+			return err
+		}
+		out[target] = append(out[target], messageIssue(trigger, channel))
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("inboxfeed: reading the targets' tickets: %w", err)
+	}
+	return out, nil
 }
 
 // readIssues reads the tickets the brief names, whoever they are assigned
@@ -279,7 +313,7 @@ func (r *briefReader) readIssues(ctx context.Context, tx *sql.Tx, days []storedB
 }
 
 func (r *briefReader) issueRecord(i db.TrackerIssue) briefRecord {
-	rec := briefRecord{kind: api.BriefIssue, id: i.Key, alias: issueName(i.Tracker, i.Key), line: true,
+	rec := briefRecord{kind: api.BriefIssue, id: i.Key, issues: []string{issueName(i.Tracker, i.Key)}, line: true,
 		key:   recordKey(api.BriefIssue, i.Tracker+":"+strconv.FormatInt(i.AccountID, 10)+":"+i.Key),
 		title: i.Key + ": " + i.Title, due: dueDate(i.DueDate, r.loc), rank: issueRank(i.PriorityRank)}
 	// A page that is not one opens nothing: the line then has no button.

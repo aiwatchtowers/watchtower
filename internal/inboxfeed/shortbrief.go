@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/db"
 	"watchtower/internal/tower/api"
 )
 
@@ -47,11 +48,15 @@ type briefItem struct {
 type briefRecord struct {
 	kind api.BriefRefKind
 	id   string
-	// key names the record; alias is a second name others may link it by.
-	key, alias string
-	// from are the names of the records it was made from or is linked to:
+	// key names the record.
+	key string
+	// from are the keys of the records it was made from or is linked to:
 	// they and it are one record.
 	from []string
+	// issues are the tickets it is about (issueName): a ticket's own, the
+	// one a tracker message tells of, the ones a target was made from.
+	// Records about one ticket are one record.
+	issues []string
 	// line: it may be a line. Otherwise it is open, but not the owner's to
 	// act on (a thread where somebody else is next). A record that is
 	// closed, or folded, is not in briefFacts.records at all.
@@ -231,14 +236,17 @@ func livePart(live []briefRecord, today string) []briefRecord {
 	return out
 }
 
-// same reports whether r and o are one record: the same one, or one made
-// from the other.
+// same reports whether r and o are one record: the same one, one made from
+// the other, or both about one ticket. Two tickets are never one: accounts
+// may share a key.
 func (r briefRecord) same(o briefRecord) bool {
-	return r.key == o.key || r.madeFrom(o) || o.madeFrom(r)
-}
-
-func (r briefRecord) madeFrom(o briefRecord) bool {
-	return slices.Contains(r.from, o.key) || o.alias != "" && slices.Contains(r.from, o.alias)
+	if r.key == o.key || slices.Contains(r.from, o.key) || slices.Contains(o.from, r.key) {
+		return true
+	}
+	if r.kind == api.BriefIssue && o.kind == api.BriefIssue {
+		return false
+	}
+	return slices.ContainsFunc(r.issues, func(name string) bool { return slices.Contains(o.issues, name) })
 }
 
 func (r briefRecord) apiLine() api.BriefLine {
@@ -350,7 +358,7 @@ func waitReason(questions int) string {
 // recordKey names a record: its kind and id.
 func recordKey(kind api.BriefRefKind, id string) string { return string(kind) + ":" + id }
 
-// issueName is an issue by its key alone, as a brief and a target name it.
+// issueName is an issue by its key alone, as a target and a message name it.
 func issueName(tracker, key string) string { return "issue-key:" + tracker + ":" + key }
 
 // storedAttention is one attention item of a stored briefing.
@@ -451,6 +459,18 @@ func attentionKey(sourceType, id string) string {
 	case "jira", "linear":
 		if id != "" {
 			return recordKey(api.BriefIssue, id)
+		}
+	}
+	return ""
+}
+
+// messageIssue is the ticket an inbox item of trigger tells of: a tracker's
+// item keeps the issue's key as its channel (db.OpenAnyInboxClause). "" for
+// any other item.
+func messageIssue(trigger, channelID string) string {
+	for _, tracker := range []string{db.TrackerJira, db.TrackerLinear} {
+		if strings.HasPrefix(trigger, tracker+"_") {
+			return issueName(tracker, channelID)
 		}
 	}
 	return ""
