@@ -2476,3 +2476,48 @@ func TestMerge_FolderMovedAfterOwedCheckStaysInThePinnedFolder(t *testing.T) {
 		assert.NotEqual(t, "/tmp/other", d, "a call ran in the new folder's repository")
 	}
 }
+
+// The owner starts a session on a leaf after the drive claimed its start and
+// before the start's row: his was there first, so the drive's is not made. It
+// is no failed start and leaves no claim, and the next pass goes on with the
+// next leaf.
+func TestDrive_OwnersSessionBetweenTheClaimAndTheRow(t *testing.T) {
+	e := newDriveEnv(t)
+	first, second := e.leaf("one", "todo"), e.leaf("two", "todo")
+	var owners int64
+	e.twin.d.StartSession = func(ctx context.Context, _, target int64, _ string) (int64, error) {
+		if target == first {
+			owners = e.newSession(first)
+		}
+		// sessionstart writes the row and the link in one transaction: a
+		// refused link leaves no row.
+		id := e.newSession(target)
+		if err := e.db.WithTx(func(tx *sql.Tx) error { return db.LinkWatchmanStartTx(ctx, tx, id) }); err != nil {
+			_, derr := e.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, id)
+			e.must(derr)
+			return 0, err
+		}
+		return id, nil
+	}
+	on := func(target int64) (ids []int64) {
+		t.Helper()
+		rows, err := e.db.Query(`SELECT id FROM terminal_sessions WHERE target_id = ? AND finished_at IS NULL`, target)
+		e.must(err)
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			e.must(rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		e.must(rows.Err())
+		return ids
+	}
+	e.drive()
+	assert.Equal(t, []int64{owners}, on(first))
+	n, err := e.db.CountWatchmanStartsUnder(e.target, e.now().Add(-startWindow))
+	e.must(err)
+	assert.Zero(t, n)
+	e.drive()
+	assert.Equal(t, []int64{owners}, on(first))
+	assert.Len(t, on(second), 1)
+}
