@@ -386,7 +386,7 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   line under the goal on **Progress** say "7 of 10 tasks", or "No tasks under the goal yet" (nothing for a session with no goal and no task); no bar of
   criteria is drawn. A blocked task's row says "blocked" and the panel's legend counts such tasks under that word: limit,
   the phone says "blocked" for both of the Mac's words ("needs you" and "waiting") until the payload carries the
-  owner-needed flag. A panel with no line keeps **Progress** under the state chip, and with no chip either draws nothing.
+  owner-needed flag. A panel with published progress and no line keeps **Progress** under the state chip. With no goal, line or chip it draws nothing; with a goal and no published progress it draws the goal, without **Progress**.
   `WatchmanProgressRows` (a plain model, tested by row) builds the Progress screen: the groups that are elsewhere (facts
   only, nothing opens), the tasks, numbered by the tower's `number` (the place in the whole plan, also when the slice cuts
   the list; an older tower sends none, and the place in the list is used), with one second line (Watchman's line that

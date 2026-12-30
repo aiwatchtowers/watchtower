@@ -71,6 +71,8 @@ final class ChatTakenMessages {
     @ObservationIgnored private var settled: Set<String> = []
     /// Turns whose Mac row a Stop's plain cancel deleted while their Take back was out.
     @ObservationIgnored private var deletedByStop: Set<String> = []
+    /// The last refusal line each chat was given, and whose it is.
+    @ObservationIgnored private var refusalLines: [Int64: (turnID: String, text: String)] = [:]
     @ObservationIgnored private var unsaved: Set<String> = []
     @ObservationIgnored private var isStepping = false
     /// The chat of each session, for the session screen (which starts no chat).
@@ -349,8 +351,10 @@ final class ChatTakenMessages {
             return
         }
         guard let row = rows[turnID], row.state == .waiting || row.state == .takingBack else { return }
-        // The refusal's line no longer holds.
-        if row.state == .waiting { center?.drafts.setNotice(nil, conversation: conversation) }
+        // This Take back's refusal line no longer holds; a line that took its place stays.
+        if let line = refusalLines[conversation], line.turnID == turnID, center?.drafts.draft(conversation).notice == line.text {
+            center?.drafts.setNotice(nil, conversation: conversation)
+        }
         settled.remove(turnID)
         change(turnID) {
             $0.state = .takingBack
@@ -393,7 +397,8 @@ final class ChatTakenMessages {
                 giveBack(turnID)
                 return .returned
             }
-            // Refused, but the Mac has no row to leave waiting: asked again, once.
+            // Refused, but the Mac has no row to leave waiting: asked again, once. A second refusal leaves the bubble waiting
+            // until another Take back or a relaunch.
             if rowGone { return await ask(turnID) }
             settled.insert(turnID)
             change(turnID) {
@@ -401,6 +406,7 @@ final class ChatTakenMessages {
                 $0.askedByOwner = false
             }
             center.drafts.setNotice(failure.message, conversation: conversation)
+            refusalLines[conversation] = (turnID, failure.message)
             return .refused(failure)
         case .lost:
             return .unanswered

@@ -1217,6 +1217,18 @@ extension WatchmanSendTests {
         try await assertAskedAgainAndReturned(pressed)
     }
 
+    /// Another message's line took the refusal's place while the Stop was out: it is not the Stop's to clear.
+    func testALateStopLeavesAnotherLineAlone() async throws {
+        let pressed = try await takeBackThenStop()
+        try refuseTakeBack(pressed.center)
+        try await pollBounded({ self.waiting(pressed.made).first?.action != nil }, "refused")
+        pressed.center.drafts.setNotice(busyLine, conversation: Self.chat)
+        try answer(2, pressed.center)
+        _ = try await finished(pressed.stopping)
+        XCTAssertEqual(pressed.made.notice, busyLine)
+        try await assertAskedAgainAndReturned(pressed)
+    }
+
     /// Killed between the refusal and the Stop's answer: the kept row waits, is gone from the Mac's list, and is asked.
     func testARelaunchBetweenARefusedTakeBackAndTheStopsAnswerReturnsTheText() async throws {
         let pressed = try await takeBackThenStop()
@@ -1245,11 +1257,22 @@ extension WatchmanSendTests {
 
     /// The host closed before either answer: the Stop says so and the Take back is asked again.
     func testALostStopBesideATakeBackIsSaid() async throws {
-        let pressed = try await takeBackThenStop()
-        let (center, made) = (pressed.center, pressed.made)
-        try await patienceRanOut(pressed.sleeps + 1)
-        let echo = try await finished(pressed.stopping)
+        let (center, made) = try await opened(busy([]))
+        let id = try await sendTaken(center, made)
+        publish(center, preparing(id))
+        let before = patienceSleeps()
+        // Called here, not pressed, so its end can be waited for: it is asked again only once it is over.
+        let taking = Task { await center.taken.takeBack(id, conversation: Self.chat, stops: false) }
+        try await cancelSent(1)
+        try await pollBounded({ self.patienceSleeps() > before }, "the Take back waits")
+        let sleeps = patienceSleeps()
+        let stopping = stop(made, id)
+        try await cancelSent(2)
+        try await patienceRanOut(sleeps + 1)
+        let echo = try await finished(stopping)
         XCTAssertEqual(echo, couldNotStop)
+        let end = try await finished(taking)
+        XCTAssertEqual(end, .unanswered)
         XCTAssertEqual(made.composer.draft, "")
         XCTAssertEqual(try center.copy.takenRows().map(\.state), [.takingBack])
         publish(center, busy([]))
