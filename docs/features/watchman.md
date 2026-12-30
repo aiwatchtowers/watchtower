@@ -601,7 +601,7 @@ Spec `docs/superpowers/specs/2026-12-10-watchman-checkpoints-design.md`, WATCHMA
 
 - **A narrow set, nothing else** (`narrowSurfaces`, `internal/tools/surfaces.go`, AGENT-04, asks #2332, #2525, #3395):
   - three cards: `watchman_goal_set`, `watchman_instruction_set`, `watchman_agent_line`;
-  - two writes of its own that are not cards: `watchman_criterion_tasks`, `watchman_decision_record`;
+  - two writes of its own that are not cards by default: `watchman_criterion_tasks`, `watchman_decision_record` (their seeded trust is `execute`; the owner can set either to `ask`, and it then files a card);
   - the session tools: `get_agent_session`, `message_session`, `stop_session`, `restart_session`, `start_project_session`, `answer_ask`, `close_session` ("Session control", below);
   - reads of the goal's workbench: `workbench_info`, `workbench_board`, `list_targets`, `get_target`, `list_comments`, `list_asks`, `get_ask`, `get_review`, `get_spec_review`, `list_sessions`, and `search_knowledge`, `get_knowledge_document` (refused in a check-in, `CheckinReadGate`);
   - reads of a session's work and of the bus: `session_work` (folder, branch, commits ahead of the base, changed files, the PR; git commands have 10 s each, `gh` 15 s, else the stored PR with `stale: true`), `session_file` (content or diff of one file, inside the session's folder, the folder tools' deny list), `session_replies` (its last replies, "What a session answered" below), `read_goal_channel`; `session_work`, `session_file` and `session_replies` take only a session of the goal's tree;

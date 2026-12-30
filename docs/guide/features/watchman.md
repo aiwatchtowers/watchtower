@@ -21,13 +21,13 @@ changed: Learning moved from Settings to the workbench's own **Project setup**.
 
 Watchman reads your decisions in one workbench: answered asks, your comments and verdicts in diff and spec reviews, permission prompts you answered, your lines to agents (needs [Agent analytics](agent-analytics.md); Start learning turns it on), your commits (by the folder's git email) and merged pull requests. Automations, dismissed asks and others' commits are left out; secrets blanked.
 
-Decisions fall into eight categories: design, scope, UX text, tests, code review, document review, permission and finish. A light AI model labels the rest, so learning costs tokens; one it cannot place is dropped.
+Decisions fall into eight categories: design, scope, UX text, tests, code review, document review, permission and finish. A light AI model labels the rest, costing tokens; one it cannot place is dropped.
 
 Weekly, the daemon makes rules per category from recent decisions and finds your sleep window: your usual quiet stretch between 20:00 and 12:00 over 28 days (seven active days needed).
 
 Lines that answer nothing and things Watchman never does alone (merging, releasing, messages) stay untested examples. Earlier decisions are sorted first; meanwhile **Project setup** reads "Sorting earlier decisions: N left" and the backtest waits.
 
-The backtest hides a category's 30 newest such decisions, lets the stand-in decide each from older ones only, and has a strong AI model grade each answer against yours: the same, acceptable (another path you could live with) or bad (you would have to undo it), per question of an ask. Code review counts your review comments only. The stand-in may hand an item back only for your hands (a token, a sign-in); otherwise that counts as bad. Category verdicts:
+The backtest hides a category's 30 newest such decisions, lets the stand-in decide each from older ones only, and has a strong AI model grade each answer against yours: the same, acceptable (another path you could live with) or bad (you'd have to undo it), per question of an ask. Code review counts your review comments only. The stand-in may hand an item back only for your hands (a token, a sign-in); otherwise that counts as bad. Category verdicts:
 
 - **Strong**: at most 5 % bad decisions, none taken while it was sure ("high" confidence).
 - **Weak**: measured, but missed it.
@@ -39,7 +39,7 @@ The backtest hides a category's 30 newest such decisions, lets the stand-in deci
 
 1. In the workbench's **…** menu choose **Project Setup…**. It has the goal, approvers and [who merges](watchman-finish.md#who-merges). **Learning** estimates the decisions and labelling's token cost.
 2. Press **Start learning**. It runs in one go: "Learning… N of M".
-3. Press **Run backtest** (then weekly).
+3. Press **Run backtest** (the daemon reruns it weekly).
 4. A failed run shows an error and **Retry**.
 
 ### Edit what it learned and its limits
