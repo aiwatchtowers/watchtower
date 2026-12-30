@@ -68,13 +68,15 @@ About once a minute the chat logs the work: commands checked and refused, task s
 
 ### Progress
 <!-- learn
-id: watchman-view-progress
+id: watchman-view-task-progress
 title: See a goal's progress at a glance
 text: The bar under the goal in the Watchman view shows its tasks by stage; press it to open **Progress**.
 area: development
 level: next
 kind: feature
-since: 0.36.0
+since: next
+replaces: [watchman-view-progress]
+changed: One bar now shows the tasks by stage, in place of the two bars.
 -->
 
 The bar under the goal opens Progress: the counters, a table of tasks by stage (plan, code, review, merged) with each task's review rounds, and today's timeline (status changes, criteria, Watchman's decisions, merges). **‹ Chat** goes back.
