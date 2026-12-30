@@ -123,7 +123,7 @@ var registry = []Entry{
 			"Plans your day around your meetings from that brief, in the same run, at the first sync after your briefing hour",
 			"Still makes the plan when the brief fails",
 		},
-		Sends:         []string{"Your day card in your Inbox"},
+		Sends:         []string{"Morning brief card in your Inbox"},
 		DefaultFolder: RootFolder,
 		When: func(cfg *config.Config) string {
 			return fmt.Sprintf("Every morning at the first sync after %02d:00", briefingHour(cfg))
