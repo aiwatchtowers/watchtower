@@ -122,7 +122,7 @@ func (j *job) guardFailed(ctx context.Context, call string, err error) {
 		j.release()
 		return
 	}
-	text := watchman.Clip(watchman.Redact(err.Error()), errorTextLimit)
+	text := watchman.Clip(watchman.Redact(reasonText(err)), errorTextLimit)
 	var f *providers.Failure
 	refused := ctx.Err() == nil && errors.As(err, &f) && providerRefused(f)
 	if refused || j.it.Attempts >= MaxAttempts {

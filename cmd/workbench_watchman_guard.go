@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
@@ -707,11 +708,11 @@ func (s guardStop) ownerDetails() (push string, merge *db.GuardPR, why watchman.
 	case errors.Is(err, watchmanact.ErrPushUnnamed):
 		return "", nil, watchman.WhyPushRefs, false
 	case err != nil:
-		s.run.warn("the push was not read: %v", err)
+		s.run.warn("the push was not read: %s", logredact.Full(err))
 		return "", nil, watchman.WhyPushForm, errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil
 	}
 	if merge, err = s.deps.merge(ctx, s.dir, s.ask); err != nil {
-		s.run.warn("the pull request was not looked up: %v", err)
+		s.run.warn("the pull request was not looked up: %s", logredact.Full(err))
 		return "", nil, "", true
 	}
 	return push, merge, "", false

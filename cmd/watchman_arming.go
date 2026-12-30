@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
+	"watchtower/internal/logredact"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
@@ -424,7 +425,7 @@ func runWatchmanArm(cmd *cobra.Command, _ []string) error {
 	err := watchmanArm(cmd, &out)
 	out.OK = err == nil
 	if err != nil {
-		out.Error = err.Error()
+		out.Error = logredact.Full(err)
 	}
 	if watchmanArmFlagJSON {
 		if werr := writeJSON(cmd.OutOrStdout(), out); werr != nil && err == nil {
@@ -938,7 +939,7 @@ func watchmanTurnedOn(cmd *cobra.Command, cfg *config.Config, database *db.DB, t
 			al.Close()
 		}
 		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; the daemon tries again at its next cycle\n", err)
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s; the daemon tries again at its next cycle\n", logredact.Full(err))
 		}
 	}
 	if turned.Watchman {
@@ -951,7 +952,7 @@ func runWatchmanDisarm(cmd *cobra.Command, _ []string) error {
 	err := watchmanDisarm(cmd, &out)
 	out.OK = err == nil
 	if err != nil {
-		out.Error = err.Error()
+		out.Error = logredact.Full(err)
 	}
 	if watchmanDisarmFlagJSON {
 		if werr := writeJSON(cmd.OutOrStdout(), out); werr != nil && err == nil {

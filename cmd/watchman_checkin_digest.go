@@ -263,7 +263,7 @@ func checkinGit(ctx context.Context, dir string, args ...string) (string, error)
 		if exit != nil {
 			cause = exit.String()
 		}
-		return "", logredact.Errorf("git %s (%s): %s", args[0], cause, logredact.Text(err.Error()))
+		return "", logredact.Errorf("git %s (%s): %s", args[0], cause, logredact.Text(logredact.Full(err)))
 	}
 	return strings.TrimSpace(string(out)), nil
 }

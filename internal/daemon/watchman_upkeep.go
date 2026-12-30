@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"watchtower/internal/watchmanact"
@@ -133,6 +134,11 @@ func (d *Daemon) phaseWatchmanUpkeep(ctx context.Context) {
 		}
 		done[s.Folder] = true
 		if err := st.hooks(ctx, s.Folder); err != nil {
+			var unsupported *watchmanact.GuardUnsupportedError
+			if errors.As(err, &unsupported) { // its text names the repository (FILES-01)
+				d.logger.Printf("watchman upkeep: git hooks for session %d: the guard cannot be installed in its repository", s.SessionID)
+				continue
+			}
 			d.logger.Printf("watchman upkeep: git hooks for session %d: %v", s.SessionID, err)
 		}
 	}

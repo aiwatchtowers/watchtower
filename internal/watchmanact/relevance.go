@@ -388,7 +388,7 @@ func (t *Twin) judge(ctx context.Context, p mainPlace, leaf *db.Target) (watchma
 	var paths []string
 	if path, n, ok := planRef(leaf.Intent); ok {
 		if text, err := readPlan(p.dir, path); err != nil {
-			log.Printf("watchman relevance: target %d: reading its plan: %v", leaf.ID, err)
+			log.Printf("watchman relevance: target %d: reading its plan: %v", leaf.ID, hidePaths(err))
 		} else {
 			planTask = planTaskBlock(text, n)
 			paths = planTaskPaths(text, n)

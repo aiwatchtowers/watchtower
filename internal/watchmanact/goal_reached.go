@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -385,7 +386,8 @@ func (r *judgeRun) afterReached(ctx context.Context, end *goalEnd) {
 	log.Printf("watchman judge: the goal of target %d is reached; %d arming row(s) handed back", r.goal.TargetID, end.disarmed)
 	if r.Sync != nil && end.disarmed > 0 {
 		if res := r.Sync(ctx, end.armedBefore); res.SidecarError != "" {
-			log.Printf("watchman judge: the sidecar after the goal of target %d: %s", r.goal.TargetID, res.SidecarError)
+			log.Printf("watchman judge: the sidecar after the goal of target %d was not refreshed (%s)",
+				r.goal.TargetID, logredact.Body([]byte(res.SidecarError)))
 		}
 	}
 	if r.Notify != nil {

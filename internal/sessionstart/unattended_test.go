@@ -137,6 +137,10 @@ func TestPlacement_UnattendedStartFailsWithoutItsWorktree(t *testing.T) {
 				// row and the owner's card (logredact.Full) keep it.
 				assert.NotContains(t, fmt.Sprintf("%v", err), "planted")
 				assert.Contains(t, w.notice(res.SessionID), "planted-dir/planted-file")
+				// The method watchmanact's stored reasons look for.
+				var words interface{ GitWords() string }
+				require.ErrorAs(t, err, &words)
+				assert.Contains(t, words.GitWords(), "planted-dir/planted-file")
 			}
 			assert.Empty(t, r.branch)
 			assert.Empty(t, w.list(), "nothing launched in the shared folder")

@@ -195,7 +195,7 @@ func (j *job) guardMergeFailed(ctx context.Context, pr db.GuardPR, err error) {
 		j.release()
 		return
 	}
-	text := watchman.Clip(watchman.Redact(err.Error()), errorTextLimit)
+	text := watchman.Clip(watchman.Redact(reasonText(err)), errorTextLimit)
 	if j.it.Attempts >= MaxAttempts {
 		j.guardMergeUnread(ctx, pr, text)
 		return

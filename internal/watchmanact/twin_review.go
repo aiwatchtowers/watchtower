@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/logredact"
 	"watchtower/internal/reviewai"
 	"watchtower/internal/reviewdiff"
 	"watchtower/internal/specreview"
@@ -363,7 +364,7 @@ func inventoryDir(ctx context.Context, d *db.DB, workbenchID int64, docFolder sq
 	// would read as "no contracts", so a folder not on disk is unresolved too. A
 	// missing inventory inside a present folder is harmless (no contracts).
 	if st, err := os.Stat(f.FolderPath); err != nil || !st.IsDir() {
-		return "", fmt.Errorf("%w: folder %d (%s) is not on disk", errDocFolderUnresolved, f.ID, f.FolderPath)
+		return "", gitErrorf("%w: folder %d (%s) is not on disk", errDocFolderUnresolved, f.ID, logredact.Text(f.FolderPath))
 	}
 	return filepath.Join(f.FolderPath, filepath.FromSlash(inventoryName)), nil
 }
@@ -389,7 +390,7 @@ func sessionInventoryDir(ctx context.Context, d *db.DB, workbenchID, sessionID i
 		return "", err
 	}
 	if st, err := os.Stat(path); removed || err != nil || !st.IsDir() {
-		return "", fmt.Errorf("%w: session %d's folder %s is gone", errDocFolderUnresolved, sessionID, path)
+		return "", gitErrorf("%w: session %d's folder %s is gone", errDocFolderUnresolved, sessionID, logredact.Text(path))
 	}
 	return filepath.Join(path, filepath.FromSlash(inventoryName)), nil
 }
@@ -1109,17 +1110,17 @@ func LiveReviewPlace(d *db.DB) func(ctx context.Context, workbenchID, sessionID 
 			return ReviewPlace{Empty: true}, nil
 		}
 		if err != nil || snap.Empty {
-			return ReviewPlace{Empty: snap.Empty}, err
+			return ReviewPlace{Empty: snap.Empty}, reviewError(err)
 		}
 		branch := snap.Branch
 		if branch == "" {
 			if branch, err = snap.Repo.HeadBranch(ctx); err != nil {
-				return ReviewPlace{}, err
+				return ReviewPlace{}, reviewError(err)
 			}
 		}
 		diff, err := snap.Repo.Diff(ctx, snap.Base, snap.Tree)
 		if err != nil {
-			return ReviewPlace{}, err
+			return ReviewPlace{}, reviewError(err)
 		}
 		place := ReviewPlace{
 			Round: db.ReviewRound{Source: snap.Source, Branch: snap.Branch, FolderRoot: snap.Folder,
@@ -1129,7 +1130,7 @@ func LiveReviewPlace(d *db.DB) func(ctx context.Context, workbenchID, sessionID 
 		place.Paths, place.Diff, place.Stat, place.Unchecked = renderDiff(diff)
 		read := func(tree, path string) (reviewdiff.Side, error) { return snap.Repo.File(ctx, tree, path) }
 		if place.GuardEdit, err = guardEdits(read, snap.Base, snap.Tree, diff); err != nil {
-			return ReviewPlace{}, err
+			return ReviewPlace{}, reviewError(err)
 		}
 		place.Overview = cachedOverview(ctx, d, p, sessionID, snap.Tree, snap.Base)
 		return place, nil
@@ -1220,7 +1221,7 @@ func guardEdits(read func(tree, path string) (reviewdiff.Side, error), base, tre
 func cachedOverview(ctx context.Context, d *db.DB, p *db.Workbench, sessionID int64, tree, base string) string {
 	in, err := tools.ReviewOverviewInput(ctx, d, p, sessionID)
 	if err != nil {
-		log.Printf("watchman twin: session %d: reading the review intent: %v", sessionID, err)
+		log.Printf("watchman twin: session %d: reading the review intent: %v", sessionID, reviewError(err))
 		return ""
 	}
 	js, ok, err := d.ReviewOverviewJSON(p.ID, tree, base, reviewai.IntentHash(in.Intent, in.Notes))
@@ -1279,7 +1280,11 @@ func GHPRBase(run func(ctx context.Context, dir, name string, args ...string) ([
 func ExecRun(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	c := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed binaries (gh, git), explicit args
 	c.Dir = dir
-	return c.Output()
+	out, err := c.Output()
+	if err != nil {
+		return out, startError(err)
+	}
+	return out, nil
 }
 
 // GitRead is TwinDeps.ReadRun in the daemon: a git read runs the git
@@ -1289,7 +1294,7 @@ func ExecRun(ctx context.Context, dir, name string, args ...string) ([]byte, err
 // ExecRun does. merge-tree reads blobs, which git would fetch from origin in a
 // partial clone: there it fails instead (GIT_NO_LAZY_FETCH, and no allowed
 // protocol for a git older than that variable). A failed git keeps exec's error (its exit code) and adds
-// git's stderr.
+// git's stderr, which only logredact.Full shows (gitlog.go).
 func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	if name != "git" {
 		return ExecRun(ctx, dir, name, args...)
@@ -1305,9 +1310,9 @@ func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, err
 	out, stderr, err := gitbin.ExecEnv(ctx, dir, env, nil, bin, gitbin.ReadArgs(args...)...)
 	if err != nil {
 		if msg := strings.TrimSpace(string(stderr)); msg != "" {
-			return out, fmt.Errorf("%w: %s", err, msg)
+			return out, gitErrorf("%w: %s", startError(err), logredact.Text(msg))
 		}
-		return out, err
+		return out, startError(err)
 	}
 	return out, nil
 }

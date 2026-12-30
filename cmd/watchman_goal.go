@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 )
@@ -85,7 +86,7 @@ func runWatchmanGoal(cmd *cobra.Command, run func(*cobra.Command) (*watchmangoal
 	if watchmanGoalFlagJSON {
 		out := watchmanGoalJSON{OK: err == nil, Goal: goal}
 		if err != nil {
-			out.Error = err.Error()
+			out.Error = logredact.Full(err)
 		}
 		if werr := writeJSON(cmd.OutOrStdout(), out); werr != nil && err == nil {
 			err = werr
@@ -195,7 +196,7 @@ func runWatchmanMergeCap(cmd *cobra.Command) error {
 	}
 	if watchmanGoalFlagJSON {
 		if err != nil {
-			out.Error = err.Error()
+			out.Error = logredact.Full(err)
 		}
 		if werr := writeJSON(cmd.OutOrStdout(), out); werr != nil && err == nil {
 			err = werr
@@ -358,7 +359,7 @@ func watchmanUndoTakeBack(cmd *cobra.Command, out *watchmanArmJSON) error {
 		out.Goal, err = watchmanTargetGoal(cmd.Context(), database, target.Int64)
 	}
 	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the goal was not read: %v\n", err)
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the goal was not read: %s\n", logredact.Full(err))
 	}
 	return nil
 }
