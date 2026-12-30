@@ -1148,7 +1148,7 @@
       }
     },
     {
-      "name": "the thread of a folded message may be a line",
+      "name": "c84_thread_of_a_folded_message",
       "now": "2026-12-08T07:00:00Z",
       "tz": "Europe/Berlin",
       "seeds": [
@@ -1161,7 +1161,8 @@
       "sql": [
         "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Answer Colleague A\", \"source_type\": \"inbox\", \"source_id\": \"1\", \"priority\": \"high\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
         "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, '1:C1', '1.0', '1:U2', 'mention', 'Can you look?', 'https://acme.example.com/p1', 'pending', 'fold', NULL, '', '2026-12-07T10:00:00Z')",
-        "INSERT INTO tracks (id, text, ball_on, updated_at, created_at, dismissed_at, linked_target_id) VALUES (5, 'Release date', '1:U1', '2026-12-07T10:00:00Z', '2026-12-07T10:00:00Z', '', NULL)"
+        "INSERT INTO tracks (id, text, ball_on, updated_at, created_at, dismissed_at, linked_target_id) VALUES (5, 'Release date', '1:U1', '2026-12-07T10:00:00Z', '2026-12-07T10:00:00Z', '', NULL)",
+        "UPDATE tracks SET channel_ids = '[\"1:C1\"]', source_refs = '[{\"ts\":\"1.0\",\"author\":\"Colleague A\",\"text\":\"Can you look?\"}]' WHERE id = 5"
       ],
       "short": {
         "lines": [

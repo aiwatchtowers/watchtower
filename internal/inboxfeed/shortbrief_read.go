@@ -304,8 +304,18 @@ func issueRank(rank int) int {
 
 // readTracks takes the active threads (readLegacy read them): a line when
 // the next move is the owner's.
-func (r *briefReader) readTracks(_ context.Context, _ *sql.Tx, _ []storedBrief, withToday bool) error {
+func (r *briefReader) readTracks(ctx context.Context, tx *sql.Tx, _ []storedBrief, withToday bool) error {
+	var folded map[int64]bool
+	if !foldedThreadMayBeLine {
+		var err error
+		if folded, err = foldedThreads(ctx, tx); err != nil {
+			return err
+		}
+	}
 	for _, t := range r.s.legacy.tracks {
+		if folded[t.ID] {
+			continue
+		}
 		rec := newRecord(api.BriefTrack, t.ID)
 		rec.title, rec.reason, rec.at = t.Text, "The next move is yours", formatStamp(t.LastEventAt)
 		rec.from = targetLink(t.LinkedTargetID)
@@ -316,6 +326,29 @@ func (r *briefReader) readTracks(_ context.Context, _ *sql.Tx, _ []storedBrief, 
 		}
 	}
 	return nil
+}
+
+// foldedThreads are the active threads a rule folds a message of: one of the
+// messages a thread was made from is the folded inbox item's, or its thread's.
+func foldedThreads(ctx context.Context, tx *sql.Tx) (map[int64]bool, error) {
+	out := map[int64]bool{}
+	err := eachRow(ctx, tx, `SELECT t.id FROM tracks t WHERE t.dismissed_at = '' AND EXISTS (
+			SELECT 1 FROM inbox_items i,
+				json_each(CASE WHEN json_valid(t.channel_ids) THEN t.channel_ids ELSE '[]' END) c,
+				json_each(CASE WHEN json_valid(t.source_refs) THEN t.source_refs ELSE '[]' END) m
+			WHERE i.rule_action = 'fold' AND c.value = i.channel_id AND m.type = 'object'
+			  AND json_extract(m.value, '$.ts') IN (i.message_ts, NULLIF(i.thread_ts, '')))`, nil, func(rows *sql.Rows) error {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		out[id] = true
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("inboxfeed: reading the threads a rule folds: %w", err)
+	}
+	return out, nil
 }
 
 // readWorkbenches reads each workbench with its questions to the owner, as

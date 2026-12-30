@@ -2,6 +2,7 @@ package inboxfeed
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"strings"
@@ -100,5 +101,33 @@ func TestShortBrief_SharedCases(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFoldedThreads keeps the read that C84's reversal turns on
+// (foldedThreadMayBeLine) working while nothing else runs it.
+func TestFoldedThreads(t *testing.T) {
+	d := seeded(t, []string{
+		`INSERT INTO inbox_items (id, channel_id, message_ts, thread_ts, sender_user_id, trigger_type, rule_action) VALUES
+			(1, '1:C1', '10.0', '', '1:U2', 'mention', 'fold'), (2, '1:C1', '20.0', '19.0', '1:U2', 'thread_reply', 'fold'),
+			(3, '1:C1', '30.0', '', '1:U2', 'mention', '')`,
+		`INSERT INTO tracks (id, text, channel_ids, source_refs) VALUES
+			(1, 'The folded message', '["1:C1"]', '[{"ts":"9.0"},{"ts":"10.0"}]'),
+			(2, 'Its thread', '["1:C1"]', '[{"ts":"19.0"}]'),
+			(3, 'A message no rule folds', '["1:C1"]', '[{"ts":"30.0"}]'),
+			(4, 'The same ts in another channel', '["1:C2"]', '[{"ts":"10.0"}]'),
+			(5, 'Does not read', 'x', '[1')`,
+	})
+	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	got, err := foldedThreads(context.Background(), tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !got[1] || !got[2] {
+		t.Errorf("folded threads %v, want 1 and 2", got)
 	}
 }

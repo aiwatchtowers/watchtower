@@ -19,6 +19,13 @@ import (
 // shortBriefLines is the most lines a brief has.
 const shortBriefLines = 3
 
+// foldedThreadMayBeLine is C84: a thread where the next move is the owner's
+// may be a line even when a rule folds its message; the message itself never
+// is (D23). The owner accepted it with the design (ask #1699) but did not
+// confirm it separately. To reverse it, set this to false and change the
+// shared case c84_thread_of_a_folded_message: nothing else depends on it.
+const foldedThreadMayBeLine = true
+
 // The most a line's texts keep, in bytes.
 const (
 	briefTitleBytes  = 512
