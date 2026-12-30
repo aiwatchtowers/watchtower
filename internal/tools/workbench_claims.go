@@ -32,7 +32,8 @@ func NewClaim(sessionEnv func() string) *Tool {
 			"key at a time: a second take is refused `held_by: #<session> “<title>” since <time> — <note>`, and " +
 			"you can message that session. Taking a key you hold is a no-op. You release only your own claims " +
 			"(`not_yours`); they are also released when you call finish_session, when the session is deleted, and " +
-			"when its holder shows no agent activity for 24 hours with no run. Applied immediately.",
+			"when its holder has no run and has shown no agent activity for 24 hours (a `merge:<branch>` claim: " +
+			"10 minutes, counted from the take too). Applied immediately.",
 		InputSchema: mustSchema[claimArgs]("claim"),
 		Access:      AccessWrite,
 		Surfaces:    sessionToolSurfaces,

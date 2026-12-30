@@ -1,6 +1,7 @@
 package watchmangoal
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -201,7 +202,48 @@ func criterionLinks(ctx context.Context, tx *sql.Tx, root, workbench int64) (map
 		}
 		links[criterion] = append(links[criterion], target)
 	}
-	return links, rows.Err()
+	if err := rows.Err(); err != nil || len(links) == 0 {
+		return links, err
+	}
+	rank, err := boardRank(ctx, tx, root, workbench)
+	if err != nil {
+		return nil, fmt.Errorf("reading the board order under target %d: %w", root, err)
+	}
+	for _, ids := range links {
+		slices.SortFunc(ids, func(a, b int64) int { return cmp.Compare(rank[a], rank[b]) })
+	}
+	return links, nil
+}
+
+// boardRank is the place of each target under root as the board shows them:
+// depth first, siblings in the board's sibling order.
+func boardRank(ctx context.Context, tx *sql.Tx, root, workbench int64) (map[int64]int, error) {
+	rows, err := tx.QueryContext(ctx, subtree+`SELECT id, COALESCE(parent_id, 0) FROM targets
+		WHERE id IN (SELECT id FROM sub) ORDER BY `+db.BoardSiblingOrder, root, workbench)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	children := map[int64][]int64{}
+	for rows.Next() {
+		var id, parent int64
+		if err := rows.Scan(&id, &parent); err != nil {
+			return nil, err
+		}
+		if id != root {
+			children[parent] = append(children[parent], id)
+		}
+	}
+	rank := map[int64]int{}
+	var walk func(int64)
+	walk = func(id int64) {
+		rank[id] = len(rank)
+		for _, child := range children[id] {
+			walk(child)
+		}
+	}
+	walk(root)
+	return rank, rows.Err()
 }
 
 // CriterionProgress is how far one criterion's tasks are.

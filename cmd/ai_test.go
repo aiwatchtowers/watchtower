@@ -423,6 +423,7 @@ func editorChatToolNames(t *testing.T, args []string) map[string]bool {
 }
 
 func TestAiQuery_PassesAutomationEditorSurfaceAndContext(t *testing.T) {
+	pinConfigDefault(t)
 	setAIChatFlags(t, tools.AutomationEditorSurface, 3, "t1", "automation", "7")
 	got := strings.Join(chatMCPArgs(), " ")
 	assert.Contains(t, got, "--surface automation_editor")
@@ -436,6 +437,7 @@ func TestAiQuery_PassesAutomationEditorSurfaceAndContext(t *testing.T) {
 // A new draft (the "New automation" sheet) has no automation yet: the editor
 // surface without a context is accepted and mounts the same tools.
 func TestAiQuery_AutomationEditorWithoutContextForNewDraft(t *testing.T) {
+	pinConfigDefault(t)
 	setAIChatFlags(t, tools.AutomationEditorSurface, 3, "t1", "automation", "7")
 	withContext := editorChatToolNames(t, chatMCPArgs())
 

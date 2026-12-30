@@ -135,6 +135,57 @@ func TestQueryCompose_WatchmanGoalNow(t *testing.T) {
 	assert.NotContains(t, prompt, `"now":`)
 }
 
+// The age of a handed-over session's open call is known only from the host's
+// run start, so `ai query --compose watchman_goal` gives the prompt that read,
+// in the config's workspace whatever --db-path says.
+func TestQueryCompose_WatchmanGoalCallAge(t *testing.T) {
+	call := time.Date(2026, 10, 1, 10, 0, 9, 0, time.UTC) // feedToolUse's
+	t.Run("a call of this run", func(t *testing.T) {
+		prompt := goalCallPrompt(t, call.Add(-9*time.Second))
+		assert.Contains(t, prompt, `"now":"Index the pages"`)
+		assert.Contains(t, prompt, `"now_for_min":`)
+	})
+	// The run started after the call: the call died with the run before.
+	t.Run("a call of an earlier run", func(t *testing.T) {
+		prompt := goalCallPrompt(t, call.Add(time.Minute))
+		assert.Contains(t, prompt, `"working":true`)
+		assert.NotContains(t, prompt, `"now":`)
+		assert.NotContains(t, prompt, `"now_for_min":`)
+	})
+}
+
+// goalCallPrompt is the prompt of a goal turn whose armed lead has an open
+// call and a run the host says started at started.
+func goalCallPrompt(t *testing.T, started time.Time) string {
+	t.Helper()
+	e, goal := newGoalComposeEnv(t)
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	wb, err := e.d.CreateWorkbench("acme", folder)
+	require.NoError(t, err)
+	_, err = e.d.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, wb, goal)
+	require.NoError(t, err)
+	res, err := e.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_state)
+		VALUES (?, 'claude', 'T', ?, 'conv-lead', ?, 'working')`, wb, folder, goal)
+	require.NoError(t, err)
+	lead, err := res.LastInsertId()
+	require.NoError(t, err)
+	armSessionForGuard(t, e.d, lead)
+	serveRuns(t, sessionhost.SessionInfo{Row: lead, Scope: sessionhost.Scope((&config.Config{ActiveWorkspace: "test-ws"}).DBPath()),
+		StartedAtMs: started.UnixMilli()})
+	path := filepath.Join(agentsClaudeDir(), "projects", agentlog.Slug(folder), "conv-lead.jsonl") // under the test's HOME
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(feedUser("u1", "go")+
+		feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make docs-index", "description": "Index the pages"})), 0o600))
+
+	p := startCLI(t, e.goalArgs("k1")...)
+	_, err = p.stdin.Write(query(t, "Hi", ptr("Hi"), ""))
+	require.NoError(t, err)
+	require.NoError(t, p.stdin.Close())
+	require.NoError(t, p.wait())
+	return e.captured(t, "prompt.txt")
+}
+
 // liveActivity asks the host once and counts a call only in the live run; a
 // host that does not answer leaves none, and stderr says so.
 func TestLiveActivity(t *testing.T) {

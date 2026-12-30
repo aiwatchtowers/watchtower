@@ -1172,6 +1172,29 @@ func TestCheckinTriggerKey(t *testing.T) {
 	assert.True(t, strings.HasPrefix(CheckinTriggerKey(31, slot), WatchmanChatKeyPrefix), "a keyed note: out of the replay")
 }
 
+// A sessions stamp whose time cannot be read is written again by the next
+// pass from the arming below, within the same hand-over.
+func TestClaimWatchmanCheckins_UnreadStampIsWrittenAgain(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	goal := childTarget(t, d, wb, 0)
+	plantGoal(t, d, goal)
+	s := driveSession(t, d, wb, goal)
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s, ArmedAt: checkinT0, ArmedBy: "desktop"}))
+	due := scheduled(t, d, goal)
+	_, err := d.Exec(`UPDATE watchman_goals SET checkin_armed_at = ? WHERE target_id = ?`, watchmanCheckinSessionsKey+":garbage", goal)
+	require.NoError(t, err)
+
+	at, err := WatchmanCheckinHandover(context.Background(), d, goal)
+	require.NoError(t, err)
+	assert.Equal(t, checkinT0, at, "the arming, until a pass writes the stamp")
+
+	assert.Empty(t, claimCheckins(t, d, checkinT0.Add(time.Minute)))
+	row := readCheckin(t, d, goal)
+	assert.Equal(t, sql.NullString{String: watchmanCheckinSessionsStamp(checkinT0), Valid: true}, row.ArmedAt)
+	assert.Equal(t, nullTime(due), row.Due)
+}
+
 // TestWatchmanCheckinHandover: the armed time, else the armed ancestor's, else
 // (a goal armed through its sessions) the earliest arming below; zero without.
 func TestWatchmanCheckinHandover(t *testing.T) {

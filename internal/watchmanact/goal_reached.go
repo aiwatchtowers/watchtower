@@ -33,7 +33,7 @@ type planState struct {
 	workbench int64
 	mode      string // who merges for the goal: off | umbrella | all
 	goalRule  bool   // mode comes from a goal's merge rule, not the project's
-	ruleAbove bool   // that rule is only a goal's above this one
+	ruleAbove bool   // that rule is only another goal's over this work
 	tasks     []db.Target
 	sessions  []db.WatchmanGoalWorker // the newest judgeSessionsMax
 	workers   []db.WatchmanGoalWorker // all of them
@@ -447,7 +447,7 @@ func leftForOwner(p planState) string {
 	case p.mode == mergeModeUmbrella && p.umbrella != "":
 		return "Left for you: `" + p.umbrella + "` holds the work; merge its pull request if it is still open."
 	case p.mode == mergeModeOff && p.ruleAbove:
-		return "I merged nothing: by your rule for a goal above this one you merge everything. Merge what is still open."
+		return "I merged nothing: by your rule for another goal over this work you merge everything. Merge what is still open."
 	case p.mode == mergeModeOff && p.goalRule:
 		return "I merged nothing: by your rule for this goal you merge everything. Merge what is still open."
 	case p.mode == mergeModeOff:

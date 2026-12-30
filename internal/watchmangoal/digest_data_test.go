@@ -84,6 +84,18 @@ func TestCheckinDigestData_TaskPastTheCut(t *testing.T) {
 	assert.NotEqual(t, first, digestBody(t, d, goal, testNow))
 }
 
+// A priority changes the board order a criterion lists its tasks in, and
+// nothing that happened to the goal.
+func TestCheckinDigestData_BoardReorderIsNoEvent(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	a, b := newTarget(t, d, wb, goal), newTarget(t, d, wb, goal)
+	link(t, d, mustSet(t, d, goal, 0, "tests pass").Criteria[0].ID, a, b)
+	first := digestBody(t, d, goal, testNow)
+	exec(t, d, `UPDATE targets SET priority = 'high' WHERE id = ?`, b)
+	assert.Equal(t, first, digestBody(t, d, goal, testNow))
+}
+
 // Which of a task's sessions was active last decides whether an agent is at
 // work on it, and so which tasks the prompt shows: no event.
 func TestCheckinDigestData_TurnsTakenPastTheCut(t *testing.T) {

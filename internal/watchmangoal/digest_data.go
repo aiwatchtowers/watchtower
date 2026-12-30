@@ -153,6 +153,10 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 	}
 	slices.SortFunc(data.Tasks, func(a, b taskData) int { return cmp.Compare(a.TargetID, b.TargetID) })
 	data.CurrentTime, data.Today, data.TodayNotShown, data.Progress.RoundsToday = time.Time{}, nil, 0, 0
+	// The turn lists them in the board's order, which a priority alone changes.
+	for _, c := range data.Criteria {
+		slices.Sort(c.Tasks)
+	}
 	// Ids alone, by id: a task done under another target is no event here.
 	elsewhere := make([]int64, 0, len(data.TasksElsewhere))
 	for _, e := range data.TasksElsewhere {
