@@ -1547,14 +1547,16 @@ final class AppState {
                 await daemon.stopDaemonNow()
                 try? await Task.sleep(for: .milliseconds(500))
             }
+            let oldStillRunning = daemon.daemonIsRunning()
             if await daemon.startDetached(noSync: noSync) {
+                await self.waitForStartedDaemon(daemon)
                 self.daemonStartQueue.succeeded()
-            } else if daemon.daemonIsRunning() {
+            } else if oldStillRunning, daemon.daemonIsRunning() {
                 // The old daemon is still there (still exiting, or it did not
                 // stop): the new one never came up. Retry restarts it.
                 self.daemonStartFailure = Self.daemonOldStillRunningText(manager.errorMessage)
             } else {
-                self.daemonStartFailure = Self.daemonStartFailureText(manager.errorMessage)
+                self.startRefused(daemon)
             }
         }
         ensureDaemonTask = Task { _ = await item.value }

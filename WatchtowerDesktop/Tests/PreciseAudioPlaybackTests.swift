@@ -114,8 +114,10 @@ final class PreciseAudioPlaybackTests: XCTestCase {
     /// from 0. The fixture is 60 s and the target 50 s, so even the generous
     /// timeout cannot let a playback from 0 get past it; the position read
     /// right after must sit just past 50 s. Needs an audio output (skipped
-    /// without one).
+    /// without one) and a Mac that is fully awake (`SystemSleepTestGate`).
+    /// A Mac put to sleep in the middle fails it.
     func testSeekThenPlayStartsFromTheTarget() async throws {
+        try SystemSleepTestGate.skipIfAsleep()
         try requireAudioOutput()
         let playback = try PreciseAudioPlayback(url: fixture("aac", durationSec: 60))
         playback.player.isMuted = true
