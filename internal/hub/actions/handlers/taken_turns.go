@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
+	"watchtower/internal/hub/wire"
 )
 
 // The messages of a Watchman goal chat the Mac takes from a phone at once and
@@ -134,10 +136,26 @@ func (h *Handlers) takenFound(ctx context.Context, conv int64, turnID string) (o
 	return tuneTurnApplied(conv, turnID, 0, true), true
 }
 
-// storeTaken stores t and wakes the drain. The answer names no message row:
-// there is none yet.
+// takenTextBytes is the size of a taken text in the chat's record.
+func takenTextBytes(text string) int {
+	b, _ := wire.Marshal(text) // a string always encodes
+	return len(b)
+}
+
+// storeTaken stores t and wakes the drain, or refuses it when maxTakenTurns
+// messages wait or their texts leave no room for it. The answer names no
+// message row: there is none yet.
 func (h *Handlers) storeTaken(ctx context.Context, t db.TakenTurn, routing *chatstore.Routing) actions.Outcome {
-	err := chatstore.TakeTurn(ctx, h.d.DB, t, routing, maxTakenTurns)
+	size := takenTextBytes(t.Text)
+	err := chatstore.TakeTurn(ctx, h.d.DB, t, routing, func(taken []db.TakenTurn) bool {
+		n, total := 0, size
+		for _, w := range taken {
+			if w.Error == "" {
+				n, total = n+1, total+takenTextBytes(w.Text)
+			}
+		}
+		return n >= maxTakenTurns || total > chatstore.MaxTakenTextBytes
+	})
 	switch {
 	case errors.Is(err, chatstore.ErrTooManyTaken):
 		return failed(reasonConversationBusy, takenFullMessage)
@@ -198,7 +216,15 @@ func (h *Handlers) drainChat(ctx context.Context, c *ChatDeps, conv int64, waiti
 	goal, ended, coverErr := h.takenHandOver(ctx, conv)
 	if coverErr == nil && ended != "" {
 		for _, t := range waiting {
-			h.failTaken(ctx, t, ended)
+			switch unlinked, err := h.takenUnlinked(t.Device); {
+			case err != nil:
+				// It waits for the next pass: no other phone may get its text.
+				log.Printf("hub tune: looking up the phone of a waiting message of chat %d failed (%s)", conv, errClass(err))
+			case unlinked:
+				h.deleteTakenOfDevice(ctx, t.Device)
+			default:
+				h.failTaken(ctx, t, ended)
+			}
 		}
 		return
 	}
@@ -232,6 +258,45 @@ func (h *Handlers) drainChat(ctx context.Context, c *ChatDeps, conv int64, waiti
 		}
 	}) {
 		h.taken.set(&h.taken.starting, conv, false)
+	}
+}
+
+// takenUnlinked reports that device is linked to this Mac no more.
+func (h *Handlers) takenUnlinked(device string) (bool, error) {
+	if h.d.Store == nil {
+		return false, nil
+	}
+	_, linked, err := h.d.Store.Device(device)
+	return err == nil && !linked, err
+}
+
+// deleteTakenOfDevice deletes every message of an unlinked phone; false when
+// that could not be written.
+func (h *Handlers) deleteTakenOfDevice(ctx context.Context, device string) bool {
+	if err := db.DeleteTakenTurnsOfDevice(ctx, h.d.DB, device); err != nil {
+		log.Printf("hub tune: deleting the messages of an unlinked phone failed (%s)", errClass(err))
+		return false
+	}
+	h.nudgeTuneFeed()
+	return true
+}
+
+// takenRevoked deletes the taken messages of a phone that was unlinked; one
+// that only lost a grant keeps them. What fails here the drain does before it
+// starts or returns one of them.
+func (h *Handlers) takenRevoked(device string) {
+	if h.d.DB == nil {
+		return
+	}
+	unlinked, err := h.takenUnlinked(device)
+	if err != nil {
+		log.Printf("hub tune: looking up a revoked phone failed (%s)", errClass(err))
+		return
+	}
+	if unlinked {
+		ctx, cancel := context.WithTimeout(context.Background(), h.d.Timeout)
+		defer cancel()
+		h.deleteTakenOfDevice(ctx, device)
 	}
 }
 
@@ -288,19 +353,13 @@ func (h *Handlers) startTaken(ctx context.Context, c *ChatDeps, t db.TakenTurn, 
 	case errors.Is(err, ErrTuneFull) || errors.Is(err, ErrTuneStopping) || errors.Is(err, ErrTuneTurnRunning):
 		return false
 	case errors.Is(err, ErrTuneUnlinked):
-		if err := db.DeleteTakenTurnsOfDevice(ctx, h.d.DB, t.Device); err != nil {
-			log.Printf("hub tune: deleting the messages of an unlinked phone failed (%s)", errClass(err))
-			return false
-		}
-		h.nudgeTuneFeed()
-		return true
+		return h.deleteTakenOfDevice(ctx, t.Device)
 	case errors.Is(err, ErrTuneNotAllowed):
 		return h.failTaken(ctx, t, takenChatOffReason)
 	case err != nil:
 		// The child could not be run: it wrote nothing and said nothing.
 		log.Printf("hub tune: starting a waiting message of chat %d failed (%s)", t.ConversationID, errClass(err))
-		h.countTakenStart(ctx, t)
-		return false
+		return h.countTakenStart(ctx, t)
 	case st.Started:
 		return false // its transaction took the message; its end wakes the drain
 	}
@@ -308,8 +367,7 @@ func (h *Handlers) startTaken(ctx context.Context, c *ChatDeps, t db.TakenTurn, 
 		return true
 	}
 	if !st.Errored {
-		h.countTakenStart(ctx, t)
-		return false
+		return h.countTakenStart(ctx, t)
 	}
 	switch st.Reason {
 	case chat.ReasonConversationBusy:
@@ -322,8 +380,7 @@ func (h *Handlers) startTaken(ctx context.Context, c *ChatDeps, t db.TakenTurn, 
 	case chat.ReasonHandOverEnded, chat.ReasonTakenGone:
 		return true // the next pass sees why
 	case chat.ReasonTakenUnreadable:
-		h.countTakenStart(ctx, t)
-		return false
+		return h.countTakenStart(ctx, t)
 	case chat.ReasonAttachmentMissing:
 		return h.failTaken(ctx, t, takenFileGoneReason)
 	case chat.ReasonAttachmentUnsupported:
@@ -363,30 +420,35 @@ func (h *Handlers) failTaken(ctx context.Context, t db.TakenTurn, reason string)
 }
 
 // countTakenStart counts a start of t that ended without a word; the last one
-// ends the message. The chat rests until the next tick.
-func (h *Handlers) countTakenStart(ctx context.Context, t db.TakenTurn) {
+// ends the message. The chat rests until the next tick, except when t waits no
+// more (gone is true): the owner stopped it, and the chat's next one may start.
+func (h *Handlers) countTakenStart(ctx context.Context, t db.TakenTurn) (gone bool) {
+	counted, err := db.CountFailedTakenStart(ctx, h.d.DB, t.TurnID, maxTakenStarts, takenNoStartReason)
+	if err == nil && !counted {
+		return true
+	}
 	h.taken.set(&h.taken.rested, t.ConversationID, true)
-	if err := db.CountFailedTakenStart(ctx, h.d.DB, t.TurnID, maxTakenStarts, takenNoStartReason); err != nil {
+	if err != nil {
 		log.Printf("hub tune: counting a failed start in chat %d failed (%s)", t.ConversationID, errClass(err))
-		return
+		return false
 	}
 	h.nudgeTuneFeed()
+	return false
 }
 
 // takenCancel is tune_cancel of a message the Mac has taken; done is false
 // when the turn is the runner's to stop. The phone that sent a message
 // deletes it: a failed one once its text is back in the phone's draft, and
-// with waiting (Take back) one that still waits. First the delete, then the
-// chat: a message the child wrote meanwhile stays, already: true. One that is
-// nowhere answers as a deleted one, so a repeat after a lost answer is safe.
-func (h *Handlers) takenCancel(ctx context.Context, conv int64, ctxType, turnID, device string, waiting bool) (o actions.Outcome, done bool) {
+// one that still waits, with waiting (Take back) or with a plain Stop, which
+// also stops the child that prepares it. First the delete, then the chat: of
+// a message the child wrote meanwhile a Take back says already: true, and a
+// Stop ends its reply. To a Take back one that is nowhere answers as a
+// deleted one, so a repeat after a lost answer is safe.
+func (h *Handlers) takenCancel(ctx context.Context, c *ChatDeps, conv int64, ctxType, turnID, device string, waiting bool) (o actions.Outcome, done bool) {
 	t, found, err := db.TakenTurnByID(ctx, h.d.DB, conv, turnID)
 	if err != nil {
 		log.Printf("hub tune: looking up a waiting message of chat %d failed (%s)", conv, errClass(err))
 		return failed(reasonWriteFailed, chatReadFailedMessage), true
-	}
-	if !waiting && (!found || t.Error == "") {
-		return actions.Outcome{}, false
 	}
 	if found {
 		if t.Device != device {
@@ -398,8 +460,17 @@ func (h *Handlers) takenCancel(ctx context.Context, conv int64, ctxType, turnID,
 			return failed(reasonWriteFailed, chatWriteFailedMessage), true
 		}
 		if deleted {
+			if !waiting && t.Error == "" {
+				// Without its row the child writes nothing, stopped or not.
+				if _, _, err := c.Tune.Cancel(conv, turnID, device); err != nil && !errors.Is(err, os.ErrProcessDone) {
+					log.Printf("hub tune: stopping the start of a waiting message of chat %d failed (%s)", conv, errClass(err))
+				}
+			}
 			return applied(map[string]any{"already": false}), true
 		}
+	}
+	if !waiting {
+		return actions.Outcome{}, false
 	}
 	_, inChat, err := tuneTurnOwner(ctx, h.d.DB, conv, ctxType, turnID)
 	if err != nil && !errors.Is(err, errTuneOwnerGone) {

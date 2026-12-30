@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -155,12 +157,18 @@ func (s *TuneFeedSource) Items(ctx context.Context) ([]hubslices.Item, error) {
 	}
 	var items []hubslices.Item
 	for _, conv := range s.o.Watches.activeFeeds(s.o.Now()) {
+		id := strconv.FormatInt(conv, 10)
 		b, ok, err := s.record(ctx, conv)
-		if err != nil {
+		switch {
+		case err != nil && ctx.Err() != nil:
 			return nil, err
-		}
-		if ok {
-			items = append(items, hubslices.Item{ID: strconv.FormatInt(conv, 10), Payload: b})
+		case err != nil:
+			// One chat's failure keeps its last record (the kind is tried
+			// again); the other watched chats still publish.
+			log.Printf("hub slices: the tune_feed record of chat %d not rebuilt (%s); the last one stays", conv, errClass(err))
+			items = append(items, hubslices.Item{ID: id, Keep: true})
+		case ok:
+			items = append(items, hubslices.Item{ID: id, Payload: b})
 		}
 	}
 	return items, nil
@@ -260,8 +268,10 @@ func (s *TuneFeedSource) held(conv int64) (bool, error) {
 // proposals' cards go first, oldest first (the Inbox's own record brings
 // them too), then the oldest messages of the chat, never a taken one (more then true; the newest one
 // always stays), then chat_feed's last resort on what is left — the largest
-// text cut, then the largest steps cleared — then the title clipped, by
-// graphemes and at last by bytes. An envelope that still does not fit is an
+// text cut, then the largest steps cleared — then the title clipped by
+// graphemes, the failed taken messages left out, oldest first, and at last
+// the title clipped by bytes. A message that waits is never left out
+// (chatstore.MaxTakenTextBytes holds them within the budget). An envelope that still does not fit is an
 // error, never a record over the budget.
 func encodeTuneFeed(p TuneFeedPayload) ([]byte, error) {
 	p.Proposals = append([]TuneProposal(nil), p.Proposals...)
@@ -295,6 +305,9 @@ func encodeTuneFeed(p TuneFeedPayload) ([]byte, error) {
 		case clearSteps(p.Feed.Messages):
 		case uniseg.GraphemeClusterCount(p.Feed.Conversation.Title) > maxChatLabel:
 			p.Feed.Conversation.Title, _ = clipText(p.Feed.Conversation.Title, maxChatLabel)
+		case slices.ContainsFunc(p.Taken, failedTaken):
+			i := slices.IndexFunc(p.Taken, failedTaken)
+			p.Taken = slices.Concat(p.Taken[:i], p.Taken[i+1:])
 		case p.Feed.Conversation.Title != "":
 			p.Feed.Conversation.Title = chatengine.ClipBytes(p.Feed.Conversation.Title, max(len(p.Feed.Conversation.Title)-over, 0))
 		default:
@@ -302,6 +315,8 @@ func encodeTuneFeed(p TuneFeedPayload) ([]byte, error) {
 		}
 	}
 }
+
+func failedTaken(t chatengine.TakenMessage) bool { return t.Error != "" }
 
 // dropOldestCard clears the oldest proposal card left; false when none is.
 func dropOldestCard(ps []TuneProposal) bool {

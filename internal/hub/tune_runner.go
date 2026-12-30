@@ -464,7 +464,11 @@ func (r *tuneRunner) read(key tuneKey, c *tuneChild, res chan<- startResult) {
 				startedAt = time.Time{}
 			}
 		case chat.EventError:
-			answer(handlers.TuneStart{Errored: true, Reason: ev.Reason, Message: ev.Message})
+			// The hub's stop cancels the child's work on its start, which the
+			// child reports as an error: its end answers instead (below).
+			if c.takenAt.IsZero() || !r.isStopping() {
+				answer(handlers.TuneStart{Errored: true, Reason: ev.Reason, Message: ev.Message})
+			}
 		case chat.EventSaveError:
 			r.mu.Lock()
 			r.notices[c.conv] = ev.Message

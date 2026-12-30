@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"watchtower/internal/chatengine"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 )
 
@@ -186,6 +187,63 @@ func TestTuneFeed_TakenTextIsNeverCut(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTuneFeed_FullRecordKeepsEveryWaitingText: waiting texts at the most the
+// Mac takes, beside failed texts that do not fit: the oldest failed ones are
+// left out, no text is cut and no waiting message is missing.
+func TestTuneFeed_FullRecordKeepsEveryWaitingText(t *testing.T) {
+	r := newTuneRig(t)
+	conv, _, _ := branchedGoalFeedChat(t, r)
+	const chunk = 128_000
+	for i := range 3 {
+		r.seed.taken(conv, fmt.Sprintf("hub-F%d", i), strings.Repeat("f", chunk), chatNow)
+	}
+	exec(t, r.d, `UPDATE chat_taken_turns SET error = 'taken back'`)
+	texts := []string{}
+	for i, size := 0, chatstore.MaxTakenTextBytes; size > 0; i, size = i+1, size-chunk {
+		texts = append(texts, strings.Repeat(string(rune('a'+i)), min(size, chunk)))
+		r.seed.taken(conv, fmt.Sprintf("hub-T%d", i), texts[i], chatNow)
+	}
+	w, taken, size := r.takenRecord(t)
+	if size > MaxTuneFeedBytes || len(w.Feed.Messages) == 0 {
+		t.Fatalf("%d bytes, %d messages", size, len(w.Feed.Messages))
+	}
+	if len(taken) != len(texts)+1 || taken[0].TurnID != "hub-F2" || len(taken[0].Text) != chunk {
+		t.Fatalf("%d taken, the first %s", len(taken), taken[0].TurnID)
+	}
+	for i, want := range texts {
+		if taken[i+1].Text != want || taken[i+1].Error != "" {
+			t.Errorf("waiting message %d has %d bytes, want %d", i, len(taken[i+1].Text), len(want))
+		}
+	}
+}
+
+// TestTuneFeed_OneChatsTakenTextsStopNoOther: a chat whose waiting texts are
+// over the whole budget (rows of a hub without the refusal) keeps its last
+// record; the other watched chats still publish.
+func TestTuneFeed_OneChatsTakenTextsStopNoOther(t *testing.T) {
+	r := newTuneRig(t)
+	conv, _, _ := branchedGoalFeedChat(t, r)
+	other := r.seed.conversation("7")
+	r.watch(other)
+	for i := range 6 {
+		r.seed.taken(conv, fmt.Sprintf("hub-T%d", i), strings.Repeat("x", 128_000), chatNow)
+	}
+	items, err := r.source().Items(context.Background())
+	if err != nil || len(items) != 2 {
+		t.Fatalf("%d items, %v", len(items), err)
+	}
+	for _, it := range items {
+		if full := it.ID == fmt.Sprint(conv); it.Keep != full || (len(it.Payload) == 0) != full {
+			t.Errorf("chat %s: keep %v, %d bytes", it.ID, it.Keep, len(it.Payload))
+		}
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.source().Items(ended); err == nil {
+		t.Error("a stopped read answered records")
 	}
 }
 

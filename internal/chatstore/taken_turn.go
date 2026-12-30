@@ -9,17 +9,22 @@ import (
 	"watchtower/internal/db"
 )
 
-// ErrTooManyTaken refuses a message when limit messages wait in its chat
-// already.
+// ErrTooManyTaken refuses a message its chat has no room for.
 var ErrTooManyTaken = errors.New("chatstore: too many messages wait in this chat")
+
+// MaxTakenTextBytes is the part of a chat's record (tune_feed) its waiting
+// texts may fill, as they are encoded there: the record never cuts one and
+// never leaves one out. The rest is for the chat itself.
+const MaxTakenTextBytes = 400_000
 
 // TakeTurn stores t, a phone's message to a Watchman goal chat, as waiting
 // (chat_taken_turns) with the model pick it was sent with: routing, which
 // also becomes the chat's pick, or the chat's own pick when the send had
-// none. Nothing is written when it is refused: ErrTooManyTaken with limit
-// messages waiting, ErrAttachmentMissing for a file that is not pending in the
+// none. Nothing is written when it is refused: ErrTooManyTaken when full,
+// asked in the storing transaction, says so of the chat's messages (failed
+// ones included), ErrAttachmentMissing for a file that is not pending in the
 // chat, ErrConversationGone when the chat is gone.
-func TakeTurn(ctx context.Context, d *db.DB, t db.TakenTurn, routing *Routing, limit int) error {
+func TakeTurn(ctx context.Context, d *db.DB, t db.TakenTurn, routing *Routing, full func(taken []db.TakenTurn) bool) error {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("taking a message: %w", err)
@@ -33,12 +38,11 @@ func TakeTurn(ctx context.Context, d *db.DB, t db.TakenTurn, routing *Routing, l
 	if err != nil {
 		return fmt.Errorf("taking a message: %w", err)
 	}
-	var waiting int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_taken_turns WHERE conversation_id = ? AND error = ''`,
-		t.ConversationID).Scan(&waiting); err != nil {
-		return fmt.Errorf("taking a message: %w", err)
+	taken, err := db.TakenTurns(ctx, tx, t.ConversationID)
+	if err != nil {
+		return err
 	}
-	if waiting >= limit {
+	if full(taken) {
 		return ErrTooManyTaken
 	}
 	if _, err := pendingAttachmentsTx(tx, t.ConversationID, t.AttachmentIDs); err != nil {

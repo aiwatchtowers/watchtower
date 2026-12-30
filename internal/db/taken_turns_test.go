@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -47,12 +48,19 @@ func TestTakenTurns_StoreAndChange(t *testing.T) {
 		assert.Equal(t, want, waits)
 	}
 
-	require.NoError(t, CountFailedTakenStart(ctx, d, "hub-a", 2, "couldn't start"))
+	count := func(want bool) {
+		t.Helper()
+		done, err := CountFailedTakenStart(ctx, d, "hub-a", 2, "couldn't start")
+		require.NoError(t, err)
+		assert.Equal(t, want, done)
+	}
+	count(true)
 	one, _, err := TakenTurnByID(ctx, d, conv, "hub-a")
 	require.NoError(t, err)
 	assert.Equal(t, 1, one.Attempts)
 	assert.Empty(t, one.Error)
-	require.NoError(t, CountFailedTakenStart(ctx, d, "hub-a", 2, "couldn't start"))
+	count(true)
+	count(false) // it waits no more
 	done, err := FailTakenTurn(ctx, d, "hub-a", "taken back")
 	require.NoError(t, err)
 	assert.False(t, done, "it has an error already")
@@ -74,6 +82,51 @@ func TestTakenTurns_StoreAndChange(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, done)
 	assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM chat_taken_turns`))
+}
+
+// A chat keeps its newest failed messages and the one that failed just now,
+// however old it is; waiting ones and another chat's are never counted.
+func TestTakenTurns_FailedOnesAreBounded(t *testing.T) {
+	ctx, d := context.Background(), openTestDB(t)
+	conv, other := takenChat(t, d, 7), takenChat(t, d, 8)
+	add := func(chat int64, turn string) {
+		require.NoError(t, InsertTakenTurn(ctx, d, TakenTurn{TurnID: turn, ConversationID: chat, Device: "p", Text: "x", SentAt: takenT0, TakenAt: takenT0}))
+	}
+	fail := func(turn string) {
+		done, err := FailTakenTurn(ctx, d, turn, "taken back")
+		require.NoError(t, err)
+		require.True(t, done)
+	}
+	add(conv, "hub-old")
+	add(conv, "hub-waits")
+	add(other, "hub-other")
+	fail("hub-other")
+	const failures = 13
+	for i := range failures {
+		turn := fmt.Sprintf("hub-%02d", i)
+		add(conv, turn)
+		fail(turn)
+	}
+	left := func() []string {
+		ts, err := TakenTurns(ctx, d, conv)
+		require.NoError(t, err)
+		var out []string
+		for _, x := range ts {
+			out = append(out, x.TurnID)
+		}
+		return out
+	}
+	assert.Equal(t, []string{"hub-old", "hub-waits", "hub-03", "hub-04", "hub-05", "hub-06", "hub-07", "hub-08", "hub-09", "hub-10",
+		"hub-11", "hub-12"}, left())
+	done, err := CountFailedTakenStart(ctx, d, "hub-old", 2, "couldn't start")
+	require.NoError(t, err)
+	require.True(t, done)
+	assert.Len(t, left(), 12, "a start to try again deletes nothing")
+	_, err = CountFailedTakenStart(ctx, d, "hub-old", 2, "couldn't start")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"hub-old", "hub-waits", "hub-04", "hub-05", "hub-06", "hub-07", "hub-08", "hub-09", "hub-10", "hub-11",
+		"hub-12"}, left())
+	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM chat_taken_turns WHERE turn_id = 'hub-other'`))
 }
 
 // Clear and a deleted target delete the chat, and its taken messages go with

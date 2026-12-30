@@ -14,14 +14,21 @@ import (
 //
 // Writers: the hub's tune_turn (InsertTakenTurn), the message's own `ai query`
 // (DeleteWaitingTakenTurn, in the transaction that writes the owner's
-// message), the hub's drain (FailTakenTurn, CountFailedTakenStart,
+// message), the hub's drain (FailTakenTurn and CountFailedTakenStart, which
+// also delete the failed messages over MaxFailedTakenTurns,
 // DeleteTakenTurnsOfDevice for an unlinked phone and DeleteTakenTurn for a
-// message whose turn exists), tune_cancel (DeleteTakenTurnOfSender) and the
+// message whose turn exists), the hub's unlink of a phone
+// (DeleteTakenTurnsOfDevice), tune_cancel (DeleteTakenTurnOfSender) and the
 // delete of the chat (the foreign key's cascade: Clear, a deleted target, the
 // undo of a first goal). A check-in only reads it, and no writer of
 // watchman_arming writes it. Between two of them the first commit wins: an
 // error is written only on a row that still waits, and a row that is gone or
-// has an error is never started.
+// has an error is never started. The files of a deleted row are unsent files
+// again: chatstore's sweep of those frees them.
+
+// MaxFailedTakenTurns is how many failed messages one chat keeps for their
+// phones to collect; an older phone collects none.
+const MaxFailedTakenTurns = 10
 
 // TakenTurn is one chat_taken_turns row. Provider "" is Auto; Error "" means
 // the message still waits.
@@ -126,16 +133,41 @@ func TakenTurnWaitsSince(ctx context.Context, q Querier, conv int64, since time.
 
 // FailTakenTurn ends the waiting message turnID with reason; done is false
 // when it does not wait any more (gone, or ended before), and nothing changes.
-func FailTakenTurn(ctx context.Context, q Querier, turnID, reason string) (done bool, err error) {
-	return changeTakenTurns(ctx, q, `UPDATE chat_taken_turns SET error = ? WHERE turn_id = ? AND error = ''`, reason, turnID)
+func FailTakenTurn(ctx context.Context, d *DB, turnID, reason string) (done bool, err error) {
+	return failTakenTurn(ctx, d, turnID, `UPDATE chat_taken_turns SET error = ? WHERE turn_id = ? AND error = ''`, reason, turnID)
 }
 
 // CountFailedTakenStart counts one failed start of the waiting message
-// turnID; the one that reaches limit also ends it with reason.
-func CountFailedTakenStart(ctx context.Context, q Querier, turnID string, limit int, reason string) error {
-	_, err := changeTakenTurns(ctx, q, `UPDATE chat_taken_turns SET attempts = attempts + 1,
+// turnID; the one that reaches limit also ends it with reason. done as
+// FailTakenTurn's.
+func CountFailedTakenStart(ctx context.Context, d *DB, turnID string, limit int, reason string) (done bool, err error) {
+	return failTakenTurn(ctx, d, turnID, `UPDATE chat_taken_turns SET attempts = attempts + 1,
 		error = CASE WHEN attempts + 1 >= ? THEN ? ELSE '' END WHERE turn_id = ? AND error = ''`, limit, reason, turnID)
-	return err
+}
+
+// failTakenTurn runs stmt, a change of turnID, and in its transaction deletes
+// the oldest failed messages of the chat over MaxFailedTakenTurns, never
+// turnID, whose failure is news to its phone.
+func failTakenTurn(ctx context.Context, d *DB, turnID, stmt string, args ...any) (done bool, err error) {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("writing the taken turns: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if done, err = changeTakenTurns(ctx, tx, stmt, args...); err != nil || !done {
+		return false, err
+	}
+	if _, err := changeTakenTurns(ctx, tx, `DELETE FROM chat_taken_turns WHERE rowid IN (
+		SELECT o.rowid FROM chat_taken_turns o
+		JOIN chat_taken_turns t ON t.conversation_id = o.conversation_id AND t.turn_id = ? AND t.error <> ''
+		WHERE o.error <> '' AND o.turn_id <> t.turn_id ORDER BY o.rowid DESC LIMIT -1 OFFSET ?)`,
+		turnID, MaxFailedTakenTurns-1); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("writing the taken turns: %w", err)
+	}
+	return true, nil
 }
 
 // DeleteWaitingTakenTurn deletes the message turnID only while it waits.
@@ -157,9 +189,10 @@ func DeleteTakenTurnOfSender(ctx context.Context, q Querier, conv int64, turnID,
 }
 
 // DeleteTakenTurnsOfDevice deletes every message device sent, in every chat:
-// a phone that is unlinked neither runs one nor collects its text.
+// a phone that is unlinked neither runs one nor collects its text. The id's
+// case does not matter, as in the hub's list of phones.
 func DeleteTakenTurnsOfDevice(ctx context.Context, q Querier, device string) error {
-	_, err := changeTakenTurns(ctx, q, `DELETE FROM chat_taken_turns WHERE device = ?`, device)
+	_, err := changeTakenTurns(ctx, q, `DELETE FROM chat_taken_turns WHERE device = ? COLLATE NOCASE`, device)
 	return err
 }
 

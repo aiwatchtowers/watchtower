@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -231,6 +233,34 @@ func TestTuneTurn_SixthWaitingMessageIsRefused(t *testing.T) {
 	// A failed message waits no more.
 	c.exec(`UPDATE chat_taken_turns SET error = 'taken back' WHERE turn_id = 'hub-K0'`)
 	c.wantSent(conv, "K9")
+}
+
+// TestTuneTurn_WaitingTextsOverTheirShareAreRefused: fewer than five long
+// messages fill the share of the chat's record their texts have; the next one
+// is refused as a sixth is, with nothing stored, and a short one still fits.
+func TestTuneTurn_WaitingTextsOverTheirShareAreRefused(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.armedGoalChat()
+	c.tune.hold(conv, true)
+	long := strings.Repeat("\U0001F600", MaxChatText) // 4 bytes each
+	for i := range 3 {
+		c.wantSent(conv, fmt.Sprint("K", i), "text", long)
+	}
+	o := c.send(conv, "K3", "text", long, "routing", map[string]any{"mode": "pinned", "provider": "codex", "model": "x"})
+	if wantOutcome(t, o, wire.StatusFailed, reasonConversationBusy); o.Message != takenFullMessage {
+		t.Fatalf("%+v", o)
+	}
+	c.wantTaken(conv, "hub-K0", "hub-K1", "hub-K2")
+	if n := c.count(`SELECT COUNT(*) FROM chat_conversations WHERE provider IS NOT NULL`); n != 0 {
+		t.Fatal("a refused message stored its pick")
+	}
+	if o := c.send(conv, "K2", "text", long); o.Result["already"] != true {
+		t.Fatalf("a resend in a full chat: %+v", o)
+	}
+	c.wantSent(conv, "K4")
+	// Only waiting texts count.
+	c.exec(`UPDATE chat_taken_turns SET error = 'taken back' WHERE turn_id = 'hub-K0'`)
+	c.wantSent(conv, "K3", "text", long)
 }
 
 func TestTuneTurn_OnlyAWatchmanSendIsTaken(t *testing.T) {
@@ -586,6 +616,50 @@ func TestTakenDrain_UnlinkedPhoneRunsNothing(t *testing.T) {
 	c.tune.wantStarts(t, "hub-K1", "hub-other")
 }
 
+// unlink removes this phone's link, without the hub's revoke call.
+func (c *chatEnv) unlink() {
+	c.t.Helper()
+	if err := c.store.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM devices`)
+		return err
+	}); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// TestTakenTurns_UnlinkedPhonesMessagesAreDeleted: an unlinked phone's waiting
+// message goes with the unlink, and, when the hub missed that, before an
+// ended hand-over returns the chat's messages; another phone's stay. A phone
+// that only lost its grant keeps its message.
+func TestTakenTurns_UnlinkedPhonesMessagesAreDeleted(t *testing.T) {
+	setUp := func(t *testing.T) (*chatEnv, int64) {
+		c := newChatEnv(t, false)
+		conv := c.armedGoalChat()
+		c.tune.hold(conv, true)
+		c.wantSent(conv, "K1")
+		c.wantSent(conv, "K2")
+		c.h.WaitChat()
+		return c, conv
+	}
+	t.Run("the unlink", func(t *testing.T) {
+		c, conv := setUp(t)
+		c.h.Revoked(c.device.String())
+		c.wantTaken(conv, "hub-K1", "hub-K2") // still linked: only a grant went
+		c.exec(`INSERT INTO chat_taken_turns (turn_id, conversation_id, device, text, sent_at, taken_at)
+			VALUES ('hub-other', ?, 'other-phone', 'x', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')`, conv)
+		c.unlink()
+		c.h.Revoked(strings.ToLower(c.device.String()))
+		c.wantTaken(conv, "hub-other")
+	})
+	t.Run("the hand-over's end", func(t *testing.T) {
+		c, conv := setUp(t)
+		c.unlink()
+		c.disarm()
+		c.drain()
+		c.wantTaken(conv)
+	})
+}
+
 func TestTakenDrain_GrantOffFails(t *testing.T) {
 	c := newChatEnv(t, false)
 	conv := c.armedGoalChat()
@@ -903,8 +977,89 @@ func TestTuneCancel_DeletesOnlyTheSendersFailedMessage(t *testing.T) {
 	if o := plain("K2"); o.Reason != reasonNotPermitted || o.Message != tuneOtherPhoneMessage {
 		t.Fatalf("another phone's failed message: %+v", o)
 	}
-	plain("K3")
-	c.wantTaken(conv, "hub-K2: "+takenBackReason, "hub-K3")
+	wantOutcome(t, plain("K3"), wire.StatusApplied, "") // a Stop before its start takes it back
+	c.wantTaken(conv, "hub-K2: "+takenBackReason)
+	c.ofAnotherPhone("K2")
+	c.exec(`UPDATE chat_taken_turns SET error = ''`)
+	if o := plain("K2"); o.Reason != reasonNotPermitted {
+		t.Fatalf("another phone's waiting message: %+v", o)
+	}
+	c.wantTaken(conv, "hub-K2")
+}
+
+// TestTuneCancel_StopBeforeTheStartIsATakeBack: a plain Stop of a taken
+// message whose child is still preparing removes it: the child is stopped, its
+// silent end is no failed start, the message never runs again, and the chat's
+// next one starts.
+func TestTuneCancel_StopBeforeTheStartIsATakeBack(t *testing.T) {
+	for name, end := range map[string]TuneStart{
+		"died without a word": {},
+		"said an error":       {Errored: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newChatEnv(t, false)
+			conv := c.armedGoalChat()
+			c.tune.hold(conv, true)
+			c.wantSent(conv, "K1")
+			c.wantSent(conv, "K2")
+			c.h.WaitChat()
+			c.tune.hold(conv, false)
+			running := fmt.Sprintf("%d/hub-K1", conv)
+			preparing, stopped := make(chan struct{}), make(chan struct{})
+			c.tune.onStart(func(tt TuneTurn) (TuneStart, error) {
+				if tt.TurnID != "hub-K1" {
+					c.claimTaken(tt)
+					return TuneStart{Started: true}, nil
+				}
+				c.tune.mu.Lock()
+				c.tune.running[running] = tt.Device
+				c.tune.mu.Unlock()
+				close(preparing)
+				<-stopped
+				c.tune.mu.Lock()
+				delete(c.tune.running, running)
+				c.tune.mu.Unlock()
+				return end, nil
+			})
+			c.h.DrainTakenTurns(context.Background())
+			<-preparing
+			o := c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "hub-K1"})
+			close(stopped)
+			if wantOutcome(t, o, wire.StatusApplied, ""); !reflect.DeepEqual(o.Result, map[string]any{"already": false}) {
+				t.Fatalf("the stop: %+v", o.Result)
+			}
+			if !slices.Equal(c.tune.cancels, []string{running}) {
+				t.Fatalf("stopped children %q", c.tune.cancels)
+			}
+			c.h.WaitChat()
+			c.wantTaken(conv)
+			c.tune.wantStarts(t, "hub-K1", "hub-K2")
+			c.drain()
+			c.tune.wantStarts(t, "hub-K1", "hub-K2")
+		})
+	}
+}
+
+// TestTuneCancel_StopAfterTheOwnerRow: the child wrote the owner's message
+// before the Stop, so the Stop ends the reply and the message stays.
+func TestTuneCancel_StopAfterTheOwnerRow(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.armedGoalChat()
+	c.tune.onStart(func(tt TuneTurn) (TuneStart, error) {
+		c.commitTurn(conv, tt.TurnID, tt.Text)
+		c.claimTaken(tt)
+		return TuneStart{Started: true}, nil
+	})
+	c.wantSent(conv, "K1")
+	c.h.WaitChat()
+	c.runs(conv, "K1")
+	o := c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "hub-K1"})
+	if wantOutcome(t, o, wire.StatusApplied, ""); o.Result["already"] != false || len(c.tune.cancels) != 1 {
+		t.Fatalf("the stop: %+v, cancels %v", o.Result, c.tune.cancels)
+	}
+	if n := c.count(`SELECT COUNT(*) FROM chat_messages WHERE turn_id = 'hub-K1' AND role = 'user'`); n != 1 {
+		t.Fatalf("%d owner messages", n)
+	}
 }
 
 // TestTuneCancel_StopLeavesWaitingMessages: a Stop ends the running reply;

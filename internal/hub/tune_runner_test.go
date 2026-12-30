@@ -41,7 +41,10 @@ import (
 //   - error: writes an error event with reason <n> (exit 0);
 //   - die: exits 1 without a line;
 //   - orphan: as started, but ignores SIGPIPE and, released, keeps writing
-//     to its stdout, then marks <dir>/<turn>.done and exits.
+//     to its stdout, then marks <dir>/<turn>.done and exits;
+//   - prepare: once SIGTERM is handled writes a line to its FIFO and hangs,
+//     as the CLI preparing the message: the SIGTERM cancels that, and the CLI
+//     says so in an error event without a reason.
 //
 // A SIGTERM marks <dir>/<turn>.term and exits 0. Every test kills the
 // stubs' process groups and waits for them in its cleanup.
@@ -63,19 +66,27 @@ func runTuneStub(dir string, args []string) int {
 	}
 	mode, arg, _ := strings.Cut(strings.TrimPrefix(turn, "hub-"), "-")
 	mark := func(name string) { _ = os.WriteFile(filepath.Join(dir, turn+"."+name), nil, 0o600) }
-	term := make(chan os.Signal, 1)
-	signal.Notify(term, syscall.SIGTERM)
-	go func() {
-		<-term
-		mark("term")
-		os.Exit(0)
-	}()
 	emit := func(e chat.Event) error {
 		b, _ := json.Marshal(e)
 		_, err := os.Stdout.Write(append(b, '\n'))
 		return err
 	}
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM)
+	go func() {
+		<-term
+		mark("term")
+		if mode == "prepare" {
+			_ = emit(chat.Event{Type: chat.EventError, Code: chat.CodeInternal, Message: "context canceled"})
+		}
+		os.Exit(0)
+	}()
 	switch mode {
+	case "prepare":
+		if os.WriteFile(filepath.Join(dir, turn+".fifo"), []byte("ready\n"), 0o600) != nil {
+			return 5
+		}
+		select {}
 	case "error":
 		_ = emit(chat.Event{Type: chat.EventError, Code: chat.CodeInternal, Reason: arg, Message: "refused"})
 		return 0

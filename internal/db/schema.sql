@@ -4651,7 +4651,7 @@ CREATE TABLE IF NOT EXISTS chat_taken_turns (
     conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
     device          TEXT NOT NULL,              -- the phone that sent it
     text            TEXT NOT NULL,
-    attachment_ids  TEXT NOT NULL DEFAULT '[]', -- JSON array of chat_message_attachments ids
+    attachment_ids  TEXT NOT NULL DEFAULT '[]', -- JSON array of chat_attachments ids
     provider        TEXT,                       -- the pick it was sent with; NULL = Auto
     model           TEXT,
     sent_at         TEXT NOT NULL,              -- the phone's send time

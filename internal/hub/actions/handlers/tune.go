@@ -672,8 +672,8 @@ func tuneTurnApplied(conv int64, turnID string, owner int64, already bool) actio
 // another phone started, or one no hub child runs (the Mac's, a previous
 // hub's), is not_permitted; a turn that no longer holds the conversation —
 // ended, or followed by another hub turn — is already: true. A turn that is
-// a message the Mac has taken is takenCancel's; waiting (default false) asks
-// for it back.
+// a message the Mac has taken and not started is takenCancel's: a Stop takes
+// it back, as waiting: true (Take back, default false) does.
 func (h *Handlers) tuneCancel(ctx context.Context, r actions.Request) actions.Outcome {
 	return h.tuneAction(ctx, "tune_cancel", r, func(ctx context.Context, c *ChatDeps) actions.Outcome {
 		conv, okConv := intParam(r, "conversation_id")
@@ -693,7 +693,7 @@ func (h *Handlers) tuneCancel(ctx context.Context, r actions.Request) actions.Ou
 		if refused != nil {
 			return *refused
 		}
-		if o, done := h.takenCancel(ctx, conv, chatContext.Type, turnID, r.Device.String(), waiting); done {
+		if o, done := h.takenCancel(ctx, c, conv, chatContext.Type, turnID, r.Device.String(), waiting); done {
 			return o
 		}
 		switch found, other, err := c.Tune.Cancel(conv, turnID, r.Device.String()); {
