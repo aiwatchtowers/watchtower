@@ -136,7 +136,7 @@ func TestOrchestratorTools_SeedEqualsWriteTools(t *testing.T) {
 
 // TestParseAccess_WatchmanActsInsideItsList: a check-in turn (origin
 // watchman) keeps its own origin, so the journal and the ledger tell it from
-// the owner's turn. It acts with ten tools, files two more as cards
+// the owner's turn. It acts with eleven tools, files two more as cards
 // (CardOnly) whatever the owner's trust, and every other write is refused.
 // The Mac's and a phone's turn ask for no card. A start turn, the one that
 // writes the goal of a target just handed over, sets the goal at once.
@@ -147,7 +147,7 @@ func TestParseAccess_WatchmanActsInsideItsList(t *testing.T) {
 	assert.False(t, watchman.StartTurn, "an ordinary check-in unless its caller says so")
 	assert.Equal(t, []string{"message_session", "watchman_agent_line", "restart_session", "stop_session",
 		"start_project_session", "answer_ask", "close_session", "watchman_channel_post",
-		"create_targets", "update_target"}, CheckinActs)
+		"create_targets", "update_target", "watchman_criterion_tasks"}, CheckinActs)
 	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set"}, CheckinCards)
 
 	start := watchman

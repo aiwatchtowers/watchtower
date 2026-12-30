@@ -31,4 +31,26 @@ final class WatchmanProgressDecodeTests: XCTestCase {
         XCTAssertFalse(old.stalled)
         XCTAssertFalse(old.longCall)
     }
+
+    func testCriteriaAndTheirTasks() throws {
+        func progress(_ fields: String) throws -> WatchmanProgress {
+            let record = try WatchmanSession.decode(payload: Data("""
+            {"session_id":412,"target_id":318,"armed":true,"progress":{"target_id":318,"met":0,"total":2,"merged":2,"tasks":2,
+              "items":[],"timeline":[]\(fields)}}
+            """.utf8))
+            return try XCTUnwrap(record.progress)
+        }
+        let full = try progress(#"""
+        ,"criteria":[{"id":11,"tasks":2,"merged":1,"waits_for":[6]},
+          {"id":13,"tasks":1,"merged":1,"waits_for":[],"uncheckable":true,"judged_after_merge":true}],"held_by_rewrite":true
+        """#)
+        XCTAssertEqual(full.criteria, [
+            WatchmanProgress.Criterion(id: 11, tasks: 2, merged: 1, waitsFor: [6]),
+            WatchmanProgress.Criterion(id: 13, tasks: 1, merged: 1, uncheckable: true, judgedAfterMerge: true)
+        ])
+        XCTAssertTrue(full.heldByRewrite)
+        let old = try progress("")
+        XCTAssertEqual(old.criteria, [], "an older tower")
+        XCTAssertFalse(old.heldByRewrite)
+    }
 }

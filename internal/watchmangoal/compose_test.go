@@ -86,7 +86,8 @@ func TestWatchmanCompose_IncludesGoalCriteriaProgressLast20(t *testing.T) {
 	_, prompt, data := composed(t, d, goalChat(t, d, target), "t1", "How is it going?", true)
 	assert.Equal(t, "ship it", data.Goal)
 	assert.Equal(t, 1, data.Revision)
-	assert.Equal(t, []criterionData{{Text: "tests pass", Verdict: "met", Why: "seen"}, {Text: "docs written", Verdict: "open"}}, data.Criteria)
+	assert.Equal(t, []criterionData{{Position: 1, Text: "tests pass", Verdict: "met", Why: "seen", Tasks: []int64{}},
+		{Position: 2, Text: "docs written", Verdict: "open", Tasks: []int64{}}}, data.Criteria)
 	assert.Equal(t, "for the workbench", data.ProjectInstruction)
 	assert.Equal(t, "for the target", data.TargetInstruction)
 	require.Len(t, data.Sessions, 2)

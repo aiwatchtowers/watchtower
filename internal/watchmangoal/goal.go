@@ -42,6 +42,12 @@ type Criterion struct {
 	Why      string     `json:"why"`
 	Evidence []Evidence `json:"evidence"`
 	JudgedAt *time.Time `json:"judged_at"`
+	// Uncheckable: the judge found that nothing could settle the text, so the
+	// verdict stays open until it is reworded or removed.
+	Uncheckable bool `json:"uncheckable"`
+	// rewriteCardRev is the revision the last card with another text for it was
+	// filed at, 0 without one (MarkRewriteCardTx).
+	rewriteCardRev int
 }
 
 // Goal is a target's goal with its criteria in order.
@@ -185,7 +191,7 @@ func readGoal(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 		}
 	}
 	g.judgeRunsDay = day.String
-	rows, err := tx.QueryContext(ctx, `SELECT id, pos, text, verdict, why, evidence, judged_at
+	rows, err := tx.QueryContext(ctx, `SELECT id, pos, text, verdict, why, evidence, judged_at, uncheckable, rewrite_card_rev
 		FROM watchman_criteria WHERE target_id = ? ORDER BY pos`, targetID)
 	if err != nil {
 		return Goal{}, err
@@ -195,7 +201,7 @@ func readGoal(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 		var c Criterion
 		var evidence string
 		var judged sql.NullString
-		if err := rows.Scan(&c.ID, &c.Pos, &c.Text, &c.Verdict, &c.Why, &evidence, &judged); err != nil {
+		if err := rows.Scan(&c.ID, &c.Pos, &c.Text, &c.Verdict, &c.Why, &evidence, &judged, &c.Uncheckable, &c.rewriteCardRev); err != nil {
 			return Goal{}, err
 		}
 		if err := json.Unmarshal([]byte(evidence), &c.Evidence); err != nil {
@@ -276,8 +282,9 @@ func Set(ctx context.Context, d *db.DB, r SetRequest) (Goal, error) {
 
 // SetTx writes the goal and replaces the criteria list inside tx: ErrStale
 // when the stored revision is not r.Revision, else the refusals of
-// normalize. A criterion whose text is unchanged keeps its row and verdict;
-// any other starts open with an owner_edit event (watchman_start for the
+// normalize. A criterion whose text is unchanged keeps its row, and with it the
+// verdict, the judge's uncheckable mark and the tasks it waits for; any other
+// is a new row without them, and starts open with an owner_edit event (watchman_start for the
 // start turn's rewrite, which also leaves start_wrote_at, so it is the only one:
 // no other write clears that mark). Every write bumps the revision, clears
 // reached_at and makes the judge due; the owner's own write gets its run even

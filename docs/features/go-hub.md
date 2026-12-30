@@ -1400,7 +1400,10 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 - **`progress`** (`watchman_progress.go`, from `watchmangoal.LoadProgressOf`; absent for a session with no target that is
   not armed): `{target_id, met, total, merged, tasks, running, rounds_today, decisions, corrections, items[{target_id,
   title, stage, blocked, snoozed_until, now, changed_at, session_id, rounds[{start, end, sent_back}], serves,
-  changes{pr, pr_state, branch, additions, deletions, commits}}], timeline[{at, kind, text, ref}]}`. `serves` is the
+  changes{pr, pr_state, branch, additions, deletions, commits}}], timeline[{at, kind, text, ref}],
+  criteria[{id, tasks, merged, waits_for, uncheckable, judged_after_merge}], held_by_rewrite}`. `criteria` is one per
+  criterion in the goal's order, with the tasks Watchman named for it (`watchman.md`, "The tasks a criterion waits
+  for"); `uncheckable`, `judged_after_merge` and `held_by_rewrite` are left out when false. `serves` is the
   criteria (ids, goal order) whose judge evidence names the task, its review rounds or their head commits, in the
   current verdict or a past judge event; `changes` is the PR cache (`workbench_pr_states`) and the newest 5 round
   heads. File and test counts are not stored, so the phone does not show them (`progress_changes.go`). It holds times and no spans, so time alone republishes nothing. At most 60 `items` (merged ones

@@ -600,6 +600,50 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         }
     }
 
+    /// The tasks one criterion of the goal waits for.
+    public struct Criterion: Decodable, Hashable, Identifiable, Sendable {
+        public let id: Int64
+        /// 0: Watchman named none.
+        public let tasks: Int
+        public let merged: Int
+        /// Its tasks that are not merged, in the board's order.
+        public let waitsFor: [Int64]
+        /// Nothing could settle its text: it needs a new one.
+        public let uncheckable: Bool
+        /// All its tasks are merged and the judge read it after the last merge. False with all merged: checked now.
+        public let judgedAfterMerge: Bool
+
+        public init(
+            id: Int64,
+            tasks: Int = 0,
+            merged: Int = 0,
+            waitsFor: [Int64] = [],
+            uncheckable: Bool = false,
+            judgedAfterMerge: Bool = false
+        ) {
+            self.id = id
+            self.tasks = tasks
+            self.merged = merged
+            self.waitsFor = waitsFor
+            self.uncheckable = uncheckable
+            self.judgedAfterMerge = judgedAfterMerge
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, tasks, merged, waitsFor, uncheckable, judgedAfterMerge
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            id = try values.decode(Int64.self, forKey: .id)
+            tasks = try values.decodeIfPresent(Int.self, forKey: .tasks) ?? 0
+            merged = try values.decodeIfPresent(Int.self, forKey: .merged) ?? 0
+            waitsFor = try values.decodeIfPresent([Int64].self, forKey: .waitsFor) ?? []
+            uncheckable = try values.decodeIfPresent(Bool.self, forKey: .uncheckable) ?? false
+            judgedAfterMerge = try values.decodeIfPresent(Bool.self, forKey: .judgedAfterMerge) ?? false
+        }
+    }
+
     public let met: Int
     public let total: Int
     public let merged: Int
@@ -607,13 +651,44 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
     public let items: [Item]
     /// Today's, newest first.
     public let timeline: [Event]
+    /// One per criterion, in the goal's order; empty from an older tower.
+    public let criteria: [Criterion]
+    /// Every task is merged, and only a criterion that needs a new text holds the goal.
+    public let heldByRewrite: Bool
 
-    public init(met: Int, total: Int, merged: Int, tasks: Int, items: [Item] = [], timeline: [Event] = []) {
+    public init(
+        met: Int,
+        total: Int,
+        merged: Int,
+        tasks: Int,
+        items: [Item] = [],
+        timeline: [Event] = [],
+        criteria: [Criterion] = [],
+        heldByRewrite: Bool = false
+    ) {
         self.met = met
         self.total = total
         self.merged = merged
         self.tasks = tasks
         self.items = items
         self.timeline = timeline
+        self.criteria = criteria
+        self.heldByRewrite = heldByRewrite
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case met, total, merged, tasks, items, timeline, criteria, heldByRewrite
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        met = try values.decode(Int.self, forKey: .met)
+        total = try values.decode(Int.self, forKey: .total)
+        merged = try values.decode(Int.self, forKey: .merged)
+        tasks = try values.decode(Int.self, forKey: .tasks)
+        items = try values.decode([Item].self, forKey: .items)
+        timeline = try values.decode([Event].self, forKey: .timeline)
+        criteria = try values.decodeIfPresent([Criterion].self, forKey: .criteria) ?? []
+        heldByRewrite = try values.decodeIfPresent(Bool.self, forKey: .heldByRewrite) ?? false
     }
 }

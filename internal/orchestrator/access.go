@@ -110,6 +110,8 @@ var GoalToolGrants = map[string]Grant{
 	// One journal row of what the owner just wrote: any fresh phone turn. A
 	// check-in never records one (CheckinActs, CheckinCards).
 	"watchman_decision_record": {},
+	// Which tasks deliver a criterion: the plan, as the board writes.
+	criterionTasksTool: {Grants: Grants{Typing: true}},
 }
 
 // toolGrant is the grant write tool `tool` needs: ToolGrants, then

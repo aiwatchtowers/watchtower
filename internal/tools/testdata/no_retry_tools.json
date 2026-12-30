@@ -20,6 +20,7 @@
   "undo",
   "watchman_agent_line",
   "watchman_channel_post",
+  "watchman_criterion_tasks",
   "watchman_decision_record",
   "watchman_goal_set",
   "watchman_instruction_set"

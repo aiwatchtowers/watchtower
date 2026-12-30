@@ -1269,6 +1269,41 @@
     }
   },
   {
+    "name": "watchman_criterion_tasks",
+    "tool": "watchman_criterion_tasks",
+    "args": "{\"criterion\": 2, \"revision\": 3, \"target_ids\": [14, 15], \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Set a criterion's tasks",
+      "summary": [
+        "Criterion 2 waits for:",
+        "#14, #15"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "watchman_criterion_tasks_none",
+    "tool": "watchman_criterion_tasks",
+    "args": "{\"criterion\": 2, \"revision\": 3, \"target_ids\": [], \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Set a criterion's tasks",
+      "summary": [
+        "Criterion 2 waits for no task"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
     "name": "watchman_decision_record",
     "tool": "watchman_decision_record",
     "args": "{\"decision\": \"Do every task, keep task 8\", \"owner_quote\": \"do all tasks, keep T8\", \"reason\": \"r\"}",

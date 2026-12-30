@@ -194,6 +194,50 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         }
     }
 
+    /// One criterion's tasks (Go's `watchmangoal.CriterionProgress`).
+    package struct Criterion: Identifiable, Equatable, Sendable, Decodable {
+        package let id: Int64
+        /// 0: Watchman named none.
+        package let tasks: Int
+        package let merged: Int
+        /// Its tasks that are not merged, in the board's order.
+        package let waitsFor: [Int64]
+        /// Nothing could settle its text: it needs a new one.
+        package let uncheckable: Bool
+        /// All its tasks are merged and the judge read it after the last merge. False with all merged: checked now.
+        package let judgedAfterMerge: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case id, tasks, merged, waitsFor = "waits_for", uncheckable, judgedAfterMerge = "judged_after_merge"
+        }
+
+        package init(
+            id: Int64,
+            tasks: Int = 0,
+            merged: Int = 0,
+            waitsFor: [Int64] = [],
+            uncheckable: Bool = false,
+            judgedAfterMerge: Bool = false
+        ) {
+            self.id = id
+            self.tasks = tasks
+            self.merged = merged
+            self.waitsFor = waitsFor
+            self.uncheckable = uncheckable
+            self.judgedAfterMerge = judgedAfterMerge
+        }
+
+        package init(from decoder: Decoder) throws {
+            let box = try decoder.container(keyedBy: CodingKeys.self)
+            id = try box.decode(Int64.self, forKey: .id)
+            tasks = try box.decodeIfPresent(Int.self, forKey: .tasks) ?? 0
+            merged = try box.decodeIfPresent(Int.self, forKey: .merged) ?? 0
+            waitsFor = try box.decodeIfPresent([Int64].self, forKey: .waitsFor) ?? []
+            uncheckable = try box.decodeIfPresent(Bool.self, forKey: .uncheckable) ?? false
+            judgedAfterMerge = try box.decodeIfPresent(Bool.self, forKey: .judgedAfterMerge) ?? false
+        }
+    }
+
     package let targetID: Int64
     package let met: Int
     package let total: Int
@@ -212,10 +256,15 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
     package let rootNow: String
     /// What holds the goal's target itself, when it is blocked and has no tasks.
     package let block: WatchmanBlock?
+    /// One per criterion, in the goal's order.
+    package let criteria: [Criterion]
+    /// Every task is merged, and only a criterion that needs a new text holds the goal.
+    package let heldByRewrite: Bool
 
     private enum CodingKeys: String, CodingKey {
         case targetID = "target_id", met, total, merged, tasks, running, roundsToday = "rounds_today"
         case decisions, corrections, block, items, timeline, rootSessionID = "root_session_id", rootNow = "root_now"
+        case criteria, heldByRewrite = "held_by_rewrite"
     }
 
     package init(from decoder: Decoder) throws {
@@ -236,6 +285,8 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         rootSessionID = try box.decodeIfPresent(Int64.self, forKey: .rootSessionID) ?? 0
         rootNow = try box.decodeIfPresent(String.self, forKey: .rootNow) ?? ""
         block = WatchmanBlock.read(box, .block)
+        criteria = try box.decodeIfPresent([Criterion].self, forKey: .criteria) ?? []
+        heldByRewrite = try box.decodeIfPresent(Bool.self, forKey: .heldByRewrite) ?? false
     }
 }
 

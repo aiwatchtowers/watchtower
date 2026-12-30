@@ -4523,8 +4523,20 @@ CREATE TABLE IF NOT EXISTS watchman_criteria (
     why       TEXT NOT NULL DEFAULT '',
     evidence  TEXT NOT NULL DEFAULT '[]',      -- JSON [{kind: commit|test|file|review|target, ref, label}]
     judged_at TEXT,
+    uncheckable INTEGER NOT NULL DEFAULT 0,      -- 1 = the judge found that no commit, test, file, review or target could settle it (00283); the verdict stays open
+    rewrite_card_rev INTEGER NOT NULL DEFAULT 0, -- the goal revision a card with a new wording was filed for (00283); 0 = none
     UNIQUE (target_id, pos)
 );
+
+-- The tasks a criterion waits for (00283): the goal chat's
+-- watchman_criterion_tasks replaces them, a criterion whose text changes loses
+-- them (it is a new row).
+CREATE TABLE IF NOT EXISTS watchman_criterion_tasks (
+    criterion_id INTEGER NOT NULL REFERENCES watchman_criteria(id) ON DELETE CASCADE,
+    target_id    INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+    PRIMARY KEY (criterion_id, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_watchman_criterion_tasks_target ON watchman_criterion_tasks(target_id);
 
 -- The last revision of a goal taken away (00227): a goal set again on the
 -- target starts above it, so a holder of the old revision is stale.

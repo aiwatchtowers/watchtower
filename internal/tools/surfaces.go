@@ -34,13 +34,14 @@ const SurfaceWatchman = "watchman"
 // Every check asks for a row here, never for one surface by name.
 // AGENT-04 pins the rows; a new one needs the owner's approval.
 var narrowSurfaces = map[string][]string{
-	// The goal chat's own four tools, then its session control over the goal's
+	// The goal chat's own five tools, then its session control over the goal's
 	// session tree (spec 2026-12-13-watchman-chat-session-control §3.1), then
 	// the workbench reads, the new reads and the new writes (spec
-	// 2026-12-29-watchman-manager §1.1). A name with no tool yet mounts
+	// 2026-12-29-watchman-manager §1.1, §5.6). A name with no tool yet mounts
 	// nothing.
 	SurfaceWatchman: {
 		"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line", "watchman_decision_record",
+		"watchman_criterion_tasks",
 		"get_agent_session", "message_session", "stop_session", "restart_session", "start_project_session",
 		"answer_ask", "close_session",
 		"workbench_info", "workbench_board", "list_targets", "get_target", "list_comments", "list_asks", "get_ask",

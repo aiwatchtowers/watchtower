@@ -21,7 +21,7 @@ func TestWatchmanProgressSlice_CarriesPart5Fields(t *testing.T) {
 	r := newWatchmanRig(t)
 	r.setGoal(0, "Done")
 	r.arm("session", r.session, armedAt, "desktop")
-	_, agent := r.task("Write the parser")
+	task, agent := r.task("Write the parser")
 	require.Len(t, r.record().Progress.Items, 1)
 	assert.Nil(t, r.record().Progress.Items[0].Line)
 
@@ -81,6 +81,24 @@ func TestWatchmanProgressSlice_CarriesPart5Fields(t *testing.T) {
 	it := r.record().Progress.Items[0]
 	assert.True(t, it.Stalled)
 	assert.Nil(t, it.NowSince)
+
+	var criterion int64
+	require.NoError(t, r.d.QueryRow(`SELECT id FROM watchman_criteria WHERE target_id = ?`, r.target).Scan(&criterion))
+	none := watchmanCriterionProgress{ID: criterion, WaitsFor: []int64{}}
+	assert.Equal(t, []watchmanCriterionProgress{none}, r.record().Progress.Criteria)
+	assert.False(t, r.record().Progress.HeldByRewrite)
+	r.changed("watchman_criterion_tasks", func() {
+		exec(t, r.d, `INSERT INTO watchman_criterion_tasks (criterion_id, target_id) VALUES (?, ?)`, criterion, task)
+	})
+	assert.Equal(t, []watchmanCriterionProgress{{ID: criterion, Tasks: 1, WaitsFor: []int64{task}}}, r.record().Progress.Criteria)
+	r.changed("targets", func() { exec(t, r.d, `UPDATE targets SET status = 'done' WHERE id = ?`, task) })
+	r.changed("watchman_criteria", func() {
+		exec(t, r.d, `UPDATE watchman_criteria SET uncheckable = 1, judged_at = '2099-01-01T00:00:00Z' WHERE id = ?`, criterion)
+	})
+	r.changed("watchman_goals", func() { exec(t, r.d, `UPDATE watchman_goals SET judge_due_at = NULL WHERE target_id = ?`, r.target) })
+	assert.Equal(t, []watchmanCriterionProgress{{ID: criterion, Tasks: 1, Merged: 1, WaitsFor: []int64{}, Uncheckable: true, JudgedAfterMerge: true}},
+		r.record().Progress.Criteria)
+	assert.True(t, r.record().Progress.HeldByRewrite)
 
 	assert.Contains(t, ChangeTables["session_messages"], hubslices.KindChatFeed, "the card of a line shows its state")
 }

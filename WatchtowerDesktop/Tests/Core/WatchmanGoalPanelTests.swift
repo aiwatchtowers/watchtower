@@ -276,7 +276,10 @@ final class WatchmanGoalPanelTests: XCTestCase {
             {"target_id":0,"met":0,"total":0,"merged":0,"tasks":0,"running":0,"rounds_today":0,"decisions":0,"corrections":0,
             "items":null,"timeline":null}
             """.utf8)
-        XCTAssertEqual(try JSONDecoder().decode(WatchmanProgress.self, from: empty).items, [])
+        let bare = try JSONDecoder().decode(WatchmanProgress.self, from: empty)
+        XCTAssertEqual(bare.items, [])
+        XCTAssertEqual(bare.criteria, [], "an older CLI")
+        XCTAssertFalse(bare.heldByRewrite, "an older CLI")
         XCTAssertEqual(progress.items[0].serves, [], "absent: none")
         XCTAssertTrue(progress.items[0].changes.isEmpty, "absent: none known")
     }
@@ -307,5 +310,10 @@ final class WatchmanGoalPanelTests: XCTestCase {
         XCTAssertNotNil(task.nowSince)
         XCTAssertTrue(task.stalled)
         XCTAssertTrue(task.longCall)
+        XCTAssertEqual(progress.criteria, [
+            WatchmanProgress.Criterion(id: 11, tasks: 3, merged: 3, judgedAfterMerge: true),
+            WatchmanProgress.Criterion(id: 13, tasks: 2, merged: 1, waitsFor: [6], uncheckable: true)
+        ])
+        XCTAssertTrue(progress.heldByRewrite)
     }
 }

@@ -181,8 +181,8 @@ public enum ActionSummaryLines {
     }
 
     /// The Watchman chat's proposals word for word: the goal with every criterion, the instruction with what it is for,
-    /// the line with its session, the post with its channel, the decision with the owner's words (a done write's
-    /// "Was: …" is `summaryLines`'). Go's `inboxfeed.watchmanLines` is its twin.
+    /// the line with its session, the post with its channel, the decision with the owner's words, the
+    /// criterion with its tasks (a done write's "Was: …" is `summaryLines`'). Go's `inboxfeed.watchmanLines` is its twin.
     /// Nil for any other tool.
     private static func watchmanSummaryLines(for action: ChatAgentAction) -> [String]? {
         guard ChatAgentAction.watchmanTools.contains(action.tool) else { return nil }
@@ -206,6 +206,10 @@ public enum ActionSummaryLines {
             // The decision only: `owner_quote` is the model's argument, and the
             // journal keeps it only when it is the owner's whole message.
             return [value("decision")]
+        case "watchman_criterion_tasks":
+            let tasks = (args["target_ids"] as? [Any])?.compactMap { ChatAgentAction.stringValue($0) } ?? []
+            if tasks.isEmpty { return ["Criterion \(value("criterion")) waits for no task"] }
+            return ["Criterion \(value("criterion")) waits for:", tasks.map { "#\($0)" }.joined(separator: ", ")]
         default:
             return nil
         }

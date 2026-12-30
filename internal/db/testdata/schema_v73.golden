@@ -753,6 +753,9 @@ CREATE INDEX idx_watchman_backtests_wb ON watchman_backtests(workbench_id, id)
 index	idx_watchman_channel_cursors_workbench
 CREATE INDEX idx_watchman_channel_cursors_workbench ON watchman_channel_cursors(workbench_id)
 
+index	idx_watchman_criterion_tasks_target
+CREATE INDEX idx_watchman_criterion_tasks_target ON watchman_criterion_tasks(target_id)
+
 index	idx_watchman_items_created
 CREATE INDEX idx_watchman_items_created ON watchman_items(created_at)
 
@@ -4449,7 +4452,7 @@ text TEXT NOT NULL, -- trimmed, 1..300 runes; at most 12 per goal
 verdict TEXT NOT NULL DEFAULT 'open' CHECK (verdict IN ('open','met','not_met')),
 why TEXT NOT NULL DEFAULT '',
 evidence TEXT NOT NULL DEFAULT '[]', -- JSON [{kind: commit|test|file|review|target, ref, label}]
-judged_at TEXT,
+judged_at TEXT, uncheckable INTEGER NOT NULL DEFAULT 0, rewrite_card_rev INTEGER NOT NULL DEFAULT 0,
 UNIQUE (target_id, pos)
 )
 
@@ -4463,6 +4466,13 @@ verdict TEXT NOT NULL,
 why TEXT NOT NULL DEFAULT '',
 evidence TEXT NOT NULL DEFAULT '[]',
 by TEXT NOT NULL CHECK (by IN ('judge','owner_edit','watchman_start'))
+)
+
+table	watchman_criterion_tasks
+CREATE TABLE watchman_criterion_tasks (
+criterion_id INTEGER NOT NULL REFERENCES watchman_criteria(id) ON DELETE CASCADE,
+target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+PRIMARY KEY (criterion_id, target_id)
 )
 
 table	watchman_cursors
@@ -8738,6 +8748,8 @@ GROUP BY up.ancestor
 5	why	TEXT	notnull=1	dflt=''	pk=0
 6	evidence	TEXT	notnull=1	dflt='[]'	pk=0
 7	judged_at	TEXT	notnull=0	dflt=NULL	pk=0
+8	uncheckable	INTEGER	notnull=1	dflt=0	pk=0
+9	rewrite_card_rev	INTEGER	notnull=1	dflt=0	pk=0
 
 ## watchman_criterion_events
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -8748,6 +8760,10 @@ GROUP BY up.ancestor
 5	why	TEXT	notnull=1	dflt=''	pk=0
 6	evidence	TEXT	notnull=1	dflt='[]'	pk=0
 7	by	TEXT	notnull=1	dflt=NULL	pk=0
+
+## watchman_criterion_tasks
+0	criterion_id	INTEGER	notnull=1	dflt=NULL	pk=1
+1	target_id	INTEGER	notnull=1	dflt=NULL	pk=2
 
 ## watchman_cursors
 0	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=1
