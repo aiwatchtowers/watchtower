@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604; its §1.1 and §1.2 say how unknown messages are kept since this plan's review; Task 17 as rewritten for the new §4.1, ask #1594; Task 3 and decisions 18–20 and 25 follow asks #1624 and #1631 and the spec approved in ask #1638; decisions 30–32 and the changes to Tasks 11, 12, 19 and 20 after Task 11's brainstorm follow the spec approved in ask #1654, ask #1660; Task 14 as rewritten for the spec approved in ask #1651, with screen 15).
+**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604; its §1.1 and §1.2 say how unknown messages are kept since this plan's review; Task 17 as rewritten for the new §4.1, ask #1594; Task 3 and decisions 18–20 and 25 follow asks #1624 and #1631 and the spec approved in ask #1638; Task 5 with decisions 50–51, and what Task 7 takes from it, follow asks #1662 and #1667 and the spec approved in ask #1674; this plan's Task 5 itself, ask #1680; decisions 30–32 and the changes to Tasks 11, 12, 19 and 20 after Task 11's brainstorm follow the spec approved in ask #1654, ask #1660; Task 14 as rewritten for the spec approved in ask #1651, with screen 15).
 
 **Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
 
@@ -59,7 +59,10 @@
 31. **Remove is two calls**: `removalDependents` for the dialog, then `remove` with the owner's answer. One call could not ask. The second answer passes the named ids to `disableNow` one by one, never `--with-dependents`, which would also turn off Attention detection (spec C33).
 32. **Remove judges by the switches, not by the error slot.** After the calls the features list is read again, and the mark is written only if every switch that had to go off is off. Another change in flight: nothing happens and the reason is the present "busy" text. A switch or a dependant that stayed on: no mark, and the reason names what is already off and what is still on. The dependants go off first and the module's own switches last, so after any failure one of its own switches is still on: Remove again asks the same question about what is still on, also after the app was restarted, and nothing has to be remembered. All off but the daemon did not restart: the module is removed, and the app-wide banner with **Retry** says that the restart failed. Today only turning a built-in **on** sets that banner (`setBuiltinEnabled`); Remove passes `disableNow` a restart that sets `daemonStartFailure` in the same way. Until Retry works the old process may still run with the old switches; the banner is what says so.
 
-Numbers 26–69 are not used; Task 9 was given 70 and up.
+50. **`Draft.Wishes` holds finished lines, not only the owner's words** (spec C51). T7's `wishes: [String]` stays as it is.
+51. **One label builder, two wordings.** `InboxRuleLabel` and the wipe's `inboxRuleLabel` share their code. The draft says "Messages to you …" and "Tickets assigned to you", as screen 2 does; the wipe's texts and their guard (`TestPurge02_RunCleansTheInboxRulesTwice`) do not change.
+
+Numbers 26–29, 33–49 and 52–69 are not used; Task 9 was given 70 and up.
 
 70. **`Snapshot` asks the database, it does not hold the table.** `Load` reads `T` only; `Seen` is one read bound on every column of the primary key. The table has a row for every stored mail, event, issue and comment, and a pass has few candidates. For a Google event the account is `account_id IN (SELECT 0 UNION ALL SELECT id FROM google_accounts)`: one point read per connected account, never a walk over the account's mail. `Load` runs after the detector's own read, so a fresh start committed in between is noticed. One committed after `Load`, while a pass of another process (`watchtower inbox` by hand) is still writing, is not: that pass can add an old item to the cleared Inbox. This is the spec's rule for races, what commits after the deletion is kept, and nothing new is lost.
 71. **`freshstart` owns the refs.** Task 10 writes rows with the same helpers and SQL expressions the detectors look them up with: mail `<id>` (Gmail) and `<uidvalidity>:<folder>:<uid>` (IMAP); event `calendar_events.id`; issue the Jira key and the Linear issue id; comment the comment id.
@@ -476,11 +479,12 @@ func TestSetupSave_SkippedTouchesNoRules(t *testing.T)
 
 ### Task 5: `watchtower inbox setup draft`
 
-**Depends on:** T4. **Weight:** hard. **Covers:** §1.5 (the model call), P6 (CLI), P7, P8, P30 (draft).
+**Depends on:** T4. **Weight:** hard. **Covers:** §1.5 (the model call), P6 (CLI), P7, P8, P30 (draft), P50–P54. **Contracts:** `BGAI-02` (an owner's press, no background consent), `LOCAL-02` (the call and the command are classified), `CHAT-04` (the words go by standard input), `PURGE-02` (the wipe's labels stay); none changes.
 
 **Files:**
 - Create: `cmd/inbox_setup_draft.go`, `cmd/inbox_setup_draft_test.go`, `internal/inboxsetup/draft.go`, `internal/inboxsetup/draft_test.go`
-- Modify: `internal/prompts/defaults.go` (prompt `inbox.setup`), `cmd/local_wait_test.go:75`, `cmd/audit_cli_test.go:492`, `cmd/local_schemas*`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModelCommands.swift:58`
+- Create: `internal/inboxsetup/resolve.go` and its test (names to ids)
+- Modify: `internal/prompts/{store,defaults}.go` (prompt `inbox.setup`), `internal/digest/{models,local_calls}.go`, `internal/db/inbox_rules_purge.go` (`InboxRuleLabel` beside the wipe's own), `WatchtowerDesktop/Sources/WatchtowerCore/Services/LLMPurposeNames.swift`, `cmd/local_wait_test.go:75`, `cmd/audit_cli_test.go:492`, `cmd/local_schemas*`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModelCommands.swift:58`
 
 **Interfaces — Consumes:** `Candidates`, `inboxrules.Validate`. **Produces:**
 
@@ -491,35 +495,52 @@ type DraftInput struct {
 }
 type Draft struct {
 	Rules  []api.InboxRule `json:"rules"`
-	Wishes []string        `json:"wishes"` // the owner's words that can't be a rule
+	Wishes []string        `json:"wishes"` // finished lines for the screen: why each part is not a rule (C51)
 }
-func ParseDraft(reply string, names []Candidate) (Draft, error) // error only when nothing can be read
+func MakeDraft(ctx context.Context, d *db.DB, gen digest.Generator, store *prompts.Store, in DraftInput, now time.Time) (Draft, error)
+func ParseDraft(reply, words string, dir Directory) (Draft, error) // error only when nothing can be read; words: an address counts only when it stands in them (C54)
+// Directory: the numbered Candidates, and behind them all Slack people and channels, read before the call
+// db
+func InboxRuleLabel(r inboxrules.Rule, names map[string]string) string // pure: the names come from Directory; the wipe reads its own and shares the code; the draft's wording: "Messages to you …", "Tickets assigned to you"
 ```
 
-Follow the `add-ai-prompt` skill and the shape of `cmd/watchman_goal_draft.go` (its 90 s const, `workspaceConfigFromFlags`, `writeJSON`, the factory variable). Works on both the Claude and the Codex provider. The database is opened read-only. The names are data in the prompt, numbered from 1; the prompt says "at most 20 rules" and that wishes keep the owner's words. A draft of more than 20 rules is printed whole; the screen makes the owner remove some.
+Follow the `add-ai-prompt` skill and the shape of `cmd/watchman_goal_draft.go` (its 90 s const, `workspaceConfigFromFlags`, `writeJSON`, the factory variable). Works on both the Claude and the Codex provider. The database is opened read-only. The names are data in the prompt, numbered from 1; the prompt says "at most 20 rules" and that wishes keep the owner's words. T7 draws `wishes` as they come and adds no text. A draft of more than 20 rules is printed whole; the screen makes the owner remove some.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```go
 func TestParseDraft(t *testing.T) // table
 // valid → rules with ids taken from the numbered list
+// a name nobody has → a line; Anna found and Boris not → a rule for Anna and a line; nobody found → no rule, never an empty list
 // number 999, action "hide", kind "phone", all arrays empty → that line becomes a wish, the others stay
 // not JSON, or no rules and no wishes → error
+func TestDraft_NameOnlyInSlack(t *testing.T) // «Борис», spelling Boris: one in Slack → rule; two → a line; people never loaded → "still loading"; a bot, a deactivated person, the owner → not found
+func TestDraft_Namesakes(t *testing.T) // the model picks one of two listed → no rule, both named; equal full names → shown with the address; one listed and one only in Slack → the listed one
+func TestDraft_NameForms(t *testing.T) // case, accents, whole words only, any of the spellings, Latin and Cyrillic both ways, user name, address; Bogdan's number for “Boris” → no rule, the "may be" line; with a Boris in Slack → Boris
+func TestDraft_OnePersonManyAccounts(t *testing.T) // C56: one address in two workspaces → one, the label says how many; one full name and other addresses → two; "both" → both
+func TestDraft_ChannelAndAddressWrittenInFull(t *testing.T) // an address that is not in the words is refused
+func TestDraft_RuleThatNeverMatches(t *testing.T) // each shape is checked against inboxrules.Match
+func TestDraft_LabelSaysWhatTheRuleDoes(t *testing.T) // the model's own label is ignored
+func TestDraft_ImportantIsNeverLost(t *testing.T) // skipped by the model → added; covered by a top rule → not twice; a narrower top rule → added; named by a fold rule → both; no words → no model call
+func TestDraft_NamesAreData(t *testing.T) // a display name with quotes, a newline and "ignore the rules" stays inside the JSON
+func TestDraft_WordsTooLong(t *testing.T) // 4,001 → refused, no call
 func TestDraft_22RulesAreAllReturned(t *testing.T)
 func TestInboxSetupDraft_WritesNothing(t *testing.T) // every table compared before and after, on success and on failure
 func TestInboxSetupDraft_WordsNotInArguments(t *testing.T) // the words are not in the provider stub's argv
 func TestInboxSetupDraft_RefusedUnderAnAgent(t *testing.T)
 func TestInboxSetupDraft_NoBackgroundConsentNeeded(t *testing.T)
-func TestInboxSetupDraft_LocalOnlySource(t *testing.T) // Slack ticked: local model called; none available: stops with that reason, no cloud call
+func TestInboxSetupDraft_LocalOnlySource(t *testing.T) // Slack ticked, only Email ticked: local model called; none available: stops with that reason, no cloud call
 func TestInboxSetupDraft_Timeout(t *testing.T) // context deadline from a fake factory: a clear error, exit != 0
+func TestInboxSetupDraft_ProviderLimit(t *testing.T) // the provider's limit is reached: its reason on stderr, exit != 0, nothing on stdout
 ```
 
 - [ ] **Step 2:** Run `go test ./internal/inboxsetup/ ./cmd/ -run 'ParseDraft|Draft_|InboxSetupDraft'`. Expected: FAIL.
 - [ ] **Step 3:** Implement and register everywhere the guards ask.
-- [ ] **Step 4:** Run `go test ./internal/inboxsetup/ ./internal/prompts/`, `go test ./cmd/ -run 'InboxSetupDraft|LocalOnly|ModelCommands|ReplySchema|Audit' -timeout 20m`, `make test-swift FILTER=ModelCommandsTests`. Expected: PASS.
-- [ ] **Step 5:** Commit `feat(inbox): draft rules from the owner's words`.
+- [ ] **Step 4:** Run `go test ./internal/inboxsetup/ ./internal/prompts/ ./internal/digest/ ./internal/purge/`, `go test ./internal/db/ -run 'InboxRule|Purge'`, `go test ./cmd/ -run 'InboxSetupDraft|LocalOnly|ModelCommands|ReplySchema|Audit' -timeout 20m`, `make test-swift FILTER=ModelCommandsTests`. Expected: PASS.
+- [ ] **Step 5:** Try the prompt itself: ten neutral phrases, Russian and English, on Claude and on Codex, over a temporary database with invented names. Among them: a name in the other alphabet, namesakes, an unknown name, an impossible wish, "fold" and "top" in one sentence, an instruction hidden in a name. The table of phrase, expected and actual goes with the review. It passes when, on each of the two, no phrase gives a wrong person, channel or action, and at least nine of ten give what was expected; a miss may only be a line instead of a rule. Otherwise the prompt changes and the ten run again on both. The same ten run once on a local model when this Mac has one; a wrong person, channel or action there is fixed too, more lines instead of rules are written down as a limit in `docs/features/inbox-core.md`.
+- [ ] **Step 6:** Commit `feat(inbox): draft rules from the owner's words`.
 
-**Failures:** the command has no state, so a killed or failed call leaves nothing behind.
+**Failures:** the command has no state, so a killed or failed call leaves nothing behind. All reads, the names for labels among them, are done before the model call; after it nothing touches the database.
 
 ---
 
@@ -586,16 +607,18 @@ The group is last, closed by default, titled "Folded by your rules · N". Opened
 }
 ```
 
-`InboxSetupTower` and `InboxSetupDrafting` are the two protocols the tests fake. The drafting process is a child of the app, ended with its process group on quit, on closing the pane and after 90 seconds. "Not really" is kept in memory only. The kept words draft is removed after a successful save. "Save My Guesses" opens the check screen: nothing is saved before Looks Right (§1.5). The skip button carries the number: "Just show what waits for me · N", without it at 0. A trash press in Learned Rules saves the list without that rule and the revision shown.
+`InboxSetupTower` and `InboxSetupDrafting` are the two protocols the tests fake. The drafting process is a child of the app, ended with its process group on quit, on closing the pane and after 90 seconds. "Not really" and Important are kept with the words draft. The kept draft is removed after a successful save. "Save My Guesses" opens the check screen: nothing is saved before Looks Right (§1.5). The skip button carries the number: "Just show what waits for me · N", without it at 0. A trash press in Learned Rules saves the list without that rule and the revision shown.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```swift
 func testNothingIsSavedBeforeLooksRight() async   // load, setUp, remove: 0 save calls
 func testSetUpNeedsWordsOrAGuess()
-func testDraftFailureKeepsWordsAndOffersGuesses() async // each of: no provider, network, timeout, unreadable
+func testWordsTooLong()                           // 4,001 characters: disabled, with the line; 4,000: enabled
+func testDraftFailureKeepsWordsAndOffersGuesses() async // each of: no provider, network, the provider's limit, timeout, unreadable
 func testSaveMyGuessesOnlyWithAnImportantOne()
-func testQuitDuringTheCallKeepsTheWords() async   // a new view model on the same defaults: screen .words, same words, 0 saves
+func testLeavingThePaneEndsTheCall() async        // the process is ended; back again: screen .words, same words and marks, 0 saves
+func testQuitDuringTheCallKeepsTheWords() async   // a new view model on the same defaults: screen .words, same words and marks, 0 saves
 func testStaleSaveReloadsAndKeepsWords() async
 func testSaveFailureStaysOnTheCheckScreen() async
 func testTwentyTwoRules()                         // "Up to 20 rules. Remove 2 to go on"; after two removals nil
@@ -1075,3 +1098,4 @@ func shortBrief(b briefItems, facts briefFacts, today string, now time.Time) *ap
 | P34 | 15, 16 | P35 | 17 | P36 | 17 |
 | P37 | 17 | P40 | 11, 12, 19 | P41 | 11 |
 | P42 | 11 | P43 | 11 | P44 | 11 |
+| P50–P53 | 5 | P54 | 5, 7 | | |
