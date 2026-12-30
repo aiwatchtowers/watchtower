@@ -30,14 +30,19 @@ final class InboxTuneSession: Identifiable {
     private(set) var content = InboxTuneContent.chat
     /// The artifact the viewer shows (a reply's artifact button).
     var artifact: ChatArtifactContent?
-    @ObservationIgnored private weak var center: ChatsCenter?
+    @ObservationIgnored private(set) weak var center: ChatsCenter?
     @ObservationIgnored private(set) var visible = false
+    /// The owner sees this chat: a returned text in its field needs no line on another screen.
+    var isShown: Bool { visible && content == .chat }
     @ObservationIgnored private var starting = false
     /// The last `tune_start` was refused or failed: its reason is the composer's line, and Send starts it again.
     @ObservationIgnored private var startFailed = false
     /// The hub answers now, and which tower it is (`follow`): Send's hold reads them.
-    @ObservationIgnored private var online = false
-    @ObservationIgnored private var host = TowerHost.mac
+    @ObservationIgnored private(set) var online = false
+    @ObservationIgnored private(set) var host = TowerHost.mac
+    /// `syncWaiting`'s two notes: what waited when it last looked, and the started messages whose rows do not show yet.
+    @ObservationIgnored var lastWaiting: [ChatTakenMessages.Waiting] = []
+    var landing: [Landing] = []
     /// The kept follow-up (`ChatDraft.followUp`) the composer last saw: while the owner has not typed past it, a field
     /// out of Edit mode follows it (a relaunch's restore, an applied send's settle, a closed sheet's late remainder).
     @ObservationIgnored private var followed = ChatDraftAside()
@@ -209,6 +214,7 @@ final class InboxTuneSession: Identifiable {
         registerComposer()
         updateHold()
         syncRouting()
+        center?.taken.step()
     }
 
     /// The model choices from the record's `models`.
@@ -290,10 +296,17 @@ final class InboxTuneSession: Identifiable {
         }
         guard let editing = composer.editing else {
             let (composer, conversation) = (composer, conversation)
-            Task { [weak center] in
+            Task { [weak self, weak center] in
+                let applied = await composer.send()
+                // The composer let its send go: a message the Mac took is the waiting list's now, and a text on its
+                // way back may go into the field.
+                defer {
+                    self?.syncWaiting()
+                    center?.taken.step()
+                }
                 // Refused after the Watchman chat closed: the kept draft has the text, and the reason with it, for the
                 // chat opened again.
-                guard await !composer.send(), composer.hidesSentDraft, composer.hasLeft,
+                guard !applied, composer.hidesSentDraft, composer.hasLeft,
                       let notice = composer.notice, let id = conversation.conversationID else { return }
                 center?.drafts.setNotice(notice, conversation: id)
             }
@@ -327,6 +340,7 @@ final class InboxTuneSession: Identifiable {
 
     func updateHold() {
         syncSentPart()
+        syncWaiting()
         let hold = currentHold
         if composer.hold != hold { composer.hold = hold }
     }
@@ -375,6 +389,7 @@ final class InboxTuneSession: Identifiable {
         if visible {
             composer.rejoin()
             if let id = conversation.conversationID { draftChanged(id) }
+            center?.taken.step()
         } else {
             composer.leave()
             // An edit not on its way is kept as a recovered edit; one on its way is kept if it comes back (`send`).
@@ -484,6 +499,7 @@ final class InboxTuneSession: Identifiable {
             runningTurnID: conversation.runningTurnID
         )
         context.provisional = conversation.provisional(of: composer)
+        addWaiting(to: &context)
         var follow = ChatFeedFollow(conversationID: conversation.conversationID)
         follow.anchorsBottom = true
         context.follow = follow

@@ -36,6 +36,7 @@ extension ScreenshotTourTests {
             NavigationStack { WorkbenchView(replica: env.workbenchReplica, writer: env.boardWriter, workbenchID: DemoSeed.acmeID) })
         try await host.captureThree(
             "watchman-mode-b-messages", Self.chat(try XCTUnwrap(armed.record), now: now, messages: Self.messages(now: now)))
+        try await Self.captureWaiting(host, record: try XCTUnwrap(armed.record), now: now)
         try await Self.captureOverKeyboard(host, record: try XCTUnwrap(armed.record), now: now)
         try await host.captureThree("watchman-mode-c-first-open", Self.chat(try XCTUnwrap(armed.record), now: now, messages: []))
         try await host.captureThree("watchman-mode-d-ordinary", screen(Self.model(Self.record(now: now, armed: false))))
@@ -96,6 +97,16 @@ extension ScreenshotTourTests {
         try await host.captureThree("watchman-mode-7-reached", screen(reached))
     }
 
+    /// The chat while a check runs: a message of this phone and one of another wait, an older one was only read.
+    private static func captureWaiting(_ host: ScreenshotHost, record: WatchmanSession, now: Date) async throws {
+        let taken = [
+            TuneFeed.Taken(turnID: "hub-a", text: "Also fix the header of the report", createdAt: now, startedBy: "phone", error: ""),
+            TuneFeed.Taken(turnID: "hub-b", text: "And the footer", createdAt: now, startedBy: "other", error: "")
+        ]
+        try await host.captureThree(
+            "watchman-mode-f-waiting", chat(record, now: now, messages: messages(now: now, late: true), taken: taken))
+    }
+
     /// The chat in what the keyboard leaves of the two smallest phones.
     private static func captureOverKeyboard(_ host: ScreenshotHost, record: WatchmanSession, now: Date) async throws {
         for (name, size) in [("375", CGSize(width: 375, height: 667 - 260)), ("320", CGSize(width: 320, height: 568 - 253))] {
@@ -121,12 +132,16 @@ extension ScreenshotTourTests {
     }
 
     /// The Watchman chat's pane over a chat served by hand: the demo's hub has none.
-    private static func chat(_ record: WatchmanSession, now: Date, messages: [ChatFeed.Message]) -> some View {
+    private static func chat(
+        _ record: WatchmanSession, now: Date, messages: [ChatFeed.Message], taken: [TuneFeed.Taken] = []
+    ) -> some View {
         let chats = ChatsCenter(sender: ChatSender { _, _, _ in "tour" })
+        chats.taken.deviceID = "phone"
         var snapshot = ChatsSnapshot()
         snapshot.tuneFeeds[4] = TuneFeed(
-            feed: ChatFeed(conversation: .init(id: 4, title: "Watchman"), messages: messages), running: false,
-            stoppable: false, turnID: nil, startedBy: nil, proposals: [], notice: nil, more: false)
+            feed: ChatFeed(conversation: .init(id: 4, title: "Watchman"), messages: messages), running: !taken.isEmpty,
+            stoppable: false, turnID: nil, startedBy: nil, proposals: [], notice: nil, more: false, taken: taken,
+            checking: !taken.isEmpty)
         chats.apply(snapshot)
         let session = chats.watchmanChat(sessionID: 10, targetID: 430, deviceID: "phone")
         session.conversation.adopt(4)
@@ -154,14 +169,14 @@ extension ScreenshotTourTests {
         }
     }
 
-    private static func messages(now: Date) -> [ChatFeed.Message] {
+    private static func messages(now: Date, late: Bool = false) -> [ChatFeed.Message] {
         let at = { (minutes: Double) in now.addingTimeInterval(-minutes * 60) }
         return [
             .init(id: 9000, role: "assistant",
                   text: "Review round 3 of \u{201C}Atomic apply\u{201D}: a broken file still overwrites settings. I sent it back.",
                   createdAt: at(38)),
             .init(id: 9001, role: "assistant", text: "Kept the old file reader: older files must still import.", createdAt: at(32)),
-            .init(id: 9002, role: "user", text: "Can the guide page go in parallel?", createdAt: at(12)),
+            .init(id: 9002, role: "user", text: "Can the guide page go in parallel?", createdAt: at(12), readOnly: late),
             .init(id: 9003, role: "assistant", text: "Yes, starting it now in #11.", createdAt: at(11))
         ]
     }

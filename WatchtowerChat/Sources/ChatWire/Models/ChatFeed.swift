@@ -287,6 +287,11 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         /// Empty on the phone and from an engine one version behind.
         public let helpers: [Helper]
         public let helpersMore: Int
+        /// An owner message that waited too long for its turn: Watchman read it and did not act on it. False from an
+        /// engine one version behind and in every other chat.
+        public let readOnly: Bool
+        /// The model picked for this owner message was gone when its turn started, and Auto answered.
+        public let pickDropped: Bool
 
         public init(
             id: Int64,
@@ -303,8 +308,12 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             parts: [ChatPart]? = nil,
             editedArtifacts: [EditedArtifact] = [],
             helpers: [Helper] = [],
-            helpersMore: Int = 0
+            helpersMore: Int = 0,
+            readOnly: Bool = false,
+            pickDropped: Bool = false
         ) {
+            self.readOnly = readOnly
+            self.pickDropped = pickDropped
             self.id = id
             self.role = role
             self.text = text
@@ -339,11 +348,13 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             editedArtifacts = try c.decodeIfPresent([EditedArtifact].self, forKey: .editedArtifacts) ?? []
             helpers = try c.decodeIfPresent([Helper].self, forKey: .helpers) ?? []
             helpersMore = try c.decodeIfPresent(Int.self, forKey: .helpersMore) ?? 0
+            readOnly = try c.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false
+            pickDropped = try c.decodeIfPresent(Bool.self, forKey: .pickDropped) ?? false
         }
 
         enum CodingKeys: String, CodingKey {
             case id, role, text, textCut, status, errorCode, errorMessage, createdAt, siblings, attachments, steps, parts
-            case editedArtifacts, helpers, helpersMore
+            case editedArtifacts, helpers, helpersMore, readOnly, pickDropped
         }
     }
 

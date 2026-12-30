@@ -185,7 +185,8 @@ final class TuneChatClient: ChatClient {
         ChatFeed.Message(
             id: m.id, role: m.role, text: m.text, textCut: m.textCut, status: status ?? m.status, errorCode: m.errorCode,
             errorMessage: m.errorMessage, createdAt: m.createdAt, siblings: siblings ?? m.siblings, attachments: m.attachments,
-            steps: m.steps, parts: parts ?? m.parts, editedArtifacts: m.editedArtifacts
+            steps: m.steps, parts: parts ?? m.parts, editedArtifacts: m.editedArtifacts,
+            readOnly: m.readOnly, pickDropped: m.pickDropped
         )
     }
 
@@ -216,6 +217,12 @@ final class TuneChatClient: ChatClient {
         watchman != nil && tuneFeed(conversation)?.branches == true
     }
 
+    /// The Mac takes a message while a turn runs: its record of the Watchman chat has `taken`. An older Mac's has none,
+    /// and the composer queues as before; the Inbox Tune chat always does.
+    func takesTurnsWhileRunning(_ conversation: Int64) -> Bool {
+        watchman != nil && tuneFeed(conversation)?.taken != nil
+    }
+
     /// The sheet's chat: the one `tune_start` (or `watchman_chat_start`) answered, else the one the sheet watches. A
     /// branch select names a message only (the shared switcher's); it goes into this chat, and the tower checks the
     /// message is in it (a message gone answers with the tower's own line).
@@ -234,6 +241,7 @@ final class TuneChatClient: ChatClient {
         reachabilityWatches.values.forEach { $0.yield(next) }
         guard next == .connected else { return }
         Set(feedWatches.values.map(\.conversation)).forEach(requestFeed)
+        center?.taken.step()
     }
 
     nonisolated var reachability: AsyncStream<ChatReachability> {
@@ -373,12 +381,29 @@ final class TuneChatClient: ChatClient {
             guard isConnected else { return offlineRefusal }
             return await sender.attach(upload, conversationID: conversationID)
         case let .cancel(conversationID, turnID):
-            guard tuneFeed(conversationID)?.ownTurnID(deviceID: deviceID) == turnID else { return unsupported }
-            guard isConnected else { return offlineRefusal }
-            return await answer(of: TuneCancelParams(conversationID: conversationID, turnID: turnID)) { _ in ChatEchoResult.none }
+            return await cancel(turnID, conversation: conversationID)
         default:
             return unsupported
         }
+    }
+
+    /// Stop on a message whose turn has not started is its Take back that also ends the reply being prepared; one that
+    /// started meanwhile is stopped by the same request and stays in the chat.
+    private func cancel(_ turnID: String, conversation: Int64) async -> ChatEcho {
+        let waits = tuneFeed(conversation)?.taken?.contains {
+            $0.turnID == turnID && $0.error.isEmpty && $0.isOwn(deviceID: deviceID)
+        } ?? false
+        if waits {
+            guard isConnected else { return offlineRefusal }
+            switch await center?.taken.takeBack(turnID, conversation: conversation, stops: true) {
+            case .returned, .inChat: return .applied(.none)
+            case let .refused(failure): return .refused(code: failure.reason?.rawValue ?? "unreachable", message: failure.message)
+            case .unanswered, nil: return .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
+            }
+        }
+        guard tuneFeed(conversation)?.ownTurnID(deviceID: deviceID) == turnID else { return unsupported }
+        guard isConnected else { return offlineRefusal }
+        return await answer(of: TuneCancelParams(conversationID: conversation, turnID: turnID)) { _ in ChatEchoResult.none }
     }
 
     private var unsupported: ChatEcho { .refused(code: "unsupported", message: ChatText.onlyOnTower(host)) }
@@ -402,7 +427,10 @@ final class TuneChatClient: ChatClient {
         } else {
             echo = await answer(of: TuneStartParams(folderID: folderID, new: false, clientKey: startKey), result: read)
         }
-        if case let .applied(.conversation(id)) = echo { started = id }
+        if case let .applied(.conversation(id)) = echo {
+            started = id
+            if let watchman { center?.taken.remember(session: watchman.sessionID, conversation: id) }
+        }
         return echo
     }
 

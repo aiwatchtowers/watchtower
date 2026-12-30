@@ -81,8 +81,11 @@ struct SessionScreenContent: View {
         }
         .reportsSessionScreen(sessionID, as: "session")
         .safeAreaInset(edge: .top, spacing: 0) {
-            WatchmanLines(model: model, feedback: env.watchmanSessions.feedback, onReached: reached)
+            WatchmanLines(model: model, feedback: env.watchmanSessions.feedback, taken: env.chats.taken, onReached: reached)
         }
+        // A message for Watchman that could not start is told here too, so his chat's record is asked for; the chat
+        // itself starts only when its row is opened.
+        .task(id: env.chats.isReachable) { env.chats.taken.requestRecord(session: sessionID) }
         .overlay(alignment: .bottom) {
             if let toast = model.toast { WatchmanToastView(toast: toast) { model.undo() } }
         }

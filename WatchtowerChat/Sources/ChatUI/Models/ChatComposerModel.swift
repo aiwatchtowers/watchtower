@@ -328,7 +328,7 @@ public final class ChatComposerModel {
     public var canSend: Bool {
         guard conversation.reachability == .connected, !conversation.isGone, !isSending, !isWaitingForAttachments,
               hold == nil, fits else { return false }
-        if conversation.isTurnRunning, !queuesSend { return false }
+        if conversation.isTurnRunning, !queuesSend, editing != nil || !hostTakesTurns { return false }
         let files = !attachments.isEmpty || !importing.isEmpty || hasShellAttachments
         return sendText != nil || (files && !filesNeedText && conversation.conversationID != nil)
             || (editing != nil && editKeepsFiles)
@@ -340,10 +340,15 @@ public final class ChatComposerModel {
     }
 
     /// Send now queues the message behind the running turn, or behind messages already queued (so it never jumps
-    /// them): a saved chat, not an edit (an edit waits for the turn, as before).
+    /// them): a saved chat, not an edit (an edit waits for the turn, as before). A host that takes messages while a
+    /// turn runs keeps them itself, so nothing new is queued for it.
     public var queuesSend: Bool {
-        (conversation.isTurnRunning || !queued.isEmpty) && editing == nil && conversation.conversationID != nil
-            && !hasLeft
+        ((conversation.isTurnRunning && !hostTakesTurns) || !queued.isEmpty) && editing == nil
+            && conversation.conversationID != nil && !hasLeft
+    }
+
+    private var hostTakesTurns: Bool {
+        conversation.conversationID.map(client.takesTurnsWhileRunning) ?? false
     }
 
     /// The text is within the hub's cap (32 000 Unicode scalars, `ChatLimits`).
@@ -521,6 +526,14 @@ public final class ChatComposerModel {
         guard let key = followedKey else { return }
         followedKey = nil
         settleProvisional(echo, clientKey: key)
+    }
+
+    /// The host shows the send `clientKey` itself (`ChatFeedContext.waiting`), or let it go: the composer's own bubble
+    /// of it goes and does not come back, also before the send's echo.
+    public func endProvisional(clientKey: String) {
+        guard provisional?.clientKey == clientKey else { return }
+        if clientKey == inFlightKey { landedKey = clientKey }
+        provisional = nil
     }
 
     /// The send's echo decides the bubble: applied, the host has it and it waits for its message — by the id the

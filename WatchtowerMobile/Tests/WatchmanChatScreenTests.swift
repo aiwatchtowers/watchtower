@@ -128,6 +128,47 @@ final class WatchmanChatScreenTests: XCTestCase {
         XCTAssertEqual(screen.hub.env.navigation.sessionScreenOnTop, screenOnTop)
     }
 
+    /// A message the Mac took waits in the open chat with its lines; back on the session's screen its return is told.
+    func testAWaitingMessageShowsInTheChatAndItsReturnOnTheSessionScreen() async throws {
+        let screen = try await opened()
+        try await screen.host.settle { screen.labels.contains(WatchmanPhoneText.chatWithWatchman) }
+        let phone = try XCTUnwrap(screen.hub.session.chats.taken.deviceID, "the session names this phone")
+        var late = Self.messages[0]
+        late["read_only"] = true
+        late["pick_dropped"] = true
+        let taken: (String) -> [String: Any] = { error in
+            ["turn_id": "hub-key-1", "text": "And the import screen", "created_at": 1_764_496_900, "started_by": phone, "error": error]
+        }
+        var feed = Self.feed(messages: [late])
+        feed["running"] = true
+        feed["checking"] = true
+        feed["taken"] = [taken("")]
+        try await openChat(screen, feed: feed)
+        let shows = { (text: String) in screen.labels.contains { $0.contains(text) } }
+        // The waiting bubble and the chat's own rows come one after the other.
+        let ownText = try XCTUnwrap(late["text"] as? String)
+        try await screen.host.settle { shows("And the import screen") && shows(ownText) }
+        let expected = [WatchmanPhoneText.takeBack, WatchmanPhoneText.finishingCheck, WatchmanPhoneText.onlyRead, WatchmanPhoneText.pickDropped]
+        for text in expected { XCTAssertTrue(shows(text), "\(text) in \(screen.labels)") }
+
+        screen.host.navigationController?.popViewController(animated: false)
+        try await screen.host.settle { screen.depth == 1 && screen.labels.contains(WatchmanPhoneText.latestInJournal) }
+        XCTAssertFalse(shows(WatchmanPhoneText.messageReturned))
+        feed["taken"] = [taken("goal reached")]
+        feed["running"] = false
+        let payload = try JSONSerialization.data(withJSONObject: feed)
+        try await screen.hub.publish([
+            CloudRecordFactory.record(for: SliceRecord(
+                kind: .tuneFeed, id: "\(Self.chat)", modifiedAt: Date().addingTimeInterval(1), payload: payload))
+        ])
+        try await screen.host.settle { shows(WatchmanPhoneText.messageReturned) }
+        let draft = screen.hub.session.chats.drafts.draft(Self.chat)
+        XCTAssertEqual(draft.text, "And the import screen")
+        XCTAssertEqual(draft.notice, "Watchman couldn't start this message: goal reached.")
+        try await screen.host.settle { WorkbenchHostedDemo.activate(WatchmanPhoneText.dismiss) }
+        try await screen.host.settle { !shows(WatchmanPhoneText.messageReturned) }
+    }
+
     // MARK: - The header and the keyboard
 
     /// Raises a keyboard that leaves the chat the height an iPhone of `size` leaves it: the simulator's own bars are
