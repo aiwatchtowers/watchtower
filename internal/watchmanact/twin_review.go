@@ -837,17 +837,19 @@ func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*d
 // Known limit. coverDropped reads the sessions as they are at the approval,
 // and the upkeep pruned by what they were then. Past the review's lease the
 // upkeep drops the row of a parent that at that moment is finished, deleted or
-// being deleted, when nothing else keeps the row and nothing is covered
-// through the parent any more. For example, the parent's or the sub-session's
-// delete was requested, the sub-session was finished with no work left, or it
-// sat under another armed target. If by the late approval the parent is listed
-// and unfinished, or listed and finished with the sub-session its live direct
-// child, and Watchman does not have the sub-session in another way, the
-// missing row reads as a Take back that did not happen. The round is then
-// approved with no cover named: no merge by Watchman and no card. What follows
-// depends only on the session directly above the sub-session: an unfinished
-// one still has the branch to merge; a finished one does not merge it, so
-// nobody does, and the owner is not told until he looks.
+// being deleted, when nothing else keeps the row and no listed sub-session
+// covered through it is unfinished or has work left. For example, the parent's
+// or the sub-session's delete was requested, the sub-session was finished with
+// no work left, or it sat under another armed target. If by the late approval
+// the parent is listed and unfinished, or listed and finished with the
+// sub-session its live direct child, the missing row can read as a Take back
+// that did not happen. The round is then approved with no cover named, so this
+// cover queues no merge by Watchman and files no card. The branch can still be
+// merged by the session directly above the sub-session, if that one is listed,
+// unfinished and merges it itself, or by Watchman, if it has the work in its
+// own right: the sub-session, its target now, the target the review was queued
+// under, or a target above one of these is handed over (helperWorkIs).
+// Otherwise the branch can stay unmerged, and the owner may not be told.
 func (j *job) coverDropped(ctx context.Context, tx *sql.Tx, via int64) (bool, error) {
 	if via == 0 || !j.now().Truncate(time.Second).After(j.lease) {
 		return false, nil
