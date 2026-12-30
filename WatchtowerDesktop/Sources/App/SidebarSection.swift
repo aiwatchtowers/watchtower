@@ -1,3 +1,5 @@
+import WatchtowerCore
+
 /// Collapsible, named groups of sidebar destinations. Source of truth for the
 /// order and membership of grouped items. Root items (always visible) and tool
 /// items live on `SidebarDestination` instead.
@@ -57,5 +59,33 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     /// item that isn't in any collapsible section.
     static func containing(_ destination: SidebarDestination) -> Self? {
         ordered.first { $0.items.contains(destination) }
+    }
+}
+
+/// A tab in the menu's Hidden list. One both hidden by hand and removed is
+/// `isRemoved`: bringing it back leaves it hidden by hand.
+struct HiddenItem: Equatable, Identifiable {
+    let destination: SidebarDestination
+    let isRemoved: Bool
+
+    var id: String { destination.id }
+
+    /// The module whose tab this is.
+    var module: ModuleID? { ModuleTable.rows.first { $0.tab == destination.rawValue }?.id }
+}
+
+enum HiddenItems {
+    /// Each tab once, in the menu's order. Only a section's tab can be hidden
+    /// by hand, and one that its own rule hides (`isShown`) is not listed.
+    static func merged(
+        userHidden: Set<String>, removed: Set<SidebarDestination>, isShown: (SidebarDestination) -> Bool
+    ) -> [HiddenItem] {
+        let menu = SidebarDestination.rootItems + SidebarSection.ordered.flatMap(\.items)
+            + SidebarDestination.mainTrailingItems + SidebarDestination.toolItems
+        return menu.compactMap { tab in
+            if removed.contains(tab) { return HiddenItem(destination: tab, isRemoved: true) }
+            guard userHidden.contains(tab.id), SidebarSection.containing(tab) != nil, isShown(tab) else { return nil }
+            return HiddenItem(destination: tab, isRemoved: false)
+        }
     }
 }

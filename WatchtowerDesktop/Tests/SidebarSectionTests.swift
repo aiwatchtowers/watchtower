@@ -1,7 +1,10 @@
+import GRDB
 import SwiftUI
+import ViewInspector
+import WatchtowerCore
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerDesktop
-import WatchtowerCore
 
 final class SidebarSectionTests: XCTestCase {
 
@@ -474,5 +477,206 @@ final class SidebarSectionTests: XCTestCase {
     func testRailHelpAppendsAPositiveCount() {
         XCTAssertEqual(SidebarView.railHelp(title: "Digests", count: 4), "Digests · 4")
         XCTAssertEqual(SidebarView.railHelp(title: "Digests", count: 0), "Digests")
+    }
+
+    // MARK: - The Hidden list
+
+    /// The menu of an app whose database holds these removal marks and whose
+    /// preferences hold these tabs hidden by hand. Nothing else about the
+    /// modules is read, so the other tabs follow today's rule.
+    @MainActor
+    private struct Menu {
+        let app: AppState
+        let pool: DatabasePool
+        let defaults: UserDefaults
+
+        func view(folded: Bool = false) throws -> InspectableView<ViewType.ClassifiedView> {
+            @Bindable var state = app
+            return try SidebarView(selection: $state.selectedDestination, compact: folded, defaults: defaults)
+                .environment(app).inspect()
+        }
+
+        /// The tabs and section labels down to Chats, in the menu's order.
+        func texts() throws -> [String] {
+            let all = try view().findAll(ViewType.Text.self).map { try $0.string() }
+            return Array(all.prefix { $0 != "Chats" })
+        }
+
+        func press(_ title: String) throws { try view().find(button: title).tap() }
+
+        // ViewInspector does not read a context menu, so its content is pressed.
+        func pressHide(_ tab: SidebarDestination) throws {
+            try view().find(SidebarView.self).actualView().hideButton(tab).inspect().find(button: "Hide").tap()
+        }
+
+        func pressReturn(_ action: String, _ item: HiddenItem) throws {
+            try view().find(SidebarView.self).actualView().returnButton(item).inspect().find(button: action).tap()
+        }
+    }
+
+    @MainActor
+    private func menu(
+        removed: Set<ModuleID> = [],
+        hidden: Set<String> = [],
+        isListOpen: Bool = false,
+        connected: ConnectedSources = .all,
+        before: (Database) throws -> Void = { _ in }
+    ) throws -> Menu {
+        let app = AppState.isolated()
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        try manager.dbPool.write { db in
+            for id in removed { _ = try ModuleStateQueries.remove(db, id, at: 50) }
+            try before(db)
+        }
+        app.databaseManager = manager
+        app.featureVisibility.connectedSources = connected
+        app.modules.start(pool: manager.dbPool)
+        addTeardownBlock { @MainActor in
+            app.modules.stop()
+            TestDatabase.cleanup(path: path)
+        }
+        let defaults = try scratchDefaults()
+        defaults.set(Array(hidden), forKey: "sidebar.hiddenItems")
+        defaults.set(false, forKey: SidebarView.storageKey(.analytics))
+        if isListOpen { defaults.set(false, forKey: SidebarView.hiddenListKey) }
+        return Menu(app: app, pool: manager.dbPool, defaults: defaults)
+    }
+
+    /// Screen 6: Workbench and People removed, Statistics hidden by hand.
+    @MainActor
+    func testHiddenListHasEachItemOnce() throws {
+        let all = HiddenItems.merged(
+            userHidden: ["statistics", "people", "memory", "inbox"], removed: [.people, .workbench]
+        ) { $0 != .memory && $0 != .people }
+        XCTAssertEqual(all, [
+            HiddenItem(destination: .workbench, isRemoved: true), HiddenItem(destination: .people, isRemoved: true),
+            HiddenItem(destination: .statistics, isRemoved: false)
+        ], "the menu's order; Memory's own rule hides it, and the Inbox has no Hide")
+
+        let menu = try menu(removed: [.workbench, .people], hidden: ["statistics", "people"], isListOpen: true)
+        XCTAssertEqual(try menu.texts(), [
+            "Home", "Inbox", "Targets", "Automations", "Meetings", "FOCUS", "Catch Up", "INSIGHTS", "Digests", "Memory",
+            "HIDDEN · 3", "Workbench", "People", "Statistics"
+        ])
+    }
+
+    @MainActor
+    func testNothingHiddenHasNoList() throws {
+        XCTAssertFalse(try menu(isListOpen: true).texts().contains { $0.hasPrefix("HIDDEN") })
+        // Statistics has no source, so its own rule hides it.
+        let noSource = try menu(hidden: ["statistics"], isListOpen: true, connected: .none)
+        XCTAssertFalse(try noSource.texts().contains { $0.hasPrefix("HIDDEN") })
+    }
+
+    /// Spec C128: its tab is in the menu, so it is not in Hidden.
+    @MainActor
+    func testRemovedDigestsWithDecisionsIsNotInHidden() throws {
+        let held = try menu(removed: [.digests], isListOpen: true) {
+            _ = try TestDatabase.insertIdea($0, kind: "decision", status: "active")
+        }
+        XCTAssertEqual(try held.texts().filter { $0 == "Digests" }.count, 1)
+        XCTAssertFalse(try held.texts().contains { $0.hasPrefix("HIDDEN") })
+
+        let empty = try menu(removed: [.digests], isListOpen: true)
+        XCTAssertEqual(Array(try empty.texts().suffix(2)), ["HIDDEN · 1", "Digests"])
+    }
+
+    @MainActor
+    func testClickOnARemovedModuleBringsItBackAndOpensIt() async throws {
+        let menu = try menu(removed: [.people], isListOpen: true)
+        try menu.press("People")
+        await untilObserved { menu.app.selectedDestination == .people }
+        XCTAssertFalse(menu.app.modules.isRemoved(.people))
+        XCTAssertEqual(Array(try menu.texts().suffix(4)), ["Digests", "People", "Memory", "Statistics"])
+    }
+
+    @MainActor
+    func testBringBackInTheMenuOfAnItemOpensNothing() async throws {
+        let menu = try menu(removed: [.people], isListOpen: true)
+        try menu.pressReturn("Bring Back", HiddenItem(destination: .people, isRemoved: true))
+        await untilObserved { !menu.app.modules.isRemoved(.people) }
+        XCTAssertEqual(menu.app.selectedDestination, .home)
+    }
+
+    @MainActor
+    func testBringBackFromHiddenListKeepsTheUserHiding() async throws {
+        let menu = try menu(removed: [.people], hidden: ["people"], isListOpen: true)
+        XCTAssertEqual(Array(try menu.texts().suffix(2)), ["HIDDEN · 1", "People"])
+        try menu.press("People")
+        await untilObserved { menu.app.selectedDestination == .people }
+        XCTAssertFalse(menu.app.modules.isRemoved(.people))
+        XCTAssertEqual(menu.defaults.stringArray(forKey: "sidebar.hiddenItems"), ["people"])
+        XCTAssertEqual(Array(try menu.texts().suffix(2)), ["HIDDEN · 1", "People"], "still hidden by hand, and open")
+
+        try menu.pressReturn("Show", HiddenItem(destination: .people, isRemoved: false))
+        XCTAssertEqual(menu.defaults.stringArray(forKey: "sidebar.hiddenItems"), [])
+        XCTAssertFalse(try menu.texts().contains("HIDDEN · 1"))
+    }
+
+    /// An item hidden by hand opens on a click and stays hidden; Hide puts one there.
+    @MainActor
+    func testHideAndAClickOnAnItemHiddenByHand() throws {
+        let menu = try menu(isListOpen: true)
+        try menu.pressHide(.statistics)
+        XCTAssertEqual(menu.defaults.stringArray(forKey: "sidebar.hiddenItems"), ["statistics"])
+        XCTAssertEqual(Array(try menu.texts().suffix(2)), ["HIDDEN · 1", "Statistics"])
+        try menu.press("Statistics")
+        XCTAssertEqual(menu.app.selectedDestination, .statistics)
+        XCTAssertEqual(Array(try menu.texts().suffix(2)), ["HIDDEN · 1", "Statistics"])
+    }
+
+    @MainActor
+    func testFailedBringBackSaysWhy() async throws {
+        let menu = try menu(removed: [.people], isListOpen: true) { db in
+            try db.execute(sql: """
+                CREATE TRIGGER no_more BEFORE UPDATE ON module_state BEGIN SELECT RAISE(ABORT, 'disk is full'); END
+                """)
+        }
+        try menu.press("People")
+        await untilObserved { menu.app.modules.errors[.people] != nil }
+        XCTAssertEqual(menu.app.selectedDestination, .home, "a click opens nothing")
+        XCTAssertTrue(menu.app.modules.isRemoved(.people))
+        let shown = try menu.texts().suffix(3)
+        XCTAssertEqual(Array(shown.prefix(2)), ["HIDDEN · 1", "People"])
+        XCTAssertTrue(try XCTUnwrap(shown.last).contains("disk is full"))
+
+        try await menu.pool.write { try $0.execute(sql: "DROP TRIGGER no_more") }
+        try menu.press("People")
+        await untilObserved { menu.app.selectedDestination == .people }
+        XCTAssertNil(menu.app.modules.errors[.people])
+    }
+
+    @MainActor
+    func testHiddenIsClosedAtFirstAndKeepsItsState() throws {
+        let menu = try menu(hidden: ["statistics"])
+        XCTAssertEqual(try menu.texts().last, "HIDDEN · 1")
+        try menu.press("HIDDEN · 1")
+        XCTAssertEqual(menu.defaults.object(forKey: "sidebar.hidden.collapsed") as? Bool, false)
+        XCTAssertEqual(try menu.texts().last, "Statistics", "a relaunch reads it back")
+        try menu.press("HIDDEN · 1")
+        XCTAssertEqual(try menu.texts().last, "HIDDEN · 1")
+    }
+
+    @MainActor
+    func testIconsFollowTheMenuWithoutHidden() throws {
+        let menu = try menu(removed: [.workbench, .people], hidden: ["statistics"], isListOpen: true)
+        let icons = try menu.view(folded: true).findAll(ViewType.Image.self).map { try $0.actualImage().name() }
+        let shown: [SidebarDestination] = [
+            .home, .inbox, .targets, .automations, .calendar, .catchUp, .digests, .memory, .chat
+        ]
+        for tab in shown { XCTAssertTrue(icons.contains(tab.icon), tab.title) }
+        for tab in [SidebarDestination.workbench, .people, .statistics] {
+            XCTAssertFalse(icons.contains(tab.icon), tab.title)
+        }
+        let labels = try menu.view(folded: true).findAll(ViewType.Text.self).map { try $0.string() }
+        XCTAssertFalse(labels.contains { $0.hasPrefix("HIDDEN") }, "\(labels)")
+    }
+
+    @MainActor
+    func testSectionWithNoVisibleTabHasNoHeader() throws {
+        let menu = try menu(removed: [.catchUp], hidden: ["digests", "people", "memory", "statistics"])
+        XCTAssertEqual(
+            try menu.texts(),
+            ["Home", "Inbox", "Targets", "Workbench", "Automations", "Meetings", "HIDDEN · 5"])
     }
 }

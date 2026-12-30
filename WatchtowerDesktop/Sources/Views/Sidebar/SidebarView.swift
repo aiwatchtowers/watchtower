@@ -7,18 +7,23 @@ struct SidebarView: View {
     /// The folded icon rail (⌘B) instead of the full menu: the same items,
     /// counts and visibility rules, drawn as icons with dot badges, and each
     /// section folded into one group icon (see `railBody`).
-    var compact = false
+    let compact: Bool
+    /// Where the folds and the tabs hidden by hand are kept.
+    private let defaults: UserDefaults
     @Environment(AppState.self) private var appState
 
     /// Per-section collapsed flag — the one state both the menu and the icon
     /// rail draw, so folding a section in either shows it folded in the other.
     /// Held in @State so toggling re-renders the view; seeded from UserDefaults
     /// (persisted across launches) on first appearance.
-    @State private var collapsedSections: [String: Bool] = Self.loadCollapsedSections()
+    @State private var collapsedSections: [String: Bool]
 
-    /// Destination ids the user has hidden into their section's "Hidden" sub-list.
+    /// The fold of the menu's Hidden list, kept as the sections' folds are.
+    @State private var isHiddenListCollapsed: Bool
+
+    /// Destination ids the owner has hidden by hand.
     /// Held in @State so hide/show re-renders; persisted to UserDefaults.
-    @State private var hiddenItems: Set<String> = Self.loadHiddenItems()
+    @State private var hiddenItems: Set<String>
 
     /// The last selection a mounted sidebar saw, for this process only: nil
     /// until the first appearance, so a cold launch never counts as
@@ -35,6 +40,17 @@ struct SidebarView: View {
     /// every selection change so the badge clears right after the user
     /// connects from any screen.
     private let googleAuth = GoogleConnectFlow.shared.calendar
+
+    init(selection: Binding<SidebarDestination>, compact: Bool = false, defaults: UserDefaults = .standard) {
+        _selection = selection
+        self.compact = compact
+        self.defaults = defaults
+        _collapsedSections = State(initialValue: Self.loadCollapsedSections(from: defaults))
+        _isHiddenListCollapsed = State(initialValue: defaults.object(forKey: Self.hiddenListKey) as? Bool ?? true)
+        _hiddenItems = State(initialValue: Set(defaults.stringArray(forKey: Self.hiddenItemsKey) ?? []))
+    }
+
+    static let hiddenListKey = "sidebar.hidden.collapsed"
 
     static func storageKey(_ section: SidebarSection) -> String {
         "sidebar.section.\(section.id).collapsed"
@@ -54,13 +70,17 @@ struct SidebarView: View {
 
     private static let hiddenItemsKey = "sidebar.hiddenItems"
 
-    private static func loadHiddenItems() -> Set<String> {
-        Set(UserDefaults.standard.stringArray(forKey: hiddenItemsKey) ?? [])
+    private func setHidden(_ item: SidebarDestination, _ hidden: Bool) {
+        let updated = hidden ? hiddenItems.union([item.id]) : hiddenItems.subtracting([item.id])
+        hiddenItems = updated
+        defaults.set(Array(updated), forKey: Self.hiddenItemsKey)
     }
 
-    private func setHidden(_ item: SidebarDestination, _ hidden: Bool) {
-        if hidden { hiddenItems.insert(item.id) } else { hiddenItems.remove(item.id) }
-        UserDefaults.standard.set(Array(hiddenItems), forKey: Self.hiddenItemsKey)
+    /// The menu's Hidden list. A removed module whose tab still shows
+    /// (`AppState.moduleTabs`) is not in it.
+    private var hiddenList: [HiddenItem] {
+        let removed = appState.moduleTabs.modes.filter { $0.value == .hidden }.keys
+        return HiddenItems.merged(userHidden: hiddenItems, removed: Set(removed), isShown: isShown)
     }
 
     /// Feature ids currently disabled — read fresh on every render so a live
@@ -120,9 +140,11 @@ struct SidebarView: View {
                 sidebarButton(item)
             }
 
-            ForEach(SidebarSection.ordered) { section in
+            ForEach(SidebarSection.ordered.filter { !visibleItems(in: $0).isEmpty }) { section in
                 sectionView(section)
             }
+
+            hiddenListView
 
             ForEach(SidebarDestination.mainTrailingItems.filter(isShown)) { item in
                 sidebarButton(item)
@@ -172,15 +194,17 @@ struct SidebarView: View {
         }
     }
 
-    /// Expands `selection`'s section if it's currently collapsed. Called only
-    /// when the selection changes — navigating to a tab tucked inside a folded
+    /// Expands `selection`'s section, or the Hidden list that holds it, if it's
+    /// currently collapsed. Called only when the selection changes — navigating to a tab tucked inside a folded
     /// section, also while the sidebar was off screen (a notification routed
     /// with the window closed) — never on a cold launch, a reopen on the same
     /// tab or a ⌘B fold, so the owner's own folds stand; a folded section
     /// holding the selection is tinted instead (the menu's header label, the
     /// rail's group icon). Not persisted: a relaunch shows the owner's folds.
     private func expandSectionContainingSelection() {
-        if let expanded = Self.expandingSection(for: selection, in: collapsedSections) {
+        if hiddenList.contains(where: { $0.destination == selection }) {
+            isHiddenListCollapsed = false
+        } else if let expanded = Self.expandingSection(for: selection, in: collapsedSections) {
             collapsedSections = expanded
         }
     }
@@ -188,10 +212,12 @@ struct SidebarView: View {
     // MARK: - Main Sidebar Button
 
     private func sidebarButton(_ item: SidebarDestination) -> some View {
+        sidebarButton(item) { select(item) }
+    }
+
+    private func sidebarButton(_ item: SidebarDestination, action: @escaping () -> Void) -> some View {
         let isSelected = selection == item
-        return Button {
-            select(item)
-        } label: {
+        return Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: item.icon)
                     .frame(width: 20)
@@ -299,6 +325,13 @@ struct SidebarView: View {
             .reduce(0) { $0 + count($1) }
     }
 
+    private func visibleItems(in section: SidebarSection) -> [SidebarDestination] {
+        Self.visibleItems(
+            in: section, hidden: hiddenItems, disabledFeatures: disabledFeatures, connected: connectedSources,
+            modules: appState.moduleTabs
+        )
+    }
+
     private func sectionBadgeCount(_ section: SidebarSection) -> Int {
         Self.sectionBadgeCount(
             in: section,
@@ -315,10 +348,7 @@ struct SidebarView: View {
     /// one: its badge counts the action strip, and the high-priority inbox_items
     /// that used to turn it red are no longer shown on that tab.
     private func sectionBadgeColor(_ section: SidebarSection) -> Color {
-        let visible = Self.visibleItems(
-            in: section, hidden: hiddenItems, disabledFeatures: disabledFeatures, connected: connectedSources,
-            modules: appState.moduleTabs
-        )
+        let visible = visibleItems(in: section)
         if visible.contains(.digests), digestsBadgeCount > 0 { return .red }
         if visible.contains(.statistics), recommendationCount > 0 { return .red }
         if visible.contains(.catchUp), catchUpTotalCount > 0 { return .red }
@@ -378,74 +408,131 @@ struct SidebarView: View {
     }
 
     private func toggleSection(_ section: SidebarSection) {
-        collapsedSections = Self.toggledSection(section, in: collapsedSections)
+        collapsedSections = Self.toggledSection(section, in: collapsedSections, persistingTo: defaults)
     }
 
     @ViewBuilder
     private func sectionView(_ section: SidebarSection) -> some View {
         let collapsed = isCollapsed(section)
+        let items = visibleItems(in: section)
         VStack(alignment: .leading, spacing: 2) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    toggleSection(section)
+            foldHeader(section.title, collapsed: collapsed, holdsSelection: items.contains(selection)) {
+                toggleSection(section)
+            } badge: {
+                let badge = sectionBadgeCount(section)
+                if collapsed, badge > 0 {
+                    capsuleBadge(badge, color: sectionBadgeColor(section))
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 12)
-                    // A folded section holding the selection keeps an accent
-                    // tint, so the current tab is never invisible.
-                    Text(section.title)
-                        .sidebarSectionLabel(highlighted: collapsed && section.items.contains(selection))
-                    Spacer()
-                    let badge = sectionBadgeCount(section)
-                    if collapsed, badge > 0 {
-                        capsuleBadge(badge, color: sectionBadgeColor(section))
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
 
             if !collapsed {
-                let parts = section.partition(hidden: hiddenItems)
-                // Feature-gated visibility is filtered on top of the user's
-                // own show/hide choice, on BOTH halves — a feature-disabled
-                // item disappears from the section entirely rather than
-                // resurfacing in the "Hidden" sub-list.
-                let visibleItems = parts.visible.filter(isShown)
-                let userHiddenItems = parts.hidden.filter(isShown)
-                ForEach(visibleItems) { item in
+                ForEach(items) { item in
                     sidebarButton(item)
-                        .contextMenu {
-                            Button("Hide") {
-                                withAnimation(.easeInOut(duration: 0.15)) { setHidden(item, true) }
-                            }
-                        }
-                }
-
-                if !userHiddenItems.isEmpty {
-                    Text("HIDDEN")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.quaternary)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 4)
-                    ForEach(userHiddenItems) { item in
-                        sidebarButton(item)
-                            .opacity(0.5)
-                            .contextMenu {
-                                Button("Show") {
-                                    withAnimation(.easeInOut(duration: 0.15)) { setHidden(item, false) }
-                                }
-                            }
-                    }
+                        .contextMenu { hideButton(item) }
                 }
             }
         }
+    }
+
+    /// The clickable label of a section or of the Hidden list.
+    private func foldHeader(
+        _ title: String,
+        collapsed: Bool,
+        holdsSelection: Bool,
+        toggle: @escaping () -> Void,
+        @ViewBuilder badge: () -> some View
+    ) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.15), toggle)
+        } label: {
+            HStack(spacing: Spacing.small) {
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: IconSize.chevron, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 12)
+                // A folded list holding the selection keeps an accent tint,
+                // so the current tab is never invisible.
+                Text(title)
+                    .sidebarSectionLabel(highlighted: collapsed && holdsSelection)
+                Spacer()
+                badge()
+            }
+            .padding(.horizontal, Spacing.regular)
+            .padding(.vertical, Spacing.tight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - The Hidden list
+
+    /// Every tab the owner removed or hid by hand; absent when there is none.
+    @ViewBuilder private var hiddenListView: some View {
+        let list = hiddenList
+        if !list.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                foldHeader(
+                    "HIDDEN · \(list.count)", collapsed: isHiddenListCollapsed,
+                    holdsSelection: list.contains { $0.destination == selection }
+                ) {
+                    let collapsed = !isHiddenListCollapsed
+                    isHiddenListCollapsed = collapsed
+                    defaults.set(collapsed, forKey: Self.hiddenListKey)
+                } badge: {
+                    EmptyView()
+                }
+                if !isHiddenListCollapsed {
+                    ForEach(list) { hiddenRow($0) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hiddenRow(_ item: HiddenItem) -> some View {
+        sidebarButton(item.destination) { open(item) }
+            .opacity(0.5)
+            .contextMenu { returnButton(item) }
+        if item.isRemoved, let module = item.module, let reason = appState.modules.errors[module] {
+            Text(reason)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .padding(.horizontal, Spacing.cozy)
+        }
+    }
+
+    /// The right-click menu of a section's tab.
+    func hideButton(_ item: SidebarDestination) -> some View {
+        Button("Hide") {
+            withAnimation(.easeInOut(duration: 0.15)) { setHidden(item, true) }
+        }
+    }
+
+    /// The right-click menu of a tab in Hidden.
+    @ViewBuilder
+    func returnButton(_ item: HiddenItem) -> some View {
+        if item.isRemoved {
+            Button("Bring Back") { Task { await bringBack(item) } }
+        } else {
+            Button("Show") {
+                withAnimation(.easeInOut(duration: 0.15)) { setHidden(item.destination, false) }
+            }
+        }
+    }
+
+    /// A removed module has no tab to open until it is brought back (spec C124).
+    private func open(_ item: HiddenItem) {
+        guard item.isRemoved else { return select(item.destination) }
+        Task {
+            if await bringBack(item) { select(item.destination) }
+        }
+    }
+
+    /// False when it stays removed; the reason is in `ModuleStateStore.errors`.
+    @discardableResult
+    private func bringBack(_ item: HiddenItem) async -> Bool {
+        guard let module = item.module else { return false }
+        return await appState.modules.bringBack(module) == nil
     }
 
     // MARK: - Badge colours (shared by the menu and the rail)
@@ -543,10 +630,7 @@ struct SidebarView: View {
 
     @ViewBuilder
     private func railSectionView(_ section: SidebarSection) -> some View {
-        let items = Self.visibleItems(
-            in: section, hidden: hiddenItems, disabledFeatures: disabledFeatures, connected: connectedSources,
-            modules: appState.moduleTabs
-        )
+        let items = visibleItems(in: section)
         if !items.isEmpty {
             let expanded = !isCollapsed(section)
             let badge = sectionBadgeCount(section)
