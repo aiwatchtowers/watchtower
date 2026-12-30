@@ -1,6 +1,8 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -141,4 +143,40 @@ func TestLinear04_TrackerCommentsFollowTeamMove(t *testing.T) {
 	var key string
 	require.NoError(t, d.QueryRow(`SELECT issue_key FROM tracker_comments WHERE id = 'cm-1'`).Scan(&key))
 	assert.Equal(t, "OPS-40", key)
+}
+
+// ListTrackerIssuesTx reads on the caller's transaction (the pool has one
+// connection), and the short brief's filters narrow both trackers.
+func TestListTrackerIssuesTx_KeysDueAndConnected(t *testing.T) {
+	d := openTestDB(t)
+	seedMixedTrackers(t, d)
+	_, err := d.Exec(`UPDATE jira_issues SET due_date = '2026-10-05'`)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE linear_issues SET due_date = '2026-10-07' WHERE key = 'ENG-1'`)
+	require.NoError(t, err)
+	keys := func(f TrackerIssueFilter) []string {
+		t.Helper()
+		ctx := context.Background()
+		tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		issues, err := ListTrackerIssuesTx(ctx, tx, f)
+		require.NoError(t, err)
+		out := []string{}
+		for _, i := range issues {
+			out = append(out, i.Key)
+		}
+		return out
+	}
+	assert.ElementsMatch(t, []string{"ABC-1", "ENG-2"}, keys(TrackerIssueFilter{Keys: []string{"ABC-1", "ENG-2", "NO-1"}}))
+	assert.ElementsMatch(t, []string{"ABC-1", "ENG-1"}, keys(TrackerIssueFilter{DueBefore: "2026-10-08"}), "no date is not due")
+	assert.Equal(t, []string{"ABC-1"}, keys(TrackerIssueFilter{DueBefore: "2026-10-07"}), "the bound itself is out")
+
+	assert.ElementsMatch(t, []string{"ABC-1", "ENG-1", "ENG-2"}, keys(TrackerIssueFilter{Connected: true}))
+	_, err = d.Exec(`UPDATE linear_accounts SET status = 'purged'`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ABC-1"}, keys(TrackerIssueFilter{Connected: true}))
+	_, err = d.Exec(`UPDATE jira_accounts SET enabled = 0`)
+	require.NoError(t, err)
+	assert.Empty(t, keys(TrackerIssueFilter{Connected: true}))
 }

@@ -108,6 +108,9 @@ func TestOwnerKnownTx_AgreesWithResolveOwner(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, known)
 		assert.Equal(t, o.Known(), known)
+		inTx, err := ResolveOwnerTx(tx)
+		require.NoError(t, err)
+		assert.Equal(t, o, inTx)
 	}
 	check(t, openTestDB(t), false)
 	for _, seed := range []struct {
