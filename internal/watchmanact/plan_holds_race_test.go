@@ -233,3 +233,101 @@ func TestPlanHolds_AnUnreadablePlanIsLogged(t *testing.T) {
 	assert.Contains(t, out.String(), fmt.Sprintf("the plan of #%d, #%d cannot be read", ids[0], ids[1]))
 	assert.NotContains(t, out.String(), planRel)
 }
+
+// TestPlanHolds_AReleaseMeanwhileWinsOverAnotherCopy (#4038): the owner's
+// release commits between the pass's read and its write, and the pass read
+// another copy of the plan than the one whose line he released the task from.
+func TestPlanHolds_AReleaseMeanwhileWinsOverAnotherCopy(t *testing.T) {
+	for name, release := range ownersReleases {
+		for _, hidden := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/hidden %v", name, hidden), func(t *testing.T) {
+				e, first, second := heldPair(t, hidden)
+				third := e.leaf("Part 3", "todo")
+				e.exec(`UPDATE targets SET intent = ? WHERE id = ?`, planIntent(3), third)
+				e.sessionWithPlan(third, "none", "Task 3", "none") // nearer than the workbench's folder
+				waits := e.readWaits()
+				release(e, second)
+
+				_, open, err := waits.write(e.db, e.now(), waits.order...)
+				e.must(err)
+				assert.Equal(t, notHeld, e.hold(second))
+				assert.Contains(t, open, second, "nothing starts it on the word of that read")
+				assert.Zero(t, e.pass())
+				e.restart()
+				assert.Zero(t, e.pass())
+				assert.Equal(t, notHeld, e.hold(second))
+
+				writePlan(t, e.benchFolder(), planText("none", "Tasks 1 and 3", "none"))
+				assert.Equal(t, 1, e.pass(), "no copy has the released line any more")
+				assert.Equal(t, heldOnAs(hidden, third), e.hold(second))
+				assert.Equal(t, notHeld, e.hold(first))
+			})
+		}
+	}
+}
+
+// heldOnAs is heldOn on a board whose `blocked` may be hidden.
+func heldOnAs(hidden bool, id int64) planHold {
+	h := heldOn(id)
+	if hidden {
+		h.Status = "todo"
+	}
+	return h
+}
+
+// TestPlanHolds_AReleaseOfAnothersBlockAfterTheRead (#4038) is from the line
+// of the plan as it is after the release, not from the older one the pass read.
+func TestPlanHolds_AReleaseOfAnothersBlockAfterTheRead(t *testing.T) {
+	e, first, second := heldPair(t, false)
+	waits := e.readWaits()
+	writePlan(t, e.benchFolder(), planText("none", "Tasks 1 and 3"))
+	e.agentBlocks(second, first, "Merge the parser", "It needs it")
+	e.press(BlockUnblock, second)
+	e.write(waits, waits.order...)
+	assert.Zero(t, e.pass())
+	assert.Equal(t, notHeld, e.hold(second))
+}
+
+// TestPlanHolds_AnOlderReadLeavesANewerHold (#4038): two processes hold the
+// tasks, and the one that read the plan first writes last. Its line would be
+// the one the owner releases, and the plan's own would hold the task again.
+func TestPlanHolds_AnOlderReadLeavesANewerHold(t *testing.T) {
+	e := newPlanEnv(t)
+	writePlan(t, e.benchFolder(), planText("none", "Task 1", "none"))
+	ids := e.tasks(3)
+	older := e.readWaits()
+	writePlan(t, e.benchFolder(), planText("none", "Task 3", "none"))
+	require.Equal(t, 1, e.pass())
+	assert.Zero(t, e.write(older, older.order...))
+	assert.Equal(t, heldOn(ids[2]), e.hold(ids[1]))
+	e.press(BlockUnblock, ids[1])
+	assert.Zero(t, e.pass())
+	assert.Equal(t, notHeld, e.hold(ids[1]))
+}
+
+// TestPlanHolds_AnIntentChangedAfterTheRead (#4038): the task names another
+// plan task, or none, by the write, so the line that was read is not its own.
+func TestPlanHolds_AnIntentChangedAfterTheRead(t *testing.T) {
+	for name, c := range map[string]struct {
+		intent string
+		held   bool
+	}{
+		"another plan task":     {planIntent(3), false},
+		"none":                  {"By hand", false},
+		"the same in new words": {planIntent(2) + ", the parser", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newPlanEnv(t)
+			writePlan(t, e.benchFolder(), planText("none", "Task 1", "none"))
+			ids := e.tasks(2)
+			waits := e.readWaits()
+			e.exec(`UPDATE targets SET intent = ? WHERE id = ?`, c.intent, ids[1])
+			e.write(waits, waits.order...)
+			want := notHeld
+			if c.held {
+				want = heldOn(ids[0])
+			}
+			assert.Equal(t, want, e.hold(ids[1]))
+		})
+	}
+}

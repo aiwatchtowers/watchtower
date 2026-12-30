@@ -21,7 +21,8 @@ import (
 // it has no live sub-target. Held: something holds it; On is the target it
 // waits for and ByPlan that this hold came from a plan. Released is the line
 // the owner released it from; ReleasePending, that he did and no look at the
-// plan has put a line to it yet (PlanReleased).
+// plan has put a line to it yet (PlanReleased). Mark is both, and the line that
+// holds it, as stored.
 type PlanTarget struct {
 	ID, Parent     int64
 	Status, Intent string
@@ -30,6 +31,14 @@ type PlanTarget struct {
 	On             int64
 	Released       string
 	ReleasePending bool
+	Mark           PlanMark
+}
+
+// PlanMark is what a target stores of its plan: Line is blocked_plan_line, the
+// line that holds it or, with Held false, the one the owner released it from.
+type PlanMark struct {
+	Line string
+	Held bool
 }
 
 // PlanWait is a target a plan makes a task wait for: one of plan task Task.
@@ -51,7 +60,7 @@ func PlanRef(intent string) (plan string, task int, ok bool) {
 // PlanTargets lists rootID and the targets under it, by id.
 func (db *DB) PlanTargets(ctx context.Context, rootID int64) (out []PlanTarget, err error) {
 	rows, err := db.QueryContext(ctx, watchmanTreeCTE+` SELECT id, COALESCE(parent_id, 0), status, intent, `+watchmanLeafSQL+`, `+TargetHeldSQL("")+`,
-			blocked_by_plan AND blocked_who != '', COALESCE(blocked_on, 0), CASE blocked_by_plan WHEN 1 THEN '' ELSE blocked_plan_line END
+			blocked_by_plan AND blocked_who != '', COALESCE(blocked_on, 0), blocked_plan_line
 		FROM targets WHERE id IN (SELECT id FROM down) ORDER BY id`, rootID)
 	if err != nil {
 		return nil, fmt.Errorf("listing the targets under %d: %w", rootID, err)
@@ -59,11 +68,15 @@ func (db *DB) PlanTargets(ctx context.Context, rootID int64) (out []PlanTarget, 
 	defer rows.Close()
 	for rows.Next() {
 		var t PlanTarget
-		if err := rows.Scan(&t.ID, &t.Parent, &t.Status, &t.Intent, &t.Leaf, &t.Held, &t.ByPlan, &t.On, &t.Released); err != nil {
+		if err := rows.Scan(&t.ID, &t.Parent, &t.Status, &t.Intent, &t.Leaf, &t.Held, &t.ByPlan, &t.On, &t.Mark.Line); err != nil {
 			return nil, fmt.Errorf("listing the targets under %d: %w", rootID, err)
 		}
-		if strings.HasPrefix(t.Released, PlanReleased) {
-			t.Released, t.ReleasePending = "", true
+		t.Mark.Held = t.ByPlan
+		if !t.ByPlan {
+			t.ReleasePending = strings.HasPrefix(t.Mark.Line, PlanReleased)
+			if !t.ReleasePending {
+				t.Released = t.Mark.Line
+			}
 		}
 		out = append(out, t)
 	}
@@ -170,12 +183,14 @@ func (db *DB) EndPlanHoldTx(ctx context.Context, tx *sql.Tx, taskID int64, now t
 // ID's own circle waits for ID in turn, so it holds nothing. Line is the plan,
 // the task and what it depends on: a task the owner released from it is not
 // held by it again (blocked_plan_line). "" with no Waits when the target names
-// no task.
+// no task. Read is the mark of ID when the plan was chosen for it: with another
+// one at the write, this may be the wrong copy or an older one (staleFor).
 type PlanTask struct {
 	ID      int64
 	Plan    string
 	Task    int
 	Line    string
+	Read    PlanMark
 	Waits   []PlanWait
 	Circles map[int64]int
 }
@@ -211,16 +226,16 @@ type planHoldState struct {
 	byPlan        bool // a plan holds it
 	free          bool // `todo`, with no hold
 	controlled    bool // under Watchman (planControlSQL)
+	stale         bool // the plan was read for another state of it (staleFor)
 
 	// Set by planChangeOn.
 	taken bool // it should wait, but somebody has it
-	stale bool // its intent changed since the plan was read
 	noted bool // line is to be stored in place of the pending release
 }
 
 // open reports, on what planChangeOn returned, a task whose need of a hold was
-// not judged: no plan may hold it now, somebody has it, its intent is another
-// one now, or it is not under Watchman, where a hold only ends.
+// not judged: no plan may hold it now, somebody has it, the plan was read for
+// another state of it, or it is not under Watchman, where a hold only ends.
 func (s *planHoldState) open() bool { return s == nil || s.taken || s.stale || !s.controlled }
 
 // planControlSQL reports that target ?1 is Watchman's to hold (WATCHMAN-04): it
@@ -232,25 +247,39 @@ const planControlSQL = `(EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope =
 		WHERE a.scope = 'session' AND ts.` + NotDeletingSQL + ` AND ts.target_id IN (SELECT id FROM up WHERE depth <= COALESCE(
 			(SELECT MIN(up.depth) FROM up JOIN watchman_goals g ON g.target_id = up.id), 0))))`
 
-// planHoldStateOn reads taskID; nil when a plan never holds it: it is gone, has
+// staleFor reports that task was read before the target, now with intent and
+// mark, came to its state: it names another plan task now, or it was held or
+// released since by another line than task's. The copy of the plan that counts
+// depends on the release, and the plan may have changed since the read, so only
+// a new look can judge the target: a hold by this one could undo the owner's
+// release. With no line there is nothing to undo.
+func (t PlanTask) staleFor(intent string, mark PlanMark) bool {
+	if plan, n, _ := PlanRef(intent); plan != t.Plan || n != t.Task {
+		return true
+	}
+	return mark.Line != "" && mark.Line != t.Line && mark != t.Read
+}
+
+// planHoldStateOn reads task's target; nil when a plan never holds it: it is gone, has
 // a live sub-target, is on no board, or somebody else holds it or moved it.
-func planHoldStateOn(ctx context.Context, q Querier, taskID int64) (*planHoldState, error) {
+func planHoldStateOn(ctx context.Context, q Querier, task PlanTask) (*planHoldState, error) {
 	var s planHoldState
 	var status, who string
 	var leaf bool
 	err := q.QueryRowContext(ctx, watchmanUpCTE+` SELECT COALESCE(project_id, 0), status, intent, blocked_who, COALESCE(blocked_on, 0),
 			blocked_plan_line, blocked_by_plan AND blocked_who != '', `+watchmanLeafSQL+`, `+planControlSQL+`
-		FROM targets WHERE id = ?1`, taskID).Scan(&s.workbench, &status, &s.intent, &who, &s.on, &s.line, &s.byPlan, &leaf, &s.controlled)
+		FROM targets WHERE id = ?1`, task.ID).Scan(&s.workbench, &status, &s.intent, &who, &s.on, &s.line, &s.byPlan, &leaf, &s.controlled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading target %d: %w", taskID, err)
+		return nil, fmt.Errorf("reading target %d: %w", task.ID, err)
 	}
 	s.free = who == "" && status == "todo"
 	if !leaf || s.workbench == 0 || !s.byPlan && !s.free {
 		return nil, nil
 	}
+	s.stale = task.staleFor(s.intent, PlanMark{Line: s.line, Held: s.byPlan})
 	if of, ok := strings.CutPrefix(s.line, PlanReleased); ok && !s.byPlan {
 		s.line, s.pending, s.pendingOf = "", true, of
 	}
@@ -288,10 +317,11 @@ func planTakenOn(ctx context.Context, q Querier, taskID int64, now time.Time) (t
 // released it from this plan task, else "", as the release is spent. A hold is
 // made or moved only on a task under Watchman's control, and made only on one
 // that nobody has and that the owner did not release from this very line; the
-// one a plan set ends anywhere once its target is finished. open is openTargets
+// one a plan set ends anywhere once its target is finished. Under Watchman's
+// control a stale look changes nothing: the next one judges. open is openTargets
 // of the caller's look.
 func (db *DB) planChangeOn(ctx context.Context, q Querier, open openTargets, task PlanTask, now time.Time) (s *planHoldState, next *PlanWait, due bool, err error) {
-	if s, err = planHoldStateOn(ctx, q, task.ID); err != nil || s == nil {
+	if s, err = planHoldStateOn(ctx, q, task); err != nil || s == nil {
 		return s, nil, false, err
 	}
 	if !s.controlled {
@@ -300,16 +330,13 @@ func (db *DB) planChangeOn(ctx context.Context, q Querier, open openTargets, tas
 		}
 		return s, nil, due, err
 	}
+	if s.stale {
+		return s, nil, false, nil
+	}
 	if s.pending {
-		plan, n, _ := PlanRef(s.pendingOf)
-		if plan == task.Plan && n == task.Task {
+		if plan, n, _ := PlanRef(s.pendingOf); plan == task.Plan && n == task.Task {
 			s.line, s.noted = task.Line, true
 			return s, nil, true, nil
-		}
-		// The intent changed after the plan was read, and the release came then.
-		if planNow, taskNow, _ := PlanRef(s.intent); plan == planNow && n == taskNow {
-			s.stale = true
-			return s, nil, false, nil
 		}
 	}
 	if !s.byPlan && s.line != "" && s.line == task.Line {
@@ -351,7 +378,8 @@ func (db *DB) PlanHoldsDue(ctx context.Context, tasks []PlanTask, now time.Time)
 // hold a plan set before. Everything is read again here: only a leaf in `todo`
 // with no hold, or one that a plan holds, is written, so the hold of an agent
 // or of the owner stays, and so does the owner's release of a task from the
-// line it still has. First the holds the plan no longer names let go and
+// line it still has, and so does what another writer made of a task since the
+// plan was read (PlanTask.staleFor). First the holds the plan no longer names let go and
 // move or end, then the new ones come, so a dependency that was turned round
 // closes no circle. The hold is the `blocked` status with the step, or the step
 // alone on a board where the owner turned `blocked` off. set counts the holds
@@ -360,7 +388,7 @@ func (db *DB) PlanHoldsDue(ctx context.Context, tasks []PlanTask, now time.Time)
 func (db *DB) SetPlanHoldsTx(ctx context.Context, tx *sql.Tx, tasks []PlanTask, now time.Time) (set int, open []int64, err error) {
 	var held, free []PlanTask
 	for _, task := range tasks {
-		s, err := planHoldStateOn(ctx, tx, task.ID)
+		s, err := planHoldStateOn(ctx, tx, task)
 		switch {
 		case err != nil:
 			return 0, nil, err
@@ -372,7 +400,7 @@ func (db *DB) SetPlanHoldsTx(ctx context.Context, tx *sql.Tx, tasks []PlanTask, 
 			continue
 		}
 		held = append(held, task)
-		if s.controlled && !slices.ContainsFunc(task.Waits, func(w PlanWait) bool { return w.Target == s.on && task.holds(w) }) {
+		if s.controlled && !s.stale && !slices.ContainsFunc(task.Waits, func(w PlanWait) bool { return w.Target == s.on && task.holds(w) }) {
 			if _, err := tx.ExecContext(ctx, `UPDATE targets SET blocked_on = NULL WHERE id = ?`, task.ID); err != nil {
 				return 0, nil, fmt.Errorf("letting the plan hold of target %d go: %w", task.ID, err)
 			}
