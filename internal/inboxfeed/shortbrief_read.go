@@ -125,28 +125,26 @@ func (r *briefReader) readOwner(ctx context.Context, tx *sql.Tx) error {
 	if owner.SlackUserID != "" {
 		r.slackIDs = append(r.slackIDs, owner.SlackUserID)
 	}
+	accounts, err := db.OwnerAccountsTx(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("inboxfeed: %w", err)
+	}
 	ids := map[string][]string{}
 	r.facts.known = true
-	const on = ` WHERE enabled = 1 AND status NOT IN ('removed', 'purged')`
-	err = eachRow(ctx, tx, `SELECT 'slack', current_user_id FROM slack_accounts`+on+`
-		UNION ALL SELECT '`+db.TrackerJira+`', owner_account_id FROM jira_accounts`+on+`
-		UNION ALL SELECT '`+db.TrackerLinear+`', owner_user_id FROM linear_accounts`+on, nil, func(rows *sql.Rows) error {
-		var source, id string
-		if err := rows.Scan(&source, &id); err != nil {
-			return err
+	for _, a := range accounts {
+		if !a.Enabled {
+			continue
 		}
 		switch {
-		case id == "":
+		case a.UserID == "":
 			r.facts.known = false
-		case source != "slack":
-			ids[source] = append(ids[source], id)
-		case !slices.Contains(r.slackIDs, id):
-			r.slackIDs = append(r.slackIDs, id)
+		case a.Source == db.OwnerSourceJira:
+			ids[db.TrackerJira] = append(ids[db.TrackerJira], a.UserID)
+		case a.Source == db.OwnerSourceLinear:
+			ids[db.TrackerLinear] = append(ids[db.TrackerLinear], a.UserID)
+		case !slices.Contains(r.slackIDs, a.UserID):
+			r.slackIDs = append(r.slackIDs, a.UserID)
 		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("inboxfeed: reading who the owner is: %w", err)
 	}
 	for _, tracker := range []string{db.TrackerJira, db.TrackerLinear} {
 		f := db.TrackerIssueFilter{Tracker: tracker, AssigneeIDs: ids[tracker], OpenOnly: true, Connected: true}

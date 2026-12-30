@@ -153,6 +153,42 @@ func (db *DB) RequireOwner() (Owner, error) {
 	return o, nil
 }
 
+// OwnerAccount is one Slack, Jira or Linear account and who the owner is on
+// it: UserID is "" while the account has not recorded that.
+type OwnerAccount struct {
+	Source  OwnerSource
+	ID      int64
+	Enabled bool
+	UserID  string
+}
+
+// OwnerAccountsTx lists the owner's own id on every Slack, Jira and Linear
+// account that is neither removed nor purged, a switched-off one included:
+// what it synced is still here. ResolveOwner names one identity; this is for
+// a reader that must recognise the owner on each account.
+func OwnerAccountsTx(ctx context.Context, tx *sql.Tx) ([]OwnerAccount, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT ?, id, enabled, current_user_id FROM slack_accounts WHERE status NOT IN ('removed', 'purged')
+		UNION ALL SELECT ?, id, enabled, owner_account_id FROM jira_accounts WHERE status NOT IN ('removed', 'purged')
+		UNION ALL SELECT ?, id, enabled, owner_user_id FROM linear_accounts WHERE status NOT IN ('removed', 'purged')
+		ORDER BY 1, 2`, OwnerSourceSlack, OwnerSourceJira, OwnerSourceLinear)
+	if err != nil {
+		return nil, fmt.Errorf("listing the owner's accounts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []OwnerAccount
+	for rows.Next() {
+		var a OwnerAccount
+		if err := rows.Scan(&a.Source, &a.ID, &a.Enabled, &a.UserID); err != nil {
+			return nil, fmt.Errorf("scanning an owner's account: %w", err)
+		}
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the owner's accounts: %w", err)
+	}
+	return out, nil
+}
+
 // ownerSlackID is the Slack rung: account #1's namespaced current_user_id,
 // unless that account was removed or purged (a purged account counts as
 // removed everywhere, ask #491). "" when there is no such account.
