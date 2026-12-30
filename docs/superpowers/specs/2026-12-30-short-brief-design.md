@@ -82,11 +82,12 @@ Every waiting target, ticket, thread, question and meeting named above would hav
 
 | Left | Text | The rest |
 |---|---|---|
-| Nothing | "Nothing of yours is urgent today" | closed |
+| Nothing, and the owner is known on every connected Slack, Jira and Linear account | "Nothing of yours is urgent today" | closed |
 | Something waits in the Inbox | "Nothing is due today. 3 in your Inbox wait for you." | closed |
 | Open messages the Inbox does not show, because the owner turned Waiting for me off | "Nothing is due today." | closed |
 | A high-priority item in the brief (a digest, a person), nothing waits | no sentence | open |
 | A high-priority item, and one of the two rows above it | that row's sentence | open |
+| The owner is not known on a connected account ("Failures and races") | no sentence, whatever else is left | open |
 
 **The number** is the sum of the folders' `waiting`, the same as "Waiting for you". While the Messages card stands in for Waiting for me (before its first run, after a failed one, or when it was stopped), its messages are not in `waiting`, so they are added: the open messages by `db.OpenInboxClause`, each once. A folded message is in neither.
 
@@ -123,6 +124,7 @@ Go computes the lines in the feed's own read and sends them as `LegacySection.sh
 | A live record cannot be read (a database error) | the whole feed read fails, as for any other table: the app keeps the last feed and says it is not current. "Nothing of yours is urgent today" is never made from a failed read | Go case: a missing table gives an error, not an empty day |
 | No account names the owner (`db.OwnerKnownTx` is false) | no `short`: the present card, as today | Go case |
 | Only some accounts are connected | the brief is short. Threads need the owner's Slack account, tickets their Jira or Linear account, a meeting any connected address. A kind with no account gives no lines, because Watchtower has no such records of theirs | Go cases: only a calendar; only Jira |
+| A Slack, Jira or Linear account is connected, but Watchtower does not know who the owner is there (asking for the identity failed, the tickets still came) | the lines it can make are drawn. With no lines there is no sentence, not even "Nothing is due today.", and the full brief is open: a ticket of theirs may be due and cannot be told apart | Go cases: Jira without an identity next to a known calendar; the same for Linear and Slack |
 | Today has a plan but no brief | no `short`: the present card with its Make button | Go case |
 | The record closes while the line is on screen | the press answers as any press on a closed record; the next feed drops the line | Go case, Mac and phone tests |
 | The meeting starts while the brief is open | the line stays until the next read, which the Mac makes at the start time; Go then sends the next line or the sentence | Go case at the start time; Mac test of the re-read |
@@ -136,7 +138,7 @@ Go and the interface package read the same cases from `internal/inboxfeed/testda
 | Promise | Test |
 |---|---|
 | At most three lines, each with a reason and a button | shared cases: none, seven, no reason |
-| "Nothing of yours is urgent today" is never said while something waits | shared cases, each with an otherwise empty day: a thread the brief does not name, an open ask, an overdue target, a waiting message, an approval, a failed read; waiting messages before Waiting for me's first run, after its failed run, after it was stopped, and with it turned off; the thread of C84 if the owner refuses it |
+| "Nothing of yours is urgent today" is never said while something waits | shared cases, each with an otherwise empty day: a thread the brief does not name, an open ask, an overdue target, a waiting message, an approval, a failed read; waiting messages before Waiting for me's first run, after its failed run, after it was stopped, and with it turned off; the thread of C84 if the owner refuses it; a connected tracker that does not know the owner |
 | A folded message is never a line | shared case: named by the brief, then folded |
 | One record, one line | shared cases: attention and `your_day`; brief and live; a target and its message, ticket or thread; two asks of one workbench |
 | The meeting keeps its line on a busy day | shared case: five brief items and a meeting |
