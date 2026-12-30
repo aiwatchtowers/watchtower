@@ -31,7 +31,8 @@ struct WatchmanProgressRows: Equatable {
     let doneWhen: String
     let criteria: [WatchmanProgressRow]
 
-    init(_ record: WatchmanSession, progress: WatchmanProgress, now: Date, calendar: Calendar = .current) {
+    /// `asOf`: the Mac's data's time while it is asleep, so no wait, call or stall grows past what the tower reported.
+    init(_ record: WatchmanSession, progress: WatchmanProgress, now: Date, asOf: Date?, calendar: Calendar = .current) {
         if let held = Self.heldLine(progress) {
             top = .held(held)
         } else if progress.tasks > 0 {
@@ -45,7 +46,9 @@ struct WatchmanProgressRows: Equatable {
                 symbol: WatchmanShield.symbol, tone: .gray,
                 title: WatchmanGoalProgress.elsewhere(target: $0.targetID, title: $0.title, tasks: $0.openLeaves))
         }
-        tasks = progress.items.enumerated().map { Self.task($0.element, number: $0.element.number ?? $0.offset + 1, now: now, calendar: calendar) }
+        tasks = progress.items.enumerated().map {
+            Self.task($0.element, number: $0.element.number ?? $0.offset + 1, now: asOf ?? now, calendar: calendar)
+        }
         doneWhen = WatchmanGoalProgress.doneWhen(met: progress.met, total: progress.total)
         criteria = (record.goal?.criteria ?? []).map { Self.criterion($0, in: progress) }
     }

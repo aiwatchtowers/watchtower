@@ -62,13 +62,20 @@ struct WatchmanDetailView: View {
 /// Mockup 2 and the watchman-manager mockup: the goal and its tasks, the groups that are elsewhere, the tasks, the
 /// criteria and today's timeline. A row opens its detail, except one of a group elsewhere.
 struct WatchmanProgressView: View {
+    @Environment(AppEnvironment.self) private var env
+
     let record: WatchmanSession
     let progress: WatchmanProgress
     let open: (WatchmanRoute) -> Void
 
+    /// The rows at `now`, on the Mac's clock while it is asleep.
+    static func rows(_ record: WatchmanSession, progress: WatchmanProgress, env: AppEnvironment, now: Date) -> WatchmanProgressRows {
+        WatchmanProgressRows(record, progress: progress, now: now, asOf: env.macReachability(now: now).asOf)
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            let rows = WatchmanProgressRows(record, progress: progress, now: context.date)
+            let rows = Self.rows(record, progress: progress, env: env, now: context.date)
             List {
                 Section {
                     VStack(alignment: .leading, spacing: Spacing.compact) {

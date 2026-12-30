@@ -16,7 +16,7 @@ final class WatchmanProgressRowsTests: XCTestCase {
                 sessionID: 12, targetID: 120, armed: armed, since: armed ? ago(600) : nil,
                 goal: .init(targetID: 120, text: "Export recordings", revision: 1, criteria: criteria),
                 merging: .stored(.umbrella), progress: progress),
-            progress: progress, now: now, calendar: utc)
+            progress: progress, now: now, asOf: nil, calendar: utc)
     }
 
     private var utc: Calendar {
@@ -139,6 +139,51 @@ final class WatchmanProgressRowsTests: XCTestCase {
         XCTAssertEqual(note(line("failed", "not_running", 1)), "Watchman’s line was not delivered: the session is not running")
         XCTAssertNil(note(line("queued", "agent_busy", 2)), "not stuck yet: the run is not said")
         XCTAssertNil(note(nil))
+    }
+
+    /// A line queued 6 min, a call open for 14 min and a stall of 21 min at `at`.
+    private func timed(at: Date) -> (record: WatchmanSession, progress: WatchmanProgress) {
+        func before(_ minutes: Double) -> Date { at.addingTimeInterval(-minutes * 60) }
+        let line = WatchmanProgress.Line(messageID: 1, sessionID: 13, state: "queued", reason: "agent_busy", queuedAt: before(6))
+        let progress = WatchmanProgress(met: 0, total: 1, merged: 0, tasks: 3, items: [
+            .init(targetID: 201, title: "Menu", stage: .code, sessionID: 13, line: line),
+            .init(targetID: 202, title: "Table", stage: .code, now: "Running tests", sessionID: 14, nowSince: before(14)),
+            .init(targetID: 203, title: "Retry", stage: .code, sessionID: 15, stalled: true, stalledSince: before(21))
+        ])
+        return (WatchmanSession(sessionID: 12, targetID: 120, armed: true, since: before(600), goal: nil, merging: .notSet, progress: progress),
+                progress)
+    }
+
+    private let timedNotes = [
+        "Watchman’s line waits 6 min: the agent is busy", "Running tests · 14 min", "Stalled: no step for 21 min"
+    ]
+
+    /// With the Mac asleep nothing grows past what it reported ("Honest staleness"), and a line not stuck by then does
+    /// not become stuck.
+    func testNoTimeGrowsWhileTheMacIsAway() {
+        let (record, progress) = timed(at: now)
+        func notes(after minutes: Double, asOf: Date?) -> [String?] {
+            WatchmanProgressRows(
+                record, progress: progress, now: now.addingTimeInterval(minutes * 60), asOf: asOf, calendar: utc).tasks.map(\.note)
+        }
+        XCTAssertEqual(notes(after: 120, asOf: now), timedNotes)
+        XCTAssertNil(notes(after: 120, asOf: ago(4))[0], "queued for 2 min when the data was read")
+        XCTAssertEqual(notes(after: 10, asOf: nil), [
+            "Watchman’s line waits 16 min: the agent is busy", "Running tests · 24 min", "Stalled: no step for 31 min"
+        ], "with the Mac online the time is live")
+    }
+
+    /// The screen takes the clock from the Mac's heartbeat, as the workbench's list does.
+    func testTheScreenAsksWhetherTheMacIsAway() async throws {
+        let root = try await WorkbenchHostedDemo.root(self)
+        let heartbeat = try XCTUnwrap(root.env.workbenchReplica.snapshot.heartbeat)
+        func notes(dataAt: Date, now: Date) -> [String?] {
+            let (record, progress) = timed(at: dataAt)
+            return WatchmanProgressView.rows(record, progress: progress, env: root.env, now: now).tasks.map(\.note)
+        }
+        XCTAssertEqual(notes(dataAt: heartbeat.updatedAt, now: heartbeat.updatedAt), timedNotes, "online: the live clock")
+        XCTAssertEqual(
+            notes(dataAt: heartbeat.dataUpdatedAt, now: heartbeat.updatedAt.addingTimeInterval(3 * 3600)), timedNotes, "asleep: the data's time")
     }
 
     /// The row says what `WatchmanGoalProgress` says, whatever the task's facts are. The Mac has the same cases

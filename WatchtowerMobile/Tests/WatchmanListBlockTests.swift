@@ -1,4 +1,5 @@
 import SwiftUI
+import WatchtowerInterface
 import WatchtowerKit
 import XCTest
 @testable import WatchtowerMobile
@@ -49,6 +50,27 @@ final class WatchmanListBlockTests: XCTestCase {
         XCTAssertEqual(bare.goal, "")
         XCTAssertEqual(bare.counts, "")
         XCTAssertNil(bare.time)
+    }
+
+    /// A published zero says so, as the session's panel does; a tower that sends no progress leaves the row blank.
+    func testAGoalWithoutTasksSaysSo() throws {
+        func row(_ progress: WatchmanProgress?, hasGoal: Bool = true) throws -> WatchmanListRow {
+            let record = WatchmanSession(
+                sessionID: 10, targetID: 430, armed: true, since: now.addingTimeInterval(-60),
+                goal: hasGoal ? .init(targetID: 430, text: "Export settings", revision: 1, criteria: []) : nil,
+                merging: .notSet, progress: progress)
+            let session = try session(["state_kind": "working", "state_caption": "Working"])
+            return WatchmanListRow(record, session: session, now: now, asOf: nil)
+        }
+        let empty = try row(WatchmanProgress(met: 0, total: 0, merged: 0, tasks: 0))
+        XCTAssertEqual(empty.counts, WatchmanGoalProgress.noTasks)
+        XCTAssertEqual(empty.spoken, "Session 10, With Watchman, Export settings, No tasks under the goal yet, 1 m")
+        let unknown = try row(nil)
+        XCTAssertEqual(unknown.counts, "")
+        XCTAssertEqual(unknown.spoken, "Session 10, With Watchman, Export settings, 1 m")
+        let goalless = try row(WatchmanProgress(met: 0, total: 0, merged: 0, tasks: 0), hasGoal: false)
+        XCTAssertEqual(goalless.counts, "", "the tower publishes a zero for a session without a goal too")
+        XCTAssertEqual(goalless.spoken, "Session 10, With Watchman, 1 m")
     }
 
     /// Only the plain word of a working session is left out: what stands beside it, a spec review and a state this app

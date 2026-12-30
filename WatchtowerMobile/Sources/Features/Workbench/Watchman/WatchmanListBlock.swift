@@ -1,4 +1,5 @@
 import SwiftUI
+import WatchtowerInterface
 import WatchtowerKit
 
 /// One session of the With Watchman block (#3675 screen A): the goal, how far it is and how long Watchman has had it.
@@ -10,6 +11,9 @@ struct WatchmanListRow: Equatable, Identifiable {
     let goal: String
     let tasksMerged: Int
     let tasksTotal: Int
+    /// "1 of 4 tasks", or that the goal has none yet; empty while the tower publishes no progress, and without a goal
+    /// (the tower publishes a zero for that too).
+    let counts: String
     /// The Mac's words of its state, less the plain "Working" or "Running": "2 asks open" and "not watched" stay.
     let state: [MetaItem]
     /// The folder it runs in and the session it came from, as on an ordinary row; shown while it works too.
@@ -26,6 +30,10 @@ struct WatchmanListRow: Equatable, Identifiable {
         goal = record.goal?.text ?? ""
         tasksMerged = record.progress?.merged ?? 0
         tasksTotal = record.progress?.tasks ?? 0
+        counts = record.progress.map {
+            if $0.tasks > 0 { return WatchmanPhoneText.tasksOf(merged: $0.merged, total: $0.tasks) }
+            return record.goal == nil ? "" : WatchmanGoalProgress.noTasks
+        } ?? ""
         state = Self.stateItems(session, row: row)
         labels = [row.folderLabel, row.fromParent].compactMap { $0 }.map { MetaItem(text: $0, tone: .secondary, role: .info) }
         time = record.since.map { WatchmanPhoneText.duration((asOf ?? now).timeIntervalSince($0)) }
@@ -54,14 +62,15 @@ struct WatchmanListRow: Equatable, Identifiable {
         return (besidePlainWork(session) == nil ? [] : [WatchmanPhoneText.stateWorking]) + shown
     }
 
-    /// "1 of 4 tasks"; empty while the goal has none.
-    var counts: String { tasksTotal > 0 ? WatchmanPhoneText.tasksOf(merged: tasksMerged, total: tasksTotal) : "" }
-
     /// What VoiceOver reads for the row: everything it draws, its counts before its state.
     var spoken: String {
         var parts = [title, WatchmanPhoneText.withWatchman]
         if !goal.isEmpty { parts.append(goal) }
-        if tasksTotal > 0 { parts.append(WatchmanPhoneText.tasksValue(merged: tasksMerged, total: tasksTotal)) }
+        if tasksTotal > 0 {
+            parts.append(WatchmanPhoneText.tasksValue(merged: tasksMerged, total: tasksTotal))
+        } else if !counts.isEmpty {
+            parts.append(counts)
+        }
         parts += (state + labels).map(\.text)
         if let time { parts.append(time) }
         return parts.joined(separator: ", ")
