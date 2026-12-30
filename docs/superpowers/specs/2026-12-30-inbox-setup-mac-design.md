@@ -68,6 +68,8 @@ Then the rules, the lines that are not rules, **Looks Right** and **Edit My Word
 
 The list after a draft is: the draft's rules, then every saved rule on the screen that came from Important or can't be read, unless the draft has the same one. "The same" is the same action, people, channels, projects and kinds; the saved one stays. A saved rule removed on the screen does not come back. A rule that was never saved is replaced like any other.
 
+Saved rules the owner has not had on the check screen yet (they were saved in another window since, or the draft follows Start Over) all stay in the list, whatever they came from: nothing is replaced unseen (`testRulesNotSeenYetAllStay`).
+
 New words can say the opposite of a kept rule: "fold Colleague B" beside "On top: Colleague B". Both are shown, and on top wins until one is removed (as C53 of the quiet start spec).
 
 ## When something fails
@@ -84,7 +86,7 @@ New words can say the opposite of a kept rule: "fold Colleague B" beside "On top
 | Quit right after typing | the last words are written before Watchtower's background process is stopped; the quit waits for that at most 2 seconds | `testQuitWritesTheLastWords` |
 | Looks Right fails (K) | the check screen stays, with the reason above the buttons and **Try Again** in the place of Looks Right | `testSaveFailureStaysOnTheCheckScreen` |
 | Just show what waits for me fails (L) | screen 1 stays, with "Couldn't save: " and the reason under the field; the same button tries again | `testSkipFailureStaysWithTheReason` |
-| The words are too long when **Just show what waits for me** is pressed | it works: the state is saved with the words saved before, and the long ones stay kept, so Tune shows them | `testSkipWithTooLongWordsKeepsThem` |
+| The words are too long when **Just show what waits for me** is pressed | it works: the state is saved with the words saved before, and the long ones stay kept with the marks, so Tune shows them | `testSkipWithTooLongWordsKeepsThem` |
 | The words are too long on the check screen (after ‹ in Tune, or added by a chat) | Looks Right is off, with "Your words are too long: 4,000 characters at most" above the buttons | `testLooksRightIsOffWithTooLongWords` |
 | Looks Right gets no answer | "Try Again"; pressed again, the same save is not made twice | `testRetrySendsTheSameRequest` |
 | The answer was lost but the save was made, and then the owner changed the list | "The rules changed meanwhile. Look again." with the saved list | `testChangedListAfterALostAnswer` |
@@ -107,7 +109,7 @@ One row of `chat_queued_drafts`, key `inbox_setup.draft`: the words and the mark
 |---|---|---|
 | Can it show up in a chat, on the iPhone or in a list of drafts? | No. A row is only ever read by its exact key, a chat's key is `<kind>.<id>.<conversation>`, and no chat has the kind `inbox_setup`. The iPhone does not read the table, and it is never sent to the always-on host | Swift `testNoChatReadsTheSetupDraft` |
 | Can a chat's cleanup delete it? | No. The four that touch the table (a deleted workbench, a merge, a target's Watchman chat, a deleted target) match the start of other kinds' keys | Go `TestQueuedDraft_SetupRowSurvivesChatCleanups` |
-| An account's access is revoked | The words stay: they are the owner's own, as the saved words are. A mark on somebody who is gone comes back from the draft command as a line that says so | Go `TestQueuedDraft_SetupRowSurvivesAnAccountPurge` |
+| An account's access is revoked | The words stay: they are the owner's own, as the saved words are. A mark on somebody who is gone comes back from the draft command as a line that says so. So does a mark on a guess that is only not offered now: it stays in the row unseen, enables no button by itself, and goes with the next draft (`testMarkOnAGoneGuessIsSentWithTheDraft`) | Go `TestQueuedDraft_SetupRowSurvivesAnAccountPurge` |
 | The one-time clearing (T10) | The row stays. **A contract for T10**: its test compares every table and must list this one as unchanged | T10 `TestFreshStart_DeletesExactlyTheList` |
 | When is it deleted? | After a successful Looks Right or Just show what waits for me, or when the owner empties the field and the marks. Not by Cancel, ‹, a failure or a quit | `testKeptWordsGoOnlyAfterASave` |
 | Two windows of the app | They share one model, so both show the same text at once. Two copies of the app: the last write wins for the words, and the revision decides for the rules | `testTwoViewsShareOneModel` |
