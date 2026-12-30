@@ -47,6 +47,7 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		return watchmanact.LabelParked(watchman.NewLLMLabeler(watchmanGeneratorFactory(cfg), prompts.New(database, nil)))(ctx, text)
 	})
 	return orchestrator.ToolDeps{
+		Replies: sessionReplyList(database),
 		// A check-in's start and its answer gate, by the twin's own rules.
 		StartTarget: func(ctx context.Context, workbenchID, targetID int64, runs func() error) (int64, error) {
 			start, _, startIn := watchmanStarts(portOf())

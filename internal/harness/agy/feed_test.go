@@ -668,3 +668,30 @@ func TestAgyOwnerText(t *testing.T) {
 	_, err := adapter{}.Transcript(sessionagent.Row{SessionID: parentID, TranscriptPath: moved}).OwnerText(10)
 	assert.ErrorIs(t, err, terminal.ErrNoTranscript)
 }
+
+// A main-thread read opens the parent's transcript only: a child named by a
+// message alone is not looked up in its own file, which here cannot be opened.
+func TestAgyFeedMainReadOpensNoChild(t *testing.T) {
+	brain, path := brainWith(t)
+	require.NoError(t, os.WriteFile(path, []byte(messageLine(kidID, "pear")), 0o600))
+	child := filepath.Join(brain, kidID, ".system_generated", "logs", "transcript_full.jsonl")
+	denyAccess(t, child)
+	full := readFeed(t, convAt(path), nil)
+	require.True(t, full.Partial, "the full read opens it")
+
+	entries, err := sessionfeed.ReadMain(context.Background(), convAt(path))
+	require.NoError(t, err)
+	assert.Equal(t, []shown{{"event", "Message from another agent", "pear"}}, shownIn(entries))
+}
+
+// A main-thread read says that a part is missing: a transcript that cannot be
+// opened is no agent with nothing to say.
+func TestAgyFeedMainReadUnreadable(t *testing.T) {
+	_, path := brainWith(t)
+	require.NoError(t, os.RemoveAll(path))
+	require.NoError(t, os.Mkdir(path, 0o700)) // there, and no file
+	entries, err := sessionfeed.ReadMain(t.Context(), convAt(path))
+	require.ErrorIs(t, err, sessionfeed.ErrPartial)
+	require.Len(t, entries, 1)
+	assert.Equal(t, sessionfeed.KindEvent, entries[0].Kind)
+}

@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -88,8 +89,12 @@ type checkinHead struct{ dir, branch, head string }
 // checkinDigest is the digest of what a check-in of goal targetID would read
 // at now: its data block without anything that only gets older
 // (watchmangoal.CheckinDigestData), and for each armed session its branch's
-// HEAD commit and its PR line. Two equal digests mean that nothing happened in
-// between.
+// HEAD commit, its PR line, and the hash and time of its last_reply. Two equal
+// digests mean that nothing happened in between.
+//
+// A last reply that was not read, in time or at all, is one fixed mark
+// ("unread"): it costs one turn, not one a slot, and a new reply in a session
+// that is never read in time does not wake the slot.
 //
 // A gh that fails is no change: the last line read of that session counts,
 // from watchman_goals.checkin_pr_seen, and without one it is as if there were
@@ -113,14 +118,23 @@ func checkinDigest(ctx context.Context, d *db.DB, h checkinHost, targetID int64,
 	if err != nil {
 		return "", err
 	}
+	var read watchmangoal.RepliesFunc
+	if h.replies != nil {
+		read = h.replies(d)
+	}
+	replies, unread, err := watchmangoal.LastReplies(ctx, read, sessions, watchmangoal.RepliesFor, h.logf)
+	if err != nil {
+		return "", err
+	}
 	last, stored, err := d.WatchmanCheckinPRSeen(ctx, targetID)
 	if err != nil {
 		return "", err
 	}
 	type sessionPart struct {
-		ID   int64  `json:"id"`
-		Head string `json:"head"`
-		PR   string `json:"pr"`
+		ID    int64  `json:"id"`
+		Head  string `json:"head"`
+		PR    string `json:"pr"`
+		Reply string `json:"reply"`
 	}
 	parts := make([]sessionPart, 0, len(sessions))
 	seen := map[int64]string{} // of the sessions armed now only
@@ -131,6 +145,12 @@ func checkinDigest(ctx context.Context, d *db.DB, h checkinHost, targetID int64,
 			return "", fmt.Errorf("reading the branch of session %d: %w", id, err)
 		}
 		part := sessionPart{ID: id, Head: at.head, PR: last[id]}
+		if r, ok := replies[id]; ok {
+			sum := sha256.Sum256([]byte(r.Text))
+			part.Reply = r.At.UTC().Format(time.RFC3339Nano) + "|" + hex.EncodeToString(sum[:])
+		} else if slices.Contains(unread, id) {
+			part.Reply = "unread"
+		}
 		switch {
 		case at.branch == "":
 			part.PR = ""

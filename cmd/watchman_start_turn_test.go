@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 )
@@ -445,12 +447,208 @@ func TestStartTurn_SessionReplies(t *testing.T) {
 		feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make test"}),
 		text("a3", "2026-10-01T10:00:20Z", "Left: the CSV import."))
 	since := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
-	got, err := sessionReplies(fx.database)(context.Background(), fx.session, since)
+	got, partly, err := sessionReplies(fx.database)(context.Background(), fx.session, since)
 	require.NoError(t, err)
+	assert.False(t, partly)
 	assert.Equal(t, "Done means the export ships.\n\nLeft: the CSV import.", got)
 
-	_, err = sessionReplies(fx.database)(context.Background(), fx.session+100, since)
+	_, _, err = sessionReplies(fx.database)(context.Background(), fx.session+100, since)
 	require.Error(t, err)
+}
+
+// The replies are the current conversation's only: after a restart nothing of
+// the old one is read, also while the new one has written nothing or has no id.
+func TestSessionReplyList_CurrentConversationOnly(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	read := func() []watchmangoal.Reply {
+		t.Helper()
+		got, err := sessionReplyList(fx.database)(context.Background(), fx.session)
+		require.NoError(t, err)
+		return got
+	}
+	assert.Empty(t, read(), "no transcript at all")
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedAgent("a1", "m1", "before the restart"))
+	assert.Empty(t, read(), "the new conversation has no transcript yet")
+
+	fx.transcript(t, "conv-2", feedUser("u2", "go on"), feedAgent("a2", "m2", "first"), feedAgent("a3", "m3", "second"))
+	got := read()
+	require.Len(t, got, 2)
+	assert.Equal(t, "first", got[0].Text, "oldest first")
+	assert.Equal(t, "second", got[1].Text)
+	assert.True(t, time.Date(2026, 10, 1, 10, 0, 5, 0, time.UTC).Equal(got[0].At))
+
+	_, err := fx.database.Exec(`UPDATE terminal_sessions SET agent_session_id = NULL WHERE id = ?`, fx.session)
+	require.NoError(t, err)
+	assert.Empty(t, read(), "a start whose conversation is not known yet")
+}
+
+// Only the current conversation's transcript is opened: an old one that
+// cannot be read costs nothing, and neither do the sidecars of its sub-agents,
+// whose read error the feed would log with a path (FILES-01).
+func TestSessionReplyList_OpensOnlyTheCurrentTranscript(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedAgent("a1", "m1", "before the restart"))
+	require.NoError(t, os.Chmod(filepath.Join(fx.dir, "conv-1.jsonl"), 0))
+	fx.transcript(t, "conv-2",
+		feedUser("n1", "<task-notification>\n<task-id>t1</task-id>\n<tool-use-id>tu1</tool-use-id>\n<status>completed</status>\n"+
+			"<summary>Agent \"A\" finished</summary>\n<result>This agent's report was delivered to you as a message from \"t1\".</result>\n</task-notification>"),
+		feedAgent("a2", "m2", "after it"))
+	side := filepath.Join(fx.dir, "conv-2", "subagents")
+	require.NoError(t, os.MkdirAll(side, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(side, "agent-ag1.meta.json"), []byte(`{"toolUseId":"tu1","finished":true}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(side, "agent-ag1.jsonl"), []byte("x\n"), 0))
+	var logged bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	got, err := sessionReplyList(fx.database)(context.Background(), fx.session)
+	assert.Empty(t, logged.String())
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "after it", got[0].Text)
+}
+
+// The start turn reads what came after the hand-over in every conversation: an
+// answer given before a restart is not lost.
+func TestStartTurn_ReplyBeforeARestart(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	fx.transcript(t, "conv-1", feedUser("u1", "handed over"), feedAgent("a1", "m1", "Done means the export ships."))
+	read := func() string {
+		t.Helper()
+		got, partly, err := sessionReplies(fx.database)(context.Background(), fx.session, time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
+		require.NoError(t, err)
+		assert.False(t, partly)
+		return got
+	}
+	assert.Equal(t, "Done means the export ships.", read(), "the new conversation has no transcript yet")
+	fx.transcript(t, "conv-2", feedUser("u2", "go on"), feedAgent("a2", "m2", "Left: the CSV import."))
+	assert.Equal(t, "Done means the export ships.\n\nLeft: the CSV import.", read(), "in order")
+	_, err := fx.database.Exec(`UPDATE terminal_sessions SET agent_session_id = NULL WHERE id = ?`, fx.session)
+	require.NoError(t, err)
+	assert.Equal(t, "Done means the export ships.\n\nLeft: the CSV import.", read(), "a start whose conversation is not known yet")
+}
+
+// brokenRollout is a compressed Codex rollout that does not decode.
+const brokenRollout = "\x28\xb5\x2f\xfdnot a frame"
+
+// codexFx makes the session a Codex one whose rollouts hold these bytes.
+func (fx sessionFeedFx) codexFx(t *testing.T, rollouts map[string]string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	day := filepath.Join(home, "sessions", "2026", "10", "01")
+	require.NoError(t, os.MkdirAll(day, 0o755))
+	for conv, body := range rollouts {
+		require.NoError(t, os.WriteFile(filepath.Join(day, "rollout-2026-10-01T10-00-00-"+conv+".jsonl"), []byte(body), 0o600))
+	}
+	_, err := fx.database.Exec(`UPDATE terminal_sessions SET kind = 'codex' WHERE id = ?`, fx.session)
+	require.NoError(t, err)
+}
+
+// One unreadable old conversation does not hide the answer in a newer one: the
+// start turn has the text and knows that a part was not read. The current
+// conversation's readers do not open the old one.
+func TestStartTurn_UnreadableOldConversationKeepsTheAnswer(t *testing.T) {
+	const older, newer = "0199a213-81c0-7800-8aa1-bbab2a035a51", "0199a213-81c0-7800-8aa1-bbab2a035a52"
+	since := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	said := func(at, text string) string {
+		return jsonRec(map[string]any{"timestamp": at, "type": "event_msg", "payload": map[string]any{
+			"type": "item_completed", "item": map[string]any{"type": "AgentMessage", "id": "m1", "content": []map[string]any{{"type": "Text", "text": text}}}}})
+	}
+	answer := said("2026-10-01T10:02:00Z", "Done means the export ships.")
+	fx := newSessionFeedFx(t, older, newer)
+	read := func(ctx context.Context) (string, bool, error) {
+		return sessionReplies(fx.database)(ctx, fx.session, since)
+	}
+
+	for name, rollouts := range map[string]map[string]string{
+		"the old one":     {older: brokenRollout, newer: answer},
+		"the current one": {older: answer, newer: brokenRollout},
+	} {
+		fx.codexFx(t, rollouts)
+		got, partly, err := read(t.Context())
+		require.NoError(t, err, name)
+		assert.Equal(t, "Done means the export ships.", got, name)
+		assert.True(t, partly, name)
+		list, err := sessionReplyList(fx.database)(t.Context(), fx.session)
+		if rollouts[newer] == brokenRollout {
+			require.Error(t, err)
+			assert.Empty(t, list)
+			continue
+		}
+		require.NoError(t, err)
+		require.Len(t, list, 1)
+	}
+
+	fx.codexFx(t, map[string]string{older: brokenRollout, newer: brokenRollout})
+	got, partly, err := read(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.True(t, partly, "no text, and never as a session that wrote nothing")
+
+	fx.codexFx(t, map[string]string{older: answer, newer: brokenRollout})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	got, _, err = read(ctx)
+	require.ErrorIs(t, err, context.Canceled, "a cancelled turn has no partial text")
+	assert.Empty(t, got)
+}
+
+// A conversation its harness could read only in part, or not at all: the start
+// turn is told, and the current conversation's readers give the text there is,
+// or an error when there is none.
+func TestStartTurn_HarnessReadInPart(t *testing.T) {
+	const conv = "11111111-2222-4333-8444-555555555555"
+	fx := newSessionFeedFx(t, conv)
+	home, err := os.UserHomeDir() // the test's own
+	require.NoError(t, err)
+	_, err = fx.database.Exec(`UPDATE terminal_sessions SET kind = 'agy' WHERE id = ?`, fx.session)
+	require.NoError(t, err)
+	dir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", conv, ".system_generated", "logs")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	// A folder where the transcript is: it is there and cannot be read.
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "transcript_full.jsonl"), 0o700))
+
+	got, partly, err := sessionReplies(fx.database)(t.Context(), fx.session, time.Time{})
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.True(t, partly)
+	list, err := sessionReplyList(fx.database)(t.Context(), fx.session)
+	require.ErrorIs(t, err, sessionfeed.ErrPartial)
+	assert.Empty(t, list)
+}
+
+// The ledger is in order of first use: after a resume of the older conversation
+// its newer answer still comes last, as the start turn keeps the end.
+func TestStartTurn_ReplyAfterAResumeComesLast(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	said := func(id, at, text string) string {
+		return jsonRec(map[string]any{"type": "assistant", "uuid": id, "timestamp": at,
+			"message": map[string]any{"id": "m-" + id, "role": "assistant", "content": []map[string]any{{"type": "text", "text": text}}}})
+	}
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), said("a1", "2026-10-01T10:01:00Z", "first"), said("a3", "2026-10-01T10:03:00Z", "newest"))
+	fx.transcript(t, "conv-2", feedUser("u2", "go on"), said("a2", "2026-10-01T10:02:00Z", "second"))
+	got, partly, err := sessionReplies(fx.database)(context.Background(), fx.session, time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	assert.False(t, partly)
+	assert.Equal(t, "first\n\nsecond\n\nnewest", got)
+}
+
+// A transcript whose last record is cut mid-write gives the whole records.
+func TestSessionReplies_TranscriptCutMidWrite(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	last := feedAgent("a2", "m2", "never finished")
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedAgent("a1", "m1", "whole"), last[:len(last)/2])
+	got, err := sessionReplyList(fx.database)(context.Background(), fx.session)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "whole", got[0].Text)
+
+	fx.transcript(t, "conv-1", last[:len(last)/2])
+	got, err = sessionReplyList(fx.database)(context.Background(), fx.session)
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }
 
 // The composed prompt of `ai query --checkin`: the first check-in has the
@@ -484,6 +682,8 @@ func TestStartTurn_ComposedByAIQuery(t *testing.T) {
 	runQuery(t, query(t, "", nil, ""), e.checkinArgs("checkin-1")...)
 	assert.Contains(t, e.captured(t, "system.txt"), "This is the goal's start turn")
 	assert.Contains(t, e.captured(t, "prompt.txt"), "Done means the export ships.")
+	assert.Contains(t, e.captured(t, "prompt.txt"), `"last_reply":{"at":`)
+	assert.Contains(t, e.captured(t, "system.txt"), "last_reply is the newest text")
 
 	doneAt := ""
 	require.NoError(t, e.d.QueryRow(`SELECT start_done_at FROM watchman_goals WHERE target_id = ?`, goal).Scan(&doneAt))

@@ -20,7 +20,8 @@ import (
 )
 
 // ChatSurface is the tool surface of a Watchman chat (spec §4): narrow, with
-// ChatTools and nothing else (AGENT-04).
+// the names of its row in internal/tools and nothing else (AGENT-04); ChatTools
+// and ReadTools are this package's.
 const ChatSurface = tools.SurfaceWatchman
 
 const (
@@ -62,6 +63,9 @@ type ChatDeps struct {
 	// a row's claim to its outcome, so the chat's writes run one after
 	// another and a settle never fails a write still running. nil: none.
 	ApplyLock func(ctx context.Context, d *db.DB, row *db.AgentAction) (func(), error)
+	// Replies is what session_replies reads (ReadTools). nil: it says that
+	// nothing can be read.
+	Replies RepliesFunc
 }
 
 // errCannotType is agent_line's refusal in a process with no SendLine.

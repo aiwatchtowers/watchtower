@@ -55,8 +55,10 @@ type ToolDeps struct {
 	// check-in restarts no session that works, and a long call's card only its
 	// own call. nil = not known.
 	Activity watchmangoal.ActivityFunc
-	Start    func(ctx context.Context, r StartRequest) (StartResult, error)
-	StartIn  func(ctx context.Context, p watchmanact.StartPlace) (int64, error)
+	// Replies is what session_replies reads. nil: nothing can be read.
+	Replies watchmangoal.RepliesFunc
+	Start   func(ctx context.Context, r StartRequest) (StartResult, error)
+	StartIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error)
 	// Stop stops launch of the session; a run that changed since is
 	// watchmanact.ErrRunChanged, nothing stopped.
 	Stop   func(ctx context.Context, sessionID int64, launch uint64) error
@@ -159,6 +161,7 @@ func (d ToolDeps) GoalChatDeps() watchmangoal.ChatDeps {
 		ApplyLock: func(ctx context.Context, database *db.DB, row *db.AgentAction) (func(), error) {
 			return lockApply(ctx, database, row.ConversationID)
 		},
+		Replies: d.Replies,
 	}
 }
 
@@ -252,12 +255,14 @@ func BoardTools(list []*tools.Tool) []*tools.Tool {
 // GoalTools are the Watchman goal chat's own tools, on the watchman surface
 // only: close_session (spec 2026-12-13-watchman-chat-session-control §3.1;
 // the writes' phone grants in GoalToolGrants), the two reads of a session's
-// work (spec 2026-12-29-watchman-manager §1.3) and the two channel tools
-// (§1.4). Its other session tools are WriteTools. A goal in no workbench is
-// not offered the channel tools: bench is a workbench's.
+// work (spec 2026-12-29-watchman-manager §1.3), the two channel tools (§1.4)
+// and the read of a session's replies (§5.3, watchmangoal.ReadTools). Its other
+// session tools are WriteTools. A goal in no workbench is not offered the
+// channel tools: bench is a workbench's.
 func GoalTools(deps ToolDeps) []*tools.Tool {
-	return []*tools.Tool{closeSessionTool(deps), sessionWorkTool(deps), sessionFileTool(deps),
-		tools.RequireWorkbench(readGoalChannelTool()), tools.RequireWorkbench(channelPostTool(deps))}
+	return append([]*tools.Tool{closeSessionTool(deps), sessionWorkTool(deps), sessionFileTool(deps),
+		tools.RequireWorkbench(readGoalChannelTool()), tools.RequireWorkbench(channelPostTool(deps))},
+		watchmangoal.ReadTools(deps.GoalChatDeps())...)
 }
 
 // goalScope is the scope of a tool that acts on a session's life (stop,

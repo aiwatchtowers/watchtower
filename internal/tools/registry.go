@@ -699,9 +699,9 @@ func (r *Registry) List(surface string) []*Tool {
 // workbench cannot be read keeps the workbench tools that take workbench_id —
 // a transient read must not take them off a narrow surface for the whole
 // session — and loses the ones that cannot name a workbench (session_work,
-// session_file); each call then fails on that read (live). A read the
-// binding's ReadGate refuses is left out. The workbench read's error is
-// returned beside the list, which is still the one to serve, for the caller
+// session_file, session_replies); each call then fails on that read (live). A
+// read the binding's ReadGate refuses is left out. The workbench read's error
+// is returned beside the list, which is still the one to serve, for the caller
 // to log.
 func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 	b, err := b.live()
