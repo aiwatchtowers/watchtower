@@ -283,6 +283,10 @@ var ErrTakenTurnGone = errors.New("chatstore: the taken message does not wait an
 // chat's goal is handed to Watchman any more; the hub's drain returns it.
 var ErrHandOverEnded = errors.New("chatstore: the goal is not handed to Watchman any more")
 
+// ErrHandOverUnreadable refuses the turn of a taken message whose hand-over
+// could not be read: it may be tried again.
+var ErrHandOverUnreadable = errors.New("chatstore: the hand-over could not be read")
+
 // claimTakenTurnTx lets the taken message turnID become the owner's message:
 // it still waits, and the goal is still handed over. Its row goes in the
 // transaction that writes the message, so it is never in both places, and of
@@ -295,7 +299,7 @@ func (s *Store) claimTakenTurnTx(ctx context.Context, tx *sql.Tx, conv int64, tu
 	}
 	covered, err := db.WatchmanGoalCovered(ctx, tx, goal)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrHandOverUnreadable, err)
 	}
 	if !covered {
 		return ErrHandOverEnded

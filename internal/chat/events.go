@@ -136,6 +136,15 @@ const (
 	// after the failed reply); nothing was written and the daemon skips the
 	// slot (#3048 §3).
 	ReasonCheckinStale = "checkin_stale"
+	// ReasonTakenGone: a message the Mac took from a phone (--taken) does not
+	// wait any more: taken back, failed, or its chat was cleared.
+	ReasonTakenGone = "taken_gone"
+	// ReasonHandOverEnded: nothing of the goal is handed to Watchman any more,
+	// so the taken message does not run.
+	ReasonHandOverEnded = "hand_over_ended"
+	// ReasonTakenUnreadable: the taken message's model pick or the hand-over
+	// could not be read; the start may be tried again.
+	ReasonTakenUnreadable = "taken_unreadable"
 )
 
 // Commands read from stdin.
