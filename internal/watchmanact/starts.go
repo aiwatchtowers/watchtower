@@ -683,10 +683,20 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	// driver of the repository's but git-lfs's standard one (spec
 	// 2026-12-02 §2a). The start links its claim to the session's row as it
 	// writes it (db.LinkWatchmanStartTx).
+	var stale error // the last look's errStartStale: no agent was launched
 	startCtx := db.WithWatchmanStartClaim(workbenchgit.WithUnattendedCheckout(ctx), id)
 	if r.placed() {
 		place := StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent,
-			FolderID: r.FolderID, ParentSessionID: r.ParentSessionID, TargetInherited: r.TargetInherited, Restart: r.Replacing != 0, BeforeLaunch: r.BeforeLaunch}
+			FolderID: r.FolderID, ParentSessionID: r.ParentSessionID, TargetInherited: r.TargetInherited, Restart: r.Replacing != 0}
+		if r.BeforeLaunch != nil {
+			place.BeforeLaunch = func(ctx context.Context, newID int64) error {
+				err := r.BeforeLaunch(ctx, newID)
+				if errors.Is(err, errStartStale) {
+					stale = err
+				}
+				return err
+			}
+		}
 		handed := false
 		if r.HandOver != nil {
 			place.HandOver = func(ctx context.Context, newID int64) error {
@@ -715,6 +725,11 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 		// for db.WatchmanStartInFlight.
 		return false, 0, errors.Join(fmt.Errorf("%w: target %d: %w", errStartStale, r.TargetID, err),
 			t.dropClaim(context.WithoutCancel(ctx), id))
+	}
+	if err != nil && stale != nil {
+		// The start gave way at its last look: no try is spent, and the claim
+		// goes. A daemon that dies before the drop leaves it as above.
+		return false, 0, errors.Join(stale, t.dropClaim(context.WithoutCancel(ctx), id))
 	}
 	if err != nil {
 		// The agent changed since canStart asked (or nothing asks there): the

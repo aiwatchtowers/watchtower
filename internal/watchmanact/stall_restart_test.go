@@ -43,6 +43,7 @@ type restartEnv struct {
 	relaunch    bool
 	afterStop   func()
 	onLive      func() // runs inside LiveForTarget: the gap before the stop
+	onStart     func() // runs once the new session's row is written, before its agent
 	newSessions []int64
 }
 
@@ -104,10 +105,10 @@ func (e *restartEnv) wire() {
 		}
 		return nil
 	}
-	d.StartSessionIn = func(_ context.Context, p StartPlace) (int64, error) {
+	d.StartSessionIn = func(ctx context.Context, p StartPlace) (int64, error) {
 		e.mu.Lock()
 		e.places = append(e.places, p)
-		startErr := e.startErr
+		startErr, onStart := e.startErr, e.onStart
 		e.mu.Unlock()
 		var folder any
 		if p.FolderID != 0 {
@@ -117,6 +118,15 @@ func (e *restartEnv) wire() {
 			VALUES (?, ?, 'New session', ?, 'uuid2', ?, ?, NULLIF(?, 0))`, p.WorkbenchID, p.Agent, p.Dir, p.TargetID, folder, p.ParentSessionID)
 		e.must(err)
 		id, _ := res.LastInsertId()
+		if startErr == nil {
+			e.must(e.db.WithTx(func(tx *sql.Tx) error { return db.LinkWatchmanStartTx(ctx, tx, id) }))
+		}
+		if onStart != nil {
+			onStart()
+		}
+		if p.BeforeLaunch != nil && startErr == nil {
+			startErr = p.BeforeLaunch(ctx, id)
+		}
 		if startErr != nil {
 			_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_error = 'launch refused', agent_failed_at = ? WHERE id = ?`, db.AgentStateStamp(stallT0), id)
 			e.must(err)
