@@ -765,6 +765,28 @@ final class WorkbenchSessionStripTests: XCTestCase {
         withExtendedLifetime((free, held)) {}
     }
 
+    /// Unarmed, armed and reached take the same room, alone and in a split (spec 2026-12-09-watchman-mode D8).
+    func testStripGroupWidthTheSameInEveryState() async throws {
+        let (vm, s) = try await loaded()
+        let id = s.first.id
+        let free = watchman(vm, has: nil)
+        let held = watchman(vm, has: id)
+        let reached = WatchmanCenter(runner: FakeCLIRunner(), clock: { Self.since }, armings: [:], reached: [id])
+        for isSplit in [false, true] {
+            func width(_ center: WatchmanCenter, _ pane: WorkspacePane) -> CGFloat {
+                vm.watchman = center
+                let sut = WorkbenchSessionStrip(vm: vm, project: s.project, pane: pane, sessionID: id, isSplit: isSplit, isExpanded: false)
+                return NSHostingController(rootView: sut.fixedSize()).sizeThatFits(in: CGSize(width: 4000, height: 100)).width
+            }
+            let unarmed = width(free, .session(id))
+            XCTAssertEqual(width(held, .sessionWatchman(id)), unarmed, accuracy: 0.5, "armed, split \(isSplit)")
+            XCTAssertEqual(width(reached, .sessionWatchman(id)), unarmed, accuracy: 0.5, "reached, split \(isSplit)")
+        }
+        let strip = strip(vm, s.project, .sessionWatchman(id))
+        XCTAssertEqual(try toggleTitles(strip), ["Terminal", "Report"], "the way back to the terminal stays")
+        withExtendedLifetime((free, held, reached)) {}
+    }
+
     /// Armed without a goal (handed over before goals): the terminal and
     /// its mode button stay, the button says since when.
     func testLegacyGoallessKeepsPhase2Pane() async throws {

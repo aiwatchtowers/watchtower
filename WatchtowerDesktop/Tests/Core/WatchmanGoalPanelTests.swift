@@ -195,6 +195,57 @@ final class WatchmanGoalPanelTests: XCTestCase {
         }
     }
 
+    /// Each row that says Watchman had a session, and the near ones that do not, one session a case. In one statement.
+    func testHadWatchmanReadsTheRowsThatStay() throws {
+        let project = self.project
+        try queue.write { db in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let open = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            for target in [goal, open] { try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["met"]) }
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-09T15:05:00Z' WHERE target_id = ?", arguments: [goal])
+            func item(_ kind: String, key: String = "") -> (Int64) throws -> Void {
+                { id in
+                    try db.execute(sql: """
+                        INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, guard_key, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, '2026-12-09T14:00:00Z')
+                        """, arguments: [project, id, kind, kind == "guard" ? "guard" : "ask", id, key])
+                }
+            }
+            func start(ok: Bool) -> (Int64) throws -> Void {
+                { id in
+                    try db.execute(sql: """
+                        INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok)
+                        VALUES (?, 'drive', ?, '2026-12-09T14:00:00Z', ?)
+                        """, arguments: [goal, id, ok])
+                }
+            }
+            let cases: [(name: String, had: Bool, write: (Int64) throws -> Void)] = [
+                ("nothing", false, { _ in }),
+                ("the hand-over's line", true, { try TestDatabase.insertHandOverLine(db, session: $0, goal: goal) }),
+                ("a line of a session not handed over", false,
+                 { try TestDatabase.insertHandOverLine(db, session: $0, goal: goal, armed: false) }),
+                ("a line about a goal still open", false, { try TestDatabase.insertHandOverLine(db, session: $0, goal: open) }),
+                ("an ask it answered", true, item("ask")),
+                ("a stopped call it checked", true, item("guard", key: "k")),
+                ("a held first prompt", false, item("guard")),
+                ("started by it", true, start(ok: true)),
+                ("a start that failed", false, start(ok: false))
+            ]
+            let ids = try cases.map { _ in try session(db, target: goal) }
+            for (one, id) in zip(cases, ids) { try one.write(id) }
+
+            var statements = 0
+            db.trace { _ in statements += 1 }
+            defer { db.trace(options: [], nil) }
+            let had = try WatchmanGoalQueries.hadWatchman(db, among: Set(ids))
+            for (one, id) in zip(cases, ids) { XCTAssertEqual(had.contains(id), one.had, one.name) }
+            XCTAssertEqual(statements, 1, "no query per session")
+            XCTAssertEqual(try WatchmanGoalQueries.hadWatchman(db, among: [ids[0], ids[1]]), [ids[1]], "only the asked ones")
+            XCTAssertEqual(try WatchmanGoalQueries.hadWatchman(db, among: []), [])
+            XCTAssertEqual(statements, 2, "nothing reached: no read")
+        }
+    }
+
     /// Edit opens the goal the view shows: after the reach the arming rows are gone, yet the view keeps the group's
     /// reached goal — the sheet must too, not the session's own target (the panel's rule).
     func testShownSnapshotIsThePanelsGoal() throws {

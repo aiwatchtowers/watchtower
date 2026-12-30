@@ -71,6 +71,9 @@ final class WatchmanCenter {
     /// Live sessions whose goal Watchman reached; their Watchman view stays
     /// on screen with the report (spec D12).
     private(set) var reachedSessions: Set<Int64> = []
+    /// The ones of `reachedSessions` that Watchman had: only their button says "Goal reached". A session never handed
+    /// over can work under a reached goal too.
+    private(set) var reachedByWatchman: Set<Int64> = []
     /// Called after a read changed who Watchman has or whose goal it reached: the workbench layouts save the
     /// Watchman views this gives (`WorkbenchesViewModel.keepWatchmanPanes`).
     @ObservationIgnored var armingChanged: (@MainActor () -> Void)?
@@ -228,6 +231,7 @@ final class WatchmanCenter {
         now = clock()
         self.armings = armings
         reachedSessions = reached
+        reachedByWatchman = reached
         lastStatus = status
         daemon = status?.daemon ?? .unknown
         if let status { remember(status) }
@@ -1436,10 +1440,11 @@ final class WatchmanCenter {
         let number = armingReads
         let takenBack = Set(takenBackUnder.keys)
         do {
-            let (read, targets, reached) = try await armingPool.read { db in
-                try (WatchmanArmingQueries.armedSessions(db),
+            let (read, targets, reached, had) = try await armingPool.read { db in
+                let reached = try WatchmanGoalQueries.reachedSessions(db)
+                return try (WatchmanArmingQueries.armedSessions(db),
                      WatchmanArmingQueries.armedTargets(db, overFinished: takenBack),
-                     WatchmanGoalQueries.reachedSessions(db))
+                     reached, WatchmanGoalQueries.hadWatchman(db, among: reached))
             }
             guard number > armingApplied else { return }
             armingApplied = number
@@ -1449,6 +1454,7 @@ final class WatchmanCenter {
             }
             let reachedMoved = reached != reachedSessions
             if reachedMoved { reachedSessions = reached }
+            if had != reachedByWatchman { reachedByWatchman = had }
             let before = armings
             if read != before { armings = read }
             // A merged task or a met criterion moves only the button's count: the panes and the status stay as they are.

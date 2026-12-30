@@ -127,6 +127,8 @@ package enum WatchmanArmingCopy {
 
     /// The strip's button once the goal is reached.
     package static let stripReached = stripPrefix + "goal reached"
+    /// The same in the one place it takes beside the mode button; the help and VoiceOver say `stripReached`.
+    package static let stripReachedShort = "Goal reached"
 
     /// The strip's button while Watchman has the session with its goal: "Watchman · 7/10 tasks · 10 h". Without tasks
     /// only the time, without a time only the count.

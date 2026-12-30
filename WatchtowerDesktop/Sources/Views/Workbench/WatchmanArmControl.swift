@@ -207,26 +207,43 @@ struct WatchmanArmControl: View {
     private var isCompact: Bool { style == .stripCompact }
 
     /// The session's goal is reached. The tower drops the arming rows as it stamps the goal, so the strip says it
-    /// from the goal.
+    /// from the goal, and only on a session it had.
     private var isReached: Bool {
         guard case let .session(id) = scope else { return false }
-        return center.reachedSessions.contains(id)
+        return center.reachedByWatchman.contains(id)
     }
 
-    /// The hand-over, also when it reads `Watchman · goal reached`.
+    /// The hand-over, also when it reads `◈ Goal reached ⌄`. One place in either case: the mode button stays beside it,
+    /// so the strip keeps its width.
     private var stripHandButton: some View {
         let text = isReached ? Copy.stripReached : Copy.handTo
-        let fullWidth = isReached ? StripButton.doubleWidth : StripButton.width
         return Button(action: handOver) {
-            HStack(spacing: Spacing.small) {
-                stripIcon
-                if !isCompact { Text(text) }
+            if isReached {
+                Self.reachedLabel(isCompact: isCompact) { stripIcon }
+            } else {
+                HStack(spacing: Spacing.small) {
+                    stripIcon
+                    if !isCompact { Text(text) }
+                }
             }
         }
-        .buttonStyle(.kitStrip(width: isCompact ? StripButton.iconWidth : fullWidth, tint: isReached ? Self.armedTone(text) : nil))
+        .buttonStyle(.kitStrip(width: isCompact ? StripButton.iconWidth : StripButton.width, tint: isReached ? Self.armedTone(text) : nil))
         .accessibilityLabel(text)
         .help(isReached ? "\(text)\n\(Copy.handHelp)" : Copy.handHelp)
         .disabled(busy)
+    }
+
+    /// `◈ Goal reached ⌄` in one place: a smaller type and gap than the other buttons, or it does not fit. A split's
+    /// strip has room for the icon only.
+    static func reachedLabel(isCompact: Bool, @ViewBuilder icon: () -> some View) -> some View {
+        HStack(spacing: Spacing.tight) {
+            icon()
+            if !isCompact {
+                Text(Copy.stripReachedShort)
+                Image(systemName: "chevron.down").imageScale(.small)
+            }
+        }
+        .font(.subheadline.weight(.semibold))
     }
 
     /// `◈ Watchman · 7/10 tasks · 10 h ▾` over the places of the Watchman and the

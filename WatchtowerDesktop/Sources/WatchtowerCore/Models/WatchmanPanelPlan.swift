@@ -209,8 +209,10 @@ extension WatchmanPanelPlan {
 
     /// A task of the plan by its number and title; nil: it is not in it.
     private func task(_ id: Int64) -> (number: Int, title: String)? {
-        [inWork, next, merged].joined().first { $0.id == id && $0.number != nil }
-            .flatMap { row in row.number.map { ($0, row.item.title) } }
+        for row in [inWork, next, merged].joined() where row.id == id {
+            if let number = row.number { return (number, row.item.title) }
+        }
+        return nil
     }
 }
 

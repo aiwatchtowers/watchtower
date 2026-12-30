@@ -1707,8 +1707,9 @@ final class WatchmanArmingTests: XCTestCase {
     /// text comes from the goal. A press does what it does for any session nobody holds: the hand-over.
     func testTheButtonReadsGoalReachedAfterTheArmingIsGone() async throws {
         let h = try await held()
-        XCTAssertThrowsError(try control(h).inspect().find(button: Copy.stripReached))
+        XCTAssertThrowsError(try control(h).inspect().find(button: Copy.stripReachedShort))
         try await h.pool.write { db in
+            try TestDatabase.insertHandOverLine(db, session: h.session, goal: h.target)
             try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-10T16:05:00Z' WHERE target_id = ?", arguments: [h.target])
             try db.execute(sql: "DELETE FROM watchman_arming")
         }
@@ -1719,7 +1720,9 @@ final class WatchmanArmingTests: XCTestCase {
             WatchmanGoalSnapshot(scope: scope, sessionTarget: 9, goal: "Ship it", criteria: ["Tests pass"], revision: 3)
         }
         h.runner.reply("check", "", exitCode: 1, stderr: "error: opening database: locked")
-        let button = try control(h).inspect().find(button: Copy.stripReached)
+        let button = try control(h).inspect().find(button: Copy.stripReachedShort)
+        XCTAssertEqual(try button.accessibilityLabel().string(), "Watchman · goal reached")
+        XCTAssertTrue(try button.help().string().hasPrefix("Watchman · goal reached\n"))
         try button.tap()
         await untilObserved { h.center.armNotices[.session(h.session)] != nil }
         XCTAssertEqual(h.center.armNotices[.session(h.session)], Copy.armFailed("error: opening database: locked"))
@@ -1729,6 +1732,52 @@ final class WatchmanArmingTests: XCTestCase {
         await h.time.pass(WatchmanCenter.armingInterval)
         await untilObserved { h.center.reachedSessions.isEmpty }
         XCTAssertNoThrow(try control(h).inspect().find(button: Copy.handTo))
+    }
+
+    /// Two sessions under one reached goal, one of them never handed over: only the other's button says it. The answer
+    /// comes from the database, so a restarted app gives the same.
+    func testGoalReachedOnlyOnASessionWatchmanHad() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        let (had, never) = try await pool.write { db -> (Int64, Int64) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["met"])
+            let sessions = try (0..<2).map { _ in
+                let id = try TerminalSessionQueries.create(db, .init(
+                    projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                    agentSessionID: UUID().uuidString.lowercased())).id
+                try TestDatabase.setSessionTarget(db, session: id, target: target)
+                return id
+            }
+            try TestDatabase.insertHandOverLine(db, session: sessions[0], goal: target)
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-10T16:05:00Z'")
+            return (sessions[0], sessions[1])
+        }
+        for launch in ["first", "restarted"] {
+            let time = StepSleep()
+            let center = WatchmanCenter(runner: ArmingRunner(status: Self.unarmed)) { try await time.sleep($0) }
+            center.observeArming(pool: pool)
+            await untilObserved { center.armings != nil }
+            let texts = try [had, never].map { id in
+                try WatchmanArmControl(center: center, scope: .session(id), workbench: "acme", style: .strip)
+                    .inspect().findAll(ViewType.Button.self).map { try $0.accessibilityLabel().string() }
+            }
+            XCTAssertEqual(texts, [["Watchman · goal reached"], ["Watchman"]], launch)
+            XCTAssertEqual(center.reachedSessions, [had, never], "the panes keep the wider set")
+        }
+    }
+
+    /// `◈ Goal reached ⌄` whole in one place, in a split's strip its icon.
+    func testTheReachedLabelFitsOnePlace() {
+        for (isCompact, room) in [(false, StripButton.width), (true, StripButton.iconWidth)] {
+            let label = WatchmanArmControl.reachedLabel(isCompact: isCompact) { Image(systemName: WatchmanStyle.icon) }
+                .font(KitStripButtonStyle.font(tinted: true))
+                .lineLimit(1)
+                .fixedSize()
+            let width = NSHostingController(rootView: label).sizeThatFits(in: CGSize(width: 4000, height: 100)).width
+            XCTAssertLessThanOrEqual(width + 2 * KitStripButtonStyle.padding, room, "compact \(isCompact)")
+        }
     }
 }
 
