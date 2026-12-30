@@ -129,7 +129,7 @@ func TestOwnerConfirmRequestArgsAreTheProcessArgv(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("the peer pid is read on macOS only")
 	}
-	t.Setenv(configPathEnv, "") // the child reads HOME's config
+	t.Setenv(configPathEnv, "")             // the child reads HOME's config
 	home, err := os.MkdirTemp("/tmp", "oc") // short: sun_path is 104 bytes
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
