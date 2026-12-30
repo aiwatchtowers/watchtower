@@ -331,3 +331,54 @@ func TestPlanHolds_AnIntentChangedAfterTheRead(t *testing.T) {
 		})
 	}
 }
+
+// TestPlanHolds_ATurnedRoundDependencyMeanwhile (#4038): an older read holds
+// the first task on the second while the plan is turned round. That hold is
+// not this look's to end, so the second one's wait looks like a circle: it is
+// not judged, and nothing starts it before the first.
+func TestPlanHolds_ATurnedRoundDependencyMeanwhile(t *testing.T) {
+	e := newPlanEnv(t)
+	writePlan(t, e.benchFolder(), planText("Task 2", "none"))
+	ids := e.tasks(2)
+	older := e.readWaits()
+	writePlan(t, e.benchFolder(), planText("none", "Task 1"))
+	newer := e.readWaits()
+	require.Equal(t, 1, e.write(older, older.order...))
+	require.Equal(t, heldOn(ids[1]), e.hold(ids[0]))
+
+	_, open, err := newer.write(e.db, e.now(), newer.order...)
+	e.must(err)
+	assert.Contains(t, open, ids[1])
+
+	assert.Equal(t, 1, e.pass(), "the next look turns it round")
+	assert.Equal(t, []planHold{notHeld, heldOn(ids[0])}, []planHold{e.hold(ids[0]), e.hold(ids[1])})
+}
+
+// TestPlanHolds_AnOlderBatchLeavesANewerHold (#4038): the older read has a hold
+// to write before it comes to the task that a newer one holds, so its write
+// transaction opens.
+func TestPlanHolds_AnOlderBatchLeavesANewerHold(t *testing.T) {
+	stored := func(e *planEnv, id int64) (s string) {
+		e.must(e.db.QueryRow(`SELECT COALESCE(blocked_on, 0) || '|' || blocked_by_plan || '|' || blocked_plan_line || '|' || blocked_step FROM targets WHERE id = ?`, id).Scan(&s))
+		return s
+	}
+	e := newPlanEnv(t)
+	writePlan(t, e.benchFolder(), planText("Task 3", "Task 3", "none", "none"))
+	ids := e.tasks(4)
+	older := e.readWaits()
+	writePlan(t, e.benchFolder(), planText("Task 3", "Task 4", "none", "none"))
+	require.Equal(t, 1, e.write(e.readWaits(), ids[1]))
+	held := stored(e, ids[1])
+	due, _, err := e.db.PlanHoldsDue(context.Background(), []db.PlanTask{older.by[ids[0]], older.by[ids[1]]}, e.now())
+	e.must(err)
+	require.True(t, due, "the transaction opens")
+
+	_, open, err := older.write(e.db, e.now(), older.order...)
+	e.must(err)
+	assert.Equal(t, held, stored(e, ids[1]))
+	assert.Contains(t, open, ids[1])
+
+	e.pass()
+	assert.Equal(t, held, stored(e, ids[1]))
+	assert.Equal(t, heldOn(ids[2]), e.hold(ids[0]))
+}

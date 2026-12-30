@@ -238,6 +238,12 @@ type planHoldState struct {
 // another state of it, or it is not under Watchman, where a hold only ends.
 func (s *planHoldState) open() bool { return s == nil || s.taken || s.stale || !s.controlled }
 
+// postpones reports a stale task under Watchman's control that a plan holds.
+// What it waits for by now may be turned round, but that hold is not this
+// look's to end, so the wait of any task behind it, however far, could look
+// like a circle and leave that one free: no task of the look can be judged.
+func (s *planHoldState) postpones() bool { return s.stale && s.byPlan && s.controlled }
+
 // planControlSQL reports that target ?1 is Watchman's to hold (WATCHMAN-04): it
 // or a target above it is armed, or an armed session is bound to it or to a
 // target between it and its nearest goal, that goal included. Runs behind
@@ -252,7 +258,8 @@ const planControlSQL = `(EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope =
 // released since by another line than task's. The copy of the plan that counts
 // depends on the release, and the plan may have changed since the read, so only
 // a new look can judge the target: a hold by this one could undo the owner's
-// release. With no line there is nothing to undo.
+// release. With no line there is no release to undo; a hold that a newer look
+// ended leaves none either, so an older read can set it again until the next one.
 func (t PlanTask) staleFor(intent string, mark PlanMark) bool {
 	if plan, n, _ := PlanRef(intent); plan != t.Plan || n != t.Task {
 		return true
@@ -358,13 +365,22 @@ func (db *DB) planChangeOn(ctx context.Context, q Querier, open openTargets, tas
 
 // PlanHoldsDue reports that SetPlanHoldsTx would change something, so that a
 // pass with nothing to do takes no write lock; open is that function's when it
-// would not.
+// would not. It reads one moment, so that a hold committed meanwhile is seen
+// with every task or with none.
 func (db *DB) PlanHoldsDue(ctx context.Context, tasks []PlanTask, now time.Time) (due bool, open []int64, err error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, nil, fmt.Errorf("opening the look at the plan holds: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	seen := openTargets{}
 	for _, task := range tasks {
-		s, _, due, err := db.planChangeOn(ctx, db, seen, task, now)
+		s, _, due, err := db.planChangeOn(ctx, tx, seen, task, now)
 		if err != nil || due {
 			return due, nil, err
+		}
+		if s != nil && s.postpones() {
+			return false, planTaskIDs(tasks), nil
 		}
 		if s.open() {
 			open = append(open, task.ID)
@@ -373,20 +389,30 @@ func (db *DB) PlanHoldsDue(ctx context.Context, tasks []PlanTask, now time.Time)
 	return false, open, nil
 }
 
+func planTaskIDs(tasks []PlanTask) []int64 {
+	ids := make([]int64, 0, len(tasks))
+	for _, task := range tasks {
+		ids = append(ids, task.ID)
+	}
+	return ids
+}
+
 // SetPlanHoldsTx makes each of tasks wait for the first of its waits that is
 // not finished and does not wait for it in turn; with none left it ends the
 // hold a plan set before. Everything is read again here: only a leaf in `todo`
 // with no hold, or one that a plan holds, is written, so the hold of an agent
 // or of the owner stays, and so does the owner's release of a task from the
 // line it still has, and so does what another writer made of a task since the
-// plan was read (PlanTask.staleFor). First the holds the plan no longer names let go and
-// move or end, then the new ones come, so a dependency that was turned round
+// plan was read (PlanTask.staleFor); where that is a hold, nothing at all is
+// written and every task is open (postpones). First the holds the plan no
+// longer names let go and move or end, then the new ones come, so a dependency that was turned round
 // closes no circle. The hold is the `blocked` status with the step, or the step
 // alone on a board where the owner turned `blocked` off. set counts the holds
 // made or moved. open are the tasks whose need of a hold was not judged
 // (planHoldState.open): nothing may start them on the word of this look.
 func (db *DB) SetPlanHoldsTx(ctx context.Context, tx *sql.Tx, tasks []PlanTask, now time.Time) (set int, open []int64, err error) {
 	var held, free []PlanTask
+	var letGo []int64
 	for _, task := range tasks {
 		s, err := planHoldStateOn(ctx, tx, task)
 		switch {
@@ -399,11 +425,17 @@ func (db *DB) SetPlanHoldsTx(ctx context.Context, tx *sql.Tx, tasks []PlanTask, 
 			free = append(free, task)
 			continue
 		}
+		if s.postpones() {
+			return 0, planTaskIDs(tasks), nil
+		}
 		held = append(held, task)
-		if s.controlled && !s.stale && !slices.ContainsFunc(task.Waits, func(w PlanWait) bool { return w.Target == s.on && task.holds(w) }) {
-			if _, err := tx.ExecContext(ctx, `UPDATE targets SET blocked_on = NULL WHERE id = ?`, task.ID); err != nil {
-				return 0, nil, fmt.Errorf("letting the plan hold of target %d go: %w", task.ID, err)
-			}
+		if s.controlled && !slices.ContainsFunc(task.Waits, func(w PlanWait) bool { return w.Target == s.on && task.holds(w) }) {
+			letGo = append(letGo, task.ID)
+		}
+	}
+	for _, id := range letGo {
+		if _, err := tx.ExecContext(ctx, `UPDATE targets SET blocked_on = NULL WHERE id = ?`, id); err != nil {
+			return 0, nil, fmt.Errorf("letting the plan hold of target %d go: %w", id, err)
 		}
 	}
 	seen := openTargets{} // holding or freeing a task finishes none
