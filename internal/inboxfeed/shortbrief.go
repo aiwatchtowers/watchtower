@@ -53,9 +53,9 @@ type briefRecord struct {
 	// from are the keys of the records it was made from or is linked to:
 	// they and it are one record.
 	from []string
-	// issues are the tickets it is about (issueName): a ticket's own, the
-	// one a tracker message tells of, the ones a target was made from.
-	// Records about one ticket are one record.
+	// issues are the tickets a tracker message tells of or a target was made
+	// from: by the ticket's key alone (issueName) as read, by the ticket's own
+	// record key once resolveIssues found the one it is.
 	issues []string
 	// line: it may be a line. Otherwise it is open, but not the owner's to
 	// act on (a thread where somebody else is next). A record that is
@@ -237,17 +237,15 @@ func livePart(live []briefRecord, today string) []briefRecord {
 }
 
 // same reports whether r and o are one record: the same one, one made from
-// the other, or both about one ticket. Two tickets are never one: accounts
-// may share a key.
+// the other, or both about one ticket.
 func (r briefRecord) same(o briefRecord) bool {
-	if r.key == o.key || slices.Contains(r.from, o.key) || slices.Contains(o.from, r.key) {
-		return true
-	}
-	if r.kind == api.BriefIssue && o.kind == api.BriefIssue {
-		return false
-	}
-	return slices.ContainsFunc(r.issues, func(name string) bool { return slices.Contains(o.issues, name) })
+	names, others := r.names(), o.names()
+	return slices.Contains(names, o.key) || slices.Contains(others, r.key) ||
+		slices.ContainsFunc(r.issues, func(name string) bool { return slices.Contains(o.issues, name) })
 }
+
+// names are r's own key and those of the records it is linked to.
+func (r briefRecord) names() []string { return slices.Concat([]string{r.key}, r.from, r.issues) }
 
 func (r briefRecord) apiLine() api.BriefLine {
 	return api.BriefLine{Title: clipLine(r.title, briefTitleBytes), Reason: clipLine(r.reason, briefReasonBytes),
@@ -359,7 +357,9 @@ func waitReason(questions int) string {
 func recordKey(kind api.BriefRefKind, id string) string { return string(kind) + ":" + id }
 
 // issueName is an issue by its key alone, as a target and a message name it.
-func issueName(tracker, key string) string { return "issue-key:" + tracker + ":" + key }
+func issueName(tracker, key string) string { return issueNamePrefix + tracker + ":" + key }
+
+const issueNamePrefix = "issue-key:"
 
 // storedAttention is one attention item of a stored briefing.
 type storedAttention struct {

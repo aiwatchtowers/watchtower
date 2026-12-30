@@ -86,7 +86,7 @@ func (s *snapshot) readShortBriefs(ctx context.Context, tx *sql.Tx, days []store
 	}
 	withToday := slices.ContainsFunc(days, func(d storedBrief) bool { return d.day.Date == r.today })
 	for _, read := range []func(context.Context, *sql.Tx, []storedBrief, bool) error{
-		r.readMessages, r.readTargets, r.readIssues, r.readTracks, r.readWorkbenches, r.readMeeting, r.readWaiting,
+		r.readMessages, r.readTargets, r.readIssues, r.readTracks, r.readWorkbenches, r.readMeeting, r.readWaiting, r.resolveIssues,
 	} {
 		if err := read(ctx, tx, days, withToday); err != nil {
 			return err
@@ -111,6 +111,8 @@ type briefReader struct {
 	// finds their open tickets, one filter per tracker that names them.
 	slackIDs []string
 	assigned []db.TrackerIssueFilter
+	// accounts are the trackers' accounts that are neither removed nor purged.
+	accounts map[string]bool
 	facts    briefFacts
 }
 
@@ -131,7 +133,9 @@ func (r *briefReader) readOwner(ctx context.Context, tx *sql.Tx) error {
 	}
 	ids := map[string][]string{}
 	r.facts.known = true
+	r.accounts = map[string]bool{}
 	for _, a := range accounts {
+		r.accounts[accountName(string(a.Source), a.ID)] = true
 		// A Slack account that is switched off still has the owner's threads.
 		// A tracker's id counts only while connected, as its tickets do.
 		switch {
@@ -345,9 +349,71 @@ func (r *briefReader) readIssues(ctx context.Context, tx *sql.Tx, days []storedB
 	return nil
 }
 
+// issueKey is a ticket's record key: accounts may share an issue key.
+func issueKey(i db.TrackerIssue) string {
+	return recordKey(api.BriefIssue, i.Tracker+":"+strconv.FormatInt(i.AccountID, 10)+":"+i.Key)
+}
+
+// resolveIssues turns the tickets the messages and the targets name by key
+// alone into the ones they are. A key that more than one account has names
+// none: a line about it must not hide the other account's ticket. A removed
+// or purged account does not count, a switched-off one does.
+func (r *briefReader) resolveIssues(ctx context.Context, tx *sql.Tx, _ []storedBrief, _ bool) error {
+	var keys []string
+	name := func(rec briefRecord) {
+		for _, n := range rec.issues {
+			if _, key, _ := strings.Cut(strings.TrimPrefix(n, issueNamePrefix), ":"); !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	for _, rec := range r.facts.records {
+		name(rec)
+	}
+	for _, rec := range r.facts.live {
+		name(rec)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	issues, err := db.ListTrackerIssuesTx(ctx, tx, db.TrackerIssueFilter{Keys: keys})
+	if err != nil {
+		return fmt.Errorf("inboxfeed: %w", err)
+	}
+	named := map[string][]string{}
+	for _, i := range issues {
+		if r.accounts[accountName(i.Tracker, i.AccountID)] {
+			n := issueName(i.Tracker, i.Key)
+			named[n] = append(named[n], issueKey(i))
+		}
+	}
+	resolved := func(rec briefRecord) briefRecord {
+		var out []string
+		for _, n := range rec.issues {
+			switch tickets := named[n]; len(tickets) {
+			case 0:
+				out = append(out, n) // a ticket nobody has: its messages are still one
+			case 1:
+				out = append(out, tickets[0])
+			}
+		}
+		rec.issues = out
+		return rec
+	}
+	for key, rec := range r.facts.records {
+		r.facts.records[key] = resolved(rec)
+	}
+	for i, rec := range r.facts.live {
+		r.facts.live[i] = resolved(rec)
+	}
+	return nil
+}
+
+func accountName(source string, id int64) string { return source + ":" + strconv.FormatInt(id, 10) }
+
 func (r *briefReader) issueRecord(i db.TrackerIssue) briefRecord {
-	rec := briefRecord{kind: api.BriefIssue, id: i.Key, issues: []string{issueName(i.Tracker, i.Key)}, line: true,
-		key:   recordKey(api.BriefIssue, i.Tracker+":"+strconv.FormatInt(i.AccountID, 10)+":"+i.Key),
+	rec := briefRecord{kind: api.BriefIssue, id: i.Key, line: true,
+		key:   issueKey(i),
 		title: i.Key + ": " + i.Title, due: dueDate(i.DueDate, r.loc), rank: issueRank(i.PriorityRank)}
 	// A page that is not one opens nothing: the line then has no button.
 	if strings.HasPrefix(i.URL, "https://") || strings.HasPrefix(i.URL, "http://") {

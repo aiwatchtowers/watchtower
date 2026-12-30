@@ -1719,6 +1719,185 @@
       }
     },
     {
+      "name": "one key in two accounts: a message that does not say which hides neither",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Look at DEMO-1\", \"source_type\": \"inbox\", \"source_id\": \"1\", \"priority\": \"high\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, 'DEMO-1', '1.0', '1:U2', 'jira_assigned', 'Can you look?', '', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')",
+        "INSERT INTO jira_accounts (id, site_url, owner_account_id) VALUES (2, 'https://acme.example.com', 'j-owner')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (1, 'DEMO-1', 'DEMO', 'One', 'Open', 'todo', 'j-owner', '2026-12-08', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (2, 'DEMO-1', 'DEMO', 'Another', 'Open', 'todo', 'j-owner', '2026-12-07', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Look at DEMO-1",
+            "reason": "It matters today",
+            "action": "reply",
+            "ref_kind": "inbox_item",
+            "ref_id": "1"
+          },
+          {
+            "title": "DEMO-1: One",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "issue",
+            "ref_id": "DEMO-1",
+            "link": "https://acme.example.com/browse/DEMO-1",
+            "due": "2026-12-08"
+          },
+          {
+            "title": "DEMO-1: Another",
+            "reason": "Overdue since Dec 7",
+            "action": "open",
+            "ref_kind": "issue",
+            "ref_id": "DEMO-1",
+            "link": "https://acme.example.com/browse/DEMO-1",
+            "due": "2026-12-07"
+          }
+        ]
+      },
+      "shown": {
+        "row": "3 things for today",
+        "lines": [
+          {
+            "title": "Look at DEMO-1",
+            "reason": "It matters today",
+            "button": "Reply"
+          },
+          {
+            "title": "DEMO-1: One",
+            "reason": "Due today",
+            "button": "Open"
+          },
+          {
+            "title": "DEMO-1: Another",
+            "reason": "Overdue since Dec 7",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one key in two accounts: nor does a target made from it",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO targets (id, text, intent, period_start, period_end, status, priority, due_date, snooze_until, source_type, source_id, project_id) VALUES (1, 'Do one', '', '2026-12-01', '2026-12-31', 'todo', 'high', '2026-12-08', '', 'jira', 'DEMO-1', NULL)",
+        "INSERT INTO jira_accounts (id, site_url, owner_account_id) VALUES (2, 'https://acme.example.com', 'j-owner')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (1, 'DEMO-1', 'DEMO', 'One', 'Open', 'todo', 'j-owner', '2026-12-08', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (2, 'DEMO-1', 'DEMO', 'Another', 'Open', 'todo', 'j-owner', '2026-12-07', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Do one",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "target",
+            "ref_id": "1",
+            "detail": "Do one",
+            "due": "2026-12-08"
+          },
+          {
+            "title": "DEMO-1: One",
+            "reason": "Due today",
+            "action": "open",
+            "ref_kind": "issue",
+            "ref_id": "DEMO-1",
+            "link": "https://acme.example.com/browse/DEMO-1",
+            "due": "2026-12-08"
+          },
+          {
+            "title": "DEMO-1: Another",
+            "reason": "Overdue since Dec 7",
+            "action": "open",
+            "ref_kind": "issue",
+            "ref_id": "DEMO-1",
+            "link": "https://acme.example.com/browse/DEMO-1",
+            "due": "2026-12-07"
+          }
+        ]
+      },
+      "shown": {
+        "row": "3 things for today",
+        "lines": [
+          {
+            "title": "Do one",
+            "reason": "Due today",
+            "button": "Open"
+          },
+          {
+            "title": "DEMO-1: One",
+            "reason": "Due today",
+            "button": "Open"
+          },
+          {
+            "title": "DEMO-1: Another",
+            "reason": "Overdue since Dec 7",
+            "button": "Open"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one key, the other account is removed: one record",
+      "now": "2026-12-08T07:00:00Z",
+      "tz": "Europe/Berlin",
+      "seeds": [
+        "slack",
+        "calendar",
+        "jira",
+        "linear",
+        "waiting for me ran"
+      ],
+      "sql": [
+        "INSERT INTO briefings (id, user_id, date, attention, your_day, created_at) VALUES (1, '1:U1', '2026-12-08', '[{\"text\": \"Look at DEMO-1\", \"source_type\": \"inbox\", \"source_id\": \"1\", \"priority\": \"high\", \"reason\": \"It matters today\"}]', '[]', '2026-12-08T06:00:00Z')",
+        "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status, rule_action, target_id, snooze_until, created_at) VALUES (1, 'DEMO-1', '1.0', '1:U2', 'jira_assigned', 'Can you look?', '', 'pending', '', NULL, '', '2026-12-07T10:00:00Z')",
+        "INSERT INTO jira_accounts (id, site_url, owner_account_id) VALUES (2, 'https://acme.example.com', 'j-owner')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (1, 'DEMO-1', 'DEMO', 'One', 'Open', 'todo', 'j-owner', '2026-12-08', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, assignee_account_id, due_date, created_at, updated_at, synced_at) VALUES (2, 'DEMO-1', 'DEMO', 'Another', 'Open', 'todo', 'j-owner', '2026-12-07', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-08T06:00:00Z')",
+        "UPDATE jira_accounts SET status = 'removed' WHERE id = 2"
+      ],
+      "short": {
+        "lines": [
+          {
+            "title": "Look at DEMO-1",
+            "reason": "It matters today",
+            "action": "reply",
+            "ref_kind": "inbox_item",
+            "ref_id": "1"
+          }
+        ]
+      },
+      "shown": {
+        "row": "1 thing for today",
+        "lines": [
+          {
+            "title": "Look at DEMO-1",
+            "reason": "It matters today",
+            "button": "Reply"
+          }
+        ]
+      }
+    },
+    {
       "name": "one workbench, two questions",
       "now": "2026-12-08T07:00:00Z",
       "tz": "Europe/Berlin",
