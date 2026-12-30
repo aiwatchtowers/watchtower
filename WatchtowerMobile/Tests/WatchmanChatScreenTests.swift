@@ -175,6 +175,32 @@ final class WatchmanChatScreenTests: XCTestCase {
         try await screen.host.settle { !shows(WatchmanPhoneText.messageReturned) }
     }
 
+    /// The lines over the session's screen, drawn before its chat is known and by nothing else since: the chat's start
+    /// and a return reach them on their own.
+    func testAReturnReachesTheLinesDrawnBeforeTheChatWasKnown() async throws {
+        let screen = try await opened()
+        let chats = screen.hub.session.chats
+        let phone = try XCTUnwrap(chats.taken.deviceID)
+        let linking = try AppRoot.demo(try AppEnvironment(backend: .inMemoryDemo, defaults: makeDefaults()), defaults: makeDefaults()).linking
+        let host = HostedStack(
+            WatchmanLines(model: screen.model, feedback: screen.hub.env.watchmanSessions.feedback, taken: chats.taken) { _ in },
+            env: screen.hub.env, linking: linking)
+        defer { host.close() }
+        let shows = { HostedStack.accessibilityLabels(in: host.window).contains(WatchmanPhoneText.messageReturned) }
+        XCTAssertFalse(host.pump(until: shows))
+
+        chats.taken.remember(session: 412, conversation: Self.chat)
+        var feed = Self.feed(messages: [])
+        feed["taken"] = [
+            ["turn_id": "hub-key-1", "text": "And the import screen", "created_at": 1_764_496_900, "started_by": phone, "error": "goal reached"]
+        ]
+        var next = chats.snapshot
+        next.tuneFeeds[Self.chat] = try TuneFeed.decode(payload: JSONSerialization.data(withJSONObject: feed))
+        chats.apply(next)
+        XCTAssertEqual(chats.taken.returnedLine(session: 412), WatchmanPhoneText.messageReturned)
+        try await host.settle { shows() }
+    }
+
     // MARK: - The header and the keyboard
 
     /// Raises a keyboard that leaves the chat the height an iPhone of `size` leaves it: the simulator's own bars are
