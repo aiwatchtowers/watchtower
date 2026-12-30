@@ -55,6 +55,7 @@ func TestWatchmanProgressSlice_CarriesPart5Fields(t *testing.T) {
 		require.NotNil(t, it.NowSince, what)
 		assert.True(t, it.NowSince.Equal(started), what)
 		assert.False(t, it.Stalled, "parked once, works again: %s", what)
+		assert.Nil(t, it.StalledSince, what)
 		assert.True(t, it.LongCall, what)
 	}
 	// The agent died and started again: the log still has the call open, and the
@@ -70,6 +71,9 @@ func TestWatchmanProgressSlice_CarriesPart5Fields(t *testing.T) {
 		it := r.record().Progress.Items[0]
 		assert.True(t, it.Stalled, what)
 		assert.Nil(t, it.NowSince, what)
+		require.NotNil(t, it.StalledSince, what)
+		assert.True(t, it.StalledSince.Equal(started), what)
+		assert.Nil(t, it.RestartedAt, "%s: never restarted", what)
 		r.runs = live
 	}
 	assert.False(t, r.record().Progress.Items[0].Stalled, "the live run's call")
@@ -81,6 +85,24 @@ func TestWatchmanProgressSlice_CarriesPart5Fields(t *testing.T) {
 	it := r.record().Progress.Items[0]
 	assert.True(t, it.Stalled)
 	assert.Nil(t, it.NowSince)
+
+	restarted := r.now.Add(-3 * time.Hour).Truncate(time.Second)
+	exec(t, r.d, `INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok, replaces_session_id) VALUES (?, 'restart', ?, ?, 1, 77)`,
+		task, agent, restarted.UTC().Format(time.RFC3339))
+	it = r.record().Progress.Items[0]
+	require.NotNil(t, it.RestartedAt)
+	assert.True(t, it.RestartedAt.Equal(restarted))
+
+	assert.Nil(t, r.record().Progress.RootLine)
+	r.changed("session_messages", func() {
+		root, err := r.d.InsertSessionMessage(context.Background(), db.SessionMessage{WorkbenchID: r.bench, Kind: "message", Text: "go on",
+			ToSessionID: sql.NullInt64{Int64: r.session, Valid: true}, GoalTargetID: sql.NullInt64{Int64: r.target, Valid: true}})
+		require.NoError(t, err)
+		require.NoError(t, r.d.FailQueuedSessionMessage(context.Background(), root, "not_running"))
+	})
+	line = r.record().Progress.RootLine
+	require.NotNil(t, line)
+	assert.Equal(t, []any{r.session, "failed", "not_running"}, []any{line.SessionID, line.State, line.Reason})
 
 	var criterion int64
 	require.NoError(t, r.d.QueryRow(`SELECT id FROM watchman_criteria WHERE target_id = ?`, r.target).Scan(&criterion))

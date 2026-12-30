@@ -122,3 +122,28 @@ func TestProgress_TaskLineOfAnotherGoal(t *testing.T) {
 	require.NotNil(t, line(), "A's delivery says nothing of B's line")
 	assert.Equal(t, failed, line().MessageID)
 }
+
+// The session on the goal itself is no task: its line is the progress's own.
+func TestProgress_RootLine(t *testing.T) {
+	now := utc("2026-12-10T12:00:00Z")
+	d, wb := board(t)
+	root := newTarget(t, d, wb, 0)
+	newTarget(t, d, wb, root)
+	s := newSession(t, d, wb, "claude", root)
+	load := func() *LineState {
+		t.Helper()
+		p := progress(t, d, wb, s, now)
+		require.Len(t, p.Items, 1)
+		assert.Nil(t, p.Items[0].Line, "the task has none")
+		return p.RootLine
+	}
+	assert.Nil(t, load())
+	failed := goalLine(t, d, wb, root, s, "2026-12-10T09:00:00Z")
+	require.NoError(t, d.FailQueuedSessionMessage(t.Context(), failed, "not_running"))
+	assert.Equal(t, &LineState{MessageID: failed, SessionID: s, State: "failed", Reason: "not_running", QueuedAt: utc("2026-12-10T09:00:00Z")}, load())
+	waits := goalLine(t, d, wb, root, s, "2026-12-10T11:00:00Z")
+	require.NoError(t, d.SetSessionMessageHold(t.Context(), waits, "agent_busy"))
+	assert.Equal(t, &LineState{MessageID: waits, SessionID: s, State: "queued", Reason: "agent_busy", QueuedAt: utc("2026-12-10T11:00:00Z")}, load())
+	require.NoError(t, d.SettleSessionMessage(t.Context(), waits, db.SessionMessageDelivered, "", now))
+	assert.Nil(t, load(), "it arrived")
+}

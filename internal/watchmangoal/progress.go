@@ -60,6 +60,12 @@ type TaskProgress struct {
 	// order (progress_changes.go).
 	Serves  []int64     `json:"serves,omitempty"`
 	Changes TaskChanges `json:"changes"`
+	// StalledSince is when the agent of a stalled task stopped; RestartedAt is
+	// when its session was started in place of one that had stalled. Zero on a
+	// task that is not stalled and where nothing readable is recorded; a
+	// restart that failed left the old session, which has none.
+	StalledSince time.Time `json:"stalled_since,omitzero"`
+	RestartedAt  time.Time `json:"restarted_at,omitzero"`
 }
 
 // Round is a span in in_review; End is zero while it runs. SentBack: it went
@@ -114,6 +120,9 @@ type Progress struct {
 	HeldByRewrite bool `json:"held_by_rewrite"`
 	// Elsewhere are the tasks its sessions work on under another target.
 	Elsewhere []ElsewhereTarget `json:"elsewhere"`
+	// RootLine is the line Watchman sent to a session on the target itself that
+	// did not arrive, nil without one.
+	RootLine *LineState `json:"root_line,omitempty"`
 }
 
 // stages maps a status to its stage; blocked has none of its own.
@@ -226,6 +235,7 @@ func load(ctx context.Context, d *db.DB, now time.Time, activity ActivityFunc, r
 		// A parked session with no call open is stalled, and does nothing now.
 		if a := activity(ctx, it.SessionID); working[it.SessionID] || !a.Since.IsZero() {
 			it.Now, it.NowSince, it.LongCall, it.Stalled = line(a.Text), a.Since, it.mark.longCall(a), false
+			it.StalledSince, it.RestartedAt = time.Time{}, time.Time{}
 		}
 	}
 	if working[p.RootSessionID] {
@@ -497,7 +507,9 @@ func (s snapshot) stalls(ctx context.Context, p *Progress) error {
 	for i := range p.Items {
 		it := &p.Items[i]
 		it.mark = marks[it.SessionID]
-		it.Stalled = it.mark.stalled && !s.working[it.SessionID]
+		if it.mark.stalled && !s.working[it.SessionID] {
+			it.Stalled, it.StalledSince, it.RestartedAt = true, it.mark.since, it.mark.restarted
+		}
 	}
 	return nil
 }

@@ -23,19 +23,27 @@ type stallMark struct {
 	stalled bool
 	// card is the start of the call the owner was asked about, zero for none.
 	card time.Time
+	// since is when the agent of a parked stall stopped, restarted when its
+	// session was started in place of another one; zero = not known, or never.
+	since, restarted time.Time
 }
 
 // longCall is whether the owner was asked about the call a shows.
 func (m stallMark) longCall(a Activity) bool { return !a.Since.IsZero() && m.card.Equal(a.Since) }
 
 // stallMarks reads the marks of sessions in one query; a session the stall
-// watch wrote nothing of is left out.
+// watch wrote nothing of is left out. Only the daemon writes or clears a parked
+// row (the stall watch, its restarts, a hand-over or Take back, the session's
+// deletion); this read shares the progress's transaction, so it sees the row
+// as it was before such a write or after it, never half of one.
 func stallMarks(ctx context.Context, tx *sql.Tx, sessions []int64) (map[int64]stallMark, error) {
 	ids, err := json.Marshal(sessions)
 	if err != nil {
 		return nil, fmt.Errorf("reading the stalls: %w", err)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT s.value, w.parked_at IS NOT NULL, COALESCE(c.call_started_at, '')
+	rows, err := tx.QueryContext(ctx, `SELECT s.value, w.parked_at IS NOT NULL, COALESCE(c.call_started_at, ''), COALESCE(w.stopped_at, ''),
+			COALESCE((SELECT MAX(r.started_at) FROM watchman_starts r
+				WHERE w.session_id IS NOT NULL AND r.session_id = s.value AND r.cause = 'restart' AND r.failed = 0), '')
 		FROM json_each(?) s
 		LEFT JOIN watchman_stalls w ON w.session_id = s.value AND w.parked_at IS NOT NULL
 		LEFT JOIN watchman_long_calls c ON c.session_id = s.value AND c.card_at IS NOT NULL
@@ -48,10 +56,11 @@ func stallMarks(ctx context.Context, tx *sql.Tx, sessions []int64) (map[int64]st
 	for rows.Next() {
 		var id int64
 		var m stallMark
-		var card string
-		if err := rows.Scan(&id, &m.stalled, &card); err != nil {
+		var card, stopped, restarted string
+		if err := rows.Scan(&id, &m.stalled, &card, &stopped, &restarted); err != nil {
 			return nil, fmt.Errorf("reading the stalls: %w", err)
 		}
+		m.since, m.restarted = parseStamp(stopped), parseStamp(restarted)
 		if card != "" {
 			if m.card, err = time.Parse(time.RFC3339Nano, card); err != nil {
 				return nil, fmt.Errorf("the long call of session %d: %w", id, err)

@@ -7,7 +7,8 @@ import (
 	"watchtower/internal/db"
 )
 
-// failedLineShown is how long a line that did not go in stays on its task.
+// failedLineShown is how long a line that did not go in stays on its task or its
+// goal.
 const failedLineShown = 24 * time.Hour
 
 // LineState is a line Watchman sent to an agent that did not arrive.
@@ -38,8 +39,8 @@ const linesSQL = subtree + `SELECT t.target_id, m.id, m.to_session_id, m.state,
 			AND l.goal_target_id = ?1 AND l.state = 'delivered' AND l.reason = '')))
 	ORDER BY m.id`
 
-// lines puts on each task the line to one of its sessions that waits longest,
-// else the newest that failed.
+// lines puts on each task, and on the progress for the target itself, the line
+// to one of its sessions that waits longest, else the newest that failed.
 func (s snapshot) lines(ctx context.Context, p *Progress) error {
 	rows, err := s.tx.QueryContext(ctx, linesSQL, s.root, s.workbench, s.now.Add(-failedLineShown).Unix())
 	if err != nil {
@@ -62,5 +63,6 @@ func (s snapshot) lines(ctx context.Context, p *Progress) error {
 	for i := range p.Items {
 		p.Items[i].Line = byTask[p.Items[i].TargetID]
 	}
+	p.RootLine = byTask[s.root]
 	return rows.Err()
 }

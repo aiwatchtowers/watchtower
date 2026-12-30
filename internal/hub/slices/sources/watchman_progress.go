@@ -51,6 +51,9 @@ type watchmanProgress struct {
 	// Elsewhere are the groups of tasks the goal's sessions work on under
 	// another target; none of the counts has them.
 	Elsewhere []watchmanElsewhere `json:"elsewhere"`
+	// RootLine is a line to the goal's own agent that did not arrive; absent =
+	// none.
+	RootLine *watchmanLine `json:"root_line,omitempty"`
 }
 
 // watchmanCriterionProgress is watchmangoal.CriterionProgress.
@@ -97,6 +100,10 @@ type watchmanTask struct {
 	Changes watchmanChanges `json:"changes"`
 	// Line is a line to the task's agent that did not arrive; absent = none.
 	Line *watchmanLine `json:"line,omitempty"`
+	// StalledSince is when a stalled task's agent stopped, RestartedAt when its
+	// session replaced a stalled one; absent = not stalled, or not known.
+	StalledSince *wire.Time `json:"stalled_since,omitempty"`
+	RestartedAt  *wire.Time `json:"restarted_at,omitempty"`
 }
 
 // watchmanLine is watchmangoal.LineState.
@@ -243,12 +250,27 @@ func (r watchmanSessionPayload) progressKey() watchmangoal.ProgressKey {
 	return key
 }
 
+// phoneTime is t, nil for the zero time.
+func phoneTime(t time.Time) *wire.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &wire.Time{Time: t}
+}
+
+func phoneLine(l *watchmangoal.LineState) *watchmanLine {
+	if l == nil {
+		return nil
+	}
+	return &watchmanLine{MessageID: l.MessageID, SessionID: l.SessionID, State: l.State, Reason: l.Reason, QueuedAt: wire.Time{Time: l.QueuedAt}}
+}
+
 func phoneProgress(p watchmangoal.Progress, now time.Time) *watchmanProgress {
 	out := &watchmanProgress{TargetID: p.TargetID, Met: p.Met, Total: p.Total, Merged: p.Merged, Tasks: p.Tasks, Running: p.Running,
 		RoundsToday: p.RoundsToday, Decisions: p.Decisions, Corrections: p.Corrections,
 		Items: []watchmanTask{}, Timeline: make([]watchmanEvent, 0, len(p.Timeline)),
 		Criteria: make([]watchmanCriterionProgress, 0, len(p.Criteria)), HeldByRewrite: p.HeldByRewrite,
-		Elsewhere: make([]watchmanElsewhere, 0, len(p.Elsewhere))}
+		Elsewhere: make([]watchmanElsewhere, 0, len(p.Elsewhere)), RootLine: phoneLine(p.RootLine)}
 	for _, c := range p.Criteria {
 		out.Criteria = append(out.Criteria, watchmanCriterionProgress{ID: c.ID, Tasks: c.Tasks, Merged: c.Merged,
 			WaitsFor: append([]int64{}, c.WaitsFor...), Uncheckable: c.Uncheckable, JudgedAfterMerge: c.JudgedAfterMerge})
@@ -275,15 +297,11 @@ func phoneProgress(p watchmangoal.Progress, now time.Time) *watchmanProgress {
 		if it.SnoozedUntil != nil {
 			t.SnoozedUntil = &wire.Time{Time: *it.SnoozedUntil}
 		}
-		if !it.NowSince.IsZero() {
-			t.NowSince = &wire.Time{Time: it.NowSince}
-		}
+		t.NowSince, t.StalledSince, t.RestartedAt = phoneTime(it.NowSince), phoneTime(it.StalledSince), phoneTime(it.RestartedAt)
 		if it.SinceChange > 0 {
 			t.ChangedAt = &wire.Time{Time: now.Add(-it.SinceChange)}
 		}
-		if l := it.Line; l != nil {
-			t.Line = &watchmanLine{MessageID: l.MessageID, SessionID: l.SessionID, State: l.State, Reason: l.Reason, QueuedAt: wire.Time{Time: l.QueuedAt}}
-		}
+		t.Line = phoneLine(it.Line)
 		for _, r := range it.Rounds[max(0, len(it.Rounds)-watchmanRoundsMax):] {
 			round := watchmanRound{Start: wire.Time{Time: r.Start}, SentBack: r.SentBack}
 			if !r.End.IsZero() {

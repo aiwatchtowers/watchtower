@@ -45,7 +45,7 @@ final class WatchmanPanelRowTests: XCTestCase {
         }
     }
 
-    /// What is over the rows fits too: both bars with the legend of every stage, and a long error in the tasks' place.
+    /// What is over the rows fits too: the task bar with the legend of every stage, and a long error in the tasks' place.
     func testProgressBarsFitTheNarrowPanel() throws {
         func height(_ plan: WatchmanPanelPlan?, error: String? = nil) -> CGFloat {
             let criteria = (1...20).map { WatchmanGoalPanel.Criterion(id: Int64($0), text: long, verdict: .met) }
@@ -58,6 +58,11 @@ final class WatchmanPanelRowTests: XCTestCase {
         XCTAssertEqual(plan.counts.filter { $0.value > 0 }.count, 5, "every stage a task can have today")
         XCTAssertGreaterThan(height(plan), height(nil), "the task bar and the legend are drawn")
         XCTAssertGreaterThan(height(nil, error: long), height(nil), "a long error wraps")
+        let line = try JSONDecoder().decode(WatchmanProgress.Line.self, from: Data(
+            #"{"message_id":1,"session_id":42,"state":"failed","reason":"not_running"}"#.utf8
+        ))
+        XCTAssertGreaterThan(height(WatchmanPanelPlan(tasks: [], rootLine: line)), height(WatchmanPanelPlan(tasks: [])),
+                             "what the goal's own session waits for is drawn, with no tasks too")
     }
 
     /// Unfolded lists fold when the panel shows another goal, with no press there, and stay folded on the way back.
