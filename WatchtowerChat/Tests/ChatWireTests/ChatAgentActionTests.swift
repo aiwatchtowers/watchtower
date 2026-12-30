@@ -227,6 +227,24 @@ final class ChatAgentActionTests: XCTestCase {
         XCTAssertEqual(ActionSummaryLines.summaryLines(for: first), ["Instruction for session #4:", "run the billing tests"])
     }
 
+    /// A done `watchman_criterion_tasks` row shows the task list it replaced, as the phone's text and from the Mac's
+    /// stored ids; an empty list before, no line.
+    func testDoneCriterionTasksShowTheListTheyReplaced() {
+        let args = #"{"criterion":1,"revision":2,"target_ids":[7],"reason":"it delivers it"}"#
+        func action(_ previous: String) -> ChatAgentAction {
+            ChatAgentAction(id: 5, tool: "watchman_criterion_tasks", argsJSON: args, status: "applied",
+                            resultJSON: #"{"criterion":1,"target_ids":[7],"previous":\#(previous)}"#)
+        }
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: action("[4,5]")).last, "Was: #4, #5")
+        XCTAssertFalse(ActionSummaryLines.summaryLines(for: action("[]")).contains { $0.hasPrefix("Was:") })
+
+        let phone = ChatAgentAction(payload: ChatApprovalPayload(
+            id: 5, tool: "watchman_criterion_tasks", title: "", argsDisplay: args, argsSHA256: "abc",
+            status: "applied", result: ["previous": "#4, #5"], argsComplete: true
+        ))
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: phone).last, "Was: #4, #5")
+    }
+
     /// Args over the args_display limit reach the phone clipped; the "Was:" line comes from the result, which is whole,
     /// so it still shows under the "too long" preview.
     func testClippedArgsKeepWhatAWatchmanWriteReplaced() {

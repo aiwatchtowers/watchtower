@@ -56,8 +56,10 @@ public enum ActionSummaryLines {
         "close_session", "stop_session", "restart_session", "start_project_session", "message_session", "answer_ask"
     ]
 
-    /// The Watchman chat's writes whose result carries `previous`.
-    private static let watchmanWrites: Set<String> = ["watchman_goal_set", "watchman_instruction_set"]
+    /// The Watchman chat's writes whose result carries `previous` (Go `chatengine.previousTools`).
+    private static let watchmanWrites: Set<String> = [
+        "watchman_goal_set", "watchman_instruction_set", "watchman_criterion_tasks"
+    ]
 
     private static func argLines(for action: ChatAgentAction) -> [String] {
         // Clipped args cannot be read: the tool's "too long" line, or the clipped text itself.
@@ -242,7 +244,7 @@ public enum ActionSummaryLines {
     }
 
     /// A Watchman write's `previous` as one line: the relay's text as is (Go's `chatengine.previousText` rendered
-    /// it), or the Mac's stored object, a goal with its criteria, rendered the same way.
+    /// it), or the Mac's stored value, a goal with its criteria or a list of tasks, rendered the same way.
     static func previousText(_ value: Any?) -> String? {
         switch value {
         case let text as String:
@@ -252,6 +254,8 @@ public enum ActionSummaryLines {
             let criteria = (goal["criteria"] as? [Any])?.compactMap { ChatAgentAction.stringValue($0) } ?? []
             if criteria.isEmpty { return text }
             return text + " — done when: " + criteria.joined(separator: "; ")
+        case let tasks as [Any]:
+            return tasks.compactMap { ChatAgentAction.stringValue($0) }.map { "#\($0)" }.joined(separator: ", ")
         default:
             return nil
         }

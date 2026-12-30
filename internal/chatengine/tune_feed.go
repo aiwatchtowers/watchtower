@@ -31,9 +31,8 @@ type TuneProposal struct {
 	// removed"), which the phone's strip shows under a row the Inbox does
 	// not hold; omitted for any other row.
 	Line string `json:"line,omitempty"`
-	// Previous is what an applied goal chat watchman_goal_set or
-	// watchman_instruction_set replaced, as the Mac card's "Was:" row shows
-	// it (clipped to maxResultValueBytes, a cut one ending "…"); omitted for
+	// Previous is what an applied goal chat write (previousTools) replaced,
+	// as the Mac card's "Was:" row shows it (clipped to maxResultValueBytes, a cut one ending "…"); omitted for
 	// any other row and when nothing was replaced.
 	Previous string `json:"previous,omitempty"`
 	// StateText is what became of the line an applied watchman_agent_line
