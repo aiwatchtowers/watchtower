@@ -1026,16 +1026,49 @@ final class Bed {
         return record.recordName
     }
 
-    /// The marker of a switch to `target` in `epoch`, in the CloudKit data zone.
-    func writeMarker(target: TransportKind, epoch: UInt32) async throws {
-        let body: [String: Any] = [
+    /// The marker of a switch to `target` in `epoch` (nil: a marker that names none), in the data zone of `route`,
+    /// sealed in `sealedIn` and signed by `signer`; the sealed record.
+    @discardableResult
+    func writeMarker(
+        target: TransportKind,
+        epoch: UInt32?,
+        on route: TransportKind = .cloudKit,
+        sealedIn: UInt32 = 1,
+        signer: Curve25519.Signing.PrivateKey = TestE2E.hubSigningKey
+    ) async throws -> CloudRecord {
+        var body: [String: Any] = [
             "id": UUID().uuidString, "kind": "transport_switched", "hub_id": hubID, "target": target.rawValue,
-            "epoch": epoch, "by": TestE2E.deviceID.uuidString, "at": Self.switchedAt.timeIntervalSince1970
+            "by": TestE2E.deviceID.uuidString, "at": Self.switchedAt.timeIntervalSince1970
         ]
+        body["epoch"] = epoch
         let plain = CloudRecord(
             recordName: TransportMarker.recordName, zone: .data, kind: TransportMarker.kind, modifiedAt: Date(),
             payload: try JSONSerialization.data(withJSONObject: body))
-        try await cloud.inner.save([try TestE2E.sealedDataRecord(plain, seq: TestPhone.nextSeqBlock())])
+        let sealed = try TestE2E.sealedDataRecord(plain, epoch: sealedIn, seq: TestPhone.nextSeqBlock(), signer: signer)
+        switch route {
+        case .cloudKit: try await cloud.inner.save([sealed])
+        case .relay: try await macSaveSealed(sealed, zone: "data/\(mac.deviceID)")
+        }
+        return sealed
+    }
+
+    /// This phone's keybox of `epoch` in the Mac's relay data zone, with its keys, sealed to the phone's `offer` as a
+    /// rotation on the relay leaves it (relay client Phase 5): `dev_kx` does not open it.
+    func publishRelayKeybox(epoch: UInt32, sealedTo offer: Data) async throws {
+        let grant = DeviceGrant(
+            deviceID: TestE2E.deviceID.uuidString, hubID: hubID, name: "Colleague A's iPhone", scope: .private,
+            linked: true, typingAllowed: true, startSessionsAllowed: true, orderedActions: 1)
+        let name = Keybox.recordName(deviceID: TestE2E.deviceID.uuidString)
+        let plain = try TestPhone.grantRecord(grant, keys: TestPhone.keyboxKeys(epoch: epoch), modifiedAt: Date())
+        let envelope = try SealedBox.seal(
+            InnerFrame(kind: plain.kind, id: plain.recordName, payload: plain.payload), envelopeClass: .keybox,
+            to: try Curve25519.KeyAgreement.PublicKey(rawRepresentation: offer),
+            info: SealedBox.keyboxInfo(hubID: TestE2E.hubID, deviceID: TestE2E.deviceID),
+            hubID: TestE2E.hubID, senderID: TestE2E.hubID, epoch: epoch, seq: TestPhone.nextSeqBlock(),
+            context: EnvelopeContext(zone: .data, wireName: name), signer: TestE2E.hubSigningKey)
+        let sealed = CloudRecord(
+            recordName: name, zone: .data, kind: WireKind.envelope, modifiedAt: Date(), payload: envelope)
+        try await macSaveSealed(sealed, zone: "data/\(mac.deviceID)")
     }
 
     /// `control` sealed as the Go hub does, in `epoch` (the test hub's static keys exist for any epoch).
