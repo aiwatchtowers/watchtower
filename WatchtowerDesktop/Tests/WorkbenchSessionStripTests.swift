@@ -706,14 +706,14 @@ final class WorkbenchSessionStripTests: XCTestCase {
 
     private static let since = Date(timeIntervalSince1970: 1_796_000_000)
 
-    /// A center that has `id`, six hours in; with a goal, 2/5 of it met.
+    /// A center that has `id`, six hours in; with a goal, 2 of its 5 tasks merged.
     /// The view model holds it weakly: keep it.
     private func watchman(
         _ vm: WorkbenchesViewModel, has id: Int64?, goal: Bool = true, ownRow: Bool = true, targets: [Int64] = []
     ) -> WatchmanCenter {
         let arming: WatchmanArmedState.Arming = targets.isEmpty ? .direct(since: Self.since) : .viaTarget(since: Self.since)
         let state = WatchmanArmedState(arming: arming, ownRow: ownRow, targets: targets,
-                                       goal: goal ? .init(met: 2, total: 5) : nil)
+                                       goal: goal ? .init(met: 1, total: 3, merged: 2, tasks: 5) : nil)
         let center = WatchmanCenter(runner: FakeCLIRunner(), clock: { Self.since.addingTimeInterval(6 * 3600) },
                                     armings: id.map { [$0: state] } ?? [:])
         vm.watchman = center
@@ -736,7 +736,7 @@ final class WorkbenchSessionStripTests: XCTestCase {
         let sut = strip(vm, s.project, .sessionWatchman(id))
         XCTAssertEqual(try toggleTitles(sut), ["Report"], "no Terminal/Workchat button (nothing to review here)")
         let menu = try sut.inspect().find(WatchmanArmControl.self).find(ViewType.Menu.self)
-        XCTAssertNoThrow(try menu.labelView().find(text: "Watchman · 2/5 · 6 h"))
+        XCTAssertNoThrow(try menu.labelView().find(text: "Watchman · 2/5 tasks · 6 h"))
         let items = try menu.findAll(ViewType.Button.self).map { try $0.labelView().text().string() }
         XCTAssertEqual(items, ["Goal and criteria…", "Instruction…", "Journal", "Take back"])
         center.readGoalSnapshot = { scope, _ in

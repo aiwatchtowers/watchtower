@@ -100,7 +100,7 @@ struct WatchmanChatView: View {
     }
 }
 
-/// The marks of the Watchman screens: ✓ met or merged, ✗ not met or sent back, ● running, ○ open or waiting.
+/// The marks of the Watchman screens: ✓ met or merged, ✗ not met or sent back, ● coding, ◐ in review, ○ open or waiting.
 enum WatchmanMark {
     static func tone(_ verdict: WatchmanSession.Verdict) -> PhoneTone {
         switch verdict {
@@ -122,6 +122,6 @@ enum WatchmanMark {
         if item.stage == .merged { return ("checkmark.circle.fill", .green) }
         if item.blocked || item.sessionID == 0 { return ("circle", .gray) }
         if item.rounds.last?.sentBack == true { return ("xmark.circle.fill", .red) }
-        return ("circle.fill", .blue)
+        return item.stage == .review ? ("circle.lefthalf.filled", .blue) : ("circle.fill", .purple)
     }
 }

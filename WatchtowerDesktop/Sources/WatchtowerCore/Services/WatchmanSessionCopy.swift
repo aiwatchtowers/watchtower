@@ -302,16 +302,21 @@ package enum WatchmanSessionCopy {
         return "\(working) · \(duration(now.timeIntervalSince(since)))"
     }
 
-    /// "2/5 criteria · 4/7 tasks merged · 2 running · 3 rounds today · 9 decisions · 1 correction".
+    /// "7/10 tasks merged · 2 running · 3 rounds today · 4 decisions", with the corrections when there are some.
     package static func counters(_ progress: WatchmanProgress) -> String {
-        [
-            "\(progress.met)/\(progress.total) criteria",
+        var parts = [
             "\(progress.merged)/\(progress.tasks) tasks merged",
             "\(progress.running) running",
             plural(progress.roundsToday, "round") + " today",
-            plural(progress.decisions, "decision"),
-            plural(progress.corrections, "correction")
-        ].joined(separator: " · ")
+            plural(progress.decisions, "decision")
+        ]
+        if progress.corrections > 0 { parts.append(plural(progress.corrections, "correction")) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The line under the counters: "Done when: 1 of 3".
+    package static func doneWhenCount(_ progress: WatchmanProgress) -> String {
+        "Done when: \(progress.met) of \(progress.total)"
     }
 
     /// "6 h 25 m", "12 m", "3 d 4 h": never negative.

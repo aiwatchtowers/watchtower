@@ -1,0 +1,113 @@
+import WatchtowerKit
+import XCTest
+@testable import WatchtowerMobile
+
+/// Each kind of row on the Watchman Progress screen, and its line under the goal.
+@MainActor
+final class WatchmanProgressRowsTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_796_000_000)
+
+    private func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
+
+    private func rows(_ progress: WatchmanProgress, criteria: [WatchmanSession.Criterion] = [], armed: Bool = true) -> WatchmanProgressRows {
+        WatchmanProgressRows(
+            WatchmanSession(
+                sessionID: 12, targetID: 120, armed: armed, since: armed ? ago(600) : nil,
+                goal: .init(targetID: 120, text: "Export recordings", revision: 1, criteria: criteria),
+                merging: .stored(.umbrella), progress: progress),
+            progress: progress, now: now)
+    }
+
+    private func texts(_ row: WatchmanProgressRow?) -> [String?] { [row?.title, row?.meta, row?.note] }
+
+    func testTheLineUnderTheGoalCountsTasks() {
+        XCTAssertEqual(rows(.init(met: 1, total: 3, merged: 7, tasks: 10)).top, .plain("Working · 7 of 10 tasks"))
+        XCTAssertEqual(rows(.init(met: 1, total: 3, merged: 7, tasks: 10), armed: false).top, .plain("7 of 10 tasks"))
+        XCTAssertEqual(rows(.init(met: 0, total: 3, merged: 0, tasks: 0)).top, .plain("No tasks under the goal yet"))
+    }
+
+    /// The tower's flag alone does not hide an unmerged task.
+    func testARewriteHoldsTheGoal() {
+        let rewrite = [WatchmanProgress.Criterion(id: 3, uncheckable: true)]
+        XCTAssertEqual(
+            rows(.init(met: 2, total: 3, merged: 10, tasks: 10, criteria: rewrite, heldByRewrite: true)).top,
+            .held("All tasks merged · 1 criterion needs a rewrite"))
+        XCTAssertEqual(
+            rows(.init(met: 2, total: 3, merged: 9, tasks: 10, criteria: rewrite, heldByRewrite: true)).top,
+            .plain("Working · 9 of 10 tasks"))
+    }
+
+    /// Facts only: it opens nothing and has no second line.
+    func testAGroupElsewhere() {
+        let row = rows(.init(met: 0, total: 3, merged: 0, tasks: 0, elsewhere: [
+            .init(targetID: 88, title: "Export pipeline", openLeaves: 22, clean: true)
+        ])).elsewhere.first
+        XCTAssertEqual(texts(row), ["#88 Export pipeline · 22 tasks", nil, nil])
+        XCTAssertEqual(row?.symbol, WatchmanShield.symbol)
+        XCTAssertNil(row?.route)
+    }
+
+    func testTheTaskRows() {
+        let line = WatchmanProgress.Line(messageID: 1, sessionID: 13, state: "queued", reason: "agent_busy", queuedAt: ago(11))
+        let tasks = rows(.init(met: 0, total: 3, merged: 1, tasks: 7, items: [
+            .init(targetID: 201, title: "Settings", stage: .merged),
+            .init(targetID: 202, title: "Start from the menu", stage: .code, now: "Running tests", sessionID: 12, nowSince: ago(14)),
+            .init(targetID: 203, title: "Table of sent items", stage: .review, now: "Reading", sessionID: 13,
+                  rounds: [.init(start: ago(20))], line: line, nowSince: ago(2)),
+            .init(targetID: 204, title: "Docs", stage: .plan),
+            .init(targetID: 205, title: "Retry", stage: .code, sessionID: 14, stalled: true),
+            .init(targetID: 206, title: "Upload", stage: .code, now: "Running tests", sessionID: 15, nowSince: ago(130), longCall: true),
+            .init(targetID: 207, title: "Guide", stage: .plan, blocked: true)
+        ])).tasks
+        XCTAssertEqual(tasks.map(texts), [
+            ["1 · Settings", "merged", nil],
+            ["2 · Start from the menu", "coding · #12", "Running tests · 14 min"],
+            ["3 · Table of sent items", "in review · #13", "Watchman’s line waits 11 min: the agent is busy"],
+            ["4 · Docs", "planned", nil],
+            // The tower sends no time of a stall: the row stays without its second line.
+            ["5 · Retry", "coding · #14", nil],
+            ["6 · Upload", "coding · #15", "Running tests · 2 h 10 min · Watchman asked you whether to restart"],
+            ["7 · Guide", "waits", nil]
+        ])
+        XCTAssertEqual(tasks.map(\.route), (201...207).map { .item($0) })
+        XCTAssertEqual(tasks[1].tone, .purple)
+        XCTAssertEqual(tasks[2].tone, .blue)
+        XCTAssertNotEqual(tasks[1].symbol, tasks[2].symbol)
+    }
+
+    func testTheCriterionRows() {
+        let progress = WatchmanProgress(met: 1, total: 5, merged: 1, tasks: 2, items: [
+            .init(targetID: 201, title: "Settings", stage: .merged),
+            .init(targetID: 202, title: "Table of sent items", stage: .review, sessionID: 13)
+        ], criteria: [
+            .init(id: 1, tasks: 1, merged: 1, judgedAfterMerge: true),
+            .init(id: 2, tasks: 2, merged: 1, waitsFor: [202]),
+            .init(id: 3, uncheckable: true),
+            .init(id: 4, tasks: 1, merged: 1)
+        ])
+        let rows = rows(progress, criteria: [
+            .init(id: 1, text: "Settings block", verdict: .met), .init(id: 2, text: "Setup guide", verdict: .open),
+            .init(id: 3, text: "Feels fast", verdict: .open), .init(id: 4, text: "One file", verdict: .open),
+            .init(id: 5, text: "Works offline", verdict: .notMet, why: "It needs the network.")
+        ])
+        XCTAssertEqual(rows.doneWhen, "Done when · 1 of 5")
+        XCTAssertEqual(rows.criteria.map(texts), [
+            ["Settings block", "met", nil],
+            ["Setup guide", "1 of 2 tasks", "Waits for 2 · Table of sent items"],
+            ["Feels fast", "rewrite", "No test, review or task can show this. Watchman proposes a wording."],
+            ["One file", "all tasks merged", "Being checked now"],
+            // An older tower has no links for it.
+            ["Works offline", "not met", "It needs the network."]
+        ])
+        XCTAssertEqual(rows.criteria.map(\.tone), [.green, .gray, .orange, .gray, .red])
+        XCTAssertEqual(rows.criteria.map(\.route), (1...5).map { .criterion($0) })
+    }
+
+    /// What VoiceOver reads for a row.
+    func testARowIsSpokenWhole() {
+        let row = rows(.init(met: 0, total: 1, merged: 0, tasks: 1, items: [
+            .init(targetID: 201, title: "Menu", stage: .code, now: "Running tests", sessionID: 12, nowSince: ago(14))
+        ])).tasks.first
+        XCTAssertEqual(row?.spoken, "1 · Menu, coding · #12, Running tests · 14 min")
+    }
+}

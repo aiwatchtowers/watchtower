@@ -141,4 +141,18 @@ final class WatchmanPanelPlanTests: XCTestCase {
         folds.toggle(.merged, goal: 5)
         XCTAssertFalse(folds.isOpen(.merged, goal: 5))
     }
+
+    /// The counters line starts with the tasks; the criteria have a line of their own.
+    func testCountersCountTasks() throws {
+        func progress(corrections: Int) throws -> WatchmanProgress {
+            try JSONDecoder().decode(WatchmanProgress.self, from: Data("""
+                {"target_id":7,"met":1,"total":3,"merged":7,"tasks":10,"running":2,"rounds_today":3,"decisions":4,
+                "corrections":\(corrections),"items":[],"timeline":[]}
+                """.utf8))
+        }
+        let plain = try progress(corrections: 0)
+        XCTAssertEqual(WatchmanSessionCopy.counters(plain), "7/10 tasks merged · 2 running · 3 rounds today · 4 decisions")
+        XCTAssertEqual(WatchmanSessionCopy.doneWhenCount(plain), "Done when: 1 of 3")
+        XCTAssertTrue(WatchmanSessionCopy.counters(try progress(corrections: 1)).hasSuffix(" · 4 decisions · 1 correction"))
+    }
 }

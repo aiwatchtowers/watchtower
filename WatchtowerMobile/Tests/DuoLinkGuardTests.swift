@@ -120,6 +120,7 @@ final class DuoLinkGuardTests: XCTestCase {
         "Features/Workbench/Watchman/WatchmanGoalSheet.swift",
         "Features/Workbench/Watchman/WatchmanLines.swift",
         "Features/Workbench/Watchman/WatchmanPhoneText.swift",
+        "Features/Workbench/Watchman/WatchmanProgressRows.swift",
         "Features/Workbench/Watchman/WatchmanSessionCenter.swift",
         "Features/Workbench/Watchman/WatchmanSessionPanel.swift",
         "Features/Workbench/Watchman/WatchmanStartFields.swift",

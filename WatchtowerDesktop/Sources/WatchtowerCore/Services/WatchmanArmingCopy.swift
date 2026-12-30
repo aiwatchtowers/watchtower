@@ -124,11 +124,14 @@ package enum WatchmanArmingCopy {
         "\(stripPrefix)learning \(percent)%"
     }
 
-    /// The strip's button while Watchman has the session with its goal (spec
-    /// 2026-12-09-watchman-mode §4): "Watchman · 2/5 · 6 h". Without criteria
+    /// The strip's button once the goal is reached.
+    package static let stripReached = stripPrefix + "goal reached"
+
+    /// The strip's button while Watchman has the session with its goal: "Watchman · 7/10 tasks · 10 h". Without tasks
     /// only the time, without a time only the count.
     package static func stripGoal(_ goal: WatchmanArmedState.Progress, since: Date?, now: Date) -> String {
-        let count = goal.total > 0 ? "\(goal.met)/\(goal.total)" : nil
+        guard !goal.isReached else { return stripReached }
+        let count = goal.tasks > 0 ? "\(goal.merged)/\(goal.tasks) tasks" : nil
         let parts = [count, since.map { elapsed(since: $0, now: now) }].compactMap(\.self)
         return stripPrefix + (parts.isEmpty ? "on" : parts.joined(separator: " · "))
     }

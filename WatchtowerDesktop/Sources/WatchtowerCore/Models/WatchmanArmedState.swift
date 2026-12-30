@@ -30,14 +30,21 @@ package struct WatchmanArmedState: Equatable, Sendable {
         }
     }
 
-    /// How many of the goal's criteria are met.
+    /// How far the goal is: its criteria, and its tasks as Go counts them (`WatchmanArmingQueries`).
     package struct Progress: Equatable, Sendable {
         package let met: Int
         package let total: Int
+        package let merged: Int
+        package let tasks: Int
+        /// The tower called the goal reached.
+        package let isReached: Bool
 
-        package init(met: Int, total: Int) {
+        package init(met: Int, total: Int, merged: Int = 0, tasks: Int = 0, isReached: Bool = false) {
             self.met = met
             self.total = total
+            self.merged = merged
+            self.tasks = tasks
+            self.isReached = isReached
         }
     }
 

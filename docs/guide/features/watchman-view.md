@@ -77,8 +77,8 @@ A session handed over with a goal opens a Watchman chat on the phone, and Watchm
 
 ## Using it
 <!-- learn: none -->
-1. Hand a session over with a goal; its strip reads "Watchman · 2/5 · 6 h" and the view opens.
-2. Read the side panel, open a row for its detail, and ask the chat what you do not see.
+1. Hand a session over with a goal; its strip reads "Watchman · 2/5 tasks · 6 h" and the view opens.
+2. Read the side panel, open a row for its detail, and ask the chat for the rest.
 3. Press **OK** or **Correct…** on a decision line, as in the journal.
 
 ## When it's empty or wrong

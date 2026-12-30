@@ -32,6 +32,7 @@ enum WatchmanShotFixtures {
         case stripArmed = "strip-armed"
         case stripUnarmed = "strip-unarmed"
         case stripArmedDouble = "strip-armed-double"
+        case stripReached = "strip-reached"
         case armFirstTime = "arm-first-time"
         case trayMenu = "tray-menu"
         case targetPanelArmed = "target-panel-armed"
@@ -58,7 +59,7 @@ enum WatchmanShotFixtures {
             // Home's narrow column at the 900 pt two-column breakpoint: the line wraps.
             case .homeMerges: NSSize(width: 352, height: 0)
             case .legacyJournal: NSSize(width: 420, height: 240)
-            case .stripArmed, .stripUnarmed, .stripArmedDouble: NSSize(width: 760, height: 0)
+            case .stripArmed, .stripUnarmed, .stripArmedDouble, .stripReached: NSSize(width: 760, height: 0)
             case .armFirstTime: NSSize(width: 460, height: 0)
             case .setupSection, .setupSectionNotLearning,
                  .setupSectionEditing: NSSize(width: 640, height: 0)
@@ -104,7 +105,9 @@ enum WatchmanShotFixtures {
             case .legacyJournal: LegacyJournalShot()
             case .stripArmed: WatchmanArmingShotFixture.strip(armed: true)
             case .stripUnarmed: WatchmanArmingShotFixture.strip(armed: false)
-            case .stripArmedDouble: WatchmanArmingShotFixture.strip(armed: true, goal: .init(met: 2, total: 5))
+            case .stripArmedDouble: WatchmanArmingShotFixture.strip(armed: true, goal: .init(met: 1, total: 3, merged: 7, tasks: 10))
+            case .stripReached:
+                WatchmanArmingShotFixture.strip(armed: true, goal: .init(met: 3, total: 3, merged: 10, tasks: 10, isReached: true))
             case .armFirstTime: ArmSheetShot()
             case .trayMenu: TrayMenuShot()
             case .targetPanelArmed: WatchmanArmingShotFixture.targetPanel(armed: true)

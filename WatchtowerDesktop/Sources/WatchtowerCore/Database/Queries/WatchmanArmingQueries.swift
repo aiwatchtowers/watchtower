@@ -106,20 +106,20 @@ package enum WatchmanArmingQueries {
         let parents = try throughParents(db)
         guard !direct.isEmpty || !covered.isEmpty || !parents.isEmpty else { return [:] }
 
-        let goals = try self.goals(db)
+        var goals = try Goals(db)
         var states: [Int64: WatchmanArmedState] = [:]
         for (id, rows) in parents {
             guard let row = rows.first else { continue }
             states[id] = WatchmanArmedState(
                 arming: .viaSession(since: AutomationDates.parse(row["armed_at"])), through: through(rows),
-                goal: try nearestGoal(db, from: row["target_id"], goals: goals)
+                goal: try nearestGoal(db, from: row["target_id"], goals: &goals)
             )
         }
         for row in direct {
             let id: Int64 = row["id"]
             let target: Int64? = row["target_id"]
             let finished: Bool = row["finished"]
-            let goal = try finished ? nil : nearestGoal(db, from: target, goals: goals)
+            let goal = try finished ? nil : nearestGoal(db, from: target, goals: &goals)
             states[id] = WatchmanArmedState(
                 arming: .direct(since: AutomationDates.parse(row["armed_at"])), ownRow: true,
                 through: through(parents[id] ?? []), goal: goal, isFinished: finished
@@ -130,7 +130,7 @@ package enum WatchmanArmingQueries {
         for (id, rows) in roots {
             guard let row = rows.first else { continue }
             let finished: Bool = row["finished"]
-            let goal = try finished ? nil : nearestGoal(db, from: row["target_id"], goals: goals)
+            let goal = try finished ? nil : nearestGoal(db, from: row["target_id"], goals: &goals)
             states[id] = WatchmanArmedState(
                 arming: .viaTarget(since: AutomationDates.parse(row["armed_at"])), ownRow: states[id]?.ownRow == true,
                 targets: rows.map { row -> Int64 in row["root"] }, goal: goal, isFinished: finished
@@ -182,24 +182,64 @@ package enum WatchmanArmingQueries {
         }
     }
 
-    private static func goals(_ db: Database) throws -> [Int64: WatchmanArmedState.Progress] {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT g.target_id, COUNT(c.id) AS total, COALESCE(SUM(c.verdict = 'met'), 0) AS met
-            FROM watchman_goals g LEFT JOIN watchman_criteria c ON c.target_id = g.target_id
-            GROUP BY g.target_id
-            """)
-        return Dictionary(uniqueKeysWithValues: rows.map { ($0["target_id"], .init(met: $0["met"], total: $0["total"])) })
+    /// The goals by their target. The tasks of one are counted when a session first shows it: this is read every second.
+    private struct Goals {
+        private var progress: [Int64: WatchmanArmedState.Progress]
+        private var counted: Set<Int64> = []
+
+        var isEmpty: Bool { progress.isEmpty }
+
+        init(_ db: Database) throws {
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT g.target_id, g.reached_at IS NOT NULL AS reached,
+                       COUNT(c.id) AS total, COALESCE(SUM(c.verdict = 'met'), 0) AS met
+                FROM watchman_goals g LEFT JOIN watchman_criteria c ON c.target_id = g.target_id
+                GROUP BY g.target_id
+                """)
+            progress = Dictionary(uniqueKeysWithValues: rows.map {
+                ($0["target_id"], .init(met: $0["met"], total: $0["total"], isReached: $0["reached"]))
+            })
+        }
+
+        mutating func goal(_ db: Database, on target: Int64) throws -> WatchmanArmedState.Progress? {
+            guard let goal = progress[target] else { return nil }
+            guard counted.insert(target).inserted else { return goal }
+            let (merged, tasks) = try WatchmanArmingQueries.tasks(db, under: target)
+            let whole = WatchmanArmedState.Progress(
+                met: goal.met, total: goal.total, merged: merged, tasks: tasks, isReached: goal.isReached)
+            progress[target] = whole
+            return whole
+        }
+    }
+
+    /// Go's `watchmangoal` count: the goal's tasks are the leaves under it on its workbench. A dismissed target and all
+    /// under it count for nothing, so a target whose children are all dismissed is a leaf; a merged task is a done one.
+    private static func tasks(_ db: Database, under goal: Int64) throws -> (merged: Int, tasks: Int) {
+        let row = try Row.fetchOne(db, sql: """
+            WITH RECURSIVE sub(id, project_id) AS (
+              SELECT id, project_id FROM targets WHERE id = :goal
+              UNION
+              SELECT t.id, sub.project_id FROM targets t JOIN sub ON t.parent_id = sub.id
+              WHERE +t.project_id = sub.project_id AND t.status <> 'dismissed'
+            )
+            SELECT COUNT(*) AS tasks, COALESCE(SUM(t.status = 'done'), 0) AS merged
+            FROM sub JOIN targets t ON t.id = sub.id
+            WHERE t.id <> :goal AND NOT EXISTS (
+              SELECT 1 FROM targets c
+              WHERE c.parent_id = t.id AND +c.project_id = sub.project_id AND c.status <> 'dismissed')
+            """, arguments: ["goal": goal])
+        return (row?["merged"] ?? 0, row?["tasks"] ?? 0)
     }
 
     /// The goal of `target`, else of its nearest ancestor with one.
     private static func nearestGoal(
-        _ db: Database, from target: Int64?, goals: [Int64: WatchmanArmedState.Progress]
+        _ db: Database, from target: Int64?, goals: inout Goals
     ) throws -> WatchmanArmedState.Progress? {
         guard !goals.isEmpty else { return nil }
         var visited: Set<Int64> = []
         var next = target
         while let id = next, visited.insert(id).inserted {
-            if let goal = goals[id] { return goal }
+            if let goal = try goals.goal(db, on: id) { return goal }
             next = try Int64.fetchOne(db, sql: "SELECT parent_id FROM targets WHERE id = ?", arguments: [id])
         }
         return nil

@@ -8,7 +8,6 @@ struct WatchmanListRow: Equatable, Identifiable {
     let title: String
     /// Empty while the session is armed without a goal.
     let goal: String
-    let criteria: [WatchmanSession.Criterion]
     let tasksMerged: Int
     let tasksTotal: Int
     /// The Mac's words of its state, less the plain "Working" or "Running": "2 asks open" and "not watched" stay.
@@ -19,16 +18,12 @@ struct WatchmanListRow: Equatable, Identifiable {
     let time: String?
     private let toneRow: SessionRowModel
 
-    var criteriaMet: Int { criteria.filter { $0.verdict == .met }.count }
-    var criteriaTotal: Int { criteria.count }
-
     /// `asOf`: the Mac's data's time while it is asleep, so the time stops counting.
     init(_ record: WatchmanSession, session: TerminalSessionState, now: Date, asOf: Date?) {
         let row = SessionRowModel(session, now: now, asOf: asOf)
         id = session.id
         title = session.title
         goal = record.goal?.text ?? ""
-        criteria = record.goal?.criteria ?? []
         tasksMerged = record.progress?.merged ?? 0
         tasksTotal = record.progress?.tasks ?? 0
         state = Self.stateItems(session, row: row)
@@ -59,21 +54,15 @@ struct WatchmanListRow: Equatable, Identifiable {
         return (besidePlainWork(session) == nil ? [] : [WatchmanPhoneText.stateWorking]) + shown
     }
 
-    /// "2 of 5 criteria · 1 of 4 tasks", whichever of them there are.
-    var counts: String {
-        var parts: [String] = []
-        if !criteria.isEmpty { parts.append(WatchmanPhoneText.criteriaOf(met: criteriaMet, total: criteriaTotal)) }
-        if tasksTotal > 0 { parts.append(WatchmanPhoneText.tasksOf(merged: tasksMerged, total: tasksTotal)) }
-        return parts.joined(separator: " · ")
-    }
+    /// "1 of 4 tasks"; empty while the goal has none.
+    var counts: String { tasksTotal > 0 ? WatchmanPhoneText.tasksOf(merged: tasksMerged, total: tasksTotal) : "" }
 
-    /// What VoiceOver reads for the row: everything it draws, the bar's value included.
+    /// What VoiceOver reads for the row: everything it draws, its counts before its state.
     var spoken: String {
         var parts = [title, WatchmanPhoneText.withWatchman]
         if !goal.isEmpty { parts.append(goal) }
-        parts += (state + labels).map(\.text)
-        if !criteria.isEmpty { parts.append(WatchmanPhoneText.criteriaValue(criteria)) }
         if tasksTotal > 0 { parts.append(WatchmanPhoneText.tasksValue(merged: tasksMerged, total: tasksTotal)) }
+        parts += (state + labels).map(\.text)
         if let time { parts.append(time) }
         return parts.joined(separator: ", ")
     }
@@ -121,7 +110,6 @@ private struct WatchmanListRowView: View {
                 if !(row.state + row.labels).isEmpty {
                     WatchmanStateWordsLine(words: WatchmanStateWords(state: row.state, labels: row.labels))
                 }
-                if !row.criteria.isEmpty { WatchmanCriteriaBar(criteria: row.criteria) }
                 if !row.counts.isEmpty || row.time != nil {
                     HStack(spacing: Spacing.regular) {
                         Text(row.counts).lineLimit(1)
