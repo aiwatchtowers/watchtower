@@ -427,7 +427,7 @@ func runInboxGenerate(cmd *cobra.Command, _ []string) error {
 			}
 		}
 		database.Close() // release DB lock for sync subprocess
-		if err := runQuickSync(cmd, logger, onProgress); err != nil {
+		if err := runQuickSync(ctx, cmd, logger, onProgress); err != nil {
 			logger.Printf("inbox: pre-sync failed (continuing with stale data): %v", err)
 		}
 		database, err = db.Open(cfg.DBPath())
@@ -806,7 +806,7 @@ func needsSync(database *db.DB, logger *log.Logger) bool {
 // runQuickSync runs `watchtower sync` as a subprocess to refresh messages.
 // If onProgress is non-nil, --progress-json is added and each stdout line
 // is forwarded to the callback for real-time progress relay.
-func runQuickSync(cmd *cobra.Command, logger *log.Logger, onProgress func(string)) error {
+func runQuickSync(ctx context.Context, cmd *cobra.Command, logger *log.Logger, onProgress func(string)) error {
 	logger.Println("inbox: messages stale, running quick sync...")
 	exe, err := os.Executable()
 	if err != nil {
@@ -822,7 +822,7 @@ func runQuickSync(cmd *cobra.Command, logger *log.Logger, onProgress func(string
 	if onProgress != nil {
 		args = append(args, "--progress-json")
 	}
-	syncProc := exec.CommandContext(cmd.Context(), exe, args...)
+	syncProc := exec.CommandContext(ctx, exe, args...)
 	syncProc.Stderr = cmd.ErrOrStderr()
 
 	if onProgress == nil {
