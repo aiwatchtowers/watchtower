@@ -12,9 +12,10 @@ import (
 // on outside its subtree, as groups Watchman can put under the goal.
 //
 // targets.parent_id has three writers: the owner (app, CLI), a session's agent
-// and Watchman's adoption of a group; each is one row update and the last one
-// wins. A move is judged on these rows inside its own transaction, so a group
-// the owner moved or deleted in between is refused, not moved back.
+// and Watchman's adoption of a group; each is one row update. A move is judged
+// on these rows inside its own transaction and against the parent the group had
+// when the move was asked, so whoever moved or deleted the group in between
+// wins: the move is refused, not made over it.
 
 // MaxWatchmanGroups is how many groups a goal names, the largest first; only
 // those can be moved.
@@ -25,7 +26,7 @@ type GroupMove int
 
 const (
 	GroupMoveNone GroupMove = iota
-	// GroupMoveWaiting: the move is a card the owner has not decided, or runs.
+	// GroupMoveWaiting: a move is a card the owner has not decided, or runs.
 	GroupMoveWaiting
 	// GroupMoveSettled: the owner declined the move, or it was made and the
 	// group was taken out of the goal again. It is not asked twice.
@@ -38,6 +39,7 @@ const (
 // bound to while it is not under the goal.
 type WatchmanGroup struct {
 	ID         int64
+	ParentID   int64 // 0 = top level
 	Title      string
 	OpenLeaves int
 	// Clean: top-level, no other session and no other goal inside, the goal has
@@ -46,7 +48,11 @@ type WatchmanGroup struct {
 	Clean bool
 	// OwnTasks is how many tasks the goal has under it.
 	OwnTasks int
-	Move     GroupMove
+	// Nested: inside another group of the goal, which has its tasks. Such a
+	// group is not named; a card for it filed before may still wait.
+	Nested bool
+	// Move is set by WatchmanGroupMoves alone.
+	Move GroupMove
 }
 
 // Unsettled reports whether new tasks under the goal wait for this group: its
@@ -69,8 +75,8 @@ func (g WatchmanGroup) Unsettled(startTurn bool) bool {
 // watchmanGroupsSQL lists the groups of goal ?1. A bound target with children
 // is its own group, a bound leaf's is its parent, a loose leaf's itself; never
 // higher. A group over the goal is none, and one inside another group of the
-// list is part of that one. A link a comment alone made (no status_at) binds
-// nothing. down.live is false under a dismissed target.
+// list is nested. A link a comment alone made (no status_at) binds nothing.
+// down.live is false under a dismissed target.
 // The unary + keeps SQLite on the parent_id index.
 var watchmanGroupsSQL = goalSessionTreeCTE + `,
 	home(project) AS (SELECT project_id FROM targets WHERE id = ?1),
@@ -103,7 +109,7 @@ var watchmanGroupsSQL = goalSessionTreeCTE + `,
 		SELECT down.gid, t.id, down.live AND t.status <> 'dismissed' FROM down JOIN targets t ON t.parent_id = down.id
 		WHERE +t.project_id = (SELECT project FROM home)
 	)
-	SELECT g.id, g.text,
+	SELECT g.id, COALESCE(g.parent_id, 0), g.text,
 		SUM(down.live AND t.status <> 'done' AND NOT ` + openFamilySQL + `) AS open_leaves,
 		g.parent_id IS NULL
 			AND NOT MAX(EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.target_id = t.id AND ` + foreignSessionSQL + `)
@@ -111,10 +117,10 @@ var watchmanGroupsSQL = goalSessionTreeCTE + `,
 					WHERE l.target_id = t.id AND l.status_at IS NOT NULL AND ` + foreignSessionSQL + `))
 			AND NOT MAX(EXISTS (SELECT 1 FROM watchman_goals w WHERE w.target_id = t.id)
 				OR EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'target' AND a.ref_id = t.id))
-			AND (g.id IN (SELECT id FROM bound) OR SUM(t.id IN (SELECT id FROM bound) AND NOT ` + openFamilySQL + `) >= 2),
-		(SELECT COUNT(*) FROM own JOIN targets t ON t.id = own.id WHERE t.id <> ?1 AND NOT ` + openFamilySQL + `)
+			AND (g.id IN (SELECT id FROM bound) OR SUM(down.live AND t.id IN (SELECT id FROM bound) AND NOT ` + openFamilySQL + `) >= 2),
+		(SELECT COUNT(*) FROM own JOIN targets t ON t.id = own.id WHERE t.id <> ?1 AND NOT ` + openFamilySQL + `),
+		EXISTS (SELECT 1 FROM down o WHERE o.id = g.id AND o.gid <> g.id AND o.live)
 	FROM down JOIN targets t ON t.id = down.id JOIN targets g ON g.id = down.gid
-	WHERE NOT EXISTS (SELECT 1 FROM down o WHERE o.id = g.id AND o.gid <> g.id AND o.live)
 	GROUP BY g.id
 	HAVING open_leaves > 0
 	ORDER BY open_leaves DESC, g.id`
@@ -128,15 +134,35 @@ const (
 	foreignSessionSQL = `ts.kind <> 'shell' AND ts.` + NotDeletingSQL + ` AND ts.id NOT IN (SELECT id FROM tree)`
 )
 
-// WatchmanGroups lists every group of goal's, most open leaves first; the goal
-// names the first MaxWatchmanGroups. It is two reads whatever the board holds.
+// WatchmanGroups lists every group of goal's, most open leaves first, the
+// nested ones too; NamedWatchmanGroups are those a goal names. It is one read
+// whatever the board holds, and leaves Move alone (WatchmanGroupMoves).
 func WatchmanGroups(ctx context.Context, q Querier, goal int64) ([]WatchmanGroup, error) {
 	groups, err := readWatchmanGroups(ctx, q, goal)
 	if err != nil {
 		return nil, fmt.Errorf("reading the tasks of goal %d under other targets: %w", goal, err)
 	}
-	if len(groups) == 0 {
-		return nil, nil
+	return groups, nil
+}
+
+// NamedWatchmanGroups are the first MaxWatchmanGroups of WatchmanGroups' list
+// that are not nested: what a goal shows, and what may be asked to move.
+func NamedWatchmanGroups(groups []WatchmanGroup) []WatchmanGroup {
+	named := make([]WatchmanGroup, 0, MaxWatchmanGroups)
+	for _, g := range groups {
+		if !g.Nested && len(named) < MaxWatchmanGroups {
+			named = append(named, g)
+		}
+	}
+	return named
+}
+
+// WatchmanGroupMoves is WatchmanGroups with Move set. The move history has no
+// index, so only what decides on Move reads it.
+func WatchmanGroupMoves(ctx context.Context, q Querier, goal int64) ([]WatchmanGroup, error) {
+	groups, err := WatchmanGroups(ctx, q, goal)
+	if err != nil || len(groups) == 0 {
+		return nil, err
 	}
 	if err := readGroupMoves(ctx, q, goal, groups); err != nil {
 		return nil, fmt.Errorf("reading the moves of goal %d's groups: %w", goal, err)
@@ -153,7 +179,7 @@ func readWatchmanGroups(ctx context.Context, q Querier, goal int64) ([]WatchmanG
 	var out []WatchmanGroup
 	for rows.Next() {
 		var g WatchmanGroup
-		if err := rows.Scan(&g.ID, &g.Title, &g.OpenLeaves, &g.Clean, &g.OwnTasks); err != nil {
+		if err := rows.Scan(&g.ID, &g.ParentID, &g.Title, &g.OpenLeaves, &g.Clean, &g.OwnTasks, &g.Nested); err != nil {
 			return nil, err //nolint:wrapcheck // WatchmanGroups names the goal
 		}
 		g.Clean = g.Clean && g.OwnTasks == 0
@@ -162,8 +188,10 @@ func readWatchmanGroups(ctx context.Context, q Querier, goal int64) ([]WatchmanG
 	return out, rows.Err() //nolint:wrapcheck // WatchmanGroups names the goal
 }
 
-// readGroupMoves sets Move from the newest update_target call of the goal's
-// chat that moved the group under the goal: the rows are the only record.
+// readGroupMoves sets Move from the update_target calls of the goal's chat that
+// move the group under the goal: the rows are the only record. One that still
+// waits outweighs every other, and the owner's no outlives a later try that
+// failed.
 func readGroupMoves(ctx context.Context, q Querier, goal int64, groups []WatchmanGroup) error {
 	ids := make([]int64, len(groups))
 	at := make(map[int64]int, len(groups))
@@ -177,8 +205,8 @@ func readGroupMoves(ctx context.Context, q Querier, goal int64, groups []Watchma
 	rows, err := q.QueryContext(ctx, `SELECT json_extract(args_json, '$.target_id'), status FROM agent_actions
 		WHERE tool = 'update_target' AND context_type = ? AND context_id = ? AND json_valid(args_json)
 			AND json_extract(args_json, '$.parent_id') = ?
-			AND json_extract(args_json, '$.target_id') IN (SELECT value FROM json_each(?))
-		ORDER BY id`, WatchmanGoalContextType, strconv.FormatInt(goal, 10), goal, string(in))
+			AND json_extract(args_json, '$.target_id') IN (SELECT value FROM json_each(?))`,
+		WatchmanGoalContextType, strconv.FormatInt(goal, 10), goal, string(in))
 	if err != nil {
 		return err //nolint:wrapcheck // WatchmanGroups names the goal
 	}
@@ -189,32 +217,63 @@ func readGroupMoves(ctx context.Context, q Querier, goal int64, groups []Watchma
 		if err := rows.Scan(&id, &status); err != nil {
 			return err //nolint:wrapcheck // WatchmanGroups names the goal
 		}
-		move := GroupMoveWaiting // pending, approved, executing
+		g := &groups[at[id]]
 		switch status {
 		case "rejected", "applied":
-			move = GroupMoveSettled
-		case "failed":
-			if groups[at[id]].Move == GroupMoveSettled {
-				continue // the owner's no outlives a later try
+			if g.Move != GroupMoveWaiting {
+				g.Move = GroupMoveSettled
 			}
-			move = GroupMoveFailed
+		case "failed":
+			if g.Move == GroupMoveNone {
+				g.Move = GroupMoveFailed
+			}
+		default: // pending, approved, executing
+			g.Move = GroupMoveWaiting
 		}
-		groups[at[id]].Move = move
 	}
 	return rows.Err() //nolint:wrapcheck // WatchmanGroups names the goal
 }
 
-// WatchmanGroupHolds is the first of the goal's named groups that new tasks
-// wait for (WatchmanGroup.Unsettled), 0 for none.
+// WatchmanGroupHolds is the first group that new tasks of the goal wait for, 0
+// for none: any group whose card waits, and a named one that is Unsettled.
 func WatchmanGroupHolds(ctx context.Context, q Querier, goal int64, startTurn bool) (int64, error) {
-	groups, err := WatchmanGroups(ctx, q, goal)
+	groups, err := WatchmanGroupMoves(ctx, q, goal)
 	if err != nil {
 		return 0, err
 	}
-	for _, g := range groups[:min(len(groups), MaxWatchmanGroups)] {
+	for _, g := range groups {
+		if g.Move == GroupMoveWaiting {
+			return g.ID, nil
+		}
+	}
+	for _, g := range NamedWatchmanGroups(groups) {
 		if g.Unsettled(startTurn) {
 			return g.ID, nil
 		}
 	}
 	return 0, nil
+}
+
+// PendingWatchmanGroupMoves are the cards that ask the owner to put group under
+// goal and have no answer yet.
+func PendingWatchmanGroupMoves(ctx context.Context, q Querier, goal, group int64) (ids []int64, err error) {
+	rows, err := q.QueryContext(ctx, `SELECT id FROM agent_actions
+		WHERE status = 'pending' AND tool = 'update_target' AND context_type = ? AND context_id = ? AND json_valid(args_json)
+			AND json_extract(args_json, '$.parent_id') = ? AND json_extract(args_json, '$.target_id') = ?
+		ORDER BY id`, WatchmanGoalContextType, strconv.FormatInt(goal, 10), goal, group)
+	if err != nil {
+		return nil, fmt.Errorf("reading the open moves of goal %d's group %d: %w", goal, group, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading the open moves of goal %d's group %d: %w", goal, group, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the open moves of goal %d's group %d: %w", goal, group, err)
+	}
+	return ids, nil
 }

@@ -464,10 +464,22 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 
 // startTurnMovesGroups reports whether a check-in of goal (its context id) is
 // the goal's start turn, which moves a clean group of tasks under the goal with
-// no card (tools.Binding.StartTurn). The start turn is Task 14 of the Watchman
-// manager plan: it supplies database.WatchmanStartPending for this id, an error
-// read as no. Until then every check-in files a card.
-func startTurnMovesGroups(_ *db.DB, _ string) bool { return false }
+// no card (tools.Binding.StartTurn). Unlike startTurnWrites it stays yes once
+// the goal was rewritten. An unreadable answer is no: the move then files a
+// card.
+func startTurnMovesGroups(database *db.DB, goal string) bool {
+	id, err := strconv.ParseInt(goal, 10, 64)
+	if err != nil {
+		return false
+	}
+	pending, err := database.WatchmanStartPending(context.Background(), id)
+	if err != nil {
+		fmt.Fprintf(mcpStderr, "watchtower: goal %d: whether this is its start turn is not known (%s); a group of tasks moves with a card\n",
+			id, diagnostics.ErrorClass(err.Error()))
+		return false
+	}
+	return pending
+}
 
 // startTurnWrites reports whether a check-in of goal (its context id) may
 // write the goal at once: it is the start turn and none wrote it before. An

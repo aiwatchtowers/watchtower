@@ -20,14 +20,16 @@ import (
 // StartTurnRules is the start turn's extra prompt block, after the check-in's
 // tool rules (ComposeCheckin).
 const StartTurnRules = startTurnIntro + "Do this once, in this order:\n" +
-	"1. Compare the tasks under the goal with plan and with session_reply. Create the missing ones with create_targets, " +
+	"1. First bring the groups in tasks_elsewhere under the goal with update_target: in this turn a clean one moves at once, " +
+	"any other files a card for the owner, and while a card waits you create no tasks. " +
+	"Then compare the tasks under the goal with plan and with session_reply. Create the missing ones with create_targets, " +
 	"in one call; do not copy a task that is on the board already.\n" +
 	"2. When what done means there differs from the goal or its criteria, write the new goal and the whole list of criteria with " +
 	goalSetName + ". In this turn, and only here, it acts at once, one time, in place of the card the rules above name; " +
 	"when its result says it filed a card, the card waits for the owner. Each criterion must be something a commit, a test, " +
 	"a file, a review or a task can show. Keep what the owner asked for: the session's words may make it exact, never smaller. " +
 	"A goal that already says it stays as it is.\n" +
-	"3. In the reply say what changed: the old and the new goal, the criteria added, reworded and dropped, and the tasks you created. " +
+	"3. In the reply say what changed: the old and the new goal, the criteria added, reworded and dropped, the groups moved or asked for, and the tasks you created. " +
 	"This part may take more than 8 lines. The owner restores the old goal by asking for it in this chat. " +
 	"When you changed nothing, say so in one line."
 

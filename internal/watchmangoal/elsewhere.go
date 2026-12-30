@@ -27,7 +27,7 @@ func Elsewhere(ctx context.Context, q db.Querier, goalTargetID int64) ([]Elsewhe
 		return nil, err //nolint:wrapcheck // names the goal
 	}
 	out := make([]ElsewhereTarget, 0, db.MaxWatchmanGroups)
-	for _, g := range groups[:min(len(groups), db.MaxWatchmanGroups)] {
+	for _, g := range db.NamedWatchmanGroups(groups) {
 		out = append(out, ElsewhereTarget{TargetID: g.ID, Title: g.Title, OpenLeaves: g.OpenLeaves, Clean: g.Clean})
 	}
 	return out, nil

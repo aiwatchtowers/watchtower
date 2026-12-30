@@ -179,6 +179,13 @@ func TestProgress_ElsewhereNotCleanOnOneBoundLeafOrANonEmptyGoal(t *testing.T) {
 	bind(t, d, s, group)
 	assert.True(t, named(t, d, goal)[0].Clean, "the group itself is enough")
 
+	exec(t, d, `DELETE FROM terminal_session_targets WHERE target_id = ?`, group)
+	bind(t, d, s, tasks[1])
+	assert.True(t, named(t, d, goal)[0].Clean, "two of its tasks")
+	exec(t, d, `UPDATE targets SET status = 'dismissed' WHERE id IN (?, ?)`, tasks[0], tasks[1])
+	assert.False(t, named(t, d, goal)[0].Clean, "work on dismissed tasks binds no group")
+	bind(t, d, s, group)
+
 	own := newTarget(t, d, wb, goal)
 	assert.False(t, named(t, d, goal)[0].Clean, "the goal has a task")
 	exec(t, d, `UPDATE targets SET status = 'done' WHERE id = ?`, own)
@@ -201,6 +208,7 @@ func TestElsewhere_UnsettledFollowsTheMovesRow(t *testing.T) {
 		{[]string{"failed"}, true, false},
 		{[]string{"rejected", "failed"}, false, false},
 		{[]string{"failed", "pending"}, true, true},
+		{[]string{"pending", "failed"}, true, true}, // the owner's own try failed, the card still asks
 	} {
 		t.Run(fmt.Sprint(c.rows), func(t *testing.T) {
 			d, wb, goal, _, group, tasks := elsewhereFx(t)
@@ -216,6 +224,32 @@ func TestElsewhere_UnsettledFollowsTheMovesRow(t *testing.T) {
 			assert.Equal(t, []int64{group}, targetIDs(named(t, d, goal)), "named whatever the owner answered")
 		})
 	}
+}
+
+// The move's card holds the new tasks also when its group is not among the
+// named any more; a group with no card holds them only when it is named.
+func TestElsewhere_ACardHoldsOutsideTheNamed(t *testing.T) {
+	d, wb, goal, s, group, _ := elsewhereFx(t)
+	newTarget(t, d, wb, goal) // no group is clean
+	outer := newTarget(t, d, wb, 0)
+	exec(t, d, `UPDATE targets SET parent_id = ? WHERE id = ?`, outer, group)
+	moveRow(t, d, goal, group, "pending")
+	bind(t, d, s, outer)
+	require.Equal(t, []int64{outer}, targetIDs(named(t, d, goal)))
+	assert.Equal(t, group, holds(t, d, goal), "inside another group")
+
+	exec(t, d, `DELETE FROM terminal_session_targets WHERE target_id = ?`, outer)
+	for range 3 {
+		large := newTarget(t, d, wb, 0)
+		for range 5 {
+			newTarget(t, d, wb, large)
+		}
+		bind(t, d, s, large)
+	}
+	require.NotContains(t, targetIDs(named(t, d, goal)), group)
+	assert.Equal(t, group, holds(t, d, goal), "the fourth")
+	exec(t, d, `UPDATE agent_actions SET status = 'rejected'`)
+	assert.Zero(t, holds(t, d, goal))
 }
 
 func TestElsewhere_StatementCountDoesNotGrow(t *testing.T) {
@@ -244,9 +278,9 @@ func TestElsewhere_StatementCountDoesNotGrow(t *testing.T) {
 		return n.Load()
 	}
 	add(3)
-	few := read()
+	assert.EqualValues(t, 1, read(), "the names need no move history")
 	add(297)
-	assert.Equal(t, few, read())
+	assert.EqualValues(t, 1, read())
 }
 
 // Every turn's data block names the groups; the digest takes their ids alone:

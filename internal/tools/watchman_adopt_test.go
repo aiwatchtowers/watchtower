@@ -141,7 +141,7 @@ func TestWatchmanBoard_AdoptsACleanGroup(t *testing.T) {
 		fx := newAdoptFx(t)
 		id, reason := fx.card(t, fx.checkin(), fx.group)
 		assert.Equal(t, fmt.Sprintf(`Move group #%d "Export pipeline" with 3 open tasks under goal #%d. the check-in found it`, fx.group, fx.goal), reason)
-		fx.refused(t, fx.ownerTurn(), "update_target", fx.move(fx.group), "already waits for the owner")
+		fx.refused(t, fx.checkin(), "update_target", fx.move(fx.group), "already waits for the owner")
 		row := fx.approve(t, id)
 		assert.Equal(t, "applied", row.Status, row.Error)
 		assert.Equal(t, fx.goal, fx.parent(t, fx.group))
@@ -163,7 +163,7 @@ func TestWatchmanBoard_AdoptsACleanGroup(t *testing.T) {
 			change(t, fx)
 			id, _ := fx.card(t, fx.startTurn(), fx.group)
 			fx.decline(t, id)
-			fx.refused(t, fx.ownerTurn(), "update_target", fx.move(fx.group), "the owner keeps group")
+			fx.refused(t, fx.ownerTurn(), "update_target", fx.move(fx.group), "The owner can move it on the board")
 			fx.refused(t, fx.checkin(), "update_target", fx.move(fx.group), "the owner keeps group")
 		})
 	}
@@ -245,7 +245,7 @@ func TestWatchmanBoard_AdoptionRace(t *testing.T) {
 	}{
 		"moved": {func(t *testing.T, fx *adoptFx) {
 			fx.exec(t, `UPDATE targets SET parent_id = ? WHERE id = ?`, fx.aTarget, fx.group)
-		}, "changed during this call"},
+		}, "was moved on the board"},
 		"another session came": {func(t *testing.T, fx *adoptFx) { fx.agentSession(t, "foreign", fx.leaves[0]) }, "changed during this call"},
 		"no longer the goal's": {func(t *testing.T, fx *adoptFx) {
 			fx.exec(t, `DELETE FROM terminal_session_targets WHERE session_id = ?`, fx.session)
@@ -253,7 +253,7 @@ func TestWatchmanBoard_AdoptionRace(t *testing.T) {
 		"deleted": {func(t *testing.T, fx *adoptFx) {
 			fx.exec(t, `DELETE FROM targets WHERE parent_id = ?`, fx.group)
 			fx.exec(t, `DELETE FROM targets WHERE id = ?`, fx.group)
-		}, ""},
+		}, "is no longer on the board"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fx := newAdoptFx(t)
@@ -264,11 +264,10 @@ func TestWatchmanBoard_AdoptionRace(t *testing.T) {
 			})
 			require.NotEmpty(t, board, "the change ran")
 			assert.Equal(t, board, fx.board(t), "the owner's change stands")
-			if err == nil {
-				require.Equal(t, "failed", rc.Status)
-				assert.Contains(t, rc.Error, tc.msg)
-				fx.closed(t, rc)
-			}
+			require.NoError(t, err, "the row exists by then, so its result carries the refusal")
+			require.Equal(t, "failed", rc.Status)
+			assert.Contains(t, rc.Error, tc.msg)
+			fx.closed(t, rc)
 		})
 	}
 
@@ -373,6 +372,19 @@ func TestWatchmanBoard_AdoptionReadFails(t *testing.T) {
 	assert.ErrorIs(t, checkAdoptsNow(ctx, fx.d, b, move), context.Canceled)
 	raw, err := json.Marshal(move)
 	require.NoError(t, err)
+	filed := int64(0)
+	move.filedParent = &filed
+	assert.ErrorIs(t, groupStands(ctx, fx.d, b, move), context.Canceled)
+	b.TurnRunning, filed = nil, fx.aTarget
+	_, err = adoptionMayClose(ctx, fx.d, b, move)
+	assert.ErrorIs(t, err, context.Canceled)
+	_, err = closedByAdoption(ctx, fx.d, b, &db.WatchmanGroup{ID: fx.group, ParentID: fx.aTarget})
+	assert.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, fx.d.WithTx(func(tx *sql.Tx) error {
+		_, err := settleAdoptionCards(ctx, fx.d, tx, b, move)
+		assert.ErrorIs(t, err, context.Canceled)
+		return nil
+	}))
 	_, err = normalizeAdoption(ctx, fx.d, raw, b)
 	assert.ErrorIs(t, err, context.Canceled)
 	_, err = adoptionAsks(ctx, fx.d, raw, b)

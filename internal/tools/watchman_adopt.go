@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"watchtower/internal/db"
@@ -16,10 +18,33 @@ import (
 // parent_id (spec 2026-12-29-watchman-manager-design §5.1, D26). It acts when
 // the group is Clean and the turn may (mayAdoptNow); else the call is a card.
 // The owner's Approve runs with no turn, so what it may move is only checked
-// to be a group of the goal still.
+// to be a group of the goal still, at the place it had when the card was filed.
+//
+// Who writes the same rows, and who wins:
+//   - the owner's move of the group on the board, at any time after the card
+//     was filed: it wins, the approved move is refused for good (groupStands);
+//   - the owner's yes to the card, and his own turn that moves the group: the
+//     first commit wins. The turn closes a card still pending in its own
+//     transaction (settleAdoptionCards); a card approved before that finds the
+//     group at another place and is refused.
 
 // adoptTitleMax cuts the group's title on the card.
 const adoptTitleMax = 80
+
+// filedParentKey is the argument normalizeAdoption adds to a group's move: the
+// parent it had, 0 = top level. The model cannot send it: Validate knows no
+// such field, and runs before.
+const filedParentKey = "group_parent_id"
+
+func filedParentOf(raw json.RawMessage) *int64 {
+	var args struct {
+		Parent *int64 `json:"group_parent_id"`
+	}
+	if json.Unmarshal(raw, &args) != nil { // the caller has decoded raw
+		return nil
+	}
+	return args.Parent
+}
 
 // mayAdoptNow reports whether b's turn moves a Clean group without a card: the
 // owner's own turn, and the goal's start turn (Binding.StartTurn). A later
@@ -55,19 +80,144 @@ func checkNotAdopted(b Binding, t *db.Target, a updateTargetArgs) error {
 	return &ValidationError{Msg: fmt.Sprintf("target #%d is already under the goal", t.ID)}
 }
 
-// goalGroup is target as a group of the goal, nil when it is none; named says
-// it is among those the goal's data names.
-func goalGroup(ctx context.Context, q db.Querier, b Binding, target int64) (g *db.WatchmanGroup, named bool, err error) {
-	groups, err := db.WatchmanGroups(ctx, q, b.GoalTargetID)
+// groupsReader is db.WatchmanGroups, or db.WatchmanGroupMoves where the
+// group's Move matters.
+type groupsReader func(context.Context, db.Querier, int64) ([]db.WatchmanGroup, error)
+
+// goalGroup is target as a group of the goal, a nested one too, nil when it is
+// none; named says it is among those the goal's data names.
+func goalGroup(ctx context.Context, q db.Querier, read groupsReader, b Binding, target int64) (g *db.WatchmanGroup, named bool, err error) {
+	groups, err := read(ctx, q, b.GoalTargetID)
 	if err != nil {
-		return nil, false, err //nolint:wrapcheck // names the goal
+		return nil, false, err
 	}
-	for i := range groups {
-		if groups[i].ID == target {
-			return &groups[i], i < db.MaxWatchmanGroups, nil
+	is := func(g db.WatchmanGroup) bool { return g.ID == target }
+	i := slices.IndexFunc(groups, is)
+	if i < 0 {
+		return nil, false, nil
+	}
+	return &groups[i], slices.ContainsFunc(db.NamedWatchmanGroups(groups), is), nil
+}
+
+func movedMeanwhile(group int64) error {
+	return Permanent(&ValidationError{Msg: fmt.Sprintf("group #%d was moved on the board after this was asked; it stays where it is", group)})
+}
+
+// groupStands refuses the move of a group that is not where it was when the
+// move was asked, wherever it went: the board's move wins over it for good.
+func groupStands(ctx context.Context, q db.Querier, b Binding, a updateTargetArgs) error {
+	var parent int64
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(parent_id, 0) FROM targets WHERE id = ?`, a.TargetID).Scan(&parent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Permanent(&ValidationError{Msg: fmt.Sprintf("group #%d is no longer on the board", a.TargetID)})
+	}
+	if err != nil {
+		return fmt.Errorf("reading the parent of target %d: %w", a.TargetID, err)
+	}
+	if parent != *a.filedParent {
+		return movedMeanwhile(a.TargetID)
+	}
+	in, err := db.InTicketSubtreeOn(ctx, q, b.WorkbenchID, b.GoalTargetID, a.TargetID)
+	if err != nil {
+		return err //nolint:wrapcheck // names both targets
+	}
+	if in {
+		return Permanent(&ValidationError{Msg: fmt.Sprintf("group #%d is under the goal already, with the target above it", a.TargetID)})
+	}
+	return nil
+}
+
+// openTarget is a target that is not done or dismissed.
+type openTarget struct {
+	id    int64
+	title string
+}
+
+// boardDepthMax ends the walk over a damaged chain that is a ring.
+const boardDepthMax = 1000
+
+// openAbove is target and the targets above it that are open, target first.
+func openAbove(ctx context.Context, q db.Querier, target int64) (open []openTarget, err error) {
+	rows, err := q.QueryContext(ctx, `WITH RECURSIVE up(id, depth) AS (
+			SELECT ?, 0
+			UNION
+			SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL AND up.depth < ?
+		) SELECT t.id, t.text FROM up JOIN targets t ON t.id = up.id
+		WHERE t.status NOT IN ('done', 'dismissed') ORDER BY up.depth`, target, boardDepthMax)
+	if err != nil {
+		return nil, fmt.Errorf("reading what is above target %d: %w", target, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t openTarget
+		if err := rows.Scan(&t.id, &t.title); err != nil {
+			return nil, fmt.Errorf("reading what is above target %d: %w", target, err)
 		}
+		open = append(open, t)
 	}
-	return nil, false, nil
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading what is above target %d: %w", target, err)
+	}
+	return open, nil
+}
+
+// adoptionMayClose is what the move may close by the status rollup: with the
+// owner's Approve, whose card says so, the targets the group leaves. A move
+// inside a turn (TurnRunning) closes nothing.
+func adoptionMayClose(ctx context.Context, q db.Querier, b Binding, a updateTargetArgs) ([]openTarget, error) {
+	if b.TurnRunning != nil || a.filedParent == nil || *a.filedParent == 0 {
+		return nil, nil
+	}
+	return openAbove(ctx, q, *a.filedParent)
+}
+
+var errTryOnly = errors.New("only tried")
+
+// closedByAdoption is what the group's move would close now. It makes the move
+// and rolls it back, so the rule stays the rollup's own (PROJ-05).
+func closedByAdoption(ctx context.Context, d *db.DB, b Binding, g *db.WatchmanGroup) (closed []openTarget, err error) {
+	if g.ParentID == 0 {
+		return nil, nil
+	}
+	err = d.WithTx(func(tx *sql.Tx) error {
+		before, err := openAbove(ctx, tx, g.ParentID)
+		if err != nil {
+			return err
+		}
+		if err := d.MoveWorkbenchTargetTx(tx, b.WorkbenchID, g.ID, sql.NullInt64{Int64: b.GoalTargetID, Valid: true}); err != nil {
+			return err //nolint:wrapcheck // names the target
+		}
+		after, err := openAbove(ctx, tx, g.ParentID)
+		if err != nil {
+			return err
+		}
+		for _, t := range before {
+			if !slices.Contains(after, t) {
+				closed = append(closed, t)
+			}
+		}
+		return errTryOnly
+	})
+	if !errors.Is(err, errTryOnly) {
+		return nil, fmt.Errorf("trying the move of group %d: %w", g.ID, err)
+	}
+	return closed, nil
+}
+
+// settleAdoptionCards closes, in the transaction that moved the group, every
+// card of the same move that still waits; the caller calls told after the
+// commit. The row of this call itself runs already, so it is not among them.
+func settleAdoptionCards(ctx context.Context, d *db.DB, tx *sql.Tx, b Binding, a updateTargetArgs) (told func(), err error) {
+	if a.filedParent == nil {
+		return func() {}, nil
+	}
+	ids, err := db.PendingWatchmanGroupMoves(ctx, tx, b.GoalTargetID, a.TargetID)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // names the goal
+	}
+	_, told, err = d.SettleAgentActionsTx(tx, ids, []string{"pending"},
+		fmt.Sprintf("group #%d moved under the goal in another call; this card is closed", a.TargetID))
+	return told, err //nolint:wrapcheck // names the action
 }
 
 // checkAdoption is checkGoalUpdate for a group's move: the group is the goal's
@@ -78,7 +228,7 @@ func checkAdoption(ctx context.Context, q db.Querier, b Binding, t *db.Target, c
 	if err := goalWrites(ctx, q, b); err != nil {
 		return err
 	}
-	g, _, err := goalGroup(ctx, q, b, a.TargetID)
+	g, _, err := goalGroup(ctx, q, db.WatchmanGroups, b, a.TargetID)
 	if err != nil {
 		return err
 	}
@@ -97,15 +247,20 @@ func checkAdoption(ctx context.Context, q db.Querier, b Binding, t *db.Target, c
 
 // checkAdoptsNow runs in the write's transaction: a move a turn makes without
 // the owner needs a group that is Clean at that moment, not only at the
-// proposal. An approved card has no turn (TurnRunning) and passes.
+// proposal. An approved card has no turn (TurnRunning) and passes. A move with
+// no filedParent was asked for a target inside the goal, which the owner took
+// out since.
 func checkAdoptsNow(ctx context.Context, q db.Querier, b Binding, a updateTargetArgs) error {
-	if b.TurnRunning == nil {
-		return nil
-	}
 	if move, err := adopts(ctx, q, b, a); err != nil || !move {
 		return err
 	}
-	g, _, err := goalGroup(ctx, q, b, a.TargetID)
+	if a.filedParent == nil {
+		return movedMeanwhile(a.TargetID)
+	}
+	if b.TurnRunning == nil {
+		return nil
+	}
+	g, _, err := goalGroup(ctx, q, db.WatchmanGroups, b, a.TargetID)
 	if err != nil || g == nil { // checkAdoption refuses what is no group
 		return err
 	}
@@ -117,8 +272,13 @@ func checkAdoptsNow(ctx context.Context, q db.Querier, b Binding, a updateTarget
 
 // normalizeAdoption is update_target's NormalizeBound: for a group's move it
 // refuses what no card may ask either (a group the data does not name, a move
-// that waits for the owner, one the owner declined) and puts the group, its
-// tasks and the goal's own into the reason, which is what a card shows.
+// that waits for the owner, one the owner declined), puts the group, its tasks,
+// the goal's own and what the move closes into the reason, which is what a card
+// shows, and adds the group's parent (filedParentKey).
+// The owner's own turn may do more: it moves a clean group whose card waits
+// (settleAdoptionCards closes the card), and one whose card he declined. When
+// update_target needs his approval that second ask is a card again, on purpose:
+// he asked for it himself.
 func normalizeAdoption(ctx context.Context, d *db.DB, raw json.RawMessage, b Binding) (json.RawMessage, error) {
 	var a updateTargetArgs
 	if err := json.Unmarshal(raw, &a); err != nil {
@@ -130,33 +290,76 @@ func normalizeAdoption(ctx context.Context, d *db.DB, raw json.RawMessage, b Bin
 	if err := CheckHardLimit(a.Reason); err != nil {
 		return nil, err
 	}
-	g, named, err := goalGroup(ctx, d, b, a.TargetID)
+	g, named, err := goalGroup(ctx, d, db.WatchmanGroupMoves, b, a.TargetID)
 	if err != nil {
 		return nil, err
 	}
-	if g == nil || !named {
-		return nil, &ValidationError{Msg: fmt.Sprintf("target #%d is not in tasks_elsewhere; only those groups move under the goal", a.TargetID)}
+	if err := mayAskAdoption(d, b, a.TargetID, g, named); err != nil {
+		return nil, err
 	}
-	switch {
-	case g.Move == db.GroupMoveWaiting:
-		return nil, &ValidationError{Msg: fmt.Sprintf("the move of group #%d already waits for the owner's answer", g.ID)}
-	case g.Move == db.GroupMoveSettled && (b.Unattended || !adoptsNow(b, g)):
-		return nil, &ValidationError{Msg: fmt.Sprintf("the owner keeps group #%d where it is; it is not asked again, and new tasks may go under the goal", g.ID)}
+	closes, err := closedByAdoption(ctx, d, b, g)
+	if err != nil {
+		return nil, err
 	}
 	var args map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return nil, &ValidationError{Msg: "invalid arguments"}
 	}
-	if args["reason"], err = json.Marshal(adoptReason(b.GoalTargetID, *g, a.Reason)); err != nil {
+	if args["reason"], err = json.Marshal(adoptReason(b.GoalTargetID, *g, closes, a.Reason)); err != nil {
 		return nil, fmt.Errorf("encoding the reason: %w", err)
+	}
+	if args[filedParentKey], err = json.Marshal(g.ParentID); err != nil {
+		return nil, fmt.Errorf("encoding the group's parent: %w", err)
 	}
 	return json.Marshal(args)
 }
 
+// mayAskAdoption refuses a group's move that this turn may neither make nor
+// put on a card. g is nil when target is no group.
+func mayAskAdoption(d *db.DB, b Binding, target int64, g *db.WatchmanGroup, named bool) error {
+	switch {
+	case g != nil && g.Move == db.GroupMoveWaiting:
+		now, err := ownerMovesNow(d, b, g)
+		if err != nil {
+			return err
+		}
+		if !now {
+			return &ValidationError{Msg: fmt.Sprintf("the move of group #%d already waits for the owner's answer", g.ID)}
+		}
+	case g == nil || !named:
+		return &ValidationError{Msg: fmt.Sprintf("target #%d is not in tasks_elsewhere; only those groups move under the goal", target)}
+	case g.Move == db.GroupMoveSettled && b.Unattended:
+		return &ValidationError{Msg: fmt.Sprintf("the owner keeps group #%d where it is; it is not asked again, and new tasks may go under the goal", g.ID)}
+	case g.Move == db.GroupMoveSettled && !adoptsNow(b, g):
+		return &ValidationError{Msg: fmt.Sprintf("the move of group #%d was declined or undone, so no card asks for it again. The owner can move it on the board; new tasks may go under the goal", g.ID)}
+	}
+	return nil
+}
+
+// ownerMovesNow reports whether this call is the owner's own turn and moves g
+// at once: a turn whose write is a card (Registry.resolveTrust) would only file
+// a second one.
+func ownerMovesNow(d *db.DB, b Binding, g *db.WatchmanGroup) (bool, error) {
+	if b.Unattended || !adoptsNow(b, g) || b.AskOnly || (b.CardOnly != nil && b.CardOnly("update_target")) {
+		return false, nil
+	}
+	trust, err := d.GetToolTrust("update_target", b.Surface)
+	return Trust(trust) == TrustExecute, err //nolint:wrapcheck // names the tool and the surface
+}
+
 // adoptReason is what the owner reads on the card, the model's own words last.
-func adoptReason(goal int64, g db.WatchmanGroup, why string) string {
-	title := textutil.Truncate(strings.Join(strings.Fields(g.Title), " "), adoptTitleMax, "…")
-	s := fmt.Sprintf("Move group #%d %q with %s under goal #%d. ", g.ID, title, tasks(g.OpenLeaves, "open "), goal)
+func adoptReason(goal int64, g db.WatchmanGroup, closes []openTarget, why string) string {
+	name := func(id int64, title string) string {
+		return fmt.Sprintf("#%d %q", id, textutil.Truncate(strings.Join(strings.Fields(title), " "), adoptTitleMax, "…"))
+	}
+	s := fmt.Sprintf("Move group %s with %s under goal #%d. ", name(g.ID, g.Title), tasks(g.OpenLeaves, "open "), goal)
+	if len(closes) > 0 {
+		names := make([]string, len(closes))
+		for i, t := range closes {
+			names[i] = name(t.id, t.title)
+		}
+		s += "The move also closes " + strings.Join(names, " and ") + ": no open task is left there. "
+	}
 	if g.OwnTasks > 0 {
 		s += fmt.Sprintf("The goal already has %s of its own; the group has %d. Check for doubles before you approve. ", tasks(g.OwnTasks, ""), g.OpenLeaves)
 	}
@@ -180,7 +383,7 @@ func adoptionAsks(ctx context.Context, d *db.DB, raw json.RawMessage, b Binding)
 	if move, err := adopts(ctx, d, b, a); err != nil || !move {
 		return false, err
 	}
-	g, _, err := goalGroup(ctx, d, b, a.TargetID)
+	g, _, err := goalGroup(ctx, d, db.WatchmanGroupMoves, b, a.TargetID)
 	return g == nil || !adoptsNow(b, g), err
 }
 

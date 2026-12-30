@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 
 	"watchtower/internal/db"
@@ -108,6 +109,11 @@ func checkGoalUpdate(ctx context.Context, q db.Querier, b Binding, t *db.Target,
 	if b.Surface != SurfaceWatchman {
 		return nil
 	}
+	if a.filedParent != nil {
+		if err := groupStands(ctx, q, b, a); err != nil {
+			return err
+		}
+	}
 	if move, err := adopts(ctx, q, b, a); err != nil {
 		return err
 	} else if move {
@@ -210,8 +216,9 @@ func finishes(t *db.Target, a updateTargetArgs, move *columnMove) bool {
 // the rollup's rules. A refusal is permanent: a Retry of the row would not be
 // a check-in's, so it would pass what this one was refused.
 // target is the one the call changes itself (0 = none; checkGoalUpdate judged
-// it). Another surface's write just runs.
-func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, write func() error) error {
+// it); closable are targets it may close, by the owner's Approve
+// (adoptionMayClose). Another surface's write just runs.
+func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, closable []openTarget, write func() error) error {
 	if b.Surface != SurfaceWatchman {
 		return write()
 	}
@@ -258,7 +265,7 @@ func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, wr
 		if columned[id] {
 			return Permanent(inColumn(id))
 		}
-		if closedStatus(to) && !closedStatus(from) {
+		if closedStatus(to) && !closedStatus(from) && !slices.ContainsFunc(closable, func(t openTarget) bool { return t.id == id }) {
 			return Permanent(&ValidationError{Msg: fmt.Sprintf("this would make target #%d %s; Watchman cannot finish a task", id, to)})
 		}
 		if overOpen {
