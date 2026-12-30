@@ -96,6 +96,9 @@ final class InboxSetupViewModel {
     @ObservationIgnored private var hasUnwritten = false
     /// Nothing is left to keep: the next write removes the row.
     @ObservationIgnored private var removesRow = false
+    /// The row is left over from a save or Start Over, not from an owner's
+    /// change: a removal that fails is tried again without a line.
+    @ObservationIgnored private var isLeftover = false
     @ObservationIgnored private var writeTimer: Task<Void, Never>?
     @ObservationIgnored private var writer: Task<Void, Never>?
 
@@ -267,6 +270,7 @@ final class InboxSetupViewModel {
     func startOver() async {
         guard screen == .damaged, !isStopped else { return }
         removesRow = true
+        isLeftover = true
         hasUnwritten = true
         openField(with: nil)
         land()
@@ -503,6 +507,7 @@ final class InboxSetupViewModel {
     private func keep() {
         guard hasReadKept else { return }
         hasUnwritten = true
+        isLeftover = false
         removesRow = Self.trimmed(words).isEmpty && guesses.allSatisfy { mark(of: $0) == nil }
         scheduleWrite(after: Self.writeDelay)
     }
@@ -517,6 +522,7 @@ final class InboxSetupViewModel {
         if words == sent { wordsAreSaved = true }
         if wordsAreSaved, marks.isEmpty {
             removesRow = true
+            isLeftover = true
             unsavedLine = nil
         } else {
             guard hasDropped else { return }
@@ -555,7 +561,7 @@ final class InboxSetupViewModel {
         writer = nil
         if let failure {
             hasUnwritten = true
-            unsavedLine = removesRow && wordsAreSaved ? nil : "Not saved yet: \(failure)"
+            unsavedLine = isLeftover ? nil : "Not saved yet: \(failure)"
             if writeTimer == nil { scheduleWrite(after: Self.retryDelay) }
         } else {
             unsavedLine = nil

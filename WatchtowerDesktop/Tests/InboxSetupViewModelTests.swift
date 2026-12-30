@@ -373,6 +373,36 @@ final class InboxSetupViewModelTests: XCTestCase {
         XCTAssertEqual(rig.clock.sleeperCount, 0, "nothing left to try again")
     }
 
+    /// The words are empty and saved, so nothing but the mark tells that the
+    /// owner changed something.
+    func testAMarkTakenOffThatCannotBeWrittenIsTold() async {
+        let rig = Rig()
+        await rig.model.load()
+        rig.model.setMark(true, for: Self.personGuess)
+        await passHalfASecond(rig)
+        await eventually { rig.store.writes.count == 1 }
+
+        rig.store.writeError = TowerWriteError(Self.down)
+        rig.model.setMark(nil, for: Self.personGuess)
+        await passHalfASecond(rig)
+        await sleeper(rig, at: rig.clock.now.offset + .seconds(5)) // the write failed
+        XCTAssertEqual(rig.model.unsavedLine, "Not saved yet: \(Self.down)")
+
+        // A line already shown stays while the write still fails.
+        rig.model.setMark(false, for: Self.personGuess)
+        await passHalfASecond(rig)
+        await sleeper(rig, at: rig.clock.now.offset + .seconds(5))
+        rig.model.setMark(nil, for: Self.personGuess)
+        await passHalfASecond(rig)
+        await sleeper(rig, at: rig.clock.now.offset + .seconds(5))
+        XCTAssertEqual(rig.model.unsavedLine, "Not saved yet: \(Self.down)")
+
+        rig.store.writeError = nil
+        rig.clock.advance(by: .seconds(5))
+        await eventually { rig.store.row == .none }
+        XCTAssertNil(rig.model.unsavedLine)
+    }
+
     func testTypingDuringAWriteKeepsTheLastText() async {
         let rig = Rig()
         await rig.model.load()
