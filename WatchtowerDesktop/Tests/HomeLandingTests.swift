@@ -101,7 +101,7 @@ final class HomeLandingTests: XCTestCase {
         var checked = 0
         for install in installs {
             for destination in SidebarDestination.allCases
-            where !destination.isVisible(disabledFeatures: install.disabled, connected: install.connected) {
+            where !destination.isVisible(disabledFeatures: install.disabled, connected: install.connected, modules: .none) {
                 XCTAssertEqual(
                     SidebarDestination.fallbackDestination(
                         current: destination, disabled: install.disabled, connected: install.connected, modules: .none
@@ -121,7 +121,7 @@ final class HomeLandingTests: XCTestCase {
         for disabled in disabledSets {
             for connected in [ConnectedSources.none, .all] {
                 XCTAssertTrue(
-                    SidebarDestination.home.isVisible(disabledFeatures: disabled, connected: connected),
+                    SidebarDestination.home.isVisible(disabledFeatures: disabled, connected: connected, modules: .none),
                     "disabled=\(disabled) connected=\(connected)"
                 )
             }

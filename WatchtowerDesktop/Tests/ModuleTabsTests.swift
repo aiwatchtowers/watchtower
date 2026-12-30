@@ -297,11 +297,7 @@ final class ModuleTabsTests: XCTestCase {
 
     func testTourSaysAModuleWasRemoved() async throws {
         let install = try await ready(off: ["memory"], removed: [.catchUp, .memory], connected: .all)
-        let data = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // WatchtowerDesktop
-            .appendingPathComponent("Sources/WelcomeTourWeb/data")
-        let modules = try WelcomeTourData.load(from: data).modules
+        let modules = try tourModules()
         let hidden = Dictionary(uniqueKeysWithValues: install.app.welcomeTourHiddenModules(modules).map { ($0.id, $0.reason) })
         let words = "You removed it. Bring it back in Settings → Features."
         XCTAssertEqual(hidden, ["catch-up": words, "people-memory": words])
@@ -309,6 +305,40 @@ final class ModuleTabsTests: XCTestCase {
         install.app.selectedDestination = .home
         install.app.openTourModule("catch-up", in: modules)
         XCTAssertEqual(install.app.selectedDestination, .home, "a removed module does not open")
+    }
+
+    /// Off and never used: its tab explains itself, so the tour opens it.
+    func testTourDimsNoNeverUsedModuleThatIsOff() async throws {
+        let install = try await ready(off: ["memory", "people-cards"], connected: .all)
+        XCTAssertEqual(install.app.welcomeTourHiddenModules(try tourModules()), [])
+    }
+
+    private func tourModules() throws -> [WelcomeTourModule] {
+        let data = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .appendingPathComponent("Sources/WelcomeTourWeb/data")
+        return try WelcomeTourData.load(from: data).modules
+    }
+
+    // MARK: - Links in a chat (C126)
+
+    func testAChatLinkOpensATabThatIsOffAndGoesHomeForARemovedOne() async throws {
+        let install = try await ready(
+            off: ["memory", "people-cards"], removed: [.people], connected: .all)
+        let app = install.app
+        XCTAssertTrue(app.visibleHelpScreenIDs.contains("memory"), "off and never used: it explains itself")
+        XCTAssertFalse(app.visibleHelpScreenIDs.contains("people"), "plain text in an answer drawn now")
+
+        let window = mainWindow(app)
+        app.selectedDestination = .targets
+        app.openNavLink(NavLink.url("memory"))
+        await settle(window)
+        XCTAssertEqual(app.selectedDestination, .memory)
+        // Drawn before Remove, pressed after it.
+        app.openNavLink(NavLink.url("people"))
+        await settle(window)
+        XCTAssertEqual(app.selectedDestination, .home)
     }
 
     // MARK: - The app's wiring of C130

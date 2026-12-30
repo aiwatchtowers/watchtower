@@ -155,12 +155,6 @@ extension SidebarDestination {
         )
     }
 
-    /// Without the modules, for `AppState.visibleHelpScreenIDs`; quiet start
-    /// Task 12e passes them there and removes this.
-    func isVisible(disabledFeatures: Set<String>, connected: ConnectedSources) -> Bool {
-        isVisible(disabledFeatures: disabledFeatures, connected: connected, modules: .none)
-    }
-
     /// The destination navigation should fall back to when `current` is no
     /// longer visible (its feature was just turned off, its source is gone,
     /// its module was removed, or a persisted selection from a previous launch points at a now-hidden

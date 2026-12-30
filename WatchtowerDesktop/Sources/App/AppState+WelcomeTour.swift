@@ -125,14 +125,8 @@ extension AppState {
     /// unknown id, a module with no screen or a hidden one leaves the tour up.
     func openTourModule(_ id: String, in modules: [WelcomeTourModule]) {
         guard let opens = modules.first(where: { $0.id == id })?.opens,
-              tourScreenIDs.contains(opens) else { return }
+              visibleHelpScreenIDs.contains(opens) else { return }
         openModuleFromTour(id, opens: opens)
-    }
-
-    /// The screens **Open** may lead to: the ones `openNavLink` takes, without
-    /// the tabs of removed modules.
-    private var tourScreenIDs: Set<String> {
-        visibleHelpScreenIDs.subtracting(moduleTabs.hidden.map(\.rawValue))
     }
 
     /// The tour's dimmed modules (`WT_DATA.hidden`): every module whose
@@ -141,7 +135,7 @@ extension AppState {
     /// no feature is turned off by the organization yet: the policy set is
     /// empty and the reasons are Remove, Settings or a missing connection.
     func welcomeTourHiddenModules(_ modules: [WelcomeTourModule]) -> [WelcomeTourHiddenModule] {
-        let visible = tourScreenIDs
+        let visible = visibleHelpScreenIDs
         let tabs = moduleTabs
         let disabled = featureVisibility.disabledFeatureIDs
         let connected = featureVisibility.connectedSources

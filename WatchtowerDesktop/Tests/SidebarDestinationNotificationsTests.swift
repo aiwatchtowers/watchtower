@@ -14,6 +14,6 @@ final class SidebarDestinationNotificationsTests: XCTestCase {
         XCTAssertNil(SidebarDestination.notifications.requiredFeatures)
         XCTAssertNil(SidebarDestination.notifications.requiredSources)
         let everything = Set(["secretary-inbox", "slack-digests", "stream-digests", "ideas", "memory", "people-cards"])
-        XCTAssertTrue(SidebarDestination.notifications.isVisible(disabledFeatures: everything, connected: .none))
+        XCTAssertTrue(SidebarDestination.notifications.isVisible(disabledFeatures: everything, connected: .none, modules: .none))
     }
 }

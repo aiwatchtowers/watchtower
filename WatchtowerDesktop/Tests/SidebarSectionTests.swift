@@ -54,7 +54,7 @@ final class SidebarSectionTests: XCTestCase {
         }
         XCTAssertEqual(HiddenItems.merged(userHidden: hidden, removed: []) { _ in true }, [])
         XCTAssertTrue(SidebarDestination.rootItems.contains(.inbox))
-        XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: [], connected: .none))
+        XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: [], connected: .none, modules: .none))
     }
 
     /// Briefings, Day Plan, Tracks and Ideas are Inbox filters since C1: no
@@ -243,17 +243,18 @@ final class SidebarSectionTests: XCTestCase {
     // MARK: - Feature-gated visibility
 
     func testDisabledFeatureHidesItsTabs() {
-        XCTAssertFalse(SidebarDestination.memory.isVisible(disabledFeatures: ["memory"], connected: .all))
-        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["ideas"], connected: .all))
+        XCTAssertFalse(SidebarDestination.memory.isVisible(disabledFeatures: ["memory"], connected: .all, modules: .none))
+        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["ideas"], connected: .all, modules: .none))
     }
 
     /// .digests requires ANY of slack-digests/stream-digests/ideas: hidden
     /// only when all three are disabled, visible if any one is enabled.
     func testDigestsAnyOfRule() {
-        XCTAssertFalse(SidebarDestination.digests.isVisible(disabledFeatures: ["slack-digests", "stream-digests", "ideas"], connected: .all))
-        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["slack-digests", "stream-digests"], connected: .all))
-        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["slack-digests", "ideas"], connected: .all))
-        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["stream-digests", "ideas"], connected: .all))
+        XCTAssertFalse(
+            SidebarDestination.digests.isVisible(disabledFeatures: ["slack-digests", "stream-digests", "ideas"], connected: .all, modules: .none))
+        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["slack-digests", "stream-digests"], connected: .all, modules: .none))
+        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["slack-digests", "ideas"], connected: .all, modules: .none))
+        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["stream-digests", "ideas"], connected: .all, modules: .none))
     }
 
     /// Core tabs have neither gate: everything off, nothing connected.
@@ -262,8 +263,8 @@ final class SidebarSectionTests: XCTestCase {
             "slack-digests", "stream-digests", "ideas", "memory",
             "briefing", "day-plan", "tracks", "people-cards", "secretary-inbox"
         ]
-        XCTAssertTrue(SidebarDestination.targets.isVisible(disabledFeatures: everythingDisabled, connected: .none))
-        XCTAssertTrue(SidebarDestination.chat.isVisible(disabledFeatures: everythingDisabled, connected: .none))
+        XCTAssertTrue(SidebarDestination.targets.isVisible(disabledFeatures: everythingDisabled, connected: .none, modules: .none))
+        XCTAssertTrue(SidebarDestination.chat.isVisible(disabledFeatures: everythingDisabled, connected: .none, modules: .none))
     }
 
     /// The Inbox has neither gate (C1: it also holds the briefings, plans,
@@ -271,9 +272,10 @@ final class SidebarSectionTests: XCTestCase {
     /// offers to connect one and lists the recordings.
     func testInboxAndMeetingsHaveNoGate() {
         let everythingDisabled: Set<String> = ["secretary-inbox", "briefing", "day-plan"]
-        XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: ConnectedSources(slack: true)))
-        XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: .none))
-        XCTAssertTrue(SidebarDestination.calendar.isVisible(disabledFeatures: everythingDisabled, connected: .none))
+        XCTAssertTrue(
+            SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: ConnectedSources(slack: true), modules: .none))
+        XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: .none, modules: .none))
+        XCTAssertTrue(SidebarDestination.calendar.isVisible(disabledFeatures: everythingDisabled, connected: .none, modules: .none))
         XCTAssertEqual(SidebarDestination.calendar.title, "Meetings")
         XCTAssertEqual(SidebarDestination.calendar.rawValue, "calendar", "saved selections and tour links use it")
     }
@@ -287,7 +289,7 @@ final class SidebarSectionTests: XCTestCase {
 
     func testDevOnlyInstallSeesExactlyTheUngatedTabs() {
         let visible = SidebarDestination.allCases.filter {
-            $0.isVisible(disabledFeatures: Self.devOnlyDisabled, connected: .none)
+            $0.isVisible(disabledFeatures: Self.devOnlyDisabled, connected: .none, modules: .none)
         }
         // Automations' feature is unmanaged by onboarding, so a dev-only
         // install keeps whatever state it has (here: on).
@@ -332,7 +334,7 @@ final class SidebarSectionTests: XCTestCase {
         ]
         for c in cases {
             XCTAssertEqual(
-                SidebarDestination.catchUp.isVisible(disabledFeatures: c.disabled, connected: c.connected),
+                SidebarDestination.catchUp.isVisible(disabledFeatures: c.disabled, connected: c.connected, modules: .none),
                 c.expected, c.why
             )
         }
@@ -342,7 +344,8 @@ final class SidebarSectionTests: XCTestCase {
     func testInboxShowsWithoutAnySource() {
         let everythingDisabled: Set<String> = ["secretary-inbox", "slack-digests", "stream-digests"]
         for connected in [ConnectedSources(jira: true), ConnectedSources(calendar: true), ConnectedSources(slack: true), .none] {
-            XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: connected), "\(connected)")
+            XCTAssertTrue(
+                SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: connected, modules: .none), "\(connected)")
         }
     }
 
@@ -367,10 +370,10 @@ final class SidebarSectionTests: XCTestCase {
             (.catchUp, .none, false)
         ]
         for (tab, connected, expected) in cases {
-            XCTAssertEqual(tab.isVisible(disabledFeatures: [], connected: connected), expected, "\(tab) with \(connected)")
+            XCTAssertEqual(tab.isVisible(disabledFeatures: [], connected: connected, modules: .none), expected, "\(tab) with \(connected)")
         }
         // Both axes: a source alone does not resurrect a disabled feature's tab.
-        XCTAssertFalse(SidebarDestination.people.isVisible(disabledFeatures: ["people-cards"], connected: .all))
+        XCTAssertFalse(SidebarDestination.people.isVisible(disabledFeatures: ["people-cards"], connected: .all, modules: .none))
     }
 
     // MARK: - Collapsed-section badge aggregation
