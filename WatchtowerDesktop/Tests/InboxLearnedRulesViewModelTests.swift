@@ -256,6 +256,72 @@ extension InboxLearnedRulesViewModelTests {
         XCTAssertNil(vm.inboxError)
     }
 
+    func testLearnedRulesTryAgainIsOffWhileItReads() async throws {
+        let tower = RulesTower(rules: [Self.colleague])
+        tower.getError = TowerWriteError(Sample.down)
+        let vm = await opened(tower)
+        let isOff = { try InboxLearnedRulesView(vm: vm).inspect().find(button: "Try Again").isDisabled() }
+        XCTAssertFalse(try isOff())
+
+        let gate = HeldGate()
+        defer { gate.release() }
+        tower.getGate = gate
+        let read = Task { await vm.loadInbox() }
+        let isHeld = await settles { gate.isHolding }
+        XCTAssertTrue(isHeld)
+        XCTAssertTrue(try isOff())
+        gate.release()
+        await read.value
+        XCTAssertFalse(try isOff(), "it failed again")
+    }
+
+    func testLearnedRulesAReadThatWorkedTakesTheFailureAway() async {
+        let tower = RulesTower(rules: [Self.colleague, Self.tickets])
+        let vm = await opened(tower)
+        tower.nextSave = .refused(TowerWriteError(Sample.down))
+        await vm.removeInboxRule(Self.colleague)
+        tower.getError = TowerWriteError(Sample.down)
+        await vm.loadInbox()
+        XCTAssertEqual(vm.inboxNote, Sample.down, "that read failed")
+        tower.getError = nil
+        await vm.loadInbox()
+        XCTAssertNil(vm.inboxNote)
+
+        // A read asked for before the failure says nothing about it.
+        let gate = HeldGate()
+        defer { gate.release() }
+        tower.getGate = gate
+        let early = Task { await vm.loadInbox() }
+        let isHeld = await settles { gate.isHolding }
+        XCTAssertTrue(isHeld)
+        tower.nextSave = .refused(TowerWriteError(Sample.down))
+        await vm.removeInboxRule(Self.colleague)
+        gate.release()
+        await early.value
+        XCTAssertEqual(vm.inboxNote, Sample.down)
+    }
+
+    /// "Look again" stands beside the list it speaks of, also when that list
+    /// came only with Try Again.
+    func testLearnedRulesChangedLineStaysForTheCurrentList() async {
+        for failsFirst in [false, true] {
+            let tower = RulesTower(rules: [Self.colleague, Self.tickets])
+            let vm = await opened(tower)
+            tower.changeElsewhere(rules: [Self.tickets])
+            tower.failsReadsAfterASave = failsFirst
+            await vm.removeInboxRule(Self.colleague)
+            if failsFirst {
+                XCTAssertEqual(vm.inboxError, Sample.down)
+                tower.getError = nil
+                await vm.loadInbox()
+            }
+            XCTAssertEqual(vm.inboxRules, [Self.tickets])
+            XCTAssertEqual(vm.inboxNote, Self.changed)
+            await vm.loadInbox()
+            XCTAssertNil(vm.inboxNote, "a later read")
+        }
+    }
+
     func testLearnedRulesUnreadableRuleCanBeRemoved() async throws {
         let tower = RulesTower(rules: [Self.tickets, Self.broken])
         let vm = await opened(tower)

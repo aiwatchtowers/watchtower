@@ -69,6 +69,7 @@ struct InboxLearnedRulesView: View {
                     Spacer(minLength: 0)
                     Button("Try Again") { Task { await vm.loadInbox() } }
                         .buttonStyle(.kitSecondary)
+                        .disabled(vm.isReadingInbox)
                 }
                 .listRowSeparator(.hidden)
             }
