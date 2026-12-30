@@ -516,7 +516,7 @@ func (j *job) park(ctx context.Context, reason string) {
 	j.answerText(ctx, p, ParkedPrefix+reason, o)
 }
 
-// answerText answers the ask with one text (textAnswer) and finishes the
+// answerText answers the ask with one text (TextAnswer) and finishes the
 // item with o; an ask a text cannot answer is finished without one, and so
 // is a handover whose ask the twin already answered as a question (true
 // once finished: there is nothing more to write on the ask).
@@ -524,7 +524,7 @@ func (j *job) answerText(ctx context.Context, p asks.Payload, text string, o db.
 	if j.answered {
 		return j.finishAlone(o)
 	}
-	ans, ok := textAnswer(j.ask.Kind, p, text)
+	ans, ok := TextAnswer(j.ask.Kind, p, text)
 	if !ok {
 		j.finishAlone(o)
 		return false

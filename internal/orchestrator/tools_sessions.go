@@ -1109,8 +1109,10 @@ func openAsk(ctx context.Context, d *db.DB, wb int64, a answerArgs) (*db.OwnerAs
 
 // askAnswer is the answer as it would be stored for ask (normalised and
 // validated as the phone's). Its refusals name the ask's questions and
-// options, so it runs after the membership check.
-func askAnswer(ask *db.OwnerAsk, a answerArgs) (asks.Answer, error) {
+// options, so it runs after the membership check. A check-in performs no check,
+// so its answer to one is the twin's (watchmanact.TextAnswer): every item
+// skipped, whatever state it gave, and its words as the note.
+func askAnswer(ask *db.OwnerAsk, a answerArgs, b tools.Binding) (asks.Answer, error) {
 	var payload asks.Payload
 	if err := json.Unmarshal([]byte(ask.Payload), &payload); err != nil {
 		return asks.Answer{}, fmt.Errorf("ask #%d: its payload cannot be read", a.AskID)
@@ -1122,6 +1124,14 @@ func askAnswer(ask *db.OwnerAsk, a answerArgs) (asks.Answer, error) {
 	given, err := askanswer.DecodeAnswer(raw)
 	if err != nil {
 		return asks.Answer{}, &tools.ValidationError{Msg: "the answer could not be read: " + err.Error()}
+	}
+	if b.Unattended && ask.Kind == asks.KindCheck {
+		words := strings.TrimSpace(answerText(given))
+		if words == "" {
+			return asks.Answer{}, &tools.ValidationError{Msg: fmt.Sprintf(
+				"ask #%d is a check: a check-in marks no item as checked, so its answer needs a note", a.AskID)}
+		}
+		given, _ = watchmanact.TextAnswer(ask.Kind, payload, words)
 	}
 	answer := askanswer.NormalizeAnswer(given, payload)
 	if problem := askanswer.AnswerProblem(ask.Kind, ask.DocType, payload, answer); problem != nil {
@@ -1195,7 +1205,7 @@ func answerScope(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, b t
 	if err != nil {
 		return err
 	}
-	answer, err := askAnswer(ask, a)
+	answer, err := askAnswer(ask, a, b)
 	if err != nil {
 		return err
 	}
@@ -1284,7 +1294,7 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	if err != nil {
 		return nil, err
 	}
-	answer, err := askAnswer(ask, a)
+	answer, err := askAnswer(ask, a, call.Binding)
 	if err != nil {
 		return nil, err
 	}
@@ -1324,6 +1334,9 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 		return nil, refusedf("ask #%d was answered meanwhile; yours was not stored", a.AskID)
 	}
 	out := sessionResult{Line: fmt.Sprintf("Answered ask #%d", a.AskID), Delivery: res.Delivery}
+	if call.Binding.Unattended && ask.Kind == asks.KindCheck {
+		out.Line += "; every item is marked skipped"
+	}
 	if ask.AutomationRunID.Valid {
 		wake(deps.WakeAutomations)
 	}

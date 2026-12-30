@@ -1853,6 +1853,54 @@ func TestCheckin_NoDeadlockOnApplyLock(t *testing.T) {
 	})
 }
 
+// TestCheckin_CheckAskItemsAreSkipped: nobody performed the check, so a
+// check-in's answer marks every item skipped with its words as the note, as
+// the twin's does; one with no words is refused. The owner's own turn ticks
+// what he says.
+func TestCheckin_CheckAskItemsAreSkipped(t *testing.T) {
+	const payload = `{"checklist":[{"id":"c1","text":"Open the report"},{"id":"c2","text":"Read the totals"}]}`
+	ticked := func(note string) map[string]any {
+		return map[string]any{"note": note, "checklist": []map[string]any{
+			{"id": "c1", "state": "ok"}, {"id": "c2", "state": "ok"}}}
+	}
+	seed := func(t *testing.T, fx *checkinFx) int64 {
+		ask := fx.questionAsk(t, "Check the report", payload)
+		exec(t, fx.d, `UPDATE owner_asks SET kind = 'check' WHERE id = ?`, ask)
+		return ask
+	}
+	stored := func(t *testing.T, fx *checkinFx, ask int64) asks.Answer {
+		var raw string
+		require.NoError(t, fx.d.QueryRow(`SELECT answer FROM owner_asks WHERE id = ?`, ask).Scan(&raw))
+		var a asks.Answer
+		require.NoError(t, json.Unmarshal([]byte(raw), &a))
+		return a
+	}
+	states := func(a asks.Answer) (out []string) {
+		for _, c := range a.Checklist {
+			out = append(out, c.ID+" "+c.State)
+		}
+		return out
+	}
+	t.Run("a check-in", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		ask := seed(t, fx)
+		fx.refused(t, "answer_ask", map[string]any{"ask_id": ask, "answer": ticked("")}, "needs a note")
+		rc, err := fx.propose(context.Background(), "answer_ask", map[string]any{"ask_id": ask, "answer": ticked("The tests cover it")})
+		appliedOn(t, rc, err, "answer_ask")
+		assert.Contains(t, resultOf(t, rc).Line, "every item is marked skipped")
+		got := stored(t, fx, ask)
+		assert.Equal(t, []string{"c1 skipped", "c2 skipped"}, states(got))
+		assert.Equal(t, "The tests cover it", got.Note)
+	})
+	t.Run("the owner's turn", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		ask := seed(t, fx)
+		rc, err := fx.callGoal(fx.reg, "answer_ask", map[string]any{"ask_id": ask, "answer": ticked("")})
+		appliedOn(t, rc, err, "answer_ask")
+		assert.Equal(t, []string{"c1 ok", "c2 ok"}, states(stored(t, fx, ask)))
+	})
+}
+
 // TestCheckin_TwinAndCheckinOneAnswer: the twin (the daemon's connection) and
 // a check-in (its own process) answer one ask: the first stored answer stays,
 // the other is told and writes nothing. The owner's answer, given while the
