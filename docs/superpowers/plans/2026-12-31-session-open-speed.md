@@ -133,6 +133,7 @@ func (c *FeedCache) KeepWarm(ctx context.Context, d *db.DB, e harness.Env, stop 
   - `TestFeedCacheDeletedSession`: a read that gets `db.ErrTerminalSessionNotFound` drops the entry.
   - `TestFeedCacheDropAll`.
   - `TestFeedCacheDropAllDuringARead` (`synctest`; Review Focus 3): `DropAll` is called while a `Read` is parked inside its parse (a test hook blocks it), and the same for a `KeepWarm` read; the read in flight returns its correct result, `Len() == 0` afterwards, and the next `Read` parses the whole file. The cache counts drops (an epoch) and a read stores its state only if no `DropAll` came since it began.
+  - In `TestFeedCacheSessionBound`, also (`synctest`): a `Read` of session 1 is parked in its parse while eight other sessions are read, so session 1's entry is pushed out; when the parked read ends, `Len() == 8` still holds. The bound (sessions and bytes) is applied after every store, the stored entry included, so a read in flight never leaves the cache over it. An entry dropped for a deleted session and stored again by a read that was in flight is dropped by its next read or by the bound.
   - `TestFeedCacheKeepWarmReadsOn`: after appended bytes, `KeepWarm` parses exactly them, and the next `Read` parses zero; `KeepWarm` does not change which session is "least recently opened".
   - `TestFeedCacheKeepWarmFailureKeepsTheEntry`.
   - `TestFeedCacheKeepWarmDropsInsteadOfAWholeRead`: the file is replaced → after `KeepWarm` the entry is gone and zero bytes were parsed.
