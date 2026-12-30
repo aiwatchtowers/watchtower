@@ -747,6 +747,21 @@ func TestTwin_DecidingItemFinishesAfterDisarm(t *testing.T) {
 	}
 	e.run()
 	wantOutcome(t, e.item(itemID), OutcomeAnswered)
+
+	// The same for a sub-session when its parent is taken back.
+	e = newTwinEnv(t)
+	sub, _ := e.throughParent("claude")
+	_, itemID = e.askOf(sub, "Which store?")
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		e.disarm()
+		return decision("SQLite"), nil
+	}
+	e.run()
+	wantOutcome(t, e.item(itemID), OutcomeAnswered)
+	covered, err := e.db.WatchmanSessionArmed(sub)
+	if err != nil || covered {
+		t.Fatalf("the sub-session after the Take back of its parent: covered %v, err %v", covered, err)
+	}
 }
 
 func TestTwin_LeaseExpiryRetakenThenParked(t *testing.T) {

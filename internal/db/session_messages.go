@@ -71,6 +71,29 @@ func (db *DB) InsertSessionMessage(ctx context.Context, m SessionMessage) (int64
 	return insertSessionMessage(ctx, db, m)
 }
 
+// InsertSessionMessages queues all of ms, or none, in their order; first is
+// the id of the first.
+func (db *DB) InsertSessionMessages(ctx context.Context, ms ...SessionMessage) (first int64, err error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("queueing session messages: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for i, m := range ms {
+		id, err := insertSessionMessage(ctx, tx, m)
+		if err != nil {
+			return 0, err
+		}
+		if i == 0 {
+			first = id
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("queueing session messages: %w", err)
+	}
+	return first, nil
+}
+
 func insertSessionMessage(ctx context.Context, q Querier, m SessionMessage) (int64, error) {
 	var createdAt any
 	if m.CreatedAt != "" {

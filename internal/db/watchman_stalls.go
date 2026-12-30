@@ -425,7 +425,8 @@ func (db *DB) HandOverCheckinRestart(oldID, newID int64) (kept bool, err error) 
 }
 
 // moveSessionArmingTx gives newID oldID's own arming; kept is true when oldID
-// keeps it too, for its open work or for a live sub-session it covers. The
+// keeps it too, for its open work or for a sub-session it covers that is live
+// or has work left (coversWorkSQL). The
 // sessions oldID had replaced point to newID from here on, also when oldID
 // has no row of its own. No row is nothing to move.
 func moveSessionArmingTx(tx *sql.Tx, oldID, newID int64) (kept bool, err error) {

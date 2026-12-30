@@ -316,6 +316,39 @@ func TestSubSession_TakeBackOfReplacementReleasesTheOldOne(t *testing.T) {
 	})
 }
 
+// TestSubSession_TakeBackDropsTheHoldOnItsBranch: the parent that held the
+// sub-session was deleted and its approved branch waits for the owner's card.
+// A Take back of the sub-session is the owner's answer: no card comes after.
+func TestSubSession_TakeBackDropsTheHoldOnItsBranch(t *testing.T) {
+	d, wb := board(t)
+	lead := newSession(t, d, wb, "claude", 0)
+	child := newSubSession(t, d, wb, lead, 0)
+	arm(t, d, lead, "desktop")
+	held := db.HelperMergeMark{Parent: lead, Via: lead, Branch: "feature/export"}
+	exec(t, d, `INSERT INTO watchman_items (id, session_id, workbench_id, kind, ref_kind, ref_id, state, outcome, error, created_at)
+		VALUES (900, ?, ?, 'review_code', 'session', ?, 'done', 'approved', ?, '2026-12-10T08:00:00Z')`, child, wb, child, held.String())
+	mark := func() string {
+		it, err := d.WatchmanItemByID(context.Background(), 900)
+		require.NoError(t, err)
+		return it.Error
+	}
+
+	arm(t, d, child, "desktop")
+	takeBack(t, d, child)
+	require.Equal(t, held.String(), mark(), "the parent still holds it")
+
+	arm(t, d, child, "desktop")
+	exec(t, d, `DELETE FROM terminal_sessions WHERE id = ?`, lead)
+	takeBack(t, d, child)
+	assert.Equal(t, db.HelperMergeWaits(lead, "feature/export"), mark(), "nobody holds it")
+	review, err := d.WatchmanItemByID(context.Background(), 900)
+	require.NoError(t, err)
+	parked, err := d.ParkLeftBranch(review, db.WatchmanItem{WorkbenchID: wb, SessionID: child, Kind: "merge",
+		RefKind: "session", RefID: child}, "the parent is gone", time.Now())
+	require.NoError(t, err)
+	assert.False(t, parked)
+}
+
 // TestSubSession_UndoOfTakeBackRestoresTheReplacedOnes: Undo is the mirror of
 // the Take back, for the rows whose reason still holds.
 func TestSubSession_UndoOfTakeBackRestoresTheReplacedOnes(t *testing.T) {
@@ -345,6 +378,19 @@ func TestSubSession_UndoOfTakeBackRestoresTheReplacedOnes(t *testing.T) {
 		require.NoError(t, err)
 		assert.Zero(t, n, "the upkeep drops nothing just put back")
 		assert.Equal(t, []int64{old}, takeBack(t, d, fresh).Released, "one Take back releases all once more")
+		assert.Zero(t, armedRows(t, d))
+	})
+
+	t.Run("the replaced one itself, with its link", func(t *testing.T) {
+		d, _, old, child, fresh := chain(t)
+		exec(t, d, `UPDATE terminal_sessions SET finished_at = NULL WHERE id = ?`, old) // resumed
+		res := takeBack(t, d, old)
+		require.Empty(t, res.Released)
+		got, err := undo(t, d, old, res.TakenAt)
+		require.NoError(t, err)
+		assert.Empty(t, got.Restored, "it is the one named, not one restored with it")
+		assert.True(t, covered(t, d, child))
+		assert.Equal(t, []int64{old}, takeBack(t, d, fresh).Released, "the new session's Take back still releases it")
 		assert.Zero(t, armedRows(t, d))
 	})
 

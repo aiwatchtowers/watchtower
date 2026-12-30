@@ -78,6 +78,48 @@ func TestParkLeftBranch_OnceAndOnlyWhileCovered(t *testing.T) {
 	require.Zero(t, parked)
 }
 
+// The owner handed the sub-session over by itself between the pass's read and
+// its write: his hand-over wins, and the branch is Watchman's to merge.
+func TestParkLeftBranch_LosesToTheOwnersHandOver(t *testing.T) {
+	for name, arm := range map[string]func(d *DB){
+		"its own row": func(d *DB) { armRow(t, d, "session", 11, subT0) },
+		"its target": func(d *DB) {
+			wmTarget(t, d, 3, nil)
+			setSub(t, d, 11, `target_id = 3`)
+			armRow(t, d, "target", 3, subT0)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, review, merge := leftBranch(t)
+			arm(d)
+			ok, err := d.ParkLeftBranch(review, merge, "nobody takes it", subT0)
+			require.NoError(t, err)
+			require.False(t, ok)
+			mark, parked := leftState(t, d, review.ID)
+			require.Equal(t, review.Error, mark, "the merge is still owed")
+			require.Zero(t, parked)
+			merge.TargetID = 0
+			queued, err := d.QueueLeftHelperMerge(review, merge)
+			require.NoError(t, err)
+			require.True(t, queued)
+		})
+	}
+}
+
+// Covered through its parent only, whatever target the review was queued
+// under: its merge is never queued.
+func TestQueueLeftHelperMerge_NotThroughTheParent(t *testing.T) {
+	d, review, merge := leftBranch(t)
+	wmTarget(t, d, 3, nil)
+	armRow(t, d, "target", 3, subT0)
+	merge.TargetID = 3
+	queued, err := d.QueueLeftHelperMerge(review, merge)
+	require.NoError(t, err)
+	require.False(t, queued)
+	mark, _ := leftState(t, d, review.ID)
+	require.Equal(t, review.Error, mark)
+}
+
 // The parent took the branch between the pass's read and its write: the mark
 // is gone, and no card says otherwise.
 func TestParkLeftBranch_LosesToTheParentsMerge(t *testing.T) {
@@ -134,7 +176,7 @@ func TestBranchLeftToParent(t *testing.T) {
 	d, review, _ := leftBranch(t)
 	branch := func() string {
 		t.Helper()
-		got, err := d.BranchLeftToParent(context.Background(), 11, 0)
+		got, err := d.BranchLeftToParent(context.Background(), 11)
 		require.NoError(t, err)
 		return got
 	}

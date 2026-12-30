@@ -224,6 +224,31 @@ func TestPruneWatchmanArming_DropsTheParentAfterItsLastSubSession(t *testing.T) 
 	require.EqualValues(t, 1, pruned(t, d))
 }
 
+// A finished sub-session's hand-over is decided through its parent: the
+// parent's row stays until that is done.
+func TestPruneWatchmanArming_KeepsTheParentOfAPendingHandover(t *testing.T) {
+	d := subLayouts(t)
+	for _, id := range []int64{20, 21, 22, 32} {
+		setSub(t, d, id, `finished_at = '2026-12-01T12:30:00Z'`)
+	}
+	res, err := d.Exec(`INSERT INTO watchman_items (session_id, workbench_id, kind, ref_kind, ref_id, state, created_at)
+		VALUES (32, 1, 'handover', 'ask', 1, 'queued', '2026-01-02T03:04:05Z')`)
+	require.NoError(t, err)
+	item, err := res.LastInsertId()
+	require.NoError(t, err)
+	for state, rows := range map[string]int64{"queued": 0, "deciding": 0} {
+		_, err = d.Exec(`UPDATE watchman_items SET state = ? WHERE id = ?`, state, item)
+		require.NoError(t, err)
+		require.Equal(t, rows, pruned(t, d), state)
+		armed, err := d.WatchmanItemCovered(32, 0)
+		require.NoError(t, err)
+		require.True(t, armed)
+	}
+	_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked' WHERE id = ?`, item)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, pruned(t, d))
+}
+
 func TestPruneWatchmanArming_ChildInsertedAfterIsNotCovered(t *testing.T) {
 	d := openTestDB(t)
 	wmTestWorkbench(t, d, 1)

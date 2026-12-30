@@ -709,18 +709,13 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		if !ok {
 			return errRoundClosed
 		}
-		own, err := db.WatchmanItemArmedTx(tx, j.it.SessionID, j.it.TargetID)
-		if err != nil {
+		if mark, err := j.leftToParentTx(ctx, tx, place.Branch); err != nil {
 			return err
-		}
-		if above, err := db.ParentSessionID(ctx, tx, j.it.SessionID); err != nil {
-			return err
-		} else if !own && above != 0 {
-			// Covered through its parent only: Watchman merges nothing of it. The
-			// mark has the pass watch whether the parent takes the branch
-			// (leaveToParent).
-			waits, parent = true, above
-			o.Error = db.HelperMergeWaits(above, place.Branch)
+		} else if mark != nil {
+			// Watchman merges nothing of it. The mark has the pass watch whether
+			// the parent takes the branch (leaveToParent).
+			waits, parent = true, mark.Parent
+			o.Error = mark.String()
 			return j.finishTx(tx, o)
 		}
 		if parent != 0 {
@@ -754,6 +749,26 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		log.Printf("watchman twin: item %d: approved; no merge queued, branch %[3]s is parent session %[2]d's to merge", j.it.ID, parent, place.Branch)
 	}
 	j.roundWritten(ctx, err, round.ID, reviewdiff.ApprovedLine(round.ID))
+}
+
+// leftToParentTx is the mark of the item's approved branch when the parent
+// takes it: Watchman has the session through its parent only, by the target
+// the session has now and not the one the item was queued under, or it was
+// taken back while the twin decided. nil = the merge is Watchman's.
+func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*db.HelperMergeMark, error) {
+	above, err := db.ParentSessionID(ctx, tx, j.it.SessionID)
+	if err != nil || above == 0 {
+		return nil, err
+	}
+	mark := &db.HelperMergeMark{Parent: above, Branch: branch}
+	if mark.Via, mark.Target, err = db.WatchmanHeldThrough(ctx, tx, j.it.SessionID); err != nil || mark.Via != 0 {
+		return mark, err
+	}
+	own, err := db.WatchmanItemArmedTx(tx, j.it.SessionID, j.it.TargetID)
+	if err != nil || own {
+		return nil, err
+	}
+	return mark, nil
 }
 
 // sharesParentBranch is the working, covered parent of a helper (a session

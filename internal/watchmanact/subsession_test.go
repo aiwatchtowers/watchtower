@@ -387,7 +387,7 @@ func TestSubSession_ApprovedThroughParentQueuesNoMerge(t *testing.T) {
 	}
 	assert.Zero(t, e.mergeItems(), "the parent works: the branch is its to take")
 	assert.Empty(t, e.gh.mergeCalls())
-	branch, err := e.db.BranchLeftToParent(context.Background(), e.session, e.target)
+	branch, err := e.db.BranchLeftToParent(context.Background(), e.session)
 	e.must(err)
 	assert.Equal(t, "task/export", branch, "the summary to the parent names it")
 
@@ -406,6 +406,58 @@ func TestSubSession_ApprovedInItsOwnRightIsMerged(t *testing.T) {
 	e.queueReview()
 	e.run()
 	assert.Equal(t, 1, e.mergeItems())
+}
+
+// The review was queued under an armed target the session has left since: only
+// its parent covers it now, so its branch is the parent's.
+func TestSubSession_ApprovedAfterItLeftTheTargetQueuesNoMerge(t *testing.T) {
+	e := newThroughEnv(t)
+	e.armTargetRow(e.target)
+	review := e.queueReview()
+	e.setSession(e.session, "target_id", e.newTarget(0))
+	e.run()
+	wantOutcome(t, e.item(review), OutcomeApproved)
+	assert.Zero(t, e.mergeItems())
+	e.passAfter(time.Hour)
+	assert.Zero(t, e.mergeItems())
+	assert.Empty(t, e.gh.mergeCalls())
+	assert.NotEmpty(t, e.mark(review), "it waits for the parent")
+	e.finishParent()
+	e.passAfter(time.Hour)
+	wantOutcome(t, e.merge(), OutcomeParked)
+}
+
+// It left the target after the Approve: the mark follows.
+func TestSubSession_LeftTheTargetAfterTheApprove(t *testing.T) {
+	e := newHelperEnv(t)
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: e.parent, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	e.disarm()
+	e.approve()
+	e.must(e.db.SetSessionTarget(e.session, sql.NullInt64{Int64: e.newTarget(0), Valid: true}))
+	e.above.Branch, e.above.Round.HeadSHA = "task/umbrella", "p1"
+	e.passAfter(time.Hour)
+	assert.Zero(t, e.mergeItems())
+	e.deleteParent()
+	e.passAfter(time.Hour)
+	wantOutcome(t, e.merge(), OutcomeParked)
+	assert.Empty(t, e.gh.mergeCalls())
+}
+
+func (e *helperEnv) deleteParent() {
+	e.t.Helper()
+	_, err := e.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, e.parent)
+	e.must(err)
+}
+
+// approvedRound is an approved round of session at head.
+func (e *helperEnv) approvedRound(session int64, head string) int64 {
+	e.t.Helper()
+	round, err := e.db.CreateReviewRound(db.ReviewRound{ProjectID: e.wb, SessionID: sql.NullInt64{Int64: session, Valid: true},
+		Source: db.ReviewSourceFolder, FolderRoot: "/tmp/acme", BaseSHA: "b1", BaseLabel: "main", TreeSHA: "t2", HeadSHA: head})
+	e.must(err)
+	_, err = e.db.Exec(`UPDATE review_rounds SET outcome = 'approved' WHERE id = ?`, round)
+	e.must(err)
+	return round
 }
 
 func TestSubSession_ApprovedBranchWithoutParentIsACard(t *testing.T) {
@@ -431,6 +483,27 @@ func TestSubSession_ApprovedBranchWithoutParentIsACard(t *testing.T) {
 		"finished, and its place cannot be read": func(e *helperEnv) {
 			e.finishParent()
 			e.aboveErr = errors.New("git: no such folder")
+		},
+		"deleted from the list": func(e *helperEnv) { e.deleteParent() },
+		"deleted, and the upkeep ran": func(e *helperEnv) {
+			e.deleteParent()
+			_, err := e.db.PruneWatchmanArming()
+			e.must(err)
+		},
+		"deleted, then Watchman restarted": func(e *helperEnv) {
+			e.deleteParent()
+			e.twin = NewTwin(e.twin.d)
+		},
+		"finished, then deleted": func(e *helperEnv) {
+			e.finishParent()
+			e.deleteParent()
+		},
+		"both deleted": func(e *helperEnv) {
+			e.deleteParent()
+			_, err := e.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, e.session)
+			e.must(err)
+			_, err = e.db.PruneWatchmanArming()
+			e.must(err)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -489,6 +562,130 @@ func TestSubSession_ApprovedBranchWithoutParentIsACard(t *testing.T) {
 		e.must(err)
 		assert.False(t, parked)
 		assert.Zero(t, e.mergeItems())
+	})
+	t.Run("handed over under a target, then deleted", func(t *testing.T) {
+		e := newThroughEnv(t)
+		_, err := e.db.DeleteWatchmanArming("session", e.parent)
+		e.must(err)
+		goal := e.newTarget(0)
+		e.armTargetRow(goal)
+		e.setSession(e.parent, "target_id", goal)
+		e.approve()
+		e.deleteParent()
+		e.passAfter(time.Hour)
+		card(t, e)
+	})
+	// The next pass after the parent came under a target notes it, so the
+	// delete after that is still known for one.
+	t.Run("moved under a target meanwhile, then deleted", func(t *testing.T) {
+		e := newThroughEnv(t)
+		e.approve()
+		goal := e.newTarget(0)
+		e.armTargetRow(goal)
+		e.setSession(e.parent, "target_id", goal)
+		_, err := e.db.DeleteWatchmanArming("session", e.parent)
+		e.must(err)
+		e.passAfter(time.Minute)
+		assert.Zero(t, e.mergeItems())
+		e.deleteParent()
+		e.passAfter(time.Hour)
+		card(t, e)
+	})
+	t.Run("a session between them deleted", func(t *testing.T) {
+		e := newThroughEnv(t)
+		between := e.addSession("claude", e.newTarget(0), e.parent)
+		e.setSession(e.session, "parent_session_id", between)
+		e.approve()
+		_, err := e.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, between)
+		e.must(err)
+		e.passAfter(time.Hour)
+		card(t, e)
+	})
+	t.Run("being deleted", func(t *testing.T) {
+		e := newThroughEnv(t)
+		e.approve()
+		e.setSession(e.parent, "delete_requested_at", "2026-12-01T00:00:00Z")
+		e.passAfter(time.Minute)
+		_, err := e.db.PruneWatchmanArming()
+		e.must(err)
+		assert.Zero(t, e.mergeItems(), "the delete may be undone")
+		e.setSession(e.parent, "delete_requested_at", nil)
+		e.passAfter(time.Hour)
+		assert.Zero(t, e.mergeItems())
+		// One that never ends holds the branch no longer than an agent gone.
+		e.setSession(e.parent, "delete_requested_at", "2026-12-01T00:00:00Z")
+		e.passAfter(time.Hour)
+		assert.Zero(t, e.mergeItems())
+		e.passAfter(mergeGrace)
+		card(t, e)
+	})
+	t.Run("taken back, then deleted", func(t *testing.T) {
+		e := newThroughEnv(t)
+		review := e.approve()
+		_, err := e.db.DeleteWatchmanArming("session", e.parent)
+		e.must(err)
+		e.deleteParent()
+		e.passAfter(time.Hour)
+		assert.Zero(t, e.mergeItems())
+		assert.NotEmpty(t, e.mark(review))
+	})
+	t.Run("deleted, then handed over itself", func(t *testing.T) {
+		e := newThroughEnv(t)
+		e.approve()
+		e.deleteParent()
+		e.arm()
+		e.passAfter(time.Hour)
+		wantOutcome(t, e.merge(), OutcomeMerged)
+	})
+	t.Run("deleted, handed over itself between the read and the card", func(t *testing.T) {
+		e := newThroughEnv(t)
+		review := e.approve()
+		e.deleteParent()
+		items, err := e.db.WaitingHelperMerges(context.Background())
+		e.must(err)
+		require.Len(t, items, 1)
+		e.arm()
+		parked, err := e.db.ParkLeftBranch(items[0], db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target,
+			RefKind: "round", RefID: e.roundOf(review)}, "gone", e.clock)
+		e.must(err)
+		assert.False(t, parked)
+		e.passAfter(time.Hour)
+		wantOutcome(t, e.merge(), OutcomeMerged)
+	})
+	t.Run("deleted with the branch in its approved round", func(t *testing.T) {
+		e := newThroughEnv(t)
+		review := e.approve()
+		round := e.approvedRound(e.parent, "h1")
+		_, err := e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, round_id, state, outcome, created_at)
+			VALUES (?, ?, 'review_code', 'session', ?, ?, 'done', 'approved', '2026-12-01T00:00:00Z')`, e.wb, e.parent, e.parent, round)
+		e.must(err)
+		e.deleteParent()
+		e.passAfter(time.Hour)
+		assert.Empty(t, e.mark(review))
+		assert.Zero(t, e.mergeItems())
+	})
+	// The session that replaced the parent took the branch and finished.
+	t.Run("the parent's finished replacement has it", func(t *testing.T) {
+		for _, last := range []bool{false, true} {
+			e := newThroughEnv(t)
+			review := e.approve()
+			again := e.addSession("claude", 0, 0)
+			_, err := e.db.Exec(`INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok, replaces_session_id)
+				VALUES (?, 'restart', ?, '2026-12-01T00:00:00Z', 1, ?)`, e.target, again, e.parent)
+			e.must(err)
+			e.finishParent()
+			e.approvedRound(again, "h1")
+			e.setSession(again, "finished_at", "2026-12-01T00:10:00Z")
+			if last { // and a live one replaced that
+				third := e.addSession("claude", 0, 0)
+				_, err := e.db.Exec(`INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok, replaces_session_id)
+					VALUES (?, 'restart', ?, '2026-12-01T00:20:00Z', 1, ?)`, e.target, third, again)
+				e.must(err)
+			}
+			e.passAfter(time.Hour)
+			assert.Empty(t, e.mark(review))
+			assert.Zero(t, e.mergeItems())
+		}
 	})
 	t.Run("handed over itself meanwhile", func(t *testing.T) {
 		e := newThroughEnv(t)

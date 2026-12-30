@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -24,17 +25,24 @@ type WatchmanTakeback struct {
 	RefID   int64
 	ArmedBy string // "" = the session had no own row, only Replaced went
 	TakenAt time.Time
+	// ReplacedBy is the own row's link to the session that replaced it.
+	ReplacedBy int64
 	// Replaced are the rows ReleaseReplacedSessionsTx deleted with it.
 	Replaced []WatchmanReplaced
 }
 
 // SaveWatchmanTakebackTx stores sessionID's Undo copy; a second one replaces
-// the first.
+// the first. The own row's link is an entry of the replaced column that names
+// the session itself.
 func SaveWatchmanTakebackTx(tx *sql.Tx, sessionID int64, b WatchmanTakeback) error {
 	replaced := []byte("[]")
 	var err error
-	if len(b.Replaced) > 0 {
-		replaced, err = json.Marshal(b.Replaced)
+	rows := slices.Clone(b.Replaced)
+	if b.ReplacedBy != 0 {
+		rows = append(rows, WatchmanReplaced{SessionID: sessionID, ArmedBy: b.ArmedBy, ReplacedBy: b.ReplacedBy})
+	}
+	if len(rows) > 0 {
+		replaced, err = json.Marshal(rows)
 	}
 	if err == nil {
 		_, err = tx.Exec(`INSERT INTO watchman_takebacks (session_id, scope, ref_id, armed_by, taken_at, replaced) VALUES (?, ?, ?, ?, ?, ?)
@@ -66,6 +74,10 @@ func TakeWatchmanTakebackTx(tx *sql.Tx, sessionID int64) (*WatchmanTakeback, err
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading the take back of session %d: %w", sessionID, err)
+	}
+	if i := slices.IndexFunc(b.Replaced, func(r WatchmanReplaced) bool { return r.SessionID == sessionID }); i >= 0 {
+		b.ReplacedBy = b.Replaced[i].ReplacedBy
+		b.Replaced = slices.Delete(b.Replaced, i, i+1)
 	}
 	return &b, nil
 }

@@ -678,7 +678,8 @@ func sessionsLine(lead string, ids []int64) string {
 
 // TakeBack removes sessionID's arming row, with the rows of the sessions it
 // replaced, and keeps a copy for UndoTakeBack in the same transaction, then
-// runs the arming effects. A session without a row of its own that replaced
+// runs the arming effects. An approved branch of theirs that a deleted parent
+// left gets no card after it (db.ReleaseHeldMergesTx). A session without a row of its own that replaced
 // one with a row is not refused. The goal, the criteria and the instruction
 // stay.
 func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (TakeBackResult, error) {
@@ -716,8 +717,11 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 		} else if !errors.Is(err, ErrSessionFinished) && !errors.Is(err, ErrSessionNotAgent) && !errors.Is(err, ErrUnguarded) && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		if err := db.ReleaseHeldMergesTx(ctx, tx, append([]int64{sessionID}, res.Released...)); err != nil {
+			return err //nolint:wrapcheck // wrapped in db
+		}
 		return db.SaveWatchmanTakebackTx(tx, sessionID, db.WatchmanTakeback{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy,
-			TakenAt: res.TakenAt, Replaced: replaced})
+			TakenAt: res.TakenAt, ReplacedBy: a.ReplacedBy, Replaced: replaced})
 	})
 	if err != nil {
 		return TakeBackResult{}, err
@@ -774,7 +778,8 @@ func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64, takenAt time.
 			return ErrTooLateToUndo
 		}
 		if b.ArmedBy != "" { // "" = it had no row of its own
-			inserted, err := db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: b.Scope, RefID: b.RefID, ArmedAt: now, ArmedBy: b.ArmedBy}}, nil)
+			inserted, err := db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: b.Scope, RefID: b.RefID, ArmedAt: now, ArmedBy: b.ArmedBy,
+				ReplacedBy: b.ReplacedBy}}, nil)
 			if err != nil {
 				return err
 			}

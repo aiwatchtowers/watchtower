@@ -20,7 +20,9 @@ import (
 //
 // A sub-session Watchman has through its parent only leaves the same mark on
 // any branch, and its merge is never queued: the parent takes the branch, or,
-// once it is gone, the owner gets one card (leaveToParent, spec 4.3a).
+// once it is gone, deleted too, the owner gets one card (leaveToParent, spec
+// 4.3a). The card is the pass's alone, from the stored mark, so a process that
+// dies after the parent's delete writes it at the next pass.
 //
 // A merge item of a round has four writers, all QueueWatchmanMergeTx, whose
 // insert does nothing when the round has one: the Approve, this release, the
@@ -77,14 +79,14 @@ func (t *Twin) releaseHelperMerges(ctx context.Context) {
 }
 
 func (t *Twin) releaseHelperMerge(ctx context.Context, it db.WatchmanItem) error {
-	parent, branch, ok := db.ParseHelperMergeWaits(it.Error)
+	mark, ok := db.ReadHelperMergeWaits(it.Error)
 	if !ok {
 		return fmt.Errorf("unreadable mark %q", it.Error)
 	}
-	// Taken back: nothing is done until the work is handed over again.
-	covered, err := t.d.DB.WatchmanItemCovered(it.SessionID, it.TargetID)
-	if err != nil || !covered {
-		return err
+	parent, branch := mark.Parent, mark.Branch
+	whose, err := t.helperWorkIs(ctx, &it, mark)
+	if err != nil || whose == workTakenBack {
+		return err // taken back: nothing is done until the work is handed over again
 	}
 	round, err := t.d.DB.ReviewRoundByID(it.RoundID)
 	if err != nil {
@@ -93,11 +95,7 @@ func (t *Twin) releaseHelperMerge(ctx context.Context, it db.WatchmanItem) error
 	if round == nil {
 		return fmt.Errorf("review round %d is gone", it.RoundID)
 	}
-	own, err := t.d.DB.WatchmanItemArmed(it.SessionID, it.TargetID)
-	if err != nil {
-		return err
-	}
-	if !own {
+	if whose == workOfParent {
 		return t.leaveToParent(ctx, it, parent, branch, round)
 	}
 	works, err := db.WatchmanWorkingSession(ctx, t.d.DB, parent)
@@ -146,6 +144,51 @@ func (t *Twin) releaseHelperMerge(ctx context.Context, it db.WatchmanItem) error
 	return err
 }
 
+// helperWork is whose the approved work of a waiting mark is.
+type helperWork int
+
+const (
+	workTakenBack  helperWork = iota // no arming holds it: nothing to do now
+	workOfParent                     // the parent's to take (leaveToParent)
+	workOfWatchman                   // Watchman's to merge
+)
+
+// helperWorkIs reads whose the work of it is now. A session covered through
+// its parent only has that cover noted in the mark, so the work is still the
+// parent's, and then the owner's card, after the parent was deleted. One that
+// has no cover noted counts by the target it was reviewed under too.
+func (t *Twin) helperWorkIs(ctx context.Context, it *db.WatchmanItem, mark db.HelperMergeMark) (helperWork, error) {
+	via, target, err := db.WatchmanHeldThrough(ctx, t.d.DB, it.SessionID)
+	if err != nil {
+		return workTakenBack, err
+	}
+	if via != 0 {
+		noted := mark
+		noted.Via, noted.Target = via, target
+		if noted == mark {
+			return workOfParent, nil
+		}
+		// Another writer took the mark meanwhile: it is over, or read again at
+		// the next pass.
+		if ok, err := t.d.DB.SetWatchmanItemError(it.ID, it.Error, noted.String()); err != nil || !ok {
+			return workTakenBack, err
+		}
+		it.Error = noted.String()
+		return workOfParent, nil
+	}
+	was := int64(0)
+	if mark.Via == 0 {
+		was = it.TargetID
+	}
+	if own, err := t.d.DB.WatchmanItemArmed(it.SessionID, was); err != nil || own {
+		return workOfWatchman, err
+	}
+	if held, err := db.HelperMergeHeld(ctx, t.d.DB, mark); err != nil || !held {
+		return workTakenBack, err
+	}
+	return workOfParent, nil
+}
+
 // parentLands reports whether session parent still works on branch of dir's
 // repository, so the helper's work lands with its own. A run gone for
 // mergeGrace, read at each look, means it does not: it exited without
@@ -171,6 +214,7 @@ func (t *Twin) parentLands(ctx context.Context, it db.WatchmanItem, parent int64
 // does not answer (an error).
 func (t *Twin) parentGone(ctx context.Context, parent int64, w *helperWait) (gone, comesBack bool, err error) {
 	if t.d.Live == nil {
+		w.goneSince = time.Time{}
 		return false, true, nil
 	}
 	run, ok, err := t.d.Live(ctx, parent)
@@ -181,11 +225,16 @@ func (t *Twin) parentGone(ctx context.Context, parent int64, w *helperWait) (gon
 		w.goneSince = time.Time{}
 		return false, true, nil
 	}
-	now := t.d.Clock()
+	return true, w.withinGrace(parent, t.d.Clock()), nil
+}
+
+// withinGrace notes that session parent was seen gone at now, and reports
+// whether that has lasted less than mergeGrace.
+func (w *helperWait) withinGrace(parent int64, now time.Time) bool {
 	if w.goneSince.IsZero() || w.parent != parent {
 		w.parent, w.goneSince = parent, now
 	}
-	return true, now.Sub(w.goneSince) < mergeGrace, nil
+	return now.Sub(w.goneSince) < mergeGrace
 }
 
 // leaveToParent looks after the approved branch of a sub-session Watchman has
@@ -193,26 +242,43 @@ func (t *Twin) parentGone(ctx context.Context, parent int64, w *helperWait) (gon
 // the parent has the work, or, with the parent gone before that, in one card
 // for the owner. The parent is the session above, handed over by itself or
 // not: a sub-session of a sub-session gives its branch to that one, whose own
-// approval then goes further up.
+// approval then goes further up. A session that replaced the parent counts as
+// the parent: a live one is waited for, and any of them may have the work. A
+// delete that is only asked for may be undone, or never end, so it counts as
+// a run that is gone.
 func (t *Twin) leaveToParent(ctx context.Context, it db.WatchmanItem, parent int64, branch string, round *db.ReviewRound) error {
-	works, err := db.LiveSessionOrReplacement(ctx, t.d.DB, parent)
+	chain, err := db.SessionWithReplacements(ctx, t.d.DB, parent)
 	if err != nil {
 		return err
 	}
+	var works, leaving int64
+	sessions := make([]int64, len(chain))
+	for i, s := range chain {
+		sessions[i] = s.ID
+		switch {
+		case s.Live:
+			works = s.ID
+		case s.Leaving:
+			leaving = s.ID
+		}
+	}
 	now, w := t.d.Clock(), t.helperWaits[it.ID]
-	if now.Before(w.next) && works != 0 {
+	if now.Before(w.next) && cmp.Or(works, leaving) != 0 {
 		return nil
 	}
 	w.next = now.Add(mergeDefer)
 	comesBack := false
-	if works != 0 {
+	switch {
+	case works != 0:
 		_, comesBack, err = t.parentGone(ctx, works, &w)
+	case leaving != 0:
+		comesBack = w.withinGrace(leaving, now)
 	}
 	t.helperWaits[it.ID] = w
 	if err != nil {
 		return err
 	}
-	took, err := t.parentTook(ctx, it.WorkbenchID, slices.Compact([]int64{parent, cmp.Or(works, parent)}), branch, round)
+	took, err := t.parentTook(ctx, it.WorkbenchID, sessions, branch, round)
 	switch {
 	case took:
 		log.Printf("watchman twin: item %d: the parent session has branch %s", it.ID, branch)
@@ -244,8 +310,8 @@ func leftBranchReason(branch string, session, parent int64) string {
 		what, session, parent)
 }
 
-// parentTook reports whether one of sessions (a parent and the session that
-// replaced it) has round's head: on its own branch, in one of its approved
+// parentTook reports whether one of sessions (a parent and the sessions that
+// replaced it, finished ones too) has round's head: on its own branch, in one of its approved
 // rounds, or already in the default branch as last fetched. A parent that
 // works on branch itself has the work only once it is approved there: until
 // then nobody reviewed it as the parent's. A read that failed is an error

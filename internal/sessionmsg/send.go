@@ -376,7 +376,10 @@ func CheckTarget(ctx context.Context, d *db.DB, from, to int64) (*db.TerminalSes
 
 // QueueFinished queues child's finish line (summary) to its parent and
 // returns its id; queued is false when there is no parent to tell — none,
-// or one deleted (a grandchild's finish is never re-routed past it).
+// or one deleted (a grandchild's finish is never re-routed past it). An
+// approved branch is the parent's to take, so when a live session replaced
+// the parent, that one is told of it, in a line of its own queued in the same
+// transaction.
 func QueueFinished(ctx context.Context, d *db.DB, child *db.TerminalSession, summary string) (id int64, queued bool, err error) {
 	parent, ok, err := parentOf(ctx, d, child)
 	if err != nil || !ok {
@@ -386,20 +389,43 @@ func QueueFinished(ctx context.Context, d *db.DB, child *db.TerminalSession, sum
 	if err != nil {
 		return 0, false, err
 	}
-	branch, err := d.BranchLeftToParent(ctx, child.ID, child.TargetID)
+	branch, err := d.BranchLeftToParent(ctx, child.ID)
 	if err != nil {
 		log.Printf("sessionmsg: the finish line of session %d names no branch: %v", child.ID, err)
 	}
-	text := FinishLine(child.ID, child.Title, folder, summary)
+	line := db.SessionMessage{WorkbenchID: parent.WorkbenchID.Int64, FromSessionID: validID(child.ID),
+		ToSessionID: validID(parent.ID), Kind: KindFinished, Text: FinishLine(child.ID, child.Title, folder, summary)}
+	lines := []db.SessionMessage{line}
 	if branch != "" {
-		text += fmt.Sprintf("\n(Watchman approved its branch %s and does not merge it: take the branch into your work.)", oneLine(branch))
+		if to := replacementOf(ctx, d, parent); to != parent.ID {
+			line.ToSessionID = validID(to)
+			lines = append(lines, line)
+		}
+		lines[len(lines)-1].Text += fmt.Sprintf("\n(Watchman approved its branch %s and does not merge it: take the branch into your work.)", oneLine(branch))
 	}
-	id, err = d.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: parent.WorkbenchID.Int64,
-		FromSessionID: validID(child.ID), ToSessionID: validID(parent.ID), Kind: KindFinished, Text: text})
+	id, err = d.InsertSessionMessages(ctx, lines...)
 	if err != nil {
-		return 0, false, err //nolint:wrapcheck // InsertSessionMessage names the write
+		return 0, false, err //nolint:wrapcheck // InsertSessionMessages names the write
 	}
 	return id, true, nil
+}
+
+// replacementOf is the live session of parent's workbench that replaced
+// parent; parent itself when there is none, or when it cannot be read: the
+// finish is told all the same.
+func replacementOf(ctx context.Context, d *db.DB, parent *db.TerminalSession) int64 {
+	id, err := db.LiveSessionOrReplacement(ctx, d, parent.ID)
+	if err == nil && id != 0 && id != parent.ID {
+		var s *db.TerminalSession
+		var ok bool
+		if s, ok, err = LoadSession(ctx, d, id); err == nil && ok && IsPeer(s, parent.WorkbenchID.Int64) {
+			return id
+		}
+	}
+	if err != nil {
+		log.Printf("sessionmsg: reading what replaced session %d: %v", parent.ID, err)
+	}
+	return parent.ID
 }
 
 // QueueStartFailure tells sub-session childID's parent that its launch

@@ -216,33 +216,78 @@ func (db *DB) RetargetWatchmanItem(id int64, lease time.Time, target int64) (boo
 // the same after a restart and after either session is purged.
 //
 // Writers: the Approve writes the first with the outcome, in one transaction;
-// QueueLeftHelperMerge swaps it for the second, and a parent's approval that
-// holds the work clears it (SetWatchmanItemError). Both are compare-and-sets
-// on the first, so one of them wins and the other writes nothing.
+// QueueLeftHelperMerge swaps it for the second (so does ParkLeftBranch, with
+// the owner's card), and a parent's approval that holds the work clears it
+// (SetWatchmanItemError). All are compare-and-sets on the first, so one of
+// them wins and the others write nothing. The held part has its own writers,
+// see watchman_left_branch.go.
 const (
 	helperMergeWaits  = "the merge waits for session #"
 	helperMergeLeft   = "the merge was left by session #"
+	helperMergeVia    = " held by session #"
+	helperMergeTarget = " on target #"
 	helperMergeBranch = " on branch "
 )
+
+// HelperMergeMark is the mark of a merge that waits for session Parent on
+// Branch.
+type HelperMergeMark struct {
+	Parent int64
+	// Via is the session Watchman has the helper through and Target that one's
+	// target, when it has it through its parent only; 0 = none.
+	Via, Target int64
+	Branch      string
+}
+
+func (m HelperMergeMark) String() string {
+	held := ""
+	if m.Via != 0 {
+		held = helperMergeVia + strconv.FormatInt(m.Via, 10) + helperMergeTarget + strconv.FormatInt(m.Target, 10)
+	}
+	return helperMergeWaits + strconv.FormatInt(m.Parent, 10) + held + helperMergeBranch + m.Branch
+}
+
+// left is the mark of the same merge once its parent left it.
+func (m HelperMergeMark) left() string {
+	return helperMergeLeft + strconv.FormatInt(m.Parent, 10) + helperMergeBranch + m.Branch
+}
+
+// ReadHelperMergeWaits reads a HelperMergeMark back; ok false for another
+// text.
+func ReadHelperMergeWaits(mark string) (m HelperMergeMark, ok bool) {
+	rest, ok := strings.CutPrefix(mark, helperMergeWaits)
+	if !ok {
+		return m, false
+	}
+	head, branch, ok := strings.Cut(rest, helperMergeBranch)
+	if !ok {
+		return m, false
+	}
+	parent, held, isHeld := strings.Cut(head, helperMergeVia)
+	var errs [3]error
+	m.Branch = branch
+	m.Parent, errs[0] = strconv.ParseInt(parent, 10, 64)
+	if isHeld {
+		via, target, _ := strings.Cut(held, helperMergeTarget)
+		m.Via, errs[1] = strconv.ParseInt(via, 10, 64)
+		m.Target, errs[2] = strconv.ParseInt(target, 10, 64)
+	}
+	if errors.Join(errs[:]...) != nil {
+		return HelperMergeMark{}, false
+	}
+	return m, true
+}
 
 // HelperMergeWaits is the mark of a merge that waits for session parent, which
 // works on branch.
 func HelperMergeWaits(parent int64, branch string) string {
-	return helperMergeWaits + strconv.FormatInt(parent, 10) + helperMergeBranch + branch
+	return HelperMergeMark{Parent: parent, Branch: branch}.String()
 }
 
 // ParseHelperMergeWaits reads HelperMergeWaits back; ok false for another text.
 func ParseHelperMergeWaits(mark string) (parent int64, branch string, ok bool) {
-	rest, ok := strings.CutPrefix(mark, helperMergeWaits)
-	if !ok {
-		return 0, "", false
-	}
-	id, branch, ok := strings.Cut(rest, helperMergeBranch)
-	if !ok {
-		return 0, "", false
-	}
-	parent, err := strconv.ParseInt(id, 10, 64)
-	return parent, branch, err == nil
+	m, ok := ReadHelperMergeWaits(mark)
+	return m.Parent, m.Branch, ok
 }
 
 // WaitingHelperMerges lists the approved reviews whose merge waits for the
@@ -254,13 +299,21 @@ func (db *DB) WaitingHelperMerges(ctx context.Context) ([]WatchmanItem, error) {
 
 // QueueLeftHelperMerge queues merge, the merge item of review's round, and
 // turns review's waiting mark into the left one, in one transaction. queued is
-// false, with nothing written, when the mark is no longer there or the item
-// was taken back meanwhile (WATCHMAN-04).
+// false, with nothing written, when the mark is no longer there, the item
+// was taken back meanwhile (WATCHMAN-04), or Watchman has its session through
+// the parent only by now, whatever target the item was queued with.
 func (db *DB) QueueLeftHelperMerge(review, merge WatchmanItem) (queued bool, err error) {
-	left := helperMergeLeft + strings.TrimPrefix(review.Error, helperMergeWaits)
+	mark, ok := ReadHelperMergeWaits(review.Error)
+	if !ok {
+		return false, fmt.Errorf("releasing the merge of watchman item %d: unreadable mark %q", review.ID, review.Error)
+	}
+	left := mark.left()
 	err = db.WithTx(func(tx *sql.Tx) error {
 		armed, err := WatchmanItemArmedTx(tx, merge.SessionID, merge.TargetID)
 		if err != nil || !armed {
+			return err
+		}
+		if via, _, err := WatchmanHeldThrough(context.Background(), tx, merge.SessionID); err != nil || via != 0 {
 			return err
 		}
 		res, err := tx.Exec(`UPDATE watchman_items SET error = ? WHERE id = ? AND state = 'done' AND error = ?`, left, review.ID, review.Error)
