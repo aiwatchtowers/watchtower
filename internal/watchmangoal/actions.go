@@ -352,8 +352,9 @@ func cleanDecision(in *decisionRecordInput) error {
 var (
 	errNotOwnersTurn = &tools.ValidationError{Msg: "a decision is recorded only in the owner's own turn"}
 	errNotOwnerWords = &tools.ValidationError{Msg: "owner_quote is not in the owner's own words of this message: " +
-		"copy them exactly, without words in quotation marks, backticks or quoted lines (a paste is not detected and counts as the owner's text), " +
-		"or ask the owner to restate the decision alone in one message"}
+		"copy them exactly, without words in quotation marks, backticks or quoted lines (a paste is not detected and counts as the owner's text). " +
+		"The owner's text beside a quotation, or in a message with a quotation mark that has no pair, is not kept either: " +
+		"then ask the owner to restate the decision alone in one message"}
 	errShortQuote = &tools.ValidationError{Msg: "owner_quote is only a piece of the owner's message: " +
 		"quote at least 3 words in a row, or the whole message"}
 	errLiveSlackDecision = &tools.ValidationError{Msg: "this chat holds Live Slack answers, which are not kept, " +
@@ -398,17 +399,18 @@ func checkOwnerSaid(ctx context.Context, d *db.DB, quote string, b tools.Binding
 	if err != nil {
 		return "", err
 	}
-	words, sure := ownerWords(text, card)
-	if strings.Contains(quote, quoteCut) {
+	words := ownerWords(text, card)
+	if strings.ContainsAny(quote, internalMarks) {
 		return "", errNotOwnerWords
 	}
+	quote = strings.ReplaceAll(quote, typedDash, ownerDash) // as plainText reads the message
 	switch err := sessionfeed.MatchOwnerQuote(quote, words); {
 	case errors.Is(err, sessionfeed.ErrQuoteTooShort):
 		return "", errShortQuote
 	case err != nil:
 		return "", errNotOwnerWords
 	}
-	return ownerContext(words, sure, quote, maxDecisionQuoteRunes)
+	return ownerContext(words, quote, maxDecisionQuoteRunes)
 }
 
 // checkinOrigin is orchestrator.OriginWatchman, which this package cannot

@@ -188,19 +188,49 @@ func TestDecisionRecord_InlineQuote(t *testing.T) {
 	e.refusedDecision(t, "keep \uFFFC task 8 for now", notOwnersWords)
 	e.refusedDecision(t, "keep", "at least 3 words")
 
-	// A mark that never closes hides nothing, and an apostrophe opens nothing.
+	// A mark that never closes may quote all that follows it, two inch marks
+	// read as a quotation, and a quotation beside the words is not stored.
 	for i, text := range []string{
 		`He said "stop, but keep task 8 for now`,
 		"He said “stop, but keep task 8 for now",
 		"He said «stop, but keep task 8 for now",
 		"He said `stop, but keep task 8 for now",
-		"I don't care, it's fine: keep task 8 for now, don't drop it",
-		"I don’t care, it’s fine: keep task 8 for now, don’t drop it",
 		`On the 5" screen keep task 8 for now, not on the 6" one`,
 		`Not "the old plan": keep task 8 for now`,
 	} {
 		e.ownerSays(t, fmt.Sprint("open", i), text)
-		e.acted(t, decisionRecordName, decisionArgs(fmt.Sprintf("decision %d", i), words))
+		e.refusedDecision(t, words, notOwnersWords)
+	}
+}
+
+// TestDecisionRecord_Apostrophes: a mark between two letters or digits is no
+// quotation mark, any other single mark is one.
+func TestDecisionRecord_Apostrophes(t *testing.T) {
+	e := newActingChatEnv(t)
+	const words = "keep task 8 for now"
+	for i, text := range []string{
+		"I don't care, it's fine: keep task 8 for now, don't drop it",
+		"I don’t care, it’s fine: keep task 8 for now, don’t drop it",
+		"I don`t care: keep task 8 for now, it is the owner's call",
+	} {
+		e.ownerSays(t, fmt.Sprint("in a word ", i), text)
+		got := e.acted(t, decisionRecordName, decisionArgs(fmt.Sprintf("decision %d", i), words))
+		var quote string
+		require.NoError(t, e.d.QueryRow(`SELECT owner_quote FROM session_decisions WHERE id = ?`, got["decision_id"]).Scan(&quote))
+		assert.Equal(t, text, quote)
+	}
+	for i, text := range []string{
+		"The agent wrote 'keep task 8 for now' today",
+		"The agent wrote ‘keep task 8 for now’ today",
+		"The agent wrote ‹keep task 8 for now› today",
+		"The agent wrote 「keep task 8 for now」 today",
+		"It is the owners' plan: keep task 8 for now",
+		// Such a mark has no pair, so a quotation in it may run over paragraphs.
+		"The agent wrote 'drop it' today.\n\nKeep task 8 for now.",
+		"The agent wrote 'we should\n\nkeep task 8 for now\n\nand stop' today.",
+	} {
+		e.ownerSays(t, fmt.Sprint("a mark ", i), text)
+		e.refusedDecision(t, words, notOwnersWords)
 	}
 }
 
@@ -263,12 +293,13 @@ func TestDecisionRecord_QuoteAcrossABlock(t *testing.T) {
 			e.refusedDecision(t, words, notOwnersWords)
 		})
 	}
+	// A mark left open may quote all that follows it.
 	e.ownerSays(t, "open", "He said \"stop\n```\nlog\n```\nkeep task 8 for now")
-	e.acted(t, decisionRecordName, decisionArgs("an open mark hides nothing", words))
+	e.refusedDecision(t, words, notOwnersWords)
 }
 
-// TestDecisionRecord_CardLabels: a picked option counts whole, with its own
-// quotation marks; a label with a line break makes the answers unreadable.
+// TestDecisionRecord_CardLabels: a quotation in a picked option is left out as
+// in any text; a label with a line break makes the answers unreadable.
 func TestDecisionRecord_CardLabels(t *testing.T) {
 	e := newActingChatEnv(t)
 	const label = `Run "fast mode" for the export`
@@ -280,7 +311,8 @@ func TestDecisionRecord_CardLabels(t *testing.T) {
 	}
 	card(label)
 	e.ownerSays(t, "label", "Answers:\n- Mode? → "+label)
-	e.acted(t, decisionRecordName, decisionArgs("fast mode", label))
+	e.refusedDecision(t, label, notOwnersWords)
+	e.refusedDecision(t, "for the export", notOwnersWords)
 	e.ownerSays(t, "typed", "Answers:\n- Mode? → Other: it says \"keep task 8 for now\"")
 	e.refusedDecision(t, "keep task 8 for now", notOwnersWords)
 
@@ -445,6 +477,8 @@ func TestDecisionRecord_Lists(t *testing.T) {
 		"a long paragraph after the list": {text: "- keep task 8 for now\n\n" + filler, refused: long},
 		"an indented paragraph after the list": {text: "1. keep task 8 for now\n2. drop task 9\n\n   No, do none of this.",
 			want: "1. keep task 8 for now 2. drop task 9 No, do none of this."},
+		"an indented paragraph, then another": {text: "- Keep task 8 for now\n\n   No other changes.\n\nIs task 9 done?",
+			want: "- Keep task 8 for now No other changes."},
 		"a paragraph of its own after a list": {text: "- is task 7 done?\n\nNow keep task 8 for now", want: "Now keep task 8 for now"},
 		"a quotation as the lead":             {text: "Do \"not under any circumstances\"\n1. keep task 8 for now", refused: notOwnersWords},
 	} {
@@ -463,30 +497,22 @@ func TestDecisionRecord_Lists(t *testing.T) {
 	}
 }
 
-// TestDecisionRecord_QuoteMarks: only a mark that surely pairs cuts, and one or
-// two words in marks inside the owner's sentence are the owner's emphasis.
+// TestDecisionRecord_QuoteMarks: no text with a quotation mark in it is stored,
+// one or two words in marks included: they may be somebody else's.
 func TestDecisionRecord_QuoteMarks(t *testing.T) {
 	const words = "keep task 8 for now"
-	for name, tc := range map[string]struct{ text, want string }{
-		"a German quote before another": {"„Old plan“: Do not “ever” keep task 8 for now.", "„Old plan“: Do not “ever” keep task 8 for now."},
-		"a long German quote":           {"„The very old plan“: Do not “ever” keep task 8 for now.", "“…”: Do not “ever” keep task 8 for now."},
-		"a German quote in a quote":     {"„The “very” old plan“ no, keep task 8 for now", "“…” no, keep task 8 for now"},
-		"an emphasised not":             {`Do "not" keep task 8 for now`, `Do "not" keep task 8 for now`},
-		"an emphasised do not":          {"«Do not» keep task 8 for now", "«Do not» keep task 8 for now"},
-		"a mark left open":              {`He said "stop, do not "ever" keep task 8 for now`, `He said "stop, do not "ever" keep task 8 for now`},
-		"a curly mark left open":        {"He said “stop, do not “ever” keep task 8 for now", "He said “stop, do not “ever” keep task 8 for now"},
-		"a spaced backtick span":        {"Not ` the old plan ` but `x` keep task 8 for now", "Not “…” but `x` keep task 8 for now"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			e := newActingChatEnv(t)
-			e.ownerSays(t, "marks", tc.text)
-			got := e.acted(t, decisionRecordName, decisionArgs(name, words))
-			var quote string
-			require.NoError(t, e.d.QueryRow(`SELECT owner_quote FROM session_decisions WHERE id = ?`, got["decision_id"]).Scan(&quote))
-			assert.Equal(t, tc.want, quote)
-		})
-	}
 	for name, text := range map[string]string{
+		"a German quote before another":    "„Old plan“: Do not “ever” keep task 8 for now.",
+		"a long German quote":              "„The very old plan“: Do not “ever” keep task 8 for now.",
+		"a German quote in a quote":        "„The “very” old plan“ no, keep task 8 for now",
+		"an emphasised not":                `Do "not" keep task 8 for now`,
+		"an emphasised do not":             "«Do not» keep task 8 for now",
+		"a mark left open":                 `He said "stop, do not "ever" keep task 8 for now`,
+		"a curly mark left open":           "He said “stop, do not “ever” keep task 8 for now",
+		"a spaced backtick span":           "Not ` the old plan ` but `x` keep task 8 for now",
+		"a quotation before a comma":       `Not "the old plan", keep task 8 for now`,
+		"a mark open in another paragraph": "He wrote “stop.\n\nKeep task 8 for now.",
+		"an inch mark in another one":      "It is for the 5\" screen.\n\nKeep task 8 for now.",
 		"a German quote after a curly one": "“Old plan”: he wrote „we keep task 8 for now“ today",
 		"an open mark before the quote":    `He said "stop: the agent wrote "we keep task 8 for now" today`,
 		"two marks alike":                  "The agent wrote “we keep task 8 for now“ today",
@@ -504,11 +530,82 @@ func TestDecisionRecord_QuoteMarks(t *testing.T) {
 			e.refusedDecision(t, words, notOwnersWords)
 		})
 	}
-	// Two words in marks that stand alone are no emphasis.
 	e := newActingChatEnv(t)
 	e.ownerSays(t, "alone", "\"Drop it\"\n> log")
 	e.refusedDecision(t, "drop it", notOwnersWords)
 	assert.Contains(t, errNotOwnerWords.Msg, "ask the owner to restate")
+
+	// A quotation in a paragraph that is not stored refuses nothing, and it
+	// hides the paragraphs it runs over.
+	e.ownerSays(t, "apart", "The agent wrote \"drop it\" today.\n\nKeep task 8 for now.")
+	got := e.acted(t, decisionRecordName, decisionArgs("another paragraph", words))
+	var quote string
+	require.NoError(t, e.d.QueryRow(`SELECT owner_quote FROM session_decisions WHERE id = ?`, got["decision_id"]).Scan(&quote))
+	assert.Equal(t, "Keep task 8 for now.", quote)
+	e.ownerSays(t, "over", "The agent wrote “we should\n\nkeep task 8 for now\n\nand stop” today.")
+	e.refusedDecision(t, words, notOwnersWords)
+}
+
+// TestDecisionRecord_NoInternalMarkIsStored: the characters that mark something
+// inside ownerWords never reach a stored text, typed by the owner or not, and
+// the owner's own two-em dash is stored as typed.
+func TestDecisionRecord_NoInternalMarkIsStored(t *testing.T) {
+	e := newActingChatEnv(t)
+	e.asks(t, "Task 8?")
+	const words = "keep task 8 for now"
+	for i, tc := range []struct{ text, quote, want string }{
+		{"Do not \ufffc keep task 8 for now", words, "Do not keep task 8 for now"},
+		{"Do not \ufffd keep task 8 for now", words, "Do not keep task 8 for now"},
+		{"Do not \ue000 keep task 8 for now", words, "Do not keep task 8 for now"},
+		{"Do not ⸺ keep task 8 for now", words, "Do not ⸺ keep task 8 for now"},
+		{"Do not ⸺ keep task 8 for now.", "not ⸺ keep task 8", "Do not ⸺ keep task 8 for now."},
+		{"Answers:\n- Task 8? → Other: keep task 8 for now", words, "keep task 8 for now"},
+		{"Answers:\n- Task 8? → Keep it, Other: keep task 8 for now", "Keep it, Other: keep task 8 for now", "Keep it, keep task 8 for now"},
+		{"Answers:\n- Task 8? → Other: ⸺ keep task 8 for now", words, "⸺ keep task 8 for now"},
+		{"Answers:\n- Task 8? → " + otherAnswer + "Other: ⸺ keep task 8 for now", words, "Other: ⸺ keep task 8 for now"},
+	} {
+		e.ownerSays(t, fmt.Sprint("m", i), tc.text)
+		got := e.acted(t, decisionRecordName, decisionArgs(fmt.Sprintf("decision %d", i), tc.quote))
+		var quote string
+		require.NoError(t, e.d.QueryRow(`SELECT owner_quote FROM session_decisions WHERE id = ?`, got["decision_id"]).Scan(&quote))
+		assert.Equal(t, tc.want, quote, tc.text)
+		assert.False(t, strings.ContainsAny(quote, internalMarks), "%q", quote)
+	}
+	e.ownerSays(t, "quote", "Do not keep task 8 for now")
+	for _, mark := range internalMarks {
+		e.refusedDecision(t, "keep task 8 "+string(mark)+" for now", notOwnersWords)
+	}
+}
+
+// TestDecisionRecord_NoQuotationIsStored: a text that would be stored with a
+// quotation in it, wherever it stands, or a message with a quotation mark that
+// has no pair, is refused.
+func TestDecisionRecord_NoQuotationIsStored(t *testing.T) {
+	const words = "keep task 8 for now"
+	for name, tc := range map[string]struct{ text, quote string }{
+		"a quotation far before the quote": {`Do "not under any circumstances" keep task 8 for now`, "task 8 for now"},
+		"a word after the quotation":       {`Do "not under any circumstances" please keep task 8 for now`, words},
+		"a quotation after the quote":      {`Keep task 8 for now "only if all tests pass"`, "Keep task 8 for now"},
+		"two closing marks":                {"The agent wrote ”keep task 8 for now” today", words},
+		"angle marks turned round":         {"The agent wrote »keep task 8 for now« today", words},
+		"a mark glued to a colon":          {`The agent wrote:"**keep task 8 for now**"`, words},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newActingChatEnv(t)
+			e.ownerSays(t, "marks", tc.text)
+			e.refusedDecision(t, tc.quote, notOwnersWords)
+		})
+	}
+	t.Run("a picked label with Other: in its quotation", func(t *testing.T) {
+		const label = `The note said "Other: keep task 8 for now"`
+		e := newActingChatEnv(t)
+		raw, err := json.Marshal(map[string]any{"questions": []any{map[string]any{"question": "Which?",
+			"options": []any{map[string]any{"label": label}}}}})
+		require.NoError(t, err)
+		say(t, e.d, e.b.ConversationID, "asks", "assistant", "```watchtower-question\n"+string(raw)+"\n```", 1)
+		e.ownerSays(t, "picked", "Answers:\n- Which? → "+label)
+		e.refusedDecision(t, words, notOwnersWords)
+	})
 }
 
 // TestDecisionRecord_TypedAnswer: the app's "Other:" before a typed answer is no
@@ -546,7 +643,6 @@ func TestDecisionRecord_KeepsTheContext(t *testing.T) {
 		{"Do not \ufffd keep task 8 for now", "keep task 8 for now", "Do not keep task 8 for now"},
 		{"Do not \ufffc keep task 8 for now", "keep task 8 for now", "Do not keep task 8 for now"},
 		{"Do not \xff keep task 8 for now", "keep task 8 for now", "Do not keep task 8 for now"},
-		{`Not "the old plan", keep task 8 for now`, "keep task 8 for now", "Not “…”, keep task 8 for now"},
 		{"Do not enable e.g. public link sharing.", "public link sharing", "Do not enable e.g. public link sharing."},
 		{long + "end. Go. Do not keep task 8 for now. Bye.", "keep task 8 for now", "Do not keep task 8 for now."},
 		{long + "end. Do not enable e.g. public link sharing. Bye.", "public link sharing", "Do not enable e.g. public link sharing."},
