@@ -228,6 +228,12 @@ no_report() {
     if COVER_REPORT=1 COVER_OUT="$TMP/out" SHARD=1/3 bash "$GATE" "$2" > /dev/null 2>&1; then note_fail "$1: the shard must fail"; fi
     [[ ! -e "$TMP/out/shard.1of3.txt" ]] || note_fail "$1: the shard must leave no report"
 }
+# A malformed SHARD is no shard: it must not remove shard 1's good report.
+echo good > "$TMP/out/shard.1of3.txt"
+for bad in 1//3 1/3/3; do
+    if COVER_REPORT=1 COVER_OUT="$TMP/out" SHARD=$bad bash "$GATE" "$TMP/thresholds" > /dev/null 2>&1; then note_fail "SHARD=$bad must fail"; fi
+    [[ "$(cat "$TMP/out/shard.1of3.txt" 2> /dev/null)" == good ]] || note_fail "SHARD=$bad must leave shard 1/3's report alone"
+done
 echo "watchtower/cmd 101" > "$TMP/unmet"
 no_report "no thresholds file" "$TMP/absent"
 no_report "a threshold not met" "$TMP/unmet"
@@ -254,11 +260,15 @@ if grep -q 'actions/cache' <<<"$(job go-test)"; then note_fail "a Go Test shard 
 grep -A1 'name: Save Go Test timings' "$CI" | grep -F "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" > /dev/null \
     || note_fail "only a push to main may save the timings"
 
-# Every job needs the gate: a cache outage must neither fail nor hold it.
+# Every job needs the gate: a cache outage must neither fail nor hold it. A
+# duplicate run (the check step's run=false) skips the restore.
 gate_text() { job gate | awk -v head="      - $1" '$0 == head { on = 1; print; next } on && /^ *$/ { exit } on'; }
 for head in "name: Restore Go Test timings" "id: gotimings"; do
     grep -qx '        continue-on-error: true' <<<"$(gate_text "$head")" || note_fail "the gate's '$head' step must have continue-on-error"
+    grep -qxF "        if: steps.check.outputs.run != 'false'" <<<"$(gate_text "$head")" || note_fail "the gate's '$head' step must be skipped by run=false only"
 done
+order="$(job gate | grep -oE '^      - (id: (check|gotimings)|name: Restore Go Test timings)$' | sed 's/.*: //' | tr '\n' ',')"
+[[ "$order" == "check,Restore Go Test timings,gotimings," ]] || note_fail "the gate must check for a duplicate run, then restore the timings, got: $order"
 grep -qx '        timeout-minutes: 1' <<<"$(gate_text "name: Restore Go Test timings")" || note_fail "the gate's cache restore must have timeout-minutes: 1"
 
 # The gate's own step: a normal file on one line; none or an oversized one, empty.

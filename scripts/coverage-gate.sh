@@ -82,8 +82,15 @@ TEST_STATUS=0
 
 cd "$ROOT"
 
-# This shard's report for --shards. An earlier run's goes before anything can
-# fail; the new one is written at the very end, when the gate has passed.
+if [[ -n "$SHARD" && -z "$MERGE_DIR$SHARDS_DIR" ]]; then
+    if ! [[ "$SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
+        echo "coverage-gate: SHARD must be K/N with 1 <= K <= N, got $SHARD" >&2
+        exit 1
+    fi
+fi
+
+# This shard's report for --shards. An earlier run's goes before anything else
+# can fail; the new one is written at the very end, when the gate has passed.
 if [[ -n "$COVER_REPORT" && -n "$SHARD" && $LIST_ONLY -eq 0 && -z "$MERGE_DIR$SHARDS_DIR" ]]; then
     REPORT="$COVER_OUT/shard.${SHARD%%/*}of${SHARD##*/}.txt"
     rm -f "$REPORT"
@@ -236,8 +243,7 @@ MY_PKGS="$(echo "$ALL_PKGS" | COVER_TIMINGS="$COVER_TIMINGS" awk -v extra="$COVE
     { pkgs[NR] = $0 }
     END {
         if (shard == "") { for (i = 1; i <= NR; i++) print pkgs[i]; exit }
-        if (split(shard, kn, "/") != 2 || kn[1] !~ /^[1-9][0-9]*$/ || kn[2] !~ /^[1-9][0-9]*$/ || kn[1] < 1 || kn[1] > kn[2]) {
-            print "coverage-gate: SHARD must be K/N with 1 <= K <= N, got " shard > "/dev/stderr"; exit 1 }
+        split(shard, kn, "/")
         k = kn[1] + 0; n = kn[2] + 0
         if (n == 1) { for (i = 1; i <= NR; i++) print pkgs[i]; exit }
         nw = split(weights, ws, " ")

@@ -238,12 +238,21 @@ jobs:
           REPO_VISIBILITY: ${{ github.event.repository.visibility }}
         run: bash scripts/ci-pick-runner.sh
 
+      # scripts/ci-dedupe-gate.sh, tested by scripts/tests/test-ci-dedupe-gate.sh.
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: bash scripts/ci-dedupe-gate.sh
+
       # The newest timings go-coverage saved on main (a pull request reads the
       # default branch's entries too). No entry, an unreadable one or an
       # oversized one leaves the output empty: every shard then deals by the
       # script's static weights. The key itself never matches; the prefix does.
       # A re-run of failed shards keeps this job's output, so their split too.
+      # Not for a duplicate run, which has no shards; an empty `run` restores.
       - name: Restore Go Test timings
+        if: steps.check.outputs.run != 'false'
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/cache/restore@v4
@@ -253,19 +262,13 @@ jobs:
           restore-keys: go-test-timings-
 
       - id: gotimings
+        if: steps.check.outputs.run != 'false'
         continue-on-error: true
         run: |
           f=go-test-timings.txt
           if [ -f "$f" ] && [ "$(wc -c < "$f")" -le 65536 ]; then
             echo "timings=$(tr -s '[:space:]' ' ' < "$f")" >> "$GITHUB_OUTPUT"
           fi
-
-      # scripts/ci-dedupe-gate.sh, tested by scripts/tests/test-ci-dedupe-gate.sh.
-      - id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-        run: bash scripts/ci-dedupe-gate.sh
 
   # The user guide is a Go package (docs/guide): its links, anchors and page
   # sizes are checked by its tests. Runs on its own, so a guide-only PR gets
