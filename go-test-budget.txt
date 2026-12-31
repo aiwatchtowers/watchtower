@@ -3,12 +3,18 @@
 #
 # The general budget is COVER_BUDGET in scripts/coverage-gate.sh, 90 s for one
 # package's tests in one CI run. CI's Go Coverage job checks it. It only warns
-# until COVER_BUDGET_ENFORCE is "1" there; an unreadable line here fails the job
-# either way. Check a timings file yourself: scripts/coverage-gate.sh --budget <file>.
+# until COVER_BUDGET_ENFORCE is "1" there. A line it cannot use (malformed, listed
+# twice, no such package, a number not above the general budget) skips the whole
+# check with a warning, and fails the job once enforced. Check a timings file
+# yourself: scripts/coverage-gate.sh --budget <file>.
 #
 # - A listed package may take up to its own number, no more. Lower a number when
 #   the package got faster; do not raise one to make room for new tests.
-# - Remove a line once its package is within the general budget (CI says so).
+# - Remove a line when CI says so: its slowest figure times COVER_BUDGET_SPREAD
+#   (1.8, the runner spread below) is within the general budget. Between that and
+#   the budget CI is silent, as a slower runner would take the package over again.
+# - The seconds judged for packages in the shard that also runs cmd are scaled
+#   down for the crowding there; the log then prints the measured ones as well.
 # - watchtower/cmd and watchtower/internal/db run as slices: their number is for
 #   the slowest slice, not for the sum.
 #

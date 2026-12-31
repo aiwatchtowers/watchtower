@@ -10,7 +10,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 GATE="$SCRIPT_DIR/../coverage-gate.sh"
 CI="$SCRIPT_DIR/../../.github/workflows/ci.yml"
-unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA GITHUB_ACTIONS GITHUB_STEP_SUMMARY COVER_BUDGET COVER_BUDGET_ENFORCE COVER_BUDGET_LIST
+unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA GITHUB_ACTIONS GITHUB_STEP_SUMMARY COVER_BUDGET COVER_BUDGET_ENFORCE COVER_BUDGET_LIST COVER_BUDGET_SPREAD
 
 FAILURES=0
 note_fail() {
@@ -23,13 +23,14 @@ trap 'rm -rf "$TMP"' EXIT
 export COVER_BUDGET_LIST="$TMP/list.txt"
 
 # check <label> <warning-mode exit> <enforced exit>: --budget over $TMP/t in both
-# modes; out is the enforced run's output.
+# modes; out is the enforced run's output, warned the other's.
 check() {
     local mode want rc
     for mode in 0 1; do
         if [[ $mode == 0 ]]; then want=$2; else want=$3; fi
         rc=0
         out="$(COVER_BUDGET_ENFORCE=$mode bash "$GATE" --budget "$TMP/t" 2>&1)" || rc=$?
+        if [[ $mode == 0 ]]; then warned="$out"; fi
         [[ $rc -eq $want ]] || note_fail "$1: enforce=$mode exits $rc, want $want: $out"
     done
 }
@@ -52,8 +53,16 @@ says "over" "2 of 3 packages and slices over"
 # Unset, it only warns.
 out="$(bash "$GATE" --budget "$TMP/t")" || note_fail "without COVER_BUDGET_ENFORCE the check must not fail"
 says "default mode" "(warning only)"
-for v in "COVER_BUDGET=x" "COVER_BUDGET_ENFORCE=true"; do
-    if out="$(env "$v" bash "$GATE" --budget "$TMP/t" 2>&1)"; then note_fail "$v must be refused"; fi
+# A setting it cannot use: nothing is judged, and only the enforced check fails.
+for v in COVER_BUDGET=x COVER_BUDGET=0 COVER_BUDGET_SPREAD=x COVER_BUDGET_SPREAD=0.5 COVER_BUDGET_ENFORCE=true; do
+    out="$(env GITHUB_ACTIONS=true "$v" bash "$GATE" --budget "$TMP/t" 2>&1)" || note_fail "$v must not fail the warning mode"
+    says "$v" "::warning title=Go test time budget::budget check skipped: COVER_BUDGET must be"
+    says "$v" "NOTHING was judged"
+    silent "$v" " over"
+    rc=0
+    env COVER_BUDGET_ENFORCE=1 "$v" bash "$GATE" --budget "$TMP/t" > /dev/null 2>&1 || rc=$?
+    if [[ "$v" == COVER_BUDGET_ENFORCE=* ]]; then want=0; else want=2; fi
+    [[ $rc -eq $want ]] || note_fail "$v, enforced: exits $rc, want $want"
 done
 if bash "$GATE" --budget "$TMP/absent" > /dev/null 2>&1; then note_fail "a missing timings file must fail"; fi
 
@@ -65,9 +74,19 @@ silent "listed, at its number" "remove it"
 echo "$A 200.1" > "$TMP/t"
 check "listed, over its number" 0 1
 says "listed, over its number" "$A took 200.1 s, over the 200 s allowed by list.txt"
-echo "$A 90" > "$TMP/t"
-check "listed, back in the budget" 0 1
-says "listed, back in the budget" "$A took 90.0 s, within the general 90 s: remove it from list.txt"
+# Removable only if x1.8 (COVER_BUDGET_SPREAD) still fits: 50 s, not 50.1.
+for secs in 90 74 50.1; do
+    echo "$A $secs" > "$TMP/t"
+    check "listed, within its allowance at $secs" 0 0
+    silent "listed, within its allowance at $secs" "$A"
+    says "listed, within its allowance at $secs" "0 of 1 packages and slices over, 0 to remove"
+done
+echo "$A 50" > "$TMP/t"
+check "listed, removable" 0 1
+says "listed, removable" "$A took 50.0 s, within the general 90 s even on a 1.8 times slower runner: remove it from list.txt"
+echo "$A 74" > "$TMP/t"
+out="$(COVER_BUDGET_SPREAD=1.2 bash "$GATE" --budget "$TMP/t")" || note_fail "COVER_BUDGET_SPREAD: the warning mode must pass"
+says "COVER_BUDGET_SPREAD=1.2" "remove it"
 
 # Slices: each against the package's number; the slowest keeps the line; a
 # whole figure of a sliced package judges nothing.
@@ -80,6 +99,14 @@ printf '%s\n' "$CMD 1100" "$DB 1/2 50" "$DB 2/2 -" > "$TMP/t"
 check "a sliced package without all its slices" 0 0
 says "a sliced package without all its slices" "NOT judged, no seconds in this run (a cached result?) for 2: $CMD, $DB slice 2/2"
 silent "a sliced package without all its slices" "remove it"
+printf '%s\n' "$CMD 1/3 50" "$DB 2/2 201" > "$TMP/t"
+check "slices the file lacks" 0 1
+says "slices the file lacks" "for 3: $CMD slice 2/3, $CMD slice 3/3, $DB slice 1/2"
+says "slices the file lacks" "$DB slice 2/2 took 201.0 s, over the 200 s"
+silent "slices the file lacks" "remove it"
+printf '%s\n' "$CMD 1/2 50" "$CMD 2/2 40" "$DB 1/1 200" > "$TMP/t"
+check "every slice removable" 0 1
+says "every slice removable" "$CMD took 50.0 s, within"
 
 # No seconds is said, never "under budget"; an unreadable line too, and that
 # fails the enforced check.
@@ -91,19 +118,63 @@ says "no seconds" "0 of 1 packages and slices over"
 says "no seconds" "2 not judged"
 : > "$TMP/t"
 check "no timings" 0 0
-says "no timings" "0 of 0 packages and slices over"
+says "no timings" "NOTHING was judged: 1 without seconds, 0 lines unreadable"
+silent "no timings" " over"
+printf '%s\n' "$K soon" "$K 0/3 5" "$K 4/3 5" > "$TMP/t"
+check "every line unreadable" 0 1
+says "every line unreadable" "NOTHING was judged: 1 without seconds, 3 lines unreadable"
+silent "every line unreadable" " over"
 printf '%s\n' "$K 5" "$Q fast" $'\x01\xff <html>' "$K 1 2 3" > "$TMP/t"
 check "garbled timings" 0 1
 says "garbled timings" "the timings have line 2 that is not"
 says "garbled timings" "3 lines unreadable"
 
-# A list line that cannot be used fails both modes, by its number.
-echo "$K 5" > "$TMP/t"
+# go test's own lines, a trailing s, CRLF.
+: > "$TMP/list.txt"
+printf 'ok  \t%s\t101.5s\tcoverage: 80.0%% of statements\nok  \t%s\t(cached)\n%s 95.5s\n' "$A" "$K" "$Q" > "$TMP/t"
+check "go test's lines" 0 1
+says "go test's lines" "$A took 101.5 s, over the 90 s budget"
+says "go test's lines" "$Q took 95.5 s, over the 90 s budget"
+says "go test's lines" "for 1: $K"
+says "go test's lines" "2 of 2 packages and slices over, 0 to remove from list.txt, 1 not judged, 0 lines unreadable"
+printf 'ok  \t%s\t[no seconds]\n' "$A" > "$TMP/t"
+check "an ok line without seconds" 0 1
+says "an ok line without seconds" "NOTHING was judged"
+printf 'ok  \t%s\t500\n' "$A" > "$TMP/t"
+check "an ok line whose figure has no s" 0 1
+says "an ok line whose figure has no s" "1 lines unreadable"
+printf '%s 95\r\n\r\nok  \t%s\t5s\r\n' "$A" "$K" > "$TMP/t"
+check "CRLF timings" 0 1
+says "CRLF timings" "1 of 2 packages and slices over, 0 to remove from list.txt, 0 not judged, 0 lines unreadable"
+
+# A step of the check that fails is no verdict.
+mkdir -p "$TMP/nosort"
+printf '#!/bin/bash\nexit 1\n' > "$TMP/nosort/sort"
+chmod +x "$TMP/nosort/sort"
+PATH="$TMP/nosort:$PATH" check "the check itself fails" 0 2
+says "the check itself fails" "NOTHING was judged"
+
+# A list line that cannot be used is named by its number; nothing is judged,
+# and only the enforced check fails.
+echo "$K 500" > "$TMP/t"
+# skipped <label> <message>: the check is refused, in both modes for <message>.
+skipped() {
+    local GITHUB_ACTIONS=true
+    export GITHUB_ACTIONS
+    check "$1" 0 2
+    says "$1" "::error title=Go test time budget::budget check skipped: $2"
+    silent "$1" "$K took"
+    out="$warned"
+    says "$1, warned" "coverage-gate: $2"
+    says "$1, warned" "check skipped, NOTHING was judged"
+    [[ "$(grep -c '^::warning title=Go test time budget::budget check skipped: ' <<<"$out")" == 1 ]] || note_fail "$1: want one annotation, got: $out"
+    silent "$1, warned" "$K took"
+    silent "$1, warned" "of 0 packages"
+}
 # bad_line <label> <line> <message>
 bad_line() {
     printf '# c\n%s 200 ok\n%s\n' "$A" "$2" > "$TMP/list.txt"
-    check "$1" 2 2
-    says "$1" "list.txt line 3: $3"
+    skipped "$1" "list.txt line 3: $3"
 }
 bad_line "no number" "$K soon enough" "want '<package>"
 bad_line "no reason" "$K 200" "want '<package>"
@@ -111,9 +182,21 @@ bad_line "zero" "$K 0 reason" "want '<package>"
 bad_line "a bare name" "kb 200 reason" "want '<package>"
 bad_line "twice" "$A 300 reason" "$A is listed twice"
 bad_line "a removed package" "watchtower/internal/gone 200 reason" "watchtower/internal/gone is no package with tests in the tree"
+bad_line "at the budget" "$K 90 reason" "$K is allowed 90 s, which is not above the general 90 s"
+echo "$K 200 reason" > "$TMP/list.txt"
+COVER_BUDGET=300 skipped "below a raised budget" "list.txt line 1: $K is allowed 200 s, which is not above the general 300 s"
 rm "$TMP/list.txt"
-check "no list" 2 2
-says "no list" "cannot read the budget list"
+skipped "no list" "cannot read the budget list"
+mkdir "$TMP/list.txt"
+skipped "a directory as the list" "cannot read the budget list"
+rmdir "$TMP/list.txt"
+: > "$TMP/list.txt"
+chmod 000 "$TMP/list.txt"
+if [[ ! -r "$TMP/list.txt" ]]; then skipped "an unreadable list" "cannot read the budget list"; fi # root reads it
+rm -f "$TMP/list.txt"
+echo "$K x" > "$TMP/list.txt"
+GITHUB_STEP_SUMMARY="$TMP/skipsum" bash "$GATE" --budget "$TMP/t" > /dev/null || note_fail "a skipped check with a summary must pass"
+grep -q '^Check skipped, nothing was judged: list.txt line 1' "$TMP/skipsum" || note_fail "the summary must say the check was skipped"
 printf '%s 200 the last line has no newline, the file CRLF\r\n\r\n%s 200 reason' "$A" "$K" > "$TMP/list.txt"
 echo "$K 150" > "$TMP/t"
 check "CRLF, no newline at the end" 0 0
@@ -133,6 +216,17 @@ out="$(COVER_BUDGET_ENFORCE=1 GITHUB_ACTIONS=true bash "$GATE" --budget "$TMP/t"
 says "enforced annotations" "::error title="
 out="$(GITHUB_STEP_SUMMARY="$TMP" bash "$GATE" --budget "$TMP/t" 2>&1)" || note_fail "an unwritable summary must not fail the check"
 says "unwritable summary" "could not write the step summary"
+# summary <list> <timings>: the summary of a run over them.
+summary() {
+    printf '%s\n' "$1" > "$TMP/list.txt"
+    printf '%s\n' "$2" > "$TMP/t"
+    : > "$TMP/sum"
+    GITHUB_STEP_SUMMARY="$TMP/sum" bash "$GATE" --budget "$TMP/t" > /dev/null || note_fail "summary: the run failed"
+    cat "$TMP/sum"
+}
+[[ "$(summary "" "$A 5")" == *"Nothing over."* ]] || note_fail "summary: want 'Nothing over.', got: $(cat "$TMP/sum")"
+[[ "$(summary "" "$A -")" == *"Nothing was judged."* ]] || note_fail "summary: want 'Nothing was judged.', got: $(cat "$TMP/sum")"
+[[ "$(summary "$A 200 reason" "$A 5")" == *"| $A | 5.0 | 200 | remove from list.txt |"* ]] || note_fail "summary: want the remove row, got: $(cat "$TMP/sum")"
 
 # --shards. Shard 1 has cmd: 700 s in 100 s of wall-clock, 7 at once, so its
 # seconds count half (LANES 3.5).
@@ -146,17 +240,33 @@ echo "$CMD 120 slices" > "$TMP/list.txt"
 # shards <enforce>: runs it; the timings into $TMP/next, the rest into out.
 shards() { COVER_TIMINGS="$K 10" COVER_BUDGET_ENFORCE=$1 bash "$GATE" --shards "$BUD" 2>&1 > "$TMP/next"; }
 out="$(shards 0)" || note_fail "--shards: the warning mode must pass: $out"
-says "--shards" "$CMD slice 1/2 took 125.0 s, over the 120 s"
+says "--shards" "$CMD slice 1/2 took 125.0 s (250.0 s in a crowded shard, scaled), over the 120 s"
 says "--shards, not averaged with the old 10 s" "$K took 170.0 s, over the 90 s budget"
-says "--shards" "$DB slice 2/2 took 95.0 s"
+says "--shards" "$DB slice 2/2 took 95.0 s, over"
 says "--shards" "3 of 6 packages and slices over"
 says "--shards, a package that ran without seconds" "for 1: $Q"
 [[ "$(tr '\n' ' ' < "$TMP/next")" == "$CMD 200 $A 85 $K 90 " ]] || note_fail "--shards: stdout must be the timings alone, got: $(cat "$TMP/next")"
 out="$(shards 1)" && note_fail "--shards: the enforced mode must fail"
 [[ "$(wc -l < "$TMP/next")" -eq 3 ]] || note_fail "--shards: the timings must be written before the budget fails"
-echo "$CMD" > "$TMP/list.txt"
-out="$(shards 0)" && note_fail "--shards: an unreadable list must fail in warning mode"
-says "--shards, bad list" "list.txt line 1"
+# Two branches each listed the same package and merged cleanly: main's timings
+# are still written and the job stays green.
+printf '%s\n' "$CMD 120 one" "$CMD 130 two" > "$TMP/list.txt"
+out="$(shards 0)" || note_fail "--shards: an unusable list must not fail the warning mode"
+says "--shards, bad list" "list.txt line 2: $CMD is listed twice"
+[[ "$(wc -l < "$TMP/next")" -eq 3 ]] || note_fail "--shards, bad list: the timings must be written"
+rc=0
+out="$(shards 1)" || rc=$?
+[[ $rc -eq 2 ]] || note_fail "--shards, bad list, enforced: exits $rc, want 2"
+# Removable: every slice of cmd fits even x1.8 (125 and 75 s, budget 230).
+echo "$CMD 240 slices" > "$TMP/list.txt"
+out="$(COVER_BUDGET=230 shards 0)" || note_fail "--shards: a removable entry must not fail the warning mode"
+says "--shards, removable" "$CMD took 125.0 s (250.0 s in a crowded shard, scaled), within the general 230 s even"
+out="$(COVER_BUDGET=230 shards 1)" && note_fail "--shards: a removable entry must fail the enforced mode"
+# A locale with a decimal comma (where the machine has one) reads the same.
+cp -R "$BUD" "$TMP/comma"
+sed 's/^\(slice .* 2\/2\) 95$/\1 100.5/' "$BUD/shard.2of2.txt" > "$TMP/comma/shard.2of2.txt"
+out="$(BUD="$TMP/comma" LC_ALL=de_DE.UTF-8 shards 0)" || note_fail "--shards, comma locale: must pass"
+says "--shards, comma locale" "$DB slice 2/2 took 100.5 s, over"
 : > "$TMP/list.txt"
 # A cancelled shard has no report: that fails before the budget says anything.
 mkdir -p "$TMP/cancelled"
