@@ -56,6 +56,7 @@ const (
 	sentenceMessageGone   = "This message no longer exists."
 	sentenceBadRequest    = "Watchtower couldn't apply this: the request is incomplete. Update the app."
 	sentenceMacOnly       = "Only the Mac can do this."
+	sentenceNotDesktop    = "Couldn't change the brainstorm: the owner changes it in Watchtower Desktop."
 	sentenceEmbeddedOnly  = "This chat's replies are written by its own session."
 	sentenceMainChat      = "Watchtower's chat writes this chat itself. Update the app."
 	sentenceWorkbenchGone = "This workbench no longer exists."
@@ -107,13 +108,18 @@ func embeddedOnly(c *tower.Ctx) error {
 // desktopOnly is what chat.set_brainstorm accepts: the signed Watchtower
 // Desktop on the socket (Origin.Desktop, the check of an AGENT-07 owner
 // gesture), so an agent in a terminal cannot end the brainstorm that holds
-// writes for the owner's Approve. The hub is refused too.
+// writes for the owner's Approve. The hub is refused too. Why a check failed
+// is logged: one that ran out of time is not a stranger.
 func desktopOnly(ctx context.Context, c *tower.Ctx) error {
 	if err := embeddedOnly(c); err != nil {
 		return err
 	}
-	if c.Origin.Desktop == nil || c.Origin.Desktop(ctx) != nil {
-		return tower.Refuse(api.CodeNotPermitted, sentenceMacOnly)
+	if c.Origin.Desktop == nil {
+		return tower.Refuse(api.CodeNotPermitted, sentenceNotDesktop)
+	}
+	if err := c.Origin.Desktop(ctx); err != nil {
+		log.Printf("chat.set_brainstorm: refused, the caller is not the checked Desktop: %v", err)
+		return tower.Refuse(api.CodeNotPermitted, sentenceNotDesktop)
 	}
 	return nil
 }
