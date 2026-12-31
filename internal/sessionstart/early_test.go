@@ -366,6 +366,7 @@ func TestAnEarlyStartContainsAPanic(t *testing.T) {
 		require.NoError(t, err)
 		require.ErrorIs(t, (<-calls.finished).err, handlers.ErrStartNotSettled)
 		assert.False(t, w.row(res.SessionID).failed, "its run is in the host")
+		w.launched(res.SessionID)
 		assert.False(t, Starting(res.SessionID))
 		calls.only(t, p)
 	})
@@ -377,6 +378,7 @@ func TestAnEarlyStartContainsAPanic(t *testing.T) {
 		res, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, Brief: "go", Early: calls.hooks()})
 		require.NoError(t, err)
 		assert.Equal(t, StateRunning, res.State)
+		w.launched(res.SessionID)
 		assert.False(t, Starting(res.SessionID))
 		calls.only(t, p)
 	})
@@ -471,13 +473,41 @@ func TestTheFallbackReason(t *testing.T) {
 		w := newWorld(t)
 		beforeLaunch = func(id int64) { w.markDeleting(id) }
 		t.Cleanup(func() { beforeLaunch = nil })
-		p := w.earlyPort(w.deps())
+		d := w.deps()
+		// Stopped at any moment, so it writes nothing (see launched).
+		d.Shell = filepath.Join(w.stub, "idle")
+		writeScript(t, d.Shell, "exec cat\n")
+		p := w.earlyPort(d)
 		calls := newEarlyCalls()
 		res, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, Brief: "go", Early: calls.hooks()})
 		require.NoError(t, err)
 		require.ErrorContains(t, (<-calls.finished).err, "was deleted before it started")
 		assert.False(t, w.row(res.SessionID).failed, "its run is the delete's to end")
 	})
+}
+
+// A watch that lost the host did not see how the launch ended.
+func TestAnEarlyStartWhoseWatchLosesTheHostIsNotSettled(t *testing.T) {
+	w := newWorld(t)
+	var conn *sessionhost.Client // the finish's
+	d := w.deps()
+	d.LaunchWatch = time.Hour // ends with the connection
+	d.beforeWatchPoll = func(int64) { _ = conn.Close() }
+	p := w.earlyPort(d)
+	p.control.dial = func(ctx context.Context) (*sessionhost.Client, error) {
+		c, err := sessionhost.Dial(ctx, w.socket)
+		conn = c
+		return c, err
+	}
+	calls := newEarlyCalls()
+	res, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, Brief: "go", Early: calls.hooks()})
+	require.NoError(t, err)
+	f := <-calls.finished
+	assert.Equal(t, res.SessionID, f.id)
+	require.ErrorIs(t, f.err, handlers.ErrStartNotSettled)
+	assert.False(t, w.row(res.SessionID).failed)
+	w.launched(res.SessionID)
+	calls.only(t, p)
 }
 
 // Close cancels an early finish and waits for it, but no longer than its
@@ -674,6 +704,66 @@ func TestAnEarlyOpenExistingWithNoSessionStartsANewOne(t *testing.T) {
 	assert.Equal(t, finishedCall{id: res.SessionID}, <-calls.finished)
 	w.launched(res.SessionID)
 	calls.only(t, p)
+}
+
+// The recovery of an interrupted start whose run is over: the row gets what
+// the launch watch would have written, unless it has a state.
+func TestFailInterruptedStartOfAnExitedRun(t *testing.T) {
+	// exited is a session whose run is over in the host, with nothing said on
+	// the row.
+	exited := func(w *world, d Deps, script string) int64 {
+		w.t.Helper()
+		if script != "" {
+			d.Shell = filepath.Join(w.stub, "exits")
+			writeScript(w.t, d.Shell, script)
+		}
+		d.LaunchWatch = 0 // not watched
+		res, err := Start(w.t.Context(), d, handlers.StartRequest{Workbench: w.wb, Brief: "go", Place: "folder"})
+		require.NoError(w.t, err)
+		eventually(w.t, "the run is over", func() bool {
+			info, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), res.SessionID)
+			return ok && info.Exited
+		})
+		require.False(w.t, w.row(res.SessionID).failed)
+		return res.SessionID
+	}
+	for name, tc := range map[string]struct {
+		script string
+		deps   func(w *world) Deps
+		want   string
+	}{
+		"no agent":     {"exit 127\n", (*world).deps, "claude was not found"},
+		"another exit": {"exit 3\n", (*world).deps, StartNotFinishedReason},
+		"not marked":   {"", func(w *world) Deps { d := w.preparedDeps(); w.setRefuseMark(true); return d }, RunNotMarkedReason},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			id := exited(w, tc.deps(w), tc.script)
+			require.NoError(t, w.port().FailInterruptedStart(t.Context(), id))
+			r := w.row(id)
+			assert.Equal(t, tc.want, r.agentError)
+			assert.True(t, r.failedAtState)
+			_, held := findRun(w.list(), sessionhost.Scope(w.dbPath), id)
+			assert.True(t, held, "the run is not forgotten")
+		})
+	}
+	t.Run("a state", func(t *testing.T) {
+		w := newWorld(t)
+		id := exited(w, w.deps(), "exit 127\n")
+		_, err := w.db.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = '2026-12-31T12:00:00.000Z' WHERE id = ?`, id)
+		require.NoError(t, err)
+		before := w.row(id)
+		require.NoError(t, w.port().FailInterruptedStart(t.Context(), id))
+		assert.Equal(t, before, w.row(id))
+	})
+	t.Run("the write fails", func(t *testing.T) {
+		w := newWorld(t)
+		id := exited(w, w.deps(), "exit 127\n")
+		_, err := w.db.Exec(`CREATE TRIGGER full BEFORE UPDATE OF agent_error ON terminal_sessions BEGIN SELECT RAISE(ABORT, 'disk is full'); END`)
+		require.NoError(t, err)
+		require.Error(t, w.port().FailInterruptedStart(t.Context(), id))
+		assert.False(t, w.row(id).failed)
+	})
 }
 
 // The recovery of a start its tower did not live to finish: only a row with

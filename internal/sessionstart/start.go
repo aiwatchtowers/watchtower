@@ -162,7 +162,8 @@ type Deps struct {
 	// watches itself. nil = every other open.
 	watchLater func(row int64, watch func(ctx context.Context) error) bool
 	// unsettled is told that a launch watch ended without its outcome on the
-	// row: it was cut by its context, or its failure could not be written
+	// row: it was cut by its context, the host could not be read before the
+	// run's exit was seen, or its failure could not be written
 	// (Port.startEarly). nil = every other start.
 	unsettled func()
 	// beforeWatchPoll runs before each look of watchLaunch, for tests.
@@ -1309,6 +1310,9 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, run launche
 			d.recordFailure(ctx, run, notFoundReason(agent))
 			return &handlers.AgentNotFoundError{Agent: string(agent)}
 		case last || listErr != nil || !live:
+			if listErr != nil && code == nil { // an exit 127 may have gone unseen
+				d.notSettled()
+			}
 			return nil //nolint:nilerr // the launch ran; a failed watch read is no refusal
 		}
 		select {

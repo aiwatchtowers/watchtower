@@ -2,6 +2,7 @@ package sessionstart
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -10,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"watchtower/internal/agentkind"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
 )
@@ -210,21 +213,59 @@ func (s *newStart) recordUnfinished(ctx context.Context, err error) error {
 	return nil
 }
 
-// FailInterruptedStart records TowerRestartedReason on a session whose early
-// start its tower did not live to finish. A row with a run in the session host
-// (or a live one in an earlier host), with an agent state, or gone is left as
-// it is. A host that cannot be read is an error, with nothing written: the
-// session may run there.
+// FailInterruptedStart records why a session does not run whose early start
+// its tower did not live to finish, or finished as handlers.ErrStartNotSettled:
+// TowerRestartedReason without a run, exitedReason for a run the session host
+// still holds as exited (it stays there). A row with a live run (in an earlier
+// host too), with an agent state, or gone is left as it is. An error means that
+// nothing was written and the start is still to be recovered: a host that
+// cannot be read (the session may run there), or a failed write.
 func (p *Port) FailInterruptedStart(ctx context.Context, sessionID int64) error {
-	_, ok, err := p.find(ctx, sessionID)
-	if err != nil || ok {
+	info, held, err := p.find(ctx, sessionID)
+	if err != nil || (held && !info.Exited) {
 		return err
 	}
-	if _, ok, err = p.d.legacyRunOf(ctx, sessionID); err != nil || ok {
+	if _, live, err := p.d.legacyRunOf(ctx, sessionID); err != nil || live {
 		return err
 	}
-	if _, err := p.d.DB.SetSessionStartFailure(ctx, sessionID, TowerRestartedReason, p.d.now()); err != nil {
+	reason := TowerRestartedReason
+	if held {
+		if reason, err = p.d.exitedReason(ctx, sessionID, info.Code); err != nil {
+			return fmt.Errorf("failing the interrupted start of session %d: %w", sessionID, err)
+		}
+	}
+	if _, err := p.d.DB.SetSessionStartFailure(ctx, sessionID, reason, p.d.now()); err != nil {
 		return fmt.Errorf("failing the interrupted start of session %d: %w", sessionID, err)
 	}
 	return nil
+}
+
+// exitedReason is what watchLaunch records of new session row's first run, over
+// with code; StartNotFinishedReason for an exit that it takes for the session's
+// own end. The row of a new session had no run mark before that run.
+func (d Deps) exitedReason(ctx context.Context, row int64, code *int) (string, error) {
+	var kind string
+	err := d.DB.QueryRowContext(ctx, `SELECT kind FROM terminal_sessions WHERE id = ?`, row).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return StartNotFinishedReason, nil // nothing left to write it on
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading its agent: %w", err)
+	}
+	agent := agentkind.Kind(kind)
+	if marksRun(agent) {
+		switch d.runMark(ctx, launchedRun{row: row}) {
+		case unmarked:
+			return RunNotMarkedReason, nil
+		case unreadable:
+			if code != nil && *code == harness.RunNotMarkedExit {
+				return RunNotMarkedReason, nil
+			}
+		case marked:
+		}
+	}
+	if code != nil && *code == 127 {
+		return notFoundReason(agent), nil
+	}
+	return StartNotFinishedReason, nil
 }

@@ -636,6 +636,7 @@ func TestAnEarlyReopenWhoseWatchIsCutIsNotSettled(t *testing.T) {
 			assert.Equal(t, row, f.id)
 			require.ErrorIs(t, f.err, handlers.ErrStartNotSettled)
 			assert.False(t, w.row(row).failed)
+			w.launched(row)
 			calls.only(t, p)
 		})
 	}
