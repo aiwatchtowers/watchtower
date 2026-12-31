@@ -490,8 +490,9 @@ func (s *SessionChatSource) Kick(sessionID int64) {
 // RequestWatches is the watches the session_chat_request handler opens:
 // each Watch also wakes the loop, so the pass that reads a new watch starts
 // at once instead of on the next tick (runners on request). A pass in
-// flight finishes first and one more follows; a burst of requests costs at
-// most that one pass, which reads only what is due (Every per watch).
+// flight reads the new watch's feed next (RunDue) and one more pass follows;
+// a burst of requests costs at most that one pass, which reads only what is
+// due (Every per watch).
 func (s *SessionChatSource) RequestWatches() handlers.ChatWatches {
 	return wakingWatches{ChatWatches: s.w, s: s, wake: s.wake}
 }
@@ -510,22 +511,64 @@ func (w wakingWatches) Watch(cw handlers.ChatWatch) {
 	notify(w.wake)
 }
 
-// RunDue is one pass: the due watches, one after the other. A ctx that ends
-// during the pass stops it before its next read and the read in flight
-// stores nothing. It returns the record ids whose read was started.
+// RunDue is one pass: the due watches, one after the other, those with no
+// payload yet first. A feed requested while the pass runs is read next, after
+// the read in flight and before the rest of the queue (takeJoined). A ctx
+// that ends during the pass stops it before its next read and the read in
+// flight stores nothing; a drop stops it the same way. It returns the record
+// ids whose read was started.
 func (s *SessionChatSource) RunDue(ctx context.Context) []string {
-	gen, due := s.takeDue()
+	gen, queue := s.takeDue()
 	var attempted []string
-	for _, d := range due {
-		if ctx.Err() != nil || !s.isCurrent(gen) {
-			break
-		}
+	turned := map[chatKey]bool{} // the feeds that had their turn in this pass
+	for len(queue) > 0 && ctx.Err() == nil && s.isCurrent(gen) {
+		d := queue[0]
+		turned[d.key] = true
 		if d.full == nil {
 			attempted = append(attempted, d.key.id())
 		}
 		s.run(ctx, d, gen)
+		queue = s.takeJoined(gen, queue[1:], turned)
 	}
 	return attempted
+}
+
+// takeJoined is the rest of a pass's queue with the watches opened since the
+// pass (of generation gen) last looked put before it, stamped as takeDue
+// stamps. A feed joins a pass once: one that had its turn waits for the next
+// pass even when another watch of it opened meanwhile, so requests cannot
+// keep a pass from its queue. One still queued for a watch that ended since
+// gives up that place, where its read could store nothing.
+func (s *SessionChatSource) takeJoined(gen int, queue []dueRun, turned map[chatKey]bool) []dueRun {
+	now := s.o.Now()
+	var ended []string
+	defer logLines(&ended)
+	defer s.dropEnded()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.generation != gen {
+		return nil // dropped: a watch open now belongs to the next pass
+	}
+	var active map[chatKey]handlers.ChatWatch
+	active, ended = s.syncLocked()
+	var joined []dueRun
+	for k := range active {
+		// No pass took the run yet, so it has no payload either.
+		if r := s.runs[k]; r.last.IsZero() && !turned[k] {
+			r.last, r.kicked = now, false
+			joined = append(joined, dueRun{key: k, watchAt: r.watchAt})
+		}
+	}
+	if len(joined) == 0 {
+		return queue
+	}
+	sortDue(joined)
+	for _, d := range queue {
+		if !slices.ContainsFunc(joined, func(j dueRun) bool { return j.key == d.key }) {
+			joined = append(joined, d)
+		}
+	}
+	return joined
 }
 
 // isCurrent: nothing was dropped since the pass of generation gen began.
@@ -651,7 +694,8 @@ type dueRun struct {
 }
 
 // takeDue drops the runs of expired watches and stamps the due ones as
-// attempted now, by session then agent id. A run holding a full payload
+// attempted now: those with no payload yet, then the rest, each by session
+// then agent id. A run holding a full payload
 // after its tail is due with it once the publisher saved the tail, or a
 // Wake after the tail was stored (the save never came): an earlier pass —
 // a tick, another chat's wake — leaves it, so the phone gets the small tail
@@ -677,7 +721,7 @@ func (s *SessionChatSource) takeDue() (int, []dueRun) {
 	defer s.mu.Unlock()
 	var active map[chatKey]handlers.ChatWatch
 	active, ended = s.syncLocked()
-	var due []dueRun
+	var fresh, due []dueRun
 	for k := range active {
 		r := s.runs[k]
 		_, isLive := live[k.session]
@@ -687,13 +731,24 @@ func (s *SessionChatSource) takeDue() (int, []dueRun) {
 			due = append(due, dueRun{key: k, watchAt: r.watchAt, full: r.full})
 		default:
 			r.last, r.kicked = now, false
-			due = append(due, dueRun{key: k, watchAt: r.watchAt})
+			d := dueRun{key: k, watchAt: r.watchAt}
+			if r.payload == nil {
+				fresh = append(fresh, d)
+			} else {
+				due = append(due, d)
+			}
 		}
 	}
+	sortDue(fresh)
+	sortDue(due)
+	return s.generation, append(fresh, due...)
+}
+
+// sortDue orders runs by session then agent id.
+func sortDue(due []dueRun) {
 	slices.SortFunc(due, func(a, b dueRun) int {
 		return cmp.Or(cmp.Compare(a.key.session, b.key.session), cmp.Compare(a.key.agent, b.key.agent))
 	})
-	return s.generation, due
 }
 
 // takeable is takeDue's rule for one run of an open watch at now; s.mu
