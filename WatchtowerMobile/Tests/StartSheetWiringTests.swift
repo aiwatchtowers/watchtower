@@ -22,10 +22,10 @@ final class StartSheetWiringTests: XCTestCase {
 
     /// The app's wiring: `HubSession.appliedObserver` hands the
     /// outbox's applied echoes to the starter and the ask answerer.
-    private func makeFixture() async throws -> Fixture {
+    private func makeFixture(clock: @escaping () -> Date = { Date() }) async throws -> Fixture {
         let store = try TestPhone.replica()
         let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
-        let starter = SessionStarter.sending(through: outbox, store: store)
+        let starter = SessionStarter.sending(through: outbox, store: store, now: clock)
         let answerer = AskAnswerer.sending(through: outbox, store: store, drafts: AskDraftStore())
         await outbox.setAppliedObserver(HubSession.appliedObserver(askAnswerer: answerer, sessionStarts: starter))
         return Fixture(store: store, outbox: outbox, starter: starter, answerer: answerer)
@@ -1234,10 +1234,14 @@ final class StartSheetWiringTests: XCTestCase {
     /// The demo replica with session 7 not live, created at `now`.
     private func launching(_ overrides: [String: Any]) throws -> WorkbenchReplicaSnapshot {
         var replica = try snapshot(try TestPhone.replica())
-        let record = ["live": false, "state_kind": "not_started", "created_at": Int(now.timeIntervalSince1970)]
-            .merging(overrides) { _, new in new }
-        replica.sessions.append(try session(7, target: 400, record))
+        replica.sessions.append(try session(7, target: 400, record(overrides)))
         return replica
+    }
+
+    /// Session 7's fields: not live, created at `now`.
+    private func record(_ overrides: [String: Any]) -> [String: Any] {
+        ["live": false, "state_kind": "not_started", "created_at": Int(now.timeIntervalSince1970)]
+            .merging(overrides) { _, new in new }
     }
 
     /// The record comes before the agent runs: the start goes on, it did not end.
@@ -1305,16 +1309,24 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertFalse(StartStage.shouldOpen(sentHere: true, alreadyOpened: false, attempt: sent, hasRecord: true), "not applied")
     }
 
-    /// The spec's F2 and F3 after the automatic open: the target's caption and a reopened sheet show the reason, for a
-    /// new session and a resumed one, and nothing opens again.
+    /// The spec's F2 to F4 after the automatic open: the target's caption and a reopened sheet show the reason, for a new
+    /// session and a resumed one (its old record held), also when the phone saw the process run first.
     func testAFailedLaunchStillShowsAfterTheSheetOpenedTheSession() async throws {
         let reason = "Claude Code was not found on the tower"
-        for mode in [SessionStartParams.Mode.new, .openExisting] {
-            let (fixture, sheet) = try await openedStart(mode, over: try launching(["starting": true]))
+        let stopped = record(["state_kind": "stopped", "state_at": Int(now.timeIntervalSince1970) - 600])
+        for (mode, first) in [(SessionStartParams.Mode.new, ["starting": true]), (.openExisting, stopped)] {
+            let (fixture, sheet) = try await openedStart(
+                mode, over: try launching(first), held: mode == .openExisting ? stopped : nil)
             let subject = StartSubject.target(400)
+            let running = try launching(["live": true, "state_kind": "running"])
+            fixture.starter.receive(snapshot: running)
+            XCTAssertNotNil(fixture.starter.attempt(subject), "\(mode): the launch may still fail")
+            XCTAssertNil(try form(400, running, fixture.starter).progress, "\(mode): nothing to show while it runs")
+
             let failed = try launching(["state_kind": "failed", "agent_error": reason])
             fixture.starter.receive(snapshot: failed)
             let attempt = try XCTUnwrap(fixture.starter.attempt(subject), "\(mode)")
+            XCTAssertEqual(attempt.baseline[7] != nil, mode == .openExisting)
             let progress = try XCTUnwrap(form(400, failed, fixture.starter).progress)
             XCTAssertEqual(progress.stage, .ended(sessionID: 7))
             XCTAssertEqual(progress.caption, reason)
@@ -1323,21 +1335,53 @@ final class StartSheetWiringTests: XCTestCase {
         }
     }
 
-    /// Once the session ran, seen live or not, the target and its sheet show nothing of the start.
+    /// Once the agent reported a state, or the session ran and stopped unseen, nothing of the start is left.
     func testAnOpenedStartIsOverOnceItsSessionRan() async throws {
         let ran: [[String: Any]] = [["live": true, "state_kind": "working"], ["state_kind": "stopped"]]
         for record in ran {
             let (fixture, _) = try await openedStart(.new, over: try launching(["starting": true]))
-            fixture.starter.receive(snapshot: try launching(["live": true, "state_kind": "not_started"]))
-            XCTAssertNotNil(fixture.starter.attempts[400], "live, no state yet: the launch may still fail")
             let after = try launching(record)
             fixture.starter.receive(snapshot: after)
             XCTAssertNil(fixture.starter.attempts[400])
             XCTAssertNil(try form(400, after, fixture.starter).progress)
         }
-        // Already live when the sheet opens it: nothing to keep.
+        // Already working when the sheet opens it: nothing to keep.
         let (fixture, _) = try await openedStart(.new, over: try launching(["live": true, "state_kind": "working"]))
         XCTAssertNil(fixture.starter.attempts[400])
+    }
+
+    /// A session that runs without a word is a launch that worked once the tower's watch is over.
+    func testAnOpenedStartIsOverOnceItsSessionRanPastTheLaunchWatch() async throws {
+        var clock = now
+        let running = try launching(["live": true, "state_kind": "running"])
+        let (fixture, _) = try await openedStart(.new, over: running) { clock }
+        clock = now.addingTimeInterval(StartAttempt.launchWatch - 1)
+        fixture.starter.receive(snapshot: running)
+        XCTAssertNotNil(fixture.starter.attempts[400])
+        clock = now.addingTimeInterval(StartAttempt.launchWatch)
+        fixture.starter.receive(snapshot: running)
+        XCTAssertNil(fixture.starter.attempts[400])
+    }
+
+    /// The owner closed the session of a failed launch: its start goes with it, by the tower's answer or by the record.
+    func testAnOpenedStartGoesWithItsClosedSession() async throws {
+        let failed = try launching(["state_kind": "failed", "agent_error": "Not found"])
+        let (byAnswer, _) = try await openedStart(.new, over: failed)
+        for (outcome, session, stays) in [("kept", 7, true), ("closed", 8, true), ("closed", 7, false)] {
+            var close = ActionRequestPayload(
+                id: "c", kind: .sessionClose, entityID: String(session), params: [:], createdAt: now)
+            close.status = .applied
+            close.result = ["outcome": .string(outcome), "summary": .string("")]
+            byAnswer.starter.receiveApplied(close)
+            XCTAssertEqual(byAnswer.starter.attempts[400] != nil, stays, "\(outcome) \(session)")
+        }
+
+        let (byRecord, _) = try await openedStart(.new, over: failed)
+        let without = try snapshot(byRecord.store)
+        XCTAssertNil(without.session(7))
+        byRecord.starter.receive(snapshot: without)
+        XCTAssertNil(byRecord.starter.attempts[400])
+        XCTAssertNil(try form(400, without, byRecord.starter).progress)
     }
 
     /// A start nobody opened keeps its Open session button, however often the replica changes.
@@ -1445,10 +1489,18 @@ final class StartSheetWiringTests: XCTestCase {
     }
 
     /// A start on target 400 sent from a sheet that then opened its session 7 by itself over `replica`.
+    /// `held`: session 7's record in the store when the start is sent (a resume's baseline).
     private func openedStart(
-        _ mode: SessionStartParams.Mode, over replica: WorkbenchReplicaSnapshot
+        _ mode: SessionStartParams.Mode,
+        over replica: WorkbenchReplicaSnapshot,
+        held: [String: Any]? = nil,
+        clock: @escaping () -> Date = { Date() }
     ) async throws -> (Fixture, SheetStarts) {
-        let fixture = try await makeFixture()
+        let fixture = try await makeFixture(clock: clock)
+        if let held {
+            try await hydrate(fixture.store, [try DemoSeed.record(
+                kind: .terminalSession, id: 7, json: sessionJSON(7, target: 400, held), modifiedAt: now)])
+        }
         let subject = StartSubject.target(400)
         var sheet = SheetStarts()
         try await fixture.starter.start(targetID: 400, params: try startParams(400, mode: mode))

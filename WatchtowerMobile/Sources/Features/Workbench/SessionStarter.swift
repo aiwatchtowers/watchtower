@@ -173,8 +173,13 @@ struct StartAttempt: Equatable {
     /// reads not live; only a newer Mac state than this ends the start.
     var baseline: [Int64: TerminalSessionState] = [:]
     /// The sheet that sent the start opened its session by itself, maybe before the launch was over (#4097). The attempt
-    /// stays only to show a launch that fails, and never opens the session again.
-    var openedEarly = false
+    /// stays only to show a launch that fails, and never opens the session again. When that was (the starter's clock);
+    /// nil: not opened by itself.
+    var openedEarlyAt: Date?
+
+    /// How long after that a session that runs but has reported no state may still turn out a failed launch: the tower
+    /// watches a launch for 3 s, the rest is for the record to reach the phone.
+    static let launchWatch: TimeInterval = 30
 }
 
 /// One close the phone sent this run, until its echo.
@@ -616,7 +621,7 @@ final class SessionStarter {
         let opened = attempt(subject)
         defer {
             if var opened {
-                opened.openedEarly = true
+                opened.openedEarlyAt = now()
                 setAttempt(opened, on: subject)
                 receive(snapshot: snapshot)
             }
@@ -624,23 +629,33 @@ final class SessionStarter {
         try clear(subject)
     }
 
-    /// The replica changed: a start whose session was opened by itself is over once that session ran.
+    /// The replica changed: a start whose session was opened by itself is over once its agent reported a state, once it
+    /// ran past `StartAttempt.launchWatch`, or once the session's record, there when it was opened, is gone.
     func receive(snapshot: WorkbenchReplicaSnapshot) {
         let opened = attempts.map { (StartSubject.target($0.key), $0.value) }
             + untargetedAttempts.map { (StartSubject.untargeted(workbenchID: $0.key), $0.value) }
-        for (subject, attempt) in opened where attempt.openedEarly {
-            switch StartStage.of(subject, attempt: attempt, snapshot: snapshot, now: now()) {
-            case .open:
+        for (subject, attempt) in opened {
+            guard let openedAt = attempt.openedEarlyAt else { continue }
+            guard let session = attempt.sessionID.flatMap(snapshot.session) else {
                 setAttempt(nil, on: subject)
-            case let .ended(sessionID):
-                // It ran and stopped while the phone was not looking. A failed launch stays, and so does a session that
-                // never ran.
-                let kind = snapshot.session(sessionID)?.stateKind
-                if kind != .failed, kind != .notStarted { setAttempt(nil, on: subject) }
-            default:
-                break
+                continue
             }
+            let isOver: Bool = switch StartStage.of(subject, attempt: attempt, snapshot: snapshot, now: now()) {
+            // `running`: the process runs and its agent has said nothing yet, so the launch may still fail.
+            case .open: session.stateKind != .running || now().timeIntervalSince(openedAt) >= StartAttempt.launchWatch
+            // It ran and stopped while the phone was not looking. A failed launch stays, and so does a session that
+            // never ran.
+            case .ended: session.stateKind != .failed && session.stateKind != .notStarted
+            default: false
+            }
+            if isOver { setAttempt(nil, on: subject) }
         }
+    }
+
+    /// The tower closed the session: a start that was kept after opening it is over.
+    private func dropOpened(sessionID: Int64) {
+        attempts = attempts.filter { $0.value.openedEarlyAt == nil || $0.value.sessionID != sessionID }
+        untargetedAttempts = untargetedAttempts.filter { $0.value.openedEarlyAt == nil || $0.value.sessionID != sessionID }
     }
 
     private func setAttempt(_ attempt: StartAttempt?, on subject: StartSubject) {
@@ -960,6 +975,7 @@ final class SessionStarter {
         }
         switch result.outcome {
         case .closed:
+            dropOpened(sessionID: sessionID)
             closedToast = CloseToast(sessionID: sessionID, summary: result.summary, until: now().addingTimeInterval(Self.toastTime))
         case .kept:
             if let listWorkbenchID { keptToOpen[sessionID] = listWorkbenchID }
