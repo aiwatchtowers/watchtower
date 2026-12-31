@@ -192,10 +192,10 @@ else
     note_fail "the gate's checkout has fetch-depth '$depth': the filters fetch the history themselves"
 fi
 order="$(printf '%s\n' "$GATE" | awk '/^      - uses: actions\/checkout@/ { print "checkout" } /^      - id: / { print $3 }' | tr '\n' ' ')"
-if [ "$order" = "checkout check filter scope pick " ]; then
+if [ "$order" = "checkout check filter scope pick gotimings " ]; then
     echo "ok: the gate's steps are $order"
 else
-    note_fail "the gate's steps are '$order', want 'checkout check filter scope pick '"
+    note_fail "the gate's steps are '$order', want 'checkout check filter scope pick gotimings '"
 fi
 
 # The jobs that use the answers. An output that is right is worth nothing when

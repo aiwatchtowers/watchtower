@@ -24,6 +24,7 @@
 #   - cmd, db and ai are found in a list longer than a pipe holds (a `| grep -q`
 #     there ends its writer by SIGPIPE and loses them)
 set -euo pipefail
+unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 GATE="$SCRIPT_DIR/../coverage-gate.sh"
