@@ -90,7 +90,7 @@ text: Hand a whole target to Watchman and it starts its open tasks, up to Sessio
 area: development
 level: power
 kind: feature
-since: next
+since: 0.37.2
 replaces: [watchman-drives-target]
 changed: Several tasks of one target can now run at once.
 -->

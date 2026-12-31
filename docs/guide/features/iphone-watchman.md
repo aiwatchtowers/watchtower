@@ -41,7 +41,16 @@ A session you can hand over shows a shield in its header, and **Hand to Watchman
 Once handed over, **⋯** on the session and in the Watchman chat has **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** and **Take back**; a session handed over without a goal has the same entries, except **Instruction…**, behind the shield in the toolbar. A reached goal shows **Finish**, **New goal…** and **Progress**.
 
 ### Talk to Watchman
-<!-- learn: none -->
+<!-- learn
+id: iphone-watchman-chat-queue
+title: Write to Watchman while it works
+text: Tap **Chat with Watchman** and send; your Mac runs it next. **Take back** returns a message that still waits.
+area: iphone
+level: next
+kind: feature
+since: 0.37.2
+-->
+
 Tap **Chat with Watchman**. The chat is its own screen with the goal in one line on top. The field empties as soon as you send, and the line under your message goes from **Sending…** to **Received**.
 
 You can write while Watchman answers or runs a check. Your Mac keeps the message and runs it next, five at most. **Take back** under it returns the text to the field, as long as it still waits.

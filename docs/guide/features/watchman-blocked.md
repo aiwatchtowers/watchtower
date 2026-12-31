@@ -76,6 +76,8 @@ In the Watchman view blocked tasks stand first under **In work**. A red **needs 
 | "The agent cannot say what it needs. What should it do?" | It did not answer in 30 minutes | Write to it and press **Send** |
 | "You put this task on hold." | You stopped it yourself | **Go on** |
 
+Under Watchman, a task made from a plan step waits by itself for the steps its "Depends on" line names. It is freed when they finish, and nobody is told. If you unblock it sooner, Watchman holds it again only when that line changes.
+
 After a press the task goes on and the agent is told in your name. If its session isn't running, you see "The agent reads it when its session runs." When Watchtower's background service is off, it says that instead.
 
 **Details** shows why the task stands, since when, and the exact command. **Unblock anyway…** there lets the task go on without the step. It never allows a stopped command.

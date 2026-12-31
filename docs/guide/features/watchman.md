@@ -116,7 +116,7 @@ text: Get a **Progress report** about 5 minutes after you hand over a new goal, 
 area: development
 level: power
 kind: feature
-since: next
+since: 0.37.2
 replaces: [watchman-first-report]
 changed: By default, reports now come every 30 minutes when something changed, not every two hours.
 -->

@@ -23,7 +23,7 @@ action: nav:projects
 
 **Channels.** `bench` is the whole bench, `target:<id>` a target and its lanes, and `group:<name>` a group any agent starts by posting to it. A post is never typed into a terminal: an agent reads it only when it asks. When something is unread, a session hears one line of counts as it starts, resumes or compacts, and when it finishes. Posts are kept 30 days.
 
-**Claims.** A claim marks a key, such as `migration:00240`, as one session's. A second session that tries it is told who holds it and messages them. A claim goes when its session finishes or is deleted, or after 24 hours without any agent activity in a stopped session.
+**Claims.** A claim marks a key, such as `migration:00240`, as one session's. A second session that tries it is told who holds it and messages them. A claim goes when its session finishes or is deleted, or after 24 hours without any agent activity in a stopped session. A `merge:` claim, taken for the short step of merging into a shared branch, goes after 10 minutes of that.
 
 **Messages to a stopped session.** A message waits in a queue instead of being refused, and the sender is told which way it goes. Watchtower resumes the stopped session and types the message in when the session can be woken. That message carries **[Woke this session at HH:MM]** under its header. Otherwise the sender gets, once, **[Message to #N waits for its next run: …]** with the reason, and the message goes in when the session next runs.
 
@@ -32,7 +32,9 @@ A session is woken only when all of these hold:
 - Its agent is Claude Code. A Codex, OpenCode, Antigravity or Copilot session is never woken: its message waits until you resume it yourself.
 - It has run with Watchtower's state hooks before. A session in a folder without the hooks, or one whose last run kept no run mark (for example an old one cleared before this update), waits for you to open it.
 - A finished session is woken only by the session that started it.
-- Its target is not done, dismissed or archived, and no other session of the same Watchman target is running.
+- Its target is not done, dismissed or archived.
+- Under a target handed to Watchman, fewer sessions run than **Sessions at once** allows (3 by default). A sub-session is not counted and does not wait for this.
+- No session that Watchman started in its place, or that it replaced, is running or starting.
 - It was woken fewer than 3 times in the last hour, the bench fewer than 30 times in the last 24 hours, and its last wake did not fail within the hour.
 - Background AI is allowed. While it is paused, the message waits and its sender is told "Background AI is paused".
 - It did not stop in the last 30 seconds. A session you delete is stopped again when Undo runs out, so a message can never keep it running. If a message wakes it before you press Undo, it comes back running.

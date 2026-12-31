@@ -40,6 +40,15 @@ It reads the board and the sessions' answers and code, leaves them notes, edits 
 On the iPhone the chat needs the phone's grants. Messaging, stopping, closing a session and sending the agent a line need typing. Starting or restarting needs starting sessions and typing. Answering a question, and changing the goal or the instruction, need permissions. Without the grant that step is refused.
 
 ### Sub-sessions
+<!-- learn
+id: watchman-sub-sessions
+title: Let Watchman answer sub-sessions
+text: Hand over a session and Watchman also answers the questions and permission prompts of its sub-sessions.
+area: development
+level: power
+kind: feature
+since: 0.37.2
+-->
 A session's sub-sessions in the same workbench go to Watchman with it, theirs too: it answers their questions, reviews and permission prompts by the same rules. It does not merge, start or restart them, unless you hand one over itself or its target is handed over. They come back only with the parent. A finished parent is taken back on the Mac, in its **Watchman** button's menu, or on its target's panel.
 
 ### Decisions in the chat
@@ -57,6 +66,15 @@ Each decision shows in the chat as one line with **OK** and **Correct…**, as i
 About once a minute the chat logs the work: commands checked and refused, task status changes, and sessions that finished, failed or have waited a few minutes.
 
 ### The side panel
+<!-- learn
+id: watchman-goal-merge-rule
+title: Have Watchman merge less for one goal
+text: In the Watchman view's side panel, click the line under **Merging** and pick a stricter rule for this goal.
+area: development
+level: power
+kind: feature
+since: 0.37.2
+-->
 - **Goal**, with its target's link. Under it: merged tasks and a bar by stage: merged, in review, coding, needs you, waiting, planned. A press opens Progress.
 - **Done when**, with **Edit**: each criterion as met, not met or open, and the tasks it waits for. Click one for why, evidence and history. If one can't be checked, Watchman offers a clearer text.
 - **The tasks are elsewhere**: a target outside the goal where the session works. Click to open it.
@@ -74,7 +92,7 @@ text: The bar under the goal in the Watchman view shows its tasks by stage; pres
 area: development
 level: next
 kind: feature
-since: next
+since: 0.37.2
 replaces: [watchman-view-progress]
 changed: One bar now shows the tasks by stage, in place of the two bars.
 -->
