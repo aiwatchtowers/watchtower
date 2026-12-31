@@ -475,15 +475,18 @@ jobs:
       - name: Build and vet
         run: go build ./... && go vet ./...
 
-  # Three parallel jobs over disjoint package slices (`make test-cover
-  # SHARD=K/3`: packages dealt by the seconds the last green main push
+  # Parallel jobs over disjoint package slices (`make test-cover
+  # SHARD=K/N`: packages dealt by the seconds the last green main push
   # measured, the gate's `gotimings` — the split lives in
-  # scripts/coverage-gate.sh). Unsharded the suite took ~14 min on the Mac
+  # scripts/coverage-gate.sh). The matrix list below is the one place that
+  # names N: the job names, SHARD and go-coverage's COVER_SHARDS follow it
+  # (`strategy.job-total`); only COVER_SHARD_EXTRA and the two `matrix.shard ==`
+  # steps pick shards by number. Unsharded the suite took ~14 min on the Mac
   # (2026-11-19), CPU-bound. Every threshold is per package, so each shard
-  # checks the packages it ran; internal/db runs a third on each shard and
+  # checks the packages it ran; internal/db runs one slice on each shard and
   # go-coverage checks it on the merged profiles.
   go-test:
-    name: Go Test (${{ matrix.shard }}/3)
+    name: Go Test (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: gate
     if: needs.gate.outputs.run == 'true' && needs.gate.outputs.go == 'true'
     runs-on: ubuntu-24.04
@@ -491,7 +494,10 @@ jobs:
       # Every shard reports: one shard's failure must not hide another's.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
+    # Every shard writes the same value.
+    outputs:
+      shards: ${{ strategy.job-total }}
     # A hang must fail the job, not run to GitHub's 6 h default; the race
     # pass runs in go-test-race.
     timeout-minutes: 60
@@ -502,7 +508,8 @@ jobs:
       # What a shard runs besides its packages, in seconds: the shell suite in
       # shard 2 (89-111 s) and the hub smoke test in shard 3 (49-59 s; three
       # main runs, 2026-12-30/31). The dealer gives those shards that much less;
-      # one value for the whole job, as every shard must deal alike.
+      # one value for the whole job, as every shard must deal alike. Apart, and
+      # not on shard 1, where cmd goes when the shards start level.
       COVER_SHARD_EXTRA: "2 100 3 55"
     steps:
       - uses: actions/checkout@v4
@@ -547,7 +554,7 @@ jobs:
         env:
           COVER_TIMINGS: ${{ needs.gate.outputs.gotimings }}
           COVER_REPORT: "1"
-        run: make test-cover SHARD=${{ matrix.shard }}/3
+        run: make test-cover SHARD=${{ matrix.shard }}/${{ strategy.job-total }}
 
       # The headless hub smoke test, live mode (build tag smoke, so the
       # coverage run above never includes it).
@@ -568,7 +575,7 @@ jobs:
           overwrite: true
           retention-days: 7
 
-  # internal/db's coverage threshold over the three shards' profiles
+  # internal/db's coverage threshold over the shards' profiles
   # (`coverage-gate.sh --merge`: awk over the files, no Go, no build). Before
   # it, `--shards` fails the run unless every package was dealt to one shard,
   # and writes the timings the next runs are dealt by; it needs every shard
@@ -578,6 +585,9 @@ jobs:
     needs: [gate, go-test]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      # --shards and --merge fail on reports or profiles of any other count.
+      COVER_SHARDS: ${{ needs.go-test.outputs.shards }}
     steps:
       - uses: actions/checkout@v4
 

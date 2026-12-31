@@ -12,7 +12,7 @@ GATE="$SCRIPT_DIR/../coverage-gate.sh"
 CI="$SCRIPT_DIR/../../.github/workflows/ci.yml"
 FIXTURE="$SCRIPT_DIR/testdata/go-test-seconds.txt"
 DB=watchtower/internal/db
-unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA
+unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA COVER_SHARDS
 
 FAILURES=0
 note_fail() {
@@ -91,31 +91,60 @@ timings="$(bash "$GATE" --shards "$TMP/reports" 2> "$TMP/err")" || note_fail "--
 deal 3 "$timings" "$TMP/after"
 once "measured timings" 3 "$timings"
 once "measured timings" 4 "$timings"
-# loads <dir> <extra2> <extra3>: each shard's weight in those timings, plus the
-# extra wall-clock seconds of shards 2 and 3 at LANES (3.5) package seconds each.
+# loads <dir> <n> <extra2> <extra3> [<timings>]: each shard's weight in those
+# timings, its db slice's included, plus the extra wall-clock seconds of shards
+# 2 and 3 at LANES (3.5) package seconds each.
 loads() {
     local k
-    for k in 1 2 3; do
-        awk -v e="$(( k == 2 ? $2 : k == 3 ? $3 : 0 ))" 'NR == FNR { w[$1] = $2; next } { t += ($1 in w) ? w[$1] : 3 } END { printf "%d ", t + 3.5 * e }' \
-            <(echo "$timings") "$1/s$k"
+    for ((k = 1; k <= $2; k++)); do
+        awk -v e="$(( k == 2 ? $3 : k == 3 ? $4 : 0 ))" -v db="$DB#${k}of$2" 'NR == FNR { w[$1] = $2; next } { t += ($1 in w) ? w[$1] : 3 } END { printf "%d ", t + w[db] + 3.5 * e }' \
+            <(echo "${5:-$timings}") "$1/s$k"
     done
 }
 # level <loads>: the heaviest is within 10 % of the lightest.
 level() { awk '{ lo = hi = $1; for (i = 2; i <= NF; i++) { if ($i < lo) lo = $i; if ($i > hi) hi = $i }; exit !(hi <= 1.1 * lo) }' <<<"$1"; }
 # Scored with the weights it was dealt by, this only shows that the timings
 # (and the extra) are used; it says nothing about the balance of a real run.
-even="$(loads "$TMP/after" 0 0)"
+even="$(loads "$TMP/after" 3 0 0)"
 level "$even" || note_fail "the split does not follow the timings: $even"
 
 # COVER_SHARD_EXTRA: shards 2 and 3 get that much less, still a partition.
 export COVER_SHARD_EXTRA="2 100 3 55"
 once "extra load" 3 "$timings"
 once "extra load, static weights" 3 ""
-once "extra load for a shard there is not" 2 "$timings"
+once "extra load, 4 shards" 4 "$timings"
 deal 3 "$timings" "$TMP/extra"
 unset COVER_SHARD_EXTRA
-echo "weights dealt, no extra: $even; with it: $(loads "$TMP/extra" 0 0)"
-level "$(loads "$TMP/extra" 100 55)" || note_fail "the split does not follow COVER_SHARD_EXTRA: $(loads "$TMP/extra" 100 55)"
+echo "weights dealt, no extra: $even; with it: $(loads "$TMP/extra" 3 0 0)"
+level "$(loads "$TMP/extra" 3 100 55)" || note_fail "the split does not follow COVER_SHARD_EXTRA: $(loads "$TMP/extra" 3 100 55)"
+
+# An extra for a shard there is not, or half a pair, fails the deal.
+for bad in "5 100" "0 100" "2 100 3" "2 abc"; do
+    if out="$(COVER_SHARD_EXTRA="$bad" SHARD=1/4 bash "$GATE" --packages 2>&1)"; then note_fail "COVER_SHARD_EXTRA='$bad' of 4 shards must fail"; fi
+    [[ "$out" == *"COVER_SHARD_EXTRA must be"* ]] || note_fail "COVER_SHARD_EXTRA='$bad': got: $(tail -3 <<<"$out")"
+done
+
+# db's slices: a figure each, keyed by the shard count, from the shards' reports.
+for k in 1 2 3; do grep -q "^$DB#${k}of3 [1-9]" <<<"$timings" || note_fail "no timing for db slice ${k}of3: $timings"; done
+grep -qx "$DB#2of3 624" <<<"$timings" || note_fail "an uncrowded shard's db slice must weigh its measured 624.4 s"
+# A slice figure loads its shard: with db 2 heavy, shard 2 gets less.
+heavy="$(sed "s|^$DB#2of3 .*|$DB#2of3 1500|" <<<"$timings")"
+deal 3 "$heavy" "$TMP/heavy"
+once "a heavy db slice" 3 "$heavy"
+level "$(loads "$TMP/heavy" 3 0 0 "$heavy")" || note_fail "the split does not follow db's slices: $(loads "$TMP/heavy" 3 0 0 "$heavy")"
+[[ "$(cat "$TMP/heavy/s2")" != "$(cat "$TMP/after/s2")" ]] || note_fail "a heavier db slice must change its shard's packages"
+# Without a figure for every slice of this count, slices count for nothing: the
+# old format (no db figures), another count's, and a partial set.
+plain="$(grep -v "^$DB#" <<<"$timings")"
+for n in 3 4; do
+    deal "$n" "$plain" "$TMP/plain$n"
+    once "timings without db slices" "$n" "$plain"
+done
+deal 4 "$timings" "$TMP/other"
+[[ "$(cat "$TMP/other"/s*)" == "$(cat "$TMP/plain4"/s*)" ]] || note_fail "a 3-shard file's slices must not load a 4-shard deal"
+deal 3 "$(grep -v "^$DB#3of3 " <<<"$heavy")" "$TMP/partial"
+[[ "$(cat "$TMP/partial"/s*)" == "$(cat "$TMP/plain3"/s*)" ]] || note_fail "a partial set of db slices must be ignored"
+level "$(loads "$TMP/plain4" 4 0 0 "$plain")" || note_fail "4 shards are not level: $(loads "$TMP/plain4" 4 0 0 "$plain")"
 
 # The crowded cmd shard's seconds are scaled down; the others' stay as measured,
 # shard 3's too, which ran 3.8 packages at once.
@@ -125,7 +154,7 @@ grep -qx "watchtower/internal/workbenchfolders 263" <<<"$timings" || note_fail "
 while read -r p t; do
     grep -qx "$p $(awk -v t="$t" 'BEGIN { t = int(t + 0.5); print (t < 1) ? 1 : t }')" <<<"$timings" || note_fail "$p of shard 3 must weigh its measured $t s"
 done < <(awk '$1 == "time" && $2 !~ /internal\/db$/ { print $2, $3 }' "$TMP/reports/shard.3of3.txt")
-if grep -q "^$DB " <<<"$timings"; then note_fail "db is not dealt and must have no weight"; fi
+if grep -q "^$DB " <<<"$timings"; then note_fail "db is not dealt and must have no weight as a package"; fi
 
 # Fallbacks: whatever the timings are, every package runs once.
 static="$(cat "$TMP/before"/s*)"
@@ -172,6 +201,21 @@ bad_copy; rm "$BAD/shard.3of3.txt"
 refuses "a missing report" "shard report 3of3 missing"
 bad_copy; for k in 1 2; do cp "$BAD/shard.${k}of3.txt" "$BAD/shard.${k}of2.txt"; done
 refuses "two sets of reports" "not one set"
+# A 3-shard report left among 4 shards' ones.
+bad_copy
+rm "$BAD"/shard.*
+cp "$TMP/reports/shard.1of3.txt" "$BAD/"
+for k in 1 2 3 4; do : > "$BAD/shard.${k}of4.txt"; done
+refuses "a stale report of another count" "shard report 2of3 missing"
+# COVER_SHARDS: a whole set of another count, and a broken (empty) wiring.
+BAD="$TMP/reports"
+for want in 4 ""; do
+    export COVER_SHARDS="$want"
+    refuses "COVER_SHARDS='$want' over 3 reports" "are of 3 shard(s), expected '$want'"
+done
+export COVER_SHARDS=3
+bash "$GATE" --shards "$TMP/reports" > /dev/null 2>&1 || note_fail "COVER_SHARDS=3 over 3 reports must pass"
+unset COVER_SHARDS
 BAD="$(fresh_dir)"
 refuses "no reports" "no shard report files"
 for k in 1 2 3; do : > "$BAD/shard.${k}of3.txt"; done
@@ -201,9 +245,16 @@ done
 grep -qhx "time watchtower/cmd 63" "$TMP/out"/shard.*.txt || note_fail "cmd's report must add up its six slices"
 next="$(COVER_TIMINGS="$old" bash "$GATE" --shards "$TMP/out" 2> "$TMP/err")" || note_fail "end to end: --shards failed: $(cat "$TMP/err")"
 # The stub's wall-clock is about nothing, so the measured figures are not pinned.
-[[ "$(cut -d' ' -f1 <<<"$next" | tr '\n' ' ')" == "watchtower/cmd watchtower/internal/a watchtower/internal/cached " ]] \
-    || note_fail "next timings: expected cmd, a and cached (no db, notests, gone), got: $next"
+[[ "$(cut -d' ' -f1 <<<"$next" | tr '\n' ' ')" == "watchtower/cmd watchtower/internal/a watchtower/internal/cached $DB#1of3 $DB#2of3 $DB#3of3 " ]] \
+    || note_fail "next timings: expected cmd, a, cached and db's slices (no notests, gone), got: $next"
 grep -qx "watchtower/internal/cached 40" <<<"$next" || note_fail "a cached result must keep the old figure, got: $next"
+
+# A db slice with no new seconds (cached) keeps its old figure.
+BAD="$(fresh_dir)"
+cp "$TMP/out"/shard.*.txt "$BAD/"
+grep -v "^time $DB " "$TMP/out/shard.2of3.txt" > "$BAD/shard.2of3.txt"
+grep -qx "$DB#2of3 77" <<<"$(COVER_TIMINGS="$DB#2of3 77" bash "$GATE" --shards "$BAD" 2> /dev/null)" \
+    || note_fail "a cached db slice must keep the old figure"
 
 # One cmd slice cached: cmd has no time, but its other slices' seconds are
 # reported, count for its shard, and the shard is scaled as cmd's all the same.
@@ -252,10 +303,27 @@ has() { grep -qF -- "$2" <<<"$(job "$1")" || note_fail "ci.yml's $1 job lacks: $
     has go-test 'COVER_TIMINGS: ${{ needs.gate.outputs.gotimings }}'
     has go-test 'COVER_REPORT: "1"'
     has go-test '      COVER_SHARD_EXTRA: "2 100 3 55"'
+    has go-test 'name: Go Test (${{ matrix.shard }}/${{ strategy.job-total }})'
+    has go-test 'run: make test-cover SHARD=${{ matrix.shard }}/${{ strategy.job-total }}'
+    has go-test 'shards: ${{ strategy.job-total }}'
+    has go-coverage '      COVER_SHARDS: ${{ needs.go-test.outputs.shards }}'
     has go-coverage 'COVER_TIMINGS: ${{ needs.gate.outputs.gotimings }}'
     has go-coverage './scripts/coverage-gate.sh --shards coverage-in > go-test-timings.txt'
     has go-coverage 'key: go-test-timings-${{ github.run_id }}-${{ github.run_attempt }}'
 }
+rm -f "$TMP/red" "$TMP/nolist"
+# The matrix is the one place that names the shard count: 1..N, and
+# COVER_SHARD_EXTRA names exactly the shards that run a step of their own.
+matrix="$(job go-test | sed -n 's/^        shard: \[\(.*\)\]$/\1/p' | tr -d ' ')"
+count="$(tr ',' '\n' <<<"$matrix" | wc -l | tr -d ' ')"
+want="$(seq 1 "$count" | paste -sd, -)"
+[[ "$count" -gt 1 && "$matrix" == "$want" ]] || note_fail "ci.yml's go-test matrix must be 1..N, got: $matrix"
+extra="$(job go-test | sed -n 's/^      COVER_SHARD_EXTRA: "\(.*\)"$/\1/p')"
+out="$(COVER_SHARD_EXTRA="$extra" SHARD="1/$count" bash "$GATE" --packages 2>&1)" || note_fail "ci.yml's COVER_SHARD_EXTRA does not fit $count shards: $out"
+keys="$(awk '{ for (i = 1; i < NF; i += 2) print $i }' <<<"$extra" | sort)"
+steps="$(job go-test | sed -n 's/^        if: matrix\.shard == \([0-9]*\)$/\1/p' | sort)"
+[[ -n "$keys" && "$keys" == "$steps" ]] || note_fail "COVER_SHARD_EXTRA names shards '$keys', the steps run on '$steps'"
+if grep -qE '(SHARD=|Go Test \()[^ ]*/[0-9]' <<<"$(job go-test)"; then note_fail "ci.yml's go-test job must not spell the shard count out"; fi
 if grep -q 'actions/cache' <<<"$(job go-test)"; then note_fail "a Go Test shard must not read a cache of its own"; fi
 grep -A1 'name: Save Go Test timings' "$CI" | grep -F "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" > /dev/null \
     || note_fail "only a push to main may save the timings"
