@@ -153,9 +153,19 @@ func ClearOwnerFoldersTx(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		if n == 0 {
-			return nil
+			break
 		}
 	}
+	// Folders whose parents form a loop have no last child. The clearing runs
+	// once, so what stayed now would stay for good.
+	var left int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM inbox_folders WHERE kind = 'owner'`).Scan(&left); err != nil {
+		return fmt.Errorf("fresh start (folders): %w", err)
+	}
+	if left > 0 {
+		return fmt.Errorf("fresh start (folders): %d folders form a loop", left)
+	}
+	return nil
 }
 
 // BumpInboxFolderRevisionTx raises the folder tree's revision: a folder write

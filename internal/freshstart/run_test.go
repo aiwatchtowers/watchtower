@@ -50,7 +50,14 @@ func TestFreshStart_DeletesExactlyTheList(t *testing.T) {
 	for _, table := range []string{"inbox_items", "situation_signals", "briefings", "inbox_folder_routes"} {
 		assert.Empty(t, after[table], table)
 	}
-	assert.Equal(t, []string{"report", "briefing"}, texts(t, d, `SELECT kind FROM automation_outputs ORDER BY id`))
+	kept := []string{}
+	for _, row := range before["automation_outputs"] {
+		if !strings.Contains(row, "kind=inbox ") {
+			kept = append(kept, strings.Replace(row, "folder_id=13 ", "folder_id=<nil> ", 1))
+		}
+	}
+	require.Len(t, kept, 2)
+	assert.Equal(t, kept, after["automation_outputs"], "a report and a briefing stay whole; one in a deleted folder only leaves it")
 	assert.Equal(t, []string{"root", "approvals"}, texts(t, d, `SELECT kind FROM inbox_folders ORDER BY id`))
 	assert.Equal(t, revision+1, scanOne[int64](t, d, `SELECT revision FROM inbox_folder_state`))
 	assert.Equal(t, len(before["day_plans"]), scanOne[int](t, d, `SELECT count(*) FROM day_plans WHERE briefing_id IS NULL`))
@@ -219,8 +226,8 @@ func TestFreshStart_ErrorCannotBeWritten(t *testing.T) {
 	assert.Equal(t, before, dump(t, d), "still pending, with the reason of before")
 }
 
-// A stop of the daemon part-way undoes the clearing; the reason is stored
-// even though the caller's context is gone.
+// The app quits part-way: the clearing is undone and no reason is stored, as
+// if the process had been killed. The next try works.
 func TestFreshStart_Stopped(t *testing.T) {
 	d := oldInbox(t)
 	before := dump(t, d)
@@ -235,9 +242,9 @@ func TestFreshStart_Stopped(t *testing.T) {
 	done, err := Run(ctx, d, at(clearedAt))
 	require.ErrorIs(t, err, context.Canceled)
 	assert.False(t, done)
-	requireUntouched(t, before, d)
-	_, _, reason := setup(t, d)
-	assert.Contains(t, reason, ": stopped before it was finished")
+	assert.Equal(t, before, dump(t, d), "still pending, with the reason of before")
+
+	requireDone(t, d, at(clearedAt))
 }
 
 const killedHelperEnv = "WATCHTOWER_FRESH_START_HELPER_DB"
@@ -467,6 +474,21 @@ func TestFreshStart_SeenBeforeDeletes(t *testing.T) {
 		AND nkey = '["google",0,"brief","2026-12-31"]' AND account_id IS NULL`), "the brief ships with no account")
 }
 
+// Folders whose parents form a loop cannot be deleted level by level. The
+// store never makes one; if a damaged tree has it, nothing is cleared rather
+// than a part of it.
+func TestFreshStart_FoldersInALoop(t *testing.T) {
+	d := oldInbox(t)
+	mustExec(t, d, `UPDATE inbox_folders SET parent_id = 13 WHERE id = 11`)
+	before := dump(t, d)
+	done, err := Run(context.Background(), d, at(clearedAt))
+	require.Error(t, err)
+	assert.False(t, done)
+	requireUntouched(t, before, d)
+	_, _, reason := setup(t, d)
+	assert.Contains(t, reason, "deleting the folders: ")
+}
+
 func TestFreshStart_LinksCopied(t *testing.T) {
 	d := oldInbox(t)
 	mustExec(t, d, `INSERT INTO tracks (id, text) VALUES (1, 'watch')`)
@@ -509,6 +531,26 @@ func TestFreshStart_TooLongIsUndone(t *testing.T) {
 			assert.Contains(t, reason, ": it took too long")
 		})
 	}
+	t.Run("inside one statement", func(t *testing.T) {
+		d := oldInbox(t)
+		// Each deleted item counts for seconds, unless it is interrupted.
+		mustExec(t, d, `CREATE VIEW slow AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000000) SELECT i FROM n`)
+		mustExec(t, d, `CREATE TRIGGER slow_delete BEFORE DELETE ON inbox_items BEGIN SELECT count(*) FROM slow; END`)
+		before := dump(t, d)
+		setHoldLimit(t, 300*time.Millisecond)
+		var last string
+		db.SetTestFault(t, func(step string) error { last = step; return nil })
+		start := time.Now()
+		done, err := Run(context.Background(), d, at(clearedAt))
+		took := time.Since(start)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.False(t, done)
+		assert.Less(t, took, 2*time.Second)
+		assert.Equal(t, "fresh_start.error", last)
+		requireUntouched(t, before, d)
+		_, _, reason := setup(t, d)
+		assert.Equal(t, "deleting the Inbox items: it took too long", reason, "it ended inside the DELETE")
+	})
 	t.Run("the wait does not count", func(t *testing.T) {
 		d, path := oldInboxFile(t)
 		other, err := db.Open(path)
@@ -524,7 +566,8 @@ func TestFreshStart_TooLongIsUndone(t *testing.T) {
 	})
 }
 
-// TestFreshStart_TimeOf200k logs how long a large database takes, on a Mac
+// TestFreshStart_TimeOf200k logs how long a large database with texts of an
+// ordinary length takes, on a Mac
 // alone and on one linked to an always-on host. The limit is lifted, so a
 // slow machine is a number in the log and not a failure.
 func TestFreshStart_TimeOf200k(t *testing.T) {
@@ -536,14 +579,17 @@ func TestFreshStart_TimeOf200k(t *testing.T) {
 		t.Run(fmt.Sprintf("linked=%v", linked), func(t *testing.T) {
 			d, _ := oldInboxFile(t)
 			mustExec(t, d, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 80000)
-				INSERT INTO gmail_messages (account_id, id) SELECT 1, printf('%016x', (i * 2654435761) % 4294967296) FROM n`)
+				INSERT INTO gmail_messages (account_id, id, subject, snippet, body_text)
+				SELECT 1, printf('%016x', (i * 2654435761) % 4294967296), 'A subject', printf('%.*c', 200, 's'), printf('%.*c', 1500, 'b') FROM n`)
 			mustExec(t, d, `WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM n WHERE i < 80099)
-				INSERT INTO imap_messages (account_id, uid, uidvalidity) SELECT 1, i, 7 FROM n`)
+				INSERT INTO imap_messages (account_id, uid, uidvalidity, subject, snippet, body_text)
+				SELECT 1, i, 7, 'A subject', printf('%.*c', 200, 's'), printf('%.*c', 1500, 'b') FROM n`)
 			mustExec(t, d, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40000)
-				INSERT INTO calendar_events (id, calendar_id, start_time, end_time, attendees)
-				SELECT 'many' || i, 'team', '2027-01-01T10:00:00Z', '2027-01-01T11:00:00Z', '[{"email":"bob@example.com"},{"email":"me@example.com"}]' FROM n`)
+				INSERT INTO calendar_events (id, calendar_id, start_time, end_time, description, raw_json, attendees)
+				SELECT 'many' || i, 'team', '2027-01-01T10:00:00Z', '2027-01-01T11:00:00Z', printf('%.*c', 500, 'd'), printf('%.*c', 1500, 'r'), '[{"email":"bob@example.com"},{"email":"me@example.com"}]' FROM n`)
 			mustExec(t, d, `WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM n WHERE i < 20099)
-				INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type) SELECT i, '1:C1', 'ts' || i, '1:U1', 'mention' FROM n`)
+				INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, context, raw_text)
+				SELECT i, '1:C1', 'ts' || i, '1:U1', 'mention', printf('%.*c', 200, 's'), printf('%.*c', 1500, 'c'), printf('%.*c', 800, 'r') FROM n`)
 			if linked {
 				journalled(t, d)
 			}

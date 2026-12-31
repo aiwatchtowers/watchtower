@@ -35,15 +35,19 @@ const maxReason = 200
 // stored is remembered in inbox_fresh_seen, then the items, the cards, the
 // briefs and the owner's folders are deleted. done is false with no error
 // when nothing waited to be cleared. On an error everything is as it was, and
-// the reason is stored for the Inbox to say; when that fails too, both errors
-// are returned.
+// the reason (Reason) is stored for the Inbox to say; when that fails too,
+// both errors are returned. When ctx itself has ended (the app quits) no
+// reason is stored, as if the process had been killed. The text of a returned
+// error can quote the owner's data: log its Reason.
 func Run(ctx context.Context, d *db.DB, o Options) (done bool, err error) {
 	done, err = run(ctx, d, o)
 	if err == nil || errors.Is(err, ErrLeaseLost) {
 		return done, err
 	}
-	// A stop of the daemon also cancels ctx; the reason is one short write.
-	if storeErr := d.StoreFreshStartError(context.WithoutCancel(ctx), reasonOf(err)); storeErr != nil {
+	if ctx.Err() != nil {
+		return false, err
+	}
+	if storeErr := d.StoreFreshStartError(ctx, Reason(err)); storeErr != nil {
 		return false, errors.Join(err, storeErr)
 	}
 	return false, err
@@ -67,11 +71,11 @@ func step(name string, f func() error) error {
 	return nil
 }
 
-// reasonOf is what may be stored of err: the step and SQLite's own words. Any
-// other error's text can quote the owner's data (database/sql quotes a value
-// it cannot convert), and the reason is shown on screen and sent to the
-// always-on host.
-func reasonOf(err error) string {
+// Reason is what may be shown, stored and logged of an error of Run: the step
+// and SQLite's own words. Any other error's text can quote the owner's data
+// (database/sql quotes a value it cannot convert), and the reason is shown on
+// screen and sent to the always-on host.
+func Reason(err error) string {
 	why := "unexpected error"
 	var sqliteErr sqlcipher.Error
 	switch {
