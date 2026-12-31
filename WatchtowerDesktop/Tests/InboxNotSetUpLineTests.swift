@@ -325,7 +325,7 @@ final class InboxNotSetUpLineTests: XCTestCase {
         let saved = InboxSetupSample(state: "rules")
         await saved.model.load()
         let after = inbox(new, saved.model)
-        await until("the list is shown", in: after) { first("Show", in: after) == nil && !elements(after).isEmpty }
+        await until("the list is shown", in: after) { first("Today", in: after) != nil || first("TODAY", in: after) != nil }
         XCTAssertEqual(lines(after), [false, false])
         new.receiveTowerFeed(try InboxListFeeds.withFolded(rows: 2, total: 2))
         var seen: [[Bool]] = []

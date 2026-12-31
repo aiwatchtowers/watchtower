@@ -70,7 +70,7 @@ struct InboxNotSetUpLine: View {
                 .font(isUnfolded ? .caption.weight(.semibold) : .caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Button(isUnfolded ? "Show less" : "Show") { isUnfolded.toggle() }
                 .buttonStyle(.kitQuiet)
                 .font(.caption)
