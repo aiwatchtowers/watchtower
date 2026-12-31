@@ -56,6 +56,8 @@ type Config struct {
 	// AgentEnv is the session chat's Env (SessionChatOptions).
 	AgentEnv     harness.Env
 	OnChatChange func()
+	// OnChatRead (nil = none) is the session chat's OnRead.
+	OnChatRead func(id string, readAt time.Time, changed bool)
 	// OnReportChange and OnGitChange (nil = none) are the report runner's
 	// and the git refresher's OnChange.
 	OnReportChange func()
@@ -308,7 +310,7 @@ func All(c Config) (*Set, error) {
 	if err != nil {
 		return nil, err
 	}
-	chat := SessionChat(c.Watches, c.DB, SessionChatOptions{Env: c.AgentEnv, Liveness: c.Live, Active: c.Active, OnChange: c.OnChatChange, Now: now})
+	chat := SessionChat(c.Watches, c.DB, SessionChatOptions{Env: c.AgentEnv, Liveness: c.Live, Active: c.Active, OnChange: c.OnChatChange, OnRead: c.OnChatRead, Now: now})
 
 	set.Report, set.Git, set.Chat, set.Timeline, set.Sessions = report, git, chat, timeline, sessions
 	set.Runners = []Runner{chat, report, git}

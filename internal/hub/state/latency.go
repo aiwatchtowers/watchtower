@@ -11,8 +11,8 @@ import (
 // The latency steps (00011, RC §10): a phone action read → applied, applied
 // → the slice that shows it saved, and read → saved (the per-action total,
 // recorded together with applied_saved). 00018 (live link R7) adds a mailbox
-// event's arrival → the read it starts, and applied → the end of the first
-// cycle that handled a kind it nudged, written or not.
+// event's arrival → the read it starts, and applied → the first handling of a
+// kind it nudged, or of the one record that shows it, written or not.
 const (
 	StepReadApplied  = "read_applied"
 	StepAppliedSaved = "applied_saved"

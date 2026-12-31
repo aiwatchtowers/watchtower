@@ -115,12 +115,41 @@ read first, then the rest, concurrently. Details: [relay-client.md](relay-client
 ### R7 — measurements
 
 - **Hub** (`hub diagnostics`, sidecar `latency_samples`, migration `00018_latency_steps`): `event_read` (event arrival →
-  the start of the read it triggers; the hub's own echoes are not timed), `nudge_saved` (apply → the end of the first
-  publisher cycle that handled the nudged kind, written or not), `read_applied` per record, and a `kind` column: the
-  all-kinds row first, then one row per action kind.
+  the start of the read it triggers; the hub's own echoes are not timed), `read_applied` per record, the three
+  handling steps below, and a `kind` column: the all-kinds row first, then one row per action kind.
+- **Handled** (`measure.Recorder.Handled`, #4099): the publisher stamps each kind it handled and each record of it,
+  written or not. An applied action that nudges something waits, in memory, for the first handling that shows it
+  (`closedBy`): the same transport, and either one of its kinds read after the apply committed, or, when the action
+  names one record (`KindOptions.Measure`) or needs a write, that record read after the processor read the action.
+- **The steps:** `nudge_saved` = apply → the end of that handling, written or not. `applied_saved` (the same
+  duration) and `read_saved` (processor's read of the action → the end of the handling) are written only when that
+  handling wrote. A closed wait takes no later write. After 60 s (`SaveWait`) a wait is dropped with no sample.
+- **Measure rules** (`actions/handlers/measure_rules.go`): `session_input` waits for a written save of its session's
+  `session_chat` record; `session_chat_request` waits for any handling of the record it asks for (`<session>` or
+  `<session>-<agent>`), and an unchanged feed re-read counts (`Publisher.NoteRead`, session-chat-feed.md). Every other
+  action waits for the kinds it nudges, as a whole.
+- **Limits:**
+  - `session_report_request` closes when the cycle after it handled `session_report`, which may still be the old report.
+  - The hub does not look for a `session_input` line in the feed, so a write caused by other agent output closes it.
+  - With the session's feed not watched by any phone, `session_input` gets only `read_applied`.
+  - After a `session_input`, an unchanged successful read advances the record's `ReadAt`; if the next read fails and
+    the stored feed had an activity line, the cleanup publishes it without that line under that `ReadAt`, and this
+    write closes the input's wait although no new dialog was read.
+  - A kind with a permanently skipped record (a refused delete included) gets no kind stamp, so an action waiting for
+    the whole kind is not closed by that cycle.
+  - When a kind's delete fails, the records that cycle saved lose their stamp too.
+  - A stamp delivered after `SaveWait`, or after `Flush` dropped the wait, is lost.
+  - A feed read and save that both finish before the apply registers its wait are missed.
+  - A repeated `session_chat_request` inside an open watch reads nothing by itself: for a session that is not live,
+    whose feed is already stored as finished, the wait expires with no sample; a live session closes it at the next
+    periodic re-read.
+  - The "feed changed" counter is kind-wide, so another session's feed change delays a fresh record's close until the
+    publish cycle ends (and the wait can expire if that save keeps failing).
 - **Phone** (replica): `latency_wake` (`wake_ms`, became active → every zone read, one row per activation) and
-  `latency_confirm` (`confirm_ms`, tap → applied echo, per action kind), next to `answer_ms`/`result_ms`; also in the
-  log. Nothing leaves the device; no screen shows them.
+  `latency_confirm` (`confirm_ms`, tap → shown, per action kind), next to `answer_ms`/`result_ms`; also in the log.
+  Settings → Diagnostics shows them (mobile-companion.md, Measurements); the rows stay on the phone.
+  - For board changes, ask answers and automation runs `confirm_ms` ends at the `applied` echo, not at the render.
+  - With two hubs one return writes two wake rows (one per hub), so "returns" counts it twice.
 - The relay's external probe on staging (spec R7, Task 2) was dropped by the owner; relay latency is judged from the
   hub and phone samples and the stand run below.
 
@@ -142,7 +171,7 @@ read first, then the rest, concurrently. Details: [relay-client.md](relay-client
 ## Stand numbers (local relay stand, `wrangler dev`)
 
 Measured 2026-11-18 on the feature branch with the relay at `771a99e`, one Go phone and the hub on one Mac
-(`make relay-interop RELAY=<relay checkout> RELAY_INTEROP_RUN='^TestMeasure_'`, 200 actions back to back):
+(`make relay-interop RELAY=<relay checkout> RELAY_INTEROP_RUN='^TestMeasure_'`, 200 actions back to back).
 
 | Step (relay) | p50 | p90 | Samples |
 |---|---|---|---|
@@ -151,6 +180,8 @@ Measured 2026-11-18 on the feature branch with the relay at `771a99e`, one Go ph
 | `applied_saved` | 20 ms | 175 ms | 200 |
 | `nudge_saved` | 20 ms | 175 ms | 200 |
 | `read_saved` | 21 ms | 175 ms | 200 |
+
+The saved and nudge steps follow the definitions of that date, before the #4099 rule above.
 
 Before the live link the same run gave `read_saved` p50 71 ms, p90 140 ms (Task 7, ops over HTTPS). Every op went
 over the socket: 4.72 relay ops per action (`ws:save` 2.29, `ws:changes` 1.82, `ws:get_account_state` 0.30,
