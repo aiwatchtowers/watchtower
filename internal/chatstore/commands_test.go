@@ -3,6 +3,7 @@ package chatstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,7 +68,19 @@ func chatTower(t *testing.T) (*tower.Tower, *db.DB, *[][]string) {
 	return tw, d, &changed
 }
 
+// theApp is the signed Desktop on the socket, anAgent another process of the
+// owner's there.
+var (
+	theApp  = tower.Origin{Transport: "socket", Desktop: func(context.Context) error { return nil }}
+	anAgent = tower.Origin{Transport: "socket", Desktop: func(context.Context) error { return errors.New("not the Desktop") }}
+)
+
 func callChat(t *testing.T, tw *tower.Tower, command, requestID string, params json.RawMessage, transport string) api.Response {
+	t.Helper()
+	return callChatFrom(t, tw, command, requestID, params, tower.Origin{Transport: transport})
+}
+
+func callChatFrom(t *testing.T, tw *tower.Tower, command, requestID string, params json.RawMessage, origin tower.Origin) api.Response {
 	t.Helper()
 	p := map[string]any{}
 	if len(params) > 0 {
@@ -76,8 +89,7 @@ func callChat(t *testing.T, tw *tower.Tower, command, requestID string, params j
 	p["request_id"] = requestID
 	raw, err := json.Marshal(p)
 	require.NoError(t, err)
-	return tw.Call(context.Background(), api.Request{V: api.EnvelopeVersion, ID: "c", Command: command, Params: raw},
-		tower.Origin{Transport: transport})
+	return tw.Call(context.Background(), api.Request{V: api.EnvelopeVersion, ID: "c", Command: command, Params: raw}, origin)
 }
 
 // rowsOf reads query's rows with every number as float64, as JSON decodes.
@@ -121,7 +133,7 @@ func TestChatWritesCases(t *testing.T) {
 				_, err := d.Exec(s)
 				require.NoError(t, err, s)
 			}
-			resp := callChat(t, tw, tc.Command, "req-"+tc.Name, tc.Params, "socket")
+			resp := callChatFrom(t, tw, tc.Command, "req-"+tc.Name, tc.Params, theApp)
 			if tc.Refusal != "" {
 				require.Equal(t, api.StatusRefused, resp.Status, "result %s", resp.Result)
 				require.NotNil(t, resp.Refusal)

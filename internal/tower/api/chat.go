@@ -91,9 +91,9 @@ type ChatSelectBranchRequest struct {
 }
 
 // ChatSetBrainstormRequest is chat.set_brainstorm: a target chat's brainstorm
-// mark, from the Mac only. State "open" starts one, refused `changed` for a
-// chat that has messages; "accepted" and "" (ended) change only an open one
-// and are otherwise done with nothing written.
+// mark, from the signed Desktop only. State "open" starts one, refused
+// `changed` for a chat that has messages; "accepted" and "" (ended) change
+// only an open one and are otherwise done with nothing written.
 type ChatSetBrainstormRequest struct {
 	WriteParams
 	ConversationID int64  `json:"conversation_id"`

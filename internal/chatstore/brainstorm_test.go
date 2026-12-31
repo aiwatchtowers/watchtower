@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/tower"
 	"watchtower/internal/tower/api"
 )
 
@@ -21,13 +22,14 @@ func TestChatSetBrainstorm(t *testing.T) {
 		message = `INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (1, 'user', 'hi', 1)`
 	)
 	marked := func(mark string) string { return fmt.Sprintf(target, mark) }
+	hub, unchecked := tower.Origin{Transport: "hub"}, tower.Origin{Transport: "socket"}
 	cases := []struct {
-		name      string
-		seed      []string
-		state     string
-		transport string // "" = the Mac's socket
-		refusal   api.RefusalCode
-		want      string // the mark afterwards
+		name    string
+		seed    []string
+		state   string
+		origin  *tower.Origin // nil = the signed Desktop
+		refusal api.RefusalCode
+		want    string // the mark afterwards
 	}{
 		{name: "open a chat with no messages", seed: []string{marked("")}, state: "open", want: "open"},
 		{name: "open again", seed: []string{marked("open")}, state: "open", want: "open"},
@@ -46,9 +48,14 @@ func TestChatSetBrainstorm(t *testing.T) {
 		{name: "a main chat", seed: []string{mainOne}, state: "open", refusal: api.CodeNotPermitted, want: ""},
 		{name: "a chat that is gone", state: "accepted", refusal: api.CodeNotFound},
 
-		{name: "hub open", seed: []string{marked("")}, state: "open", transport: "hub", refusal: api.CodeNotPermitted, want: ""},
-		{name: "hub accept", seed: []string{marked("open")}, state: "accepted", transport: "hub", refusal: api.CodeNotPermitted, want: "open"},
-		{name: "hub end", seed: []string{marked("open")}, state: "", transport: "hub", refusal: api.CodeNotPermitted, want: "open"},
+		{name: "hub open", seed: []string{marked("")}, state: "open", origin: &hub, refusal: api.CodeNotPermitted, want: ""},
+		{name: "hub accept", seed: []string{marked("open")}, state: "accepted", origin: &hub, refusal: api.CodeNotPermitted, want: "open"},
+		{name: "hub end", seed: []string{marked("open")}, state: "", origin: &hub, refusal: api.CodeNotPermitted, want: "open"},
+
+		{name: "an agent's open", seed: []string{marked("")}, state: "open", origin: &anAgent, refusal: api.CodeNotPermitted, want: ""},
+		{name: "an agent's accept", seed: []string{marked("open")}, state: "accepted", origin: &anAgent, refusal: api.CodeNotPermitted, want: "open"},
+		{name: "an agent's end", seed: []string{marked("open")}, state: "", origin: &anAgent, refusal: api.CodeNotPermitted, want: "open"},
+		{name: "end with no signature check", seed: []string{marked("open")}, state: "", origin: &unchecked, refusal: api.CodeNotPermitted, want: "open"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,20 +64,20 @@ func TestChatSetBrainstorm(t *testing.T) {
 				_, err := d.Exec(s)
 				require.NoError(t, err, s)
 			}
-			transport := tc.transport
-			if transport == "" {
-				transport = "socket"
+			origin := theApp
+			if tc.origin != nil {
+				origin = *tc.origin
 			}
 			params, err := json.Marshal(map[string]any{"conversation_id": 1, "state": tc.state})
 			require.NoError(t, err)
-			resp := callChat(t, tw, "chat.set_brainstorm", "r1", params, transport)
+			resp := callChatFrom(t, tw, "chat.set_brainstorm", "r1", params, origin)
 			if tc.refusal == "" {
 				require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
 			} else {
 				require.Equal(t, api.StatusRefused, resp.Status)
 				assert.Equal(t, tc.refusal, resp.Refusal.Code)
 				assert.NotEmpty(t, resp.Refusal.Sentence)
-				if tc.transport == "hub" {
+				if tc.origin != nil {
 					assert.Equal(t, sentenceMacOnly, resp.Refusal.Sentence)
 				}
 			}
@@ -88,10 +95,10 @@ func TestChatSetBrainstorm(t *testing.T) {
 		_, err := d.Exec(marked(""))
 		require.NoError(t, err)
 		open := json.RawMessage(`{"conversation_id":1,"state":"open"}`)
-		require.Equal(t, api.StatusOK, callChat(t, tw, "chat.set_brainstorm", "r1", open, "socket").Status)
-		require.Equal(t, api.StatusOK, callChat(t, tw, "chat.set_brainstorm", "r2",
-			json.RawMessage(`{"conversation_id":1,"state":""}`), "socket").Status)
-		again := callChat(t, tw, "chat.set_brainstorm", "r1", open, "socket")
+		require.Equal(t, api.StatusOK, callChatFrom(t, tw, "chat.set_brainstorm", "r1", open, theApp).Status)
+		require.Equal(t, api.StatusOK, callChatFrom(t, tw, "chat.set_brainstorm", "r2",
+			json.RawMessage(`{"conversation_id":1,"state":""}`), theApp).Status)
+		again := callChatFrom(t, tw, "chat.set_brainstorm", "r1", open, theApp)
 		require.Equal(t, api.StatusOK, again.Status)
 		assert.Equal(t, [][]any{{""}}, rowsOf(t, d, `SELECT brainstorm FROM chat_conversations`), "a resend does not open it again")
 		assert.Len(t, *changed, 2)
