@@ -24,7 +24,7 @@ check "CI" "$(env -u GOMAXPROCS CI=true bash -c "$src" _ "$ROOT")" "unset $own"
 niced=$(nice -n 15 bash -c 'ps -o ni= -p $$ | tr -d " "')
 check "already lower" "$(env -u CI -u GOMAXPROCS nice -n 15 bash -c "$src" _ "$ROOT")" "4 $niced"
 
-for s in coverage-gate.sh swift-test-sharded.sh lint-go.sh; do
+for s in coverage-gate.sh swift-test-sharded.sh ci-chat-tests.sh lint-go.sh; do
     grep -q '^\. .*local-limits\.sh' "$ROOT/scripts/$s" || check "scripts/$s" "no local-limits.sh" "sourced"
 done
 

@@ -121,7 +121,9 @@ struct WorkchatView: View {
         }
         // What this chat pushes is kept by the navigation (`localPush`), so a fold that builds the chat again pushes
         // it again (iPhone Duo spec §7, A3).
-        .navigationDestination(isPresented: env.navigation.localFlag(push(.report))) {
+        // `item:` for the Report too, though it has no value: with `isPresented:` SwiftUI laid the pushed screen out
+        // again and again inside one commit, which held the main thread for seconds to minutes (hosted tests, #4134).
+        .navigationDestination(item: env.navigation.localPush(push(.report), as: Bool.self)) { _ in
             SessionReportView(replica: replica, sessionID: sessionID, store: env.store, requester: env.reportRequests)
                 .detailRoot(isFirst: false)
                 .environment(\.localPushScope, push(.report).slot)
