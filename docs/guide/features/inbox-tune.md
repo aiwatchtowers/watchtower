@@ -45,7 +45,7 @@ since: next
 action: nav:inbox
 -->
 
-Until the Inbox is set up, opening it from the sidebar asks **What matters to you at work?** Opened another way, it shows the usual list with a **Set Up** line on top. Ask in **Chats** or a target's chat instead, and the answer offers **Set Up Inbox**: it opens the setup with your words filled in (on the iPhone: "Set up the Inbox on your Mac").
+Until the Inbox is set up, opening it from the sidebar asks **What matters to you at work?** Opened another way, it shows the usual list with a **Set Up** line on top. Or ask in **Chats** or a target's chat: the answer can end with **Set Up Inbox**, which adds your words to the setup and saves nothing (iPhone: "Set up the Inbox on your Mac").
 
 1. Type or dictate, in any language: "Mail from Anna first. Hide reactions in #random." Under the field may stand up to three guesses from your last 14 days (a person, a channel, a project): **Important** or **Not really**.
 2. Press **Set Up Inbox**. Your AI provider gets your words and a list of the people (with mail addresses), channels and projects you deal with. It takes up to 90 seconds; you can leave the tab meanwhile.
