@@ -1,13 +1,17 @@
 package chatstore
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/tower"
 	"watchtower/internal/tower/api"
 )
@@ -77,8 +81,11 @@ func TestChatSetBrainstorm(t *testing.T) {
 				require.Equal(t, api.StatusRefused, resp.Status)
 				assert.Equal(t, tc.refusal, resp.Refusal.Code)
 				assert.NotEmpty(t, resp.Refusal.Sentence)
-				if tc.origin != nil {
-					assert.Equal(t, sentenceMacOnly, resp.Refusal.Sentence)
+				switch {
+				case tc.origin == &hub:
+					assert.Equal(t, "Only the Mac can do this.", resp.Refusal.Sentence)
+				case tc.origin != nil:
+					assert.Equal(t, "Couldn't change the brainstorm: the owner changes it in Watchtower Desktop.", resp.Refusal.Sentence)
 				}
 			}
 			want := [][]any{}
@@ -89,6 +96,21 @@ func TestChatSetBrainstorm(t *testing.T) {
 			assert.Equal(t, want, rowsOf(t, d, `SELECT brainstorm, updated_at FROM chat_conversations`))
 		})
 	}
+
+	t.Run("a check that did not finish is told in the log", func(t *testing.T) {
+		tw, d, _ := chatTower(t)
+		_, err := d.Exec(marked("open"))
+		require.NoError(t, err)
+		var logged bytes.Buffer
+		prev := log.Writer()
+		log.SetOutput(&logged)
+		t.Cleanup(func() { log.SetOutput(prev) })
+		slow := tower.Origin{Transport: "socket", Desktop: func(context.Context) error { return ownerconfirm.ErrCheckDidNotFinish }}
+		resp := callChatFrom(t, tw, "chat.set_brainstorm", "r1", json.RawMessage(`{"conversation_id":1,"state":""}`), slow)
+		require.Equal(t, api.StatusRefused, resp.Status)
+		assert.Equal(t, sentenceNotDesktop, resp.Refusal.Sentence)
+		assert.Contains(t, logged.String(), ownerconfirm.ErrCheckDidNotFinish.Error())
+	})
 
 	t.Run("the same request twice", func(t *testing.T) {
 		tw, d, changed := chatTower(t)

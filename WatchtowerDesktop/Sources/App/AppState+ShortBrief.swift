@@ -68,7 +68,8 @@ extension AppState {
     }
 
     /// The link of `item`; a tracker's message stores none, so its ticket's
-    /// page (its key is the item's channel). "" when there is neither.
+    /// page (its key is the item's channel, its account is not known). "" when
+    /// there is neither, or live tickets of several accounts share the key.
     nonisolated private static func page(of item: InboxItem, _ db: Database) throws -> String {
         guard item.permalink.isEmpty else { return item.permalink }
         let tracker: TrackerIssue.Tracker
@@ -79,7 +80,7 @@ extension AppState {
         } else {
             return ""
         }
-        return try TrackerQueries.fetchIssue(db, tracker: tracker, key: item.channelID)?.browseURL?.absoluteString ?? ""
+        return try TrackerQueries.fetchOnlyLiveIssue(db, tracker: tracker, key: item.channelID)?.browseURL?.absoluteString ?? ""
     }
 
     /// Opens `link` when it is a web page; a link is text from outside.
