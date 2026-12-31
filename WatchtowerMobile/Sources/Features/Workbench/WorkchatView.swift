@@ -203,9 +203,13 @@ struct WorkchatView: View {
             chat.noteOutgoing(rows.compactMap(SessionChatViewModel.Outgoing.init), isRead: read != nil)
             draft.keepSentImages(of: rows.map(\.id) + chat.sentLines.map(\.id))
         }
-        // The same condition as the body's "Session not found".
-        .onChange(of: session == nil, initial: true) { _, isMissing in
-            if isMissing { chat.sessionMissing() }
+        // The body's "Session not found"; nil before the replica's first read, which may bring the session.
+        .onChange(of: replica.hasRead ? session == nil : nil, initial: true) { _, isMissing in
+            switch isMissing {
+            case nil: chat.awaitSession()
+            case true?: chat.sessionMissing()
+            case false?: chat.sessionArrived()
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { chat.enteredBackground() }

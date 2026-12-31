@@ -578,6 +578,8 @@ final class SessionChatViewModel {
     /// What the open's first frame drew from: `.kept` when the kept copy was on screen first (Part 3).
     @ObservationIgnored private(set) var timingSource = SessionChatOpenTiming.Source.replica
     @ObservationIgnored private var open = OpenMeasurement()
+    /// The screen waits for the replica's first read and draws no feed yet: a chat that came first is not seen.
+    @ObservationIgnored private var awaitsSession = false
     @ObservationIgnored private var feedEntriesEmpty = false
     /// The `keptAt` of the kept copy whose older entries stand above a partial record; nil when none do.
     private var borrowedAt: Date?
@@ -752,6 +754,17 @@ final class SessionChatViewModel {
     /// The screen has no session to show the chat of ("Session not found"): its open is never confirmed.
     func sessionMissing() {
         open.confirmSettled = true
+    }
+
+    /// The replica was not read yet, so whether there is a session is not known: the open waits, whatever arrives.
+    func awaitSession() {
+        awaitsSession = true
+    }
+
+    /// The session is there and the screen draws its chat: an open whose chat came before it is confirmed now.
+    func sessionArrived() {
+        awaitsSession = false
+        confirmOpen()
     }
 
     /// Rechecks what is shown from a kept copy once, when the copy passes `KeptChats.maxAge` (its read then
@@ -1033,7 +1046,7 @@ final class SessionChatViewModel {
 
     /// The first content of this open is on screen: the kept copy or the tower's record, whichever came first.
     private func confirmOpen() {
-        guard chat != nil, open.start != nil, !open.confirmSettled else { return }
+        guard chat != nil, !awaitsSession, open.start != nil, !open.confirmSettled else { return }
         open.confirmSettled = true
         confirm(.sessionChatRequest, from: open.start)
     }

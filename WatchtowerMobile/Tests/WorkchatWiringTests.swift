@@ -179,6 +179,61 @@ final class WorkchatWiringTests: XCTestCase {
         XCTAssertEqual(samples, [])
     }
 
+    /// A chat opened before the replica's first read (a cold start) has no session yet; that is not a missing one.
+    func testAnOpenBeforeTheFirstReadIsTimed() async throws {
+        let demo = try await DemoReplica.make(self, now: Date())
+        let json = DemoSeed.JSON.session(17, workbench: DemoSeed.acmeID)
+        try await demo.hub.save([DemoSeed.record(kind: .terminalSession, id: 17, json: json, modifiedAt: Date())])
+        try await writeChat(demo, session: 17, ["Hello."])
+        let root = try await WorkbenchHostedDemo.root(self)
+        let replica = WorkbenchReplicaModel()
+        var samples: [ActionKind] = []
+        let timings = SessionChatOpenTimings()
+        let ticks: () -> AsyncStream<Void> = { AsyncStream { _ in } }
+        let requester = SessionChatRequester(ticks: ticks, timings: timings, send: { _ in }) // swiftlint:disable:this trailing_closure
+        let screen = WorkchatView(replica: replica, sessionID: 17, store: demo.store, requester: requester) { kind, _ in
+            samples.append(kind)
+        }
+        let host = HostedStack(screen, env: root.env, linking: root.linking)
+        defer { host.close() }
+        _ = host.pump { false }
+        XCTAssertFalse(replica.hasRead)
+
+        replica.start(store: demo.store)
+        try await host.settle { timings.last?.firstFrameMs != nil }
+        XCTAssertEqual(samples, [.sessionChatRequest])
+    }
+
+    /// The first read comes while the chat is open and is empty: now the session is missing, also when it comes later.
+    func testAnOpenIsNotTimedAfterAReadWithoutItsSession() async throws {
+        let demo = try await DemoReplica.make(self, now: Date())
+        try await writeChat(demo, session: 99, ["Hello."])
+        let root = try await WorkbenchHostedDemo.root(self)
+        let store = try makePoolStore()
+        let transport = InMemoryCloudTransport()
+        let replica = WorkbenchReplicaModel()
+        var samples: [ActionKind] = []
+        let timings = SessionChatOpenTimings()
+        let ticks: () -> AsyncStream<Void> = { AsyncStream { _ in } }
+        let requester = SessionChatRequester(ticks: ticks, timings: timings, send: { _ in }) // swiftlint:disable:this trailing_closure
+        let screen = WorkchatView(replica: replica, sessionID: 99, store: demo.store, requester: requester) { kind, _ in
+            samples.append(kind)
+        }
+        let host = HostedStack(screen, env: root.env, linking: root.linking)
+        defer { host.close() }
+        _ = host.pump { false }
+        replica.start(store: store)
+        try await pollBounded({ replica.hasRead }, "the empty replica was never read")
+        _ = host.pump { false }
+
+        let json = DemoSeed.JSON.session(99, workbench: DemoSeed.acmeID)
+        try await TestPhone.hub(over: transport).save([DemoSeed.record(kind: .terminalSession, id: 99, json: json, modifiedAt: Date())])
+        _ = try await ReplicaHydrator(transport: transport, store: store).hydrateOnce()
+        try await pollBounded({ replica.snapshot.session(99) != nil }, "the session never came")
+        try await host.settle { timings.last?.firstFrameMs != nil }
+        XCTAssertEqual(samples, [])
+    }
+
     func testWorkchatFeedHasNoAgentRows() throws {
         let marker = SessionChat.Entry(
             id: "s1", kind: .subagent, text: "",

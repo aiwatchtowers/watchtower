@@ -102,6 +102,22 @@ final class SessionChatConfirmTests: XCTestCase {
         model.disappeared()
     }
 
+    /// On a cold start the chat can come before the replica's first read: it is seen only when the session is there.
+    func testOpenWhoseChatCameBeforeTheSessionRecordsAtTheSession() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let model = model(demo)
+        model.awaitSession()
+        model.appeared()
+        clock.advance(1)
+        try await feed(demo, ["Hello."])
+        try await waitForFeed(model, ["Hello."])
+        XCTAssertEqual(recorder.samples, [], "the screen has no session yet")
+        clock.advance(2)
+        model.sessionArrived()
+        XCTAssertEqual(recorder.samples, [Sample(kind: .sessionChatRequest, ms: 3000)])
+        model.disappeared()
+    }
+
     /// Nor does content that arrives after the close, or a return to it.
     func testOpenClosedBeforeContentRecordsNothing() async throws {
         let demo = try await DemoReplica.make(self, now: now)

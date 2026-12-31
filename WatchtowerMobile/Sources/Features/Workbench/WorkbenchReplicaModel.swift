@@ -221,6 +221,8 @@ struct WorkbenchReplicaSnapshot: Equatable {
 @Observable
 final class WorkbenchReplicaModel {
     private(set) var snapshot = WorkbenchReplicaSnapshot()
+    /// A read was delivered, an empty one too: until then an empty `snapshot` says nothing about what the tower has.
+    private(set) var hasRead = false
     /// The last read, before overlays: what `OverlayBook.reconcile` checks.
     @ObservationIgnored private var replica = WorkbenchReplicaSnapshot()
     @ObservationIgnored private var overlays: OverlayBook?
@@ -299,6 +301,7 @@ final class WorkbenchReplicaModel {
         }
         replica = value
         publish()
+        if !hasRead { hasRead = true }
     }
 
     /// The read with the live overlays applied; publishes only a change.
