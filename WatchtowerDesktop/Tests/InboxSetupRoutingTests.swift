@@ -428,7 +428,17 @@ final class InboxSetupRoutingTests: XCTestCase {
         app.openNavLink(NavLink.url("inbox-setup"))
         XCTAssertEqual(model.words, "Mail from finance")
         XCTAssertTrue(app.inboxSetup.showsSetup(Self.feed("new")))
+        await app.inboxSetup.finishForQuit()
         XCTAssertFalse(daemon.commands.contains(TowerCommand.inboxSetupSave.rawValue))
+    }
+
+    /// As every screen link: no words land in the field behind the tour.
+    func testTheLinkWaitsWhileTheTourIsShown() async throws {
+        let (app, model) = await opened(SetupDaemon())
+        app.openWelcomeTour()
+        app.openNavLink(try XCTUnwrap(URL(string: Self.link)))
+        XCTAssertEqual(app.selectedDestination, .targets)
+        XCTAssertTrue(model.words.isEmpty)
     }
 
     func testALinkThatCannotBeReadDoesNothing() async throws {

@@ -1,45 +1,31 @@
 import Foundation
 
-/// The Set Up Inbox links of a chat answer (spec
-/// 2026-12-31-chat-inbox-setup-button): the Mac draws each as a button on a
+/// The Set Up Inbox link of a chat answer (spec
+/// 2026-12-31-chat-inbox-setup-button): the Mac draws it as a button on a
 /// line of its own, the iPhone as a line that sends the owner to the Mac.
-public enum InboxSetupOffer {
-    public enum Piece: Hashable, Sendable {
-        case blocks([MarkdownBlock])
-        case button(URL)
-    }
-
+public struct InboxSetupOffer: Hashable, Sendable {
     /// The button's one name: the model's label is never drawn on it.
     public static let buttonTitle = "Set Up Inbox"
     /// The iPhone has no setup screen.
     public static let phoneLine = "Set up the Inbox on your Mac"
 
-    /// The answer around its buttons; nil when it has none. A paragraph or a
-    /// heading that is only the link becomes the button. Inside anything else
-    /// the label stays, plain (no link gate lets this link through), and the
-    /// button stands under the block. The same link twice is one button, at
-    /// its last place.
-    public static func pieces(in text: String) -> [Piece]? {
+    /// The answer's blocks above and below the button.
+    public let before: [MarkdownBlock]
+    public let url: URL
+    public let after: [MarkdownBlock]
+
+    /// Nil for an answer without the link. One answer has one button, for its
+    /// last link: a paragraph or a heading that is only the link becomes the
+    /// button, any other block stays above it. No link gate lets this link
+    /// through, so a label left in the text is plain.
+    public init?(answer text: String) {
         guard text.contains(NavLink.inboxSetupHost) else { return nil }
-        var seen: Set<URL> = []
-        var reversed: [Piece] = []
-        var blocks: [MarkdownBlock] = []
-        func flush() {
-            guard !blocks.isEmpty else { return }
-            reversed.append(.blocks(blocks.reversed()))
-            blocks = []
-        }
-        for block in MarkdownDocument.parse(text).reversed() {
-            let found = links(in: block)
-            let new = found.reversed().filter { seen.insert($0).inserted }
-            if !new.isEmpty {
-                flush()
-                reversed += new.map(Piece.button)
-            }
-            if found.isEmpty || !isOnlyLinks(block) { blocks.append(block) }
-        }
-        flush()
-        return seen.isEmpty ? nil : reversed.reversed()
+        let blocks = MarkdownDocument.parse(text)
+        guard let index = blocks.lastIndex(where: { !Self.links(in: $0).isEmpty }),
+              let url = Self.links(in: blocks[index]).last else { return nil }
+        self.url = url
+        before = Array(Self.isOnlyLinks(blocks[index]) ? blocks[..<index] : blocks[...index])
+        after = Array(blocks[(index + 1)...])
     }
 
     private static func isOnlyLinks(_ block: MarkdownBlock) -> Bool {
@@ -77,14 +63,15 @@ public enum InboxSetupOffer {
         }
     }
 
-    /// A model may leave letters of its language as they are beside "%20".
-    /// `URL(string:)` would then encode every "%" once more, so they are
-    /// encoded here first.
+    /// A model may leave a letter, a quote or a lone "%" as it is beside
+    /// "%20". `URL(string:)` would then encode every "%" once more, so what a
+    /// query cannot hold is encoded here first, a channel's "#" included.
     private static func setupURL(_ destination: String) -> URL? {
-        guard let encoded = destination.addingPercentEncoding(withAllowedCharacters: ascii),
+        let percents = destination.replacingOccurrences(of: "%(?![0-9A-Fa-f]{2})", with: "%25", options: .regularExpression)
+        guard let encoded = percents.addingPercentEncoding(withAllowedCharacters: kept),
               let url = URL(string: encoded), NavLink.inboxSetupWords(from: url) != nil else { return nil }
         return url
     }
 
-    private static let ascii = CharacterSet(charactersIn: "\0"..."\u{7F}")
+    private static let kept = CharacterSet.urlQueryAllowed.union(CharacterSet(charactersIn: "%"))
 }

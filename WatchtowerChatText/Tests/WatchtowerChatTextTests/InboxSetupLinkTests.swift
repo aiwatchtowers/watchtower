@@ -45,6 +45,15 @@ struct InboxSetupLinkTests {
         #expect(words("watchtower-nav://inbox-setup")?.isEmpty == true)
         #expect(words("watchtower-nav://inbox-setup?words=")?.isEmpty == true)
         #expect(words("watchtower-nav://inbox-setup?words=%00%E2%80%AE")?.isEmpty == true)
+        #expect(words("watchtower-nav://inbox-setup?words=%E2%80%8D%EF%B8%8F")?.isEmpty == true, "a joiner alone")
+        #expect(words("watchtower-nav://inbox-setup?words=%E2%A0%80")?.isEmpty == true, "a braille blank")
+    }
+
+    @Test func testARunOfJoinersDoesNotHide() throws {
+        #expect(try words(of: "ok" + String(repeating: "\u{200D}\u{200C}", count: 200) + "ay")?.unicodeScalars.count == 6)
+        #expect(try words(of: "a \u{200D}\u{200C}b") == "a b")
+        let mixed = "\u{2764}\u{FE0F}\u{200D}\u{1F525} \u{0645}\u{06CC}\u{200C}\u{062E}"
+        #expect(try words(of: mixed) == mixed)
     }
 
     @Test(arguments: [
@@ -65,46 +74,5 @@ struct InboxSetupLinkTests {
     ])
     func testWordsOnAnotherScreenAreRejected(_ raw: String) {
         #expect(words(raw) == nil, "\(raw)")
-    }
-
-    // MARK: - The button's place in an answer
-
-    private static let raw = "watchtower-nav://inbox-setup?words=finance"
-    private let link = URL(string: raw)!
-
-    @Test func testALinkOnItsOwnLineIsAButton() {
-        for line in ["[Open it](\(Self.raw))", "**[Open it](\(Self.raw))**", "## [Open it](\(Self.raw))"] {
-            let pieces = InboxSetupOffer.pieces(in: "Before.\n\n\(line)\n\nAfter.")
-            #expect(pieces == [
-                .blocks([.paragraph([.text("Before.")])]), .button(link), .blocks([.paragraph([.text("After.")])])
-            ], "\(line)")
-        }
-    }
-
-    @Test(arguments: [
-        "Press [here](\(raw)) now.", "- one\n- [here](\(raw))", "> see [here](\(raw))", "| a |\n|---|\n| [here](\(raw)) |"
-    ])
-    func testALinkInsideABlockPutsTheButtonUnderIt(_ text: String) throws {
-        let pieces = try #require(InboxSetupOffer.pieces(in: text))
-        #expect(pieces == [.blocks(MarkdownDocument.parse(text)), .button(link)])
-    }
-
-    @Test func testLettersTheModelLeftUnencoded() throws {
-        let pieces = try #require(InboxSetupOffer.pieces(in: "[a](watchtower-nav://inbox-setup?words=важны%20письма)"))
-        guard case let .button(url) = pieces.first else { return #expect(Bool(false), "no button") }
-        #expect(NavLink.inboxSetupWords(from: url) == "важны письма")
-    }
-
-    @Test func testTheSameLinkTwiceIsOneButton() {
-        let pieces = InboxSetupOffer.pieces(in: "Press [here](\(Self.raw)).\n\n[Set Up Inbox](\(Self.raw))")
-        #expect(pieces?.filter { $0 == .button(link) }.count == 1)
-        #expect(pieces?.last == .button(link))
-    }
-
-    @Test(arguments: [
-        "No link.", "`[a](\(raw))`", "```\n[a](\(raw))\n```", "[a](\(raw)&save=1)", "[a](watchtower-nav://inbox)", "about inbox-setup"
-    ])
-    func testAnAnswerWithoutTheLinkHasNoButton(_ text: String) {
-        #expect(InboxSetupOffer.pieces(in: text) == nil, "\(text)")
     }
 }

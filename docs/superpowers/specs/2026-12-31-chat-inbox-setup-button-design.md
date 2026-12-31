@@ -26,9 +26,9 @@ Numbers start at 110.
 
 | # | Decision | Why |
 |---|---|---|
-| C110 | The button has one fixed name and its own line | The label is written by the model; the button must say what it does |
-| C111 | Only a chat answer's text draws it | Cards, memory and documents carry other people's text |
-| C112 | The main chat's and the target chat's rules teach it; Tune's chat and the automation editor's do not | Those two have one job of their own, and Tune is already beside the setup |
+| C110 | The button has one fixed name and its own line, and an answer has one button, for its last link | The label is written by the model; the button must say what it does. A second button would be the model's mistake |
+| C111 | Only an answer's text in a chat draws it, a workbench session's feed included; a chat about code does not, since its links open only code | Cards, memory and documents carry other people's text |
+| C112 | The main chat's and the target chat's rules teach it, not "every chat surface" of §1.6: no other embedded chat (an idea, a thread, a meeting, code, an automation, Tune) does | Each of those is about one thing of its own, and Tune is already beside the setup |
 | C113 | Without words the link opens Tune when the Inbox is set up | §1.6. The usual Inbox would look as if the button did nothing |
 
 ## The words
@@ -36,7 +36,8 @@ Numbers start at 110.
 The model writes them, possibly after reading somebody else's text, so `NavLink.inboxSetupWords(from:)` cleans them:
 
 - `""` without the parameter; nil for another host, another or a repeated parameter, a path, a fragment, a user, a port or broken percent-encoding.
-- A line break or a tab becomes a space. Control, direction, zero-width, tag and other invisible characters are removed; the joiners and variation selectors that emoji and some scripts need stay.
+- A line break or a tab becomes a space. Control, direction, zero-width, tag and other invisible characters are removed; the joiners and variation selectors that emoji and some scripts need stay after a visible character, two in a row at most.
+- What the model left unencoded in the link (a letter of another script, a quote, a "%", a channel's "#") is encoded before the link is read. An unencoded "&" starts another parameter, so that link is refused.
 - At most 1,000 characters, counted in Unicode scalars and cut between whole characters, so stacked marks cannot get around the limit.
 
 ## Approaches
@@ -49,7 +50,7 @@ The model writes them, possibly after reading somebody else's text, so `NavLink.
 
 ## Known limit
 
-Somebody else's text can lead the model to offer the button. The rules still change only after the owner's press, their look at the words, Set Up Inbox and Looks Right.
+Somebody else's text can lead the model, a coding agent in a workbench session too, to offer the button. The rules still change only after the owner's press, their look at the words, Set Up Inbox and Looks Right.
 
 ## Not in this work
 

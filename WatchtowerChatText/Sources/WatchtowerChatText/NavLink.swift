@@ -16,7 +16,7 @@ public enum NavLink {
 
     /// The screen of a chat's Set Up Inbox button. No sidebar tab has this
     /// name, so `destination(from:allowed:)` refuses it like any unknown one.
-    public static let inboxSetupHost = "inbox-setup"
+    static let inboxSetupHost = "inbox-setup"
     /// Counted in Unicode scalars: a pile of marks on one letter is not one.
     static let inboxSetupWordsLimit = 1000
 
@@ -38,12 +38,20 @@ public enum NavLink {
 
     private static func cleaned(_ words: String) -> String {
         var visible = String.UnicodeScalarView()
-        for character in words {
-            // "\r\n" is one character: one space.
-            if character.isNewline || character == "\t" {
+        // Joiners and selectors since the last visible scalar. Emoji and some
+        // scripts need them, two in a row at most, and only after a letter.
+        var joiners = 2
+        for scalar in words.replacingOccurrences(of: "\r\n", with: " ").unicodeScalars {
+            if scalar == "\t" || Character(scalar).isNewline {
                 visible.append(" ")
-            } else {
-                visible.append(contentsOf: character.unicodeScalars.filter(isVisible))
+                joiners = 2
+            } else if ["\u{200C}", "\u{200D}", "\u{FE0E}", "\u{FE0F}"].contains(scalar) {
+                guard joiners < 2 else { continue }
+                visible.append(scalar)
+                joiners += 1
+            } else if !isHidden(scalar) {
+                visible.append(scalar)
+                joiners = scalar.properties.isWhitespace ? 2 : 0
             }
         }
         var kept = ""
@@ -56,15 +64,15 @@ public enum NavLink {
         return kept.trimmingCharacters(in: .whitespaces)
     }
 
-    /// Emoji and some scripts need the two joiners and the two variation
-    /// selectors; every other scalar that draws nothing goes, the direction
-    /// marks and the tag characters among them.
-    private static func isVisible(_ scalar: Unicode.Scalar) -> Bool {
-        if ["\u{200C}", "\u{200D}", "\u{FE0E}", "\u{FE0F}"].contains(scalar) { return true }
-        if scalar.properties.isDefaultIgnorableCodePoint { return false }
+    /// Whether the scalar draws nothing or turns the text around: controls,
+    /// direction marks, tags, blank letters (the braille blank is the one
+    /// Unicode does not call ignorable). WatchtowerCore's `HiddenCharacters`
+    /// shows such characters by number; this package cannot import it.
+    private static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.properties.isDefaultIgnorableCodePoint || scalar == "\u{2800}" { return true }
         switch scalar.properties.generalCategory {
-        case .control, .format, .privateUse, .unassigned, .surrogate: return false
-        default: return true
+        case .control, .format, .privateUse, .unassigned, .surrogate: return true
+        default: return false
         }
     }
 }

@@ -391,9 +391,9 @@ func TestSystemPromptScreenLinksOnMainSurfaceOnly(t *testing.T) {
 	assert.NotContains(t, appGuideSection(PromptOptions{Surface: "target", ToolsAvailable: true}), "watchtower-nav://<screen>")
 }
 
-// The Set Up Inbox button is offered in every chat, once, with or without
+// Both prompt surfaces offer the Set Up Inbox button, once, with or without
 // tools (quiet start §1.6).
-func TestSystemPromptInboxSetupLinkOnEverySurface(t *testing.T) {
+func TestSystemPromptInboxSetupLinkOnBothSurfaces(t *testing.T) {
 	for _, surface := range []string{"main", "target"} {
 		for _, toolsAvailable := range []bool{true, false} {
 			got := appGuideSection(PromptOptions{Surface: surface, ToolsAvailable: toolsAvailable})

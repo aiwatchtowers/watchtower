@@ -18,14 +18,11 @@ struct ChatAnswerText: View {
     var body: some View {
         if isOwner {
             Text(text).font(.callout).chatSelectableText()
-        } else if offersInboxSetup, let pieces = InboxSetupOffer.pieces(in: text) {
+        } else if offersInboxSetup, let offer = InboxSetupOffer(answer: text) {
             VStack(alignment: .leading, spacing: MarkdownRunBuilder.blockSpacing) {
-                ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
-                    switch piece {
-                    case let .blocks(blocks): MarkdownRuns(blocks: blocks)
-                    case .button: Text(InboxSetupOffer.phoneLine).font(.callout).foregroundStyle(.secondary)
-                    }
-                }
+                if !offer.before.isEmpty { MarkdownRuns(blocks: offer.before) }
+                Text(InboxSetupOffer.phoneLine).font(.callout).foregroundStyle(.secondary)
+                if !offer.after.isEmpty { MarkdownRuns(blocks: offer.after) }
             }
         } else {
             MarkdownRuns(text: text)

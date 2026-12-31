@@ -106,8 +106,8 @@ const claudeAIConnectorsOff = "claude.ai connectors are turned off in Watchtower
 // A session without tools cannot search, so it gets the catalogue to link
 // only (noToolsBlock's rule: no promise the session cannot keep). The main
 // surface (AI Chat and its ⌘/ popup) also gets the screen-link rule: the
-// Desktop renders watchtower-nav://<screen> as an in-app link there. Every
-// surface gets the Set Up Inbox rule: a chat answer draws that link anywhere.
+// Desktop renders watchtower-nav://<screen> as an in-app link there. Both prompt
+// surfaces, main and target, get the Set Up Inbox rule.
 func appGuideSection(o PromptOptions) string {
 	lead := "For any question about how Watchtower works, link the guide section that covers it; a page lives at " + guide.BaseURL(guide.Version) + "<path>. The guide's pages:\n"
 	if o.ToolsAvailable {

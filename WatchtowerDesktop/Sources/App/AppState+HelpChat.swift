@@ -345,7 +345,6 @@ extension AppState {
     func openNavLink(_ url: URL) {
         guard mainCommandsEnabled else { return }
         if let words = NavLink.inboxSetupWords(from: url) {
-            guard inboxSetup.model != nil else { return }
             receiveInboxSetup(words: words)
             chatPanel = nil
             return
