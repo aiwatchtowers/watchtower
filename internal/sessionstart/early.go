@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
@@ -245,7 +246,7 @@ func (p *Port) FailInterruptedStart(ctx context.Context, sessionID int64) error 
 // own end. The row of a new session had no run mark before that run.
 func (d Deps) exitedReason(ctx context.Context, row int64, code *int) (string, error) {
 	var kind string
-	err := d.DB.QueryRowContext(ctx, `SELECT kind FROM terminal_sessions WHERE id = ?`, row).Scan(&kind)
+	err := d.DB.QueryRowContext(ctx, `SELECT kind FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, row).Scan(&kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return StartNotFinishedReason, nil // nothing left to write it on
 	}
