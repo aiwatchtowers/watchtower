@@ -206,13 +206,28 @@ final class InboxNotSetUpLineTests: XCTestCase {
         XCTAssertGreaterThan(height(.stacked, lines: nil, width: 100), height(.stacked, lines: nil, width: 480) + 30)
     }
 
+    /// The Inbox's own needs change nothing on Home.
+    func testHomeKeepsItsRows() async throws {
+        let install = try await ready()
+        let rows = HomeModuleRows(connect: nil, modules: install.app.modules.notSetUp, watchmanWaits: false)
+        let card = HomeModulesCard(rows: rows, store: install.app.modules, isUnfolded: true) {}
+        let shown = try card.inspect()
+            .findAll(ModuleNotSetUpView.self)
+            .map { try $0.actualView() }
+        XCTAssertFalse(shown.isEmpty)
+        XCTAssertTrue(shown.allSatisfy { $0.size == .compact && $0.sentenceLines == 2 })
+    }
+
     // MARK: - In the list panel
 
     private func host(_ vm: ActionStripViewModel, _ install: ModuleInstall, height: CGFloat = 600) -> NSView {
+        host(InboxListPanel(vm: vm, now: InboxListFeeds.now), install, width: 340, height: height)
+    }
+
+    private func host(_ content: some View, _ install: ModuleInstall, width: CGFloat, height: CGFloat) -> NSView {
         window?.close()
-        let size = NSRect(x: 0, y: 0, width: 340, height: height)
-        let panel = InboxListPanel(vm: vm, now: InboxListFeeds.now).environment(install.app)
-        let view = NSHostingView(rootView: panel.frame(width: size.width, height: size.height))
+        let size = NSRect(x: 0, y: 0, width: width, height: height)
+        let view = NSHostingView(rootView: content.environment(install.app).frame(width: size.width, height: size.height))
         view.frame = size
         let window = NSWindow(contentRect: size, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -283,6 +298,45 @@ final class InboxNotSetUpLineTests: XCTestCase {
         let newView = host(new, install)
         await until("the list is shown", in: newView) { first("Today", in: newView) != nil || first("TODAY", in: newView) != nil }
         XCTAssertNil(first(Self.all, in: newView))
+    }
+
+    /// "The Inbox is not set up yet" and the modules' line are never there
+    /// together. Right after a save the setup knows before the feed does:
+    /// neither is shown, then the modules' line comes and stays.
+    func testNeverBesideTheInboxsOwnLine() async throws {
+        let install = try await ready()
+        let own = InboxSetupLine.notSetUp
+        func lines(_ view: NSView) -> [Bool] {
+            [own, Self.all].map { text in elements(view).contains { words($0).contains { $0.contains(text) } } }
+        }
+        func inbox(_ vm: ActionStripViewModel, _ setup: InboxSetupViewModel) -> NSView {
+            var tab = ActionStripActionsView(
+                vm: vm, cheatSheetRows: [], feature: .off, isEnabling: false, featureError: nil,
+                onEnable: {}, onOpenSettings: {}, onOpen: { _ in })
+            tab.now = InboxListFeeds.now
+            tab.setup = setup
+            return host(tab, install, width: 1_000, height: 700)
+        }
+
+        let new = try await viewModel(try InboxListFeeds.withFolded(rows: 2, total: 2, state: "new"))
+        let before = inbox(new, try await InboxSetupSample.on(.words).model)
+        await until("only the Inbox's own line", in: before) { lines(before) == [true, false] }
+
+        let saved = InboxSetupSample(state: "rules")
+        await saved.model.load()
+        let after = inbox(new, saved.model)
+        await until("the list is shown", in: after) { first("Show", in: after) == nil && !elements(after).isEmpty }
+        XCTAssertEqual(lines(after), [false, false])
+        new.receiveTowerFeed(try InboxListFeeds.withFolded(rows: 2, total: 2))
+        var seen: [[Bool]] = []
+        for _ in 0..<300 {
+            after.layoutSubtreeIfNeeded()
+            let now = lines(after)
+            if seen.last != now { seen.append(now) }
+            await Task.yield()
+        }
+        XCTAssertEqual(seen.last, [false, true])
+        XCTAssertLessThanOrEqual(seen.count, 2, "it blinks: \(seen)")
     }
 
     /// C162: the line is the list's end, so its rows would open out of sight.
