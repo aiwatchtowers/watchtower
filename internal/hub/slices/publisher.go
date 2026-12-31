@@ -153,8 +153,10 @@ type Config struct {
 	// hub's relay-only rules re-read the account state on
 	// ENTITLEMENT_INACTIVE).
 	OnError func(error)
-	// Latency (nil = none) takes a stamp per kind a cycle saved or deleted
-	// records of (internal/hub/measure), after its state write committed.
+	// Latency (nil = none) takes a stamp per kind a cycle handled and per
+	// record of it saved or found as published (internal/hub/measure), after
+	// its state write committed; and one per unchanged re-read a source
+	// reports (NoteRead).
 	Latency SaveLatency
 	// OnAlertSaved (nil = none) is called once per alert key, after its
 	// first successful save, while the transport that save went to is the
@@ -181,21 +183,14 @@ type Config struct {
 }
 
 // SaveLatency is the publisher's side of the latency samples
-// (measure.Recorder): kind saved on transport (the one its write went to),
-// from a source read that began at readAt, done at doneAt; and, at the end
-// (doneAt) of a cycle, each kind it handled from a source read that began at
-// readAt, written or not.
+// (measure.Recorder): one handling of kind, or of its record item ("" = the
+// kind as a whole), on transport (the one its write went to, else the current
+// one), from a source read that began at readAt (a record's own, Item.ReadAt,
+// when it has one), done at doneAt; wrote says whether a record was written
+// (for a kind, a delete counts). It is called from the cycle and from NoteRead,
+// so from more than one goroutine.
 type SaveLatency interface {
-	Saved(transport, kind string, readAt, doneAt time.Time)
-	NudgeCycleDone(transport, kind string, readAt, doneAt time.Time)
-}
-
-// handledKind is a kind a cycle handled: its source read start and the
-// transport of its first write (the current one when nothing was written).
-type handledKind struct {
-	kind      Kind
-	readAt    time.Time
-	transport transport.Kind
+	Handled(transport, kind, item string, readAt, doneAt time.Time, wrote bool)
 }
 
 // CycleReport is what one cycle did. Skipped names records not published
@@ -326,6 +321,9 @@ type Publisher struct {
 	// stuck is each kind whose last attempt did not go through whole, from
 	// its first such attempt (stuck.go, the heartbeat's stuck_since).
 	stuck map[Kind]time.Time
+	// feed is which session_chat records are published as their source holds
+	// them (feed_reads.go), for NoteRead.
+	feed feedReads
 	// failLog rate-limits the cycle and source failure lines.
 	failLog *logreason.Limiter
 	// resignal holds the alert keys Resignal asked to signal on CloudKit,
@@ -387,6 +385,9 @@ func (p *Publisher) PublishSoon(kinds ...Kind) {
 	now := p.mono()
 	batches := p.transportKind() == transport.KindRelay
 	p.mu.Lock()
+	if slices.Contains(kinds, KindSessionChat) {
+		p.feed.changes++
+	}
 	for _, k := range kinds {
 		switch {
 		case p.nowDirty[k]:
@@ -571,6 +572,7 @@ func (p *Publisher) PauseFor(reason string) {
 	}
 	p.holds[reason] = true
 	p.paused = true
+	p.feed.changes++ // the transport may change: published again only once a cycle finds it so
 	run := p.running
 	if run != nil {
 		run.cancelReads() // under mu: whoever sees the hold sees the reads cancelled
@@ -1113,7 +1115,6 @@ func (p *Publisher) Cycle(caller context.Context, kinds []Kind) (CycleReport, er
 	defer p.cycleMu.Unlock()
 	rep := CycleReport{Deferred: map[Kind]time.Time{}}
 	run := cycleRun{p: p, rep: &rep, ready: map[Kind]*prepared{}}
-	defer func() { p.stampCycleDone(run.handled) }()
 	ctx, end, paused, retryHeld := p.beginCycle(caller, &run)
 	defer end()
 	if paused {
@@ -1378,6 +1379,7 @@ type pushed struct {
 	signal               secure.Record
 	alert                *secure.WorkAlertFields
 	resignal             bool
+	readAt               time.Time // Item.ReadAt
 }
 
 // readItems reads every source of k. ok is false, with no error, when a
@@ -1408,16 +1410,17 @@ func (p *Publisher) readItems(ctx context.Context, k Kind, srcs []Source, rep *C
 	return items, true, nil
 }
 
-// diffItems seals the items whose payload changed since their last save (or
+// diffItems seals pr's items whose payload changed since their last save (or
 // that Resignal asked for), with a new alert's signal on CloudKit and its
 // fields for OnAlertSaved on the relay. seen is every valid record name.
-func (p *Publisher) diffItems(k Kind, items []Item, known map[string]state.SliceRecord, resignal map[string]bool, rep *CycleReport) (saves []transport.SaveItem, pending []pushed, seen map[string]bool) {
+func (p *Publisher) diffItems(pr *prepared, rep *CycleReport) (saves []transport.SaveItem, pending []pushed, seen map[string]bool) {
+	k := pr.kind
 	seen = map[string]bool{}
 	// A new alert is pushed when its save goes to the relay; the alerts a
 	// switch to CloudKit asked for are signalled there (Resignal).
 	pushAlerts := k == KindAskAlert && p.c.OnAlertSaved != nil &&
 		p.c.Transport != nil && p.c.Transport.Kind() == transport.KindRelay
-	for _, it := range items {
+	for _, it := range pr.items {
 		name, ok := recordName(k, it.ID)
 		if !ok {
 			log.Printf("hub slices: %s item with an invalid id skipped", k)
@@ -1437,11 +1440,12 @@ func (p *Publisher) diffItems(k Kind, items []Item, known map[string]state.Slice
 			continue
 		}
 		hash := itemHash(it)
-		resig := resignal[it.ID]
-		if prev, ok := known[name]; ok && prev.Hash == hash && !resig {
+		resig := pr.resignal[it.ID]
+		if prev, ok := pr.known[name]; ok && prev.Hash == hash && !resig {
 			if p.c.OnSaved != nil {
 				p.c.OnSaved(k, it.ID, p.clock(), true)
 			}
+			p.noteRecordHandled(pr, it.ID, it.ReadAt, false)
 			continue
 		}
 		rec, err := p.seal(k, name, it)
@@ -1450,8 +1454,8 @@ func (p *Publisher) diffItems(k Kind, items []Item, known map[string]state.Slice
 			p.warnOnce(name, hash, fmt.Sprintf("not sealed (%s), payload %d bytes", errClass(err), len(it.Payload)))
 			continue
 		}
-		pu := pushed{name: name, wire: rec.WireName(), hash: hash, id: it.ID, resignal: resig}
-		_, published := known[name]
+		pu := pushed{name: name, wire: rec.WireName(), hash: hash, id: it.ID, resignal: resig, readAt: it.ReadAt}
+		_, published := pr.known[name]
 		if k == KindAskAlert && (!published || resig) && p.alertSignals() {
 			if pu.signal, err = p.c.Sealer.Signal(rec); err != nil {
 				rep.Skipped = append(rep.Skipped, name)
@@ -1554,11 +1558,13 @@ func (p *Publisher) recordSaved(ctx cycleCtx, pr *prepared, outs []transport.Out
 		delete(p.warned, d.name)
 	}
 	p.alertsSaved(done, at)
-	if p.c.OnSaved != nil {
-		for _, d := range done {
+	for _, d := range done {
+		if p.c.OnSaved != nil {
 			p.c.OnSaved(k, d.id, at, false)
 		}
+		p.noteRecordHandled(pr, d.id, d.readAt, true)
 	}
+	pr.doneAt = p.clock()
 	return true, sigErr
 }
 
@@ -1664,33 +1670,51 @@ func (p *Publisher) noteWriteTransport(pr *prepared) {
 	}
 }
 
-// stampSaved hands the latency recorder a kind this cycle wrote.
-func (p *Publisher) stampSaved(pr *prepared) {
-	if p.c.Latency == nil || pr.transport == "" {
-		return
+// stampTransport is the transport pr's stamps are tagged with: the one its
+// first write went to, the current one before any.
+func (p *Publisher) stampTransport(pr *prepared) transport.Kind {
+	if pr.transport != "" {
+		return pr.transport
 	}
-	p.c.Latency.Saved(string(pr.transport), string(pr.kind), pr.readAt, p.clock())
+	return p.transportKind()
 }
 
-// handledStamp is the kind's cycle-end stamp, taken right after its publish.
-func (p *Publisher) handledStamp(pr *prepared) handledKind {
-	tr := pr.transport
-	if tr == "" {
-		tr = p.transportKind()
-	}
-	return handledKind{kind: pr.kind, readAt: pr.readAt, transport: tr}
-}
-
-// stampCycleDone hands the latency recorder every kind this cycle handled,
-// written or not, with the cycle's end (live link R7's nudge_saved).
-func (p *Publisher) stampCycleDone(handled []handledKind) {
-	if p.c.Latency == nil || len(handled) == 0 {
+// noteRecordHandled takes the latency stamp of pr's record id, just saved
+// (wrote) or found as published, with the time it is now. The recorder gets it
+// from stampRecords: a kind that then fails stamps nothing. A record without
+// an id is its kind, which has a stamp of its own. itemReadAt is the item's own
+// read (Item.ReadAt): a payload read before the cycle does not show what was
+// applied since, however late the cycle began. Zero is the kind's read.
+func (p *Publisher) noteRecordHandled(pr *prepared, id string, itemReadAt time.Time, wrote bool) {
+	if p.c.Latency == nil || id == "" {
 		return
 	}
-	done := p.clock()
-	for _, h := range handled {
-		p.c.Latency.NudgeCycleDone(string(h.transport), string(h.kind), h.readAt, done)
+	readAt := itemReadAt
+	if readAt.IsZero() {
+		readAt = pr.readAt
 	}
+	pr.handled = append(pr.handled, handledRecord{id: id, readAt: readAt, transport: p.stampTransport(pr), doneAt: p.clock(), wrote: wrote})
+}
+
+// stampRecords hands the latency recorder the records of pr noted so far.
+func (p *Publisher) stampRecords(pr *prepared) {
+	if p.c.Latency == nil {
+		return
+	}
+	for _, h := range pr.handled {
+		p.c.Latency.Handled(string(h.transport), string(pr.kind), h.id, h.readAt, h.doneAt, h.wrote)
+	}
+	p.feedHandled(pr)
+	pr.handled = nil
+}
+
+// stampKind hands the latency recorder pr's kind, handled when its own work
+// ended: in a batch it settles only after the other kinds are recorded.
+func (p *Publisher) stampKind(pr *prepared) {
+	if p.c.Latency == nil {
+		return
+	}
+	p.c.Latency.Handled(string(p.stampTransport(pr)), string(pr.kind), "", pr.readAt, pr.doneAt, pr.wrote)
 }
 
 // alertSignals reports whether new alerts get a signal record: on CloudKit,

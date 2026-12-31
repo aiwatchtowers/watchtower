@@ -22,13 +22,14 @@ type saveTimes struct {
 	at []time.Time
 }
 
-func (s *saveTimes) Saved(_, _ string, _, doneAt time.Time) {
+func (s *saveTimes) Handled(_, _, item string, _, doneAt time.Time, wrote bool) {
+	if item != "" || !wrote {
+		return // a record's stamp, or a kind with nothing written
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.at = append(s.at, doneAt)
 }
-
-func (s *saveTimes) NudgeCycleDone(_, _ string, _, _ time.Time) {}
 
 func (s *saveTimes) times() []time.Time {
 	s.mu.Lock()
@@ -355,10 +356,10 @@ type kindSaves struct {
 	kinds []Kind
 }
 
-// NudgeCycleDone completes SaveLatency (Task 3); these tests count saves only.
-func (s *kindSaves) NudgeCycleDone(_, _ string, _, _ time.Time) {}
-
-func (s *kindSaves) Saved(_, kind string, _, _ time.Time) {
+func (s *kindSaves) Handled(_, kind, item string, _, _ time.Time, wrote bool) {
+	if item != "" || !wrote {
+		return // a record's stamp, or a kind with nothing written
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.kinds = append(s.kinds, Kind(kind))

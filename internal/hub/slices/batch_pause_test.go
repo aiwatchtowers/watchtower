@@ -24,7 +24,8 @@ func stuckBatch(t *testing.T, lat SaveLatency) (b *batchRig, p *Publisher, tr *s
 }
 
 // A batch that answers within the pause's grace is recorded for each of its
-// kinds, with its latency stamp and its refused record; the delete one of them
+// kinds, with its latency stamps and its refused record (whose kind has no
+// stamp); the delete one of them
 // still had to send does not go out.
 func TestPauseLetsABatchThatAnswersFinish(t *testing.T) {
 	lat := &fakeSaveLatency{}
@@ -50,9 +51,18 @@ func TestPauseLetsABatchThatAnswersFinish(t *testing.T) {
 	if _, ok := b.live()[b.wireName("digest-gone")]; !ok {
 		t.Error("a delete went out after the pause")
 	}
-	if len(lat.stamps) != 3 {
-		t.Errorf("the latency recorder got %d saves, want one per kind", len(lat.stamps))
-	}
+	at := b.clock()
+	// Two kind stamps for three saved kinds: a kind with a skipped record
+	// (the refused digest) gets no kind stamp.
+	wantStamps(t, "kind stamps", lat.kinds, []kindStamp{
+		{"relay", "target", at, at, true},
+		{"relay", "workbench", at, at, true},
+	})
+	wantStamps(t, "record stamps", sortedRecords(lat), []recordStamp{
+		{"relay", "digest", "1", at, at, true},
+		{"relay", "target", "1", at, at, true},
+		{"relay", "workbench", "1", at, at, true},
+	})
 	if _, ok := p.StuckSince(); !ok {
 		t.Error("the kind with a refused record is not stuck")
 	}

@@ -14,8 +14,6 @@ Everything is sealed with keys exchanged at linking; iCloud holds only ciphertex
 
 An answered ask waits as **Waiting for your tower** while it sleeps. A Mac checks for requests every 30 seconds and writes a heartbeat every 15 minutes.
 
-A phone links up to four towers, each with its own data.
-
 ### What the Mac shows about each phone
 
 Settings → **Mobile** on the Mac lists each phone with how it syncs and who switched it last. A phone's row adds a line when something needs you. **Diagnostics** shows how fast the Mac handles phone actions; the timings stay on the Mac.
@@ -145,7 +143,7 @@ From a target, the sheet shows its intent and a ready brief: press **Start sessi
 ### Read your timings
 <!-- learn: none -->
 
-**Apps → Settings → Diagnostics** shows "Action → result on screen · 7 days": your action count, how long results took (p50, p90) and the "Tower's answer" part, measured on this iPhone, sent nowhere. "Timings need an updated Watchtower on your tower." means none can be timed yet. **Battery** is here too.
+**Apps → Settings → Diagnostics** times the last 7 days, on this iPhone only: "Action → result on screen" (p50, p90, "Tower's answer"), "Tap → shown on this iPhone" (board changes, ask answers, automation runs) and "Return to the app → data read"; the last two need the first. "Timings need an updated Watchtower on your tower." means none can be timed yet. **Battery** is here too.
 
 ### Link another tower, or unlink
 <!-- learn

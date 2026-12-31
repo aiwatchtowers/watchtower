@@ -50,6 +50,24 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertEqual(SettingsView.diagnosticsTitle, "Diagnostics")
     }
 
+    /// Session speed metrics (#4099): Diagnostics reads the confirm and wake timings from the hub's own replica.
+    func testLatencySourcesReadTheReplicasConfirmAndWakeSamples() throws {
+        let root = try makeMacsRoot([macLink(TestHub.acme, "Acme Mac")], active: TestHub.acme)
+        let store = try XCTUnwrap(root.env.session(TestHub.acme)).store
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        store.recordConfirm(kind: .sessionStart, ms: 1400, transport: .cloudKit, at: at)
+        store.recordWake(ms: 600, transport: .cloudKit, at: at)
+
+        let sources = root.env.latencySources()
+
+        XCTAssertEqual(sources.count, 1)
+        let source = try XCTUnwrap(sources.first)
+        XCTAssertEqual(try source.confirm(at), [ConfirmSample(at: at, transport: .cloudKit, kind: "session_start", confirmMs: 1400)])
+        XCTAssertEqual(try source.wake(at), [WakeSample(at: at, transport: .cloudKit, wakeMs: 600)])
+        XCTAssertEqual(try source.confirm(at.addingTimeInterval(1)), [], "the date reaches the query")
+        XCTAssertEqual(try source.wake(at.addingTimeInterval(1)), [])
+    }
+
     // MARK: - Your Mac: online / offline / never connected
 
     func testHeartbeat2099SecondsOldIsOnline() {
