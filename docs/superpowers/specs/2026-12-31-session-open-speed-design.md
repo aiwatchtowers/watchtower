@@ -42,7 +42,7 @@ Not a cause: the publisher's debounce (150 ms trailing, `internal/hub/slices/pub
 ## Approaches
 
 **Hub read.**
-- A. *Cache below `ChatFetch`* (chosen): `sessionagent` keeps, per session, the parsed entries and the `sessionfeed.Cursor`, and reads on with the existing cursor path (`BuildContext(after)`, upsert by id). The runner, its `Fetch` seam and its read counts stay.
+- A. *Cache below `ChatFetch`* (chosen): `sessionagent` keeps, per session, the parsed entries and a read offset per transcript file, and parses only what was appended. The runner, its `Fetch` seam and its read counts stay.
 - B. Cache inside `SessionChatSource`. It would know the cursor, but every "one read" test and the `Fetch` signature change. Rejected.
 - C. Tail parse from the end of the file. Rejected, see Non-goals.
 
@@ -66,13 +66,13 @@ Not a cause: the publisher's debounce (150 ms trailing, `internal/hub/slices/pub
 
 New type `FeedCache` (file `feedcache.go`). `Read(ctx, d, sessionID, e)` returns what `ReadSession(ctx, d, sessionID, "", e)` returns. The hub's default `ChatFetch` uses it for a main feed; a subagent's feed (`toolUseID != ""`) is read as today.
 
-Per session it holds: the entries, the cursor, and per conversation file its identity (`os.FileInfo` for `os.SameFile`), size and mtime as of the read.
+Per session it holds: the parsed entries, and per conversation file its `os.FileInfo` before the last read and the offset after its last complete line. It holds no `sessionfeed.Cursor`: a parser started at a cursor does not know the calls before it.
 
 A read:
 1. Loads the session and its conversations, as `ReadSession` does.
-2. Decides **read on** or **read whole**. Read on only when all hold: an entry exists; the list of conversations has the cached ones as its prefix, in order; no conversation is pulled (`Conversation.Pulled`, OpenCode keeps its own cache) or a compressed rollout; every cached file is the same file (`os.SameFile`) and not smaller than at the last read; every file before the cursor's one has the same size and mtime. Anything else is read whole.
-3. Read on: `BuildContext(ctx, convs, &cursor, lookup)`; entries are upserted by id in place, new ones appended; a conversation named in `Feed.Replaced` drops its cached entries first. Read whole: `BuildContext(ctx, convs, nil, lookup)`.
-4. Late data that changes without new transcript bytes is applied to the whole cached list on every read, as `build` does today: ask answers (`fillAskAnswers`), task results (`fillTaskResultsOf`), subagent markers.
+2. Decides **read on** or **read whole**. Read on only when all hold: an entry exists; the list of conversations has the cached ones as its prefix, in order; every earlier cached file is the same file with the same mode, size and mtime; the last one is the same file, not shorter than the offset, and has grown if it changed at all. Anything else is read whole. A feed with a pulled conversation (OpenCode), a compressed rollout, a harness without a parser or a transcript that cannot be probed is never held.
+3. Read on: parses the appended bytes, with the earlier calls they name put in front of them for the parser; new entries are appended, a grown agent message (Claude) grows in place. A new conversation is read from its start. Read whole: `BuildContext(ctx, convs, nil, lookup)`.
+4. Late data that changes without new transcript bytes is applied to a copy of the whole list on every read (`sessionfeed.LateFiller`): ask answers, task results, subagent markers.
 5. Stores the new state and returns a copy of the entries (the caller may cut them).
 
 **Equivalence rule.** For any transcript, a read on returns exactly what a read whole returns. The guard test (T1) writes a fixture transcript line by line and compares after every line.
@@ -82,11 +82,11 @@ A read:
 | Event | What happens |
 |---|---|
 | File cut (smaller than at the last read) | read whole |
-| File replaced (another inode, or an earlier file's size or mtime changed) | read whole |
+| File replaced (another inode, an earlier file's size or mtime changed, or the last file changed without growing) | read whole |
 | A conversation removed or reordered | read whole |
 | Read fails or `ctx` ends midway | the entry is left as it was before the read (state is replaced only after a full success); the error goes to the runner as today |
 | Session deleted (`db.ErrTerminalSessionNotFound`) | the entry is dropped |
-| Session closed | no special path: its file stops growing; a keep-warm read is then one `stat` per file; the entry leaves by the bound |
+| Session closed | no special path: its file stops growing; the entry leaves by the bound |
 | Hub restart | memory only; the first read is whole |
 | Unlink (`dropAll`) | every entry dropped (`FeedCache.DropAll`), beside `sessionfeed.DropAll` |
 
@@ -98,8 +98,8 @@ Nothing is written to disk or the database (FEED-01 keeps "built on demand"; its
 
 ### H2. A new feed is read next (`SessionChatSource.RunDue`)
 
-- The due list puts feeds that have no payload yet first, then the rest; inside each group the order is today's (session, then agent).
-- After each read the pass asks for watches opened since it began that have no payload and are not in its list, and reads them next.
+- The due list has four groups: held full payloads (stored with no read), feeds no pass took yet, feeds whose first read failed, the rest; inside each group the order is session, then agent.
+- After each turn the storable held full payloads and the feeds requested mid-pass go ahead of what is left of the queue; one turn per feed per pass.
 - Still one read at a time, the same generation guard, `store` remains the only arbiter.
 
 A new request therefore waits for the read in flight and no more. That read is short when warm. It is long only when it is itself a cold read of another feed (the first open of that session in this hub run, at worst `ChatTiming.Timeout`): two first-opens of large sessions within seconds of each other, which the design accepts. No number is promised for it; the parent's measurement shows whether it matters.
@@ -108,33 +108,33 @@ A new request therefore waits for the read in flight and no more. That read is s
 
 ### H4. Opened feeds are kept warm
 
-While the cache holds entries, the hub reads each on once a minute (`FeedCache.KeepWarm`, driven by the session-chat loop's own timer, clock injected). Nothing is published and no watch is opened: only the cache moves. A file that did not grow costs one `stat`; one that grew costs its appended bytes. At most 8 sessions (the cache's bound), one after the other, never beside a pass's read of the same session (the per-session lock).
+A minute after the last round ended, the session-chat loop starts a round beside itself (`FeedCache.KeepWarm`, clock injected) that reads each held feed on. Nothing is published and no watch is opened: only the cache moves. A held feed costs its path resolution, a `stat` of each earlier transcript and an open of the last one, plus the appended bytes. At most 8 sessions (the cache's bound), one after the other, never beside another read of the same session (a feed being read is skipped).
 
 **Keep-warm never parses a whole feed.**
 
 - A feed that cannot be read on is not in the cache at all: one with a pulled conversation (OpenCode) or a compressed rollout is read as today on every read, `FeedCache.Read` stores nothing for it, so there is nothing to keep warm and the module's own `Drop` works as today.
 - A keep-warm read that finds it would have to read whole (file cut, replaced, conversation list changed) drops the entry instead and reads nothing. The next open of that session is cold.
 
-**A request does not wait for the round.** The round checks before each session whether a chat request or a due read is waiting, and stops there if so; the rest waits for the next minute. A request that comes during one keep-warm read waits for that one read, which is a read-on by the rule above. G4 therefore holds as written: one read in flight.
+**A request does not wait for the round.** The round checks before each session whether a chat request or a due read is waiting, and stops there if so; the rest waits for the next minute. The loop does not wait for the round either. One wait remains: a request for the session the round is reading at that moment waits for that one read, a read-on by the rule above.
 
 This is the "preload only if simple" of the brief, cut down to what the owner already opened: an open after hours of agent work then reads at most a minute of new bytes.
 
 **Failure.** A keep-warm read fails: the entry stays as it was (H1's rule) and the next minute tries again; nothing is logged per failure beyond the existing read-error line. The hub restarts: the cache is empty and nothing is kept warm until a feed is opened. The loop stops with the source.
 
-**Writers.** `KeepWarm` and `Read` are the same writer path under the same per-session lock; whichever runs second reads on from the first one's cursor.
+**Writers.** `KeepWarm` and `Read` are the same writer path under the same per-session lock; whichever runs second reads on from the first one's offset.
 
 ### H3. Hooks for package D (agreed with session #653)
 
-- `SessionChatSource.ItemsReadAt() time.Time`: the start of the oldest read among the payloads `Items()` returns now; zero when no feed is watched or one was never read.
-- `ChatOptions.OnRead func(sessionID int64, readAt time.Time, changed bool)`: called at the end of each successful read, outside the mutex, once per read (after the full payload on a cold open). A failed read does not call it.
+- `hubslices.Item.ReadAt`: when the read behind an item's payload began; zero means read in this `Items` call. It is not part of the payload or its hash.
+- `ChatOptions.OnRead func(id string, readAt time.Time, changed bool)`: called for each read whose payload was stored, outside the mutex, once per read (after the full payload on a cold open), after `OnChange`. A failed read does not call it.
 
 ### P1. The phone shows the tail at once (`SessionChatViewModel.show`)
 
 `holdsKept` goes. A record is shown as soon as it arrives. The kept copy's age timer (`scheduleKeptExpiry`, the recheck at `KeptChats.maxAge`) stays as it is for a kept copy on screen (`testAKeptCopyOnScreenGoesWhenItAgesOut` is not touched).
 
 When the record is partial and the chat on screen is the kept copy (`keptAt != nil`):
-- **Overlap:** the id of the tail's first entry is in the kept copy at index *i*. Shown: kept entries before *i*, then the tail's entries. The tail's versions win for every shared id.
-- **Gap** (the id is not in the kept copy: the agent wrote more than a tail since): shown: the tail alone, as a partial record without a kept copy shows today.
+- **Overlap:** there is an index *i* in the kept copy from which every kept entry to its end equals the tail's entry at the same offset in id, kind and time, with an older entry above *i*. Shown: the kept entries before *i*, then the tail's entries. An id that would stand twice over two different entries refuses the join.
+- **Gap** (no such index): shown: the tail alone, as a partial record without a kept copy shows today.
 
 In both cases `keptAt` becomes nil (the end is fresh, no "kept" caption), `partial` stays true, and the earlier line still says `Loading earlier messages…`. The join uses the kept copy already in memory; it opens no envelope (`testAWriteOfAnotherKindDoesNotOpenTheKeptEnvelopeAgain` stays).
 
@@ -164,11 +164,11 @@ A wipe while a joined view is shown removes the borrowed history: the view falls
 
 New small type `ChatAnswerChase` (phone, `App/Hubs`), owned by `HubSession`.
 
-- **Start:** when a `session_chat_request` of this hub leaves the outbox as sent **and** no record of that chat arrived since its screen appeared. The requester repeats its request every 60 s while the screen is open; those repeats start nothing, because the record is already there. So: one series per open of a chat screen.
-- **Pulls:** `HostedRelayTransport.pull(only: [.data])` every 0.5 s from 0.3 s to 3.8 s after the start: eight attempts at most, 3.8 s in all, no gap longer than 0.5 s. Then the normal paths.
+- **Start:** when a `session_chat_request` of a chat screen that appeared without a record leaves the outbox as sent (its row `sent`, `settled` or gone, seen at the end of a flush pass). The requester repeats its request every 60 s while the screen is open; the first one took the chat out of the waiting set, so the repeats start nothing. So: one series per open of a chat screen.
+- **Pulls:** `HostedRelayTransport.pull(only: [.data], overHTTPS: true)` every 0.5 s from 0.3 s to 3.8 s after the start: eight attempts at most, 3.8 s in all, no gap longer than 0.5 s. Then the normal paths.
 - **Skipped with a live socket, at first.** An attempt before 1.8 s is skipped (and still counted) while the connection has a socket with the data zone subscribed: the record then comes inside the event, and a pull in flight would only turn that inline delivery into a read. From 1.8 s on the series reads whatever the socket's state: a record that did not come by then over a "live" socket means the socket only looks alive (a link cut mid-work is noticed by the ping only after tens of seconds), or the hub is slow, and five reads cost little.
-- **One at a time per hub.** A second tap or another chat opened while a series runs restarts its schedule for the newest chat; it never runs two. A pull already in flight is joined, not doubled (`pullZones`).
-- **Stop:** the record for the requested chat arrived (`recordArrived`); the chat was closed; the app left the foreground; the session stopped; the eighth attempt ran.
+- **One at a time per hub.** A second tap or another chat opened while a series runs restarts its schedule for the newest chat; it never runs two. Attempts keep their times and never pull twice at once: one that falls inside a pull in flight adds one more pull after it.
+- **Stop:** a full (not partial) record different from the first one read arrived (`recordArrived`); the chat was closed; the app left the foreground; the session stopped; a refusal; the eighth attempt ran.
 
 **Is it a fetch?** No. It does not touch `fetchesAwaitingRemote`, so it never closes the `applyBuffered` gate. Its pages apply through `applyPulledPage` (the per-page path, not gated by a running fetch). While a pull is in flight a socket event's inline records are refused (`pullInFlight`) and read by the same pull: nothing is lost. The gate itself stays as it is.
 
@@ -181,6 +181,19 @@ New small type `ChatAnswerChase` (phone, `App/Hubs`), owned by `HubSession`.
 **Failure.** A pull fails for another reason (network) or is cancelled: the pages stored so far stay, the series goes on to its next attempt unless stopped. The app is killed: nothing persists; the next open sends a new request.
 
 No timing field is added here; how an open's answer arrived is package D's to record.
+
+## Implementation notes
+
+The text above is corrected to the code where the two differed. The rest of what was found while building:
+
+- **Byte bound.** It counts the entries' text. The structures around it and the subagents' handback texts that the late filler keeps are not counted.
+- **`DropAll`** runs when no phone is linked or the hub stops, not when a session closes.
+- **Keep-warm** also drops a feed that only a whole read could tell about, and a failed read sends its feed to the back of the order. A round is bounded by `ChatTiming.Timeout`; one that does not return is logged and no new round starts until it does.
+- **Pass order.** A later batch of joiners goes before the unread ones of an earlier batch. A queued read whose watch ended or was replaced is dropped; a watch that expired and reopened in one pass waits for the next; a watch ending between the queue check and its read is read once for nothing. A held full payload can be stored inside the pass that read its tail, under the same release rule (the tail's save acknowledged, or one `Wake` since it was stored).
+- **Join.** A kept end that the chat repeats exactly further on is taken for the join; an entry whose time changed, or a subagent's report that stays last behind later writes, makes the tail show alone.
+- **Series.** The first record read for the screen is the baseline and records are compared by content, so an answer equal to it runs the whole series; a partial tail does not stop it. An expired request counts as sent and can use the series up. A screen that shows only a partial tail counts as having a record, so a return to it starts no series.
+- **Waits left.** The request's save on a socket already dead at send time waits the socket timeout before its HTTPS resend. A page the socket delivered may still wait for a login the HTTPS branch shares. A socket read that its HTTPS answer overtook keeps its 30 s deadline, is not resent over HTTPS and is not retried on a late `UNAVAILABLE`.
+- **Not built.** A signal of its own for an answer equal to what the phone holds.
 
 ## Guard tests that read the touched code
 
@@ -248,7 +261,7 @@ Weights: H = hard (opus), M = mechanical (sonnet).
 | 6 | overlapping reads of one session | T2 | `TestFeedCacheSecondReaderWaits` (`synctest`) |
 | 7 | hub default `Fetch` uses the cache; a subagent's feed is read as today; unlink drops it | T3 (M) | `TestSessionChatDefaultFetchUsesTheFeedCache`, `TestSessionChatSubagentFeedSkipsTheCache`, extended `TestSessionChatTailThenFullParsesOnce` |
 | 8 | a new feed is read first and next; a drop or a stopped hub mid-pass reads no late joiner | T4 (H) | `TestSessionChatANewFeedIsReadFirst`, `TestSessionChatAFeedRequestedMidPassIsReadNext`, `TestSessionChatALateJoinerStopsWithTheDrop`, `TestSessionChatALateJoinerStopsWithTheContext` |
-| 9 | D's hooks | T5 (M) | `TestSessionChatItemsReadAt`, `TestSessionChatOnRead` |
+| 9 | D's hooks | T5 (M) | `TestSessionChatItemsCarryReadAt`, `TestSessionChatOnRead` |
 | 10 | the tail shows at once, joined on overlap; borrowed entries go at the age limit | T6 (H) | the two renamed FEED-06 tests, `testAPartialRecordOverAGapShowsTheTailAlone` (new fixture) |
 | 10a | the full chat never comes: the joined view stays; a kept copy read after the tail does not join | T6 | `testAJoinedViewStaysWithoutTheFullChat`, `testAKeptCopyReadAfterTheTailDoesNotJoin` |
 | 11 | no envelope opened by the join; place kept | T6 | existing `testAWriteOfAnotherKind…`, new `testTheJoinedCopyThenTheFullChatKeepThePlace` |

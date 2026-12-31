@@ -555,3 +555,9 @@ Chat is relay-only: the hub's heartbeat says `capabilities.chat: "on"` only on t
 The phone's half of the live link — every op over the socket (R2, "Ops over the socket" above), the wake ping and
 background redial (R6, "Wake (live link R6)" above), inline records (R3) and the optimistic overlays (R5, in the app)
 — together with the relay and hub halves, the failure behaviour and the stand numbers: [live-link.md](live-link.md).
+
+**The chat answer chase (2026-12-31, #4098).** The one caller of `pull(only:overHTTPS:)` is the iPhone's
+`ChatAnswerChase`: after a `session_chat_request` of an open chat screen leaves the outbox it pulls the data zone
+eight times at most, from 0.3 s to 3.8 s after, skipping the attempts before 1.8 s while `dataSocketLive`; a rate
+limit, a traffic limit or an attestation refusal ends the series, another failure does not. CloudKit has no series.
+Stop rules and limits: [session-chat-feed.md](session-chat-feed.md), "Session open speed".

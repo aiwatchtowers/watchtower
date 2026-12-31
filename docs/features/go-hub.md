@@ -1316,7 +1316,7 @@ report milestones of `session_timeline` — still follow the state change's `sig
   takes every pending signal of both kinds (`TestABurstOfUrgentSignalsDuringAPassMakesOneFollowUpPass`). Report
   requests start passes at most once per 60 s per session (`RequestSpacing`; a refused request sends no signal); a
   chat pass reads only watches that are due (`Every` 3 s per watch), so a burst of chat requests reads nothing more.
-  A pass in flight is not interrupted: the request waits for it to end (up to its runs' timeouts, 30 s per report).
+  A report pass in flight is not interrupted: the request waits for it to end (up to its runs' timeouts, 30 s per report). A chat pass takes a newly requested feed after the read in flight ("Session chat: read order and feed cache" below).
 - **Failure modes.** The host closing mid-pass (the runner's ctx ends): the run in flight stores nothing and the
   request stays due with the network for the next pass (`TestSessionReportARequestCutByStopStaysDue`); the ended ctx
   ends the runner's loop, so signals still pending do not matter (a wait entered with ctx already ended consumes
@@ -1350,6 +1350,16 @@ report milestones of `session_timeline` — still follow the state change's `sig
   (`SessionStateChanged`) and the loop (`takeDue`/`restore`/`requestNow`) under the runner's or the cadence's mutex;
   `restore` ORs a cut run's flags back and skips a run a later pass stamped, so a request that lands during a pass is
   never lost. The wake tokens are lock-free one-slot channels.
+
+## Session chat: read order and feed cache (2026-12-31, #4098)
+
+The `session_chat` source still reads one feed at a time. A pass takes held full payloads first, then feeds no pass
+took yet, then feeds whose first read failed, then the rest; after every turn the held full payloads that became
+storable and the feeds requested mid-pass go ahead of the queue (`takeJoined`), one turn per feed per pass. A main feed
+is read through `sessionagent.FeedCache`, which parses only appended bytes, and a keep-warm round beside `Run` reads
+the held feeds on about once a minute without publishing. The bounds, the drop rules and the waits that remain:
+[session-chat-feed.md](session-chat-feed.md), "Session open speed". Tests:
+`internal/hub/slices/sources/session_chat_order_test.go`, `session_chat_cache_test.go`.
 
 ## Inbox Tune from the phone (2026-12-02, #2427, ask #1997)
 

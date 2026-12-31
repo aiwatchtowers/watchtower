@@ -254,6 +254,7 @@ final class ChatAnswerChase {
   - `testAnotherChatsRecordDoesNotStopTheSeries` (Review Focus 5).
 - [ ] **Step 2: Run** `make mobile-test MOBILE_FILTER=ChatAnswerChaseTests` — expected: FAIL (undefined).
 - [ ] **Step 3: Implement** per spec P2. One `Task`; a pull is awaited before the next sleep is measured from the series start, so attempts never overlap.
+  - Stale: as built, the attempts keep their times, the pull runs beside the loop (never two at once), and an attempt that falls inside a pull in flight is owed one more pull after it.
 - [ ] **Step 4: Run** the same command plus `make lint-swift` — expected: PASS.
 - [ ] **Step 5: Commit** `feat(mobile): pull series after a chat request (#4098)`.
 

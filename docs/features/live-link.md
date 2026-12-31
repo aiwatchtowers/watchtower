@@ -166,6 +166,14 @@ These are loopback numbers: they show the hub's own share, not the Cloudflare ho
 (`hub diagnostics` `event_read` / `nudge_saved` / `read_saved`, the phone's `wake_ms` / `confirm_ms` against the
 150–300 ms tap → confirmed goal) is an owner hand-off after release; a missed goal gets a follow-up target.
 
+## The chat answer chase (2026-12-31, #4098)
+
+A chat request leaves the phone over HTTPS or the socket, but its answer reaches the phone by a socket event, a
+reconnect catch-up or the safety poll. After the request is sent the iPhone therefore pulls the data zone over HTTPS up
+to eight times in 3.8 s (`ChatAnswerChase`, `pull(only: [.data], overHTTPS: true)`), one series per open of a chat
+screen. It is not a fetch: the `applyBuffered` gate stays open, and its pages apply like any other pull's. Its
+schedule, stop rules and limits: [session-chat-feed.md](session-chat-feed.md), "Session open speed".
+
 ## v1 limits
 
 - The overlay book is in memory: a relaunch starts empty and today's pending rows show until the replica catches up
