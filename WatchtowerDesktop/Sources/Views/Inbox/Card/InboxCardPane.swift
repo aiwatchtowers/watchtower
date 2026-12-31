@@ -38,9 +38,12 @@ struct InboxCardPane<Content: View>: View {
 }
 
 /// The selected card left the feed (handled on another device, closed by
-/// its automation): it says so and the selection stays. With the list
+/// its automation, or removed when the Inbox was cleared): it says so, in
+/// one line that is true of each, and the selection stays. With the list
 /// hidden it offers the way back to it.
 struct InboxCardGoneView: View {
+    static let goneText = "This card is no longer in the Inbox"
+
     let listHidden: Bool
     let onShowList: () -> Void
 
@@ -50,11 +53,8 @@ struct InboxCardGoneView: View {
                 .font(.system(size: IconSize.composerLarge))
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)
-            Text("This card is gone")
+            Text(Self.goneText)
                 .font(.title3.weight(.semibold))
-            Text("It was handled on another device or closed by its automation.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             if listHidden {
                 Text("The list is hidden.")

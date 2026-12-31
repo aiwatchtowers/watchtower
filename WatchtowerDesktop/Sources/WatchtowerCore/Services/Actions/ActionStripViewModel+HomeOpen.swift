@@ -76,7 +76,7 @@ extension ActionStripViewModel {
     }
 
     /// Home's card is no longer in the feed: its id becomes the owner's
-    /// selection, so the pane says "This card is gone" (`selectedCardGone`)
+    /// selection, so the pane says the card left the Inbox (`selectedCardGone`)
     /// instead of showing another card.
     private func showGoneHomeCard(_ cardID: String) {
         clearHomeOpen()

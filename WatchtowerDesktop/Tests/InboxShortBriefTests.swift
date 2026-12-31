@@ -522,7 +522,7 @@ final class InboxShortBriefTests: XCTestCase {
         XCTAssertNil(vm.replyState(1))
     }
 
-    /// "This card is gone" is about the message: the brief it was pressed on
+    /// The gone line is about the message: the brief it was pressed on
     /// is still there, so its title does not stand over it.
     func testAGoneMessageIsNotTitledMorningBrief() async throws {
         let tower = FeedCaseTransport(serving: InboxListFeeds.feed(cards: [

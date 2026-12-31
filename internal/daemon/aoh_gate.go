@@ -289,10 +289,11 @@ func (d *Daemon) AutomationsWriter() func() bool {
 		// The step of a new hold runs before the automations do any gated
 		// work (the sweep above only ends runs a previous daemon left); the
 		// lease is asked again after it.
-		if d.leaseHeldStep() {
+		ran, owed := d.leaseHeldStep()
+		if ran {
 			_, held = d.writerAllowed()
 		}
-		return held
+		return held && !owed
 	}
 }
 
@@ -386,8 +387,12 @@ func (d *Daemon) leaseAllows(name string) bool {
 		// Before any gated work of a new hold its step runs (lease_held.go),
 		// and while the hold lasts the Inbox rules are followed. Either may
 		// take a while, so the lease is asked again.
-		if d.leaseHeldStep() {
+		ran, owed := d.leaseHeldStep()
+		if ran {
 			gated, held = d.writerAllowed()
+		}
+		if owed { // also when the link went away meanwhile
+			gated, held = true, false
 		}
 	} else {
 		d.leaseNotHeld()

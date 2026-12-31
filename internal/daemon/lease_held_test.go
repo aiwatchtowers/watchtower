@@ -359,11 +359,12 @@ func TestLeaseHeldStep_WaitingMakesTheAnswerOld(t *testing.T) {
 	p := newHeldProbe(t, true)
 	p.lease.held.Store(true)
 	p.d.RunLeaseHeldStep(context.Background())
-	assert.False(t, p.d.leaseHeldStep(), "nothing to run, nobody to wait for")
+	first, _ := p.d.leaseHeldStep()
+	assert.False(t, first, "nothing to run, nobody to wait for")
 
 	p.d.held.mu.Lock()
 	ran := make(chan bool, 1)
-	go func() { ran <- p.d.leaseHeldStep() }()
+	go func() { r, _ := p.d.leaseHeldStep(); ran <- r }()
 	select {
 	case <-ran:
 		t.Fatal("it did not wait")

@@ -10,6 +10,8 @@ var ChangeTables = []string{
 	"inbox_rules", "inbox_setup",
 	"inbox_items", "agent_actions", "reminders",
 	"tracks", "track_events", "ideas",
+	// The digests a custom watch was given are its news after a fresh start.
+	"digests",
 	"briefings", "day_plans", "day_plan_items",
 	"builtin_migrations",
 	// db.OpenAnyInboxClause drops an open Jira item whose issue was deleted at

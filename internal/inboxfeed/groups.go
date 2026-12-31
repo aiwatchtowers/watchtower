@@ -12,14 +12,18 @@ import (
 // owner, else today when its Stamp's date in day's location is day's date
 // (the client's today; dates, not day bounds, so a midnight that a DST
 // change skips does not move a card), else earlier — an older or a later
-// day, and a stamp that does not read, are earlier: never dropped. The
-// folded card is its own group.
+// day, and a stamp that does not read, are earlier: never dropped. A card
+// with only older rows is earlier whatever its Stamp. The folded card is its
+// own group.
 func cardGroup(c api.Card, day time.Time) api.CardGroup {
 	if c.ID == FoldedCardID {
 		return api.GroupFolded
 	}
 	if c.Waiting > 0 {
 		return api.GroupWaiting
+	}
+	if onlyOlder(c) {
+		return api.GroupEarlier
 	}
 	at, err := time.Parse(time.RFC3339, c.Stamp)
 	if err != nil {

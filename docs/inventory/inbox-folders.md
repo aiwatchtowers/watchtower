@@ -25,6 +25,8 @@
 
 **Why locked:** A folder is the owner's arrangement of the Inbox menu, not a store of items (STRIP-02). If deleting a folder took its contents with it, tidying the menu would silently lose artifacts and stop automations from showing anywhere the owner looks; moving everything up one level keeps every item reachable and the delete safe to press.
 
+**One-time exception (2026-12-31, approved by the owner in ask #3265):** the fresh start after the quiet start update deletes the owner's folders and the routes together with the Inbox cards in them, once, in one transaction (INBOX-11, [inbox-pulse.md](inbox-pulse.md)). It is no folder delete: it does not go through `internal/inboxfolders`, moves nothing up and raises the tree's revision once. The root and Needs approval stay, and so do the automations, whose next cards go to the main Inbox. Every delete by the owner, before and after it, keeps the contract above; its guards are unchanged.
+
 **Locked since:** 2026-11-06
 
 ## FOLDER-02 — An agent-proposed route runs only on the owner's Approve
@@ -60,6 +62,8 @@
 **Locked since:** 2026-11-08
 
 ## Changelog
+
+- 2026-12-31 (quiet start Task 10; owner approval in ask #3265): FOLDER-01 has a one-time exception, the fresh start (INBOX-11). The contract's text and its guards are unchanged, and so are FOLDER-02 and APPROVAL-01.
 
 - 2026-12-06 (Home with switches, #1198; owner ask #1079, D13, C17): the Inbox list folds waiting rows older than 7 days under "Older than 7 days · M" at the end of Waiting for you **under All only**, never under Needs approval, Waiting for me or a folder. APPROVAL-01 is intact: Needs approval still draws every open approval on screen, and `Approval01Tests` run unchanged. The group header still counts every waiting row; only the badge counts New.
 

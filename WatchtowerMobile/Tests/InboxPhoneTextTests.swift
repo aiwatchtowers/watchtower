@@ -99,7 +99,7 @@ final class InboxPhoneTextTests: XCTestCase {
         var card = try XCTUnwrap(DemoSeed.Inbox.feed(now: now).cards.first { $0.id == DemoSeed.Inbox.brief })
         card.legacy = LegacySection(kind: .morningBrief, items: [
             LegacyItem(refKind: .planItem, id: 7, title: "Standup", subtitle: "", preview: "", stamp: "2026-11-16T08:30:00Z", end: "",
-                       unread: false, high: false, stopped: false, done: false, date: "")
+                       unread: false, high: false, stopped: false, done: false, date: "", older: false)
         ], attention: [], history: [], historyMore: false, dayTitle: "")
         XCTAssertEqual(InboxPlanTime.start(of: 7, in: card, timeZone: try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))), "09:30")
         XCTAssertEqual(InboxPlanTime.start(of: 7, in: card, timeZone: try XCTUnwrap(TimeZone(identifier: "America/New_York"))), "03:30")

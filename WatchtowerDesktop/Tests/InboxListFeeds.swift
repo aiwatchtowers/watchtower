@@ -169,7 +169,7 @@ enum InboxListFeeds {
         card.legacy?.items = meetings.enumerated().map { index, meeting in
             LegacyItem(refKind: .planItem, id: Int64(index + 1), title: meeting.0, subtitle: "", preview: "",
                        stamp: meeting.1, end: meeting.2, unread: false, high: false, stopped: false, done: false,
-                       date: date)
+                       date: date, older: false)
         }
         card.legacy?.attention = attention.map {
             LegacyAttention(text: $0.0, reason: "", priority: $0.1, sourceType: "", sourceID: "")
@@ -211,7 +211,7 @@ enum InboxListFeeds {
         card.legacy?.items = (1...n).map { index in
             LegacyItem(refKind: .inboxItem, id: Int64(index), title: "Colleague \(index) in #release", subtitle: "Slack",
                        preview: "", stamp: stamp(index), end: "", unread: false, high: false, stopped: false,
-                       done: false, date: "", rule: "Thread replies in #release")
+                       done: false, date: "", rule: "Thread replies in #release", older: false)
         }
         card.refFacts = (1...n).map { index in
             ref(.inboxItem, Int64(index), waits: false, reply: true) { $0.title = "Colleague \(index) in #release" }
