@@ -151,7 +151,7 @@ final class LatencyDiagnosticsModelTests: XCTestCase {
         XCTAssertEqual(seen.since, Array(repeating: now.addingTimeInterval(-604_800), count: 3), "all three queries")
     }
 
-    // MARK: - Tap → shown, return → data read (session speed metrics, mockup S37c)
+    // MARK: - Tap → shown, return → data read (#4099, docs/design/mockups/session-speed-metrics)
 
     func testTheNewCardsHeaders() {
         XCTAssertEqual(LatencyDiagnosticsModel.confirmHeader, "Tap → shown on this iPhone · 7 days")

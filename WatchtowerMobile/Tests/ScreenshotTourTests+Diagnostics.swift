@@ -40,7 +40,8 @@ extension ScreenshotTourTests {
         ]
         for (number, slug, state) in diagnostics {
             let view = NavigationStack { DiagnosticsView(settings: settings, reader: LatencyDiagnosticsReader(fixed: state)) }
-            try await host.captureThree("\(number)-\(slug)", view)
+            // S37c is taller than the screen: its narrow frame shows the end of the page (Battery).
+            try await host.captureThree("\(number)-\(slug)", view, narrowScroll: number == "S37c" ? Self.toTheEnd : nil)
             rows.append(ScreenshotHost.IndexRow(
                 number: number, view: "DiagnosticsView", source: "Features/Settings/DiagnosticsView.swift",
                 reached: "bare stack, a fixed reader, light/dark/narrow"))

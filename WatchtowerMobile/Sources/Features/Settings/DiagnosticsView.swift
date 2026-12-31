@@ -2,8 +2,8 @@ import SwiftUI
 import WatchtowerSync
 
 /// Settings → Diagnostics (relay client Phase 4 Task 15, mockup S37–S40, S48): the action timings of the last seven
-/// days per transport, the tap → shown and return → data read cards (#4099, S37c), then the Battery section, moved here unchanged. Texts and tones come from
-/// `LatencyDiagnosticsModel`.
+/// days per transport, the tap → shown and return → data read cards (#4099), then the Battery section, moved here
+/// unchanged. Texts and tones come from `LatencyDiagnosticsModel`.
 struct DiagnosticsView: View {
     @Environment(AppEnvironment.self) private var env
     let settings: SettingsViewModel

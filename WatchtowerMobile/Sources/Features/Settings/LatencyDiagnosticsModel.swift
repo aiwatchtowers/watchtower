@@ -4,7 +4,8 @@ import WatchtowerSync
 
 /// Settings → Diagnostics' action timings (relay client Phase 4 Task 15, mockup S37–S40, S48): the percentiles of
 /// the samples the replica stores (Task 14), per transport, then the tap → shown and return → data read timings
-/// (session speed metrics, #4099, mockup S37c). Every text lives here and is asserted in `LatencyDiagnosticsModelTests`.
+/// (#4099, mockup `docs/design/mockups/session-speed-metrics`). Every text lives here and is asserted in
+/// `LatencyDiagnosticsModelTests`.
 struct LatencyDiagnosticsModel: Equatable {
     enum State: Equatable {
         case loading, empty, needsMacUpdate, failed
