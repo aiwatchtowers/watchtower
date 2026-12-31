@@ -685,7 +685,7 @@ final class AppState {
         guard let db = databaseManager, chatViewModel == nil else { return }
         let client: any ChatClient = chatEnvironment.client ?? ensureChatClient(db)
         let cvm = makeMainChatViewModel(db, client: client)
-        let panel = ChatPanelModel(list: cvm.list, workspace: db.dbPool.path)
+        let panel = ChatPanelModel(list: cvm.list, workspace: db.savedStateScope)
         Self.wireChat(cvm, panel: panel)
         cvm.onStartDaemon = { [weak self] in self?.startChatDaemon() }
         let help = makeHelpChatViewModel(db, client: client, beside: cvm)
