@@ -41,6 +41,8 @@ struct DiagnosticsView: View {
         }
         // The counters change on every fetch; re-read them while the page is on screen.
         .task {
+            // A frame with a fixed reader keeps the battery report it was given, or none.
+            guard readerOverride == nil else { return }
             while !Task.isCancelled {
                 settings.refreshBattery()
                 try? await Task.sleep(for: .seconds(30))

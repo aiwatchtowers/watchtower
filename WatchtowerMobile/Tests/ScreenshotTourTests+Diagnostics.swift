@@ -39,9 +39,13 @@ extension ScreenshotTourTests {
             ("S40", "diagnostics-error", .failed)
         ]
         for (number, slug, state) in diagnostics {
-            let view = NavigationStack { DiagnosticsView(settings: settings, reader: LatencyDiagnosticsReader(fixed: state)) }
-            // S37c is taller than the screen: its narrow frame shows the end of the page (Battery).
-            try await host.captureThree("\(number)-\(slug)", view, narrowScroll: number == "S37c" ? Self.toTheEnd : nil)
+            // S37c has no battery report: the page ends at the timing footer, under the wake card. It is taller than
+            // the screen, so only the narrow frame, scrolled to the end, shows the footer.
+            let isS37c = number == "S37c"
+            let view = NavigationStack {
+                DiagnosticsView(settings: isS37c ? SettingsViewModel() : settings, reader: LatencyDiagnosticsReader(fixed: state))
+            }
+            try await host.captureThree("\(number)-\(slug)", view, narrowScroll: isS37c ? Self.toTheEnd : nil)
             rows.append(ScreenshotHost.IndexRow(
                 number: number, view: "DiagnosticsView", source: "Features/Settings/DiagnosticsView.swift",
                 reached: "bare stack, a fixed reader, light/dark/narrow"))
