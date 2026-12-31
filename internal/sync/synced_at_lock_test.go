@@ -136,13 +136,18 @@ func (c *clearing) ensureParents() (channelID, userID string) {
 }
 
 // whileTheLockIsHeld runs write while the clearing holds the write lock, and
-// ends the clearing, past T, once write had time to wait for it.
+// ends the clearing, past T, once write waits for it. write's first use of
+// the database must be its Begin: the sync's handle then has a connection in
+// use only from that Begin on, and Begin cannot return before the clearing
+// ends. So whatever write did before Begin is done when the wait is seen.
 func (c *clearing) whileTheLockIsHeld(write func() error) {
 	c.t.Helper()
+	require.Zero(c.t, c.d.Stats().InUse, "the sync's handle is idle before the write")
 	tx := c.begin()
 	done := make(chan error, 1)
 	go func() { done <- write() }()
-	time.Sleep(100 * time.Millisecond)
+	assert.Eventually(c.t, func() bool { return c.d.Stats().InUse == 1 }, 4*time.Second, time.Millisecond,
+		"the write never waited for the lock")
 	c.mu.Lock()
 	c.clearLocked(tx)
 	c.mu.Unlock()
@@ -205,6 +210,7 @@ func TestHistoryPage_StampedUnderTheLock(t *testing.T) {
 	t.Run("the write waits while the clearing holds the lock", func(t *testing.T) {
 		c := newClearing(t, nil)
 		channelID, _ := c.ensureParents()
+		c.orch.mediaPlan() // read once per run, before the page's Begin
 		c.whileTheLockIsHeld(page(c, channelID))
 		assert.False(t, c.seen())
 	})

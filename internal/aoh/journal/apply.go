@@ -910,8 +910,10 @@ func (a *applier) upsert(ctx context.Context, spec TableSpec, r Row, key string,
 // not hold that folder: it was deleted after the peer placed the card, so
 // waiting for it would hold the batch up for nothing. A new card is then
 // inserted with no folder of its own (its automation's route, else the
-// root); one already here stays where the delete moved it (FOLDER-01). On
-// the AOH a missing folder may still come with the config record, so the
+// root). One already here keeps the folder it has here: the one the delete
+// moved it to (FOLDER-01), or, for a living card the peer rewrote into the
+// deleted folder, the one it was in before that rewrite. On the AOH a
+// missing folder may still come with the config record, so the
 // row waits for it as for any parent (tryRow).
 func (a *applier) outputFolderGone(ctx context.Context, table, c string, id any) (bool, error) {
 	if table != "automation_outputs" || c != "folder_id" || id == nil || a.h.Self != a.h.Primary {
