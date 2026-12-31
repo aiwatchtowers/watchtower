@@ -62,6 +62,7 @@ final class ChatPanelModel {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let workspace: String
 
+    /// `workspace`: the open database's `SavedStateScope`; the level is a project's id in it.
     init(list: ChatListModel, workspace: String, defaults: UserDefaults = .standard) {
         self.list = list
         self.workspace = workspace

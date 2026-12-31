@@ -15,7 +15,7 @@ struct TuningPanelHost: View {
         TuningSessionPanel(
             state: state,
             agent: agent,
-            hasStoredSession: vm.tuningSessionID(projectID: projectID) != nil,
+            hasStoredSession: vm.savedTuningSession(projectID: projectID) != nil,
             onOpenTerminal: { id in Task { await vm.showTerminal(sessionID: id, projectID: projectID) } },
             onNewSession: { Task { await vm.newTuningSession(projectID: projectID) } },
             onTune: { Task { await vm.tuneSession(projectID: projectID) } },

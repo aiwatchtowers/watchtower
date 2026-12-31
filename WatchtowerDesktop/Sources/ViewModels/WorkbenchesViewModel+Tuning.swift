@@ -24,8 +24,8 @@ enum TuningRetry: Equatable {
 }
 
 /// **Tune**: the workbench's tuning session — an ordinary workbench session
-/// titled "Tuning", whose id is remembered per workspace and workbench in
-/// `UserDefaults`.
+/// titled "Tuning", remembered per workspace and workbench in `UserDefaults`
+/// (`SavedTuningSession`).
 extension WorkbenchesViewModel {
     /// Scoped by the database's path, as the chat panel's keys are: two
     /// workspaces may hold the same workbench id.
@@ -34,9 +34,10 @@ extension WorkbenchesViewModel {
     }
 
     /// The remembered tuning session of the workbench; written only once its
-    /// start returned.
-    func tuningSessionID(projectID: Int64) -> Int64? {
-        (defaults.object(forKey: tuningSessionKey(projectID)) as? NSNumber)?.int64Value
+    /// start returned. The database may have another session under its id
+    /// (`currentTuningSession` tells).
+    func savedTuningSession(projectID: Int64) -> SavedTuningSession? {
+        SavedTuningSession(defaultsValue: defaults.object(forKey: tuningSessionKey(projectID)))
     }
 
     /// The panel's state with the process and the row read now: a shown
@@ -169,7 +170,7 @@ extension WorkbenchesViewModel {
         do {
             let row = try await startTuningSession(project: project, brief: tuningBrief(project))
             guard tuningGeneration[projectID, default: 0] == generation else { return }
-            defaults.set(NSNumber(value: row.id), forKey: tuningSessionKey(projectID))
+            defaults.set(SavedTuningSession(row).defaultsValue, forKey: tuningSessionKey(projectID))
             applyTuning(.running(row.id), projectID: projectID, generation: generation)
         } catch {
             applyTuning(.failed(Self.tuningStartMessage(error)), retry: retry,
@@ -185,14 +186,16 @@ extension WorkbenchesViewModel {
         tuningRetry[projectID] = retry
     }
 
-    /// The remembered session when it is still this workbench's, not
+    /// The remembered session when it is that very session (its id and
+    /// creation time), still this workbench's, not
     /// deleted or waiting in the Undo batch, and not finished; nil when
     /// there is none. A failed read throws: the remembered id is kept.
     private func currentTuningSession(projectID: Int64) async throws -> TerminalSession? {
-        guard let id = tuningSessionID(projectID: projectID), !deletingSessionIDs.contains(id) else { return nil }
+        guard let saved = savedTuningSession(projectID: projectID), !deletingSessionIDs.contains(saved.id) else { return nil }
         let row = try await dbPool.read { db -> TerminalSession? in
-            guard let row = try TerminalSessionQueries.fetchForWorkbench(db, projectID: projectID).first(where: { $0.id == id }),
-                  try !TerminalSessionQueries.isFinished(db, id: id) else { return nil }
+            guard let row = try TerminalSessionQueries.fetchForWorkbench(db, projectID: projectID)
+                .first(where: { SavedTuningSession($0) == saved }),
+                  try !TerminalSessionQueries.isFinished(db, id: saved.id) else { return nil }
             return row
         }
         await tuningReadReturned?()
