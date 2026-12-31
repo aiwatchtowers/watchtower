@@ -207,7 +207,8 @@ final class ReadinessCenterTests: XCTestCase {
                 INSERT OR REPLACE INTO inbox_setup (id, fresh_start, fresh_start_at) VALUES (1, 'done', 1767200000)
                 """)
         }
-        await waitUntil(center) { $0[.briefing] == .scheduled(.at(hour: 8, tomorrow: true)) }
+        let told = await settles { center.readiness(for: .briefing) == .scheduled(.at(hour: 8, tomorrow: true)) }
+        XCTAssertTrue(told, "the clearing and its brief never reached the readiness")
         XCTAssertTrue(center.briefMadeToday)
     }
 
