@@ -159,7 +159,7 @@ jobs:
             # One line: with `every` a second one would have to match too. The
             # testdata: goldens the phone's tests read.
             mobile:
-              - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,internal/chatengine/testdata/**,internal/hub/slices/sources/testdata/**,Makefile,scripts/mobile-*,.github/workflows/ci.yml}'
+              - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,internal/chatengine/testdata/**,internal/hub/slices/sources/testdata/**,internal/inboxfeed/testdata/**,Makefile,scripts/mobile-*,.github/workflows/ci.yml}'
             # The guide's tests also resolve its links to the developer docs.
             guide:
               - '{docs/guide/**,docs/features/**,docs/mcp-server.md,scripts/tests/test-ci-path-filters.sh}'

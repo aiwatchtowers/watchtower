@@ -344,6 +344,7 @@ inner_mutant() { # inner_mutant <path-to-drop> <filter>
 }
 inner_mutant 'internal/chatengine/testdata/**' mobile
 inner_mutant 'internal/hub/slices/sources/testdata/**' mobile
+inner_mutant 'internal/inboxfeed/testdata/**' mobile
 inner_mutant 'internal/tower/api/testdata/MacLoadState.json' deck
 inner_mutant 'internal/db/schema.sql' deck
 inner_mutant 'WatchtowerKit/Tests/Fixtures/permissions/allow_block_cases.json' deck
