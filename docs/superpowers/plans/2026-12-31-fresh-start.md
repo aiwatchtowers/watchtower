@@ -63,10 +63,10 @@ Tests: `DeletesExactlyTheList` (a row in every table; a new table without one fa
 
 - One try per process; a lease lost inside is not a try. The host's role by `offOnAOH` (fails closed).
 - `RematchInbox` runs in the end whatever the clearing did, and only its error is returned: a failed clearing is logged and must not repeat at the next phase.
-- The brief's gate (`shouldRunBriefingAt`) also refuses a date remembered as `KindBrief`; a read error keeps it refused. A clearing that removed today's brief writes `last_briefing.txt` too, so the Mac's texts are right.
+- The brief's gate (`shouldRunBriefingAt`) also refuses a date remembered as `KindBrief`; a read error keeps it refused. `briefingFresh` is false once `fresh_start_at` is set, and so is its Swift mirror (`FeatureReadiness.swift`, Task 6; change both together). A clearing that removed today's brief writes `last_briefing.txt` too, so the Mac's texts are right.
 - The fence compares held and epoch with the ones the step began under (`leaseSnapshot`), and never calls `AutomationsWriter` (its mutex is held).
 
-Tests: `FreshStartWaitsForTheLease` (before the first detector and any built-in; a later loss and return: no second run), `HostNeverRunsIt`, `UnreadableLinkNeverRunsIt`, `FailureLetsTheDaemonStart`, `NoSecondBriefAfterTheClearing` (made here; made on the other host; none made yet: one comes; Run Now works), `cmd/fresh_start_test.go` (the order in `runSync`: before `wireBuiltins`).
+Tests: `FreshStartWaitsForTheLease` (before the first detector and any built-in; a later loss and return: no second run), `HostNeverRunsIt`, `UnreadableLinkNeverRunsIt`, `FailureLetsTheDaemonStart`, `NoSecondBriefAfterTheClearing` (made here; made on the other host; none made yet: one comes; Run Now works), `ClearedIsNotANewInstall`, `cmd/fresh_start_test.go` (the order in `runSync`: before `wireBuiltins`).
 
 ## 4. Cards of old runs, and the host's card into a deleted folder
 
@@ -91,7 +91,7 @@ Tests: `OlderTracksAndIdeas`, `DayPlansStayAfterT`, `TestAct_GoneCard`, `TestPro
 - `InboxDayPane.swift`, `HomeDayZoneView.swift`: the texts of C145.
 - `TrackEventQueries.sourcePermalink` and its caller: the item's link, else `source_permalink`.
 
-Tests: `testOlderGroupIsLastAndClosed`, `testOldRowOpens`, `testOpenCardGoneAfterFreshStart`, `testNextBriefTomorrowLine`, `testNoBriefForTodayYet`, `testOldTrackEventKeepsItsSlackLink`; shots of screens 1–5 and 7.
+Tests: `testOlderGroupIsLastAndClosed`, `testOldRowOpens`, `testOpenCardGoneAfterFreshStart`, `testNextBriefTomorrowLine`, `testNoBriefForTodayYet`, `testClearedIsNotANewInstall`, `testOldTrackEventKeepsItsSlackLink`; shots of screens 1–5 and 7.
 
 ## 7. Together
 
