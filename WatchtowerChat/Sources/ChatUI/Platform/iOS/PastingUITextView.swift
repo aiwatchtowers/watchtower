@@ -35,7 +35,7 @@ public class PastingUITextView: UITextView {
         placeholderLabel.adjustsFontForContentSizeCategory = true
         placeholderLabel.textColor = .placeholderText
         addSubview(placeholderLabel)
-        NotificationCenter.default.addObserver(self, selector: #selector(textChanged), name: UITextView.textDidChangeNotification,
+        NotificationCenter.default.addObserver(self, selector: #selector(textEdited), name: UITextView.textDidChangeNotification,
                                                object: self)
     }
 
@@ -43,7 +43,7 @@ public class PastingUITextView: UITextView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     override public var text: String! {
-        didSet { textChanged() }
+        didSet { textEdited() }
     }
 
     override public func layoutSubviews() {
@@ -81,8 +81,10 @@ public class PastingUITextView: UITextView {
         if abs(top - contentOffset.y) > 0.5 { setContentOffset(CGPoint(x: 0, y: top), animated: false) }
     }
 
-    @objc private func textChanged() {
-        placeholderChanged()
+    /// The text changed: the placeholder shows only over an empty one, and the next layout fits the scrolling. An edit
+    /// of the text storage posts no change notification, so whoever makes one calls this.
+    @objc func textEdited() {
+        placeholderLabel.isHidden = !text.isEmpty
         scrollingIsStale = true
         setNeedsLayout()
     }
@@ -101,11 +103,6 @@ public class PastingUITextView: UITextView {
     }
 
     private var measuredLine: (font: UIFont, height: CGFloat)?
-
-    /// Shows the placeholder only over an empty text (a text storage edit posts no change notification).
-    func placeholderChanged() {
-        placeholderLabel.isHidden = !text.isEmpty
-    }
 
     override public func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         guard action == #selector(paste(_:)) else { return super.canPerformAction(action, withSender: sender) }

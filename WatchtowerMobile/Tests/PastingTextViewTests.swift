@@ -342,6 +342,7 @@ final class PastingTextViewTests: XCTestCase {
         view.becomeFirstResponder()
         draft.text = (1...12).map { "line \($0)" }.joined(separator: "\n")
         settle(window)
+        XCTAssertGreaterThan(view.contentOffset.y, 0)
         view.setContentOffset(.zero, animated: false)
         view.setNeedsLayout()
         settle(window)
@@ -362,6 +363,34 @@ final class PastingTextViewTests: XCTestCase {
         _ = PastingTextField.fittingSize(ProposedViewSize(width: 100_000, height: nil), view: view, lines: 1...5, minHeight: 0)
         view.layoutIfNeeded()
         XCTAssertTrue(view.isScrollEnabled, "the view is still 200 pt wide")
+    }
+
+    func testAnEditAboveTheFoldShowsItsLine() throws {
+        let draft = ComposerDraft()
+        let (window, view) = try hostedComposer(draft)
+        defer { window.isHidden = true }
+        view.becomeFirstResponder()
+        draft.text = (1...12).map { "line \($0)" }.joined(separator: "\n")
+        settle(window)
+        let end = view.contentOffset.y
+        view.selectedRange = NSRange(location: 8, length: 0)
+        view.setContentOffset(CGPoint(x: 0, y: end), animated: false)
+        view.insertText("x")
+        settle(window)
+        XCTAssertTrue(try caretIsVisible(view), state(view))
+        XCTAssertLessThan(view.contentOffset.y, end)
+    }
+
+    func testAShorterViewKeepsTheCaretInView() throws {
+        let view = textView()
+        view.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+        view.text = (1...7).map { "line \($0)" }.joined(separator: "\n")
+        view.selectedRange = NSRange(location: view.text.utf16.count, length: 0)
+        view.layoutIfNeeded()
+        view.frame.size.height = 60
+        view.layoutIfNeeded()
+        XCTAssertTrue(view.isScrollEnabled)
+        XCTAssertTrue(try caretIsVisible(view), state(view))
     }
 
     func testFiveLinesFitWhole() throws {

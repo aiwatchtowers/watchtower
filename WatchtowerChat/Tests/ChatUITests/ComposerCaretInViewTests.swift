@@ -9,6 +9,9 @@ import XCTest
 final class ComposerCaretInViewTests: XCTestCase {
     private final class Draft: ObservableObject {
         @Published var text = ""
+        @Published var maxHeight: CGFloat = 120
+        @Published var placeholder = "Message"
+        @Published var focus: UUID?
     }
 
     private struct Host: View {
@@ -18,7 +21,8 @@ final class ComposerCaretInViewTests: XCTestCase {
             VStack(spacing: 0) {
                 Color.clear
                 ChatComposerField(text: $draft.text, isStreaming: false,
-                                  config: ChatComposerFieldConfig(placeholder: "Message")) {}
+                                  config: ChatComposerFieldConfig(placeholder: draft.placeholder, maxHeight: draft.maxHeight,
+                                                                  focusRequest: draft.focus)) {}
             }
             .frame(width: 500, height: 500)
         }
@@ -80,10 +84,34 @@ final class ComposerCaretInViewTests: XCTestCase {
         defer { window.close() }
         draft.text = Self.long
         settle(try XCTUnwrap(window.contentView))
+        XCTAssertTrue(try endIsVisible(view))
         view.scrollToBeginningOfDocument(nil)
-        draft.objectWillChange.send()
+        draft.placeholder = "Another"
         settle(try XCTUnwrap(window.contentView))
         XCTAssertFalse(try endIsVisible(view), "a redraw does not pull the reader back to the caret")
+
+        draft.focus = UUID()
+        settle(try XCTUnwrap(window.contentView))
+        XCTAssertTrue(try endIsVisible(view), "taking the keyboard puts the caret at the end, in view")
+    }
+
+    /// The Workchat's limit follows its pane, so it changes with no edit.
+    func testANewHeightLimitFitsTheFieldAgain() throws {
+        let draft = Draft()
+        let (window, view) = try host(draft)
+        defer { window.close() }
+        draft.text = Self.long + "\n" + Self.long
+        settle(try XCTUnwrap(window.contentView))
+        for limit: CGFloat in [300, 120] {
+            draft.maxHeight = limit
+            settle(try XCTUnwrap(window.contentView))
+            XCTAssertEqual(try XCTUnwrap(view.enclosingScrollView).frame.height, limit, accuracy: 1)
+            XCTAssertTrue(try endIsVisible(view), "limit \(limit)")
+        }
+        view.scrollToBeginningOfDocument(nil)
+        draft.maxHeight = 160
+        settle(try XCTUnwrap(window.contentView))
+        XCTAssertFalse(try endIsVisible(view), "a resize leaves the owner's scroll")
     }
 }
 #endif

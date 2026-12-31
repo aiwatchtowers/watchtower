@@ -403,7 +403,7 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
         view.textStorage.replaceCharacters(in: range, with: replacement)
         let location = min(selection.location, target.length)
         view.selectedRange = NSRange(location: location, length: min(selection.length, target.length - location))
-        view.placeholderChanged()
+        view.textEdited()
         isApplying = false
         if report {
             self.report(view)
