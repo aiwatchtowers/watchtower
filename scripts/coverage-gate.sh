@@ -11,7 +11,7 @@
 # from `go test` output (e.g. removed) is reported as a missing package
 # and fails the gate so that thresholds stay in sync with the tree.
 #
-# SHARD=K/N (CI's go-test matrix: 1/3, 2/3, 3/3) runs only the K-th of N
+# SHARD=K/N (CI's go-test matrix) runs only the K-th of N
 # disjoint package slices and checks only the thresholds of the packages it
 # ran; a threshold naming no package of the tree fails shard 1. Every
 # threshold is a per-package figure, so the N shards together are the same
@@ -20,26 +20,33 @@
 # selects.
 #
 # The split: packages dealt heaviest first, each to the shard with the least
-# weight so far (ties to the lower shard), so watchtower/cmd, the heaviest,
-# opens shard 1. A package weighs, in this order: its seconds in
+# weight so far (ties to the lower shard), so watchtower/cmd, the heaviest, goes
+# to the shard that starts lightest (COVER_SHARD_EXTRA plus db slice seconds,
+# below; shard 1 when they start level). A package weighs, in this order: its seconds in
 # COVER_TIMINGS ("<pkg> <whole seconds>" pairs, any whitespace between), its
 # seconds in the static COVER_WEIGHTS list (cmd: CMD_WEIGHT), else
 # COVER_WEIGHT_DEFAULT. Weights decide only the balance: a missing, partial or
 # garbled COVER_TIMINGS still runs every package once. But every shard of one
 # run must get the same COVER_TIMINGS, or a package runs twice or never. The
 # same goes for COVER_SHARD_EXTRA ("<shard> <seconds>" pairs, wall-clock): what
-# a CI job runs besides its packages, which its shard starts loaded with.
+# a CI job runs besides its packages, which its shard starts loaded with; a
+# pair naming a shard outside 1..N fails every shard. A run without SHARD
+# ignores it. A shard also starts
+# loaded with its SPREAD_PKG slice's seconds ("<pkg>#<K>of<N>" pairs in
+# COVER_TIMINGS), when there is one for each of the N slices.
 #
 # CI keeps COVER_TIMINGS current by itself (ci.yml): the gate job reads the
 # newest timings from the cache once and hands the same text to every shard;
 # each shard, with COVER_REPORT=1 and once its gate passed, writes
 # COVER_OUT/shard.<K>of<N>.txt (the tree, the packages it was dealt, their
-# seconds, its wall-clock; cmd's seconds are its slices added up); go-coverage
-# runs `coverage-gate.sh --shards <dir>` over the N reports, which fails unless
-# every package was dealt to exactly one shard and prints the next
-# COVER_TIMINGS; a main push caches it. A package with no new figure (e.g. a
-# cached result) keeps its old one, one no longer in the tree is dropped, and a
-# new figure is averaged with the old: shard 3 took 505 to 912 s on different
+# seconds, its wall-clock; cmd's seconds are its slices added up, SPREAD_PKG's
+# are this shard's slice); go-coverage runs `coverage-gate.sh --shards <dir>`
+# over the N reports, which fails unless every package was dealt to exactly one
+# shard and prints the next COVER_TIMINGS; a main push caches it. COVER_SHARDS,
+# when set, is the N that --shards and --merge must find (ci.yml: the go-test
+# matrix's size). A package with no new figure (e.g. a cached result) keeps its
+# old one, one no longer in the tree is dropped, and a new figure is averaged
+# with the old: shard 3 took 505 to 912 s on different
 # runners within two days (2026-12-30/31).
 #
 # SPREAD_PKG (internal/db) is not dealt: every shard runs its K-th slice of
@@ -145,6 +152,11 @@ slice_set() {
     fi
     n="${files[0]##*of}"
     n="${n%."$2"}"
+    # Set but empty is a broken wiring, not "no expectation".
+    if [[ -n "${COVER_SHARDS+set}" && "$n" != "$COVER_SHARDS" ]]; then
+        echo "coverage-gate: $3 files in $dir are of $n shard(s), expected '$COVER_SHARDS'" >&2
+        exit 1
+    fi
     for ((k = 1; k <= n; k++)); do
         if [[ ! -f "$1.${k}of$n.$2" ]]; then
             echo "coverage-gate: $3 ${k}of$n missing from $dir" >&2
@@ -187,9 +199,20 @@ if [[ -n "$SHARDS_DIR" ]]; then
         $1 == "ran" && $2 == cmd { crowded = f }
         $1 == "ran" { ran[$2]++; if (!($2 in tree)) order[++m] = $2 }
         $1 == "time" { secs[$2] = $3; from[$2] = f; total[f] += $3 }
+        $1 == "time" && $2 == spread && n > 1 {
+            k = FILENAME; sub(/.*shard\./, "", k); sub(/of.*/, "", k)
+            slice[k + 0] = $3; slicef[k + 0] = f
+        }
         $1 == "part" { total[f] += $3 }
         $1 == "wall" { wall[f] = $2 }
         function bad(msg) { print "coverage-gate: " msg > "/dev/stderr"; failed = 1 }
+        # The next figure of key, measured as s seconds in report file rf.
+        function next_secs(key, s, rf) {
+            if (rf == crowded && wall[rf] > 0 && total[rf] > lanes * wall[rf]) s *= lanes * wall[rf] / total[rf]
+            if (key in w) s = (s + w[key]) / 2
+            s = int(s + 0.5)
+            return (s < 1) ? 1 : s
+        }
         END {
             if (m == 0) bad("the shard reports list no packages")
             load_timings(w)
@@ -203,13 +226,15 @@ if [[ -n "$SHARDS_DIR" ]]; then
             for (i = 1; i <= m; i++) {
                 p = order[i]
                 if (p == spread && n > 1) continue
-                if (p in secs) {
-                    f = from[p]; s = secs[p]
-                    if (f == crowded && wall[f] > 0 && total[f] > lanes * wall[f]) s *= lanes * wall[f] / total[f]
-                    if (p in w) s = (s + w[p]) / 2
-                    s = int(s + 0.5)
-                    print p, (s < 1) ? 1 : s
-                } else if (p in w) print p, w[p]
+                if (p in secs) print p, next_secs(p, secs[p], from[p])
+                else if (p in w) print p, w[p]
+            }
+            # SPREAD_PKG has a figure per slice, keyed by N too: another N
+            # slices the tests differently.
+            if (n > 1 && (spread in tree)) for (k = 1; k <= n; k++) {
+                key = spread "#" k "of" n
+                if (k in slice) print key, next_secs(key, slice[k], slicef[k])
+                else if (key in w) print key, w[key]
             }
         }' "${files[@]}"
     echo "coverage-gate: every package was dealt to exactly one of $n shard(s)" >&2
@@ -228,8 +253,9 @@ else
 # the default, their median rounded up). CMD_WEIGHT is cmd's share in the same
 # units: the seconds of its slices added up (4 x ~260 s when it ran as four, the
 # way the other packages' seconds add up as they share -p). Only the balance
-# hangs on it. It is the heaviest, so shard 1, alone there (2026-11-19 on the
-# Mac: ~250 s of test step in each of the three shards).
+# hangs on it. It is the heaviest, dealt first: to the shard with the lightest
+# db slice seconds plus COVER_SHARD_EXTRA, ties to the lower one (2026-11-19 on
+# the Mac: ~250 s of test step in each of the three shards).
 CMD_WEIGHT=1040
 COVER_WEIGHTS="workbenchcheck 118 sessioncleanup 113 automations 104 workbenchgit 94 transporttest 90 hub/adopt 89 daemon 87 tools 74 sessionreport 67 diagnostics 57 devpack 45 agentreport 44 chat 40 sessionstart 40 kb 39 harness/codex 39 hub/switcher 38 hub 36 hub/slices/sources 35 agentlog 34 coach 34 hub/actions 34 memory 31 reviewdiff 29 ai 27 hub/actions/handlers 24 sync 21 reviewmap 17 chatengine 17 ideas 16 confluenceedit 16 digest 15"
 COVER_WEIGHT_DEFAULT=3
@@ -245,13 +271,26 @@ MY_PKGS="$(echo "$ALL_PKGS" | COVER_TIMINGS="$COVER_TIMINGS" awk -v extra="$COVE
         if (shard == "") { for (i = 1; i <= NR; i++) print pkgs[i]; exit }
         split(shard, kn, "/")
         k = kn[1] + 0; n = kn[2] + 0
+        nx = split(extra, xs, " ")
+        for (j = 1; j <= nx; j += 2) {
+            if (xs[j] !~ /^[1-9][0-9]*$/ || xs[j] + 0 > n || xs[j + 1] !~ /^([0-9]+([.][0-9]*)?|[.][0-9]+)$/) {
+                print "coverage-gate: COVER_SHARD_EXTRA must be \"<shard 1.." n "> <seconds>\" pairs, got: " extra > "/dev/stderr"
+                exit 1
+            }
+        }
         if (n == 1) { for (i = 1; i <= NR; i++) print pkgs[i]; exit }
         nw = split(weights, ws, " ")
         for (j = 1; j < nw; j += 2) w["watchtower/internal/" ws[j]] = ws[j + 1] + 0
         w[cmd] = cmdw
         load_timings(measured)
-        nx = split(extra, xs, " ")
-        for (j = 1; j < nx; j += 2) { load[xs[j] + 0] += xs[j + 1] * lanes; if (xs[j] + 0 == k) other += xs[j + 1] }
+        for (j = 1; j <= nx; j += 2) {
+            load[xs[j] + 0] += xs[j + 1] * lanes
+            if (xs[j] + 0 == k) other += xs[j + 1]
+        }
+        # SPREAD_PKG slices: all N figures or none, else the shards with one
+        # would look heavier than those without.
+        for (s = 1; s <= n; s++) if ((spread "#" s "of" n) in measured) slices++
+        if (slices == n) for (s = 1; s <= n; s++) load[s] += measured[spread "#" s "of" n]
         # Heaviest first; equal weights keep go list order (stable insertion).
         m = 0
         for (i = 1; i <= NR; i++) {
@@ -268,7 +307,9 @@ MY_PKGS="$(echo "$ALL_PKGS" | COVER_TIMINGS="$COVER_TIMINGS" awk -v extra="$COVE
             load[best] += wt[i]
             if (best == k) { print order[i]; own += wt[i] }
         }
-        if (!quiet) printf "coverage-gate: shard %s weighs %d s, plus %d s of other steps; %d of %d weights measured\n", shard, own, other, nm, m > "/dev/stderr"
+        if (quiet) exit
+        db = (slices == n) ? "; " spread " slice " measured[spread "#" k "of" n] " s" : ""
+        printf "coverage-gate: shard %s weighs %d s, plus %d s of other steps; %d of %d weights measured%s\n", shard, own, other, nm, m, db > "/dev/stderr"
     }')"
 
 # A list is searched with `grep -q … <<<"$LIST"`, never `echo "$LIST" | grep -q`:
