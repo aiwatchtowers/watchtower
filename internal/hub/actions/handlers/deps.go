@@ -208,9 +208,11 @@ type Deps struct {
 	// of a started session_start that asked for bring_forward (mobile POC
 	// spec §6.5): Desktop shows that workbench and session in front. An early
 	// start is told once its launch is confirmed, through the hub attached
-	// then. A host
-	// without Desktop has no window and nobody hears it.
+	// then. A host without Desktop has no window and nobody hears it.
 	BringForward func(workbenchID, sessionID int64)
+	// Starting (sessionstart.Starting; nil = nothing is starting) reports
+	// whether this process still finishes the session's early start.
+	Starting func(sessionID int64) bool
 	// Chat is the AI chat from the phone (iPhone chat §4.5); nil = this hub
 	// has no chat (the organization's workbench_only policy): every chat_*
 	// kind is refused not_supported.

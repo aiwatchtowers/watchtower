@@ -146,10 +146,6 @@ func (h *Handlers) earlyStart(accept func(sessionID int64) error, forward *early
 	}
 }
 
-// earlyStarted is told that r's session exists and its start is about to be
-// answered before the launch; an error makes the port finish it first.
-func (h *Handlers) earlyStarted(_ actions.Request, _ int64) error { return nil }
-
 // startOne is startSession past the common parameters: a target's start, or
 // New Session without one.
 func (h *Handlers) startOne(ctx context.Context, r actions.Request, workbenchID int64, mode string, planFirst bool,

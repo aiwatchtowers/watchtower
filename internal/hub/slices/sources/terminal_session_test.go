@@ -132,6 +132,29 @@ func TestTerminalSessionMatchesKitFixtureKeys(t *testing.T) {
 	}
 }
 
+// starting is this process's word on a start in flight, not the row's: true
+// while it says so, then false, and false when nothing tells.
+func TestTerminalSessionCarriesStarting(t *testing.T) {
+	r := newSessionRig(t)
+	project := insertWorkbench(t, r.d, "acme", "/tmp/acme")
+	placed := insertSession(t, r.d, project, sessionSeed{})
+	other := insertSession(t, r.d, project, sessionSeed{})
+	src := r.source(nil, time.Time{}, nil)
+	want := func(when string, placedStarts bool) {
+		t.Helper()
+		all := payloads(t, src)
+		if all[placed]["starting"] != placedStarts || all[other]["starting"] != false {
+			t.Fatalf("%s: starting = %v and %v, want %v and false", when, all[placed]["starting"], all[other]["starting"], placedStarts)
+		}
+	}
+	want("nothing tells", false)
+	inFlight := map[int64]bool{placed: true}
+	src.o.Starting = func(id int64) bool { return inFlight[id] }
+	want("in flight", true)
+	delete(inFlight, placed)
+	want("ended", false)
+}
+
 // Board #1008: report_merged is present with the summary (0 when none) and
 // report_merged_stale only when true, as the Desktop slice writes them; no
 // summary, no keys.

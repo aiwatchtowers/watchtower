@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -570,13 +569,18 @@ func newEarlyHubEnv(t *testing.T) *earlyHubEnv {
 
 // hub is a hub (re)start in the same process.
 func (e *earlyHubEnv) hub(name string) {
-	e.deps = func(d *Deps) {
+	e.deps = e.tell(name)
+	e.h = e.register()
+}
+
+// tell makes a hub's Deps tell what they are asked for as name's.
+func (e *earlyHubEnv) tell(name string) func(*Deps) {
+	return func(d *Deps) {
 		d.NudgeSlices = func(kinds []string) { e.told = append(e.told, name+" nudge "+strings.Join(kinds, ",")) }
 		d.BringForward = func(wb, session int64) {
 			e.told = append(e.told, fmt.Sprintf("%s forward %d/%d", name, wb-e.wb, session))
 		}
 	}
-	e.h = e.register()
 }
 
 // startEarly is an early start whose port calls Started (a new session) or
@@ -643,21 +647,17 @@ func TestBringForwardFollowsTheLaunch(t *testing.T) {
 			e.wantTold(c.atFinish...)
 		})
 	}
-}
-
-// A refused Started is a launch the port finishes before it answers: nothing is
-// left to Finished, so the session is brought forward at the answer.
-func TestARefusedEarlyStartLeavesBringForwardToTheAnswer(t *testing.T) {
-	e := newEarlyHubEnv(t)
-	refusal := errors.New("the marker was not written")
-	var ahead atomic.Bool
-	got := e.h.earlyStart(func(int64) error { return refusal }, &earlyForward{workbench: e.wb}, &ahead)
-
-	if err := got.Started(42); !errors.Is(err, refusal) || ahead.Load() {
-		t.Fatalf("Started = %v, launch ahead = %v", err, ahead.Load())
-	}
-	got.Finished(42, nil)
-	e.wantTold(nudgedFirst)
+	// The port finishes a refused early start before it answers and never
+	// calls Finished: the session is brought forward at the answer.
+	t.Run("refused", func(t *testing.T) {
+		e := newEarlyHubEnv(t)
+		e.sidecarExec(`CREATE TRIGGER no_marker BEFORE INSERT ON early_starts BEGIN SELECT RAISE(ABORT, 'no marker'); END`)
+		e.startEarly(true, true)
+		if e.startedErr == nil {
+			t.Fatal("Started took a start whose marker was not written")
+		}
+		e.wantTold(forwardFirst)
+	})
 }
 
 // The background part may end before the port's Start returns: the session is
@@ -686,11 +686,10 @@ func TestAFinishedEarlyStartNudgesTheSessions(t *testing.T) {
 	e.wantTold(nudgedFirst)
 }
 
-// A hub without a writer of late echoes hears the end too, and one with no
-// window and no publisher is not asked for either.
+// A hub without a writer of late echoes hears the end too. One without a
+// window and a publisher has nothing to hear it with, and the end passes.
 func TestAFinishReachesAHubWithoutLateEchoes(t *testing.T) {
 	e := newEarlyHubEnv(t)
-	e.hub("first")
 	adjust := e.deps
 	e.deps = func(d *Deps) { adjust(d); d.LateEcho = nil }
 	e.h = e.register()

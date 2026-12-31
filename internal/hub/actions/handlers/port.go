@@ -135,6 +135,15 @@ type SessionFolderRemover interface {
 	RemoveSessionFolder(ctx context.Context, sessionID int64) error
 }
 
+// InterruptedStartFailer is a SessionPort that writes why a new session's early
+// start ended when the process that was finishing it stopped
+// (sessionstart.Port): the reason goes on the session's row, unless a live run
+// or a state already speaks for it. nil = nothing is left to say; an error =
+// not known or not written, ask again. Only for the first start of a session.
+type InterruptedStartFailer interface {
+	FailInterruptedStart(ctx context.Context, sessionID int64) error
+}
+
 // Hostless marks the SessionPort of a tower with no session host (the hub's
 // noSessionHost): nothing is live there because nothing can run, so a stop
 // is refused session_not_running rather than applied.

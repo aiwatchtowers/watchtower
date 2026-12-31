@@ -65,6 +65,9 @@ type TerminalSessionOptions struct {
 	ReportSummary func(workbenchID, sessionID int64) (ReportSummary, bool)
 	Now           func() time.Time
 	View          func() (hidden map[int64]bool, displayOver map[int64]ShownOver)
+	// Starting (nil = nothing is starting) reports whether this process
+	// still finishes a session's start answered at its row.
+	Starting func(sessionID int64) bool
 }
 
 // ShownOver is a background count the Desktop shows over (the Swift
@@ -117,6 +120,9 @@ func TerminalSessions(d *db.DB, o TerminalSessionOptions) *TerminalSessionSource
 	}
 	if o.View == nil {
 		o.View = func() (map[int64]bool, map[int64]ShownOver) { return nil, nil }
+	}
+	if o.Starting == nil {
+		o.Starting = func(int64) bool { return false }
 	}
 	return &TerminalSessionSource{d: d, o: o}
 }
@@ -180,6 +186,9 @@ type sessionPayload struct {
 	// sub-session; absent for a top-level one. The phone lists
 	// sub-sessions flat, as "from #<id>".
 	ParentSessionID *int64 `json:"parent_session_id,omitempty"`
+	// Starting is true while the tower still finishes the session's start,
+	// answered at its row (#4097); absent from a tower older than the key.
+	Starting bool `json:"starting"`
 }
 
 // publishedSession is one session of the window with its resolved state.
@@ -237,6 +246,7 @@ func (s *TerminalSessionSource) payload(p publishedSession, closedAsks int) sess
 		LastActiveAt: requiredDate(p.lastActiveAt, "last_active_at", record),
 		StateAt:      p.stateAt,
 		Live:         st.live,
+		Starting:     s.o.Starting(p.id),
 		StateKind:    st.wireKind(),
 		StateCaption: caption, StateCaptionClipped: captionClipped,
 		StateTone:     st.tone(),

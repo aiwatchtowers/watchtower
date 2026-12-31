@@ -54,6 +54,7 @@ func NewPort(d Deps, client *sessionhost.Client) *Port { return newPort(d, clien
 
 var _ handlers.SessionPort = (*Port)(nil)
 var _ handlers.LaunchForgetter = (*Port)(nil)
+var _ handlers.InterruptedStartFailer = (*Port)(nil)
 
 // OpenPort makes sure a host answers (starting one when none does) and
 // returns the port on a fresh delivery connection; Close it with the hub.

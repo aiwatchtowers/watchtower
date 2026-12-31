@@ -209,6 +209,9 @@ func TestHandlerDepsCarryTheRunnerSeams(t *testing.T) {
 		if got := watches.Active(time.Now()); len(got) != 1 || got[0].SessionID != 7 {
 			t.Fatalf("a watch through the handlers' deps is not in the source's registry: %v", got)
 		}
+		if deps.Starting == nil {
+			t.Fatal("a hub's start would fail the starts this process still finishes")
+		}
 		if deps.Sealer == nil || deps.LateEcho == nil || deps.Sessions == nil || deps.DB == nil || deps.Store == nil {
 			t.Fatal("held lines need the sealer and the late echo")
 		}
