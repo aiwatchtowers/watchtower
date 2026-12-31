@@ -20,6 +20,7 @@ enum InboxListShotFixtures {
     private static let defaultsSuite = "InboxListShotFixtures"
 
     static func cleanUp() {
+        InboxNotSetUpShotFixtures.cleanUp()
         paths.forEach(TestDatabase.cleanup(path:))
         paths = []
         UserDefaults().removePersistentDomain(forName: defaultsSuite)
@@ -46,15 +47,17 @@ enum InboxListShotFixtures {
         /// The same group open with more than the feed carries, one of its
         /// messages in the card pane.
         case rulesFoldedOpen = "inbox-list-folded-open"
+        /// "Not set up: …" at the bottom of the list (quiet start, screen 3).
+        case notSetUp = "inbox-not-set-up"
 
-        var showsFoldedByRules: Bool { self == .rulesFolded || self == .rulesFoldedOpen }
+        var showsFoldedByRules: Bool { [.rulesFolded, .rulesFoldedOpen, .notSetUp].contains(self) }
     }
 
     static var shots: [DesignShot] {
         Frame.allCases.map { frame in
             DesignShot(name: frame.rawValue, prepare: { try await view(frame) },
                        size: NSSize(width: 1180, height: 720))
-        } + InboxFolderMenuShotFixtures.shots
+        } + InboxFolderMenuShotFixtures.shots + InboxNotSetUpShotFixtures.shots
     }
 
     /// The second owner folder the menu lists (mockup §3).
@@ -143,7 +146,7 @@ enum InboxListShotFixtures {
         var feed = frame == .empty ? InboxListFeeds.feed(cards: []) : try feed()
         if frame == .olderFolded || frame == .olderOpen { feed.cards += try olderCards() }
         if frame.showsFoldedByRules {
-            feed = try foldedByRules(feed, total: frame == .rulesFolded ? 47 : 450)
+            feed = try foldedByRules(feed, total: frame == .rulesFoldedOpen ? 450 : 47)
             try await pool.write { db in
                 try TestDatabase.insertInboxItem(db, snippet: "Build 412 is green, nothing to do.")
                 try db.execute(sql: "UPDATE inbox_items SET id = \(foldedIDBase + 1) WHERE id = (SELECT MAX(id) FROM inbox_items)")
@@ -185,7 +188,7 @@ enum InboxListShotFixtures {
         case .rulesFoldedOpen:
             vm.toggleFolded()
             await vm.selectListEntry("legacy:folded#inbox_item:\(foldedIDBase + 1)", byOwner: false)
-        case .waitingSelected, .switcherMenu, .tune, .olderFolded, .rulesFolded:
+        case .waitingSelected, .switcherMenu, .tune, .olderFolded, .rulesFolded, .notSetUp:
             await vm.selectListEntry("a1", byOwner: false)
         case .olderOpen:
             // A selected older row opens the fold on itself.
@@ -214,6 +217,7 @@ enum InboxListShotFixtures {
             tuneOpen: tune != nil)
         inbox.now = InboxListFeeds.now
         inbox.onOpenAutomation = { _ in }
+        let app = frame == .notSetUp ? try await InboxNotSetUpShotFixtures.app() : AppState()
         return AnyView(inbox
             .overlay(alignment: .topLeading) {
                 if frame == .switcherMenu {
@@ -222,7 +226,7 @@ enum InboxListShotFixtures {
                     InboxListSwitcherMenu(vm: vm).shotPopover().padding(.top, 40).padding(.leading, Spacing.regular)
                 }
             }
-            .environment(AppState())
+            .environment(app)
             .detailBackground())
     }
 }
