@@ -223,6 +223,19 @@ package struct ReadinessStamps: Equatable, Sendable {
     }
 }
 
+/// What the one-time clearing of the Inbox (the fresh start) left behind for
+/// the brief's gate.
+package struct ClearedInbox: Equatable, Sendable {
+    /// The days ("YYYY-MM-DD") whose briefs were made before the clearing
+    /// took them away, on this Mac or on the always-on host: of yesterday,
+    /// today and tomorrow, as another time zone may date them.
+    package var briefDays: Set<String>
+
+    package init(briefDays: Set<String> = []) {
+        self.briefDays = briefDays
+    }
+}
+
 /// Everything `FeatureReadiness.evaluate` reads; no clock, no DB.
 package struct ReadinessInputs: Equatable {
     package var now: Date
@@ -242,6 +255,8 @@ package struct ReadinessInputs: Equatable {
     package var latestRuns: [String: RunSnapshot]
     package var contentPresent: Set<ReadinessFeature>
     package var stamps: ReadinessStamps
+    /// Nil until the Inbox was cleared once (`inbox_setup.fresh_start_at`).
+    package var cleared: ClearedInbox?
     package var briefingHour: Int
     package var pollIntervalMinutes: Int
     /// `started_at` of every `history_backfill` row with status `running`
@@ -274,6 +289,7 @@ package struct ReadinessInputs: Equatable {
         latestRuns: [String: RunSnapshot] = [:],
         contentPresent: Set<ReadinessFeature> = [],
         stamps: ReadinessStamps = ReadinessStamps(),
+        cleared: ClearedInbox? = nil,
         briefingHour: Int = 8,
         pollIntervalMinutes: Int = 15,
         runningBackfillStarts: [Date] = [],
@@ -293,6 +309,7 @@ package struct ReadinessInputs: Equatable {
         self.latestRuns = latestRuns
         self.contentPresent = contentPresent
         self.stamps = stamps
+        self.cleared = cleared
         self.briefingHour = briefingHour
         self.pollIntervalMinutes = pollIntervalMinutes
         self.runningBackfillStarts = runningBackfillStarts

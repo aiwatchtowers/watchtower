@@ -10,8 +10,8 @@ import WatchtowerInterface
 ///   row the current filter does not list but another does switches the
 ///   list to that filter (All first) and shows its card;
 /// - a row no filter lists (it left the feed, or its ref row closed) shows
-///   "This card is gone" (`selectedCardGone`), and the selection stays until
-///   the owner picks again; a row this Mac's own press or move took away
+///   "This card is no longer in the Inbox" (`selectedCardGone`), and the
+///   selection stays until the owner picks again; a row this Mac's own press or move took away
 ///   opens the next waiting row instead;
 /// - `listPanelHidden` hides the list (the gone pane then offers Show List).
 extension ActionStripViewModel {
@@ -32,8 +32,8 @@ extension ActionStripViewModel {
     }
 
     /// A row is selected that no filter lists any more: its card (or its
-    /// ref row) left the feed, handled on another device or closed by its
-    /// automation. A row only filtered away is shown under another filter
+    /// ref row) left the feed, handled on another device, closed by its
+    /// automation or removed when the Inbox was cleared. A row only filtered away is shown under another filter
     /// instead (`keepsOwnersSelection`).
     package var selectedCardGone: Bool {
         guard let id = selectedEntryID, towerFeed != nil, !isListed(entryID: id) else { return false }
@@ -43,7 +43,7 @@ extension ActionStripViewModel {
     /// The owner's selected row is not listed in this filter. A feed never
     /// changes the owner's filter: while another filter lists the row its
     /// card stays in the pane (`paneEntry`, no row highlighted); once none
-    /// does, "This card is gone". Never when a press or move made here took
+    /// does, the gone line. Never when a press or move made here took
     /// it away (the next waiting row opens).
     func keepsOwnersSelection() -> Bool {
         // This Mac's own move, or own press that landed: the next row opens,

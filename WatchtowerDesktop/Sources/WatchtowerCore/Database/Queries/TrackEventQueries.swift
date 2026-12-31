@@ -30,14 +30,22 @@ package enum TrackEventQueries {
         try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM track_events WHERE id = ?)", arguments: [id]) ?? false
     }
 
-    /// Best-effort external link to an event's underlying source. Inbox-sourced
-    /// events resolve to their Slack permalink; other source types have no
-    /// single external URL (the event's own `source_refs` cover those).
-    package static func sourcePermalink(_ db: Database, sourceType: String, sourceId: String) throws -> String? {
-        guard sourceType == "inbox", let id = Int(sourceId) else { return nil }
-        let link = try String.fetchOne(db, sql: "SELECT permalink FROM inbox_items WHERE id = ?", arguments: [id])
-        guard let link, !link.isEmpty else { return nil }
-        return link
+    /// Best-effort external link to an event's underlying source. An
+    /// Inbox-sourced event resolves to its item's permalink, else to the copy
+    /// the event keeps (`source_permalink`, written when the Inbox was cleared
+    /// and its items deleted). Other source types have no single external URL
+    /// (the event's own `source_refs` cover those).
+    package static func sourcePermalink(
+        _ db: Database, eventID: Int, sourceType: String, sourceId: String
+    ) throws -> String? {
+        guard sourceType == "inbox" else { return nil }
+        let link = try Int(sourceId).flatMap { id in
+            try String.fetchOne(db, sql: "SELECT permalink FROM inbox_items WHERE id = ?", arguments: [id])
+        }
+        if let link, !link.isEmpty { return link }
+        let kept = try String.fetchOne(db, sql: "SELECT source_permalink FROM track_events WHERE id = ?", arguments: [eventID])
+        guard let kept, !kept.isEmpty else { return nil }
+        return kept
     }
 
     /// Merged timeline across all of a target's watches (custom tracks linked to

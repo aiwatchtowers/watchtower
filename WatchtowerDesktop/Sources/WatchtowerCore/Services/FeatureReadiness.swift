@@ -113,10 +113,13 @@ package enum FeatureReadiness {
         switch feature {
         case .briefing:
             // Fresh install, dual path with Go's `briefingFresh`
-            // (internal/daemon/daemon.go): no `briefings` row at all and no
-            // `last_briefing.txt`. Content here is "any briefings row".
+            // (internal/daemon/daemon.go): no `briefings` row at all, no
+            // `last_briefing.txt`, and the Inbox was never cleared (the
+            // clearing takes every row away). Content here is "any
+            // briefings row".
             let fresh = !inputs.contentPresent.contains(.briefing) && inputs.stamps.lastBriefing == nil
-            return daily(fresh: fresh, last: inputs.stamps.lastBriefing, hour: inputs.briefingHour, now: now, cycle: cycle)
+                && inputs.cleared == nil
+            return daily(fresh: fresh, ranToday: briefMadeToday(inputs), hour: inputs.briefingHour, now: now, cycle: cycle)
         case .dayPlan:
             // Fresh install, dual path with Go's `dayPlanFresh`
             // (internal/daemon/daemon.go): no `day_plans` row at all. The
@@ -125,7 +128,7 @@ package enum FeatureReadiness {
             // briefing hour (twin: the daemon's `shouldRunDayPlan` hour;
             // `day_plan.hour` is retired).
             let fresh = !inputs.contentPresent.contains(.dayPlan)
-            return daily(fresh: fresh, last: nil, hour: inputs.briefingHour, now: now, cycle: cycle)
+            return daily(fresh: fresh, ranToday: false, hour: inputs.briefingHour, now: now, cycle: cycle)
         case .peopleCards:
             guard let last = inputs.stamps.lastPeople, now.timeIntervalSince(last) < peopleInterval else { return cycle }
             return .inAboutADay
@@ -150,14 +153,25 @@ package enum FeatureReadiness {
         return inputs.runningBackfillStarts.contains { inputs.now.timeIntervalSince($0) < memoryBackfillWaitMax }
     }
 
+    /// Today's brief was made, so the next one comes tomorrow, whether or not
+    /// it is still there: by this Mac's stamp, or among the days the clearing
+    /// of the Inbox remembered (the brief may have been made on the always-on
+    /// host, which leaves no stamp here). Dual path with Go's
+    /// `shouldRunBriefingAt`.
+    package static func briefMadeToday(_ inputs: ReadinessInputs) -> Bool {
+        let calendar = Calendar.current
+        if let last = inputs.stamps.lastBriefing, calendar.isDate(last, inSameDayAs: inputs.now) { return true }
+        guard let days = inputs.cleared?.briefDays, !days.isEmpty else { return false }
+        return days.contains(HomeFeedBuilder.dayString(inputs.now, calendar: calendar))
+    }
+
     /// A once-a-day pipeline's gate, as Go's `shouldRunBriefing`: already ran
     /// today → tomorrow; before the hour → today at the hour, unless fresh
     /// (P4 runs the first one in the next cycle); otherwise this cycle.
-    private static func daily(fresh: Bool, last: Date?, hour: Int, now: Date, cycle: Eta) -> Eta {
+    private static func daily(fresh: Bool, ranToday: Bool, hour: Int, now: Date, cycle: Eta) -> Eta {
         if fresh { return cycle }
-        let calendar = Calendar.current
-        if let last, calendar.isDate(last, inSameDayAs: now) { return .at(hour: hour, tomorrow: true) }
-        if calendar.component(.hour, from: now) < hour { return .at(hour: hour, tomorrow: false) }
+        if ranToday { return .at(hour: hour, tomorrow: true) }
+        if Calendar.current.component(.hour, from: now) < hour { return .at(hour: hour, tomorrow: false) }
         return cycle
     }
 

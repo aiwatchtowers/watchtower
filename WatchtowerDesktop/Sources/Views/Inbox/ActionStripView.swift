@@ -197,7 +197,7 @@ struct ActionStripView: View {
 /// approval alone on its card, any other card in today's reading pane, the
 /// brief's History, the automation behind it, a legacy card's items
 /// (`InboxLegacyListPane`: Track my threads, Idea finder, Messages), or
-/// "This card is gone". An empty root says so and keeps the reaction cheat
+/// "This card is no longer in the Inbox". An empty root says so and keeps the reaction cheat
 /// sheet inline while nothing in the Inbox waits on the owner (B); otherwise
 /// the "?" card's "Which reactions are commands?" opens it in the card pane,
 /// never among the cards (a card-shaped help block there would read as

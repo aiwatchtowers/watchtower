@@ -267,7 +267,7 @@ struct InboxDayNothingReady: View {
             Text("Nothing is ready for today yet.")
                 .font(.headline)
             if briefingOn {
-                half(.briefing, copyKey: "briefings",
+                half(.briefing, copyKey: "briefings", title: InboxDayBriefRow.noBriefText,
                      established: Self.todaysBriefLine(hour: emptyState.briefingHour))
             }
             if dayPlanOn {
@@ -281,9 +281,13 @@ struct InboxDayNothingReady: View {
         }
     }
 
-    /// One half's "when": the established line, or the first-run copy.
+    /// One half's "when": the established line, or the first-run copy
+    /// under its own title or `title`. The brief's says it of today: the
+    /// owner may have had briefs before the Inbox was cleared (C145).
     @ViewBuilder
-    private func half(_ feature: ReadinessFeature, copyKey: String, established: String) -> some View {
+    private func half(
+        _ feature: ReadinessFeature, copyKey: String, title: String? = nil, established: String
+    ) -> some View {
         let readiness = emptyState.readiness(feature)
         if readiness == .ready {
             if owner.isKnown {
@@ -295,7 +299,7 @@ struct InboxDayNothingReady: View {
             for: copyKey, briefingHour: emptyState.briefingHour
         ) {
             VStack(alignment: .leading, spacing: Spacing.tight) {
-                Text(copy.title).font(.callout.weight(.medium))
+                Text(title ?? copy.title).font(.callout.weight(.medium))
                 Text(copy.landsHere)
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -332,13 +336,15 @@ struct InboxDayNothingReady: View {
 /// Today's plan without a brief: **Make today's brief**, its progress and any
 /// CLI refusal.
 struct InboxDayBriefRow: View {
+    static let noBriefText = "No brief for today yet."
+
     let briefing: BriefingViewModel
     let onMake: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             SectionHeader(title: "Brief", systemImage: "sun.max")
-            Text("No brief for today yet.")
+            Text(Self.noBriefText)
                 .font(.callout)
                 .foregroundStyle(.tertiary)
             HStack(spacing: Spacing.regular) {

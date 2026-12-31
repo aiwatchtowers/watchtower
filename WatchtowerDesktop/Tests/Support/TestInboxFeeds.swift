@@ -17,8 +17,8 @@ package enum TestInboxFeeds {
         case reminder(Int64)
         case notice(Int64)
         case day(String, unread: Bool = false)
-        case tracks([Int64], stopped: [Int64] = [])
-        case ideas([Int64], awaiting: [Int64] = [])
+        case tracks([Int64], stopped: [Int64] = [], older: [Int64] = [])
+        case ideas([Int64], awaiting: [Int64] = [], older: [Int64] = [])
         case messages([Int64])
         case brief(Int64)
         case watchman
@@ -61,11 +61,14 @@ package enum TestInboxFeeds {
             return plain("n\(id)", folder, .notice, unread: true)
         case let .day(date, unread):
             return legacy("brief-\(date)", folder, .morningBrief, [], unread: unread, title: "Morning brief")
-        case let .tracks(ids, stopped):
-            return legacy("tracks", folder, .tracks, ids.map { item(.track, $0) } + stopped.map { item(.track, $0, stopped: true) },
+        case let .tracks(ids, stopped, older):
+            // Go sends the older ones last.
+            return legacy("tracks", folder, .tracks, ids.map { item(.track, $0) }
+                            + stopped.map { item(.track, $0, stopped: true) } + older.map { item(.track, $0, older: true) },
                           title: "Track my threads")
-        case let .ideas(ids, awaiting):
-            return legacy("ideas", folder, .ideas, awaiting.map { item(.idea, $0, unread: true) } + ids.map { item(.idea, $0) },
+        case let .ideas(ids, awaiting, older):
+            return legacy("ideas", folder, .ideas, awaiting.map { item(.idea, $0, unread: true) }
+                            + ids.map { item(.idea, $0) } + older.map { item(.idea, $0, older: true) },
                           title: "Idea finder")
         case let .messages(ids):
             return legacy("messages", folder, .messages, ids.map { item(.inboxItem, $0) }, title: "Messages")
@@ -95,9 +98,10 @@ package enum TestInboxFeeds {
         return card
     }
 
-    private static func item(_ kind: RefKind, _ id: Int64, unread: Bool = false, stopped: Bool = false) -> LegacyItem {
-        LegacyItem(refKind: kind, id: id, title: "", subtitle: "", preview: "", stamp: "2026-11-16T10:00:00Z", end: "",
-                   unread: unread, high: false, stopped: stopped, done: false, date: "", older: false)
+    private static func item(_ kind: RefKind, _ id: Int64, unread: Bool = false, stopped: Bool = false, older: Bool = false) -> LegacyItem {
+        LegacyItem(refKind: kind, id: id, title: "", subtitle: "", preview: "",
+                   stamp: older ? "2026-11-02T10:00:00Z" : "2026-11-16T10:00:00Z", end: "",
+                   unread: unread, high: false, stopped: stopped, done: false, date: "", older: older)
     }
 }
 

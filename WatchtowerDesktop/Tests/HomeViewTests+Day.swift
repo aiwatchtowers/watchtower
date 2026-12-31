@@ -375,6 +375,25 @@ extension HomeViewTests {
         XCTAssertFalse(all.contains(HomeDayZoneView.failedLine))
     }
 
+    /// C145: today's brief was made and is not there (the Inbox was cleared
+    /// after it): Home names tomorrow's, in the hour's own format, and never
+    /// an hour of today that has passed.
+    func testNextBriefTomorrowLine() throws {
+        let tomorrow = Readiness.scheduled(.at(hour: 8, tomorrow: true))
+        XCTAssertEqual(HomeDayZoneView.readinessLine(tomorrow, briefingHour: 8, madeToday: true), "Next brief tomorrow at 8:00 AM")
+        XCTAssertEqual(HomeDayZoneView.readinessLine(tomorrow, briefingHour: 13), "Next brief tomorrow at 1:00 PM")
+        // Older briefs are there, today's is not.
+        XCTAssertEqual(HomeDayZoneView.readinessLine(.ready, briefingHour: 8, madeToday: true), "Next brief tomorrow at 8:00 AM")
+        // Why no brief comes still wins over when.
+        XCTAssertEqual(HomeDayZoneView.readinessLine(.off, briefingHour: 8, madeToday: true),
+                       "The brief is off — turn it on in Automations → Built in.")
+
+        let line = "Next brief tomorrow at 8:00 AM"
+        let all = try texts(dayContent(day: Self.sampleDay(), state: HomeBriefState(readiness: line)))
+        XCTAssertTrue(all.contains(line), "\(all)")
+        XCTAssertFalse(all.contains { $0.hasPrefix("Brief at") })
+    }
+
     /// Before today's brief: the readiness line takes Urgent's place, the due
     /// lines come from the targets, Whole brief › hides.
     func testDayBeforeBrief() throws {
