@@ -307,7 +307,59 @@ final class HostedRelayRequestDeadlineTests: XCTestCase {
         XCTAssertEqual(result?.error as? HostedRelayError, .undecodable(status: 200))
     }
 
+    /// The socket drops while the HTTPS request the read asked for is unanswered: the socket request's own fallback
+    /// waits for that request, it does not make a second one.
+    func testASocketLostAfterTheReadWentOverHTTPSAsksHTTPSOnce() async throws {
+        let harness = try RelayClientHarness()
+        harness.http.gate("getDownload")
+        let socket = ScriptedRelaySocket(requests: ["getDownload": .silent])
+        let (read, overHTTPS, connection) = try await waitingRead(harness, socket, over: [.ok(Self.download)])
+        overHTTPS.fire()
+        await harness.http.waitForGated(1)
+
+        await loseSocket(socket, connection, harness)
+        harness.http.release()
+
+        let result = await finish(read)
+        XCTAssertNotNil(result?.value)
+        XCTAssertEqual(harness.http.requests("getDownload").count, 1)
+    }
+
+    /// The relay refuses that one HTTPS request after the socket dropped: the read fails with the refusal.
+    func testARefusalOfTheOneHTTPSRequestAfterASocketLossFailsTheRead() async throws {
+        let harness = try RelayClientHarness()
+        harness.http.gate("getDownload")
+        let socket = ScriptedRelaySocket(requests: ["getDownload": .silent])
+        let (read, overHTTPS, connection) = try await waitingRead(
+            harness, socket, over: [.error(.rateLimited, retryAfter: 7)]
+        )
+        overHTTPS.fire()
+        await harness.http.waitForGated(1)
+
+        await loseSocket(socket, connection, harness)
+        harness.http.release()
+
+        let result = await finish(read)
+        XCTAssertEqual(result?.error as? HostedRelayError, .server(code: .rateLimited, retryAfter: 7))
+        XCTAssertEqual(harness.http.requests("getDownload").count, 1)
+    }
+
     // MARK: - Helpers
+
+    /// Drops `socket` under its unanswered request and gives the request's fallback the time to ask HTTPS again.
+    private func loseSocket(
+        _ socket: ScriptedRelaySocket,
+        _ connection: HostedRelayConnection,
+        _ harness: RelayClientHarness,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        socket.closeFromServer(1006)
+        let lost = await bounded { connection.pendingRequests == 0 }
+        XCTAssertTrue(lost, "the socket's request ended with its socket", file: file, line: line)
+        let askedAgain = await bounded { harness.http.gatedCount > 1 }
+        XCTAssertFalse(askedAgain, "a second HTTPS request for the one read", file: file, line: line)
+    }
 
     private static let firstRetry = HostedRelayClient.unavailableFirstDelay
 
