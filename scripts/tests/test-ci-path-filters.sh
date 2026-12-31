@@ -1,14 +1,15 @@
 #!/bin/bash
-# Checks the gate's `swift`, `mobile` and `go_input` path filters in
-# .github/workflows/ci.yml against what the tests actually read across the
-# Go/Swift line, so a new cross-read cannot silently escape the filter and
-# leave a pull request untested:
+# Checks the gate's `swift`, `mobile`, `go_input`, `deck` and `guide` path
+# filters in .github/workflows/ci.yml against what the tests actually read
+# outside their own trees, so a new cross-read cannot silently escape the
+# filter and leave a pull request or a push to a feature branch untested:
 #   1. a Swift test's string literal that names a tracked repo file outside
 #      the three Swift trees (an exact file, an interpolated prefix such as
 #      "internal/x/testdata/\(name)", a testdata directory, or — in a test
-#      that walks up to the repo root with #filePath — a directory, whose
-#      files it lists) must match a `swift` glob, and any tracked repo file a
-#      phone test names that way must match the `mobile` glob;
+#      that walks up to the repo root with #filePath or a repoRoot helper — a
+#      directory, whose files it lists, or a top-level name appended by
+#      itself) must match a `swift` glob, and any tracked repo file a phone
+#      test names that way must match the `mobile` glob;
 #   2. a Go test's Swift-tree or docs/ path (a literal, or filepath.Join's
 #      literal components), or a Swift-tree path a shell test names (`make
 #      test-scripts` runs in Go Test), must match a `go_input` glob — except
@@ -21,8 +22,13 @@
 #      interop helper for SQLCipherInteropTests and DatabaseManagerKeyedTests),
 #      and the Go packages they build stay inside the `swift` globs (when a
 #      Go toolchain that can load the module is on PATH).
-# Other directory literals in Swift tests are labels or fake folders; a bare
-# top-level Swift directory on the Go side is a skip list, not a read.
+#   4. a Stream Deck test's '../…' literal that leaves streamdeck/ must match
+#      the `deck` glob, and a guide page's link that leaves docs/guide (its
+#      tests check the file exists) the `guide` glob.
+# Not seen: a path put together at run time (a variable, a list a test reads
+# from a file). Other directory literals in Swift tests are labels or fake
+# folders; a bare top-level Swift directory on the Go side is a skip list, not
+# a read.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -108,20 +114,31 @@ covered() { # covered <regex-file>
 }
 
 # 1. Swift tests → Go side.
-SWIFT_TESTS=('WatchtowerDesktop/Tests/*.swift' 'WatchtowerKit/Tests/*.swift' 'WatchtowerMobile/Tests/*.swift')
+SWIFT_TESTS=('WatchtowerDesktop/Tests/*.swift' 'WatchtowerKit/Tests/*.swift' 'WatchtowerMobile/Tests/*.swift'
+    'WatchtowerInterface/Tests/*.swift' 'WatchtowerChat/Tests/*.swift' 'WatchtowerChatText/Tests/*.swift')
 LIT_RE='"[^"[:space:]]*/[^"[:space:]]*"'
 # named_files <pathspec>...: the tracked files those Swift tests name.
 named_files() {
     { git grep -ohE "$LIT_RE" -- "$@" || true; } | tr -d '"' | sort -u > "$WORK_DIR/swift.lits"
     # "R <literal>": from a test that walks up to the repo root, where a
-    # directory literal is a directory it reads.
-    { git grep -l '#filePath' -- "$@" || true; } \
-        | while IFS= read -r f; do grep -ohE "$LIT_RE" "$f" || true; done \
-        | tr -d '"' | sed 's#^#R #' | sort -u >> "$WORK_DIR/swift.lits"
+    # directory literal is a directory it reads, a leading ../ is the walk,
+    # and a top-level name may be appended alone (.claude is a temp folder's).
+    { git grep -lE '#filePath|[rR]epoRoot' -- "$@" || true; } \
+        | while IFS= read -r f; do
+            grep -ohE "$LIT_RE" "$f" || true
+            { grep -ohE 'ppending(PathComponent)?\((path: |component: )?"[^"/\\]+"' "$f" || true; } \
+                | sed 's/^[^"]*//' | grep -vxF '".claude"' || true
+        done \
+        | tr -d '"' | sed -E 's#^(\.\./)*#R #' | sort -u >> "$WORK_DIR/swift.lits"
+    # The chat tests' goFixture(_ path) prepends internal/: its calls are the
+    # paths, not the literal in its body (skipped below).
+    { git grep -ohE 'Fixtures\.goFixture\("[^"]*"' -- "$@" || true; } \
+        | sed -E 's#^[^"]*"([^"]*)"#R internal/\1#' | sort -u >> "$WORK_DIR/swift.lits"
     awk 'NR == FNR { tracked[$0] = 1; files[++n] = $0; next }
          {
              p = $0; interp = 0; root = 0
              if (substr(p, 1, 2) == "R ") { p = substr(p, 3); root = 1 }
+             if (p == "internal/\\(path)") next
              i = index(p, "\\("); if (i > 0) { p = substr(p, 1, i - 1); interp = 1 }
              sub(/\/$/, "", p)
              if (p == "" || p ~ /^(\/|\.\.?\/)/) next
@@ -141,6 +158,19 @@ else
     printf '  %s\n' $missing
 fi
 
+if hits="$(git grep -nE 'Fixtures\.goFixture\([^"]' -- "${SWIFT_TESTS[@]}")"; then
+    note_fail "goFixture takes a path the scan cannot read — pass it as a literal:"
+    printf '  %s\n' "$hits"
+fi
+hits="$({ git grep -hB1 -F '"internal/\(path)"' -- "${SWIFT_TESTS[@]}" || true; } | grep -vE '"internal/|static func goFixture\(_ path: String\)|^--$' || true)"
+[ -z "$hits" ] || note_fail "a helper other than the chat tests' goFixture prepends internal/ — teach named_files its calls: $hits"
+
+# Every tree is walked: each one names something outside itself.
+for tests in "${SWIFT_TESTS[@]}"; do
+    n="$(named_files "$tests" | grep -vc "^${tests%%/*}/" || true)"
+    [ "$n" -gt 0 ] && echo "ok: $tests names $n repo files outside its tree" || note_fail "found no repo files named by $tests (scanner broke?)"
+done
+
 # The phone's tests → anywhere, against the Mobile App job's filter.
 named_files 'WatchtowerMobile/Tests/*.swift' > "$WORK_DIR/mobile.reads"
 grep -q '^internal/' "$WORK_DIR/mobile.reads" || note_fail "found no Go-side paths read by the phone's tests (scanner broke?)"
@@ -157,7 +187,7 @@ fi
 # classifies diff paths; devpack looks for a path inside skill text; the
 # others build the same names in a temp folder or pass one as a flag value.
 GO_DATA_ONLY='^(internal/reviewmap/|internal/devpack/workbench_flow_skill_test\.go|internal/specreview/inputs_test\.go|internal/planusage/nocredentials_test\.go|internal/watchman/source_git_test\.go|cmd/(workbench_test|workbench_resync_test|memory_test)\.go)'
-{ git grep -HE '"[^"]*Watchtower(Desktop|Kit|Mobile)|"(\.\./)*docs[/"]' -- '*_test.go' ':!docs/**' || true; } | grep -vE "$GO_DATA_ONLY" \
+{ git grep -HE '"[^"]*Watchtower(Desktop|Kit|Mobile|Chat|ChatText)|"(\.\./)*docs[/"]' -- '*_test.go' ':!docs/**' || true; } | grep -vE "$GO_DATA_ONLY" \
     | awk '{
         line = $0; sub(/^[^:]*:/, "", line)
         n = 0; s = line
@@ -166,7 +196,7 @@ GO_DATA_ONLY='^(internal/reviewmap/|internal/devpack/workbench_flow_skill_test\.
         for (i = 1; i <= n; i++) {
             v = lit[i]
             if (!started) {
-                if (match(v, /Watchtower(Desktop|Kit|Mobile)[^ \\%]*/)) { path = substr(v, RSTART, RLENGTH); started = 1 }
+                if (match(v, /Watchtower(Desktop|Kit|Mobile|Chat|ChatText)[^ \\%]*/)) { path = substr(v, RSTART, RLENGTH); started = 1 }
                 else if (v ~ /^(\.\.\/)*docs(\/[^ \\%]*)?$/) { path = v; sub(/^(\.\.\/)*/, "", path); started = 1 }
                 continue
             }
@@ -175,7 +205,7 @@ GO_DATA_ONLY='^(internal/reviewmap/|internal/devpack/workbench_flow_skill_test\.
         sub(/\/$/, "", path)
         if (path != "") print path
     }' | sort -u > "$WORK_DIR/go.lits"
-{ git grep -ohE 'Watchtower(Desktop|Kit|Mobile)/[A-Za-z0-9_./+-]*' -- 'scripts/tests/*.sh' ':!scripts/tests/test-ci-path-filters.sh' || true; } \
+{ git grep -ohE 'Watchtower(Desktop|Kit|Mobile|Chat|ChatText)/[A-Za-z0-9_./+-]*' -- 'scripts/tests/*.sh' ':!scripts/tests/test-ci-path-filters.sh' || true; } \
     | sed 's#/$##' | sort -u >> "$WORK_DIR/go.lits"
 # A shell test's top-level *.md ("$ROOT/X.md"): the `go` filter skips those.
 { git grep -ohE '\$\{?[A-Z_]*ROOT\}?/[A-Za-z0-9_-]+\.md' -- 'scripts/tests/*.sh' ':!scripts/tests/test-ci-path-filters.sh' || true; } \
@@ -228,6 +258,43 @@ for pkg in $({ git grep -l '"watchtower/docs/guide"' -- '*.go' ':!docs/**' || tr
     esac
 done
 
+# 4. The Stream Deck's tests and the guide's links → anywhere.
+# leaving <tree>: from "<file>:<relative path>" lines, the repo paths outside
+# <tree> those name, resolved from the file's folder.
+leaving() {
+    awk -v tree="$1" '{
+        i = index($0, ":"); n = split(substr($0, 1, i - 1), at, "/") - 1
+        m = split(substr($0, i + 1), rel, "/")
+        for (k = 1; k <= m; k++) { if (rel[k] == "..") n--; else if (rel[k] != "." && rel[k] != "") at[++n] = rel[k] }
+        p = ""; for (k = 1; k <= n; k++) p = p (k > 1 ? "/" : "") at[k]
+        if (p != "" && index(p "/", tree "/") != 1) print p
+    }' | sort -u
+}
+# A literal cut at ${…}, or a folder, stands for every file it starts.
+{ git grep -oE "['\"\`](\.\./)+[^'\"\`]*" -- 'streamdeck/test/*.js' || true; } \
+    | sed -e "s/:['\"\`]/:/" -e 's/\${.*//' | leaving streamdeck \
+    | awk 'NR == FNR { files[++n] = $0; next } { for (k = 1; k <= n; k++) if (index(files[k], $0) == 1) print files[k] }' \
+        "$WORK_DIR/tracked" - | sort -u > "$WORK_DIR/deck.reads"
+{ git grep -oE '\]\([^):[:space:]]+\.md' -- 'docs/guide/*.md' || true; } \
+    | sed 's/:](/:/' | leaving docs/guide > "$WORK_DIR/guide.reads"
+for job in deck guide; do
+    filter_regexes "$CI" "$job" > "$WORK_DIR/$job.re"
+    [ "$(wc -l < "$WORK_DIR/$job.re" | tr -d ' ')" = 1 ] || note_fail "the $job filter in ci.yml is not one glob"
+    [ -s "$WORK_DIR/$job.reads" ] || note_fail "found nothing the $job job's tests read outside their tree (scanner broke?)"
+    missing="$(uncovered "$WORK_DIR/$job.re" < "$WORK_DIR/$job.reads")"
+    if [ -z "$missing" ]; then
+        echo "ok: $(wc -l < "$WORK_DIR/$job.reads" | tr -d ' ') paths the $job job's tests read outside their tree are in its filter"
+    else
+        note_fail "the $job job's tests read paths its filter misses — add them to its one glob in ci.yml:"
+        printf '  %s\n' $missing
+    fi
+done
+# The scan reads '../a/b' literals: a path joined from '..' would escape it.
+if hits="$(git grep -nE "['\"\`]\.\.['\"\`]|process\.cwd" -- 'streamdeck/test/*.js')"; then
+    note_fail "a Stream Deck test builds a path the scan cannot read — write it as one '../…' literal:"
+    printf '  %s\n' "$hits"
+fi
+
 # The checks above can fail: drop one glob each and they must notice.
 mutant() { # mutant <glob-to-drop> <filter> <reads-file> <label>
     grep -vF -e "- '$1'" "$CI" > "$WORK_DIR/mutant.yml"
@@ -238,12 +305,31 @@ mutant 'docs/mdm/site.json' swift "$WORK_DIR/swift.reads" "Swift reads the MDM s
 mutant 'WatchtowerKit/Tests/Fixtures/**' go_input "$WORK_DIR/go.reads" "Go reads the Kit fixtures"
 mutant 'docs/inventory/**' go_input "$WORK_DIR/go.reads" "the inventory guard reads docs/inventory"
 mutant 'THIRD_PARTY_NOTICES.md' go_input "$WORK_DIR/notes.reads" "the notices test reads the licence notices"
-# The mobile filter is one glob: drop a path inside it.
-for path in 'internal/chatengine/testdata/\*\*' 'internal/hub/slices/sources/testdata/\*\*'; do
-    sed "s#$path,##" "$CI" > "$WORK_DIR/mutant.yml"
-    filter_regexes "$WORK_DIR/mutant.yml" mobile > "$WORK_DIR/mutant.re"
-    if [ -n "$(uncovered "$WORK_DIR/mutant.re" < "$WORK_DIR/mobile.reads")" ]; then echo "ok: dropping '$path' from mobile is caught"; else note_fail "dropping '$path' from mobile went unnoticed"; fi
-done
+mutant 'internal/tower/{api,gen}/testdata/**' swift "$WORK_DIR/swift.reads" "the interface tests read the generator's golden"
+# These filters are one glob each: drop a path inside it.
+inner_mutant() { # inner_mutant <path-to-drop> <filter>
+    awk -v drop="$1," -v key="            $2:" '
+        /^            [a-z_]+:$/ { on = ($0 == key) }
+        on && (i = index($0, drop)) { $0 = substr($0, 1, i - 1) substr($0, i + length(drop)) }
+        { print }' "$CI" > "$WORK_DIR/mutant.yml"
+    filter_regexes "$WORK_DIR/mutant.yml" "$2" > "$WORK_DIR/mutant.re"
+    if [ -s "$WORK_DIR/mutant.re" ] && [ -n "$(uncovered "$WORK_DIR/mutant.re" < "$WORK_DIR/$2.reads")" ]; then
+        echo "ok: dropping '$1' from $2 is caught"
+    else
+        note_fail "dropping '$1' from $2 went unnoticed"
+    fi
+}
+inner_mutant 'internal/chatengine/testdata/**' mobile
+inner_mutant 'internal/hub/slices/sources/testdata/**' mobile
+inner_mutant 'internal/tower/api/testdata/MacLoadState.json' deck
+inner_mutant 'internal/db/schema.sql' deck
+inner_mutant 'WatchtowerKit/Tests/Fixtures/permissions/allow_block_cases.json' deck
+inner_mutant 'docs/features/**' guide
+# The guide's last one, followed by the brace.
+sed 's#,docs/mcp-server\.md}#}#' "$CI" > "$WORK_DIR/mutant.yml"
+filter_regexes "$WORK_DIR/mutant.yml" guide > "$WORK_DIR/mutant.re"
+[ "$(uncovered "$WORK_DIR/mutant.re" < "$WORK_DIR/guide.reads")" = docs/mcp-server.md ] \
+    && echo "ok: dropping 'docs/mcp-server.md' from guide is caught" || note_fail "dropping 'docs/mcp-server.md' from guide went unnoticed"
 
 # The database-encryption goldens the Swift decode tests read (Stage 2's
 # recovery answers; Stage 3's db encrypt, plaintext-copies and start-fresh

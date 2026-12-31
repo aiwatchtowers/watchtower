@@ -15,6 +15,9 @@
 #     the default branch (no `base` input) and fetch its history themselves
 #   - what a push compares is the run's commit, not the branch's tip: a re-run
 #     of an older commit must not take a later one's answer
+#     (every paths-filter step of the workflow, codeindex-changes' too)
+#   - codeindex-changes, the one filter outside the gate, is fail-open too: on
+#     a push a failed filter runs the full grammars
 #   - the jobs ask `== 'true'` of these outputs, and each output has a job
 # What the filters answer for a given diff is dorny/paths-filter's work, not
 # checked here; test-ci-path-filters.sh checks their globs.
@@ -55,6 +58,7 @@ holds() {
     e=${e//steps.filter.outputs.mobile/"'$FILTER'"}
     e=${e//steps.filter.outputs.guide/"'$FILTER'"}
     e=${e//steps.filter.outputs.deck/"'$FILTER'"}
+    e=${e//steps.filter.outputs.codeindex/"'$FILTER'"}
     e=${e//steps.scope.outputs.go_input/"'$SCOPE'"}
     e=${e//steps.scope.outputs.swift/"'$SCOPE'"}
     local rest
@@ -125,18 +129,57 @@ for id in filter scope; do
     expect "$id step may fail on a push" yes "$(field continue-on-error <<< "$body")"
     EVENT=pull_request REF=$MERGE
     expect "$id step may fail on a pull request" no "$(field continue-on-error <<< "$body")"
-    if grep -qE '^ +base:' <<< "$body"; then
-        note_fail "$id step sets base: a push must be compared with main's merge base"
-    else
-        echo "ok: $id step compares with the default branch"
-    fi
-    # '' on a pull request: paths-filter takes it as no input.
-    ref="$(field ref <<< "$body")"
-    if [ "$ref" = "github.event_name == 'push' && github.sha || ''" ]; then
-        echo "ok: $id step compares the pushed commit"
-    else
-        note_fail "$id step has ref '$ref', want \${{ github.event_name == 'push' && github.sha || '' }}: without it a push is compared by the branch's tip"
-    fi
+done
+
+# Every paths-filter step of the workflow, the gate's and any other: the same
+# ref line and no base. On main the ref is empty: codeindex-changes filters a
+# push there, and only a head named like the default branch is compared with
+# the commit before the push; a commit id would be compared with main itself.
+# On a pull request '' is no input.
+WANT_REF="github.event_name == 'push' && github.ref != 'refs/heads/main' && github.sha || ''"
+# refs <workflow-file>: prints what is wrong, nothing when all is right.
+refs() {
+    awk -v want="          ref: \${{ $WANT_REF }}" '
+        function done_step() {
+            if (!uses) return
+            n++
+            if (ref != want) print "step " n ": ref is not the pinned line: " (ref == "" ? "none" : ref)
+            if (base) print "step " n ": sets base, a push must be compared with the default branch"
+        }
+        /^ *#/ { next }
+        /^      - / || /^( |  |   |    )?[a-z]/ { done_step(); uses = 0; ref = ""; base = 0 }
+        /uses: dorny\/paths-filter@/ { uses = 1 }
+        /^          ref:/ { ref = $0 }
+        /^          base:/ { base = 1 }
+        END { done_step(); if (n < 3) print "found " n + 0 " paths-filter steps, want the 3 known ones at least" }' "$1"
+}
+wrong="$(refs "$CI")"
+if [ -z "$wrong" ]; then
+    echo "ok: every paths-filter step compares the pushed commit with the default branch"
+else
+    note_fail "a paths-filter step does not have \`ref: \${{ $WANT_REF }}\` (without it a push is compared by the branch's tip) or sets base:"
+    printf '  %s\n' "$wrong"
+fi
+for on in "yes push $BRANCH" "no push $MAIN" "no pull_request $MERGE"; do
+    read -r want EVENT REF <<< "$on"
+    expect "the ref is the commit on $EVENT $REF" "$want" "${WANT_REF% && github.sha || \'\'}"
+done
+
+# codeindex-changes: its filter runs on main too, and a skipped or failed one
+# means the full grammars. On a pull request a failure is the job's, as in the
+# gate.
+JOB="$(awk '/^  codeindex-changes:$/ { f = 1; next } f && /^  [a-z]/ { f = 0 } f && !/^ *#/' "$CI")"
+filter="$(awk '/^      - / { on = ($0 == "      - id: filter") } on' <<< "$JOB")"
+answer="$(field codeindex <<< "$JOB")"
+for on in "no push $BRANCH false" "yes push $BRANCH true" "yes push $BRANCH" "no push $MAIN false" "yes push $MAIN" \
+    "no pull_request $MERGE false" "yes pull_request $MERGE true" "yes workflow_dispatch $BRANCH"; do
+    read -r want EVENT REF FILTER <<< "$on"
+    expect "full grammars on $EVENT $REF, filter says '$FILTER'" "$want" "$answer"
+done
+for on in "yes push $BRANCH" "yes push $MAIN" "no pull_request $MERGE"; do
+    read -r want EVENT REF <<< "$on"
+    expect "codeindex-changes' filter may fail on $EVENT $REF" "$want" "$(field continue-on-error <<< "$filter")"
+    expect "codeindex-changes' filter runs on $EVENT $REF" yes "$(field if <<< "$filter")"
 done
 
 # A shallow checkout (no fetch-depth: one commit), then the dedupe, then the
@@ -185,6 +228,21 @@ consumer_copy() { # consumer_copy <label> <sed script> <want: consumers' output,
     got="$(consumers "$WORK_DIR/copy.yml" | sort -u)"
     if [ "$got" = "$3" ]; then echo "ok: $1"; else note_fail "$1: consumers said '$got', want '$3'"; fi
 }
+refs_copy() { # refs_copy <label> <awk script> <want: refs' output>
+    local got
+    awk "$2" "$CI" > "$WORK_DIR/copy.yml"
+    got="$(refs "$WORK_DIR/copy.yml")"
+    if [ "$got" = "$3" ]; then echo "ok: $1"; else note_fail "$1: refs said '$got', want '$3'"; fi
+}
+for n in 1 2 3; do
+    refs_copy "paths-filter step $n without a ref is caught" "/^          ref:/ && ++n == $n { next } { print }" \
+        "step $n: ref is not the pinned line: none"
+done
+refs_copy "a new paths-filter step without a ref is caught" \
+    '{ print } END { print "  new:\n    steps:\n      - uses: dorny/paths-filter@v3\n        with:\n          filters: x" }' \
+    "step 4: ref is not the pinned line: none"
+refs_copy "a base is caught" "{ print } /^          ref:/ && ++n == 3 { print \"          base: main\" }" \
+    "step 3: sets base, a push must be compared with the default branch"
 RUNS="needs.gate.outputs.run == 'true'"
 consumer_copy "an unchanged copy is right" "" ""
 consumer_copy "a job that never runs is caught" "s/outputs\.mobile == 'true'/outputs.mobile != 'false' \&\& false/" \
