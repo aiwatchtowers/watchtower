@@ -38,7 +38,7 @@ enum InboxNotSetUpShotFixtures {
     static func app(notes: Bool = false) async throws -> AppState {
         let install = try await ModuleInstall.ready(
             // Either switch of Digests would bring a removed one back.
-            off: ["briefing", "day-plan", "ideas"].union(notes ? ["slack-digests", "stream-digests"] : ["tracks"]),
+            off: Set(["briefing", "day-plan", "ideas"] + (notes ? ["slack-digests", "stream-digests"] : ["tracks"])),
             removed: notes ? [.digests] : [], connected: .init(slack: true, mail: true))
         installs.append(install)
         if notes {
