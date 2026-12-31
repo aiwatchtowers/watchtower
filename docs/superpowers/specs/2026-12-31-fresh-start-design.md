@@ -47,7 +47,7 @@ EARLIER                                            EARLIER
 ```
 
 - A group like today's "Stopped": last, closed, opened with a click; it closes again when the card is left. No group when it would be empty.
-- **Old** means nothing new since `T`: for a track found by Watchtower, its last update; for a custom watch, its creation and its newest event (its `updated_at` moves on every scan, news or not); for an idea or decision, its last update. In the second of `T` or later is new.
+- **Old** means nothing new since `T`: for a track found by Watchtower, its last update; for a custom watch, its creation, its newest event and its newest related digest (content folded into a watch writes no event; its `updated_at` moves on every scan, news or not); for an idea or decision, its last update. In the second of `T` or later is new.
 - An old row has no unread mark, and the card's "N unread" and "N to judge", the Inbox badge and Home leave it out. Opening it, judging it, and a track's buttons work as before. Judging an idea is a change, so it leaves the group.
 - A stopped track stays in "Stopped", old or not.
 - A card with only old rows stays in the list, among the earlier ones, with no count.
