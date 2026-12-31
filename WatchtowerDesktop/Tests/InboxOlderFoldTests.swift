@@ -73,7 +73,7 @@ final class InboxOlderFoldTests: XCTestCase {
         InboxLegacyListPane(
             vm: vm,
             proposalCard: { MacAgentActionCard(action: $0, inFlight: false, onApprove: {}, onReject: {}, onRetry: {}) },
-            onCardAction: { _ in }, now: Self.now, emptyList: { EmptyView() })
+            onCardAction: { _ in }, now: Self.now, emptyList: EmptyView.init)
     }
 
     private func titles(_ vm: ActionStripViewModel) -> [String] { vm.sections.map(\.title) }
@@ -168,8 +168,8 @@ final class InboxOlderFoldTests: XCTestCase {
         let vm = try await afterClearing()
         vm.openLegacy(.tracks)
         vm.showsOlder = true
-        let row = try XCTUnwrap(try pane(vm).inspect().findAll(InboxListRow.self).map { try $0.actualView() }
-            .first { $0.item.id == .track(watch) })
+        let rows = try pane(vm).inspect().findAll(InboxListRow.self).map { try $0.actualView() }
+        let row = try XCTUnwrap(rows.first { $0.item.id == .track(watch) })
         XCTAssertNoThrow(try row.inspect().find(text: "Track · Nov 2"))
     }
 
