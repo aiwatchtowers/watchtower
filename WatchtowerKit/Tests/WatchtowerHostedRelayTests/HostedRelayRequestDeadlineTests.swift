@@ -199,12 +199,62 @@ final class HostedRelayRequestDeadlineTests: XCTestCase {
         let result = await finish(read)
         XCTAssertNotNil(result?.value)
 
-        socket.releaseHeldAnswers()
+        await answerHeld(socket)
 
         let settled = await bounded { connection.pendingRequests == 0 }
         XCTAssertTrue(settled)
         await harness.clock.waitForSleeps(Self.timeout, count: 1)
         XCTAssertNil(socket.closedWith)
+    }
+
+    /// The socket answers `UNAVAILABLE` after HTTPS answered the read: nobody waits, so it is not asked again.
+    func testALateUnavailableAfterTheHTTPSAnswerIsNotRetried() async throws {
+        let harness = try RelayClientHarness()
+        let socket = ScriptedRelaySocket(requests: ["getDownload": .held])
+        let (read, overHTTPS, connection) = try await waitingRead(harness, socket, over: [.ok(Self.download)])
+        overHTTPS.fire()
+        let result = await finish(read)
+        XCTAssertNotNil(result?.value)
+
+        await answerHeld(socket, as: .unavailable)
+
+        let settled = await bounded { connection.pendingRequests == 0 }
+        XCTAssertTrue(settled)
+        let retrying = await bounded { harness.clock.sleeps(of: Self.firstRetry) > 0 }
+        XCTAssertFalse(retrying)
+        XCTAssertEqual(downloadsAsked(socket), 1)
+    }
+
+    /// HTTPS answers the read while its socket request waits to retry an `UNAVAILABLE`: the retry is not sent.
+    func testAnHTTPSAnswerDuringTheRetryDelayEndsTheRetries() async throws {
+        let harness = try RelayClientHarness()
+        let socket = ScriptedRelaySocket(requests: ["getDownload": .held])
+        let (read, overHTTPS, _) = try await waitingRead(harness, socket, over: [.ok(Self.download)])
+        await answerHeld(socket, as: .unavailable)
+        await harness.clock.waitForSleeps(Self.firstRetry, count: 1)
+        overHTTPS.fire()
+        let result = await finish(read)
+        XCTAssertNotNil(result?.value)
+
+        harness.clock.manual.advance(by: Self.firstRetry)
+
+        let asked = await bounded { downloadsAsked(socket) > 1 }
+        XCTAssertFalse(asked)
+    }
+
+    /// A read nobody answered over HTTPS still retries its socket's `UNAVAILABLE`.
+    func testAnUnavailableReadStillWaitedForIsRetriedOnTheSocket() async throws {
+        let harness = try RelayClientHarness()
+        let socket = ScriptedRelaySocket(requests: ["getDownload": .held])
+        let (read, _, _) = try await waitingRead(harness, socket, over: [])
+        defer { read.cancel() }
+        await answerHeld(socket, as: .unavailable)
+        await harness.clock.waitForSleeps(Self.firstRetry, count: 1)
+
+        harness.clock.manual.advance(by: Self.firstRetry)
+
+        let asked = await bounded { downloadsAsked(socket) == 2 }
+        XCTAssertTrue(asked)
     }
 
     /// A read cancelled by its caller cancels its socket request: that says nothing about the socket.
@@ -250,7 +300,7 @@ final class HostedRelayRequestDeadlineTests: XCTestCase {
         // The watcher of `finishes` runs long enough for the failure to reach the read.
         let failedEarly = await finishes(read)
         XCTAssertFalse(failedEarly)
-        socket.releaseHeldAnswers()
+        await answerHeld(socket)
 
         // The scripted socket answers any op with `Ok`, no `Download`: the error says that the answer was the socket's.
         let result = await finish(read)
@@ -258,6 +308,19 @@ final class HostedRelayRequestDeadlineTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private static let firstRetry = HostedRelayClient.unavailableFirstDelay
+
+    /// Releases the one answer `socket` withholds, once it holds it: the frame counts as sent a moment earlier.
+    private func answerHeld(_ socket: ScriptedRelaySocket, as code: Relay_V1_ErrorCode? = nil) async {
+        await spin { socket.heldAnswers == 1 }
+        socket.releaseHeldAnswers(as: code)
+    }
+
+    /// The `getDownload` frames written to `socket`.
+    private func downloadsAsked(_ socket: ScriptedRelaySocket) -> Int {
+        socket.sent.filter { if case .getDownload = $0.request.op { return true } else { return false } }.count
+    }
 
     private static var download: Relay_V1_Response {
         var response = Relay_V1_Response()
@@ -276,9 +339,7 @@ final class HostedRelayRequestDeadlineTests: XCTestCase {
         let connection = try XCTUnwrap(live)
         let overHTTPS = Latch()
         let read = Task { try await session.getDownload(Relay_V1_GetDownload(), overHTTPS: overHTTPS) }
-        await spin {
-            socket.sent.contains { if case .getDownload = $0.request.op { return true } else { return false } }
-        }
+        await spin { self.downloadsAsked(socket) == 1 }
         return (read, overHTTPS, connection)
     }
 

@@ -22,12 +22,13 @@ extension HostedRelaySession {
         try await send(op, abandoned: nil)
     }
 
-    /// `send`; once `abandoned` fires, nobody waits for the op any more and the HTTPS fallbacks are skipped.
+    /// `send`; once `abandoned` fires, nobody waits for the op any more: no HTTPS fallback
+    /// and no retry on the socket.
     private func send(_ op: Relay_V1_Request.OneOf_Op, abandoned: Latch?) async throws -> Relay_V1_Response {
         guard let connection, Self.rides(op) else { return try await client.perform(op) }
         let name = HostedRelayClient.name(op)
         do {
-            return try await connection.request(op)
+            return try await connection.request(op, abandoned: abandoned)
         } catch where abandoned?.fired == true {
             throw error
         } catch HostedRelayConnection.SocketLoss.notSent {
@@ -53,7 +54,7 @@ extension HostedRelaySession {
     ///
     /// The socket's request outlives a read that HTTPS ended: its deadline still retires a socket that stays silent
     /// (`HostedRelayConnection.requestTimeout`), which would otherwise hold the ops after this one. Its late answer is
-    /// dropped. A cancelled read cancels it.
+    /// dropped, an `UNAVAILABLE` not retried. A cancelled read cancels it.
     private func read(_ op: Relay_V1_Request.OneOf_Op, overHTTPS: Latch) async throws -> Relay_V1_Response {
         if overHTTPS.fired { return try await client.perform(op) }
         // Without a socket `send` is on HTTPS already.

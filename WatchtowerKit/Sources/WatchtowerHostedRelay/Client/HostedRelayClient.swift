@@ -358,10 +358,12 @@ public actor HostedRelayClient {
     }
 
     /// Runs `attempt` again while it fails with `UNAVAILABLE`: 0.5 s doubling
-    /// to 8 s, at most 30 s in total, then the error. Shared by HTTPS and the socket.
+    /// to 8 s, at most 30 s in total, then the error. Shared by HTTPS and the socket. Once `abandoned` fires,
+    /// nobody waits for the op: no attempt follows the one under way, which ends with the relay's error.
     static func retryingUnavailable(
         _ op: Relay_V1_Request.OneOf_Op,
         clock: any RelayClock,
+        abandoned: Latch? = nil,
         _ attempt: () async throws -> Relay_V1_Response
     ) async throws -> Relay_V1_Response {
         let start = clock.now()
@@ -370,10 +372,12 @@ public actor HostedRelayClient {
             do {
                 return try await attempt()
             } catch HostedRelayError.server(code: .unavailable, let retryAfter) {
+                let refusal = HostedRelayError.server(code: .unavailable, retryAfter: retryAfter)
                 let left = unavailableBudget - duration(clock.now().timeIntervalSince(start))
-                guard left > .zero else { throw HostedRelayError.server(code: .unavailable, retryAfter: retryAfter) }
+                guard left > .zero, abandoned?.fired != true else { throw refusal }
                 logger.info("relay \(name(op), privacy: .public): unavailable, retrying")
                 try await clock.sleep(for: min(delay, left))
+                guard abandoned?.fired != true else { throw refusal }
                 delay = min(delay * 2, unavailableMaxDelay)
             }
         }

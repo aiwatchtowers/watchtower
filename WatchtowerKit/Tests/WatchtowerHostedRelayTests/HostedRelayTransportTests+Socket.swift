@@ -10,7 +10,10 @@ import XCTest
 /// falls back to HTTPS only for an op that is safe to run twice (fake only: it cuts the socket mid-op).
 extension HostedRelayTransportTests {
     /// The phone with an `InterceptingRelayHTTP`, its transport started and its socket live.
-    private func liveTransport() async throws -> (HostedRelayTransport, TransportStore, InterceptingRelayHTTP, mac: HostedRelayClient) {
+    /// `pastTheConnectsReads`: for a test that counts reads, which a late connect event would add to.
+    private func liveTransport(
+        pastTheConnectsReads: Bool = false
+    ) async throws -> (HostedRelayTransport, TransportStore, InterceptingRelayHTTP, mac: HostedRelayClient) {
         let box = OSAllocatedUnfairLock<InterceptingRelayHTTP?>(initialState: nil)
         let (mac, phone) = try await hub { base in
             let http = InterceptingRelayHTTP(base)
@@ -20,8 +23,12 @@ extension HostedRelayTransportTests {
         let http = try XCTUnwrap(box.withLock { $0 })
         let store = try TransportStore.inMemory()
         let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
-        await transport.start()
-        await waitUntilLive(await transport.session)
+        if pastTheConnectsReads {
+            await startPastTheConnectsReads(transport)
+        } else {
+            await transport.start()
+            await waitUntilLive(await transport.session)
+        }
         return (transport, store, http, mac)
     }
 
@@ -132,7 +139,7 @@ extension HostedRelayTransportTests {
         defer { second.cancel() }
         await settle("the shared pull stored the page") { (try? self.names(store, .data)) == ["d1"] }
         guard try names(store, .data) == ["d1"] else { return }
-        try await second.value
+        try await finished(second, "the pull over HTTPS")
         XCTAssertEqual(connection.liveGeneration, silent, "the pull ended before the socket's deadline")
 
         try XCTUnwrap(manualClock).advance(by: HostedRelayConnection.requestTimeout)
@@ -142,15 +149,30 @@ extension HostedRelayTransportTests {
 
     /// HTTPS is for the pull it was asked for: the next one reads over the open socket again.
     func testThePullAfterOneOverHTTPSReadsOverTheSocket() async throws {
-        let (transport, _, http, _) = try await liveTransport()
-        try await transport.pull(only: [.data])
+        let (transport, _, http, _) = try await liveTransport(pastTheConnectsReads: true)
         let before = count("changes", http)
-        try await transport.pull(only: [.data], overHTTPS: true)
+        try await finished(Task { try await transport.pull(only: [.data], overHTTPS: true) }, "the pull over HTTPS")
         XCTAssertEqual(count("changes", http), before + 1)
 
-        try await transport.pull(only: [.data])
+        try await finished(Task { try await transport.pull(only: [.data]) }, "the pull after it")
 
         XCTAssertEqual(count("changes", http), before + 1)
+    }
+
+    /// `pull`'s result, awaited only once `settle` saw it end: a pull that never ends fails the test, not hangs it.
+    private func finished(
+        _ pull: Task<Void, any Error>, _ what: String, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let ended = OSAllocatedUnfairLock(initialState: false)
+        Task {
+            _ = await pull.result
+            ended.withLock { $0 = true }
+        }
+        guard await settle("\(what) ended", file: file, line: line, { ended.withLock { $0 } }) else {
+            pull.cancel()
+            throw ScenarioFailure.unexpected("\(what) did not end")
+        }
+        try await pull.value
     }
 
     private func count(_ op: String, _ http: InterceptingRelayHTTP) -> Int {

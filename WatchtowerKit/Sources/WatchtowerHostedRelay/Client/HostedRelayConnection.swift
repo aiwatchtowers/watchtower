@@ -222,10 +222,10 @@ public final class HostedRelayConnection: Sendable {
         case lost
     }
 
-    /// `send`, its lost answers as `SocketLoss`.
-    func request(_ op: Relay_V1_Request.OneOf_Op) async throws -> Relay_V1_Response {
+    /// `send`, its lost answers as `SocketLoss`; not retried on `UNAVAILABLE` once `abandoned` fired.
+    func request(_ op: Relay_V1_Request.OneOf_Op, abandoned: Latch? = nil) async throws -> Relay_V1_Response {
         do {
-            return try await HostedRelayClient.retryingUnavailable(op, clock: clock) {
+            return try await HostedRelayClient.retryingUnavailable(op, clock: clock, abandoned: abandoned) {
                 guard let live = state.withLock({ $0.live }) else {
                     Self.logger.debug("relay socket: \(HostedRelayClient.name(op), privacy: .public) not sent, no live socket")
                     throw SocketLoss.notSent
