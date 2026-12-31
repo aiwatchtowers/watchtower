@@ -1145,3 +1145,152 @@ func feedEnv(claudeHome, codexHome string) harness.Env {
 		harness.ID(agentkind.Codex):  {Home: func() string { return codexHome }},
 	}}
 }
+
+// Item.ReadAt is the start of the read behind the payload beside it: taken
+// with the payload copy, unmoved by a read in flight or a failed one.
+func TestSessionChatItemsCarryReadAt(t *testing.T) {
+	ctx := context.Background()
+	r := newChatRig(t)
+	var fail error
+	var block, started chan struct{}
+	text := "one"
+	s := r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		if block != nil {
+			close(started)
+			<-block
+		}
+		return []sessionfeed.Entry{feedEntry(1, text)}, fail
+	}, ChatTiming{})
+	// check compares each item's ReadAt and, so the pairing is pinned, its text.
+	check := func(when string, at map[string]time.Time, texts map[string]string) {
+		t.Helper()
+		items, err := s.Items(ctx)
+		if err != nil || len(items) != len(at) {
+			t.Fatalf("%s: %d items, %v", when, len(items), err)
+		}
+		for _, it := range items {
+			got := chatEntries(t, decode(t, it.Payload))[0]["text"]
+			if it.Keep || !it.ReadAt.Equal(at[it.ID]) || got != texts[it.ID] {
+				t.Fatalf("%s: item %s keep=%v read at %v text %v; want %v %q",
+					when, it.ID, it.Keep, it.ReadAt, got, at[it.ID], texts[it.ID])
+			}
+		}
+	}
+
+	r.watch(7, "", "")
+	t1 := r.clock.Now()
+	s.RunDue(ctx)
+	r.clock.advance(time.Second)
+	text = "two"
+	r.watch(8, "", "")
+	t2 := r.clock.Now()
+	s.RunDue(ctx)
+	check("two records", map[string]time.Time{"7": t1, "8": t2}, map[string]string{"7": "one", "8": "two"})
+
+	// A second read of session 7 in flight: still the first payload and start.
+	r.live[7] = r.clock.Now()
+	r.clock.advance(StandardChatTiming.Every)
+	t3 := r.clock.Now()
+	text = "three"
+	block, started = make(chan struct{}), make(chan struct{})
+	done := make(chan struct{})
+	release := sync.OnceFunc(func() { close(block) })
+	t.Cleanup(func() { release(); <-done })
+	go func() {
+		defer close(done)
+		s.RunDue(ctx)
+	}()
+	<-started
+	check("read in flight", map[string]time.Time{"7": t1, "8": t2}, map[string]string{"7": "one", "8": "two"})
+	r.clock.advance(time.Second)
+	release()
+	<-done
+	check("after it", map[string]time.Time{"7": t3, "8": t2}, map[string]string{"7": "three", "8": "two"})
+
+	// An unchanged re-read is the read behind the payload now; a failed one
+	// is not.
+	block = nil
+	r.clock.advance(StandardChatTiming.Every)
+	t4 := r.clock.Now()
+	s.RunDue(ctx)
+	check("unchanged re-read", map[string]time.Time{"7": t4, "8": t2}, map[string]string{"7": "three", "8": "two"})
+	fail = errors.New("boom")
+	r.clock.advance(StandardChatTiming.Every)
+	s.RunDue(ctx)
+	if r.callCount() != 5 {
+		t.Fatalf("%d reads, want 5", r.callCount())
+	}
+	check("failed read", map[string]time.Time{"7": t4, "8": t2}, map[string]string{"7": "three", "8": "two"})
+}
+
+type chatReadCall struct {
+	id      string
+	readAt  time.Time
+	changed bool
+}
+
+func TestSessionChatOnRead(t *testing.T) {
+	ctx := context.Background()
+	r := newChatRig(t)
+	r.live[7] = r.clock.Now()
+	n := 100
+	var fail error
+	s := r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		return longFeed(n), fail
+	}, ChatTiming{})
+	var calls []chatReadCall
+	s.o.OnRead = func(id string, readAt time.Time, changed bool) {
+		calls = append(calls, chatReadCall{id, readAt, changed})
+		if !s.mu.TryLock() {
+			t.Error("OnRead was called under the source's mutex")
+			return
+		}
+		s.mu.Unlock()
+		if _, err := s.Items(ctx); err != nil {
+			t.Error(err)
+		}
+	}
+	want := func(when string, w ...chatReadCall) {
+		t.Helper()
+		if !slices.EqualFunc(calls, w, func(a, b chatReadCall) bool {
+			return a.id == b.id && a.changed == b.changed && a.readAt.Equal(b.readAt)
+		}) {
+			t.Fatalf("%s: calls %v, want %v", when, calls, w)
+		}
+		calls = nil
+	}
+
+	r.watch(7, "agent", "toolu_1")
+	coldAt := r.clock.Now()
+	s.RunDue(ctx)
+	want("after the tail")
+	r.clock.advance(StandardChatTiming.Wake)
+	s.RunDue(ctx)
+	want("after the full payload", chatReadCall{"7-agent", coldAt, true})
+	if r.callCount() != 1 {
+		t.Fatalf("%d reads, want 1", r.callCount())
+	}
+	items, err := s.Items(ctx)
+	if err != nil || len(items) != 1 || !items[0].ReadAt.Equal(coldAt) {
+		t.Fatalf("the full payload of a cold open: %d items, %v; want the cold read's start", len(items), err)
+	}
+
+	r.clock.advance(StandardChatTiming.Every)
+	at := r.clock.Now()
+	s.RunDue(ctx)
+	want("unchanged read", chatReadCall{"7-agent", at, false})
+
+	n = 101
+	r.clock.advance(StandardChatTiming.Every)
+	at = r.clock.Now()
+	s.RunDue(ctx)
+	want("changed read", chatReadCall{"7-agent", at, true})
+
+	fail = errors.New("boom")
+	r.clock.advance(StandardChatTiming.Every)
+	s.RunDue(ctx)
+	if r.callCount() != 4 {
+		t.Fatalf("%d reads, want 4", r.callCount())
+	}
+	want("failed read")
+}
