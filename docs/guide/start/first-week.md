@@ -31,7 +31,7 @@ Details: [Home](../features/home.md). A tab that stays empty is explained on [A 
 
 By now the sync has had time to write something for you.
 
-- **Try:** open **Inbox**. The first briefing on a new install skips the 08:00 hour, so it may already be there from Day 1.
+- **Try:** open **Inbox**. The first time it asks "What matters to you at work?": answer, or press **Just show what waits for me**. The first briefing on a new install skips the 08:00 hour, so it may already be there from Day 1.
 - **See:** the **Morning brief** row under **Today**, and its card: at most three things that are yours, each with one button. **What else happened** opens today's plan and the full read with **Needs you**, **Your day** and **What happened**.
 - **Needs:** **Morning brief** on (Automations → **Built in**), and Slack, Google, Jira, Linear or an email account connected so Watchtower knows who you are.
 
