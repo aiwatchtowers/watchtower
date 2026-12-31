@@ -2,7 +2,8 @@
 ;; denied but what is allowed below. If the tool cannot reach the database key
 ;; under it, the profile is not widened: the rehearsal stops.
 ;;
-;; Parameters (-D), each a resolved absolute path (realpath):
+;; Parameters (-D), each a resolved absolute path, given by run.sh. The tool
+;; refuses to run outside a sandbox; Apple's base lets it ask.
 ;;   TOOL        the binary
 ;;   BUNDLE      the folder that holds it (the .app)
 ;;   FOLDER      the working copy, the one place that is written

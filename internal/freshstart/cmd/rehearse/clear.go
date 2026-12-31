@@ -65,7 +65,7 @@ func (r *rehearsal) clear(ctx context.Context) error {
 			r.printf("the clearing: %d ms", clearedAt.Sub(start).Milliseconds())
 			r.printf("after it (the note of today's brief and the re-match): %d ms", end.Sub(clearedAt).Milliseconds())
 		}
-		return errors.Join(logErr, r.printLocks(start), r.checkCleared(ctx, d, before, !clearedAt.IsZero()))
+		return errors.Join(logErr, r.printLocks(start, !clearedAt.IsZero()), r.checkCleared(ctx, d, before, !clearedAt.IsZero()))
 	})
 }
 
@@ -170,9 +170,15 @@ func (r *rehearsal) printDaemonLog(l *daemonLog) error {
 	return nil
 }
 
-// printLocks prints every write transaction this process has recorded since
-// start, and the longest.
-func (r *rehearsal) printLocks(start time.Time) error {
+// clearingSite begins the call site of the clearing's transaction
+// (freshstart.run), as lockmetrics writes it.
+const clearingSite = "internal/freshstart."
+
+// printLocks prints every write this process has recorded since start, then
+// the clearing's own transaction, which is the number for the plan's limit,
+// apart from the longest other one, the re-match's. A run that cleared and
+// has no such transaction has no result.
+func (r *rehearsal) printLocks(start time.Time, cleared bool) error {
 	var events []lockmetrics.Event
 	// A full file is renamed to .1 in the middle of a run.
 	for _, name := range []string{lockmetrics.FileName + ".1", lockmetrics.FileName} {
@@ -182,17 +188,28 @@ func (r *rehearsal) printLocks(start time.Time) error {
 		}
 		events = append(events, found...)
 	}
-	var longest *lockmetrics.Event
+	var own, other *lockmetrics.Event
 	for i, e := range events {
 		r.printf("lock: %s in %s, hold_ms %d, wait_ms %d", e.Kind, e.Site, e.HoldMS, e.WaitMS)
-		if e.Kind == lockmetrics.KindTx && (longest == nil || e.HoldMS > longest.HoldMS) {
-			longest = &events[i]
+		if e.Kind != lockmetrics.KindTx {
+			continue
+		}
+		longest := &other
+		if strings.HasPrefix(e.Site, clearingSite) {
+			longest = &own
+		}
+		if *longest == nil || e.HoldMS > (*longest).HoldMS {
+			*longest = &events[i]
 		}
 	}
-	if longest == nil {
-		return said("the lock metrics have no transaction of this run")
+	if other != nil {
+		r.printf("the longest other transaction (the re-match): hold_ms %d, wait_ms %d, in %s", other.HoldMS, other.WaitMS, other.Site)
 	}
-	r.printf("longest hold_ms: %d, its wait_ms: %d, in %s", longest.HoldMS, longest.WaitMS, longest.Site)
+	if own != nil {
+		r.printf("RESULT, the transaction of the clearing: hold_ms %d, wait_ms %d, in %s", own.HoldMS, own.WaitMS, own.Site)
+	} else if cleared {
+		return said("the lock metrics do not have the transaction of the clearing")
+	}
 	return nil
 }
 

@@ -149,20 +149,64 @@ func TestLiveRoot_IsNotFromHOME(t *testing.T) {
 	assert.False(t, strings.HasPrefix(got, os.Getenv("HOME")))
 }
 
+// answer puts the test's answers in place of the kernel's and of the account's
+// live data folder.
+func answer(t *testing.T, sandbox error, live string) {
+	t.Helper()
+	oldSandbox, oldLive := askSandbox, askLive
+	t.Cleanup(func() { askSandbox, askLive = oldSandbox, oldLive })
+	askSandbox = func() error { return sandbox }
+	askLive = func() (string, error) { return live, nil }
+}
+
+// refusedRun runs the tool, expects a refusal and the same files in folder
+// after it, and returns what it said.
+func refusedRun(t *testing.T, folder string, args ...string) string {
+	t.Helper()
+	names := func() (all []string) {
+		entries, err := os.ReadDir(folder)
+		require.NoError(t, err)
+		for _, e := range entries {
+			all = append(all, e.Name())
+		}
+		return all
+	}
+	before := names()
+	var out, errOut bytes.Buffer
+	require.Equal(t, exitRefused, run(args, &out, &errOut), errOut.String())
+	assert.Empty(t, out.String())
+	assert.Equal(t, before, names())
+	return errOut.String()
+}
+
+// No sandbox, no run, and no path is looked at before it is asked.
+func TestRun_RefusesWithoutASandbox(t *testing.T) {
+	answer(t, said("no sandbox here"), t.TempDir())
+	askLive = func() (string, error) { t.Error("a path was looked at"); return "", nil }
+	folder := copyFolder(t, filepath.Join(t.TempDir(), "copy"))
+	assert.Contains(t, refusedRun(t, folder, folder, "probe"), "no sandbox here")
+	assert.Contains(t, refusedRun(t, folder), "no sandbox here")
+}
+
 // Refusal 4, and what else is wrong with a call. Nothing is opened: the folder
 // has the same files after it.
 func TestRun_Refuses(t *testing.T) {
+	live := t.TempDir()
+	answer(t, nil, live)
 	folder := copyFolder(t, filepath.Join(t.TempDir(), "copy"))
 	call := func(args ...string) string {
 		t.Helper()
-		var out, errOut bytes.Buffer
-		require.Equal(t, exitRefused, run(args, &out, &errOut), errOut.String())
-		assert.Empty(t, out.String())
-		entries, err := os.ReadDir(folder)
-		require.NoError(t, err)
-		require.Len(t, entries, 2)
-		return errOut.String()
+		return refusedRun(t, folder, args...)
 	}
+
+	unmarked := copyFolder(t, filepath.Join(t.TempDir(), "copy"))
+	require.NoError(t, os.Remove(filepath.Join(unmarked, markerFile)))
+	inLive := copyFolder(t, filepath.Join(live, "acme"))
+	for step := range steps {
+		assert.Contains(t, refusedRun(t, unmarked, unmarked, step), "there is no "+markerFile)
+		assert.Contains(t, refusedRun(t, inLive, inLive, step), isLive)
+	}
+
 	assert.Contains(t, call(), "usage")
 	assert.Contains(t, call(folder), "usage")
 	assert.Contains(t, call(folder, "sync"), "no such step")

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -21,16 +22,21 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/db/lockmetrics"
 )
 
-// helperEnv turns the test binary into the tool ("tool"), or into a probe of
-// the sandbox ("try", tryForbidden). Each step runs in a process of its own,
+// helperEnv turns the test binary into the tool: "tool" is let run without a
+// sandbox, "tool-in-sandbox" asks the kernel as the real one does. "try" is a
+// probe of the sandbox (tryForbidden). Each step runs in a process of its own,
 // as in the rehearsal: the lock metrics read their threshold once per process.
 const helperEnv = "REHEARSE_TEST_HELPER"
 
 func TestMain(m *testing.M) {
 	switch os.Getenv(helperEnv) {
 	case "tool":
+		askSandbox = func() error { return nil }
+		main()
+	case "tool-in-sandbox":
 		main()
 	case "try":
 		os.Exit(tryForbidden(os.Args[1:]))
@@ -87,6 +93,7 @@ type tool struct {
 	t      *testing.T
 	folder string
 	before []string // what starts the binary: nothing, or sandbox-exec and its arguments
+	helper string   // the value of helperEnv, "tool" when empty
 	all    strings.Builder
 }
 
@@ -98,7 +105,11 @@ func (c *tool) call(args ...string) (string, int) {
 	defer cancel()
 	argv := append(append([]string{}, c.before...), append([]string{exe, c.folder}, args...)...)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // it starts no process of its own
-	cmd.Env = []string{"HOME=" + c.folder, "TMPDIR=" + c.folder, helperEnv + "=tool"}
+	helper := c.helper
+	if helper == "" {
+		helper = "tool"
+	}
+	cmd.Env = []string{"HOME=" + c.folder, "TMPDIR=" + c.folder, helperEnv + "=" + helper}
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if err != nil {
@@ -160,7 +171,7 @@ func allSteps(c *tool) {
 
 	out = c.do("clear")
 	assert.Contains(t, out, "log: "+clearedLine)
-	assert.Regexp(t, `(?m)^longest hold_ms: \d+, its wait_ms: \d+, in internal/`, out)
+	assert.Regexp(t, `(?m)^RESULT, the transaction of the clearing: hold_ms \d+, wait_ms \d+, in internal/freshstart\.`, out)
 	assert.Regexp(t, `(?m)^lock: tx in internal/freshstart\.`, out)
 	assert.Contains(t, out, "the re-match): ")
 	assert.FileExists(t, filepath.Join(c.folder, "last_briefing.txt"))
@@ -185,8 +196,9 @@ func allSteps(c *tool) {
 	assert.Contains(t, out, "facts changed since cleared: 0")
 
 	out = c.do("detect")
-	assert.Contains(t, out, "new items, gmail: 0\n", "the mail was stored before the clearing")
-	assert.Contains(t, out, "new items, slack: 0 (nothing to look at: no account)")
+	assert.Contains(t, out, "gmail: 1 stored rows in the window, 0 new items\n", "the mail was stored before the clearing")
+	assert.Contains(t, out, "slack: nothing to look at (no account)")
+	assert.Contains(t, out, "calendar: nothing to look at (no stored row in the window)")
 	assert.Contains(t, out, "new items: 0,")
 	assert.Empty(t, changedTables(c.do("count", "--diff", "cleared")))
 	c.do("owner-view")
@@ -214,7 +226,7 @@ func TestRehearsal_AllSteps(t *testing.T) {
 	// A mail that comes after the clearing is new: detect does look.
 	c.exec(`INSERT INTO gmail_messages (account_id, id, thread_id, from_email, to_json, subject)
 		VALUES (1, 'm2', 't2', 'bob@example.com', '["planted-value@example.com"]', '` + planted + `')`)
-	assert.Contains(t, c.do("detect"), "new items, gmail: 1\n")
+	assert.Contains(t, c.do("detect"), "gmail: 2 stored rows in the window, 1 new items\n")
 
 	for _, args := range [][]string{{"--save"}, {"--save", "../x"}, {"--save", databaseFile}, {"--other", "x"}, {"--diff", "none"}} {
 		_, code := c.call(append([]string{"count"}, args...)...)
@@ -256,6 +268,98 @@ func TestRehearsal_DetectWithoutAnOwner(t *testing.T) {
 	assert.Contains(t, out, "the pass did not run")
 }
 
+// The real tool, started without the sandbox.
+func TestRehearsal_RefusesOutsideTheSandbox(t *testing.T) {
+	if kernelSandbox() == nil {
+		t.Skip("the tests run in a sandbox themselves")
+	}
+	c := &tool{t: t, folder: copyFolder(t, resolvedTemp(t)), helper: "tool-in-sandbox"}
+	for step := range steps {
+		out, code := c.call(step)
+		assert.Equal(t, exitRefused, code, out)
+		assert.Contains(t, out, "refused: ")
+	}
+}
+
+// --back looks at what was stored before the clearing, and only after it.
+func TestRehearsal_DetectBack(t *testing.T) {
+	c := &tool{t: t, folder: oldCopy(t)}
+	c.do("migrate")
+	out, code := c.call("detect", "--back")
+	assert.Equal(t, exitFailed, code)
+	assert.Contains(t, out, "run clear first")
+	c.do("clear")
+	// Without --back the window begins after the mail was stored.
+	d, err := db.Open(databaseIn(c.folder))
+	require.NoError(t, err)
+	require.NoError(t, d.SetInboxLastProcessedTS(float64(time.Now().Unix())))
+	require.NoError(t, d.Close())
+	assert.Contains(t, c.do("detect"), "gmail: nothing to look at (no stored row in the window)")
+	c.do("count", "--save", "before")
+	out = c.do("detect", "--back", "2")
+	assert.Contains(t, out, "moved back by 2 days")
+	assert.Contains(t, out, "the pass looks back: 48.0 hours")
+	assert.Contains(t, out, "gmail: 1 stored rows in the window, 0 new items\n")
+	assert.Equal(t, []string{"workspace"}, changedTables(c.do("count", "--diff", "before")))
+
+	c.exec(`DELETE FROM gmail_messages`)
+	out, code = c.call("detect", "--back")
+	assert.Equal(t, exitFailed, code)
+	assert.Contains(t, out, "the pass proves nothing")
+	c.requireNothingPlanted()
+}
+
+func TestBackDays(t *testing.T) {
+	for want, args := range map[int][]string{0: nil, defaultBackDays: {"--back"}, 30: {"--back", "30"}} {
+		got, err := backDays(args)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
+	for _, args := range [][]string{{"7"}, {"--back", "0"}, {"--back", "-1"}, {"--back", "366"}, {"--back", "x"}, {"--back", "1", "2"}, {"--save", "x"}} {
+		_, err := backDays(args)
+		assert.Error(t, err, args)
+	}
+}
+
+// The result is the clearing's own transaction, however long another was.
+func TestPrintLocks_TellsTheTransactionsApart(t *testing.T) {
+	start := time.Now()
+	event := func(kind, site string, hold int64) lockmetrics.Event {
+		return lockmetrics.Event{TS: start.Add(time.Second), PID: os.Getpid(), Kind: kind, Site: site, HoldMS: hold}
+	}
+	rematch := event(lockmetrics.KindTx, "internal/db.(*DB).Rematch", 900)
+	other := event(lockmetrics.KindTx, clearingSite+"run.func2", 700)
+	other.PID++ // an earlier run's
+	for _, tc := range []struct {
+		name    string
+		events  []lockmetrics.Event
+		cleared bool
+		fails   bool
+		result  string
+	}{
+		{"both", []lockmetrics.Event{event(lockmetrics.KindTx, clearingSite+"run.func2", 40), rematch}, true, false, "RESULT, the transaction of the clearing: hold_ms 40,"},
+		{"none of the clearing", []lockmetrics.Event{rematch, other}, true, true, ""},
+		{"nothing was cleared", []lockmetrics.Event{rematch}, false, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var lines, out bytes.Buffer
+			for _, e := range tc.events {
+				require.NoError(t, json.NewEncoder(&lines).Encode(e))
+			}
+			r := &rehearsal{folder: t.TempDir(), out: &out}
+			require.NoError(t, os.WriteFile(filepath.Join(r.folder, lockmetrics.FileName), lines.Bytes(), 0o600))
+			err := r.printLocks(start, tc.cleared)
+			assert.Equal(t, tc.fails, err != nil)
+			assert.Contains(t, out.String(), "(the re-match): hold_ms 900,")
+			if tc.result == "" {
+				assert.NotContains(t, out.String(), "RESULT")
+			} else {
+				assert.Contains(t, out.String(), tc.result)
+			}
+		})
+	}
+}
+
 func TestReason_HoldsNoData(t *testing.T) {
 	quotes := errors.New("cannot convert " + planted)
 	for _, err := range []error{
@@ -281,8 +385,8 @@ func TestDaemonLog_HoldsNoData(t *testing.T) {
 	assert.NotContains(t, out.String(), planted)
 }
 
-// sandboxed is the start of a command under rehearse.sb.
-func sandboxed(t *testing.T, folder, live, conf string) []string {
+// underProfile is the start of a command under rehearse.sb.
+func underProfile(t *testing.T, folder, live, conf string) []string {
 	t.Helper()
 	const bin = "/usr/bin/sandbox-exec"
 	if runtime.GOOS != "darwin" {
@@ -314,7 +418,7 @@ func TestSandbox_AllSteps(t *testing.T) {
 	live, err := liveRoot()
 	require.NoError(t, err)
 	folder := oldCopy(t)
-	allSteps(&tool{t: t, folder: folder, before: sandboxed(t, folder, live, resolvedTemp(t))})
+	allSteps(&tool{t: t, folder: folder, helper: "tool-in-sandbox", before: underProfile(t, folder, live, resolvedTemp(t))})
 }
 
 // The profile denies what it is for. The live data and the config here are
@@ -333,7 +437,7 @@ func TestSandbox_Denies(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	argv := append(sandboxed(t, folder, live, conf), exe, folder, live, conf, outside, listener.Addr().String())
+	argv := append(underProfile(t, folder, live, conf), exe, folder, live, conf, outside, listener.Addr().String())
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = []string{"HOME=" + folder, "TMPDIR=" + folder, helperEnv + "=try"}
 	out, err := cmd.CombinedOutput()

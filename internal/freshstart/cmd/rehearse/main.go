@@ -58,6 +58,14 @@ var steps = map[string]func(*rehearsal, context.Context) error{
 	"owner-view": (*rehearsal).ownerView,
 }
 
+// The two things a test puts its own answer in place of. Nothing in the
+// tool's files sets them, so no argument and no variable of the environment
+// reaches them.
+var (
+	askSandbox = kernelSandbox
+	askLive    = liveRoot
+)
+
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 // run is one call of the tool: every refusal first, then the step.
@@ -84,6 +92,7 @@ func run(args []string, out, errOut io.Writer) (code int) {
 		}
 	}()
 
+	r.printf("in the background band: %s", backgroundBand())
 	err = steps[step](r, context.Background())
 	if hidden.lines > 0 {
 		r.printf("%s: %d lines of the product's log are not shown", step, hidden.lines)
@@ -96,8 +105,12 @@ func run(args []string, out, errOut io.Writer) (code int) {
 	return exitDone
 }
 
-// accept checks everything that can be checked without opening a database.
+// accept checks everything that can be checked without opening a database,
+// the sandbox before any path is looked at.
 func accept(args []string) (*rehearsal, string, error) {
+	if err := askSandbox(); err != nil {
+		return nil, "", err
+	}
 	if len(args) < 2 {
 		return nil, "", said("usage: rehearse <folder> <step>; the steps: " + stepNames())
 	}
@@ -108,10 +121,10 @@ func accept(args []string) (*rehearsal, string, error) {
 	if steps[step] == nil {
 		return nil, "", said("no such step; the steps: " + stepNames())
 	}
-	if step != "count" && len(args) > 2 {
+	if step != "count" && step != "detect" && len(args) > 2 {
 		return nil, "", said("the step takes no arguments")
 	}
-	live, err := liveRoot()
+	live, err := askLive()
 	if err != nil {
 		return nil, "", err
 	}
