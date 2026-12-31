@@ -205,11 +205,7 @@ struct WorkchatView: View {
         }
         // The body's "Session not found"; nil before the replica's first read, which may bring the session.
         .onChange(of: replica.hasRead ? session == nil : nil, initial: true) { _, isMissing in
-            switch isMissing {
-            case nil: chat.awaitSession()
-            case true?: chat.sessionMissing()
-            case false?: chat.sessionArrived()
-            }
+            chat.noteSession(isMissing: isMissing)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { chat.enteredBackground() }

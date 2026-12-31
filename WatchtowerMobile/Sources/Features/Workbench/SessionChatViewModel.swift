@@ -597,8 +597,9 @@ final class SessionChatViewModel {
         /// The tap's context (board #3119), taken with `start`.
         var tap: SessionChatOpenTimings.Tap?
         var finished = false
-        /// The open's one confirm sample was taken, or its screen closed before any content (#4099). Apart from
-        /// `finished`: the sample ends at the content, the open at its first frame.
+        /// The open has no confirm sample left to take (#4099): it was taken, or before any content the screen
+        /// closed, the app went to the background or the session was found missing. Apart from `finished`: the
+        /// sample ends at the content, the open at its first frame.
         var confirmSettled = false
         /// When the record (never the kept copy) arrived.
         var tapToRecordMs: Int?
@@ -625,7 +626,8 @@ final class SessionChatViewModel {
         let text: String
         let sentAt: Date
         /// The send on the model's clock, until its confirm sample is taken; nil when there is none to take: sent
-        /// before this screen or from another one, or the screen was closed since.
+        /// before this screen or from another one, the feed already had the line when its row was first seen, its
+        /// bubble was dropped, or the screen was closed or the app went to the background since.
         var tappedAt: TimeInterval?
         var uploadIDs: [String] = []
         /// `text` stands for the images ("2 images"): the owner typed nothing.
@@ -751,19 +753,12 @@ final class SessionChatViewModel {
         dropConfirmTimes()
     }
 
-    /// The screen has no session to show the chat of ("Session not found"): its open is never confirmed.
-    func sessionMissing() {
-        open.confirmSettled = true
-    }
-
-    /// The replica was not read yet, so whether there is a session is not known: the open waits, whatever arrives.
-    func awaitSession() {
-        awaitsSession = true
-    }
-
-    /// The session is there and the screen draws its chat: an open whose chat came before it is confirmed now.
-    func sessionArrived() {
-        awaitsSession = false
+    /// Whether the screen has a session to show the chat of; nil: the replica was not read yet, and the open waits,
+    /// whatever arrives. A missing one ("Session not found") is never confirmed; with a session, an open whose chat
+    /// came before it is confirmed now.
+    func noteSession(isMissing: Bool?) { // swiftlint:disable:this discouraged_optional_boolean
+        awaitsSession = isMissing == nil
+        if isMissing == true { open.confirmSettled = true }
         confirmOpen()
     }
 
@@ -991,6 +986,7 @@ final class SessionChatViewModel {
         for row in rows {
             guard !row.failed else {
                 tracked[row.id] = nil
+                dropSent(row.id) // its bubble from before it came back
                 continue
             }
             var line = SentLine(
@@ -1018,7 +1014,9 @@ final class SessionChatViewModel {
         }
     }
 
+    /// The line's bubble goes, and with it the timing of its send, should its row be back in the outbox.
     private func dropSent(_ id: String) {
+        tracked[id]?.tappedAt = nil
         sentLines.removeAll { $0.id == id }
         expiries[id]?.cancel()
         expiries[id] = nil
@@ -1029,7 +1027,6 @@ final class SessionChatViewModel {
         for line in sentLines where line.isShown(in: chat) {
             confirmShown(line)
             dropSent(line.id)
-            tracked[line.id]?.tappedAt = nil // the same send, should its row be back in the outbox
         }
         // The feed can show a line before its row leaves the outbox: it is confirmed now and gets no sent bubble.
         for (id, line) in tracked where line.tappedAt != nil && line.isShown(in: chat) {

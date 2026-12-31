@@ -106,14 +106,14 @@ final class SessionChatConfirmTests: XCTestCase {
     func testOpenWhoseChatCameBeforeTheSessionRecordsAtTheSession() async throws {
         let demo = try await DemoReplica.make(self, now: now)
         let model = model(demo)
-        model.awaitSession()
+        model.noteSession(isMissing: nil)
         model.appeared()
         clock.advance(1)
         try await feed(demo, ["Hello."])
         try await waitForFeed(model, ["Hello."])
         XCTAssertEqual(recorder.samples, [], "the screen has no session yet")
         clock.advance(2)
-        model.sessionArrived()
+        model.noteSession(isMissing: false)
         XCTAssertEqual(recorder.samples, [Sample(kind: .sessionChatRequest, ms: 3000)])
         model.disappeared()
     }
@@ -158,7 +158,7 @@ final class SessionChatConfirmTests: XCTestCase {
         let demo = try await DemoReplica.make(self, now: now)
         let model = model(demo)
         model.appeared()
-        model.sessionMissing()
+        model.noteSession(isMissing: true)
         clock.advance(1)
         try await feed(demo, ["Hello."])
         try await waitForFeed(model, ["Hello."])
@@ -281,6 +281,42 @@ final class SessionChatConfirmTests: XCTestCase {
         model.noteOutgoing([line("a", "Run the linter.")])
         model.noteOutgoing([])
         XCTAssertEqual(model.sentLines.map(\.id), ["a"])
+        clock.advance(90)
+        limit.continuation.finish()
+        try await pollBounded({ model.sentLines.isEmpty }, "the limit never dropped the line")
+        clock.advance(5)
+        try await feed(demo, ["Run the linter."])
+        try await waitForFeed(model, ["Run the linter."])
+        XCTAssertEqual(recorder.inputs, [])
+        model.disappeared()
+    }
+
+    /// A line that comes back failed, past its sent bubble, is no longer timed.
+    func testLineBackAsFailedRecordsNothing() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let model = openScreen(demo)
+        clock.advance(10)
+        model.noteOutgoing([line("a", "Run the linter.")])
+        model.noteOutgoing([], isRead: false)
+        let failed = SessionChatViewModel.Outgoing(id: "a", text: "Run the linter.", sentAt: now.addingTimeInterval(-10), failed: true)
+        model.noteOutgoing([failed])
+        clock.advance(1)
+        try await feed(demo, ["Run the linter."])
+        try await waitForFeed(model, ["Run the linter."])
+        XCTAssertEqual(recorder.inputs, [])
+        model.disappeared()
+    }
+
+    /// The row is back in the outbox while its sent bubble waits: the 90 s end its timing all the same.
+    func testRowBackPastSentLimitRecordsNothing() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let limit = AsyncStream.makeStream(of: Void.self)
+        let model = model(demo) { for await _ in limit.stream {} }
+        model.noteOutgoing([])
+        model.appeared()
+        model.noteOutgoing([line("a", "Run the linter.")])
+        model.noteOutgoing([], isRead: false)
+        model.noteOutgoing([line("a", "Run the linter.")])
         clock.advance(90)
         limit.continuation.finish()
         try await pollBounded({ model.sentLines.isEmpty }, "the limit never dropped the line")

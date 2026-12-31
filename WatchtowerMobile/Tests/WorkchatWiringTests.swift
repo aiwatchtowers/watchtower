@@ -200,6 +200,7 @@ final class WorkchatWiringTests: XCTestCase {
         XCTAssertFalse(replica.hasRead)
 
         replica.start(store: demo.store)
+        try await pollBounded({ replica.hasRead }, "the replica was never read")
         try await host.settle { timings.last?.firstFrameMs != nil }
         XCTAssertEqual(samples, [.sessionChatRequest])
     }
