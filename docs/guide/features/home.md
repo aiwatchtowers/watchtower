@@ -4,7 +4,7 @@ Home is the page Watchtower opens on. It shows what needs you now, how far a new
 
 ## Why use it
 
-After a meeting you want one answer: what is waiting for me? Home puts that beside your day, with your agents and the numbers below.
+After a meeting you want one answer: what is waiting for me? Home puts that beside your day.
 
 ## How it works
 
@@ -13,7 +13,7 @@ Home only reads what the app produced, about every 30 seconds, and the Inbox eac
 ### Switches you choose
 <!-- learn: none -->
 
-Three blocks have a switch in their header: **Waiting for you** (**New** / **Older**), **Day** (**Today** / **Tomorrow** / **Week**) and **Numbers** (**Today** / **Week**). This Mac remembers your pick; Home never changes a view by itself.
+Three blocks have a switch in their header: **Waiting for you** (**New** / **Older**), **Day** (**Today** / **Tomorrow** / **Week**) and **Numbers** (**Today** / **Week**). This Mac remembers your pick.
 
 ### Waiting for you
 <!-- learn
@@ -48,14 +48,14 @@ action: nav:home
 
 A Slack draft names who it goes to ("→ #release-acme"). **N more new ›** opens the Inbox on **All**, **Inbox ›** as you left it. Under the rows, "M older than 7 days are under **Older**."
 
-**Older · M** lists what waited longer, oldest first, with **Review** only: read a weeks-old draft before you approve it. **N more in Inbox ›** opens the Inbox with its older rows unfolded. A failed read says "Couldn't read the Inbox." with **Retry**, never the all-clear.
+**Older · M** lists what waited longer, oldest first, with **Review** only: read a weeks-old draft before you approve it. **N more in Inbox ›** opens the Inbox with its older rows unfolded. A failed read says "Couldn't read the Inbox." with **Retry**.
 
 ### Dismiss old proposals
 <!-- learn: none -->
 
 On **Older**, **Dismiss all older than 30 days** shows while a proposal has waited that long. It reads the Inbox afresh and asks "Dismiss K proposals older than 30 days?"; **Dismiss K** rejects exactly those, one by one, and sends nothing. Reminders and messages stay.
 
-The run goes on if you leave Home; failures leave "Dismissed D of K. F couldn't be dismissed." with **Retry**.
+Failures leave "Dismissed D of K. F couldn't be dismissed." with **Retry**.
 
 ### Day
 <!-- learn
@@ -73,7 +73,7 @@ changed: Daily brief became Day, with a timeline and Today, Tomorrow and Week.
 
 **Today** and **Tomorrow** draw the day's meetings on an hour timeline. Overlapping meetings sit side by side in amber; a red line marks now. All-day events share one line above; a click opens the meeting in **Meetings**.
 
-Under Today: **Urgent:** from today's brief, **Due today:**, **Overdue:**, the overlaps, and **Whole brief ›**, which opens the full brief in the [Inbox](inbox.md), marked read. Before the brief exists its time takes Urgent's place ("Brief at 8:00 AM"); while it is off, turn it on in Automations → **Built in**. Under Tomorrow: **Due tomorrow:** and the overlaps.
+Under Today: **Urgent:** from today's brief, **Due today:**, **Overdue:**, the overlaps, and **Whole brief ›**, which opens the full brief in the [Inbox](inbox.md), marked read. Before the brief exists its time takes Urgent's place ("Brief at 8:00 AM", or "Next brief tomorrow at 8:00 AM" if [an update cleared](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once) today's); while it is off, turn it on in Automations → **Built in**. Under Tomorrow: **Due tomorrow:** and the overlaps.
 
 **Week** lists Monday to Sunday with each day's meetings, overlaps and span; click a day to open its timeline in place. A failed read says "Couldn't read today's plan." with **Retry**.
 

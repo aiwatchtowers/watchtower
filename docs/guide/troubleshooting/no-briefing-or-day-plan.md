@@ -19,6 +19,8 @@ An edited copy that is not confirmed, or has an error, stops both: the card says
 
 On a new install the first briefing and the first day plan do not wait for the hour.
 
+**On the day an update [cleared the Inbox once](tab-is-empty.md#an-update-cleared-the-inbox-once)**, today's brief went with it and today's plan stayed. If that day's brief was already made, Watchtower doesn't write a second one by itself: Home says "Next brief tomorrow at 8:00 AM" (your hour). **Make today's brief** makes one now.
+
 ## Fix
 
 1. Read the status line on today's card ("Today at 08:00", "Tomorrow at 08:00", "Didn't work yet — retries automatically", **Off — Turn on**). The meanings are in [Turning features on and off](../concepts/features-on-and-off.md).

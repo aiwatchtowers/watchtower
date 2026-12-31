@@ -78,6 +78,19 @@ Watchtower on the Pi does not update itself.
 4. Run `watchtower service install`. It restarts the running service, so the new binary runs.
 5. Run `watchtower version` to check the version.
 
+### The update that clears the Inbox
+
+One update [clears the old Inbox once](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once). Only the Mac does it, while it holds the work, and then tells the Pi. **Leave the Mac open and online for the first few minutes after you update it.**
+
+If the Mac sleeps before the Pi knows, the Pi goes on with the old Inbox, and a few old cards can come back later. They are ordinary cards: **Done** or **Dismiss** closes them for good.
+
+In two rare cases a new Slack message gets no place in the Inbox. Both need a Pi that syncs Slack by itself. The message stays in Slack and in Watchtower's search.
+
+- **It joined an old card.** While the Mac was away, the Pi added the message to a card the Mac had already deleted. The longer the Mac is away, the likelier this is.
+- **It came just before the clearing.** The Pi stored it, then lost its connection before it listed the message or handed the work back, and the Mac cleared the Inbox without knowing of it.
+
+If the Mac slept or the Pi was offline around the update, look through Slack once for that time.
+
 ### Remove it
 
 1. In Settings → Mobile → **Always-on host**, click **Remove Always-on Host…**, then **Remove**; or run `watchtower aoh unlink` on the Mac. Watchtower first takes the work back from the Pi, then tells the relay the Pi is removed and changes the workspace key, so the Pi cannot read anything new. It shows each step; if the Pi is off, it waits until the Pi's lease runs out (at most 10 minutes). You can close the window or the terminal: Watchtower finishes in the background.

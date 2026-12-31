@@ -71,6 +71,8 @@ action: nav:ideas
 
 Open the Inbox's **Idea finder**. Ideas and notes waiting for your verdict (and decisions found only in chats), fresh ones and ones brought up again, sit under **Waiting for you** there. It also lists the rest of the registry, newest update first, each row labelled like "Idea · active" or "Decision · superseded", with "· Chat" added for one found in a chat; only merged items are left out.
 
+After an update [cleared the Inbox once](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once), ideas and decisions with nothing new since then fold into **Older · N** at the end, also those still waiting for a verdict. They aren't counted; **Show** opens them, and one goes back up when you judge it or it is mentioned again. The iPhone shows the group open.
+
 Click one to see its essence, a thumbs-up and thumbs-down, and every mention with a link back to Slack, the transcript, the mail thread, the Jira issue or the chat (**Open in Chat**; "Chat deleted" once it is gone). The buttons depend on its kind and status:
 
 - **Approve** or **Reject** an item waiting for a verdict. An idea also offers **Make a Task** and **Not now**.
@@ -136,7 +138,7 @@ An empty **Idea finder** says "No ideas yet" and "Ideas and decisions picked up 
 - **In about N h.** The last pass was recent; the line counts whole hours to the next.
 - **Didn't work yet — retries automatically.** The last run failed; the reason is in the line.
 - **Nothing from mail, Jira or Linear.** Turn on Stream Digests and connect the account.
-- **The badge differs from the list.** It counts ideas and notes waiting for a verdict, and decisions found only in your AI chats; never other decisions or items you already judged.
+- **The badge differs from the list.** It counts ideas and notes waiting for a verdict, and decisions found only in your AI chats; never other decisions, items you already judged or those under **Older**.
 
 Still empty? See [A tab is empty](../troubleshooting/tab-is-empty.md). A parked idea not returning is a [known issue](../troubleshooting/known-issues.md).
 

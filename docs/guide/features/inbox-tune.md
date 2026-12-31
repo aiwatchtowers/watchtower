@@ -26,7 +26,7 @@ Tune reads the cards your Inbox holds, the last 14 days of what you pressed on t
 
 Tune also has every tool of the [AI chat](ai-chat-actions.md): it can propose a task, a Jira issue or a Slack message. Those follow your [Assistant tools](ai-chat-actions.md) settings, as in the AI chat: a tool you let run without approval in **Inbox Tune** runs at once, and anything that writes outside your Mac always waits for **Approve**.
 
-Every proposal also waits in [Needs approval](inbox.md#needs-approval), so it is never hidden in the chat. Turns run on your Mac with your provider; the tools need Claude, Codex, OpenCode, Antigravity or GitHub Copilot. A line that starts with `remember:` adds it to your instructions, as in [AI chat](ai-chat.md).
+Every proposal also waits in [Needs approval](inbox.md#needs-approval), so it is never hidden in the chat. Turns run on your Mac with your provider. A line that starts with `remember:` adds it to your instructions, as in [AI chat](ai-chat.md).
 
 Tune chats are not listed in **Chats**. The newest one opens each time, whichever folder it started in; your iPhone opens the same chat. A new chat starts in the folder you are looking at.
 
@@ -45,7 +45,7 @@ since: next
 action: nav:inbox
 -->
 
-Until the Inbox is set up, opening it from the sidebar asks **What matters to you at work?** Opened another way, it shows the usual list with a **Set Up** line on top.
+Until the Inbox is set up, opening it from the sidebar asks **What matters to you at work?** Opened another way, it shows the usual list with a **Set Up** line on top. Ask in **Chats** or a target's chat instead, and the answer offers **Set Up Inbox**: it opens the setup with your words filled in (on the iPhone: "Set up the Inbox on your Mac").
 
 1. Type or dictate, in any language: "Mail from Anna first. Hide reactions in #random." Under the field may stand up to three guesses from your last 14 days (a person, a channel, a project): **Important** or **Not really**.
 2. Press **Set Up Inbox**. Your AI provider gets your words and a list of the people (with mail addresses), channels and projects you deal with. It takes up to 90 seconds; you can leave the tab meanwhile.
@@ -66,7 +66,7 @@ A direct message is folded only by a rule that names its sender, and a row with 
 3. A proposal shows as a card under the reply that made it:
    - A folder move reads like "Move “Release notes” here, with its 6 past cards". **Accept** moves it; **Decline** closes it.
    - A recipe edit shows the lines that change. **Open Draft** opens the recipe in the automation editor, where you can change it; your save marks the proposal done. **Decline** closes it.
-   - Any other pending proposal (a task, a Slack message, a Confluence edit) shows the same card as in the AI chat, with **Approve** and **Reject**. A tool you let run without approval in **Inbox Tune** runs at once, and its card shows what it did.
+   - Any other pending proposal (a task, a Slack message, a Confluence edit) shows the same card as in the AI chat, with **Approve** and **Reject**; one that ran without approval shows what it did.
 4. **New** starts another Tune chat; the picker in the title row reopens an earlier one.
 
 ### On the iPhone

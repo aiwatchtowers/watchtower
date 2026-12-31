@@ -9,7 +9,10 @@ This note owns the modules. The other parts are described where their code lives
 | Part | Note | Contract |
 |---|---|---|
 | Inbox rules: top and fold, the feed, `inbox.setup.get`/`save`, the draft, the setup on the Mac | [inbox-core.md](inbox-core.md) | INBOX-10 |
-| What was stored before the Inbox was cleared (`internal/freshstart`, `inbox_fresh_seen`) | [attention-detection.md](attention-detection.md), [history-backfill.md](history-backfill.md), [revoke-purge.md](revoke-purge.md) | PURGE-02 |
+| The one-time clearing of the old Inbox (`freshstart.Run`, `Daemon.FreshStart`) and what was stored before it (`inbox_fresh_seen`) | [attention-detection.md](attention-detection.md), [history-backfill.md](history-backfill.md), [revoke-purge.md](revoke-purge.md) | INBOX-11, PURGE-02 |
+| "Older · N" in Track my threads and Idea finder | [inbox-core.md](inbox-core.md) ("Older") | |
+| No second brief on the day of the clearing; a cleared install is not a new one | [first-run.md](first-run.md) | |
+| The Set Up Inbox button in a chat answer | [in-app-help.md](in-app-help.md) | |
 | The rules on both hosts of an always-on pair | [always-on-hub.md](always-on-hub.md) | AOH-03 |
 | Onboarding goals start unchosen | [onboarding-v2.md](onboarding-v2.md) | |
 | The first workbench is explained | [workbench.md](workbench.md) | |
@@ -59,6 +62,7 @@ A module is a part of the app the owner sets up, removes and brings back. `Modul
 
 - **Home:** the "Not set up" card ([first-run.md](first-run.md), "The Not set up card").
 - **The tab:** `TabEmptyState` draws `ModuleNotSetUpView` in full size; a tab that already holds something (Memory's first pages, short People cards, a recording or a decision in Digests) keeps it, with `TabModuleRow` above. Workbench draws `FirstWorkbenchView` instead (Choose Folder…, Remove).
+- **The Inbox:** `InboxNotSetUpLine`, the last line of the Mac's list, "Not set up: Idea finder, Track my threads" with **Show** / **Show less**: Morning brief, Idea finder and Track my threads only, which have no tab. Only under **All**, and only after the Inbox was set up or its setup skipped (`FeedSetup.isNew` is false; a tower that does not say gets no line). It scrolls with the list and stands at the panel's bottom while the list is short; the rows are `ModuleNotSetUpView`, `stacked` when the panel is under 340 pt. It is not a part of the feed, so the iPhone has none.
 - **The menu:** `SidebarDestination.isVisible` asks `AppState.moduleTabs` first. Not set up, closed or getting ready: shown. Removed: hidden. Set up or unknown: the feature and source rules of [onboarding-v2.md](onboarding-v2.md). Two removed tabs may stay: Workbench while something needs it (a workbench, a terminal, Watchman's explanation), Digests while it holds a decision. Links, the welcome tour, the icons and the way back to Home use the same function.
 - **HIDDEN · N:** one list under the sections (`HiddenItems.merged`) for removed tabs and tabs hidden by hand, each once. Closed at first; absent in the icon rail.
 - **Settings → Features → Removed modules:** every removed module, with or without a tab.
@@ -71,4 +75,15 @@ A module is a part of the app the owner sets up, removes and brings back. `Modul
 
 ### Tests
 
-`ModuleTableTests` (Core: steps, needs, policy), `ModuleStateStoreTests` (state, Remove, Bring Back, races), `ModuleTabsTests` (menu, links, tour), `ModuleSurfacesTests` (tabs and Settings), `HomeModuleRowsTests` and `HomeViewTests+Modules` (Home, the 15% limit), `SidebarSectionTests` (the Hidden list). Contracts: MODULE-01 and FEAT-02 in `docs/inventory/features.md`.
+`ModuleTableTests` (Core: steps, needs, policy), `ModuleStateStoreTests` (state, Remove, Bring Back, races), `ModuleTabsTests` (menu, links, tour), `ModuleSurfacesTests` (tabs and Settings), `HomeModuleRowsTests` and `HomeViewTests+Modules` (Home, the 15% limit), `InboxNotSetUpLineTests` (the Inbox's line), `SidebarSectionTests` (the Hidden list). Contracts: MODULE-01 and FEAT-02 in `docs/inventory/features.md`.
+
+## Release notes
+
+The notes of the version that ships the quiet start begin with these lines (plan, Task 20). The first one is fixed:
+
+> This version clears your Inbox once, folders included. Targets, chats, automations and synced messages stay.
+>
+> - There is no undo. Messages you had not answered are not listed again: look through Slack, your mail and your tracker once.
+> - Today's brief goes with the rest, and the next one comes tomorrow. **Make today's brief** on the Morning brief card makes one now.
+> - Tracks and ideas stay. Those with nothing new wait under **Older · N**.
+> - With an always-on host, leave the Mac open and online for the first few minutes after the update.
