@@ -1076,6 +1076,7 @@ jobs:
         timeout-minutes: 20
         run: make mobile-build-for-testing SIM="$SIM"
 
+      # On MOBILE_TEST_WORKERS (Makefile) clones of the simulator at once.
       - name: Test
         timeout-minutes: 30
         run: make mobile-test-without-building SIM="$SIM"
@@ -1093,18 +1094,26 @@ jobs:
           done
           ls -l mobile-diagnostics
 
-      # Its own step after the bundle: a simulator that hangs here must not cost the bundle.
-      # continue-on-error: diagnostics must not add a failure of their own (this
-      # step's timeout, or a simulator that never booted).
+      # The tests run on clones of the simulator that xcodebuild deletes at the
+      # end, so the log comes from the result bundle, which keeps each clone's.
+      # Its own step after the bundle, and continue-on-error: diagnostics must
+      # neither cost the bundle nor add a failure of their own.
       - name: Keep storekitd's log
         if: failure()
         continue-on-error: true
         timeout-minutes: 5
         run: |
           mkdir -p mobile-diagnostics
-          xcrun simctl spawn "$SIM" log show --last 45m --info --debug --style compact \
-            --predicate 'process == "storekitd" OR subsystem CONTAINS[c] "storekit"' \
-            > mobile-diagnostics/storekit.log 2>&1
+          for bundle in WatchtowerMobile/DerivedData/Logs/Test/*.xcresult; do
+            [ -e "$bundle" ] || continue
+            out="$RUNNER_TEMP/$(basename "$bundle").diagnostics"
+            xcrun xcresulttool export diagnostics --path "$bundle" --output-path "$out"
+            find "$out" -name system.logarchive -print0 | while IFS= read -r -d '' archive; do
+              echo "== clone $(basename "$(dirname "$archive")")"
+              /usr/bin/log show --archive "$archive" --info --debug --style compact \
+                --predicate 'process == "storekitd" OR subsystem CONTAINS[c] "storekit"'
+            done
+          done > mobile-diagnostics/storekit.log 2>&1
 
       - uses: actions/upload-artifact@v4
         if: failure()
