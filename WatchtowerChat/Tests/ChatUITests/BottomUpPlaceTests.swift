@@ -61,6 +61,14 @@ final class BottomUpPlaceTests: XCTestCase {
         while rounds < 3 || Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) }
     }
 
+    /// Like `turn`, and until the work `place` has due has run: a process that stalls comes back with the time over and
+    /// that work still to run.
+    private func turn(_ seconds: TimeInterval, andWorkOf place: BottomUpPlace) {
+        turn(seconds)
+        while place.hasWorkDue { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) }
+        turn()
+    }
+
     /// An animated jump goes on for some turns: growth in that time does not hold the feed back.
     func testGrowthDuringAnAnimatedJumpDoesNotMoveTheFeed() {
         let (place, _) = open()
@@ -69,7 +77,7 @@ final class BottomUpPlaceTests: XCTestCase {
         place.itemMoved(id, to: frame(520))
         turn()
         XCTAssertEqual(place.offset, 480)
-        turn(1.7)
+        turn(1.7, andWorkOf: place)
         place.itemMoved(id, to: frame(560))
         turn()
         XCTAssertEqual(place.offset, 520, "the jump is over")
@@ -99,7 +107,7 @@ final class BottomUpPlaceTests: XCTestCase {
         place.itemAppeared(UUID(), frame: frame(-120))
         turn()
         XCTAssertEqual(place.offset, 480, "still jumping")
-        turn(1.7)
+        turn(1.7, andWorkOf: place)
         XCTAssertEqual(place.offset, 600)
     }
 
@@ -209,7 +217,7 @@ final class BottomUpPlaceTests: XCTestCase {
         place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 70))
         place.itemMoved(id, to: frame(5))
         XCTAssertEqual(place.offset, 0)
-        turn(0.6)
+        turn(0.6, andWorkOf: place)
         let newest = UUID()
         place.itemAppeared(newest, frame: frame(-120), name: "newest")
         try when(place, isAt: 0) {
@@ -226,7 +234,7 @@ final class BottomUpPlaceTests: XCTestCase {
             let (place, _) = open()
             place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 60))
             place.scroll?.contentView.scroll(to: .zero)
-            if rested { turn(0.3) }
+            if rested { turn(0.3, andWorkOf: place) }
             let newest = UUID()
             place.itemAppeared(id2, frame: frame(20), name: "older")
             try when(place, isAt: 0) {
@@ -264,7 +272,7 @@ final class BottomUpPlaceTests: XCTestCase {
             place.willJump(toEnd: toEnd, lasting: 0.05) { asked += 1 }
             XCTAssertEqual(asked, 0, "its time is not over")
             if moved { place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 300)) }
-            turn(0.15)
+            turn(0.15, andWorkOf: place)
             XCTAssertEqual(asked, expected, "moved \(moved), to the end \(toEnd)")
             XCTAssertEqual(place.offset, moved ? 300 : 480)
             window?.close()
@@ -277,7 +285,7 @@ final class BottomUpPlaceTests: XCTestCase {
         var asked = 0
         place.willJump(toEnd: true, lasting: 0.05) { asked += 1 }
         for y in [300.0, 480] { place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: y)) }
-        turn(0.15)
+        turn(0.15, andWorkOf: place)
         XCTAssertEqual(asked, 0)
         XCTAssertEqual(place.offset, 480)
     }
