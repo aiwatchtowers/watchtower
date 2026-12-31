@@ -164,7 +164,7 @@ A wipe while a joined view is shown removes the borrowed history: the view falls
 
 New small type `ChatAnswerChase` (phone, `App/Hubs`), owned by `HubSession`.
 
-- **Start:** when a `session_chat_request` of a chat screen that appeared without a record leaves the outbox as sent (its row `sent`, `settled` or gone, seen at the end of a flush pass). The requester repeats its request every 60 s while the screen is open; the first one took the chat out of the waiting set, so the repeats start nothing. So: one series per open of a chat screen.
+- **Start:** when a `session_chat_request` of a chat screen that appeared without a record leaves the outbox as sent (its row `sent`, `settled` or gone, seen at the end of a flush pass). The requester repeats its request every 60 s while the screen is open; the first one took the chat out of the waiting set, so the repeats start no second series. So: one series per open of a chat screen.
 - **Pulls:** `HostedRelayTransport.pull(only: [.data], overHTTPS: true)` every 0.5 s from 0.3 s to 3.8 s after the start: eight pulls at most, the last attempt scheduled at 3.8 s (a pull owed to an attempt that fell inside another may start later), no gap between attempts longer than 0.5 s. Then the normal paths.
 - **Skipped with a live socket, at first.** An attempt before 1.8 s is skipped (and still counted) while the connection has a socket with the data zone subscribed: the record then comes inside the event, and a pull in flight would only turn that inline delivery into a read. From 1.8 s on the series reads whatever the socket's state: a record that did not come by then over a "live" socket means the socket only looks alive (a link cut mid-work is noticed by the ping only after tens of seconds), or the hub is slow, and five reads cost little.
 - **One at a time per hub.** A second tap or another chat opened while a series runs restarts its schedule for the newest chat; it never runs two. Attempts keep their times and never pull twice at once: one that falls inside a pull in flight adds one more pull after it.
@@ -176,7 +176,7 @@ New small type `ChatAnswerChase` (phone, `App/Hubs`), owned by `HubSession`.
 
 **CloudKit.** Not there. On CloudKit the hub sends a push and `CKSyncEngine` fetches; there is no `pull(only:)` and no dead-socket gap.
 
-**Relay load.** At most eight extra pulls per open of a chat screen, none for the 60 s repeats; one pull sends several `changes` requests when the relay pages. Each reads from the cursor (empty when nothing changed). While a socket is live the attempts before 1.8 s are skipped; the later ones still pull. The relay's per-device bucket is far above that (documented defaults: 50 ops/s, burst 100). A refusal (`rateLimited`, held transport) ends the series; it never retries on its own.
+**Relay load.** At most eight extra pulls per open of a chat screen, no second series for the 60 s repeats; one pull sends several `changes` requests when the relay pages. Each reads from the cursor (empty when nothing changed). While a socket is live the attempts before 1.8 s are skipped; the later ones still pull. The relay's per-device bucket is far above that (documented defaults: 50 ops/s, burst 100). A refusal (`rateLimited`, held transport) ends the series; it never retries on its own.
 
 **Failure.** A pull fails for another reason (network) or is cancelled: the pages stored so far stay, the series goes on to its next attempt unless stopped. The app is killed: nothing persists; the next open sends a new request.
 

@@ -275,7 +275,7 @@ replaces it.
 outbox. Attempts before 1.8 s are skipped while a live socket carries the data zone. The attempts keep their times; a
 pull runs beside them, never two at once, and an attempt that falls inside one adds one more pull after it.
 
-- **One series per open of a screen** with no record: the first request sent starts it, the 60 s repeats start none,
+- **One series per open of a screen** with no record: the first request sent starts it, the 60 s repeats start no second one,
   a newer chat's request replaces the running one. The request counts as sent once its row is `sent`, `settled` or
   gone, seen at the end of the outbox flush pass, so an expired request can use up the series. Only a row with a
   delivery state (the ordered outbox) starts it.
