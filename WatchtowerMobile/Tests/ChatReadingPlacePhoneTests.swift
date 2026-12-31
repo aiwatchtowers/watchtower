@@ -573,6 +573,31 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         XCTAssertEqual(feed.finds, BottomUpPlace.Finds(brought: 1))
     }
 
+    /// The same when every turn of the main thread takes longer than the landing waits: its last turn is then due before
+    /// SwiftUI has laid out what the `scrollTo` brought, and must not judge the landing without that layout.
+    func testARowBroughtOnAStarvedMainThreadIsLandedOn() throws {
+        BottomUpPlace.seekAndWalkMiss = true
+        BottomUpPlace.firstTurnNotReady = true
+        addTeardownBlock { @MainActor in
+            BottomUpPlace.seekAndWalkMiss = false
+            BottomUpPlace.firstTurnNotReady = false
+        }
+        store.keep(ChatReadingPlaceRecord(item: "m39", hidden: 120, newest: "m200", atEnd: false, savedAt: clock.date), for: "a")
+        let source = Source()
+        source.earlier = Self.unevenMessages
+        _ = try open(source, Array(Self.unevenMessages.suffix(60)))
+        feed.landing = 0.02
+        let slowTurn = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeTimers.rawValue, true, 0) { _, _ in
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), slowTurn, .commonModes)
+        defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), slowTurn, .commonModes) }
+        land {}
+        XCTAssertEqual(source.messages.count, 180)
+        try assertTop(Self.names(1...200), is: "m39", 120, "at m39")
+        XCTAssertEqual(feed.finds, BottomUpPlace.Finds(brought: 1))
+    }
+
     func testALiveMessageIsFollowedAtTheEnd() throws {
         let source = Source()
         _ = try open(source)

@@ -1003,7 +1003,11 @@ final class BottomUpPlace {
         let brought = landOnWanted()
         guard jumps == jump else { return }
         if brought, settlesBring {
-            return after(Self.landsAgain(landing)) { [weak self] in self?.landAgain(jump, settlesBring: false) }
+            return after(Self.landsAgain(landing)) { [weak self] in
+                // A main thread slower than that wait gets here before SwiftUI laid out what the `scrollTo` brought.
+                self?.layOut()
+                self?.landAgain(jump, settlesBring: false)
+            }
         }
         guard canLand else { return waitsForSize = true }
         let hasLanded = wantedOffset != nil
