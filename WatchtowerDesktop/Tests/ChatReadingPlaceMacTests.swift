@@ -152,6 +152,25 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         try assertUnmoved(await bench.open(view), from: left)
     }
 
+    /// Start fresh puts a new database at the same path, where chats, sessions and messages are numbered from 1 again.
+    func testADatabaseReplacedAtTheSamePathHasNoPlaces() async throws {
+        let vm = mainChat(messages: 1...40)
+        let screen = await bench.open(ChatThreadView(chatVM: vm, ownerName: "Sam"))
+        try await bench.scrollUp(screen)
+        bench.store.keep(record("m1", newest: "m9"), for: "session:5")
+        XCTAssertEqual(Set(try bench.keptKeys()), ["chat:7", "session:5"])
+        await bench.close(screen)
+        bench.store.flush()
+
+        pool = try TestDatabase.startFresh(at: path)
+        let fresh = try ChatPlaceBench(pool: pool, appState: bench.appState)
+        defer { fresh.close() }
+        XCTAssertNil(fresh.store.record(for: "chat:7"))
+        XCTAssertNil(fresh.store.record(for: "session:5"))
+        let again = await fresh.open(ChatThreadView(chatVM: mainChat(messages: 1...40), ownerName: "Sam"))
+        XCTAssertEqual(try again.offset, 0, accuracy: 1, "another chat with the same id opens at its end")
+    }
+
     // MARK: - In sight
 
     func testInSightFollowsTheFeedsOwnWindow() async throws {
