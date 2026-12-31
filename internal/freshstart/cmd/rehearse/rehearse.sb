@@ -1,0 +1,61 @@
+;; The sandbox of the rehearsal tool (README.md beside it). Everything is
+;; denied but what is allowed below. If the tool cannot reach the database key
+;; under it, the profile is not widened: the rehearsal stops.
+;;
+;; Parameters (-D), each a resolved absolute path (realpath):
+;;   TOOL        the binary
+;;   BUNDLE      the folder that holds it (the .app)
+;;   FOLDER      the working copy, the one place that is written
+;;   LIVE_ROOT   the live data root
+;;   CONFIG_DIR  ~/.config/watchtower
+
+(version 1)
+(deny default)
+
+;; Apple's base for any process: the dynamic linker, the system libraries, the
+;; user database (the tool asks it for the account's home), time zones,
+;; /dev/null, the system log. It allows no program to start and no file of the
+;; user to be read.
+(import "system.sb")
+
+;; sandbox-exec starts the tool under this profile; no other program starts.
+(allow process-exec* (literal (param "TOOL")))
+
+;; The tool's own code, its signature and its provisioning profile.
+(allow file-read* file-map-executable (subpath (param "BUNDLE")))
+
+;; The working copy: the database, -wal and -shm, the lock metrics, the counts
+;; and the owner's file. HOME and TMPDIR point here too.
+(allow file-read* file-write* (subpath (param "FOLDER")))
+
+;; The refusal of the live database compares folders by identity up to the
+;; root. That needs the attributes of the parents, never what they hold.
+(allow file-read-metadata file-test-existence
+    (path-ancestors (param "FOLDER"))
+    (path-ancestors (param "BUNDLE"))
+    (path-ancestors (param "LIVE_ROOT")))
+
+;; The Go runtime signals its own threads to preempt them.
+(allow signal (target self))
+
+;; The Keychain reads the entitlements of the process that asks: its own.
+(allow process-info* (target self))
+
+;; The database key: the wrapped key and the reference to the Secure Enclave
+;; key come from the Keychain service.
+(allow mach-lookup (global-name "com.apple.securityd.xpc"))
+
+;; Unwrapping with a Secure Enclave key goes through the token service.
+(allow mach-lookup (global-name "com.apple.ctkd.token-client"))
+
+;; Last, for the last rule that matches decides: whatever the lines above or
+;; Apple's base allow, these stay denied.
+(deny network*)
+(deny process-fork)
+(deny file-read* file-write* file-map-executable
+    (subpath (param "LIVE_ROOT"))
+    (subpath (param "CONFIG_DIR")))
+
+;; One exception: the attributes of the live root itself, to know it when the
+;; tool is given it under another name. Nothing inside it.
+(allow file-read-metadata file-test-existence (literal (param "LIVE_ROOT")))
