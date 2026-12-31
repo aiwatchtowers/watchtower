@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/db"
@@ -71,20 +72,21 @@ type ChatFetch func(ctx context.Context, sessionID int64, toolUseID string) ([]s
 // subagent's read whole, under each harness's home in Env (zero = every
 // module's own default: ~/.claude, never CLAUDE_CONFIG_DIR, and the Codex
 // home); Liveness nil is nothing live; Active nil is always (the hub's
-// linked-phone gate); OnChange (nil = none) is called after a run stored a payload that differs from the
-// previous one — the hub nudges the publisher's fast lane with it; Now nil
-// is time.Now and must be the clock the session_chat_request handler stamps
-// the watches with. Drop ends a feed's stay in the memory of its harness's
-// reader and DropAll every feed's, where this source drops their payloads
-// (nil: sessionagent.DropSession and sessionfeed.DropAll; none with a Fetch
-// that is not the default). Live reads a live session's activity for the main
+// linked-phone gate); OnChange (nil = none) is called after a run stored a
+// payload that differs from the previous one — the hub nudges the
+// publisher's fast lane with it; Now nil is time.Now and must be the clock
+// the session_chat_request handler stamps the watches with. Drop ends a
+// feed's stay in the memory of its harness's reader and DropAll every
+// feed's, where this source drops their payloads (nil:
+// sessionagent.DropSession and sessionfeed.DropAll; none with a Fetch that
+// is not the default). Live reads a live session's activity for the main
 // chat's payload (nil: sessionagent.ReadSessionLive in-process under Env).
-// OnRead (nil = none) is called once per read whose payload was stored, after
-// the store (a cold open with a tail: after its full payload), outside the
-// source's mutex: id is the record id, readAt when that read began, changed
-// whether the stored payload differs from the previous one. A failed read
-// does not call it. A cold open whose full payload fails to encode after its
-// tail was stored gets no call; the next read gets its own.
+// OnRead (nil = none) is called once per read whose payload was stored,
+// after the store (a cold open with a tail: after its full payload), outside
+// the source's mutex: id is the record id, readAt when that read began,
+// changed whether the stored payload differs from the previous one. A failed
+// read does not call it. A cold open whose full payload fails to encode
+// after its tail was stored gets no call; the next read gets its own.
 type SessionChatOptions struct {
 	Timing   ChatTiming
 	Fetch    ChatFetch
@@ -113,7 +115,7 @@ type SessionChatOptions struct {
 // The payloads live in this source's memory only: never in watchtower.db
 // (FEED-01) nor the hub sidecar, sealed only when the publisher pushes them.
 // With the default Fetch the parsed main feeds live there too (cache), past
-// their watches' end: the loop reads them on every Timing.Warm (keepWarm),
+// their watches' end: the loop reads them on every Timing.Warm (startKeepWarm),
 // which stores and publishes no payload, and dropAll empties them.
 // A harness's reader that keeps chats of its own (sessionfeed.Dropper) is
 // told to drop them at the same moments.
@@ -347,8 +349,16 @@ func (s *SessionChatSource) Run(ctx context.Context) error {
 	defer s.dropAll()
 	t := time.NewTicker(s.o.Timing.Wake)
 	defer t.Stop()
-	var warmed time.Time // when the last keep-warm round ended
+	var round *warmRound // the keep-warm round that has not returned
+	var warmed time.Time // when the loop saw the last one return
+	woken := false       // a wake started this iteration
 	for {
+		// The passes run beside the round: told here, since the pass below
+		// takes what waiting would have shown it.
+		if round != nil && (woken || s.waiting()) {
+			round.yield.Store(true)
+		}
+		woken = false
 		var gap <-chan time.Time
 		var gt *time.Timer
 		if s.o.Active() {
@@ -369,18 +379,24 @@ func (s *SessionChatSource) Run(ctx context.Context) error {
 			}
 			// A round that would stop before its first read is not started,
 			// so it does not count as this minute's one.
-			if s.cache != nil && s.o.Timing.Warm > 0 && s.o.Now().Sub(warmed) >= s.o.Timing.Warm && !s.waiting() {
-				s.keepWarm(ctx)
-				warmed = s.o.Now()
+			if s.cache != nil && round == nil && s.o.Timing.Warm > 0 && s.o.Now().Sub(warmed) >= s.o.Timing.Warm && !s.waiting() {
+				round = s.startKeepWarm(ctx)
 			}
 		} else {
 			s.dropAll()
+		}
+		var returned <-chan struct{}
+		if round != nil {
+			returned = round.returned
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-t.C:
 		case <-s.wake:
+			woken = true
+		case <-returned:
+			round, warmed = nil, s.o.Now()
 		case <-gap:
 		}
 		if gt != nil {
@@ -389,37 +405,57 @@ func (s *SessionChatSource) Run(ctx context.Context) error {
 	}
 }
 
-// keepWarm reads on the cached feeds, so that the next open of one parses
-// little. It moves the cache alone: no payload, OnChange or OnRead. The round
-// is bounded by Timeout, as a watch's read is, so a read that does not return
-// does not hold the loop.
-func (s *SessionChatSource) keepWarm(ctx context.Context) {
-	_, err := bounded(ctx, s.o.Timing.Timeout, func(ctx context.Context) (int, error) {
-		return s.cache.KeepWarm(ctx, s.d, s.o.Env, s.waiting), nil
-	})
-	if errors.Is(err, errRunTimedOut) {
-		log.Printf("hub slices: session chat keep-warm timed out")
-	}
+// warmRound is one keep-warm round.
+type warmRound struct {
+	returned chan struct{} // closed when its last read returned, given up on or not
+	yield    atomic.Bool   // the loop has a pass to make: the round ends after the read in flight
 }
 
-// waiting reports that the loop has a pass to make: a wake is pending, or a
-// run of an open watch is takeable now. A keep-warm round stops for it.
+// startKeepWarm starts a round that reads on the cached feeds, so that the
+// next open of one parses little. It moves the cache alone: no payload,
+// OnChange or OnRead.
+//
+// The loop goes on beside the round, so a request waits for none of its
+// reads, but for an open of the very session the round is reading: that one
+// waits for the session's lock in the cache, at worst its own Timeout when
+// the round's read hangs. The round's ctx ends after Timeout. A read that has
+// not returned even then may sit in a system call or wait for the database,
+// where another round would only queue behind it: the loop starts none until
+// it returns.
+func (s *SessionChatSource) startKeepWarm(ctx context.Context) *warmRound {
+	r := &warmRound{returned: make(chan struct{})}
+	stop := func() bool { return r.yield.Load() || s.waiting() }
+	go func() {
+		_, err := bounded(ctx, s.o.Timing.Timeout, func(ctx context.Context) (int, error) {
+			defer close(r.returned)
+			return s.cache.KeepWarm(ctx, s.d, s.o.Env, stop), nil
+		})
+		if errors.Is(err, errRunTimedOut) {
+			log.Printf("hub slices: session chat keep-warm timed out; the next round starts after it returns")
+		}
+	}()
+	return r
+}
+
+// waiting reports that a keep-warm round is not to read on: a wake is
+// pending, no phone is linked, or a run of an open watch is takeable now. The
+// round asks it with a session's lock held, so it only looks: a watch that
+// has no run yet counts as takeable, and syncing the runs is left to the
+// loop's passes.
 func (s *SessionChatSource) waiting() bool {
-	if len(s.wake) > 0 {
+	if len(s.wake) > 0 || !s.o.Active() {
 		return true
 	}
 	live := s.o.Liveness().Runs
 	now := s.o.Now()
-	var ended []string
-	defer logLines(&ended)
-	defer s.dropEnded()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var active map[chatKey]handlers.ChatWatch
-	active, ended = s.syncLocked()
-	for k := range active {
-		_, isLive := live[k.session]
-		if s.takeable(s.runs[k], now, isLive) {
+	for k, w := range s.activeKeys() {
+		r := s.runs[k]
+		if r == nil || !r.watchAt.Equal(w.ReceivedAt) {
+			return true
+		}
+		if _, isLive := live[k.session]; s.takeable(r, now, isLive) {
 			return true
 		}
 	}

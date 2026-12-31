@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -17,6 +18,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
 )
 
@@ -90,6 +92,17 @@ func (c *cacheChat) newSource(fetch ChatFetch) *SessionChatSource {
 
 // onNextLook runs f inside the next feed read, once.
 func (c *cacheChat) onNextLook(f func()) { c.onLook.Store(&f) }
+
+// hangNextLook blocks the next feed read until release, which also runs when
+// the test ends. Call it inside the bubble.
+func (c *cacheChat) hangNextLook(t *testing.T) (release func()) {
+	t.Helper()
+	open := make(chan struct{})
+	release = sync.OnceFunc(func() { close(open) })
+	t.Cleanup(release)
+	c.onNextLook(func() { <-open })
+	return release
+}
 
 func (c *cacheChat) unlink() {
 	c.mu.Lock()
@@ -413,56 +426,152 @@ func TestSessionChatUnlinkEmptiesTheCache(t *testing.T) {
 	})
 }
 
+// Run returns while a keep-warm read is in flight: once that read ends the
+// round reads no other feed, and nothing is held, its own feed included.
 func TestSessionChatKeepWarmStopsWithTheSource(t *testing.T) {
 	c := newCacheChat(t)
+	ids := []int64{c.id, c.session(t, "conv-1")}
 	synctest.Test(t, func(t *testing.T) {
 		c.s = c.newSource(nil)
-		cancel, stop := c.hold(t, c.id)
-		c.add(t, c.id, "early")
-		var ran atomic.Bool
-		c.onNextLook(func() { ran.Store(true); cancel() })
+		_, stop := c.hold(t, ids...)
+		looks := c.looks.Load()
+		release := c.hangNextLook(t)
 		c.clock.advance(time.Minute)
-		notify(c.s.wake)
+		c.pass()
+		if n := c.looks.Load() - looks; n != 1 {
+			t.Fatalf("%d keep-warm reads in flight, want 1", n)
+		}
+		if err := stop(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run returned %v", err)
+		}
+		release()
 		synctest.Wait()
-		if err := stop(); !ran.Load() || !errors.Is(err, context.Canceled) {
-			t.Fatalf("a read was in flight: %v; Run returned %v", ran.Load(), err)
+		if n := c.looks.Load() - looks; n != 1 {
+			t.Fatalf("%d reads after the source stopped", n-1)
 		}
 		if n := c.s.cache.Len(); n != 0 {
-			t.Fatalf("%d feeds held after the source stopped", n)
-		}
-		looks := c.looks.Load()
-		c.clock.advance(5 * time.Minute)
-		c.pass()
-		if n := c.looks.Load(); n != looks {
-			t.Fatalf("%d reads after Run returned", n-looks)
-		}
-		if n := c.newSource(nil).cache.Len(); n != 0 {
-			t.Fatalf("a restarted hub's source holds %d feeds", n)
+			t.Fatalf("%d feeds held after the source stopped and the read in flight ended", n)
 		}
 	})
 }
 
-// A keep-warm read that does not return is given up after Timeout, as a
-// watch's read is: the loop goes on to the phone's requests.
-func TestSessionChatKeepWarmHungReadDoesNotStallTheLoop(t *testing.T) {
+// A keep-warm read that does not return holds neither the loop nor the
+// phone's requests, and no other round starts until it returns.
+func TestSessionChatHungKeepWarmReadDoesNotHoldTheLoop(t *testing.T) {
 	c := newCacheChat(t)
-	fresh := c.session(t, "conv-new")
+	other, fresh := c.session(t, "conv-1"), c.session(t, "conv-new")
 	synctest.Test(t, func(t *testing.T) {
 		c.s = c.newSource(nil)
-		c.hold(t, c.id)
-		release, read := make(chan struct{}), make(chan struct{}, 1)
-		defer close(release)
-		c.onNextLook(func() { <-release })
+		c.hold(t, c.id, other)
+		release := c.hangNextLook(t)
+		looks := c.looks.Load()
 		c.clock.advance(time.Minute)
 		c.pass()
-		c.s.o.OnRead = func(string, time.Time, bool) { notify(read) }
-		c.s.RequestWatches().Watch(handlers.ChatWatch{
-			SessionID: fresh, Expires: c.clock.Now().Add(handlers.ChatWatchLength), ReceivedAt: c.clock.Now(),
+		if n := c.looks.Load() - looks; n != 1 {
+			t.Fatalf("%d keep-warm reads in flight, want 1", n)
+		}
+
+		now := c.clock.Now()
+		c.s.RequestWatches().Watch(handlers.ChatWatch{SessionID: fresh, Expires: now.Add(handlers.ChatWatchLength), ReceivedAt: now})
+		synctest.Wait() // no bubble time passes
+		if _, ok := chatItems(t, c.s)[itoa(int(fresh))]; !ok {
+			t.Fatal("the request waits for the hung keep-warm read")
+		}
+
+		looks = c.looks.Load()
+		for range 3 {
+			time.Sleep(2 * StandardChatTiming.Timeout) // bubble time: the round is given up on
+			c.clock.advance(time.Minute)
+			c.pass()
+		}
+		if n := c.looks.Load() - looks; n != 0 {
+			t.Fatalf("%d reads by rounds beside the one that has not returned", n)
+		}
+
+		release()
+		synctest.Wait()
+		c.clock.advance(time.Minute)
+		c.pass()
+		if n := c.looks.Load() - looks; n != 3 {
+			t.Fatalf("%d reads in the minute after the hung one returned, want one for each of 3 feeds", n)
+		}
+	})
+}
+
+func TestSessionChatUnlinkStopsTheKeepWarmRound(t *testing.T) {
+	c := newCacheChat(t)
+	ids := []int64{c.id, c.session(t, "conv-1"), c.session(t, "conv-2")}
+	synctest.Test(t, func(t *testing.T) {
+		c.s = c.newSource(nil)
+		c.hold(t, ids...)
+		looks := c.looks.Load()
+		c.onNextLook(c.unlink) // nothing wakes the loop
+		c.clock.advance(time.Minute)
+		c.pass()
+		if n := c.looks.Load() - looks; n != 1 {
+			t.Fatalf("the round read %d sessions, want the one in flight at the unlink", n)
+		}
+	})
+}
+
+// Asking whether to stop ends no watch: the round asks with a session's lock
+// held, and telling a reader to drop its feed looks the session up.
+func TestSessionChatKeepWarmDropsNoEndedWatch(t *testing.T) {
+	c := newCacheChat(t)
+	ids := []int64{c.id, c.session(t, "conv-1")}
+	watched := c.session(t, "conv-2")
+	synctest.Test(t, func(t *testing.T) {
+		c.s = c.newSource(nil)
+		var drops atomic.Int32
+		c.s.o.Drop = func(int64, string) { drops.Add(1) }
+		for _, id := range ids {
+			c.watchBriefly(id)
+		}
+		c.watch(watched, "", "")
+		c.start(t)
+		c.clock.advance(20 * time.Second)
+		c.pass() // the brief watches go
+		before, during := drops.Load(), int32(-1)
+		c.onNextLook(func() {
+			c.clock.advance(2 * handlers.ChatWatchLength) // the watch ends
+			c.onNextLook(func() { during = drops.Load() - before })
 		})
-		select {
-		case <-read:
-		case <-time.After(2 * StandardChatTiming.Timeout): // bubble time
-			t.Fatal("the hung keep-warm read holds the loop")
+		c.clock.advance(time.Minute)
+		c.pass()
+		if during != 0 {
+			t.Fatalf("the round told readers to drop %d feeds (-1: it made no second read)", during)
+		}
+		if n := drops.Load() - before; n != 1 {
+			t.Fatalf("the loop told readers of %d ended watches, want 1", n)
+		}
+	})
+}
+
+// The cache goes by the source's clock: the feed opened least recently on it
+// leaves first. The bubble's own time stands still, and on it all feeds would
+// have been opened at one instant, where the lowest id leaves.
+func TestSessionChatCacheGoesByTheSourcesClock(t *testing.T) {
+	c := newCacheChat(t)
+	ids := []int64{c.id}
+	for i := range sessionagent.FeedCacheMaxSessions {
+		ids = append(ids, c.session(t, "conv-"+itoa(i)))
+	}
+	synctest.Test(t, func(t *testing.T) {
+		c.s = c.newSource(nil)
+		ids[0], ids[1] = ids[1], ids[0] // the lowest id is opened second
+		for _, id := range ids {
+			c.fetched(t, id)
+			c.clock.advance(time.Second)
+		}
+		for _, id := range ids[:2] {
+			c.rewrite(t, id, "hello", "HELLO")
+			c.add(t, id, "more")
+		}
+		if got := c.fetched(t, ids[1]); got[0] != "hello" {
+			t.Fatal("the feed opened second left the cache")
+		}
+		if got := c.fetched(t, ids[0]); got[0] != "HELLO" {
+			t.Fatal("the feed opened first is still held")
 		}
 	})
 }

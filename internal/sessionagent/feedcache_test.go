@@ -1128,7 +1128,9 @@ func TestFeedCacheSecondReaderWaits(t *testing.T) {
 		gone := r.start(ctx)
 		synctest.Wait()
 		assert.Empty(t, second, "waits for the first")
-		assert.Empty(t, warm, "keep-warm too")
+		if assert.Len(t, warm, 1, "keep-warm does not wait") {
+			assert.Zero(t, <-warm, "it skipped the session")
+		}
 
 		cancel()
 		require.ErrorIs(t, (<-gone).err, context.Canceled)
@@ -1140,7 +1142,6 @@ func TestFeedCacheSecondReaderWaits(t *testing.T) {
 			require.NoError(t, res.err)
 			assert.Equal(t, want, res.entries)
 		}
-		assert.Equal(t, 1, <-warm)
 		assert.Equal(t, len(more), r.parsed-before, "only the first parsed")
 	})
 }
@@ -1327,24 +1328,35 @@ func TestFeedCacheKeepWarmKeepsAFeedItCannotProbe(t *testing.T) {
 	}
 }
 
-func TestFeedCacheKeepWarmAsksToStopAfterTheWait(t *testing.T) {
-	r := newCacheRig(t, string(agentkind.Claude), "conv-a")
-	r.write("conv-a", r.userRecord("u1", "one"))
-	r.read()
-	r.write("conv-a", r.userRecord("u2", "two"))
+// A session another read holds is left to that read: the round goes on to the
+// others and waits for nothing.
+func TestFeedCacheKeepWarmSkipsABusySession(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+	r.tick()
+	ids := r.sessions(3)
+	for _, id := range ids {
+		r.readID(id) // the rig's own session is the least recently warmed
+	}
+	one, two := r.userRecord("late1", "go on"), r.userRecord("late2", "and on")
+	r.write("conv-0", r.userRecord("late0", "busy"))
+	r.write("conv-1", one)
+	r.write("conv-2", two)
 	synctest.Test(t, func(t *testing.T) {
 		r.t = t
 		release := r.park()
-		first := r.start(context.Background())
+		busy := r.start(context.Background())
 		synctest.Wait()
-		var stop atomic.Bool
+		before := r.parsed
 		warm := make(chan int, 1)
-		go func() { warm <- r.cache.KeepWarm(context.Background(), r.d, r.env, stop.Load) }()
+		go func() { warm <- r.keepWarm(context.Background()) }()
 		synctest.Wait()
-		stop.Store(true)
+		require.Len(t, warm, 1, "waits for the busy session")
+		assert.Equal(t, 2, <-warm)
+		assert.Equal(t, len(one)+len(two), r.parsed-before)
+
 		release()
-		require.NoError(t, (<-first).err)
-		assert.Zero(t, <-warm)
+		require.NoError(t, (<-busy).err)
+		assert.Equal(t, 3, r.keepWarm(context.Background()), "the session is free again")
 	})
 }
 
