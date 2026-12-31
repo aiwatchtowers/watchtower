@@ -401,6 +401,7 @@ final class InboxSetupRoutingTests: XCTestCase {
         XCTAssertEqual(model.words, "Mail from finance\nless of #release")
         XCTAssertTrue(app.inboxSetup.showsSetup(Self.feed("new")))
         XCTAssertFalse(app.isHelpChatShown)
+        await turns() // what the press started runs before the quit stops it
         await app.inboxSetup.finishForQuit()
         XCTAssertFalse(daemon.commands.isEmpty)
         XCTAssertFalse(daemon.commands.contains(TowerCommand.inboxSetupSave.rawValue))
@@ -416,6 +417,7 @@ final class InboxSetupRoutingTests: XCTestCase {
             XCTAssertFalse(app.inboxSetup.openedByItself, link)
             XCTAssertEqual(app.inboxSetup.tuneRequests, 1, link)
             XCTAssertEqual(model.words, words)
+            await turns() // what the press started runs before the quit stops it
             await app.inboxSetup.finishForQuit()
             XCTAssertFalse(daemon.commands.contains(TowerCommand.inboxSetupSave.rawValue), link)
         }
@@ -428,6 +430,7 @@ final class InboxSetupRoutingTests: XCTestCase {
         app.openNavLink(NavLink.url("inbox-setup"))
         XCTAssertEqual(model.words, "Mail from finance")
         XCTAssertTrue(app.inboxSetup.showsSetup(Self.feed("new")))
+        await turns() // what the press started runs before the quit stops it
         await app.inboxSetup.finishForQuit()
         XCTAssertFalse(daemon.commands.contains(TowerCommand.inboxSetupSave.rawValue))
     }

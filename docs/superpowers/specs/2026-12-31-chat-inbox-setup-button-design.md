@@ -27,7 +27,7 @@ Numbers start at 110.
 | # | Decision | Why |
 |---|---|---|
 | C110 | The button has one fixed name and its own line, and an answer has one button, for its last link | The label is written by the model; the button must say what it does. A second button would be the model's mistake |
-| C111 | Only an answer's text in a chat draws it, a workbench session's feed included; a chat about code does not, since its links open only code | Cards, memory and documents carry other people's text |
+| C111 | Only an answer's text in a chat draws it, a workbench session's feed included; a chat whose links open code (a code question, an ask) does not | Cards, memory and documents carry other people's text |
 | C112 | The main chat's and the target chat's rules teach it, not "every chat surface" of §1.6: no other embedded chat (an idea, a thread, a meeting, code, an automation, Tune) does | Each of those is about one thing of its own, and Tune is already beside the setup |
 | C113 | Without words the link opens Tune when the Inbox is set up | §1.6. The usual Inbox would look as if the button did nothing |
 

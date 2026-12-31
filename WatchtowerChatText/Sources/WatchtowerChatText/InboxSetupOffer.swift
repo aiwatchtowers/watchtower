@@ -24,7 +24,8 @@ public struct InboxSetupOffer: Hashable, Sendable {
         guard let index = blocks.lastIndex(where: { !Self.links(in: $0).isEmpty }),
               let url = Self.links(in: blocks[index]).last else { return nil }
         self.url = url
-        before = Array(Self.isOnlyLinks(blocks[index]) ? blocks[..<index] : blocks[...index])
+        let isTheLinkAlone = Self.links(in: blocks[index]).count == 1 && Self.isOnlyLinks(blocks[index])
+        before = Array(isTheLinkAlone ? blocks[..<index] : blocks[...index])
         after = Array(blocks[(index + 1)...])
     }
 

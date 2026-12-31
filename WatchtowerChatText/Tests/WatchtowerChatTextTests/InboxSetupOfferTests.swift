@@ -35,6 +35,14 @@ struct InboxSetupOfferTests {
         #expect(offer.after.isEmpty)
     }
 
+    /// The first link's label must not vanish with the line.
+    @Test func testTwoLinksOnOneLineStayAsText() throws {
+        let line = "[Mail](watchtower-nav://inbox-setup?words=other) [Finance](\(Self.raw))"
+        let offer = try #require(InboxSetupOffer(answer: line))
+        #expect(offer.url == link)
+        #expect(offer.before == MarkdownDocument.parse(line))
+    }
+
     /// `URL(string:)` alone would show the owner "%20" in the words.
     @Test(arguments: [
         ("важны%20письма", "важны письма"), ("only%20\"urgent\"%20mail", "only \"urgent\" mail"),
