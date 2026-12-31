@@ -21,7 +21,7 @@ final class SessionInputWiringTests: XCTestCase {
         let store = try TestPhone.replica()
         let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
         let inputs = SessionInputSender.sending(through: outbox, store: store)
-        let starter = SessionStarter.sending(through: outbox, store: store)
+        let starter = SessionStarter.sending(through: outbox, store: store) { _, _ in }
         let answerer = AskAnswerer.sending(through: outbox, store: store, drafts: AskDraftStore())
         await outbox.setAppliedObserver(
             HubSession.appliedObserver(askAnswerer: answerer, sessionStarts: starter, sessionInputs: inputs)

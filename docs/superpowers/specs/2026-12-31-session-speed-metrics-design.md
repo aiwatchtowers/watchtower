@@ -215,7 +215,7 @@ table. The tap time is kept in memory.
 
 | Kind | From | To | No sample when |
 |---|---|---|---|
-| `session_start` | the tap on Start (`StartAttempt.tappedAt`, added by package A) | the sheet opens the started session (`openStarted(_:)`, package A's single auto-open point: the applied echo with a session id and the session's record in the replica) | the start fails; the sheet is closed before; the app is killed or restarted (a restored attempt has no tap time) |
+| `session_start` | the tap on Start (`StartAttempt.tappedAt`, added by package A) | the sheet opens the started session by itself (`SessionStarter.openedEarly`, package A's single auto-open point: the applied echo with a session id and the session's record in the replica) | the start fails; the sheet is closed before; the app is killed or restarted (a restored attempt is one this run did not send); the start is resent from Not delivered |
 | `session_input` | `SessionChatViewModel.noteOutgoing` (the line is sent from the chat) | the sent line is found in the feed record (`dropShownSent`, `SentLine.isShown(in:)`) | the send fails; the line passes its 90 s sent limit; the feed already shows the line when its outbox row is first seen; the line is sent from another screen (no chat model holds its tap time); the screen is closed; the app goes to the background; the app is killed |
 | `session_chat_request` | the chat screen appears (`appeared()`) | the first content of the feed is on screen for this open: the kept copy when there is one, else the first record from the tower | the screen is closed before any content; the app goes to the background; the replica was read and has no such session; the app is killed |
 

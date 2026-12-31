@@ -25,7 +25,7 @@ final class StartSheetWiringTests: XCTestCase {
     private func makeFixture(clock: @escaping () -> Date = { Date() }) async throws -> Fixture {
         let store = try TestPhone.replica()
         let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
-        let starter = SessionStarter.sending(through: outbox, store: store, now: clock)
+        let starter = SessionStarter.sending(through: outbox, store: store, now: clock) { _, _ in }
         let answerer = AskAnswerer.sending(through: outbox, store: store, drafts: AskDraftStore())
         await outbox.setAppliedObserver(HubSession.appliedObserver(askAnswerer: answerer, sessionStarts: starter))
         return Fixture(store: store, outbox: outbox, starter: starter, answerer: answerer)
@@ -362,7 +362,7 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(try form(400, try snapshot(fixture.store), fixture.starter).progress?.stage, .pickedUp)
         XCTAssertEqual(try form(400, try snapshot(fixture.store), fixture.starter).progress?.stage, .pickedUp)
 
-        let relaunched = SessionStarter.sending(through: fixture.outbox, store: fixture.store)
+        let relaunched = SessionStarter.sending(through: fixture.outbox, store: fixture.store) { _, _ in }
         XCTAssertEqual(try form(400, try snapshot(fixture.store), relaunched).progress?.stage, .pickedUp)
 
         let applied = try XCTUnwrap(fixture.store.pendingActions().first).action
@@ -666,7 +666,7 @@ final class StartSheetWiringTests: XCTestCase {
                 await gate.wait()
                 return "action-\(sent.count)"
             },
-            remove: { _ in }
+            remove: { _ in }, recordConfirm: { _, _ in }
         )
         let params = try startParams(400)
 
@@ -1142,7 +1142,7 @@ final class StartSheetWiringTests: XCTestCase {
     /// The starter stamps the applied echo with its clock: the record wait counts from there.
     func testTheAppliedEchoStampsTheAttemptWithTheStartersClock() throws {
         let appliedAt = now.addingTimeInterval(42)
-        let starter = SessionStarter(enqueue: { _, _, _ in "s1" }, remove: { _ in }, now: { appliedAt })
+        let starter = SessionStarter(enqueue: { _, _, _ in "s1" }, remove: { _ in }, now: { appliedAt }, recordConfirm: { _, _ in })
         var action = ActionRequestPayload(
             id: "s1", kind: .sessionStart, entityID: "400", params: try startParams(400).wireParams(),
             createdAt: now, deviceID: DemoSeed.device.deviceID)

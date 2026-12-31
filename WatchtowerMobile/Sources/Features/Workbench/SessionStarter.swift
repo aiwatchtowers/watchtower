@@ -268,6 +268,8 @@ final class SessionStarter {
     @ObservationIgnored private let sessionWorkbench: (Int64) -> Int64?
     /// Stamps an applied echo (`StartAttempt.appliedAt`).
     @ObservationIgnored private let now: () -> Date
+    /// Writes one tap → shown timing (session speed metrics, #4099).
+    @ObservationIgnored private let recordConfirm: (ActionKind, Int) -> Void
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "SessionStarter")
 
     init(
@@ -279,7 +281,8 @@ final class SessionStarter {
         allRows: @escaping () throws -> [PendingAction] = { [] },
         board: @escaping (Int64) -> Set<Int64>? = { _ in nil },
         sessionWorkbench: @escaping (Int64) -> Int64? = { _ in nil },
-        now: @escaping () -> Date = { Date() }
+        now: @escaping () -> Date = { Date() },
+        recordConfirm: @escaping (ActionKind, Int) -> Void
     ) {
         self.enqueue = enqueue
         self.remove = remove
@@ -290,11 +293,15 @@ final class SessionStarter {
         self.board = board
         self.sessionWorkbench = sessionWorkbench
         self.now = now
+        self.recordConfirm = recordConfirm
     }
 
     /// The app's starter: actions through the outbox, Dismiss on the overlay.
     static func sending(
-        through outbox: ActionOutbox, store: ReplicaStore, now: @escaping () -> Date = { Date() }
+        through outbox: ActionOutbox,
+        store: ReplicaStore,
+        now: @escaping () -> Date = { Date() },
+        recordConfirm: @escaping (ActionKind, Int) -> Void
     ) -> SessionStarter {
         SessionStarter(
             enqueue: { kind, entity, params in
@@ -355,7 +362,8 @@ final class SessionStarter {
                     return nil
                 }
             },
-            now: now
+            now: now,
+            recordConfirm: recordConfirm
         )
     }
 
@@ -619,8 +627,13 @@ final class SessionStarter {
 
     /// The sheet opened the session of its start by itself: as `clear`, but the attempt stays until the launch is over,
     /// so a launch that fails still shows on the target and in a reopened sheet.
+    /// The caller gates this on a start this run sent (`SheetStarts.sessionToOpen`): the first such open of an attempt
+    /// records its `session_start` timing, tap → now.
     func openedEarly(_ subject: StartSubject, snapshot: WorkbenchReplicaSnapshot) throws {
         let opened = attempt(subject)
+        if let opened, !opened.openedEarly, let ms = Self.startConfirmMs(tappedAt: opened.tappedAt, openedAt: now()) {
+            recordConfirm(.sessionStart, ms)
+        }
         defer {
             if var opened {
                 opened.openedEarly = true
@@ -629,6 +642,11 @@ final class SessionStarter {
             }
         }
         try clear(subject)
+    }
+
+    /// The `session_start` timing; nil when there is nothing true to record.
+    static func startConfirmMs(tappedAt: Date?, openedAt: Date) -> Int? {
+        ConfirmInterval.ms(from: tappedAt, to: openedAt)
     }
 
     /// The replica changed: a start whose session was opened by itself is over once its agent reported a state other

@@ -303,7 +303,7 @@ final class WorkchatWiringTests: XCTestCase {
         let inputs = SessionInputSender.sending(through: outbox, store: store)
         let answerer = AskAnswerer.sending(through: outbox, store: store, drafts: AskDraftStore())
         await outbox.setAppliedObserver(HubSession.appliedObserver(
-            askAnswerer: answerer, sessionStarts: SessionStarter.sending(through: outbox, store: store), sessionInputs: inputs
+            askAnswerer: answerer, sessionStarts: SessionStarter.sending(through: outbox, store: store) { _, _ in }, sessionInputs: inputs
         ))
         try await inputs.send(sessionID: 10, text: "And keep the old header for sessions without a PR.")
         var echo = try XCTUnwrap(store.pendingActions().first).action
@@ -383,7 +383,7 @@ final class WorkchatWiringTests: XCTestCase {
         let inputs = SessionInputSender.sending(through: outbox, store: store)
         let answerer = AskAnswerer.sending(through: outbox, store: store, drafts: AskDraftStore())
         await outbox.setAppliedObserver(HubSession.appliedObserver(
-            askAnswerer: answerer, sessionStarts: SessionStarter.sending(through: outbox, store: store), sessionInputs: inputs
+            askAnswerer: answerer, sessionStarts: SessionStarter.sending(through: outbox, store: store) { _, _ in }, sessionInputs: inputs
         ))
         try await inputs.send(sessionID: 10, text: "Also bump the version.")
         var echo = try XCTUnwrap(store.pendingActions().first).action
@@ -408,7 +408,7 @@ final class WorkchatWiringTests: XCTestCase {
         let inputs = SessionInputSender.sending(through: outbox, store: store)
         let answerer = AskAnswerer.sending(through: outbox, store: store, drafts: AskDraftStore())
         await outbox.setAppliedObserver(HubSession.appliedObserver(
-            askAnswerer: answerer, sessionStarts: SessionStarter.sending(through: outbox, store: store), sessionInputs: inputs
+            askAnswerer: answerer, sessionStarts: SessionStarter.sending(through: outbox, store: store) { _, _ in }, sessionInputs: inputs
         ))
         try await inputs.finish(sessionID: 10)
         var echo = try XCTUnwrap(store.pendingActions().first).action
