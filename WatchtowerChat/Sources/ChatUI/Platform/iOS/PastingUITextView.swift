@@ -217,8 +217,12 @@ public struct PastingTextField: UIViewRepresentable {
 
     /// The height for `view`'s text between `lines` lines (and at least `minHeight`); past the top the view scrolls
     /// (`PastingUITextView.fitScrolling`). Only measures: SwiftUI also asks about widths it never gives.
-    static func fittingSize(_ proposal: ProposedViewSize, view: PastingUITextView, lines: ClosedRange<Int>,
-                            minHeight: CGFloat) -> CGSize? {
+    static func fittingSize(
+        _ proposal: ProposedViewSize,
+        view: PastingUITextView,
+        lines: ClosedRange<Int>,
+        minHeight: CGFloat
+    ) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
         let line = view.laidOutLineHeight
         let low = max(minHeight, (line * CGFloat(lines.lowerBound)).rounded(.up))

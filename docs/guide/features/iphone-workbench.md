@@ -99,7 +99,7 @@ kind: tip
 since: 0.27.0
 -->
 
-Type into **Message the session…** and send; **+** [adds images](iphone-images.md). The field grows to five lines, then scrolls and keeps the line you are writing in view. Your line shows under it:
+Type into **Message the session…** and send; **+** [adds images](iphone-images.md). Your line shows under it:
 
 - **Queued · the agent reads it at its next step**: a Claude Code session took it while working.
 - **Sent**: the agent was idle and got it at once; then **Agent took it** once the phone sees it working, until the line shows in the chat.

@@ -296,7 +296,7 @@ final class PastingTextViewTests: XCTestCase {
         view.becomeFirstResponder()
         for word in 1...70 {
             view.insertText("word\(word) ")
-            if word % 5 == 0 {
+            if word.isMultiple(of: 5) {
                 settle(window)
                 XCTAssertTrue(try caretIsVisible(view), "word \(word): \(state(view))")
             }
@@ -324,7 +324,7 @@ final class PastingTextViewTests: XCTestCase {
         for word in 1...70 {
             said += "word\(word) "
             view.setMarkedText(said, selectedRange: NSRange(location: said.utf16.count, length: 0))
-            if word % 5 == 0 {
+            if word.isMultiple(of: 5) {
                 settle(window)
                 XCTAssertTrue(try caretIsVisible(view), "word \(word): \(state(view))")
             }
