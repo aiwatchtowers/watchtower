@@ -98,11 +98,10 @@ final class InboxShortBriefTests: XCTestCase {
 
     func testNoShortBriefFromAnOlderTowerDrawsTheOldCard() async throws {
         let all = try texts(try await pane(nil))
-        XCTAssertEqual(all.first, "Your day")
+        XCTAssertEqual(all.first, "Morning brief", "the card's name in the list")
         XCTAssertTrue(all.contains("Tue 8 Dec"))
         XCTAssertTrue(all.contains("Write tests"))
         XCTAssertTrue(all.contains("Reply to the release thread"))
-        XCTAssertFalse(all.contains("Morning brief"))
         XCTAssertFalse(all.contains(ShortBriefText.whatElse))
     }
 
@@ -203,7 +202,7 @@ final class InboxShortBriefTests: XCTestCase {
             let zone = try XCTUnwrap(TimeZone(identifier: item.tz), item.name)
             let sut = try await pane(item.short, restOpen: .constant(false), timeZone: zone)
             guard let short = item.short else {
-                XCTAssertEqual(try texts(sut).first, "Your day", item.name)
+                XCTAssertEqual(Array(try texts(sut).prefix(2)), ["Morning brief", "Tue 8 Dec"], item.name)
                 continue
             }
             var expected = ["Morning brief", "Tuesday, December 8", "Discuss in Chat"]
