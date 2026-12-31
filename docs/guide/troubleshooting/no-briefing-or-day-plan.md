@@ -19,7 +19,7 @@ An edited copy that is not confirmed, or has an error, stops both: the card says
 
 On a new install the first briefing and the first day plan do not wait for the hour.
 
-**On the day an update [cleared the Inbox once](tab-is-empty.md#an-update-cleared-the-inbox-once)**, today's brief went with it and today's plan stayed. If that day's brief was already made, Watchtower doesn't write a second one by itself: Home says "Next brief tomorrow at 8:00 AM" (your hour). **Make today's brief** makes one now.
+**On the day an update [cleared the Inbox once](tab-is-empty.md#an-update-cleared-the-inbox-once)**, today's brief went with it and today's plan stayed. If that day's brief was already made, Watchtower doesn't write a second one by itself: Home says "Next brief tomorrow at 8:00 AM" (your hour). **Make today's brief** makes one now. After **Reset & Regenerate…** (**Settings → System**) a new brief comes by itself: at your hour, or on the next cycle if the hour has passed.
 
 ## Fix
 
