@@ -81,7 +81,7 @@ kind: tip
 since: 0.24.0
 -->
 
-An empty tab shows an icon, a title ("No briefings yet"), one sentence on what will land there, a status line and at most one button. It is one of these, checked in this order:
+An empty tab shows an icon, a title ("No tracks yet"), one sentence on what will land there, a status line and at most one button. It is one of these, checked in this order:
 
 | Status line | Means | What to do |
 |---|---|---|

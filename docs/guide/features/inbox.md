@@ -4,7 +4,7 @@ The Inbox is where what waits on you lands, and where your automations put what 
 
 ## Why use it
 
-**Waiting for you** lists the draft Jira issue your :ticket: reaction asked for, and a Slack ping. You read the draft and press **Approve**; on the ping, **Reply…**. Reports sit under **Today**.
+**Waiting for you** lists the draft Jira issue your :ticket: reaction asked for, and a Slack ping: press **Approve** on one, **Reply…** on the other.
 
 ## How it works
 
@@ -22,10 +22,11 @@ action: nav:inbox
 
 The list has these groups, each with its count:
 
-- **Waiting for you**: approvals, due reminders and the rows that wait on you (a message to answer, an idea to judge). The selected row shows its buttons in place. On **All** only, rows older than 7 days fold under **Older than 7 days** at the end.
+- **Waiting for you**: approvals, due reminders and the rows that wait on you. The selected row shows its buttons in place. On **All** only, rows older than 7 days fold under **Older than 7 days** at the end.
 - **Today**: today's cards, newest first; a dot marks an unread one.
 - **Earlier**: everything older. It starts folded.
-- **Folded by your rules** (on **All**, once set up): messages your Inbox rules fold, each with its rule. Starts closed; nothing in it notifies or counts as waiting. Click one to answer or close it.
+- **Folded by your rules** (on **All**): messages [your rules](inbox-tune.md#say-what-matters-to-you) fold, each with its rule. Starts closed; nothing in it notifies or counts as waiting.
+- **Not set up: …** (Mac, last on **All**, after the setup): Morning brief, Idea finder or Track my threads while a step is missing. **Show** offers **Try** and **Remove**.
 
 The card pane's header has segments (**Card**, **Automation**; the brief adds **Today** and **History**) and **⋯**; its status bar holds the state and buttons.
 
@@ -42,19 +43,19 @@ action: nav:inbox
 replaces: [inbox-filters]
 changed: The filters above the list are gone; folders you arrange replace them.
 -->
-Press **Inbox ⌄** above the list. **All** shows the root's cards plus whatever waits in shown folders. **Needs approval** and **Waiting for me** filter the list; your folders follow as a tree with counts. Your pick is remembered.
+Press **Inbox ⌄** above the list. **All** shows the root's cards plus whatever waits in shown folders. **Needs approval** and **Waiting for me** filter the list; your folders follow as a tree with counts.
 
-An automation's cards go to its folder, the root unless you moved it. **Move to Folder** moves the automation, so its earlier cards move too; a recipe can also name a folder for one card ([which folder a card goes to](automations-inbox-buttons.md#which-folder-a-card-goes-to)). Folders nest 3 deep, up to 100, titles up to 60 characters.
+An automation's cards go to its folder, the root unless you moved it. **Move to Folder** moves the automation, so its earlier cards move too; a recipe can also name a folder for one card ([which folder a card goes to](automations-inbox-buttons.md#which-folder-a-card-goes-to)). Folders nest 3 deep, up to 100.
 
 ### What waits and what doesn't
 <!-- learn: none -->
 
-A folder shows what waits on you, or its unread cards in a quieter number. The sidebar badge, like the iPhone's, counts what has waited under 7 days in the folders you see; a hidden folder leaves it. An unread report never raises it.
+A folder shows what waits on you, or its unread cards in a quieter number. The sidebar badge, like the iPhone's, counts what has waited under 7 days in the folders you see; unread cards never raise it.
 
 The root also holds these entries:
 
-- **Morning brief**: today's day or its placeholder, else the newest while it is unread or older days exist. Past days sit behind **History** on the card (30 days, **Older…** for more) and count nowhere.
-- **Track my threads**: your [tracks](tracks.md), with **Stopped · N** at the end.
+- **Morning brief**: today's day or its placeholder, else the newest while it is unread or older days exist. Past days sit behind **History** on the card and count nowhere.
+- **Track my threads**: your [tracks](tracks.md), with **Stopped · N** and **Older · N** at the end.
 - **Idea finder**: [ideas and decisions](ideas-and-decisions.md); those to judge sit under **Waiting for you**.
 - **Messages**: only before **Waiting for me** has run, or after it failed.
 - **Thread brief**: a reaction's thread summary, for 24 hours. It never counts.
@@ -73,7 +74,7 @@ replaces: [inbox-needs-approval]
 changed: Reject closes a failed action; one unanswered for 7 days or bound for a gone Slack workspace closes itself.
 -->
 
-**Needs approval** holds every action waiting for you, whatever started it (a reaction, a chat, an automation, a terminal, **Reply…**), and every reminder once due. It can't be moved, renamed, hidden or deleted. An approval card has **Approve**, **Reject** and **Edit…**; after a failure, **Retry** or **Reject** (**Dismiss** where retrying is unsafe). After 7 days, or once its Slack workspace is gone, it closes itself. A reminder has **Done** and **Snooze 1h**. A Confluence edit has no **Approve** in a row: open the card. **View full call** shows a chat's whole call. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve.
+**Needs approval** holds every action waiting for you, whatever started it, and every reminder once due. It can't be moved, renamed, hidden or deleted. An approval card has **Approve**, **Reject** and **Edit…**; after a failure, **Retry** or **Reject** (**Dismiss** where retrying is unsafe). After 7 days, or once its Slack workspace is gone, it closes itself. A reminder has **Done** and **Snooze 1h**. A Confluence edit has no **Approve** in a row: open the card. **View full call** shows a chat's whole call. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve.
 
 ### Waiting for me
 <!-- learn
@@ -89,7 +90,7 @@ replaces: [inbox-messages]
 changed: The Messages filter became the Waiting for me list in the Inbox.
 -->
 
-**Attention detection** finds mentions, DMs, thread replies, Jira and Linear issues assigned to or mentioning you, and mail to you. The built-in **Waiting for me** lists them after every sync, newest first, up to 200, with each item's age, flagged past a day. An item leaves when you answer in the source or press **Done**, **Hide** or **Snooze**. Detection makes no AI calls.
+**Attention detection** finds mentions, DMs, thread replies, Jira and Linear issues assigned to or mentioning you, and mail to you. The built-in **Waiting for me** lists them after every sync, newest first, up to 200. An item leaves when you answer in the source or press **Done**, **Hide** or **Snooze**. Detection makes no AI calls.
 
 ### Reaction commands
 <!-- learn
@@ -164,11 +165,11 @@ since: 0.24.0
 action: nav:inbox
 -->
 
-Click a row, or step with **↑**/**↓**: the card opens and counts as read (opening the Inbox never marks one). **⌘↩** presses the main button, **Space** marks read ([shortcuts](../reference/keyboard-shortcuts.md)).
+Click a row, or step with **↑**/**↓**: the card opens and counts as read. **⌘↩** presses the main button, **Space** marks read ([shortcuts](../reference/keyboard-shortcuts.md)).
 
-A message card has **Open in Slack** (or Mail, Jira, Linear), **Reply…**, **Done**, **Hide**, **Snooze** (**Tomorrow**, **In 3 days**, **Next week**), **Discuss in Chat** and **Hand to Agent…**. A track has **Done** and **⋯**, an idea its verdict buttons. A failed press shows the error and **Retry**. The list re-reads every 30 seconds.
+A message card has **Open in Slack** (or Mail, Jira, Linear), **Reply…**, **Done**, **Hide**, **Snooze**, **Discuss in Chat** and **Hand to Agent…**. A failed press shows the error and **Retry**.
 
-The card's **⋯** (or a right-click on a row) has **Mark as Read**, **Move Automation to Folder** and **Done**.
+The header's **⋯** (or a right-click on a row) has **Mark as Read**, **Move Automation to Folder** and **Done**; the **⋯** by an automation card's title has **Run Now**, **Schedule…** and **Turn Off**.
 
 ### Reply to a message
 <!-- learn
@@ -192,14 +193,10 @@ action: nav:inbox
 - Drag a folder to reorder or nest it.
 - **Show Hidden Folders** draws hidden ones dimmed; their cards still arrive.
 
-### Manage an automation from its card
-
-Its **⋯** has the Automations tab's commands, such as **Run Now**, **Schedule…** and **Turn Off**.
-
 ### Tune what lands here
 <!-- learn: none -->
 
-The Tune icon in the card's header opens a chat that proposes folder moves and recipe edits: [Tune the Inbox](inbox-tune.md).
+The first time, the Inbox asks **What matters to you at work?** and makes rules of your answer; you can skip it. The card header's Tune icon changes them and opens a chat that proposes folder moves and recipe edits: [Tune the Inbox](inbox-tune.md).
 
 ### Teach it your preferences
 <!-- learn
@@ -215,15 +212,15 @@ replaces: [inbox-learned-rules]
 changed: Learned Rules moved to the Inbox menu.
 -->
 
-**Inbox ⌄** also opens **Learned Rules** (**Mutes** and **Boosts** for a sender, channel, Jira label or trigger) and **Assistant Profile** (**Who you are**, **Communication style**) in the card pane.
+**Inbox ⌄** also opens **Learned Rules** (your **Inbox** rules, then **Mutes** and **Boosts** for a sender, channel, Jira label or trigger) and **Assistant Profile** (**Who you are**, **Communication style**) in the card pane.
 
 ## When it's empty or wrong
 
 - **"Your Inbox is empty".** Nothing landed yet; **+** adds an automation.
 - **"Nothing in Release yet".** No automation writes there; **Move to Folder** on a card.
-- **"This card is gone".** Handled on another device or closed by its automation.
+- **"This card is no longer in the Inbox".** Handled elsewhere, closed by its automation, or cleared.
+- **"The Inbox starts fresh in this version".** The update deleted its messages, cards, briefs and folders, once. Approvals, reminders, targets, chats, tracks, ideas and automations stay: [full list](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once).
 - **"Showing approvals in the standard card — …".** The built-in Needs approval is off, stopped, or its last run failed. **Turn On** or **Run History**.
-- **"The menu changed — reloaded. Drag again if needed."** Another change came first; nothing moved.
 - **"Couldn't refresh the Inbox: …".** The list stays; **Retry** or **Restart**.
 - **A message you answered is still listed.** A Slack, Jira or Linear row leaves at the next sync after your answer; mail needs **Done**.
 - **"Connect Slack, Google, Jira, Linear or an email account so Watchtower knows who you are".** Detection and the brief need one: **Open Connections**.

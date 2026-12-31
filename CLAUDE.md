@@ -13,6 +13,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 
 - Onboarding v2 — `onboarding-v2.md`
 - First run — `first-run.md`
+- Quiet start — modules (Try, Remove, Bring Back) and the map of the quiet start's parts — `quiet-start.md`
 - Welcome tour — `welcome-tour.md`
 - Connections tab — `connections-tab.md`
 - Learn Watchtower — `learn.md`
