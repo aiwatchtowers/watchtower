@@ -100,7 +100,7 @@ final class AppNavigation {
         return draft
     }
 
-    /// The screens a screen pushed itself (`navigationDestination(item:/isPresented:)`), kept here and not in the
+    /// The screens a screen pushed itself (`navigationDestination(item:)`), kept here and not in the
     /// screen's `@State`, so a fold that builds the stack again pushes them again (iPhone Duo spec §7, A3). Each is
     /// dropped once the path under it changes (`pruneLocalPushes`). In memory only, like the paths.
     private(set) var localPushes: [LocalPushKey: LocalPushEntry] = [:] {
@@ -191,7 +191,7 @@ final class AppNavigation {
     var workbenchBoards: [Int64: BoardMemory] = [:]
 
     /// Bumped by an alert tap (`show(_:)`): the Workbench screens close the screens they pushed themselves
-    /// (`navigationDestination(item:/isPresented:)`, `dismissesOwnPushes`), so the alert's screen is the one on top.
+    /// (`navigationDestination(item:)`, `dismissesOwnPushes`), so the alert's screen is the one on top.
     private(set) var ownPushDismissals = 0
 
     /// The alert the last alert tap opened, the screen it pushed and the depth of the Workbench's detail right

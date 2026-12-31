@@ -780,16 +780,21 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
 
 /// The Mac's limits for the reading place (`ChatFeedScrollCostTests`, spec §5.10) on the simulator: it runs on the Mac's
 /// processor, so it catches extra work of the phone's scroll path, not a slow phone. Counted in the main thread's retired
-/// instructions, as the median of 3 runs after a warm-up, the cases taking turns.
+/// instructions, as the median of 3 runs after a warm-up, the cases taking turns. The Mac's cases count the whole process:
+/// work a feed moved to another thread shows there, not here.
 extension BottomAnchoredScrollPhoneTests {
     private typealias ThreadSelfCounts = @convention(c) (UInt32, UnsafeMutableRawPointer, Int) -> Int32
 
-    /// The iOS SDK does not declare it; the simulator's system library has it. `RTLD_DEFAULT` is -2.
+    private typealias ProcPidRusage = @convention(c) (Int32, Int32, UnsafeMutablePointer<rusage_info_v4>) -> Int32
+
+    /// The iOS SDK declares neither; the simulator's system library has both. `RTLD_DEFAULT` is -2.
+    private static let procPidRusage: ProcPidRusage? =
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "proc_pid_rusage").map { unsafeBitCast($0, to: ProcPidRusage.self) }
     private static let threadSelfCounts: ThreadSelfCounts? =
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), "thread_selfcounts").map { unsafeBitCast($0, to: ThreadSelfCounts.self) }
 
     /// What the calling thread, the main one, has retired. Not the process: other threads still finishing the work of
-    /// earlier tests can count more than the feed does. 0 where instructions are not counted: the case is skipped.
+    /// earlier tests can count more than the feed does. 0 where instructions are not counted (`medians`).
     private static func instructions() -> UInt64 {
         dispatchPrecondition(condition: .onQueue(.main))
         var counts: (instructions: UInt64, cycles: UInt64) = (0, 0)
@@ -798,14 +803,26 @@ extension BottomAnchoredScrollPhoneTests {
         return counts.instructions
     }
 
+    /// The process's count: 0 on a machine that counts none, like CI's virtual ones.
+    private static func machineCounts() -> Bool {
+        var info = rusage_info_v4()
+        guard let procPidRusage, procPidRusage(getpid(), RUSAGE_INFO_V4, &info) == 0 else { return false }
+        return info.ri_instructions > 0
+    }
+
+    /// Skips only on a machine that counts no instructions at all; a thread counter that is gone fails the case.
     private func medians(_ cases: [() throws -> UInt64]) throws -> [Double] {
+        _ = try XCTUnwrap(Self.threadSelfCounts, "thread_selfcounts is gone: count the main thread another way")
         try cases.forEach { _ = try $0() }
         var costs = cases.map { _ in [UInt64]() }
         for _ in 0..<3 {
             for (index, run) in cases.enumerated() { costs[index].append(try run()) }
         }
         let medians = costs.map { Double($0.sorted()[1]) }
-        guard medians.allSatisfy({ $0 > 0 }) else { throw XCTSkip("this machine does not count retired instructions") }
+        guard medians.allSatisfy({ $0 > 0 }) else {
+            XCTAssertFalse(Self.machineCounts(), "the machine counts instructions, and the main thread's count reads 0")
+            throw XCTSkip("this machine does not count retired instructions")
+        }
         return medians
     }
 
