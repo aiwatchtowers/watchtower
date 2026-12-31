@@ -575,12 +575,27 @@ struct DemoReplica {
         try await sync()
     }
 
-    /// The hub writes session 11's chat as a cold open's tail: only `e5`, the rest counted, `partial` set.
-    func sendPartialChat(now: Date) async throws {
+    /// The hub writes session 11's chat as a cold open's tail: only `e5`, the rest counted, `partial` set. `text`: what
+    /// `e5` says by now (nil: as the demo has it).
+    func sendPartialChat(now: Date, text: String? = nil) async throws {
+        let entries = DemoSeed.sessionChatPayload(now: now)["entries"] as? [[String: Any]] ?? []
+        var tail = Array(entries.suffix(1))
+        if let text { tail[0]["text"] = text }
+        try await sendTail(tail, more: entries.count - 1, now: now)
+    }
+
+    /// The hub writes a tail of session 11's chat whose entries (`e8`, `e9`) all came after the kept copy's.
+    func sendPartialChatAfterAGap(now: Date) async throws {
+        let tail: [[String: Any]] = ["e8", "e9"].map {
+            ["id": $0, "kind": "agent", "at": DemoSeed.JSON.stamp(now), "text": "Step \($0) is done."]
+        }
+        try await sendTail(tail, more: 7, now: now)
+    }
+
+    private func sendTail(_ entries: [[String: Any]], more: Int, now: Date) async throws {
         var json = DemoSeed.sessionChatPayload(now: now)
-        let entries = json["entries"] as? [[String: Any]] ?? []
-        json["entries"] = Array(entries.suffix(1))
-        json["entries_more"] = entries.count - 1
+        json["entries"] = entries
+        json["entries_more"] = more
         json["partial"] = true
         try await hub.save([DemoSeed.record(kind: .sessionChat, id: 11, json: json, modifiedAt: now)])
         try await sync()
