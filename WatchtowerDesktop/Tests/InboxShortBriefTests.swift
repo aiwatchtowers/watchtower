@@ -591,6 +591,51 @@ final class InboxShortBriefTests: XCTestCase {
         XCTAssertEqual(state.actionStripViewModel?.lastError, AppState.briefMessageNotFound)
     }
 
+    /// An AppState whose Inbox lists no message.
+    private func unlisted() async throws -> AppState {
+        let tower = FeedCaseTransport(serving: try briefFeed(short([line("inbox_item", "1")])), pool: manager.dbPool)
+        try tower.seedFolders()
+        let state = appState()
+        await state.actionStripViewModel?.follow(tower)
+        return state
+    }
+
+    /// A tracker's message stores no link: its ticket's page opens. One whose
+    /// ticket has no page is still in the Inbox, and is not called gone.
+    func testATrackerMessageNoListShowsOpensItsTicket() async throws {
+        try await manager.dbPool.write { db in
+            let jira = try TestDatabase.insertJiraAccount(db, siteURL: "https://acme.example.com")
+            try TestDatabase.insertJiraIssue(db, account: jira, key: "DEMO-1")
+            let linear = try TestDatabase.insertLinearAccount(db)
+            try TestDatabase.insertLinearIssue(db, account: linear, id: "l1", key: "DEMO-1") {
+                $0.url = "https://linear.example.com/issue/DEMO-1"
+            }
+            for (id, trigger, key) in [(1, "jira_assigned", "DEMO-1"), (2, "linear_comment_mention", "DEMO-1"), (3, "jira_assigned", "DEMO-9")] {
+                try db.execute(sql: """
+                    INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, status)
+                    VALUES (?, ?, ?, '', ?, 'Look at this', 'pending')
+                    """, arguments: [id, key, "\(id).0", trigger])
+            }
+        }
+        let state = try await unlisted()
+        for (id, page) in [("1", "https://acme.example.com/browse/DEMO-1"), ("2", "https://linear.example.com/issue/DEMO-1")] {
+            var opened: [URL] = []
+            await state.openBriefLine(line("inbox_item", id)) { opened.append($0) }?.value
+            XCTAssertEqual(opened.map(\.absoluteString), [page])
+            XCTAssertNil(state.actionStripViewModel?.lastError)
+        }
+        await state.openBriefLine(line("inbox_item", "3")) { _ in XCTFail("the ticket is not synced") }?.value
+        XCTAssertEqual(state.actionStripViewModel?.lastError, AppState.briefMessageNotOpened)
+    }
+
+    /// A failed read says nothing about the message: it is not called gone.
+    func testAMessageThatCannotBeReadIsNotCalledGone() async throws {
+        let state = try await unlisted()
+        try await manager.dbPool.write { db in try db.execute(sql: "DROP TABLE inbox_items") }
+        await state.openBriefLine(line("inbox_item", "1")) { _ in XCTFail("nothing was read") }?.value
+        XCTAssertEqual(state.actionStripViewModel?.lastError, AppState.briefMessageNotOpened)
+    }
+
     // MARK: - The meeting's start
 
     /// The wait is told by the wall clock: waking early (a clock set back)
