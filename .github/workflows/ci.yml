@@ -245,6 +245,7 @@ jobs:
       # A re-run of failed shards keeps this job's output, so their split too.
       - name: Restore Go Test timings
         continue-on-error: true
+        timeout-minutes: 1
         uses: actions/cache/restore@v4
         with:
           path: go-test-timings.txt
@@ -449,6 +450,11 @@ jobs:
       # TestOpenCodePluginScript fails instead of skipping without bun, the
       # runtime OpenCode loads the plugin in.
       WATCHTOWER_REQUIRE_BUN: "1"
+      # What a shard runs besides its packages, in seconds: the shell suite in
+      # shard 2 (89-111 s) and the hub smoke test in shard 3 (49-59 s; three
+      # main runs, 2026-12-30/31). The dealer gives those shards that much less;
+      # one value for the whole job, as every shard must deal alike.
+      COVER_SHARD_EXTRA: "2 100 3 55"
     steps:
       - uses: actions/checkout@v4
 
@@ -477,9 +483,9 @@ jobs:
       # The shell suite over scripts/build-app.sh — it stubs `ps` and never
       # builds, so it rides this job (Linux in the cloud) rather than paying
       # for a macOS one. Short, so it runs before the coverage gate: earlier
-      # signal. Shard 2 runs it, the hub smoke test runs in shard 3: their
-      # ~2 and ~1.5 min would make cmd's shard 1 the long one (measured
-      # 2026-11-19: every shard's test step ~4 min).
+      # signal. One shard runs it and another the hub smoke test;
+      # COVER_SHARD_EXTRA above takes their time off those shards' packages,
+      # so moving either step means changing it too.
       - name: Test (shell scripts)
         if: matrix.shard == 2
         run: make test-scripts
@@ -515,7 +521,7 @@ jobs:
 
   # internal/db's coverage threshold over the three shards' profiles
   # (`coverage-gate.sh --merge`: awk over the files, no Go, no build). Before
-  # it, `--shards` fails the run unless every package ran in exactly one shard,
+  # it, `--shards` fails the run unless every package was dealt to one shard,
   # and writes the timings the next runs are dealt by; it needs every shard
   # green, so only a green Go Test is ever saved.
   go-coverage:
@@ -532,7 +538,7 @@ jobs:
           path: coverage-in
           merge-multiple: true
 
-      - name: Every package ran in one shard
+      - name: Every package dealt to one shard
         env:
           COVER_TIMINGS: ${{ needs.gate.outputs.gotimings }}
         run: ./scripts/coverage-gate.sh --shards coverage-in > go-test-timings.txt

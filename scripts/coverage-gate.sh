@@ -26,18 +26,21 @@
 # seconds in the static COVER_WEIGHTS list (cmd: CMD_WEIGHT), else
 # COVER_WEIGHT_DEFAULT. Weights decide only the balance: a missing, partial or
 # garbled COVER_TIMINGS still runs every package once. But every shard of one
-# run must get the same COVER_TIMINGS, or a package runs twice or never.
+# run must get the same COVER_TIMINGS, or a package runs twice or never. The
+# same goes for COVER_SHARD_EXTRA ("<shard> <seconds>" pairs, wall-clock): what
+# a CI job runs besides its packages, which its shard starts loaded with.
 #
 # CI keeps COVER_TIMINGS current by itself (ci.yml): the gate job reads the
 # newest timings from the cache once and hands the same text to every shard;
-# each shard, with COVER_REPORT=1, writes COVER_OUT/shard.<K>of<N>.txt (the
-# tree, the packages it ran, their seconds, its wall-clock; cmd's seconds are
-# its slices added up); go-coverage runs `coverage-gate.sh --shards <dir>` over
-# the N reports, which fails unless every package ran in exactly one shard and
-# prints the next COVER_TIMINGS; a main push caches it. A package with no new
-# figure (e.g. a cached result) keeps its old one, one no longer in the tree is
-# dropped, and a new figure is averaged with the old: shard 3 took 505 to
-# 912 s on different runners within two days (2026-12-30/31).
+# each shard, with COVER_REPORT=1 and once its gate passed, writes
+# COVER_OUT/shard.<K>of<N>.txt (the tree, the packages it was dealt, their
+# seconds, its wall-clock; cmd's seconds are its slices added up); go-coverage
+# runs `coverage-gate.sh --shards <dir>` over the N reports, which fails unless
+# every package was dealt to exactly one shard and prints the next
+# COVER_TIMINGS; a main push caches it. A package with no new figure (e.g. a
+# cached result) keeps its old one, one no longer in the tree is dropped, and a
+# new figure is averaged with the old: shard 3 took 505 to 912 s on different
+# runners within two days (2026-12-30/31).
 #
 # SPREAD_PKG (internal/db) is not dealt: every shard runs its K-th slice of
 # the package's tests and writes the profile to COVER_OUT as
@@ -71,8 +74,9 @@ SHARD="${SHARD:-}"
 COVER_OUT="${COVER_OUT:-$ROOT/coverage-out}"
 COVER_REPORT="${COVER_REPORT:-}"
 COVER_TIMINGS="${COVER_TIMINGS:-}"
-# For this script's awk alone, not for the tests it runs.
-export -n COVER_TIMINGS COVER_REPORT
+COVER_SHARD_EXTRA="${COVER_SHARD_EXTRA:-}"
+# For this script alone, not for the tests it runs.
+export -n COVER_TIMINGS COVER_REPORT COVER_SHARD_EXTRA
 REPORT=""
 TEST_STATUS=0
 
@@ -82,6 +86,13 @@ if [[ ! -f "$THRESHOLDS_FILE" ]]; then
 fi
 
 cd "$ROOT"
+
+# This shard's report for --shards. An earlier run's goes before anything can
+# fail; the new one is written at the very end, when the gate has passed.
+if [[ -n "$COVER_REPORT" && -n "$SHARD" && $LIST_ONLY -eq 0 && -z "$MERGE_DIR$SHARDS_DIR" ]]; then
+    REPORT="$COVER_OUT/shard.${SHARD%%/*}of${SHARD##*/}.txt"
+    rm -f "$REPORT"
+fi
 
 # watchtower/cmd is most of the suite's wall-clock: 1 300+ tests, none
 # t.Parallel (they share process-global state), so one go test process runs
@@ -99,6 +110,9 @@ CMD_PKG=watchtower/cmd
 CMD_SHARDS="${CMD_SHARDS:-6}"
 SPREAD_PKG=watchtower/internal/db
 DB_SHARDS="${DB_SHARDS:-3}"
+# Packages a shard without cmd runs at once: 3.3-3.8 (five main runs,
+# 2026-12-30/31, 4 vCPUs), so a wall-clock second is worth LANES package seconds.
+LANES=3.5
 
 # Merges cover profiles (stdin, "mode:" lines included) into go test's own
 # "ok <pkg> … coverage: X% of statements" line: a block counts as covered
@@ -139,24 +153,30 @@ slice_set() {
 # awk: reads COVER_TIMINGS into w; anything that is not a pair is skipped.
 # shellcheck disable=SC2016
 TIMINGS_AWK='
-    function load_timings(w,    t, nt, j) {
-        nt = split(ENVIRON["COVER_TIMINGS"], t, " ")
+    function load_timings(w,    s, t, nt, j) {
+        s = ENVIRON["COVER_TIMINGS"]
+        gsub(/[ \t\r\n\v\f]+/, " ", s)
+        nt = split(s, t, " ")
         for (j = 1; j < nt; j++)
             if (t[j] ~ /^watchtower/ && t[j + 1] ~ /^[1-9][0-9]*$/ && length(t[j + 1]) <= 6) { w[t[j]] = t[j + 1] + 0; j++ }
     }'
 
 if [[ -n "$SHARDS_DIR" ]]; then
     slice_set "$SHARDS_DIR/shard" txt "shard report"
-    # Every report lists the same tree, and each package of it ran in one shard
-    # (SPREAD_PKG in none: its slices are --merge's to check).
-    # The seconds of a shard that ran more than LANES packages at once are scaled
-    # down to LANES: the cmd shard runs 5.4-6.4 at once on the same 4 vCPUs, the
-    # others 3.3-3.6 (five main runs, 2026-12-30/31), so its raw seconds count
-    # almost double.
-    COVER_TIMINGS="$COVER_TIMINGS" awk -v lanes=3.5 -v n="$n" -v spread="$SPREAD_PKG" "$TIMINGS_AWK"'
-        $1 == "tree" { if (!($2 in tree)) order[++m] = $2; tree[$2]++ }
-        $1 == "ran" { ran[$2]++; if (!($2 in tree)) order[++m] = $2 }
+    # Every report lists the same tree, and each package of it was dealt to one
+    # shard (SPREAD_PKG to none: its slices are --merge's to check).
+    # Only the seconds of cmd's shard are scaled down to LANES at once: with cmd's
+    # slices beside the other packages it runs 5.4-6.4 at once, so its raw
+    # seconds count almost double. The other shards' stay as measured.
+    COVER_TIMINGS="$COVER_TIMINGS" awk -v lanes="$LANES" -v cmd="$CMD_PKG" -v n="$n" -v spread="$SPREAD_PKG" "$TIMINGS_AWK"'
         FNR == 1 { f++ }
+        $1 == "tree" {
+            if ((f, $2) in listed) bad($2 " is listed twice in " FILENAME)
+            listed[f, $2] = 1
+            if (!($2 in tree)) order[++m] = $2
+            tree[$2]++
+        }
+        $1 == "ran" { ran[$2]++; if (!($2 in tree)) order[++m] = $2 }
         $1 == "time" { secs[$2] = $3; from[$2] = f; total[f] += $3 }
         $1 == "wall" { wall[f] = $2 }
         function bad(msg) { print "coverage-gate: " msg > "/dev/stderr"; failed = 1 }
@@ -167,7 +187,7 @@ if [[ -n "$SHARDS_DIR" ]]; then
                 p = order[i]
                 if (tree[p] + 0 != n) { bad(p " is in the package list of " tree[p] + 0 " of " n " shards"); continue }
                 want = (p == spread && n > 1) ? 0 : 1
-                if (ran[p] + 0 != want) bad(p " ran in " ran[p] + 0 " of " n " shards, want " want)
+                if (ran[p] + 0 != want) bad(p " was dealt to " ran[p] + 0 " of " n " shards, want " want)
             }
             if (failed) exit 1
             for (i = 1; i <= m; i++) {
@@ -175,14 +195,14 @@ if [[ -n "$SHARDS_DIR" ]]; then
                 if (p == spread && n > 1) continue
                 if (p in secs) {
                     f = from[p]; s = secs[p]
-                    if (wall[f] > 0 && total[f] > lanes * wall[f]) s *= lanes * wall[f] / total[f]
+                    if (f == from[cmd] && wall[f] > 0 && total[f] > lanes * wall[f]) s *= lanes * wall[f] / total[f]
                     if (p in w) s = (s + w[p]) / 2
                     s = int(s + 0.5)
                     print p, (s < 1) ? 1 : s
                 } else if (p in w) print p, w[p]
             }
         }' "${files[@]}"
-    echo "coverage-gate: every package ran in exactly one of $n shard(s)" >&2
+    echo "coverage-gate: every package was dealt to exactly one of $n shard(s)" >&2
     exit 0
 fi
 
@@ -209,7 +229,7 @@ if [[ -z "$ALL_PKGS" ]]; then
     echo "coverage-gate: go list ./... listed no packages" >&2
     exit 1
 fi
-MY_PKGS="$(echo "$ALL_PKGS" | COVER_TIMINGS="$COVER_TIMINGS" awk -v quiet="$LIST_ONLY" -v shard="$SHARD" -v cmd="$CMD_PKG" -v cmdw="$CMD_WEIGHT" -v spread="$SPREAD_PKG" -v weights="$COVER_WEIGHTS" -v dflt="$COVER_WEIGHT_DEFAULT" "$TIMINGS_AWK"'
+MY_PKGS="$(echo "$ALL_PKGS" | COVER_TIMINGS="$COVER_TIMINGS" awk -v extra="$COVER_SHARD_EXTRA" -v lanes="$LANES" -v quiet="$LIST_ONLY" -v shard="$SHARD" -v cmd="$CMD_PKG" -v cmdw="$CMD_WEIGHT" -v spread="$SPREAD_PKG" -v weights="$COVER_WEIGHTS" -v dflt="$COVER_WEIGHT_DEFAULT" "$TIMINGS_AWK"'
     { pkgs[NR] = $0 }
     END {
         if (shard == "") { for (i = 1; i <= NR; i++) print pkgs[i]; exit }
@@ -221,6 +241,8 @@ MY_PKGS="$(echo "$ALL_PKGS" | COVER_TIMINGS="$COVER_TIMINGS" awk -v quiet="$LIST
         for (j = 1; j < nw; j += 2) w["watchtower/internal/" ws[j]] = ws[j + 1] + 0
         w[cmd] = cmdw
         load_timings(measured)
+        nx = split(extra, xs, " ")
+        for (j = 1; j < nx; j += 2) load[xs[j] + 0] += xs[j + 1] * lanes
         # Heaviest first; equal weights keep go list order (stable insertion).
         m = 0
         for (i = 1; i <= NR; i++) {
@@ -277,12 +299,6 @@ if [[ -n "$SPREAD_SLICE" ]]; then
     mkdir -p "$COVER_OUT"
     # Only this slice's own profile: other shards' (and other files) stay.
     rm -f "$COVER_OUT/$(echo "$SPREAD_PKG" | tr '/' '_').${sk}of$sn.cov"
-fi
-
-if [[ -n "$COVER_REPORT" && -n "$SHARD" ]]; then
-    REPORT="$COVER_OUT/shard.${SHARD%%/*}of${SHARD##*/}.txt"
-    mkdir -p "$COVER_OUT"
-    rm -f "$REPORT"
 fi
 
 WORK="$(mktemp -d)"
@@ -374,24 +390,6 @@ if [[ -z "$MERGE_DIR" && $TEST_STATUS -ne 0 ]]; then
     exit "$TEST_STATUS"
 fi
 
-# This shard's report for --shards. A cached result has no seconds, and one
-# slice without them voids the sum.
-if [[ -n "$REPORT" ]]; then
-    {
-        sed 's/^/tree /' <<<"$ALL_PKGS"
-        if [[ -n "$MY_PKGS" ]]; then sed 's/^/ran /' <<<"$MY_PKGS"; fi
-        echo "wall $WALL"
-        awk -F '\t' '
-            /^ok/ {
-                p = $2
-                if ($3 ~ /^\([0-9]+ shards\)$/) next # merged_line
-                sub(/\[shard .*/, "", p)
-                if ($3 ~ /^[0-9.]+s$/) sum[p] += $3; else void[p] = 1
-            }
-            END { for (p in sum) if (!(p in void)) print "time", p, sum[p] }' <<<"$OUTPUT"
-    } > "$REPORT"
-fi
-
 # A threshold is this run's when its package ran here (whole), or — in shard
 # 1 and in the unsharded run — when the tree has no such package, so that
 # "missing from go test output" failure below fires exactly once.
@@ -465,6 +463,25 @@ if [[ $failed -ne 0 ]]; then
     echo "coverage-gate: FAILED — see ✗ entries above." >&2
     echo "If a package's threshold is no longer realistic, edit $THRESHOLDS_FILE." >&2
     exit 1
+fi
+
+# The report. A cached result has no seconds, and one
+# slice without them voids the sum.
+if [[ -n "$REPORT" ]]; then
+    mkdir -p "$COVER_OUT"
+    {
+        sed 's/^/tree /' <<<"$ALL_PKGS"
+        if [[ -n "$MY_PKGS" ]]; then sed 's/^/ran /' <<<"$MY_PKGS"; fi
+        echo "wall $WALL"
+        awk -F '\t' '
+            /^ok/ {
+                p = $2
+                if ($3 ~ /^\([0-9]+ shards\)$/) next # merged_line
+                sub(/\[shard .*/, "", p)
+                if ($3 ~ /^[0-9.]+s$/) sum[p] += $3; else void[p] = 1
+            }
+            END { for (p in sum) if (!(p in void)) print "time", p, sum[p] }' <<<"$OUTPUT"
+    } > "$REPORT"
 fi
 
 echo
