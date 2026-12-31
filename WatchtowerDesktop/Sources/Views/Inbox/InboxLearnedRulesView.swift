@@ -1,14 +1,20 @@
 import SwiftUI
 import GRDB
 import WatchtowerCore
+import WatchtowerInterface
 
 /// The Inbox's Learned Rules (opened from the header's ⋯ in the reading
-/// pane): mutes and boosts, with an inline add form under the `+` — no sheet.
+/// pane): the rules of the Inbox setup, then mutes and boosts, with an inline
+/// add form for these two under the `+` — no sheet.
 struct InboxLearnedRulesView: View {
-    @State private var vm: InboxLearnedRulesViewModel
+    @State private(set) var vm: InboxLearnedRulesViewModel
     @State private var showAdd = false
 
-    init(db: DatabasePool) { _vm = State(initialValue: InboxLearnedRulesViewModel(db: db)) }
+    init(vm: InboxLearnedRulesViewModel) { _vm = State(initialValue: vm) }
+
+    init(db: DatabasePool, tower: (any InboxSetupTower)? = nil, onInboxChange: @escaping () async -> Void = {}) {
+        self.init(vm: InboxLearnedRulesViewModel(db: db, tower: tower, onInboxChange: onInboxChange))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -39,6 +45,7 @@ struct InboxLearnedRulesView: View {
                 if let error = vm.errorMessage {
                     WriteErrorBanner(message: error) { vm.errorMessage = nil }
                 }
+                if vm.showsInbox { inboxSection }
                 Section("Mutes (\(vm.mutes.count))") {
                     ForEach(vm.mutes) { r in ruleRow(r) }
                 }
@@ -47,7 +54,48 @@ struct InboxLearnedRulesView: View {
                 }
             }
         }
-        .task { await vm.load() }
+        .task {
+            await vm.load()
+            await vm.loadInbox()
+        }
+    }
+
+    @ViewBuilder private var inboxSection: some View {
+        if let note = vm.inboxNote { InboxSetupNote(text: note).listRowSeparator(.hidden) }
+        if let error = vm.inboxError {
+            Section("Inbox") {
+                HStack(spacing: Spacing.medium) {
+                    InboxSetupNote(text: error)
+                    Spacer(minLength: 0)
+                    Button("Try Again") { Task { await vm.loadInbox() } }
+                        .buttonStyle(.kitSecondary)
+                        .disabled(vm.isReadingInbox)
+                }
+                .listRowSeparator(.hidden)
+            }
+        } else {
+            Section("Inbox (\(vm.inboxRules.count))") {
+                ForEach(vm.inboxRules, id: \.self) { inboxRow($0).listRowSeparator(.hidden) }
+            }
+        }
+    }
+
+    private func inboxRow(_ rule: InboxRule) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.medium) {
+            Text(InboxSetupRules.actionTitle(rule)).fontWeight(.semibold)
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                Text(rule.label)
+                if rule.unreadable { Text(InboxSetupCheckView.unreadableRule) }
+            }
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(role: .destructive) { Task { await vm.removeInboxRule(rule) } } label: { Image(systemName: "trash") }
+                .buttonStyle(.plain)
+                .disabled(vm.isRemovingInboxRule)
+                .help("Remove")
+                .accessibilityLabel("Remove, \(rule.label)")
+        }
     }
 
     @ViewBuilder private func ruleRow(_ r: InboxLearnedRule) -> some View {

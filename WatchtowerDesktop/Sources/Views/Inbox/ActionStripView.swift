@@ -58,6 +58,7 @@ struct ActionStripView: View {
                     onOpenConnections: { appState.openConnections() },
                     ownerKnown: appState.owner.isKnown,
                     learnedRulesDB: appState.databaseManager?.dbPool,
+                    inboxRulesTower: appState.inboxSetup.rulesTower,
                     profile: appState.secretaryProfileViewModel,
                     tracks: appState.tracksViewModel,
                     trackControls: appState.customTrackControls,
@@ -84,7 +85,13 @@ struct ActionStripView: View {
                         appState.openSettingsWindow?()
                     },
                     backgroundAIPaused: !appState.backgroundAI.isAllowed,
-                    cheatSheetRequests: appState.screenHelp.cheatSheetRequests
+                    cheatSheetRequests: appState.screenHelp.cheatSheetRequests,
+                    setup: appState.inboxSetup.model,
+                    showsSetup: appState.inboxSetup.showsSetup(vm.towerFeed),
+                    onSetUp: { appState.openInboxByItself() },
+                    onShowInbox: { appState.selectedDestination = .inbox },
+                    tuneRequests: appState.inboxSetup.tuneRequests,
+                    takeTuneRequest: appState.inboxSetup.takeTuneRequest
                 )
                 // ⌥⌘S (the Workbench menu's panel item) hides or shows the list here.
                 .focusedSceneValue(\.inboxMenu, InboxMenuContext(vm: vm))
@@ -247,6 +254,8 @@ struct ActionStripActionsView: View {
     var ownerKnown = true
     /// Learned Rules' database and Assistant Profile's view model (the ⋯ menu).
     var learnedRulesDB: DatabasePool?
+    /// Learned Rules' Inbox section (`InboxSetupCenter.rulesTower`); nil draws none.
+    var inboxRulesTower: (any InboxSetupTower)?
     var profile: SecretaryProfileViewModel?
     /// The track card's view model and a custom track's controls.
     var tracks: TracksViewModel?
@@ -286,6 +295,18 @@ struct ActionStripActionsView: View {
     var backgroundAIPaused = false
     /// Counts the presses of "Which reactions are commands?" in the "?" card: each opens the cheat sheet in the pane.
     var cheatSheetRequests = 0
+    /// The owner's Inbox setup; nil (tests, shots) draws none of its lines.
+    var setup: InboxSetupViewModel?
+    /// The setup takes the whole tab (`InboxSetupCenter.showsSetup`).
+    var showsSetup = false
+    /// **Set Up** in the "not set up yet" line.
+    var onSetUp: () -> Void = {}
+    /// The usual Inbox from here on: leaves the setup, and a feed that says
+    /// "new" only later does not bring it.
+    var onShowInbox: () -> Void = {}
+    /// Counts the requests to open the setup in Tune; each is taken once.
+    var tuneRequests = 0
+    var takeTuneRequest: () -> Bool = { false }
 
     /// What the header or the "?" card opened in the reading pane, and the Idea finder's
     /// open row; settable at init so a design shot can open one.
@@ -294,12 +315,16 @@ struct ActionStripActionsView: View {
     /// The Tune panel is open in the card pane's place (spec §2, §4);
     /// settable at init so a design shot can open it.
     @State var tuneOpen = false
+    /// Tune shows the Inbox's setup in its chat's place.
+    @State var tuneSetupOpen = false
     @State private var newIdea = InboxNewIdeaDraft()
     @Environment(\.inboxCardNavScreens) private var navScreens
     @State private var backfillRange = InboxIdeaBackfillRange(from: Date(), to: Date())
     /// Proposals whose recipe card's **Edit…** was pressed: Needs approval
     /// draws their native card, with its argument editor, in its place.
     @State private var editingActions: Set<Int64> = []
+    /// The clearing whose line was closed while this view is up; before that, the stored one.
+    @State private var closedClearing: Int64?
 
     /// The list panel's width (Inbox redesign: the Workbench's sessions panel's place and look).
     static let listPanelWidth = PanelSplitWidth(key: "inbox.listPanelWidth", range: 280...480, ideal: 340)
@@ -317,24 +342,11 @@ struct ActionStripActionsView: View {
             if let message = vm.lastError {
                 errorBanner(message)
             }
-            HStack(spacing: 0) {
-                if !vm.listPanelHidden {
-                    listPanel
-                        .frame(width: liveListWidth ?? Self.listPanelWidth.clamped(listWidth))
-                        .frame(maxHeight: .infinity)
-                        .panelSurface()
-                    PanelResizeHandle(width: $listWidth, liveWidth: $liveListWidth, range: Self.listPanelWidth.range)
-                }
-                Group {
-                    // Tune takes the card pane's place while open; the
-                    // selection stays, so closing it shows the card again.
-                    if tuneOpen, let makeTuneChat {
-                        tunePanel(makeTuneChat)
-                    } else {
-                        inbox
-                    }
-                }
-                .frame(minWidth: PaneWidth.detailMin, maxWidth: .infinity, maxHeight: .infinity)
+            if showsSetup, let setup {
+                setupScreen(setup)
+            } else {
+                setupLines
+                listAndPane
             }
         }
         // The owner picked a row or a filter (a click, Open, Reply…): the
@@ -343,8 +355,111 @@ struct ActionStripActionsView: View {
             aux = nil
             ideasRow = nil
             tuneOpen = false
+            // Home's card can land under a setup the owner has asked for since.
+            if !showsSetup { onShowInbox() }
         }
-        .onChange(of: cheatSheetRequests) { _, _ in openAux(.reactionCommands) }
+        .onChange(of: cheatSheetRequests) { _, _ in
+            openAux(.reactionCommands)
+        }
+        .onChange(of: tuneOpen) { _, isOpen in
+            if isOpen { onShowInbox() } else { tuneSetupOpen = false }
+        }
+        .onChange(of: tuneRequests, initial: true) { _, _ in openTuneOnWords() }
+        .task(id: setupRead) { if setupRead != nil { await setup?.load() } }
+    }
+
+    private var listAndPane: some View {
+        HStack(spacing: 0) {
+            if !vm.listPanelHidden {
+                listPanel
+                    .frame(width: liveListWidth ?? Self.listPanelWidth.clamped(listWidth))
+                    .frame(maxHeight: .infinity)
+                    .panelSurface()
+                PanelResizeHandle(width: $listWidth, liveWidth: $liveListWidth, range: Self.listPanelWidth.range)
+            }
+            Group {
+                // Tune takes the card pane's place while open; the
+                // selection stays, so closing it shows the card again.
+                if tuneOpen, let makeTuneChat {
+                    tunePanel(makeTuneChat)
+                } else {
+                    inbox
+                }
+            }
+            .frame(minWidth: PaneWidth.detailMin, maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: - The Inbox's setup
+
+    /// When the setup is read: as the tab or its screen opens, and when the
+    /// feed says it changed. What waits is only on its screen.
+    private struct SetupRead: Equatable {
+        let state: String
+        let freshStart: String
+        let isShown: Bool
+        let waiting: Int
+    }
+
+    private var setupRead: SetupRead? {
+        vm.towerFeed?.setup.map {
+            SetupRead(state: $0.state, freshStart: $0.freshStart, isShown: showsSetup, waiting: showsSetup ? $0.waiting : 0)
+        }
+    }
+
+    /// A chat has added words: Tune shows them in the setup's field. One that
+    /// is open already just has them.
+    private func openTuneOnWords() {
+        guard let setup, makeTuneChat != nil, takeTuneRequest() else { return }
+        guard !(tuneOpen && tuneSetupOpen && setup.screen == .words) else { return }
+        Task {
+            // The setup takes the chat's field away.
+            ComposedText.commit()
+            (tuneOpen, tuneSetupOpen) = (true, true)
+            await setup.openWords()
+        }
+    }
+
+    /// The setup over the whole tab, the feed's line and the approvals above it.
+    @ViewBuilder
+    private func setupScreen(_ setup: InboxSetupViewModel) -> some View {
+        if let status = vm.feedStatus(now: now ?? Date()) {
+            InboxFeedStatusLine(status: status) { Task { await vm.retryFeed() } }
+        }
+        InboxSetupView(model: setup, place: .first, approvals: vm.switcherCounts.needsApproval, onOpenApprovals: {
+            vm.setListFilter(.needsApproval)
+            onShowInbox()
+        }, notice: clearing, onSaved: setupSaved)
+    }
+
+    /// On top of the usual Inbox: "not set up yet", then the clearing.
+    @ViewBuilder
+    private var setupLines: some View {
+        if let setup, !setup.isDone, vm.towerFeed?.setup?.isNew == true {
+            InboxSetupLine(text: InboxSetupLine.notSetUp, button: "Set Up", isBar: true, onPress: onSetUp)
+        }
+        if let clearing {
+            InboxFreshStartLine(notice: clearing, isBar: true, onClose: closeClearing)
+        }
+    }
+
+    private var clearing: InboxFreshStartNotice? {
+        guard setup != nil, let state = vm.towerFeed?.setup else { return nil }
+        return .line(setup: state, closedAt: closedClearing ?? InboxFreshStartClosed.at(dbPath: vm.databasePool.path))
+    }
+
+    private func closeClearing() {
+        guard let closes = clearing?.closes else { return }
+        InboxFreshStartClosed.close(closes, dbPath: vm.databasePool.path)
+        closedClearing = closes
+    }
+
+    /// Looks Right, here or in Tune, or Just show what waits for me went
+    /// through. The setup may have been open in Tune under the one here.
+    private func setupSaved() {
+        tuneSetupOpen = false
+        closeClearing()
+        vm.feedLoader?.reload()
     }
 
     /// The list panel, with its keys (`InboxListKeys`: ↑/↓, ⌘↩, Space)
@@ -379,7 +494,8 @@ struct ActionStripActionsView: View {
                              onClose: { tuneOpen = false }, onOpenSaveDraft: onOpenSaveDraft,
                              onOpenSettings: onOpenAISettings,
                              sharedCardHooks: .init(onOpen: onOpen, onReconnectSlack: onReconnectSlack,
-                                                    reconnectSlackWait: reconnectSlackWait))
+                                                    reconnectSlackWait: reconnectSlackWait),
+                             setup: setup, isSetupOpen: $tuneSetupOpen, onSetupSaved: setupSaved)
             .detailBackground()
     }
 
@@ -844,7 +960,7 @@ struct ActionStripActionsView: View {
 
     private func auxPane(_ pane: InboxAuxPane) -> some View {
         InboxAuxPaneView(pane: pane, cheatSheet: cheatSheet, learnedRulesDB: learnedRulesDB,
-                         profile: profile) { aux = nil }
+                         inboxRulesTower: inboxRulesTower, setup: setup, profile: profile) { aux = nil }
     }
 
     /// The reaction cheat sheet with the feature's enable/status line.
@@ -883,6 +999,7 @@ struct ActionStripActionsView: View {
 
     /// The menu's and the "?" card's pane opens in the reading pane in place of the selected card.
     private func openAux(_ pane: InboxAuxPane) {
+        onShowInbox()
         aux = pane
         // It shows in the card pane, which Tune would cover.
         tuneOpen = false

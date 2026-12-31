@@ -211,6 +211,8 @@ Answering, closing or snoozing works on a folded item as on any other. Nothing d
 
 ### 1.5 Screens 1 and 2
 
+The Mac's screens in detail, and the owner's decisions D100–D103 (asks #1709, #1714), are in [the Inbox setup on the Mac](2026-12-30-inbox-setup-mac-design.md). This section is changed to match them.
+
 While `state = 'new'` the Inbox shows, top to bottom: open approvals (`APPROVAL-01`), the line about the clearing, the field, the guesses, **Set Up Inbox**, and **Just show what waits for me**. The last one carries the number of items already waiting, so the screen does not hide them silently. Detectors, the badge and notifications work as before during this time.
 
 **The line about the clearing** is shown in every state, above the field or at the top of the list. The clearing can wait for the host or fail, and the owner may set up the Inbox meanwhile; it must not then empty silently. While `pending`: "Watchtower will clear the old Inbox once, with its folders. Your words and rules stay. A folder you make before that is deleted too.", with the last failure's reason when there is one. When `done`: the "starts fresh" line of screen 8, until the owner sets up, skips or closes it. The iPhone shows the same line and closes it for itself (screen 13). The clearing keeps `inbox_rules` and the setup's state, words and revision.
@@ -260,14 +262,14 @@ The command is the owner's gesture: it runs without background consent (`BGAI-02
 
 **Just show what waits for me** saves `skipped` and touches no rules.
 
-**Tune** gets a row "What matters to you" (screen 10). Edit opens screen 2 with the saved words and rules. A new draft replaces the shown list only; the saved one changes at Looks Right.
+**Tune** gets a row "What matters to you" (screen 10). Edit opens screen 2 with the saved words and rules. A new draft replaces the shown list only, and keeps the saved rules that came from Important (D102); the saved list changes at Looks Right.
 
 **Learned Rules** gets a section "Inbox" (screen 11) listing `inbox_rules`, each with its trash button. The present sections keep their data and their effect.
 
 | Failure | What the owner sees | State |
 |---|---|---|
 | No provider, no network, the provider's limit is reached, timeout, unreadable answer | screen 9: the words stay, the reason under the field, **Try Again**, **Save My Guesses** when at least one is Important | nothing written |
-| The owner leaves the Inbox or closes the pane during the call | screen 1 again when they come back; the words and the marks Important and Not really are kept as a draft on this Mac until a save | nothing written; the CLI process is ended |
+| The owner leaves the Inbox or closes the pane during the call | the call goes on (D101); the list waits on screen 2 when they come back. Cancel ends the call and opens screen 1; the words and the marks Important and Not really are kept as a draft on this Mac until a save | nothing written |
 | The words are longer than 4,000 characters (C55) | no call is made: Set Up Inbox is disabled with "Your words are too long: 4,000 characters at most" under the field, in the place of screen 1's other line there. The command refuses them too | nothing written |
 | The app quits during the call | screen 1 again; the words and the marks are kept as a draft on this Mac | nothing written; the CLI process ends with the app |
 | The save fails | screen 2 stays with the reason and Try Again | rolled back |
