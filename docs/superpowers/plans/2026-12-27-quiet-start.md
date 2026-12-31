@@ -65,8 +65,8 @@
 Numbers 26–29, 33–49 and 52–69 are not used; Task 9 was given 70 and up.
 
 70. **`Snapshot` asks the database, it does not hold the table.** `Load` reads `T` only; `Seen` is one read bound on every column of the primary key. The table has a row for every stored mail, event, issue and comment, and a pass has few candidates. For a Google event the account is `account_id IN (SELECT 0 UNION ALL SELECT id FROM google_accounts)`: one point read per connected account, never a walk over the account's mail. `Load` runs after the detector's own read, so a fresh start committed in between is noticed. One committed after `Load`, while a pass of another process (`watchtower inbox` by hand) is still writing, is not: that pass can add an old item to the cleared Inbox. This is the spec's rule for races, what commits after the deletion is kept, and nothing new is lost.
-71. **`freshstart` owns the refs.** Task 10 writes rows with the same helpers and SQL expressions the detectors look them up with: mail `<id>` (Gmail) and `<uidvalidity>:<folder>:<uid>` (IMAP); event `calendar_events.id`; issue the Jira key and the Linear issue id; comment the comment id.
-72. **The Slack rule is one function** (spec C71), `Snapshot.MessageSeen(syncedAt, tsUnix)`, for the detectors and `BackfillMentions`. Candidates carry the raw `synced_at`. `internal/sync` is not changed.
+71. **`freshstart` owns the refs.** Task 10 writes rows with the same helpers and SQL expressions the detectors look them up with: mail `<id>` (Gmail) and `<uidvalidity>:<folder>:<uid>` (IMAP); event `calendar_events.id`; issue the Jira key and the Linear issue id; comment the comment id. Added by Task 10: today's brief, `('google', 0, 'brief', <local date>)` (C146). Mail of IMAP accounts and calendar events are read into Go and written from there; the rest is one `INSERT … SELECT` per source.
+72. **The Slack rule is one function** (spec C71), `Snapshot.MessageSeen(syncedAt, tsUnix)`, for the detectors and `BackfillMentions`. Candidates carry the raw `synced_at`. Task 9 did not change `internal/sync`; Task 10 does: `upsertSearchPage` stamps `synced_at` under the write lock (C142 of [the fresh start](../specs/2026-12-31-fresh-start-design.md)), without which a page stamped before `T` and written after it would pass for an old one.
 73. **A kept event's row moves to account 0** by an `UPDATE` of its `account_id`, before the account's other rows are deleted. In the Google purge it is a chunked step after the events' own delete, so only kept events still have a row in `calendar_events`. The step matches rows still under the account and with no row under 0 yet, so every chunk moves new rows, a resumed purge goes on, and its count form ends at 0. `DeleteGoogleAccount` runs one statement in its transaction. The always-on host's journal logs the move as a delete of the old key and an upsert of the new one.
 74. **The daemon's own mention backfill** (`onSlackBackfillDone`) leaves out each Slack account whose `history_backfill` row stopped before `T`: `done_at` of a `done` row, `updated_at` of an `off` one. An account with no row goes by the common rule. The accounts to leave out are an argument of `BackfillMentions`; the CLI passes none, so a run by hand covers every account. When `T` or the rows cannot be read, the step returns the error, no stamp is written, and the next Step tries again. With every account left out the step counts as done.
 
@@ -686,24 +686,27 @@ Also `TestEventVersion_SameMomentOtherZone`, `TestEventVersion_AllDayIgnoresZone
 
 ### Task 10: The fresh start
 
+**Replaced:** the steps are in [its own plan](2026-12-31-fresh-start.md), under [its own spec](../specs/2026-12-31-fresh-start-design.md) (ask #1727). Below, only what turned out wrong is corrected; the list of tests holds with that spec's changes.
+
 **Depends on:** T4, T7, T8, T9. **Weight:** hard. **Covers:** §1.7, D4, D5, D8, P10–P15, P18 (second half), `INBOX-11`, the `FOLDER-01` exception.
 
 **Files:**
 - Create: `internal/freshstart/run.go`, `internal/freshstart/run_test.go`, `cmd/fresh_start_test.go`
-- Modify: `cmd/sync.go` (the lease step from T2), `internal/db/automation_runs.go` (`commitRunTx`), `internal/inboxfeed/{legacy,act,approvals}.go`, `internal/db/track_events.go:299,306,353,413`, `WatchtowerDesktop/.../TrackEventQueries.swift:35`, the Inbox pane for a gone card, `docs/inventory/{inbox-pulse,inbox-folders}.md`
+- Modify: `cmd/sync.go` (the lease step from T2), `internal/db/automation_runs.go` (`FinishAutomationRun`), `internal/inboxfeed/{legacy,act,approvals}.go`, `internal/db/track_events.go:299,306,353,413`, `WatchtowerDesktop/.../TrackEventQueries.swift:35`, the Inbox pane for a gone card, `docs/inventory/{inbox-pulse,inbox-folders}.md`
 
 **Interfaces — Produces:**
 
 ```go
 // Run does §1.7's seven steps in one transaction. Done is false when
 // fresh_start was not pending. On an error it stores fresh_start_error in a
-// second transaction and returns the first error.
-func Run(ctx context.Context, d *db.DB, now func() time.Time) (done bool, err error)
+// second transaction and returns the first error; a lost lease and a process
+// that is quitting store none.
+func Run(ctx context.Context, d *db.DB, o Options) (done bool, err error) // Options{Now, Fence}
 ```
 
 The lease step in `cmd/sync.go` becomes: if this process has not tried yet and this Mac is not the always-on host, `Run`; then `RematchOpenInboxItems`. `pending` is read again inside the transaction, so two daemons cannot both delete. The host never calls `Run`, whatever `inbox_setup` says there.
 
-`commitRunTx` compares `automation_runs.started_at` (ISO text, whole seconds) with `T`: for a run with `started_at <= T` (same second counts as before) its outputs of kind `inbox` are dropped and one journal line is written, "The Inbox was cleared while this ran, so its card was not added". Reports and briefing outputs are kept. The feed's legacy readers of day plans, tracks and ideas add "changed after `T`".
+`FinishAutomationRun` compares `automation_runs.started_at` (ISO text, whole seconds) with `T`, for a run's commit only (`commitRunTx` also writes the system cards, which stay, C141): for a run with `started_at < T` (the same second counts as after, C140) its outputs of kind `inbox` are dropped and one journal line is written, "The Inbox was cleared while this ran, so its card was not added". Reports and briefing outputs are kept. The feed's legacy readers flag tracks and ideas with nothing new since `T` as `older` (D140); day plans are drawn as before (C143).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -719,12 +722,13 @@ func TestFreshStart_ErrorCannotBeWritten(t *testing.T) // still pending, no pani
 func TestFreshStart_KilledBeforeCommit(t *testing.T)   // helper process killed inside the transaction; reopened: pending, old rows
 func TestFreshStart_OnlyOnce(t *testing.T)             // a second Run, and two at once: one deletion
 func TestFreshStart_NotOnANewInstall(t *testing.T)
-func TestFreshStart_RunStartedBefore(t *testing.T)     // P13: no card, run succeeded, journal line; a run started after T keeps its card
+func TestFreshStart_RunStartedBefore(t *testing.T)     // P13: no card, run succeeded, journal line; a run started in the second of T or later keeps its card
 func TestFreshStart_ApprovalsAndLinksSurvive(t *testing.T) // P15: approve, edit, dismiss an action naming a deleted item; target's link; track event's Slack link
 func TestFreshStart_UsedModulesStaySetUp(t *testing.T) // P18: module_state equal for all twelve
 func TestFreshStart_AccountlessCalendar(t *testing.T)
 func TestFreshStart_NestedFolders(t *testing.T)        // children before parents; Root and Needs approval stay; revision +1
-func TestFeed_NothingOldIsDrawnAfterT(t *testing.T)    // day plan, track, idea last changed at T: not drawn; T+1: drawn
+func TestFeed_OlderTracksAndIdeas(t *testing.T)        // last news one second before T: older; at T: not
+func TestFeed_DayPlansStayAfterT(t *testing.T)         // today's plan and past plans are listed
 func TestAct_GoneCard(t *testing.T)                    // "no longer in the Inbox"
 
 func TestDaemon_FreshStartWaitsForTheLease(t *testing.T)
@@ -736,12 +740,12 @@ func TestAOH_HandoverAfterFreshStart(t *testing.T)      // the host's copy has n
 
 Swift `testOldTrackEventKeepsItsSlackLink`, `testOpenCardGoneAfterFreshStart`.
 
-- [ ] **Step 2:** Run `go test ./internal/freshstart/ ./internal/daemon/ ./internal/inboxfeed/ -run 'FreshStart|NothingOld|GoneCard|HostNever|FailureLets'`. Expected: FAIL.
+- [ ] **Step 2:** Run `go test ./internal/freshstart/ ./internal/daemon/ ./internal/inboxfeed/ -run 'FreshStart|Older|DayPlansStay|GoneCard|HostNever|FailureLets'`. Expected: FAIL.
 - [ ] **Step 3:** Implement with the `fault("…")` seam of `internal/db/wipe_llm.go`, one name per statement. Events are read into memory first, then written: no open rows during writes.
 - [ ] **Step 4:** Run `go test ./internal/freshstart/ ./internal/daemon/ ./internal/inboxfeed/ ./internal/automations/... ./internal/aoh/... ./internal/inbox/ ./internal/db/`, `go test ./cmd/ -run 'FreshStart|AOH' -timeout 20m`, `make test-swift FILTER='TrackEventQueries|InboxReadingPane|InboxTrackPane'`. Expected: PASS, `TestFolder01_*`, `TestFolder02_*`, `TestApproval01_*` unchanged.
 - [ ] **Step 5:** Write `INBOX-11` (`INBOX-10` is in the inventory since Task 3) and the one-time `FOLDER-01` exception (ask #3265). Commit `feat(inbox): start fresh once`.
 
-**Writers and races:** the Desktop, the CLI, runs and detectors write the same tables; `BEGIN IMMEDIATE` orders them, what commits first is deleted, what commits later stays, except a card of a run from before `T`.
+**Writers and races:** the Desktop, the CLI, runs and detectors write the same tables; `BEGIN IMMEDIATE` orders them, what commits first is deleted, what commits later stays, except a card of a run that started before the second of `T`. The Slack sync is one of these writers: it stamps its pages under the same lock.
 
 ---
 
