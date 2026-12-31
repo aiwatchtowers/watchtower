@@ -107,6 +107,69 @@ final class ComposedTextRedrawTests: XCTestCase {
         XCTAssertFalse(view.hasMarkedText())
     }
 
+    /// Every press of the Inbox setup that reads its words takes the phrase.
+    func testTheInboxSetupTakesThePhraseStillComposed() async throws {
+        let whole = "less of milk"
+        for button in ["Set Up Inbox", "Just show what waits for me", "Save My Guesses"] {
+            let sample = try await InboxSetupSample.on(button == "Save My Guesses" ? .failed : .words)
+            sample.model.words = "less of"
+            if button == "Save My Guesses" {
+                // An edit keeps the failure, and with it the button.
+                XCTAssertTrue(sample.model.canSaveGuesses)
+            }
+            let (window, _) = host(Box(), height: 700) { _ in AnyView(InboxSetupView(model: sample.model, place: .first)) }
+            defer { window.close() }
+            _ = try composing(" milk", in: window)
+            XCTAssertEqual(sample.model.words, "less of", "the model does not have the phrase yet")
+            try press(button, in: window)
+            XCTAssertEqual(sample.model.words, whole, button)
+            switch button {
+            case "Set Up Inbox": await untilObserved { sample.model.screen == .check }
+                XCTAssertEqual(sample.draft.words, [whole])
+            case "Save My Guesses":
+                XCTAssertEqual(sample.model.screen, .check)
+                XCTAssertNil(sample.model.wordsChangedLine, "the list is of the whole words")
+            default: await untilObserved { sample.model.state == "skipped" }
+                XCTAssertEqual(sample.tower.saves.map(\.words), [whole])
+            }
+        }
+    }
+
+    /// In Tune ‹ and ✕ take it too; ‹ goes back to a list made of other words.
+    func testLeavingTheSetupInTuneTakesThePhraseStillComposed() async throws {
+        for (label, isBack) in [("Back", true), ("Close", false)] {
+            let sample = try await InboxSetupSample.on(.check)
+            sample.model.editWords()
+            sample.model.words = "less of"
+            var closes = 0
+            let (window, _) = host(Box(), height: 700) { _ in
+                AnyView(InboxTuneSetupPane(model: sample.model, onBack: {}, onClose: { closes += 1 }, onSaved: {}))
+            }
+            defer { window.close() }
+            _ = try composing(" milk", in: window)
+            try press(label, in: window)
+            XCTAssertEqual(sample.model.words, "less of milk", label)
+            XCTAssertEqual(sample.model.screen, isBack ? .check : .words)
+            XCTAssertEqual(closes, isBack ? 0 : 1)
+            if isBack { XCTAssertNotNil(sample.model.wordsChangedLine) }
+        }
+    }
+
+    /// Another tab, or Open in the approvals line, takes the field away.
+    func testLeavingTheInboxSetupKeepsThePhraseStillComposed() async throws {
+        let sample = try await InboxSetupSample.on(.words)
+        sample.model.words = "less of"
+        var isOpen = true
+        let (window, draw) = host(Box(), height: 700) { _ in
+            isOpen ? AnyView(InboxSetupView(model: sample.model, place: .first)) : AnyView(Text("Another tab"))
+        }
+        defer { window.close() }
+        _ = try composing(" milk", in: window)
+        isOpen = false
+        draw()
+        XCTAssertEqual(sample.model.words, "less of milk")
+    }
+
     /// ⌘Return is the sheet's own shortcut (Brainstorm): the editor never sees
     /// the key, and the target is created with the phrase.
     func testCommandReturnCreatesATargetWithThePhraseStillComposed() async throws {

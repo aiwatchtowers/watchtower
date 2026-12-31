@@ -47,12 +47,13 @@ EARLIER                                            EARLIER
 ```
 
 - A group like today's "Stopped": last, closed, opened with a click; it closes again when the card is left. No group when it would be empty.
-- **Old** means nothing new since `T`: for a track found by Watchtower, its last update; for a custom watch, its creation and its newest event (its `updated_at` moves on every scan, news or not); for an idea or decision, its last update. In the second of `T` or later is new.
+- **Old** means nothing new since `T`: for a track found by Watchtower, its last update; for a custom watch, its creation, its newest event and its newest related digest (content folded into a watch writes no event; its `updated_at` moves on every scan, news or not); for an idea or decision, its last update. In the second of `T` or later is new.
 - An old row has no unread mark, and the card's "N unread" and "N to judge", the Inbox badge and Home leave it out. Opening it, judging it, and a track's buttons work as before. Judging an idea is a change, so it leaves the group.
 - A stopped track stays in "Stopped", old or not.
 - A card with only old rows stays in the list, among the earlier ones, with no count.
 - Go decides: `LegacyItem` gets an optional `older`. The Mac draws the group. The iPhone's cards have no groups that open and close, so there "Older · N" is the last section of the card, always open, as "Stopped · N" is today. An iPhone app from before draws these rows among the others, unmarked and uncounted.
 - Before a clearing, and on a new install, nothing is old and nothing changes.
+- Two known limits. A digest made before `T` and folded into a custom watch after it is not news, so the watch stays in Older. An old digest that is made again gets a new date and lifts its watch out of Older with nothing new in it.
 
 ## The clearing, step by step
 
@@ -72,7 +73,7 @@ The error text stored after a failure names the step and SQLite's reason, never 
 | Case | Result |
 |---|---|
 | A statement fails, the disk is full | rolled back, the old Inbox stays, the reason is shown; the next daemon start tries again |
-| The Mac loses power midway | the same, without the reason |
+| The Mac loses power, or Watchtower is quit, midway | the same, without a reason: quitting is no failure |
 | Two daemons at once | the second one waits for the lock, reads `done` and does nothing |
 | Slack is syncing in this or another process | a page written before the clearing is old, one written after it is new, whatever moment it was fetched |
 | Another process writes for a long time | the clearing waits 5 seconds for the lock, then fails as above |
@@ -85,7 +86,7 @@ The error text stored after a failure names the step and SQLite's reason, never 
 - The Mac falls asleep right after the clearing, before its changes reached the always-on host, and the host takes over: it works with the old cards for that time, and a few that changed there may come back. They are ordinary cards: nothing says why they are back, and Done or Dismiss closes them for good. It takes the lid closed within a minute or so of the first start after the update.
 - A `watchtower inbox` run by hand at the same moment may add one old card (decision 70).
 
-**To be proved by a test first:** a card the host wrote into a folder that the Mac deleted. The code suggests the hand-back then waits about 70 minutes. If so, such a card goes to the main Inbox instead.
+**Proved by a test:** a card the host wrote into a folder that the Mac deleted did hold up the hand-back. A card that is new on the Mac now goes by its route or to the main Inbox; one the Mac already holds stays in its folder.
 
 ## Contracts
 

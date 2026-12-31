@@ -97,7 +97,7 @@ package enum TestInboxFeeds {
 
     private static func item(_ kind: RefKind, _ id: Int64, unread: Bool = false, stopped: Bool = false) -> LegacyItem {
         LegacyItem(refKind: kind, id: id, title: "", subtitle: "", preview: "", stamp: "2026-11-16T10:00:00Z", end: "",
-                   unread: unread, high: false, stopped: stopped, done: false, date: "")
+                   unread: unread, high: false, stopped: stopped, done: false, date: "", older: false)
     }
 }
 
