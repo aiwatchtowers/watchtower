@@ -67,7 +67,7 @@ func TestResultHeadGivesTheSameTaskResult(t *testing.T) {
 		"spaces after it":  strings.Repeat("a", limit-2) + "    " + strings.Repeat("b", limit),
 		"line end at it":   strings.Repeat("a", limit-1) + "\r\n" + strings.Repeat("b", limit),
 	} {
-		shown := func(s string) string { return clipRunes(firstParagraph(s), limit) }
+		shown := func(s string) string { return taskResultOf(s) }
 		head := resultHead(text)
 		assert.Equal(t, shown(text), shown(head), name)
 		assert.LessOrEqual(t, len([]rune(head)), limit+4, name)
@@ -79,5 +79,5 @@ func TestResultHeadCutsAtAnInvalidByte(t *testing.T) {
 	text := strings.Repeat("a", maxTaskResultRunes) + "\xff"
 	var head string
 	require.NotPanics(t, func() { head = resultHead(text) })
-	assert.Equal(t, clipRunes(firstParagraph(text), maxTaskResultRunes), clipRunes(firstParagraph(head), maxTaskResultRunes))
+	assert.Equal(t, taskResultOf(text), taskResultOf(head))
 }
