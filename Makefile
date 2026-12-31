@@ -64,7 +64,7 @@ LINEAR_ID   ?= $(WATCHTOWER_LINEAR_CLIENT_ID)
 JIRA_SECRET ?= $(WATCHTOWER_JIRA_CLIENT_SECRET)
 LDFLAGS     := -ldflags "-X watchtower/cmd.Version=$(VERSION) -X watchtower/cmd.Commit=$(COMMIT) -X watchtower/cmd.BuildDate=$(BUILD_DATE) -X watchtower/cmd.BuildFlavor=$(BUILD_FLAVOR) -X watchtower/internal/auth.DefaultClientID=$(OAUTH_ID) -X watchtower/internal/auth.DefaultClientSecret=$(OAUTH_SECRET) -X watchtower/internal/auth.RetiredSharedClientID=$(RETIRED_SLACK_CLIENT_ID) -X watchtower/internal/calendar.DefaultGoogleClientID=$(GOOGLE_ID) -X watchtower/internal/calendar.DefaultGoogleClientSecret=$(GOOGLE_SECRET) -X watchtower/internal/jira.DefaultJiraClientID=$(JIRA_ID) -X watchtower/internal/jira.DefaultJiraClientSecret=$(JIRA_SECRET) -X watchtower/internal/linear.DefaultLinearClientID=$(LINEAR_ID) -X watchtower/internal/hub/identity.KeychainBuildFlag=false"
 
-.PHONY: golangci-version-check build bridge-build test test-verbose test-cover cover-packages test-race race-packages test-codeindex-full lint lint-diff lint-swift lint-all install clean app app-dev dmg app-swap app-install test-swift test-swift-strict-pool kit-test chattext-test chat-test interface-test gen-interface gen-interface-check gen-agents e2e-vectors test-scripts hooks leak-check periphery periphery-check periphery-baseline release-check editor-bridge-check mobile-gen mobile-dd-check mobile-build mobile-test mobile-run mobile-shots desktop-shots design-gallery mobile-archive mobile-appstore asc-key-check mobile-testflight mobile-testflight-upload testflight cloudkit-check cloudkit-subscriptions-deployed relay-go relay-proto relay-interop relay-interop-kit relay-interop-kit-hub hub-smoke hub-staging deck-plugin deck-test
+.PHONY: golangci-version-check build bridge-build test test-verbose test-cover cover-packages test-race race-packages test-codeindex-full lint lint-diff lint-swift lint-all install clean app app-dev dmg app-swap app-install test-swift test-swift-strict-pool kit-test chattext-test chat-test interface-test gen-interface gen-interface-check gen-agents e2e-vectors test-scripts hooks leak-check periphery periphery-check periphery-baseline release-check editor-bridge-check mobile-gen mobile-dd-check mobile-build mobile-test mobile-build-for-testing mobile-test-without-building mobile-run mobile-shots desktop-shots design-gallery mobile-archive mobile-appstore asc-key-check mobile-testflight mobile-testflight-upload testflight cloudkit-check cloudkit-subscriptions-deployed relay-go relay-proto relay-interop relay-interop-kit relay-interop-kit-hub hub-smoke hub-staging deck-plugin deck-test
 
 build:
 	go build $(LDFLAGS) -o $(BINARY_NAME) .
@@ -282,14 +282,41 @@ mobile-build: mobile-dd-check
 # A test that runs longer than MOBILE_TEST_LIMIT fails and the run goes on: without a limit one hung test
 # holds the whole run for ever. XCTest rounds the limit up to whole minutes.
 MOBILE_TEST_LIMIT := 120
+# The build settings of a phone test build. xcodebuild reuses a build only when
+# the settings match, so mobile-test and the build-for-testing /
+# test-without-building pair below all take them from here.
+MOBILE_TEST_SETTINGS = CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
+	CODE_SIGN_ENTITLEMENTS="$(CURDIR)/WatchtowerMobile/StoreKitTesting.entitlements"
+MOBILE_XCB_DEST = '$(MOBILE_DEST)'
+MOBILE_TEST_XCB = -project $(MOBILE_PROJ) -scheme WatchtowerMobile -destination $(MOBILE_XCB_DEST) \
+	$(MOBILE_TEST_SETTINGS) $(MOBILE_XCB)
+MOBILE_TEST_RUN = -test-timeouts-enabled YES -default-test-execution-time-allowance $(MOBILE_TEST_LIMIT) \
+	-maximum-test-execution-time-allowance $(MOBILE_TEST_LIMIT) $(MOBILE_ONLY)
 mobile-test: mobile-dd-check
 	xcrun simctl boot "$(SIM)" 2>/dev/null || true
 	xcrun simctl uninstall "$(SIM)" $(MOBILE_BUNDLE_ID) 2>/dev/null || true
-	$(LOW_PRIO) xcodebuild test -project $(MOBILE_PROJ) -scheme WatchtowerMobile \
-		-destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
-		CODE_SIGN_ENTITLEMENTS="$(CURDIR)/WatchtowerMobile/StoreKitTesting.entitlements" \
-		-test-timeouts-enabled YES -default-test-execution-time-allowance $(MOBILE_TEST_LIMIT) \
-		-maximum-test-execution-time-allowance $(MOBILE_TEST_LIMIT) $(MOBILE_XCB) $(MOBILE_ONLY)
+	$(LOW_PRIO) xcodebuild test $(MOBILE_TEST_XCB) $(MOBILE_TEST_RUN)
+
+# mobile-test in two halves, so CI compiles once and still reports a compile
+# error and a test failure in different steps. The second half compiles nothing:
+# it runs what the first left in MOBILE_DD (stale if the sources changed since,
+# an error if there is nothing). The first half starts the simulator so that it
+# warms up during the compile; the second waits for the boot to finish, or its
+# first tests would spend their time limit on a simulator still starting. Both
+# look the device up from MOBILE_DEST and hand simctl and xcodebuild the one
+# UDID; a destination that names no simulator goes to xcodebuild as it is.
+MOBILE_SIM_UDID = udid="$$(python3 scripts/mobile-sim-udid.py '$(MOBILE_DEST)')" || exit 1; dest='$(MOBILE_DEST)'
+mobile-build-for-testing mobile-test-without-building: MOBILE_XCB_DEST = "$$dest"
+mobile-build-for-testing: mobile-dd-check
+	$(MOBILE_SIM_UDID); [ -z "$$udid" ] || { dest="platform=iOS Simulator,id=$$udid"; \
+		xcrun simctl boot "$$udid" 2>/dev/null || true; }; \
+		$(LOW_PRIO) xcodebuild build-for-testing $(MOBILE_TEST_XCB)
+
+mobile-test-without-building: mobile-dd-check
+	$(MOBILE_SIM_UDID); [ -z "$$udid" ] || { dest="platform=iOS Simulator,id=$$udid"; \
+		xcrun simctl bootstatus "$$udid" -b || exit 1; \
+		xcrun simctl uninstall "$$udid" $(MOBILE_BUNDLE_ID) 2>/dev/null || true; }; \
+		$(LOW_PRIO) xcodebuild test-without-building $(MOBILE_TEST_XCB) $(MOBILE_TEST_RUN)
 
 # Build, boot the simulator, install and launch: the mobile app-dev.
 mobile-run: mobile-dd-check mobile-build
