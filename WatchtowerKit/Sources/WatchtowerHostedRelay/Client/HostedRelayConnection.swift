@@ -189,6 +189,11 @@ public final class HostedRelayConnection: Sendable {
         state.withLock { $0.live != nil }
     }
 
+    /// Whether the socket connected now has `zone` subscribed: the zone's events reach it.
+    func isSubscribed(_ zone: String) -> Bool {
+        state.withLock { $0.live?.subscriptions[zone] == .subscribed }
+    }
+
     func start() {
         let runner = Task { await self.run() }
         state.withLock { $0.runner = runner }
@@ -217,10 +222,10 @@ public final class HostedRelayConnection: Sendable {
         case lost
     }
 
-    /// `send`, its lost answers as `SocketLoss`.
-    func request(_ op: Relay_V1_Request.OneOf_Op) async throws -> Relay_V1_Response {
+    /// `send`, its lost answers as `SocketLoss`; not retried on `UNAVAILABLE` once `abandoned` fired.
+    func request(_ op: Relay_V1_Request.OneOf_Op, abandoned: Latch? = nil) async throws -> Relay_V1_Response {
         do {
-            return try await HostedRelayClient.retryingUnavailable(op, clock: clock) {
+            return try await HostedRelayClient.retryingUnavailable(op, clock: clock, abandoned: abandoned) {
                 guard let live = state.withLock({ $0.live }) else {
                     Self.logger.debug("relay socket: \(HostedRelayClient.name(op), privacy: .public) not sent, no live socket")
                     throw SocketLoss.notSent

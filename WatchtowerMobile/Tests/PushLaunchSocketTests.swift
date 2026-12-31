@@ -352,6 +352,11 @@ final class DataPageGate: @unchecked Sendable {
         lock.withLock { reads = 0 }
     }
 
+    /// The next data-zone read waits.
+    func holdNextPage() {
+        lock.withLock { reads = 1 }
+    }
+
     func release() {
         let parked = lock.withLock { () -> CheckedContinuation<Void, Never>? in
             released = true

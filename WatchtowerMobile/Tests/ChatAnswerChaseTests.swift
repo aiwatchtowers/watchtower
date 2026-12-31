@@ -189,16 +189,58 @@ final class ChatAnswerChaseTests: XCTestCase {
         bed.chase.stop()
     }
 
-    /// A bed whose first pull is held past the eighth attempt.
-    private func bedWithAPullOutlastingTheSeries() async throws -> Bed {
+    /// A bed whose first pull is held until `finish()`, ended at teardown.
+    private func heldBed() -> Bed {
         let bed = Bed()
         bed.puller.holds = true
+        addTeardownBlock { @MainActor in
+            bed.chase.stop()
+            bed.puller.finish()
+            bed.sleeper.cancelAll()
+        }
+        return bed
+    }
+
+    /// A bed whose first pull is held past the eighth attempt.
+    private func bedWithAPullOutlastingTheSeries() async throws -> Bed {
+        let bed = heldBed()
         bed.open(chatA)
         try await advance(bed, 1)
         try await advance(bed, 7, pulls: false)
         XCTAssertFalse(bed.chase.isRunning)
         assertTimes(bed.puller.times, [0.3])
         return bed
+    }
+
+    func testANewerChatsRequestClearsThePullTheOlderSeriesOwed() async throws {
+        let bed = try await bedWithAPullOutlastingTheSeries()
+
+        bed.open(chatB)
+        try await pollBounded({ bed.sleeper.waitingCount == 1 }, "the new series sleeps")
+        bed.puller.finish()
+        await settle()
+        assertTimes(bed.puller.times, [0.3])
+
+        try await advance(bed, 1)
+        XCTAssertEqual(bed.puller.times.count, 2, "the newer series keeps its own schedule")
+        bed.chase.stop()
+    }
+
+    func testAnOwedPullThatSwallowsAttemptsOwesAnother() async throws {
+        let bed = heldBed()
+        bed.open(chatA)
+        try await advance(bed, 1)
+        try await advance(bed, 1, pulls: false)
+
+        bed.puller.finish()
+        bed.puller.holds = true
+        try await pollBounded({ bed.puller.times.count == 2 }, "the pull owed")
+        try await advance(bed, 1, pulls: false)
+        XCTAssertEqual(bed.puller.times.count, 2)
+
+        bed.puller.finish()
+        try await pollBounded({ bed.puller.times.count == 3 && bed.puller.isIdle }, "the pull the owed one owed")
+        XCTAssertEqual(bed.puller.mostAtOnce, 1)
     }
 
     func testAPullOutlastingTheSeriesIsFollowedByOnePull() async throws {

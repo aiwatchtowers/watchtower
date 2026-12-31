@@ -103,7 +103,7 @@ extension HostedRelayTransport {
     /// `get_download`; nil when the relay answers `NOT_FOUND` (the attachment is gone).
     private func downloadURL(_ request: Relay_V1_GetDownload, zone: CloudZoneID) async throws -> Relay_V1_Download? {
         do {
-            return try await call(zone) { try await self.session.getDownload(request) }
+            return try await call(zone) { try await self.session.getDownload(request, overHTTPS: self.pullOverHTTPS) }
         } catch HostedRelayError.server(code: .notFound, _) {
             Self.logger.info("relay download: the attachment is gone, \(Self.kind(zone), privacy: .public)")
             return nil
