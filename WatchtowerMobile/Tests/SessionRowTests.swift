@@ -182,6 +182,7 @@ final class SessionRowTests: XCTestCase {
             XCTAssertEqual(row.caption, "Starting")
             XCTAssertEqual(row.metaItems.first?.text, "Starting")
             XCTAssertEqual(row.panelMetaItems.first?.text, "Starting")
+            XCTAssertNil(row.time, "no age beside it")
             XCTAssertEqual(row.tone, PhoneTone(starting.stateTone))
             XCTAssertTrue(row.isRing)
         }

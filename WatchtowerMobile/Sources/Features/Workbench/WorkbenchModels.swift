@@ -109,7 +109,7 @@ struct SessionRowModel: Equatable, Identifiable {
         }
         panelMetaItems = panel + items.dropFirst()
         let counts = session.live && [.working, .running].contains(session.stateKind) && session.stateAt != nil
-        time = StateLineModel(
+        time = session.isStartInFlight ? nil : StateLineModel(
             glyph: nil, tone: tone, caption: session.stateCaption, isWaiting: !counts,
             stateAt: counts ? session.stateAt : (since ?? session.lastActiveAt), now: now,
             asOf: session.live ? asOf : nil
@@ -390,6 +390,7 @@ struct WorkbenchMenuModel {
     /// verdict on a check, a failed turn this phone can continue), the
     /// agent's, or ended. A stopped or failed session with nothing open and
     /// no Continue from this phone is Ended (its caption keeps the colour).
+    /// A start in flight is Working: it is not ended (#4097).
     /// `older` is Ended past the window.
     private enum Group: CaseIterable {
         case waiting, working, ended, older
@@ -400,6 +401,10 @@ struct WorkbenchMenuModel {
         init(_ session: TerminalSessionState, continues: Bool) {
             if continues {
                 self = .waiting
+                return
+            }
+            if session.isStartInFlight {
+                self = .working
                 return
             }
             switch session.stateKind {

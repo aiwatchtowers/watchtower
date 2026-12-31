@@ -196,7 +196,11 @@ final class WorkchatStateCardTests: XCTestCase {
     func testTheHeaderOfAStartInFlightSaysStarting() throws {
         let starting = try startingSession(["state_caption": "Not running"])
 
-        XCTAssertEqual(WorkchatModel.stateLine(starting, asOf: nil, now: now).caption, "Starting")
+        for at in [now, now.addingTimeInterval(3_600)] {
+            let line = WorkchatModel.stateLine(starting, asOf: now, now: at)
+            XCTAssertEqual(line.caption, "Starting")
+            XCTAssertNil(line.time, "no age in the header either")
+        }
     }
 
     func testNotStartedWithoutTheFlagIsTodaysCard() throws {
