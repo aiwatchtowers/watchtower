@@ -1484,18 +1484,11 @@ func (db *DB) SetTerminalSessionLaunchError(ctx context.Context, id int64, reaso
 }
 
 // SetSessionStartFailure writes what SetTerminalSessionLaunchError does, only
-// on a row that is still as the launch gen left it and whose agent state is
-// unset, as the insert leaves it. Both are checked in the statement that
-// writes, since its caller's look at the row and at the session host is not in
-// a transaction with it. Writers of these columns meanwhile: another client's
-// launch of the row (the Desktop's open and Start fresh, a Go reopen), which
-// bumps launch_gen before its agent has said anything, the hooks of that
-// launch's run, and a launch's own failure (SetSessionLaunchError). The newer
-// launch wins: after any of them this write matches no row, and the state,
-// the reason and finished_at stay that launch's. wrote is false then, and for
-// a row that is gone: neither is written.
-func (db *DB) SetSessionStartFailure(ctx context.Context, sessionID, gen int64, reason string, at time.Time) (wrote bool, err error) {
-	err = db.setLaunchError(ctx, sessionID, reason, at, false, ` AND agent_state IS NULL AND launch_gen = ?`, gen)
+// on a row whose agent state is still unset, as the insert leaves it. wrote is
+// false for a row that has a state (a recorded failure, a hook of a run) or is
+// gone: neither is written.
+func (db *DB) SetSessionStartFailure(ctx context.Context, sessionID int64, reason string, at time.Time) (wrote bool, err error) {
+	err = db.setLaunchError(ctx, sessionID, reason, at, false, ` AND agent_state IS NULL`)
 	if errors.Is(err, ErrTerminalSessionNotFound) {
 		return false, nil
 	}

@@ -783,13 +783,6 @@ func TestFailInterruptedStartOfAnExitedRun(t *testing.T) {
 		require.NoError(t, w.port().FailInterruptedStart(t.Context(), id))
 		assert.Equal(t, before, w.row(id))
 	})
-	t.Run("launched again before the write", func(t *testing.T) {
-		w := newWorld(t)
-		id := exited(w, w.deps(), "exit 127\n")
-		p, before := w.launchedAgainBeforeTheWrite(id)
-		require.NoError(t, p.FailInterruptedStart(t.Context(), id))
-		assert.Equal(t, before, w.failureFields(id))
-	})
 	t.Run("the write fails", func(t *testing.T) {
 		w := newWorld(t)
 		id := exited(w, w.deps(), "exit 127\n")
@@ -817,13 +810,6 @@ func TestFailInterruptedStart(t *testing.T) {
 		require.NoError(t, w.db.SetTerminalSessionLaunchError(t.Context(), id, "claude was not found", time.Now()))
 		require.NoError(t, w.port().FailInterruptedStart(t.Context(), id))
 		assert.Equal(t, "claude was not found", w.row(id).agentError)
-	})
-	t.Run("launched again before the write", func(t *testing.T) {
-		w := newWorld(t)
-		id := w.begin(handlers.StartRequest{Workbench: w.wb})
-		p, before := w.launchedAgainBeforeTheWrite(id)
-		require.NoError(t, p.FailInterruptedStart(t.Context(), id))
-		assert.Equal(t, before, w.failureFields(id))
 	})
 	t.Run("a gone row", func(t *testing.T) {
 		w := newWorld(t)
@@ -858,42 +844,6 @@ func TestFailInterruptedStart(t *testing.T) {
 		require.Error(t, p.FailInterruptedStart(t.Context(), id))
 		assert.False(t, w.row(id).failed)
 	})
-}
-
-// failureFields is what a recorded start failure writes on row id: its state,
-// its failure stamp, its reason and its finish.
-func (w *world) failureFields(id int64) (f struct{ state, failedAt, reason, finished string }) {
-	w.t.Helper()
-	require.NoError(w.t, w.db.QueryRow(`SELECT COALESCE(agent_state, ''), COALESCE(agent_failed_at, ''), agent_error,
-		COALESCE(finished_at, '') FROM terminal_sessions WHERE id = ?`, id).Scan(&f.state, &f.failedAt, &f.reason, &f.finished))
-	return f
-}
-
-// launchedAgainBeforeTheWrite is a port whose recovery of finished row id
-// loses to another client's launch of it: once the recovery has looked at the
-// hosts and is about to write (it reads the clock for the write's stamp), the
-// row gets that launch's generation, and its agent has said nothing yet. The
-// fields are the row's before the recovery, which it must keep.
-func (w *world) launchedAgainBeforeTheWrite(id int64) (*Port, struct{ state, failedAt, reason, finished string }) {
-	w.t.Helper()
-	_, err := w.db.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-31T11:00:00Z' WHERE id = ?`, id)
-	require.NoError(w.t, err)
-	d := w.deps()
-	d.LaunchWatch = time.Nanosecond
-	var once sync.Once
-	d.Clock = func() time.Time {
-		once.Do(func() {
-			_, err := w.db.Exec(`UPDATE terminal_sessions SET launch_gen = launch_gen + 1 WHERE id = ?`, id)
-			assert.NoError(w.t, err)
-		})
-		return time.Now()
-	}
-	p := NewPort(d, nil)
-	w.t.Cleanup(func() { _ = p.Close() })
-	before := w.failureFields(id)
-	require.Equal(w.t, "2026-12-31T11:00:00Z", before.finished)
-	require.Empty(w.t, before.state)
-	return p, before
 }
 
 // captureLog collects the log's lines until the test ends.

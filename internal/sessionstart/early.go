@@ -196,12 +196,9 @@ func (p *Port) startEarly(ctx context.Context, d Deps, r handlers.StartRequest) 
 // recordUnfinished is the last line of defence of a background finish that
 // ended with err: a row it left with neither a run nor a state would stay in
 // Starting… for good. Writers of the state meanwhile: finish's own reasons and
-// the hooks of a run another client launched; both keep what they wrote. So
-// does a launch by another client whose agent has not said anything yet: the
-// write is for the row's first launch only (newRowGen, which this start
-// holds). A row whose run this finish launched is its watch's and its hooks'.
-// An error: the row may have neither, because the write failed or the watch
-// panicked.
+// the hooks of a run another client launched; both keep what they wrote. A
+// row whose run this finish launched is its watch's and its hooks'. An error:
+// the row may have neither, because the write failed or the watch panicked.
 func (s *newStart) recordUnfinished(ctx context.Context, err error) error {
 	if s.launched && errors.Is(err, errStartPanicked) {
 		return err
@@ -210,7 +207,7 @@ func (s *newStart) recordUnfinished(ctx context.Context, err error) error {
 		return nil
 	}
 	// The port may be closing: the write does not need its context.
-	if _, werr := s.d.DB.SetSessionStartFailure(context.WithoutCancel(ctx), s.id, newRowGen, StartNotFinishedReason, s.d.now()); werr != nil {
+	if _, werr := s.d.DB.SetSessionStartFailure(context.WithoutCancel(ctx), s.id, StartNotFinishedReason, s.d.now()); werr != nil {
 		log.Printf("sessionstart: session %d: its unfinished start was not recorded (%s)", s.id, errClass(werr))
 		return werr
 	}
@@ -221,18 +218,9 @@ func (s *newStart) recordUnfinished(ctx context.Context, err error) error {
 // its tower did not live to finish, or finished as handlers.ErrStartNotSettled:
 // TowerRestartedReason without a run, exitedReason for a run the session host
 // still holds as exited (it stays there). A row with a live run (in an earlier
-// host too), with an agent state, or gone is left as it is. So is a row
-// launched again since its start: the look at the hosts and the write are not
-// one step, and another client's launch between them (the Desktop's open or
-// Start fresh, a reopen) has no run in the host yet or has just replaced the
-// exited one, and no agent state. An early start is a new row's, so its launch
-// is the row's first (newRowGen) and every later one bumps launch_gen: the
-// write is for that generation only, in its own statement
-// (db.SetSessionStartFailure names the writers). The newer launch wins and
-// nil is returned, so the caller drops the marker and the recovery does not
-// come back. An error means that nothing was written and the start is still to
-// be recovered: a host that cannot be read (the session may run there), or a
-// failed write.
+// host too), with an agent state, or gone is left as it is. An error means that
+// nothing was written and the start is still to be recovered: a host that
+// cannot be read (the session may run there), or a failed write.
 func (p *Port) FailInterruptedStart(ctx context.Context, sessionID int64) error {
 	info, held, err := p.find(ctx, sessionID)
 	if err != nil || (held && !info.Exited) {
@@ -247,7 +235,7 @@ func (p *Port) FailInterruptedStart(ctx context.Context, sessionID int64) error 
 			return fmt.Errorf("failing the interrupted start of session %d: %w", sessionID, err)
 		}
 	}
-	if _, err := p.d.DB.SetSessionStartFailure(ctx, sessionID, newRowGen, reason, p.d.now()); err != nil {
+	if _, err := p.d.DB.SetSessionStartFailure(ctx, sessionID, reason, p.d.now()); err != nil {
 		return fmt.Errorf("failing the interrupted start of session %d: %w", sessionID, err)
 	}
 	return nil

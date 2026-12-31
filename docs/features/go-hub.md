@@ -1672,8 +1672,8 @@ before, and the CLI's `Begin`/`Finish` are unchanged.
   "another start of this workbench is still placing" (the placement lock), "the session host is not running" or "could
   not be read", a placement's own reason, else, for a finish that ended with an error without having launched (not
   when another client had already launched the row), "The start did not finish — start it again" (only while the row
-  has no `agent_state` and nobody launched it since). A wait for the lock or the host that the finish's own context
-  cut (the port's close, its budget) writes none of the lock's and host's reasons, only that last line.
+  has no `agent_state`). A wait for the lock or the host that the finish's own context cut (the port's close, its
+  budget) writes none of the lock's and host's reasons, only that last line.
 - **The failure on `terminal_session`.** A session that is not live and whose failure is still its row's last state
   (`agent_failed_at = agent_state_at`) is published `failed` with its `agent_error` (`resolveState` in
   `internal/hub/slices/sources`), for a failed launch and for a run that exited after a failed turn. A finished
@@ -1690,9 +1690,7 @@ before, and the CLI's `Begin`/`Finish` are unchanged.
   `FailInterruptedStart`, then the marker goes. A live run (also one in an earlier session host) is left alone. With no
   run in the host the row gets "The tower restarted before this session started". With an exited run it gets the
   run-never-marked line, else the "was not found" line (exit 127), else "The start did not finish — start it again".
-  The write only lands on a row with no `agent_state` that nobody launched since its start (`launch_gen` still the new
-  row's 0, checked in the writing statement): a reopen or a Desktop open between the look at the host and the write
-  keeps its row as it is, and the marker still goes. An unreadable host or a failed write keeps the marker.
+  The write only lands on a row with no `agent_state`. An unreadable host or a failed write keeps the marker.
 - **Hub restart before the echo.** Once `Started` has saved the session id, the action answers `outcome_unknown` with it.
 - **Close.** `Port.Close` cancels the background finishes and waits at most 2 s; a finish outliving that records its
   reason without the host.
