@@ -1399,6 +1399,7 @@ final class TargetChatViewModel {
         - Every referenced message MUST have a link
         - Link text describes WHAT is linked, not "link" or "click here"\(linkSourceRule)
         - NEVER link to a channel when the user asked for a specific message — resolve the actual ts first
+        - \(ChatPromptRules.inboxSetupLinkRule)
 
         === RESPONSE STYLE ===
         - Be concise and direct

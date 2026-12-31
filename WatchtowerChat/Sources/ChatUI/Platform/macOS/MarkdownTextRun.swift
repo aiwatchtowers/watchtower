@@ -742,18 +742,57 @@ struct ChatAnswerText: View {
     let isOwner: Bool
     /// The agent's text in a feed that highlights it (Workchat); nil keeps it plain.
     var highlighting: MessageHighlighting?
+    /// Whether the text's Set Up Inbox links are buttons: in a chat answer only, never in an artifact, whose text may
+    /// be somebody else's.
+    var offersInboxSetup = false
     @Environment(\.chatAnswerRegions) private var answerRegions
+    @Environment(\.markdownNavScreens) private var navScreens
 
     var body: some View {
         if isOwner {
             MarkdownView(text: text, lineBreaks: true)
         } else if isFinal {
-            NativeMarkdownView(text: text, highlighting: highlighting)
+            finalText
                 .background {
                     if let answerRegions { ChatAnswerRegionMarker(tracker: answerRegions) }
                 }
+        } else if let setupPieces {
+            InboxSetupAnswer(pieces: setupPieces) { MarkdownBlocksView(blocks: $0).textSelection(.enabled) }
         } else {
             MarkdownView(text: text)
+        }
+    }
+
+    @ViewBuilder private var finalText: some View {
+        if let setupPieces {
+            InboxSetupAnswer(pieces: setupPieces) { MarkdownSegmentsView(blocks: $0, highlighting: highlighting) }
+        } else {
+            NativeMarkdownView(text: text, highlighting: highlighting)
+        }
+    }
+
+    /// Nil in a window that opens no screens: the link is plain text there.
+    private var setupPieces: [InboxSetupOffer.Piece]? {
+        offersInboxSetup && navScreens.contains("inbox") ? InboxSetupOffer.pieces(in: text) : nil
+    }
+}
+
+/// An answer with a Set Up Inbox button: the text around it as the answer draws it, and the button on a line of its
+/// own. A press goes to the window's `openURL`, which opens the setup (`AppState.openNavLink`).
+private struct InboxSetupAnswer<Blocks: View>: View {
+    let pieces: [InboxSetupOffer.Piece]
+    @ViewBuilder let text: ([MarkdownBlock]) -> Blocks
+    @Environment(\.chatUIStyle) private var style
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MarkdownRunBuilder.blockSpacing) {
+            ForEach(pieces.indices, id: \.self) { index in
+                switch pieces[index] {
+                case let .blocks(blocks): text(blocks)
+                case let .button(url): style.primaryButton(InboxSetupOffer.buttonTitle) { openURL(url) }
+                }
+            }
         }
     }
 }

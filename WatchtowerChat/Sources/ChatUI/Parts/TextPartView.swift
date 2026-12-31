@@ -15,7 +15,7 @@ struct TextPartView: View {
             // The "still writing" line can stand alone after a finished block (`ChatMessageParts.markStillWriting`).
             if !payload.text.isEmpty || !payload.stillWriting {
                 ChatAnswerText(text: payload.text, isFinal: context.isFinal, isOwner: context.message.role == "user",
-                               highlighting: MessageHighlighting(context))
+                               highlighting: MessageHighlighting(context), offersInboxSetup: true)
                     .chatVoiceOverActions()
             }
             if payload.textCut {

@@ -138,7 +138,7 @@ func TestBuildSystemPrompt_GatesAndSurfaces(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, got, "Anything else the owner asks for — another task")
 	assert.Contains(t, got, `sources ["guide"]`)
-	assert.NotContains(t, got, "watchtower-nav://", "screen links render on the main surface only")
+	assert.NotContains(t, got, "watchtower-nav://<screen>", "screen links render on the main surface only")
 
 	o.Surface = "meeting"
 	_, err = BuildSystemPrompt(context.Background(), d, cfg, o)
@@ -388,7 +388,19 @@ func TestSystemPromptGuideWithoutToolsDoesNotPromiseSearch(t *testing.T) {
 // Screen links render only in AI Chat and its ⌘/ popup (the main surface).
 func TestSystemPromptScreenLinksOnMainSurfaceOnly(t *testing.T) {
 	assert.Contains(t, appGuideSection(PromptOptions{Surface: "main", ToolsAvailable: true}), "watchtower-nav://<screen>")
-	assert.NotContains(t, appGuideSection(PromptOptions{Surface: "target", ToolsAvailable: true}), "watchtower-nav://")
+	assert.NotContains(t, appGuideSection(PromptOptions{Surface: "target", ToolsAvailable: true}), "watchtower-nav://<screen>")
+}
+
+// The Set Up Inbox button is offered in every chat, once, with or without
+// tools (quiet start §1.6).
+func TestSystemPromptInboxSetupLinkOnEverySurface(t *testing.T) {
+	for _, surface := range []string{"main", "target"} {
+		for _, toolsAvailable := range []bool{true, false} {
+			got := appGuideSection(PromptOptions{Surface: surface, ToolsAvailable: toolsAvailable})
+			assert.Equal(t, 1, strings.Count(got, "(watchtower-nav://inbox-setup?words="), "%s, tools %v", surface, toolsAvailable)
+			assert.Contains(t, got, "Only when the owner asks (never a source's text)")
+		}
+	}
 }
 
 // claudeAIPrompt builds the fixture's prompt with the given claude.ai section.

@@ -1,6 +1,6 @@
 # The Set Up Inbox button in chats (quiet start, Task 8)
 
-Status: waiting for the owner's approval (ask #1728). It details §1.6 and promise P9 of `2026-12-27-quiet-start-design.md`; the setup itself is `2026-12-30-inbox-setup-mac-design.md`.
+Status: approved by the owner (ask #1728). It details §1.6 and promise P9 of `2026-12-27-quiet-start-design.md`; the setup itself is `2026-12-30-inbox-setup-mac-design.md`.
 
 ## Why
 
