@@ -472,25 +472,28 @@ func kindRows(t *testing.T, r *rig, rec *measure.Recorder, kind string) []state.
 }
 
 // TestCycleStaleRecordDoesNotCloseApply: a cycle that starts after an apply
-// but publishes a payload its source read before it does not show the apply's
-// result, so it closes no wait on that record, saved or not. A record read
-// after the apply does, and one without a read time of its own counts from
-// the cycle's read of the kind.
+// but publishes a payload its source read before the action itself was read
+// does not show the apply's result, so it closes no wait on that record, saved
+// or not. A record read after the action does, also while it was still being
+// applied, and one without a read time of its own counts from the cycle's read
+// of the kind.
 func TestCycleStaleRecordDoesNotCloseApply(t *testing.T) {
 	const action = "session_chat_request"
 	for _, tc := range []struct {
 		name    string
-		readAt  time.Duration // of the item's own read, from the apply
+		readAt  time.Duration // of the item's own read, from the action's
 		unset   bool
 		changed bool // the cycle saves the record
 		want    []string
 	}{
 		{name: "read before, saved", readAt: -time.Millisecond, changed: true},
 		{name: "read before, unchanged", readAt: -time.Millisecond},
-		{name: "read at the apply, saved", changed: true},
+		{name: "read with the action, saved", changed: true},
 		{name: "read after, saved", readAt: time.Millisecond, changed: true,
 			want: []string{state.StepAppliedSaved, state.StepNudgeSaved, state.StepReadSaved}},
 		{name: "read after, unchanged", readAt: time.Millisecond, want: []string{state.StepNudgeSaved}},
+		{name: "read after the apply, saved", readAt: time.Second + time.Millisecond, changed: true,
+			want: []string{state.StepAppliedSaved, state.StepNudgeSaved, state.StepReadSaved}},
 		{name: "no read time, saved", unset: true, changed: true,
 			want: []string{state.StepAppliedSaved, state.StepNudgeSaved, state.StepReadSaved}},
 		{name: "no read time, unchanged", unset: true, want: []string{state.StepNudgeSaved}},
@@ -504,14 +507,15 @@ func TestCycleStaleRecordDoesNotCloseApply(t *testing.T) {
 			r.cycle(p)
 			r.advance(time.Minute)
 			applied := r.clock()
-			rec.Applied("relay", action, applied.Add(-time.Second), applied, []string{string(KindSessionChat)}, "7", false)
+			read := applied.Add(-time.Second)
+			rec.Applied("relay", action, read, applied, []string{string(KindSessionChat)}, "7", false)
 
 			it := item("7", `{"v":1}`)
 			if tc.changed {
 				it = item("7", `{"v":2}`)
 			}
 			if !tc.unset {
-				it.ReadAt = applied.Add(tc.readAt)
+				it.ReadAt = read.Add(tc.readAt)
 			}
 			feed.set(it)
 			r.advance(30 * time.Millisecond)
@@ -529,30 +533,219 @@ func TestCycleStaleRecordDoesNotCloseApply(t *testing.T) {
 	}
 }
 
-// TestNoteReadClosesUnchangedReRead: a source's re-read that found its record
-// unchanged closes the apply it began after, once, with no cycle; a read that
-// began before the apply, or of another record, closes nothing.
-func TestNoteReadClosesUnchangedReRead(t *testing.T) {
-	const action = "session_chat_request"
-	r := newRig(t, transport.KindRelay)
-	rec := measure.New(r.st, r.clock)
-	p := r.publisherWith(Config{Latency: rec}, &fakeSource{kind: KindSessionChat})
-	applied := r.clock()
-	rec.Applied("relay", action, applied, applied, []string{string(KindSessionChat)}, "7", false)
-	r.advance(20 * time.Millisecond)
-	p.NoteRead(KindSessionChat, "7", applied)
-	p.NoteRead(KindSessionChat, "8", applied.Add(10*time.Millisecond))
-	if got := kindRows(t, r, rec, action); len(got) != 0 {
-		t.Fatalf("a stale read or another record's gave %+v", got)
+// feedRig is a publisher of one session_chat feed whose record 7 is published.
+type feedRig struct {
+	*rig
+	feed *fakeSource
+	rec  *measure.Recorder
+	p    *Publisher
+}
+
+func newFeedRig(t *testing.T, tr transport.Transport) *feedRig {
+	t.Helper()
+	f := &feedRig{rig: newRig(t, transport.KindRelay), feed: &fakeSource{kind: KindSessionChat}}
+	f.rec = measure.New(f.st, f.clock)
+	f.feed.set(item("7", `{"v":1}`))
+	f.p = f.publisherWith(Config{Latency: f.rec, Transport: tr}, f.feed)
+	f.cycle(f.p)
+	f.advance(time.Minute)
+	return f
+}
+
+const chatRequest = "session_chat_request"
+
+// apply is one chat request for record 7, read and applied now.
+func (f *feedRig) apply() {
+	now := f.clock()
+	f.rec.Applied("relay", chatRequest, now, now, []string{string(KindSessionChat)}, "7", false)
+	f.advance(10 * time.Millisecond)
+}
+
+// read is the source's read of record 7 that began now and found payload; a
+// changed one is stored and nudged, an unchanged one noted, as the hub wires.
+func (f *feedRig) read(payload string, changed bool) {
+	at := f.clock()
+	it := item("7", payload)
+	it.ReadAt = at
+	f.feed.set(it)
+	f.advance(10 * time.Millisecond)
+	if changed {
+		f.p.PublishSoon(KindSessionChat)
+		return
 	}
-	want := []state.LatencyRow{{Step: state.StepNudgeSaved, Transport: "relay", Kind: action,
-		P50: 20 * time.Millisecond, P90: 20 * time.Millisecond, Samples: 1}}
-	for _, call := range []string{"first", "second"} {
-		p.NoteRead(KindSessionChat, "7", applied.Add(10*time.Millisecond))
-		if got := kindRows(t, r, rec, action); !slices.Equal(got, want) {
-			t.Fatalf("after the %s NoteRead\n got  %+v\n want %+v", call, got, want)
+	f.p.NoteRead(KindSessionChat, "7", at)
+}
+
+func (f *feedRig) wantSteps(when string, want ...string) {
+	f.t.Helper()
+	var got []string
+	for _, row := range kindRows(f.t, f.rig, f.rec, chatRequest) {
+		if row.Samples != 1 {
+			f.t.Fatalf("%s: row %+v, want one sample", when, row)
 		}
-		r.advance(time.Second)
+		got = append(got, row.Step)
 	}
-	r.publisherWith(Config{}).NoteRead(KindSessionChat, "7", applied) // no recorder: a no-op
+	if !slices.Equal(got, want) {
+		f.t.Fatalf("%s: samples %v, want %v", when, got, want)
+	}
+}
+
+// TestNoteReadClosesUnchangedReRead: a source's re-read that found its
+// published record unchanged closes the apply whose action was read before it,
+// with no cycle; a read that began with the action, or of another record,
+// closes nothing.
+func TestNoteReadClosesUnchangedReRead(t *testing.T) {
+	f := newFeedRig(t, nil)
+	read := f.clock()
+	f.apply()
+	f.p.NoteRead(KindSessionChat, "7", read)
+	f.p.NoteRead(KindSessionChat, "8", f.clock())
+	f.wantSteps("a stale read or another record's")
+	f.read(`{"v":1}`, false)
+	f.wantSteps("an unchanged re-read", state.StepNudgeSaved)
+
+	f.publisherWith(Config{}).NoteRead(KindSessionChat, "7", read) // no recorder: a no-op
+}
+
+// TestNoteReadAndCycleCloseOnce: a cycle's stamp and a NoteRead of one record,
+// in either order: the first closes the wait, the other finds none.
+func TestNoteReadAndCycleCloseOnce(t *testing.T) {
+	t.Run("the re-read first", func(t *testing.T) {
+		f := newFeedRig(t, nil)
+		f.apply()
+		f.read(`{"v":1}`, false)
+		f.wantSteps("after the re-read", state.StepNudgeSaved)
+		f.cycle(f.p)
+		f.wantSteps("after the cycle", state.StepNudgeSaved)
+	})
+	t.Run("the cycle first", func(t *testing.T) {
+		all := []string{state.StepAppliedSaved, state.StepNudgeSaved, state.StepReadSaved}
+		f := newFeedRig(t, nil)
+		f.apply()
+		f.read(`{"v":2}`, true)
+		f.cycle(f.p)
+		f.wantSteps("after the cycle", all...)
+		f.read(`{"v":2}`, false)
+		f.wantSteps("after the re-read", all...)
+	})
+}
+
+// failOnce refuses whole every Save while fail is set.
+type failOnce struct {
+	*memfake.Fake
+	fail bool
+}
+
+func (f *failOnce) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
+	if f.fail {
+		return nil, errors.New("boom")
+	}
+	return f.Fake.Save(ctx, items)
+}
+
+// TestNoteReadWaitsForTheHeldSave: while a changed record is stored but not
+// saved (the publisher is held, or its save failed), an unchanged re-read of
+// it closes nothing: the phone does not have it. The save closes the wait with
+// all its steps.
+func TestNoteReadWaitsForTheHeldSave(t *testing.T) {
+	all := []string{state.StepAppliedSaved, state.StepNudgeSaved, state.StepReadSaved}
+	t.Run("paused", func(t *testing.T) {
+		f := newFeedRig(t, nil)
+		f.p.PauseFor("test")
+		f.apply()
+		f.read(`{"v":2}`, true)
+		f.read(`{"v":2}`, false)
+		f.wantSteps("while paused")
+		f.p.ResumeFor("test")
+		f.cycle(f.p)
+		f.wantSteps("after the save", all...)
+	})
+	t.Run("failed", func(t *testing.T) {
+		tr := &failOnce{Fake: memfake.New(transport.KindRelay, time.Now)}
+		f := newFeedRig(t, tr)
+		f.apply()
+		f.read(`{"v":2}`, true)
+		tr.fail = true
+		_, _ = f.p.Cycle(context.Background(), nil) // the failure is the case
+		f.read(`{"v":2}`, false)
+		f.wantSteps("after the failed save")
+		tr.fail = false
+		f.cycle(f.p)
+		f.wantSteps("after the save", all...)
+	})
+}
+
+// TestNoteReadAfterARestartOrAPause: what an earlier run of the hub, or the
+// publisher before a pause (a transport switch may be in it), published is
+// not taken as published until a cycle found it so.
+func TestNoteReadAfterARestartOrAPause(t *testing.T) {
+	for _, name := range []string{"restart", "pause"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFeedRig(t, nil)
+			if name == "restart" {
+				f.p = f.publisherWith(Config{Latency: f.rec}, f.feed)
+			} else {
+				f.p.PauseFor("test")
+				f.p.ResumeFor("test")
+			}
+			f.apply()
+			f.read(`{"v":1}`, false)
+			f.wantSteps("before the full diff")
+			f.cycle(f.p)
+			f.wantSteps("after it", state.StepNudgeSaved)
+		})
+	}
+}
+
+// TestNoteReadDuringACycle: a re-read that ends while a cycle has the kind
+// closes the wait when it saw the published payload; one that saw a newer
+// payload than the cycle's closes nothing, the next cycle's save does.
+func TestNoteReadDuringACycle(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "same payload", true: "changed meanwhile"}[changed], func(t *testing.T) {
+			f := newFeedRig(t, nil)
+			f.apply()
+			f.feed.during = func() { // after Items took the old payload
+				f.feed.during = nil
+				if changed {
+					f.read(`{"v":2}`, true)
+					f.read(`{"v":2}`, false)
+					return
+				}
+				f.read(`{"v":1}`, false)
+			}
+			old := item("7", `{"v":1}`)
+			old.ReadAt = f.clock().Add(-time.Minute)
+			f.feed.set(old)
+			f.cycle(f.p)
+			if !changed {
+				f.wantSteps("after the cycle", state.StepNudgeSaved)
+				return
+			}
+			f.wantSteps("after the cycle of the old payload")
+			f.advance(time.Minute - time.Second)
+			f.cycle(f.p)
+			f.wantSteps("after the next", state.StepAppliedSaved, state.StepNudgeSaved, state.StepReadSaved)
+		})
+	}
+}
+
+// TestNoteReadDuringTheSaveOfItsPayload: a chat request that lands while a
+// cycle saves the changed feed, whose payload was read before the request: the
+// re-read that finds the same bytes during that cycle closes the wait when the
+// cycle ends, with nudge_saved alone, as the save itself was not the
+// request's. A finished session's feed gets no further read to close it.
+func TestNoteReadDuringTheSaveOfItsPayload(t *testing.T) {
+	f := newFeedRig(t, nil)
+	f.read(`{"v":2}`, true)
+	f.feed.during = func() {
+		f.feed.during = nil
+		f.apply()
+		f.read(`{"v":2}`, false)
+		f.wantSteps("before the save")
+	}
+	if rep := f.cycle(f.p); rep.Saved != 1 {
+		t.Fatalf("the cycle saved %d records, want 1", rep.Saved)
+	}
+	f.wantSteps("after the save", state.StepNudgeSaved)
 }

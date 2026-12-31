@@ -343,6 +343,24 @@ func TestRecorder_StaleReadDoesNotClose(t *testing.T) {
 	f.wantClosed(map[string]int{}, 1)
 }
 
+// TestRecorder_RecordReadDuringTheApplyCloses: an apply that waits for one
+// record is shown by a read that began after the action's own, before the
+// outcome committed (the apply starts that read itself), not by one that began
+// with it. A handling done before the commit gives no negative time.
+func TestRecorder_RecordReadDuringTheApplyCloses(t *testing.T) {
+	f := newFixture(t)
+	f.applyAt("7", false)
+	f.handled("7", -100*time.Millisecond, 2*time.Second, true)
+	f.wantClosed(map[string]int{}, 1)
+	f.handled("7", -99*time.Millisecond, 2*time.Second, true)
+	f.wantClosed(map[string]int{state.StepNudgeSaved: 2000, state.StepAppliedSaved: 2000, state.StepReadSaved: 2100}, 0)
+
+	f = newFixture(t)
+	f.applyAt("7", false)
+	f.handled("7", -99*time.Millisecond, -10*time.Millisecond, true)
+	f.wantClosed(map[string]int{state.StepNudgeSaved: 0, state.StepAppliedSaved: 0, state.StepReadSaved: 90}, 0)
+}
+
 // TestRecorder_OtherKindDoesNotClose: a handling of a kind the apply did not
 // nudge is not its.
 func TestRecorder_OtherKindDoesNotClose(t *testing.T) {

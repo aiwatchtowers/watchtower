@@ -321,6 +321,9 @@ type Publisher struct {
 	// stuck is each kind whose last attempt did not go through whole, from
 	// its first such attempt (stuck.go, the heartbeat's stuck_since).
 	stuck map[Kind]time.Time
+	// feed is which session_chat records are published as their source holds
+	// them (feed_reads.go), for NoteRead.
+	feed feedReads
 	// failLog rate-limits the cycle and source failure lines.
 	failLog *logreason.Limiter
 	// resignal holds the alert keys Resignal asked to signal on CloudKit,
@@ -382,6 +385,9 @@ func (p *Publisher) PublishSoon(kinds ...Kind) {
 	now := p.mono()
 	batches := p.transportKind() == transport.KindRelay
 	p.mu.Lock()
+	if slices.Contains(kinds, KindSessionChat) {
+		p.feed.changes++
+	}
 	for _, k := range kinds {
 		switch {
 		case p.nowDirty[k]:
@@ -566,6 +572,7 @@ func (p *Publisher) PauseFor(reason string) {
 	}
 	p.holds[reason] = true
 	p.paused = true
+	p.feed.changes++ // the transport may change: published again only once a cycle finds it so
 	run := p.running
 	if run != nil {
 		run.cancelReads() // under mu: whoever sees the hold sees the reads cancelled
@@ -1697,20 +1704,8 @@ func (p *Publisher) stampRecords(pr *prepared) {
 	for _, h := range pr.handled {
 		p.c.Latency.Handled(string(h.transport), string(pr.kind), h.id, h.readAt, h.doneAt, h.wrote)
 	}
+	p.feedHandled(pr)
 	pr.handled = nil
-}
-
-// NoteRead hands the latency recorder a source's own re-read of record id of
-// kind that began at readAt and found the record unchanged: what the phone has
-// shows it already and no cycle runs for it. The recorder's mutex orders it
-// with a cycle that stamps the same record; the first of them after an apply
-// closes the wait, the other finds none. It takes no lock of the publisher's
-// and may run on any goroutine.
-func (p *Publisher) NoteRead(kind Kind, id string, readAt time.Time) {
-	if p.c.Latency == nil || id == "" {
-		return
-	}
-	p.c.Latency.Handled(string(p.transportKind()), string(kind), id, readAt, p.clock(), false)
 }
 
 // stampKind hands the latency recorder pr's kind, handled when its own work

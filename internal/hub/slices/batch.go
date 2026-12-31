@@ -51,6 +51,8 @@ type prepared struct {
 	recorded  bool // a save of it is in the slice state
 	handled   []handledRecord
 	doneAt    time.Time // when its own work ended, last its save or its delete
+	// feedChanges is feedReads.changes before its source read (session_chat).
+	feedChanges uint64
 }
 
 // handledRecord is the latency stamp of one record of a prepared kind, kept
@@ -78,6 +80,7 @@ func (p *Publisher) prepareKind(ctx cycleCtx, pr *prepared, rep *CycleReport) (o
 		return false, err
 	}
 	pr.readAt = p.clock()
+	p.startFeedRead(pr)
 	if pr.items, ok, err = p.readItems(ctx.read, k, p.sourcesOf(k), rep); !ok || err != nil {
 		return false, err
 	}

@@ -272,7 +272,7 @@ func (feedPort) Deliver(context.Context, handlers.DeliverRequest) (handlers.Deli
 
 // feedHub is a whole hub over a database (so its actions are the ones
 // handlers.Register registers) with a linked phone that may type into the
-// running Claude sessions 7 and 8.
+// running Claude sessions 7 and 8; session 9's agent has ended.
 type feedHub struct {
 	t   *testing.T
 	e   endToEnd
@@ -294,7 +294,7 @@ func newFeedHub(t *testing.T) *feedHub {
 	}
 	d, project := fileDB(t)
 	port := feedPort{sessions: []int64{7, 8}, at: time.Now().Add(-time.Minute)}
-	for _, id := range port.sessions {
+	for _, id := range []int64{7, 8, 9} {
 		if _, err := d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id, agent_state, agent_state_at)
 VALUES (?, ?, 'claude', 'Session', ?, ?, 'waiting', ?)`, id, project, folder, feedConv(id), db.AgentStateStamp(time.Now())); err != nil {
 			t.Fatal(err)
@@ -312,6 +312,7 @@ VALUES (?, ?, 'claude', 'Session', ?, ?, 'waiting', ?)`, id, project, folder, fe
 	if a, err := c.Do(ControlRequest{Op: OpAllow, Device: f.e.phone.ID().String(), Grant: string(link.GrantTyping), On: true}); err != nil || !a.OK {
 		t.Fatalf("allow typing: %+v, %v", a, err)
 	}
+	time.Sleep(feedLiveness)
 	return f
 }
 
@@ -369,16 +370,30 @@ func (f *feedHub) act(kind string, id int64, params map[string]string) {
 
 func (f *feedHub) input(id int64) { f.act("session_input", id, map[string]string{"text": `"go on"`}) }
 
-// openChat watches session id's chat and waits until its feed is published
-// and the opening's own wait is closed.
+// openChat opens session id's chat, whose feed is not published, and checks
+// that the save which shows it closed the opening's wait with every step. It
+// ends before the source re-reads a live feed (its 3 s), so no re-read did.
 func (f *feedHub) openChat(id int64) {
 	f.t.Helper()
-	before := len(f.published())
-	f.act("session_chat_request", id, map[string]string{"session_id": strconv.FormatInt(id, 10)})
-	time.Sleep(10 * time.Second)
+	const action = "session_chat_request"
+	before, want := len(f.published()), f.steps(action)
+	for step := range feedWritten {
+		want[step]++
+	}
+	start := time.Now()
+	f.request(id)
+	time.Sleep(feedFlush)
+	if d := time.Since(start); d >= feedReRead {
+		f.t.Fatalf("the check came %v after the request, not before a re-read", d)
+	}
 	if got := len(f.published()); got != before+1 {
 		f.t.Fatalf("%d feeds published after opening session %d's chat, want %d", got, id, before+1)
 	}
+	f.wantSteps(fmt.Sprintf("after opening session %d's chat", id), action, want)
+}
+
+func (f *feedHub) request(id int64) {
+	f.act("session_chat_request", id, map[string]string{"session_id": strconv.FormatInt(id, 10)})
 }
 
 // published is the session_chat records of the zone: name to payload hash.
@@ -432,29 +447,95 @@ func (f *feedHub) wantSteps(when, action string, want map[string]int) {
 // recorder's flush, and shorter than the publisher's full diff.
 const feedSettle = 6 * time.Second
 
+// feedLiveness is long enough for the hub to know which sessions run: a feed
+// first read before that changes as it turns live.
+const feedLiveness = 10 * time.Second
+
+// feedReRead is how often the source reads a live feed again; feedFlush covers
+// a nudged cycle and the recorder's flush and is shorter.
+const (
+	feedReRead = 3 * time.Second
+	feedFlush  = 1500 * time.Millisecond
+)
+
 var (
 	feedReadOnly = map[string]int{state.StepReadApplied: 1}
 	feedWritten  = map[string]int{state.StepReadApplied: 1, state.StepNudgeSaved: 1, state.StepAppliedSaved: 1, state.StepReadSaved: 1}
 )
 
+// TestColdChatOpenClosesOnItsFirstSave: the first open of a chat is measured
+// by the save that shows it, not by the source's later re-read, which a
+// finished session never gets.
+func TestColdChatOpenClosesOnItsFirstSave(t *testing.T) {
+	for name, id := range map[string]int64{"live": 7, "finished": 9} {
+		t.Run(name, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				f := newFeedHub(t)
+				f.openChat(id)
+				f.wantSteps("after the open", "session_chat_request", feedWritten)
+				feed := f.published()
+				time.Sleep(feedSettle)
+				if !maps.Equal(f.published(), feed) {
+					t.Fatal("the feed changed after the open: it was not opened as it stays")
+				}
+				f.wantSteps("after later re-reads", "session_chat_request", feedWritten)
+			})
+		})
+	}
+}
+
 // TestChatRequestOnFreshFeedClosesAtOnce: a chat opened again while its feed
-// is published and unchanged is closed by the source's next read; nothing is
-// written, so no cycle is needed.
+// is published and unchanged is closed by the source's next read of that feed;
+// nothing is written for it. Neither the nudged cycle, which finds the feed as
+// it was read before the request, nor the write of another open chat's feed
+// closes it.
 func TestChatRequestOnFreshFeedClosesAtOnce(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		const action = "session_chat_request"
 		f := newFeedHub(t)
+		f.openChat(8)
 		f.openChat(7)
-		base, feed := f.steps(action), f.published()
-		f.act(action, 7, map[string]string{"session_id": "7"})
 		time.Sleep(feedSettle)
-		want := maps.Clone(base)
+		// The source ticks from the bubble's start, a whole second: go on just
+		// past a tick, so that the next re-read is after the first check.
+		now := time.Now()
+		time.Sleep(now.Truncate(feedReRead).Add(feedReRead + 500*time.Millisecond).Sub(now))
+		want, feed := f.steps(action), f.published()
+		f.request(7)
+		f.say(8, "other")
+		time.Sleep(feedFlush)
 		want[state.StepReadApplied]++
+		f.wantSteps("before the feed's re-read", action, want)
+		time.Sleep(feedSettle - feedFlush)
 		want[state.StepNudgeSaved]++
 		f.wantSteps("after an unchanged re-read", action, want)
-		if !maps.Equal(f.published(), feed) {
-			t.Fatal("the feed was written: the test shows nothing")
+		var written []string
+		for name, hash := range f.published() {
+			if feed[name] != hash {
+				written = append(written, name)
+			}
 		}
+		if !slices.Equal(written, []string{"session_chat-8"}) {
+			t.Fatalf("feeds written %v, want session 8's only", written)
+		}
+	})
+}
+
+// TestChatRequestOnFinishedOpenChatGivesNoSample pins a known limit: a chat of
+// a finished session requested again while it is watched. Its feed is not read
+// again, so nothing shows the request: its wait ends after SaveWait with only
+// the read_applied every action has, and no later handling closes it.
+func TestChatRequestOnFinishedOpenChatGivesNoSample(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		const action = "session_chat_request"
+		f := newFeedHub(t)
+		f.openChat(9)
+		want := f.steps(action)
+		f.request(9)
+		time.Sleep(measure.SaveWait + 2*time.Second)
+		want[state.StepReadApplied]++
+		f.wantSteps("after SaveWait", action, want)
+		f.openChat(8) // a later open gets its own samples only
 	})
 }
 

@@ -5,8 +5,8 @@
 // applied on its first read (Applied), the publisher stamps each kind it
 // handled and each record of it, written or not (Handled); the runtime stamps
 // a mailbox event read (EventRead). A waiting apply is closed by the first
-// handling of one of its slice kinds (or of its record) whose data was read
-// after it: that gives nudge_saved, and applied_saved and read_saved too when
+// handling of one of its slice kinds whose data was read after it (or of its
+// record, read after the action was): that gives nudge_saved, and applied_saved and read_saved too when
 // the handling wrote. Samples are buffered in memory and written by Flush
 // (once a second) outside any pass or cycle transaction; nothing leaves the
 // device.
@@ -48,15 +48,20 @@ type waiting struct {
 }
 
 // closedBy reports whether a handling of kind, or of its record item, on
-// transport, whose data was read at readAt, shows w's apply. An unchanged
-// slice shows it only when read after the apply; the write a needsWrite apply
-// waits for may have been read while the action was still being applied.
+// transport, whose data was read at readAt, shows w's apply. A kind as a whole
+// shows it only when read after the apply. The one record an apply waits for
+// (a session's feed), and a write a needsWrite apply waits for, may have been
+// read while the action was still being applied: the apply itself starts the
+// feed's read, before its outcome commits.
 func (w waiting) closedBy(transport, kind, item string, readAt time.Time, wrote bool) bool {
 	if w.transport != transport || w.item != item || !slices.Contains(w.kinds, kind) {
 		return false
 	}
-	if w.needsWrite {
-		return wrote && readAt.After(w.readAt)
+	if w.needsWrite && !wrote {
+		return false
+	}
+	if w.item != "" || w.needsWrite {
+		return readAt.After(w.readAt)
 	}
 	return readAt.After(w.appliedAt)
 }
