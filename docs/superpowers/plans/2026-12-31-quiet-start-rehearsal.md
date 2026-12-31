@@ -35,15 +35,37 @@ Extends Step 2 of Task 20 in [the quiet start plan](2026-12-27-quiet-start.md) a
 2. Free disk: at least 3 × the database's size + 10 GB. The owner's copy command gets this check in front of it and stops when there is less; the agent does not look into the data folder.
 3. One line to the owner: what is copied (the whole Watchtower database, messages and sign-ins included, encrypted), from where, to `R`, and that it is deleted after their yes.
 
-### 1. The copy (the owner, in Terminal.app, the app may stay open, no recording running)
+### 1. The tool and the copy (the owner, in Terminal.app)
+
+Each block is pasted as it is; `<…>` is filled in by the agent before the owner gets it. The app may stay open; no recording is running.
+
+**The code.** From the repo's folder. The owner makes the checkout, so nothing between the review and the signature is the agent's:
 
 ```bash
-umask 077 && mkdir -p ~/watchtower-rehearsal/pristine && tmutil addexclusion ~/watchtower-rehearsal
-"$HOME/Library/Application Support/Watchtower/bin/watchtower" db shell --write -c "VACUUM INTO '$HOME/watchtower-rehearsal/pristine/watchtower.db'"
-cp "$HOME/.local/share/watchtower/<workspace>/dbkey.json" ~/watchtower-rehearsal/pristine/
+git fetch origin && git worktree add --detach "${HOME:?}/watchtower-rehearsal/src" <commit>
 ```
 
-It writes nothing to the live database. The installed version must be a release that never ran an umbrella build.
+**Build and sign:** the two lines of the tool's README, the build line with `GOENV=off` put before `GOFLAGS=`: settings kept by `go env -w` could change what is compiled, and the stamp would not show it. Only the line `SIGNED: <commit>` counts as a signature.
+
+**The copy.** It asks the installed app where the database is, stops when there is less room than 3 × its size + 10 GB, and writes nothing to the live database:
+
+```bash
+(
+  set -eu; umask 077
+  W="$HOME/Library/Application Support/Watchtower/bin/watchtower"; P="$HOME/watchtower-rehearsal/pristine"
+  L="$("$W" db shell --tsv -c "SELECT file FROM pragma_database_list WHERE name = 'main';" | tail -1)"
+  [ -f "$L" ] || { echo "STOP: no database at the path the app gave"; exit 1; }
+  [ ! -e "$P" ] || { echo "STOP: there is a copy already"; exit 1; }
+  NEED=$(( $(stat -f %z "$L") * 3 / 1048576 + 10240 )); FREE=$(df -m "$HOME" | awk 'NR==2 {print $4}')
+  [ "$FREE" -ge "$NEED" ] || { echo "STOP: $NEED MB needed, $FREE MB free"; exit 1; }
+  mkdir -p "$P"; tmutil addexclusion "$HOME/watchtower-rehearsal"
+  "$W" db shell --write -c "VACUUM INTO '$P/watchtower.db';"
+  cp "$(dirname "$L")/dbkey.json" "$P/"
+  echo COPIED
+)
+```
+
+The installed version must be a release that never ran an umbrella build. Anything but `COPIED`: `pristine` is deleted before another try, with the owner's yes.
 
 ### 2. The working copies, warm (the agent)
 
