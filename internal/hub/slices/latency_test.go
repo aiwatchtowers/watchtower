@@ -2,6 +2,7 @@ package slices
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -12,20 +13,45 @@ import (
 	"watchtower/internal/hub/transport/memfake"
 )
 
-// saveStamp is one SaveLatency.Saved call.
-type saveStamp struct {
+// kindStamp is one SaveLatency.Handled call for a kind as a whole.
+type kindStamp struct {
 	transport, kind string
 	readAt, doneAt  time.Time
+	wrote           bool
 }
 
-type fakeSaveLatency struct{ stamps, done []saveStamp }
-
-func (f *fakeSaveLatency) Saved(transport, kind string, readAt, doneAt time.Time) {
-	f.stamps = append(f.stamps, saveStamp{transport, kind, readAt, doneAt})
+// recordStamp is one SaveLatency.Handled call for a record.
+type recordStamp struct {
+	transport, kind, item string
+	readAt, doneAt        time.Time
+	wrote                 bool
 }
 
-func (f *fakeSaveLatency) NudgeCycleDone(transport, kind string, readAt, doneAt time.Time) {
-	f.done = append(f.done, saveStamp{transport, kind, readAt, doneAt})
+type fakeSaveLatency struct {
+	kinds   []kindStamp
+	records []recordStamp
+}
+
+func (f *fakeSaveLatency) Handled(transport, kind, item string, readAt, doneAt time.Time, wrote bool) {
+	if item == "" {
+		f.kinds = append(f.kinds, kindStamp{transport, kind, readAt, doneAt, wrote})
+		return
+	}
+	f.records = append(f.records, recordStamp{transport, kind, item, readAt, doneAt, wrote})
+}
+
+func (f *fakeSaveLatency) reset() { f.kinds, f.records = nil, nil }
+
+// written is the kind stamps of the kinds that wrote.
+func (f *fakeSaveLatency) written() []kindStamp {
+	return slices.DeleteFunc(slices.Clone(f.kinds), func(s kindStamp) bool { return !s.wrote })
+}
+
+func wantStamps[T comparable](t *testing.T, what string, got, want []T) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s\n got  %+v\n want %+v", what, got, want)
+	}
 }
 
 // advancingSource moves the rig's clock while its kind is read, so a stamp's
@@ -50,29 +76,18 @@ func TestSliceSaveStampsEachWrittenKind(t *testing.T) {
 	p := r.publisherWith(Config{Latency: lat}, advancingSource{asks, r, 20 * time.Millisecond}, board)
 	start := r.clock()
 	r.cycle(p)
-	want := []saveStamp{{"relay", "owner_ask", start, start.Add(20 * time.Millisecond)}}
-	if !slices.Equal(lat.stamps, want) {
-		t.Fatalf("stamps %+v, want %+v (a kind with nothing written gets none)", lat.stamps, want)
-	}
-	// Nothing changed: no write, no stamp.
+	want := []kindStamp{{"relay", "owner_ask", start, start.Add(20 * time.Millisecond), true}}
+	wantStamps(t, "written kinds (not the one with nothing written)", lat.written(), want)
+	// Nothing changed: no write, no stamp of one.
 	r.advance(time.Second)
 	r.cycle(p)
-	if len(lat.stamps) != 1 {
-		t.Fatalf("an unchanged cycle stamped: %+v", lat.stamps)
-	}
-	// A delete is a write of its kind too.
-	asks.set()
-	r.advance(time.Second)
-	r.cycle(p)
-	if len(lat.stamps) != 2 || lat.stamps[1].kind != "owner_ask" {
-		t.Fatalf("stamps after a delete %+v", lat.stamps)
-	}
+	wantStamps(t, "written kinds after an unchanged cycle", lat.written(), want)
 }
 
 // TestSliceSaveResolvesAppliedSaved: an ask_answer applied before a cycle
 // that saves owner_ask gives applied_saved and read_saved through the real
-// recorder, and nudge_saved at that cycle's end; the read_saved is read →
-// done of the same action.
+// recorder, and nudge_saved at the same moment; the read_saved is read → done
+// of the same action.
 func TestSliceSaveResolvesAppliedSaved(t *testing.T) {
 	r := newRig(t, transport.KindRelay)
 	rec := measure.New(r.st, r.clock)
@@ -81,7 +96,7 @@ func TestSliceSaveResolvesAppliedSaved(t *testing.T) {
 	p := r.publisherWith(Config{Latency: rec}, advancingSource{asks, r, 100 * time.Millisecond})
 	read := r.clock()
 	r.advance(30 * time.Millisecond)
-	rec.Applied("relay", "", read, r.clock(), []string{"owner_ask"})
+	rec.Applied("relay", "", read, r.clock(), []string{"owner_ask"}, "", false)
 	r.advance(10 * time.Millisecond)
 	r.cycle(p)
 	if err := rec.Flush(); err != nil {
@@ -94,7 +109,7 @@ func TestSliceSaveResolvesAppliedSaved(t *testing.T) {
 	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
 	want := []state.LatencyRow{
 		{Step: state.StepAppliedSaved, Transport: "relay", P50: ms(110), P90: ms(110), Samples: 1},
-		{Step: state.StepNudgeSaved, Transport: "relay", P50: ms(110), P90: ms(110), Samples: 1}, // the same cycle's end
+		{Step: state.StepNudgeSaved, Transport: "relay", P50: ms(110), P90: ms(110), Samples: 1}, // the same handling
 		{Step: state.StepReadApplied, Transport: "relay", P50: ms(30), P90: ms(30), Samples: 1},
 		{Step: state.StepReadSaved, Transport: "relay", P50: ms(140), P90: ms(140), Samples: 1},
 	}
@@ -128,11 +143,11 @@ func TestApplyMidCycleBeforeTheKindsReadIsCreditedByThatCycle(t *testing.T) {
 	cycleStart := r.clock()
 	asks.during = func() { // mid-cycle, before workbench is read
 		r.advance(ms(10))
-		rec.Applied("relay", "", cycleStart, r.clock(), []string{"workbench"})
+		rec.Applied("relay", "", cycleStart, r.clock(), []string{"workbench"}, "", false)
 		r.advance(ms(10))
 	}
 	board.during = func() { // during workbench's own read: not seen by it
-		rec.Applied("relay", "", r.clock(), r.clock(), []string{"workbench"})
+		rec.Applied("relay", "", r.clock(), r.clock(), []string{"workbench"}, "", false)
 		r.advance(ms(5))
 	}
 	p := r.publisherWith(Config{Latency: rec}, asks, board)
@@ -188,15 +203,15 @@ func TestSaveStampTaggedWithTheTransportOfTheWrite(t *testing.T) {
 	p := r.publisherWith(Config{Latency: lat}, asks)
 	p.c.Transport = &switchingTransport{Fake: r.tr, kind: transport.KindRelay}
 	r.cycle(p)
-	if len(lat.stamps) != 1 || lat.stamps[0].transport != "relay" {
-		t.Fatalf("stamps %+v, want one tagged relay (the transport the save went to)", lat.stamps)
+	if len(lat.kinds) != 1 || lat.kinds[0].transport != "relay" || len(lat.records) != 1 || lat.records[0].transport != "relay" {
+		t.Fatalf("stamps %+v, want one of the kind and one of its record, tagged relay (the transport the save went to)", lat)
 	}
 }
 
-// TestCycleEndStampsEachHandledKind: at the end of a cycle every kind it
-// handled, written or not, is handed to NudgeCycleDone with its own read
-// start and the cycle's end; a kind kept back by the spacing is not.
-func TestCycleEndStampsEachHandledKind(t *testing.T) {
+// TestCycleStampsEachKindAtItsOwnEnd: every kind a cycle handled, written or
+// not, is stamped with its own read start and the clock when it settled, not
+// the cycle's end; a kind kept back by the spacing is not.
+func TestCycleStampsEachKindAtItsOwnEnd(t *testing.T) {
 	r := newRig(t, transport.KindRelay)
 	lat := &fakeSaveLatency{}
 	asks := &fakeSource{kind: "owner_ask"}
@@ -205,26 +220,155 @@ func TestCycleEndStampsEachHandledKind(t *testing.T) {
 	p := r.publisherWith(Config{Latency: lat}, advancingSource{asks, r, 20 * time.Millisecond}, advancingSource{board, r, 5 * time.Millisecond})
 	start := r.clock()
 	r.cycle(p)
-	end := start.Add(25 * time.Millisecond)
-	want := []saveStamp{
-		{"relay", "owner_ask", start, end},
-		{"relay", "workbench", start.Add(20 * time.Millisecond), end},
-	}
-	if !slices.Equal(lat.done, want) {
-		t.Fatalf("cycle-end stamps\n got  %+v\n want %+v", lat.done, want)
-	}
+	asksEnd := start.Add(20 * time.Millisecond)
+	wantStamps(t, "kind stamps", lat.kinds, []kindStamp{
+		{"relay", "owner_ask", start, asksEnd, true},
+		{"relay", "workbench", asksEnd, asksEnd.Add(5 * time.Millisecond), false},
+	})
 	// Within owner_ask's spacing (it just wrote): only workbench is handled.
-	lat.done = nil
+	lat.reset()
 	r.cycle(p)
-	if len(lat.done) != 1 || lat.done[0].kind != "workbench" {
-		t.Fatalf("within the spacing: done %+v, want workbench alone", lat.done)
+	if len(lat.kinds) != 1 || lat.kinds[0].kind != "workbench" || len(lat.records) != 0 {
+		t.Fatalf("within the spacing: %+v, want workbench alone", lat)
 	}
 	// Unchanged and past the spacing: both handled again, nothing written.
 	r.advance(time.Second)
-	lat.done = nil
+	lat.reset()
 	r.cycle(p)
-	if len(lat.done) != 2 || len(lat.stamps) != 1 {
-		t.Fatalf("an unchanged cycle: done %+v, saved %+v", lat.done, lat.stamps)
+	if len(lat.kinds) != 2 || len(lat.written()) != 0 {
+		t.Fatalf("an unchanged cycle: %+v, want both kinds, none written", lat.kinds)
+	}
+}
+
+// TestCycleStampsEachRecord: each record a cycle found as published, or
+// saved, is stamped at its own moment, before its kind. A record without an
+// id is its kind: it has the kind stamp alone.
+func TestCycleStampsEachRecord(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	src := &fakeSource{kind: "workbench"}
+	src.set(item("1", `{"v":1}`), item("2", `{"v":1}`))
+	r.cycle(r.publisher(src))
+	src.set(item("1", `{"v":2}`), item("2", `{"v":1}`))
+	r.advance(time.Second)
+	lat := &fakeSaveLatency{}
+	slow := &slowWrites{Fake: r.tr, r: r, d: 7 * time.Millisecond}
+	p := r.publisherWith(Config{Latency: lat, Transport: slow}, advancingSource{src, r, 5 * time.Millisecond})
+	start := r.clock()
+	r.cycle(p)
+	read, saved := start.Add(5*time.Millisecond), start.Add(12*time.Millisecond)
+	wantStamps(t, "record stamps", lat.records, []recordStamp{
+		{"relay", "workbench", "2", start, read, false},
+		{"relay", "workbench", "1", start, saved, true},
+	})
+	wantStamps(t, "kind stamps", lat.kinds, []kindStamp{{"relay", "workbench", start, saved, true}})
+
+	hb := &fakeSource{kind: KindHeartbeat}
+	hb.set(item("", `{"v":1}`))
+	lat.reset()
+	p = r.publisherWith(Config{Latency: lat}, hb)
+	r.cycle(p)
+	r.advance(time.Second)
+	r.cycle(p)
+	if len(lat.records) != 0 || len(lat.kinds) != 2 || !lat.kinds[0].wrote || lat.kinds[1].wrote {
+		t.Fatalf("a record without an id: %+v, want its two kind stamps only", lat)
+	}
+}
+
+// failingSave fails every Save.
+type failingSave struct {
+	*memfake.Fake
+	err error
+}
+
+func (f *failingSave) Save(context.Context, []transport.SaveItem) ([]transport.Outcome, error) {
+	return nil, f.err
+}
+
+// TestCycleFailedKindStampsNothing: a kind whose source or save failed, that
+// keeps what is published, or that the spacing deferred was not handled:
+// neither it nor any record of it, an unchanged one included, is stamped.
+func TestCycleFailedKindStampsNothing(t *testing.T) {
+	cases := map[string]func(r *rig, src *fakeSource, c *Config){
+		"save failed": func(r *rig, src *fakeSource, c *Config) {
+			src.set(item("1", `{"v":2}`), item("2", `{"v":1}`))
+			c.Transport = &failingSave{r.tr, errors.New("boom")}
+		},
+		"source failed": func(_ *rig, src *fakeSource, _ *Config) { src.fail(errors.New("boom")) },
+		"kept":          func(_ *rig, src *fakeSource, _ *Config) { src.fail(ErrKeepPublished) },
+	}
+	for name, setUp := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, transport.KindRelay)
+			src := &fakeSource{kind: "workbench"}
+			src.set(item("1", `{"v":1}`), item("2", `{"v":1}`))
+			r.cycle(r.publisher(src))
+			r.advance(time.Second)
+			lat := &fakeSaveLatency{}
+			c := Config{Latency: lat}
+			setUp(r, src, &c)
+			_, _ = r.publisherWith(c, src).Cycle(context.Background(), nil) // the failure is the case
+			if len(src.readTimes()) != 2 {
+				t.Fatalf("the kind was read %d times, want 2", len(src.readTimes()))
+			}
+			if len(lat.kinds) != 0 || len(lat.records) != 0 {
+				t.Fatalf("stamps %+v, want none", lat)
+			}
+		})
+	}
+	t.Run("deferred", func(t *testing.T) {
+		r := newRig(t, transport.KindRelay)
+		src := &fakeSource{kind: "workbench"}
+		src.set(item("1", `{"v":1}`))
+		lat := &fakeSaveLatency{}
+		p := r.publisherWith(Config{Latency: lat}, src)
+		r.cycle(p)
+		lat.reset()
+		src.set(item("1", `{"v":2}`))
+		if rep := r.cycle(p); len(rep.Deferred) != 1 {
+			t.Fatalf("cycle = %+v, want the kind deferred", rep)
+		}
+		if len(lat.kinds) != 0 || len(lat.records) != 0 {
+			t.Fatalf("stamps %+v, want none", lat)
+		}
+	})
+}
+
+// TestCycleKeptRecordStampsItsSiblings: a record its source could not rebuild
+// (Item.Keep) leaves its kind unfinished, so the kind is not stamped; the
+// other records were published and are.
+func TestCycleKeptRecordStampsItsSiblings(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	lat := &fakeSaveLatency{}
+	src := &fakeSource{kind: "workbench"}
+	src.set(item("1", `{"v":1}`), Item{ID: "2", Keep: true})
+	p := r.publisherWith(Config{Latency: lat}, src)
+	start := r.clock()
+	r.cycle(p)
+	if len(lat.kinds) != 0 {
+		t.Fatalf("kind stamps %+v, want none", lat.kinds)
+	}
+	wantStamps(t, "record stamps", lat.records, []recordStamp{{"relay", "workbench", "1", start, start, true}})
+}
+
+// TestCycleDeleteCountsAsWrite: a cycle that only deletes a record of the
+// kind wrote it.
+func TestCycleDeleteCountsAsWrite(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	lat := &fakeSaveLatency{}
+	src := &fakeSource{kind: "workbench"}
+	src.set(item("1", `{"v":1}`))
+	p := r.publisherWith(Config{Latency: lat}, src)
+	r.cycle(p)
+	lat.reset()
+	src.set()
+	r.advance(time.Second)
+	at := r.clock()
+	if rep := r.cycle(p); rep.Deleted != 1 || rep.Saved != 0 {
+		t.Fatalf("cycle = %+v, want one delete alone", rep)
+	}
+	wantStamps(t, "kind stamps", lat.kinds, []kindStamp{{"relay", "workbench", at, at, true}})
+	if len(lat.records) != 0 {
+		t.Fatalf("record stamps %+v, want none", lat.records)
 	}
 }
 
@@ -239,7 +383,7 @@ func TestUnchangedCycleResolvesNudgeSaved(t *testing.T) {
 	r.cycle(p)
 	r.advance(time.Second)
 	applied := r.clock()
-	rec.Applied("relay", "board_target_create", applied, applied, []string{"workbench"})
+	rec.Applied("relay", "board_target_create", applied, applied, []string{"workbench"}, "", false)
 	r.advance(30 * time.Millisecond)
 	r.cycle(p) // same payload: no write
 	if err := rec.Flush(); err != nil {

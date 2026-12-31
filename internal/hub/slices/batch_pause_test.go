@@ -50,8 +50,8 @@ func TestPauseLetsABatchThatAnswersFinish(t *testing.T) {
 	if _, ok := b.live()[b.wireName("digest-gone")]; !ok {
 		t.Error("a delete went out after the pause")
 	}
-	if len(lat.stamps) != 3 {
-		t.Errorf("the latency recorder got %d saves, want one per kind", len(lat.stamps))
+	if len(lat.written()) != 3 {
+		t.Errorf("the latency recorder got %d saves, want one per kind", len(lat.written()))
 	}
 	if _, ok := p.StuckSince(); !ok {
 		t.Error("the kind with a refused record is not stuck")

@@ -991,6 +991,8 @@ type latencyCall struct {
 	transport, action string
 	readAt, appliedAt time.Time
 	kinds             []string
+	item              string
+	needsWrite        bool
 }
 
 // fakeLatency records the stamps; probe (optional) runs inside each call.
@@ -1010,8 +1012,8 @@ func (f *fakeLatency) EventRead(transport string, arrivedAt, readAt time.Time) {
 	f.events = append(f.events, eventReadCall{transport, arrivedAt, readAt})
 }
 
-func (f *fakeLatency) Applied(transport, action string, readAt, appliedAt time.Time, kinds []string) {
-	f.calls = append(f.calls, latencyCall{transport, action, readAt, appliedAt, slices.Clone(kinds)})
+func (f *fakeLatency) Applied(transport, action string, readAt, appliedAt time.Time, kinds []string, item string, needsWrite bool) {
+	f.calls = append(f.calls, latencyCall{transport, action, readAt, appliedAt, slices.Clone(kinds), item, needsWrite})
 	if f.probe != nil {
 		f.probe()
 	}
@@ -1034,7 +1036,7 @@ func TestAppliedActionGivesReadAppliedSample(t *testing.T) {
 		t.Fatalf("stamps %+v, want one", lat.calls)
 	}
 	c := lat.calls[0]
-	if c.transport != "relay" || c.action != "ask_answer" || !c.readAt.Equal(read) || c.appliedAt.Sub(c.readAt) != 40*time.Millisecond || !slices.Equal(c.kinds, []string{"owner_ask"}) {
+	if c.transport != "relay" || c.action != "ask_answer" || !c.readAt.Equal(read) || c.appliedAt.Sub(c.readAt) != 40*time.Millisecond || !slices.Equal(c.kinds, []string{"owner_ask"}) || c.item != "" || c.needsWrite {
 		t.Fatalf("stamp %+v", c)
 	}
 	// A failed outcome is no apply: no stamp.

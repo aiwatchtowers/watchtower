@@ -403,7 +403,7 @@ func (p *Processor) apply(ctx context.Context, b mailbox, r record, o secure.Ope
 		ps.nudges = append(ps.nudges, reg.opts.Nudges...)
 		if run && p.cfg.Latency != nil && !r.readAt.IsZero() {
 			// Committed above: the stamp is outside the transaction.
-			p.cfg.Latency.Applied(string(p.cfg.Transport.Kind()), a.Kind, r.readAt, p.cfg.Clock(), reg.opts.Nudges)
+			p.cfg.Latency.Applied(string(p.cfg.Transport.Kind()), a.Kind, r.readAt, p.cfg.Clock(), reg.opts.Nudges, "", false)
 		}
 	}
 	return nil

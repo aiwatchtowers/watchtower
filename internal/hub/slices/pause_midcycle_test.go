@@ -338,8 +338,8 @@ func TestPauseAccountsTheSaveBeforeACutDelete(t *testing.T) {
 	if err != nil || rep.Saved != 1 || rep.Deleted != 0 || len(rep.Skipped) != 1 {
 		t.Fatalf("cycle = %+v %v; want one record saved, one refused, no delete", rep, err)
 	}
-	if len(lat.stamps) != 1 {
-		t.Errorf("the latency recorder got %d saves, want 1", len(lat.stamps))
+	if len(lat.written()) != 1 {
+		t.Errorf("the latency recorder got %d saves, want 1", len(lat.written()))
 	}
 	if _, ok := p.StuckSince(); !ok {
 		t.Error("a kind with a refused record is not stuck")
