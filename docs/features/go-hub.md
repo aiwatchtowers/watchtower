@@ -101,6 +101,9 @@ Desktop's own launch path takes the same flock) from the place decision until th
 place on the row (`terminal_sessions.start_notice`, migration 00184), fails a row it could not move into its worktree
 with `Could not move the session into its worktree: …` instead of deleting it, and watches the launch 3 s for an
 exit 127 (`<agent> was not found`). The Desktop's reasons are pinned by `internal/sessionstart/testdata/desktop_contract.json`.
+The finish's budget is `sessionstart.FinishBudget` (3 min), shared with the phone's early start
+([Early session start](#early-session-start-4097)), which reports a missing binary the same way: refused before the row,
+while an exit 127 after the answer is only on the row.
 **Migration numbers (merges of main, 2026-11-09 and 2026-11-10).** The branch's `start_notice` and `upload_id`
 migrations were first numbered 00169/00170, then 00179/00180; main took both pairs (`llm_call_attempts`/
 `daily_digest_attempt`, then `review_overview_parts`/`review_reviewer_threads`), so they are now 00184/00185. A dev
@@ -164,7 +167,9 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
 - `00022_device_notifications_off` (#2837) — `devices.notifications_off INTEGER NOT NULL DEFAULT 0`, written only from the
   phone's `device` record.
 - `00023_running_actions_session` (#3675) — nullable `running_actions.session_id`: the session an action still running
-  has started (`watchman_start`), still never its params.
+  has started (`watchman_start`; an early `session_start` too), still never its params.
+- `00024_early_starts` (#4097) — `early_starts(session_id PRIMARY KEY, started_at)`: early phone starts not yet settled
+  ([Early session start](#early-session-start-4097)).
 
 New columns hold ids, counters, timestamps and error classes only, except 00021's `devices.model`, `devices.app_version` and `pending_devices.app_version`: unsealed TEXT device labels the phone's hello and record carry (payload content stays sealed). The only plaintext the
 sidecar keeps is today's: `held_session_lines.line` (a phone line held behind the owner's draft) and the Swift
@@ -1584,7 +1589,8 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
   `applied` with `session_id`, or failed with its message — goes through `Processor.LateEcho` into the same record,
   replacing the ledger's stored `held`. A late `applied` nudges the kind's `NudgeTable` slices first, as a pass does.
   Before, the deadline answered `outcome_unknown` while the start went on, and the phone's Try again started a
-  second session.
+  second session. A phone start with `early` rarely gets that far: it answers as soon as its row is written
+  ([Early session start](#early-session-start-4097)).
 - **Early `held` with the session (`withStartedSession`, #3675).** `watchman_start` starts a session and then goes
   on, so as soon as the launch returns it stores the id in its `running_actions` row and in the begun ledger record
   (one transaction) and answers `held` `{session_id}`; every later outcome carries the id. A launch slower than the
@@ -1622,6 +1628,44 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
   final the next hub decided): the work's own echo or a later process's `outcome_unknown`, whichever comes first; the other gets
   `ErrNotDecided`. A deadline answered without a late-echo writer, or whose row cannot be stored, stays
   `outcome_unknown` as before.
+
+## Early session start (#4097)
+
+Spec: `docs/superpowers/specs/2026-12-31-early-session-start-echo-design.md`. `session_start` takes `early: true`
+(sent by the phone); without it (an older phone, `watchman_start`, the orchestrator) a start is synchronous, as
+before, and the CLI's `Begin`/`Finish` are unchanged.
+
+- **New session.** The port writes the row, calls `handlers.EarlyStart.Started` (one sidecar transaction: the
+  `early_starts` marker, and the session id in the action's `running_actions` row and begun ledger record) and answers,
+  so the phone gets `applied {session_id, stage: "starting"}`. Placement, launch and the launch watch go on under the
+  port's own context (`sessionstart.FinishBudget`), and `Finished` then deletes the marker, nudges `terminal_session`
+  and, on success, brings the window forward if asked. If `Started` fails (no sidecar) or the port is closing, the
+  start is finished before the answer. The target stays in flight until the finish ends: a second start is `conflict`.
+- **Reopen (`open_existing`).** Answered once the session host holds the launch; only the launch watch (about 3 s)
+  runs behind the answer. No marker. A session that already runs is answered at once.
+- **What `applied` means.** The session exists and its launch is under way, not that the agent runs. A refusal before
+  the row (validation, a start in flight, a missing agent binary) is still a failed echo with no row. A failure after
+  the answer is written on the row: the agent's "was not found" line (exit 127), "Watchtower could not record the
+  session's launch" (a run never marked), "another start of this workbench is still placing" (the placement lock; not
+  written when the wait was cancelled), a placement's own reason, else, for a finish that ended with an error without
+  having launched, "The start did not finish — start it again" (only while the row has no `agent_state`).
+- **`starting` on `terminal_session`.** True while this hub process holds the start in flight
+  (`sessionstart.Starting`): every new session it creates, early or synchronous, from the row's insert until the finish
+  ends. False for a reopen and for a row another process started.
+- **Marker and recovery.** `early_starts(session_id, started_at)` (sidecar 00024) says an early start has not settled.
+  A finish that could not say how it ended (`handlers.ErrStartNotSettled`: cut off, the host unreadable, the failure
+  not written, a panic) keeps it, and the attached hub settles it at once. `StartRunning` settles, in the background,
+  the starts that ended with no hub attached and every marker whose start is not in flight in this process:
+  `FailInterruptedStart`, then the marker goes. A live run (also one in an earlier session host) is left alone. With no
+  run in the host the row gets "The tower restarted before this session started". With an exited run it gets the
+  run-never-marked line, else the "was not found" line (exit 127), else "The start did not finish — start it again".
+  The write only lands on a row with no `agent_state`. An unreadable host or a failed write keeps the marker.
+- **Hub restart before the echo.** The action answers `outcome_unknown` with the session id.
+- **Close.** `Port.Close` cancels the background finishes and waits at most 2 s; a finish outliving that records its
+  reason without the host.
+- **v1 limits.**
+  - A `session_stop` while the session is still being placed is not handled.
+  - A reopen has no marker: a hub stopping during its watch settles nothing.
 
 ## Automation start form (2026-12, #2683)
 

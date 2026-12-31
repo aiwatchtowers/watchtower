@@ -119,8 +119,8 @@ struct StartGrant: Equatable {
     }
 }
 
-/// Where one start is (spec §6.5): the stage follows the Mac's echoes, so
-/// with a stale heartbeat it stays on "Sent to your Mac".
+/// Where one start is (spec §6.5): the stage follows the tower's echoes and then
+/// the session record, so with a stale heartbeat it stays on "Sent to your tower".
 enum StartStage: Equatable {
     /// The save succeeded.
     case sent
@@ -147,7 +147,13 @@ enum StartStage: Equatable {
     static let recordWait: TimeInterval = 180
 
     /// The stage of a start: this run's attempt, else (after a relaunch)
-    /// its newest overlay row; nil when nothing was sent.
+    /// its newest overlay row; nil when nothing was sent. A tower that starts
+    /// early (#4097) answers `applied` before the launch is over, so the record
+    /// decides the rest: live is open once it shows a state; not live, no state
+    /// and `starting` is starting for `recordWait` from the session's creation,
+    /// then unconfirmed; otherwise a new session that is not live has ended (a
+    /// resumed one only on a newer state). Without a record it is unconfirmed
+    /// `recordWait` after the echo.
     static func of(_ subject: StartSubject, attempt: StartAttempt?, snapshot: WorkbenchReplicaSnapshot, now: Date) -> Self? {
         let rows = snapshot.pending.filter { subject.matches($0.action, entityRecordName: $0.entityRecordName) }
         guard let attempt else { return rows.last.map(Self.init) }
