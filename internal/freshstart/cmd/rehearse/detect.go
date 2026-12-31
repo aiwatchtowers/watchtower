@@ -190,7 +190,7 @@ func (r *rehearsal) openWindow(ctx context.Context, d *db.DB, days int) (time.Ti
 		if err != nil {
 			return none, at("marking the copy", err)
 		}
-		since = since.AddDate(0, 0, -days)
+		since = since.Add(-time.Duration(days) * 24 * time.Hour) // not AddDate: a day has 23 or 25 hours when the clocks change
 		if err := d.SetInboxLastProcessedTS(float64(since.Unix())); err != nil {
 			return none, at("moving the watermark back", err)
 		}
