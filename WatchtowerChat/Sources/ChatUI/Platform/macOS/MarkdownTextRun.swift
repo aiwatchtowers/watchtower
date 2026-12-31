@@ -752,24 +752,29 @@ struct ChatAnswerText: View {
     var body: some View {
         if isOwner {
             MarkdownView(text: text, lineBreaks: true)
-        } else if isFinal {
-            finalText
-                .background {
-                    if let answerRegions { ChatAnswerRegionMarker(tracker: answerRegions) }
-                }
         } else if let setupOffer {
-            InboxSetupAnswer(offer: setupOffer) { MarkdownBlocksView(blocks: $0).textSelection(.enabled) }
+            answer(with: setupOffer)
+        } else if isFinal {
+            NativeMarkdownView(text: text, highlighting: highlighting)
+                .background { regionMarker }
         } else {
             MarkdownView(text: text)
         }
     }
 
-    @ViewBuilder private var finalText: some View {
-        if let setupOffer {
-            InboxSetupAnswer(offer: setupOffer) { MarkdownSegmentsView(blocks: $0, highlighting: highlighting) }
+    /// The text around the button is drawn as without it: native runs once finished, SwiftUI while it streams.
+    @ViewBuilder
+    private func answer(with offer: InboxSetupOffer) -> some View {
+        if isFinal {
+            InboxSetupAnswer(offer: offer) { MarkdownSegmentsView(blocks: $0, highlighting: highlighting) }
+                .background { regionMarker }
         } else {
-            NativeMarkdownView(text: text, highlighting: highlighting)
+            InboxSetupAnswer(offer: offer) { MarkdownBlocksView(blocks: $0).textSelection(.enabled) }
         }
+    }
+
+    @ViewBuilder private var regionMarker: some View {
+        if let answerRegions { ChatAnswerRegionMarker(tracker: answerRegions) }
     }
 
     /// Nil without the link, and where a press could not open the Inbox: a window that shows no Inbox tab, and a chat
