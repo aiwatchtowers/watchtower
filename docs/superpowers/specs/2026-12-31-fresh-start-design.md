@@ -73,7 +73,7 @@ The error text stored after a failure names the step and SQLite's reason, never 
 | Case | Result |
 |---|---|
 | A statement fails, the disk is full | rolled back, the old Inbox stays, the reason is shown; the next daemon start tries again |
-| The Mac loses power midway | the same, without the reason |
+| The Mac loses power, or Watchtower is quit, midway | the same, without a reason: quitting is no failure |
 | Two daemons at once | the second one waits for the lock, reads `done` and does nothing |
 | Slack is syncing in this or another process | a page written before the clearing is old, one written after it is new, whatever moment it was fetched |
 | Another process writes for a long time | the clearing waits 5 seconds for the lock, then fails as above |
@@ -86,7 +86,7 @@ The error text stored after a failure names the step and SQLite's reason, never 
 - The Mac falls asleep right after the clearing, before its changes reached the always-on host, and the host takes over: it works with the old cards for that time, and a few that changed there may come back. They are ordinary cards: nothing says why they are back, and Done or Dismiss closes them for good. It takes the lid closed within a minute or so of the first start after the update.
 - A `watchtower inbox` run by hand at the same moment may add one old card (decision 70).
 
-**To be proved by a test first:** a card the host wrote into a folder that the Mac deleted. The code suggests the hand-back then waits about 70 minutes. If so, such a card goes to the main Inbox instead.
+**Proved by a test:** a card the host wrote into a folder that the Mac deleted did hold up the hand-back. A card that is new on the Mac now goes by its route or to the main Inbox; one the Mac already holds stays in its folder.
 
 ## Contracts
 
