@@ -148,7 +148,7 @@ called once, after the full feed.
 // Measure overrides what the latency wait of the kind matches (nil: Nudges, the whole kind).
 type Measure struct {
 	Kinds      []string
-	Item       func(params json.RawMessage) string // the record id; nil or "" = the whole kind
+	Item       func(a wire.ActionRequest) string // the record id; nil = the whole kind, "" = no wait
 	NeedsWrite bool                                // only a written handling closes the wait
 }
 ```
@@ -173,7 +173,7 @@ same window closes the wait too. The exact "the line is in the feed" timing is t
 When the session's feed is not watched (no phone has the chat open), nothing handles that record and the apply is
 dropped after 60 s with no `applied_saved`, `read_saved` or `nudge_saved`. Its `read_applied` sample is written.
 
-A params value with no usable session id gives an empty item: the apply's `read_applied` sample is written and no
+An action with no usable session id gives an empty item: the apply's `read_applied` sample is written and no
 wait is kept, so the action never matches the whole `session_chat` kind.
 
 ### 4.5 Writers and races
@@ -184,8 +184,10 @@ wait is kept, so the action never matches the whole `session_chat` kind.
 | The sample buffer (memory) | the same calls, `EventRead` | The same mutex; capped at 4096, newer samples dropped. |
 | `latency_samples` (sidecar) | `Flush` only | One writer. |
 
-`Applied` runs after the outcome commits; a handling whose read began before that never matches
-(`readAt.After(appliedAt)`), so a cycle that was already reading when the apply landed cannot close it.
+`Applied` runs after the outcome commits. A kind-level wait matches only a read that began after that
+(`readAt.After(appliedAt)`), so a cycle that was already reading when the apply landed cannot close it. A record
+wait (an item, or `needsWrite`) matches a read that began after the processor read the action
+(`readAt.After(w.readAt)`), since the apply itself starts the feed's read before its outcome commits.
 
 ### 4.6 Failures
 
@@ -198,7 +200,7 @@ wait is kept, so the action never matches the whole `session_chat` kind.
 | Slice already fresh, an unrelated write 30 s later | One `nudge_saved` of the handling's length; no `read_saved`. | `TestFreshSliceGivesNoSlowSample` (hub wiring, read through `LatencyStats`, which `hub diagnostics` prints) |
 | Two chats open; the other session's feed is re-read or written | No match for this session's apply. | `TestRecorder_OtherRecordDoesNotClose`, `TestTwoOpenChatsCloseOnlyTheirOwn` (wiring) |
 | `session_input`, feed re-read unchanged, then written with the line | The unchanged read closes nothing; the write gives all three samples. | `TestRecorder_NeedsWriteIgnoresUnchanged`, `TestSessionInputClosesOnFeedWrite` (wiring) |
-| A record's payload read before the apply (`Item.ReadAt` old) | No match. | `TestCycleStaleRecordDoesNotCloseApply` (old, fresh, unset) |
+| A record's payload read before the processor read the action (`Item.ReadAt` old) | No match. | `TestCycleStaleRecordDoesNotCloseApply` (old, fresh, unset) |
 | A newer feed read is stored between `Items` and the save | The stamp carries the read time of the payload that was saved, not the newer one. | `TestItemsReadAtBelongsToItsPayload` (`session_chat_test.go`) |
 | The feed read fails | `OnRead` is not called; the wait stays. | `session_chat` source test added with the hook |
 | The transport switches between apply and handling | Transports differ: no match; the wait expires. As today. | the existing switch case in `latency_test.go`, moved to the new call |
