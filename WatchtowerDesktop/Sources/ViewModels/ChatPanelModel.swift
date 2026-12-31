@@ -21,7 +21,7 @@ final class ChatPanelModel {
     private(set) var level: ChatPanelLevel
     /// The "▸ N older" group is open; remembered per level and workspace.
     var olderExpanded: Bool {
-        didSet { defaults.set(olderExpanded, forKey: Self.olderExpandedKey(level, workspace: workspace)) }
+        didSet { if let workspace { defaults.set(olderExpanded, forKey: Self.olderExpandedKey(level, workspace: workspace)) } }
     }
     /// The keyboard's row while the panel holds it.
     var panelCursor: Int64?
@@ -60,15 +60,18 @@ final class ChatPanelModel {
     @ObservationIgnored private var settledPins: [Int64: Bool] = [:]
 
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let workspace: String
+    @ObservationIgnored private let workspace: String?
 
-    init(list: ChatListModel, workspace: String, defaults: UserDefaults = .standard) {
+    /// `workspace`: the open database's `SavedStateScope`, as the level is a project's id in it. Nil: nothing is
+    /// remembered.
+    init(list: ChatListModel, workspace: String?, defaults: UserDefaults = .standard) {
         self.list = list
         self.workspace = workspace
         self.defaults = defaults
-        let restored = defaults.string(forKey: Self.levelKey(workspace)).flatMap(ChatPanelLevel.init(storageValue:))
-        level = restored ?? .all
-        olderExpanded = defaults.bool(forKey: Self.olderExpandedKey(restored ?? .all, workspace: workspace))
+        let restored = workspace.flatMap { defaults.string(forKey: Self.levelKey($0)) }
+            .flatMap(ChatPanelLevel.init(storageValue:)) ?? .all
+        level = restored
+        olderExpanded = workspace.map { defaults.bool(forKey: Self.olderExpandedKey(restored, workspace: $0)) } ?? false
     }
 
     // MARK: - Level
@@ -76,8 +79,8 @@ final class ChatPanelModel {
     func selectLevel(_ newLevel: ChatPanelLevel) {
         guard newLevel != level else { return }
         level = newLevel
-        defaults.set(newLevel.storageValue, forKey: Self.levelKey(workspace))
-        olderExpanded = defaults.bool(forKey: Self.olderExpandedKey(newLevel, workspace: workspace))
+        if let workspace { defaults.set(newLevel.storageValue, forKey: Self.levelKey(workspace)) }
+        olderExpanded = workspace.map { defaults.bool(forKey: Self.olderExpandedKey(newLevel, workspace: $0)) } ?? false
         onLevelChanged(newLevel)
     }
 

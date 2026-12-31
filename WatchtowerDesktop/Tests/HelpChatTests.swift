@@ -542,6 +542,26 @@ final class HelpChatTests: XCTestCase {
         }
     }
 
+    /// The work chat's panel shows one project's chats; a new database at the same path starts at All chats.
+    func testThePanelsProjectIsNotTakenForAnotherDatabases() async throws {
+        let dbPath = try XCTUnwrap(path)
+        // The app gives the panel its standard defaults.
+        defer {
+            for key in UserDefaults.standard.dictionaryRepresentation().keys where key.contains(dbPath) {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        try XCTUnwrap(app.chatPanelModel).selectLevel(.project(1))
+        stop(app)
+        app = try await launch()
+        XCTAssertEqual(app.chatPanelModel?.level, .project(1), "the same database")
+
+        stop(app)
+        manager = DatabaseManager(pool: try TestDatabase.startFresh(at: dbPath))
+        app = try await launch()
+        XCTAssertEqual(app.chatPanelModel?.level, .all)
+    }
+
     func testOnePanelAtATime() async throws {
         await ask()
         XCTAssertNoThrow(try panel().inspect().find(text: "Help"))

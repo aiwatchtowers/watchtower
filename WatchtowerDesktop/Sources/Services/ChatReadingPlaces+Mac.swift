@@ -19,9 +19,9 @@ enum ChatReadingPlaceKey {
 }
 
 extension AppState {
-    /// The open workspace's reading places; nil before its database is open.
+    /// The open workspace's reading places; nil before its database is open, or without its scope.
     var readingPlaceStore: ChatReadingPlaceStore? {
-        databaseManager.map { readingPlaces.store(scope: $0.dbPool.path) }
+        databaseManager?.savedStateScope.map { readingPlaces.store(scope: $0) }
     }
 }
 
