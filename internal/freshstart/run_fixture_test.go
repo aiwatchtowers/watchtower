@@ -71,6 +71,7 @@ func seedOldInbox(t *testing.T, d *db.DB) {
 			SELECT 11, 'owner', id, 'top', 'Top' FROM inbox_folders WHERE kind = 'root'`,
 		`INSERT INTO inbox_folders (id, kind, parent_id, slug, title) VALUES (12, 'owner', 11, 'middle', 'Middle'), (13, 'owner', 12, 'leaf', 'Leaf')`,
 		`INSERT INTO inbox_folder_routes (automation_id, folder_id) VALUES (1, 13)`,
+		`UPDATE automation_outputs SET folder_id = 13 WHERE kind = 'report'`,
 
 		`INSERT INTO google_accounts (id, email) VALUES (1, '` + ownerMail + `'), (2, 'second@example.com')`,
 		`INSERT INTO email_accounts (id, provider, email_address, folder) VALUES (1, 'imap', '` + ownerMail + `', 'INBOX')`,

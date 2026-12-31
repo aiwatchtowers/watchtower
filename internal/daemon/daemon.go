@@ -28,6 +28,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/doclinks/linkscan"
 	"watchtower/internal/extsync"
+	"watchtower/internal/freshstart"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/gmail"
 	"watchtower/internal/guide"
@@ -2898,12 +2899,24 @@ func (d *Daemon) shouldRunBriefingAt(now time.Time) bool {
 		return false
 	}
 
-	return !d.briefingAttemptsExhausted(now.Format("2006-01-02"))
+	if d.briefingAttemptsExhausted(now.Format("2006-01-02")) {
+		return false
+	}
+	// The clearing of the Inbox deleted today's brief: it was made, here or
+	// on the other host, and only the owner makes a second one (Run Now
+	// asks no gate). In doubt none is made.
+	made, err := d.briefRemembered(now)
+	if err != nil {
+		d.logger.Printf("briefing: not made while it is unknown whether today's was: %v", err)
+		return false
+	}
+	return !made
 }
 
 // briefingFresh reports a fresh install: no briefing ever generated, neither
-// a last_briefing.txt stamp nor a briefings row. A nil DB or a DB error reads
-// as not fresh, so the hour gate keeps applying.
+// a last_briefing.txt stamp nor a briefings row, and the Inbox, with its
+// briefs, was never cleared (inbox_setup.fresh_start_at). A nil DB or a DB
+// error reads as not fresh, so the hour gate keeps applying.
 //
 // Dual path: the Desktop's readiness model mirrors this rule in
 // WatchtowerDesktop/Sources/WatchtowerCore/Services/FeatureReadiness.swift —
@@ -2917,7 +2930,15 @@ func (d *Daemon) briefingFresh() bool {
 		d.logger.Printf("briefing: fresh-install check failed, keeping the hour gate: %v", err)
 		return false
 	}
-	return !has
+	if has {
+		return false
+	}
+	cleared, err := freshstart.Load(context.Background(), d.db)
+	if err != nil {
+		d.logger.Printf("briefing: fresh-install check failed, keeping the hour gate: %v", err)
+		return false
+	}
+	return cleared.T == 0
 }
 
 func sameCalendarDay(a, b time.Time) bool {
