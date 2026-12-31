@@ -72,7 +72,7 @@ A chat's or a workbench's proposal is the Mac's too. Approving, declining, retry
 
 Watchtower on the Pi does not update itself.
 
-1. Download the version your Mac now runs the same way: `gh release download v<version> --repo aiwatchtowers/watchtower --pattern 'watchtower-*-linux-arm64.tar.gz*'`.
+1. Download the version your Mac runs, or is about to get, the same way: `gh release download v<version> --repo aiwatchtowers/watchtower --pattern 'watchtower-*-linux-arm64.tar.gz*'`.
 2. Run `sha256sum -c watchtower-v<version>-linux-arm64.tar.gz.sha256`. Stop if it does not print `OK`.
 3. Unpack it and replace the binary in the same place: `install -m 0755 watchtower ~/.local/bin/`.
 4. Run `watchtower service install`. It restarts the running service, so the new binary runs.
@@ -82,7 +82,7 @@ Watchtower on the Pi does not update itself.
 
 One update [clears the old Inbox once](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once). Only the Mac does it, while it holds the work, and then tells the Pi. **[Update the Pi](#update-it) first, to the version your Mac is about to get, then the Mac. Leave the Mac open and online for the first few minutes after you update it.**
 
-If the Pi still runs the older version and takes over the work, a second brief for the day and old invites can come back. Nothing is lost.
+If the Pi still runs the older version when the Mac clears the Inbox, a second brief for the day and old invites can come back once the Pi takes over the work. Updating the Pi afterwards does not prevent it. Nothing is lost.
 
 If the Mac sleeps before the Pi knows, the Pi goes on with the old Inbox, and a few old cards can come back later. They are ordinary cards: **Done**, or **Dismiss** (**Hide** on a message), closes them for good.
 
