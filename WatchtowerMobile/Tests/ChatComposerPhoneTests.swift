@@ -78,9 +78,6 @@ final class ChatComposerPhoneTests: XCTestCase {
         XCTAssertTrue(pump { found = Self.find(in: window); return found != nil }, "the field's text view shows")
         let view = try XCTUnwrap(found)
         view.pasteboard = pasteboard
-        // UIKit's smart delete also takes the space before what is deleted, but only once a keyboard has shown in this
-        // process: with the default, a test's result depends on which classes ran before it.
-        view.smartInsertDeleteType = .no
         return view
     }
 
@@ -228,6 +225,52 @@ final class ChatComposerPhoneTests: XCTestCase {
 
         XCTAssertEqual(view.text, "see ")
         XCTAssertEqual(box.text, "see ")
+    }
+
+    /// UIKit's smart delete (the space before a deleted selection goes too) works only once a text view has had the
+    /// keyboard in this process: a test that needs it gives the field the keyboard, whatever ran before it.
+    private func turnOnSmartDelete(_ view: PhoneComposerUITextView) throws {
+        view.smartInsertDeleteType = .yes
+        XCTAssertTrue(view.becomeFirstResponder())
+    }
+
+    /// A chip goes alone: smart delete must not take the space before it.
+    func testPhoneBackspaceOnAChipKeepsTheSpaceBeforeIt() throws {
+        let box = Box()
+        let view = try host(box)
+        try turnOnSmartDelete(view)
+        view.insertText("see ")
+        pasteChip(view, log(20))
+
+        view.deleteBackward()
+        pump()
+
+        XCTAssertEqual(view.text, "see ")
+        XCTAssertEqual(box.text, "see ")
+        XCTAssertEqual(view.selectedRange, NSRange(location: 4, length: 0))
+        view.undoManager?.undo()
+        pump()
+        XCTAssertEqual(box.text, "see " + log(20), "one undo brings the chip back")
+    }
+
+    func testPhoneCutOfAChipKeepsTheSpaceBeforeIt() throws {
+        let box = Box()
+        let view = try host(box)
+        try turnOnSmartDelete(view)
+        view.insertText("see ")
+        pasteChip(view, log(20))
+
+        view.selectedRange = NSRange(location: 4, length: (view.text as NSString).length - 4)
+        view.cut(nil)
+        pump()
+
+        XCTAssertEqual(pasteboard.string, log(20))
+        XCTAssertEqual(view.text, "see ")
+        XCTAssertEqual(box.text, "see ")
+        XCTAssertEqual(view.selectedRange, NSRange(location: 4, length: 0))
+        view.undoManager?.undo()
+        pump()
+        XCTAssertEqual(box.text, "see " + log(20), "one undo brings the chip back")
     }
 
     /// Codex P2: Copy and Cut of a selection holding a chip put its text on the pasteboard, not the label; Cut

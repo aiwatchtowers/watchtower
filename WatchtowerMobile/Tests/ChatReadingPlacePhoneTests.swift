@@ -576,8 +576,17 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
     /// The same when every turn of the main thread takes longer than the landing waits: its last turn is then due before
     /// SwiftUI has laid out what the `scrollTo` brought, and must not judge the landing without that layout.
     func testARowBroughtOnAStarvedMainThreadIsLandedOn() throws {
+        try bringsOnAStarvedMainThread(firstTurnNotReady: true)
+    }
+
+    /// The same for a row brought at the first turn: the later turn is the one that judges it.
+    func testARowBroughtAtTheFirstTurnOnAStarvedMainThreadIsLandedOn() throws {
+        try bringsOnAStarvedMainThread(firstTurnNotReady: false)
+    }
+
+    private func bringsOnAStarvedMainThread(firstTurnNotReady: Bool) throws {
         BottomUpPlace.seekAndWalkMiss = true
-        BottomUpPlace.firstTurnNotReady = true
+        BottomUpPlace.firstTurnNotReady = firstTurnNotReady
         addTeardownBlock { @MainActor in
             BottomUpPlace.seekAndWalkMiss = false
             BottomUpPlace.firstTurnNotReady = false

@@ -983,30 +983,34 @@ final class BottomUpPlace {
         if readerHoldsFeed || yieldsAtLanding { return yieldToReadersHold() }
         #endif
         #if DEBUG
-        if !Self.firstTurnNotReady { landOnWanted() }
+        let brought = Self.firstTurnNotReady ? false : landOnWanted()
         #else
-        landOnWanted()
+        let brought = landOnWanted()
         #endif
         #if os(iOS)
         frameAsks.count += 1
         #endif
-        after(Self.landsAgain(landing)) { [weak self] in self?.landAgain(jump, settlesBring: true) }
+        after(Self.landsAgain(landing)) { [weak self] in self?.landAgain(jump, settlesBring: true, afterBring: brought) }
     }
 
     /// The landing's later turn: lands once more and tells how it ended. The caller's `scrollTo` issued only at this
     /// turn (the feed was not ready at the first) gets one more turn of its own to settle before that.
-    private func landAgain(_ jump: Int, settlesBring: Bool) {
+    /// `afterBring`: the turn before this one issued it.
+    private func landAgain(_ jump: Int, settlesBring: Bool, afterBring: Bool) {
         guard jumps == jump else { return }
         #if os(macOS)
         if readerHoldsFeed { return yieldToReadersHold() }
         #endif
+        if afterBring {
+            // A main thread slower than the wait gets here before SwiftUI laid out what the `scrollTo` brought.
+            layOut()
+            guard jumps == jump else { return }
+        }
         let brought = landOnWanted()
         guard jumps == jump else { return }
         if brought, settlesBring {
             return after(Self.landsAgain(landing)) { [weak self] in
-                // A main thread slower than that wait gets here before SwiftUI laid out what the `scrollTo` brought.
-                self?.layOut()
-                self?.landAgain(jump, settlesBring: false)
+                self?.landAgain(jump, settlesBring: false, afterBring: true)
             }
         }
         guard canLand else { return waitsForSize = true }
