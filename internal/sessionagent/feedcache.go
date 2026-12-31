@@ -72,7 +72,8 @@ type FeedCache struct {
 }
 
 // heldFeed is one session's feed as of its last read. It is never changed
-// once stored: a read builds the next one, so a failed read changes nothing.
+// once stored: a read builds the next one. A failed Read leaves it; a failed
+// KeepWarm read stores a copy that differs in warmed alone.
 type heldFeed struct {
 	convs []sessionfeed.Conversation
 	files []heldFile // of convs
@@ -81,7 +82,7 @@ type heldFeed struct {
 	// fill adds the late data; used under the session's lock.
 	fill   func([]sessionfeed.Conversation, []sessionfeed.Entry, sessionfeed.AskLookup)
 	opened time.Time // the last Read, what the bound goes by
-	warmed time.Time // the last Read or KeepWarm read, what KeepWarm goes by
+	warmed time.Time // the last Read or KeepWarm read, failed ones too: KeepWarm's order
 	size   int       // textBytes of raw, what FeedCacheMaxBytes counts
 }
 
@@ -175,7 +176,9 @@ func (c *FeedCache) Read(ctx context.Context, d *db.DB, sessionID int64, e harne
 // read on in place. KeepWarm never does that read.
 //
 // Failure: a read that fails, a transcript that cannot be looked at included,
-// leaves the entry as it was and sends it to the back of the order.
+// leaves the feed as it was and sends the entry to the back of the order; one
+// that fails because ctx ended is not sent back. A session that is no longer
+// found drops its entry.
 //
 // A round costs every held feed the resolution of its paths, a stat of each
 // earlier transcript and an open of the last one, also when nothing was
@@ -189,29 +192,37 @@ func (c *FeedCache) KeepWarm(ctx context.Context, d *db.DB, e harness.Env, stop 
 		if ctx.Err() != nil || stop() {
 			break
 		}
-		if c.warm(ctx, d, id, e, stop) {
+		done, stopped := c.warm(ctx, d, id, e, stop)
+		if done {
 			read++
+		}
+		if stopped {
+			break
 		}
 	}
 	return read
 }
 
-// warm reads on the feed held for sessionID, if one still is.
-func (c *FeedCache) warm(ctx context.Context, d *db.DB, sessionID int64, e harness.Env, stop func() bool) bool {
+// warm reads on the feed held for sessionID, if one still is. stopped is true
+// when stop() said so once the session's lock was held: nothing was read.
+func (c *FeedCache) warm(ctx context.Context, d *db.DB, sessionID int64, e harness.Env, stop func() bool) (read, stopped bool) {
 	began := c.dropCount()
 	unlock, err := c.lock(ctx, sessionID)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer unlock()
 	held := c.get(sessionID)
-	if held == nil || stop() { // the wait for the lock may have been long
-		return false
+	if held == nil {
+		return false, false
+	}
+	if stop() { // the wait for the lock may have been long
+		return false, true
 	}
 	convs, _, err := feedOf(ctx, d, sessionID, e)
 	if errors.Is(err, db.ErrTerminalSessionNotFound) {
 		c.drop(sessionID)
-		return false
+		return false, false
 	}
 	var next *heldFeed
 	ok := false
@@ -219,19 +230,19 @@ func (c *FeedCache) warm(ctx context.Context, d *db.DB, sessionID int64, e harne
 		next, ok, err = c.readOn(ctx, held, convs)
 	}
 	if ctx.Err() != nil { // it makes readOn fail or be not ok: the round is over
-		return false
+		return false, false
 	}
 	if err != nil {
 		c.sendBack(sessionID, held, began)
-		return false
+		return false, false
 	}
 	if !ok {
 		c.drop(sessionID)
-		return false
+		return false, false
 	}
 	next.opened, next.warmed = held.opened, c.now()
 	c.store(sessionID, next, began)
-	return true
+	return true, false
 }
 
 // sendBack stamps held as warmed now, unless it was removed or DropAll ran
@@ -492,6 +503,14 @@ func (c *FeedCache) add(ctx context.Context, next *heldFeed, conv sessionfeed.Co
 // got since it was read.
 func (c *FeedCache) extend(ctx context.Context, next *heldFeed, i int) (ok bool, _ error) {
 	conv, was := next.convs[i], next.files[i]
+	// Before the open: another file or a cut one is so whether it opens or not.
+	st, err := os.Lstat(conv.Path)
+	if err != nil {
+		return false, probeOnly(probeError(err))
+	}
+	if !os.SameFile(was.info, st) || st.Size() < was.offset {
+		return false, nil
+	}
 	f, info, err := openFeedFile(conv)
 	if err != nil {
 		return false, probeOnly(err)

@@ -1201,6 +1201,7 @@ func TestFeedCacheKeepWarmStops(t *testing.T) {
 func TestFeedCacheKeepWarmFailureKeepsTheEntry(t *testing.T) {
 	r := newCacheRig(t, string(agentkind.Claude), "conv-a")
 	r.write("conv-a", r.userRecord("u1", "one"))
+	r.tick()
 	r.read()
 	more := r.userRecord("u2", "two")
 	r.write("conv-a", more)
@@ -1208,11 +1209,7 @@ func TestFeedCacheKeepWarmFailureKeepsTheEntry(t *testing.T) {
 	kept := func(ctx context.Context, msg string) {
 		t.Helper()
 		assert.Zero(t, r.keepWarm(ctx), msg)
-		now := r.cache.get(r.id)
-		require.NotNil(t, now, msg)
-		assert.Equal(t, held.files, now.files, msg)
-		assert.Equal(t, held.raw, now.raw, msg)
-		assert.Equal(t, held.opened, now.opened, msg)
+		assert.Same(t, held, r.cache.get(r.id), msg+": not sent back")
 	}
 
 	ended, cancel := context.WithCancel(context.Background())
@@ -1227,7 +1224,14 @@ func TestFeedCacheKeepWarmFailureKeepsTheEntry(t *testing.T) {
 
 	_, err := r.d.Exec(`UPDATE terminal_sessions SET kind = 'shell' WHERE id = ?`, r.id)
 	require.NoError(t, err)
-	kept(context.Background(), "the session cannot be loaded")
+	assert.Zero(t, r.keepWarm(context.Background()))
+	sent := r.cache.get(r.id)
+	require.NotNil(t, sent)
+	assert.Equal(t, held.files, sent.files)
+	assert.Equal(t, held.raw, sent.raw)
+	assert.Equal(t, held.opened, sent.opened)
+	assert.True(t, sent.warmed.After(held.warmed), "sent back")
+	held = sent
 	_, err = r.d.Exec(`UPDATE terminal_sessions SET kind = 'claude' WHERE id = ?`, r.id)
 	require.NoError(t, err)
 
@@ -1421,4 +1425,132 @@ func TestFeedCacheKeepWarmWithNoStop(t *testing.T) {
 	r.write("conv-a", r.userRecord("u1", "one"))
 	r.read()
 	assert.Equal(t, 1, r.cache.KeepWarm(context.Background(), r.d, r.env, nil))
+}
+
+// An entry removed while a keep-warm read of it fails is not put back.
+func TestFeedCacheKeepWarmFailureDoesNotUndoARemoval(t *testing.T) {
+	for name, remove := range map[string]func(r *cacheRig, other int64){
+		"DropAll": func(r *cacheRig, _ int64) { r.cache.DropAll() },
+		"the bound": func(r *cacheRig, other int64) {
+			r.cache.maxBytes = r.cache.get(r.id).size
+			r.readID(other)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+			ids := r.sessions(2)
+			r.tick()
+			r.readID(ids[0])
+			_, err := r.d.Exec(`UPDATE terminal_sessions SET kind = 'shell' WHERE id = ?`, ids[0])
+			require.NoError(t, err)
+
+			// The first use of the clock is the stamp of the failed read.
+			clock := r.cache.now
+			r.cache.now = func() time.Time {
+				r.cache.now = clock
+				remove(r, ids[1])
+				return clock()
+			}
+			assert.Zero(t, r.keepWarm(context.Background()))
+			assert.Nil(t, r.cache.get(ids[0]))
+		})
+	}
+}
+
+// onFirstErr runs do the first time Err is asked.
+type onFirstErr struct {
+	context.Context //nolint:containedctx // a test double
+	do              func()
+}
+
+func (c *onFirstErr) Err() error {
+	if do := c.do; do != nil {
+		c.do = nil
+		do()
+	}
+	return c.Context.Err()
+}
+
+// A keep-warm read that DropAll overtook stamps nothing, not even a feed read
+// again since.
+func TestFeedCacheKeepWarmFailureAfterDropAllStampsNothing(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+	r.write("conv-a", r.userRecord("u1", "one"))
+	r.tick()
+	r.read()
+
+	var again *heldFeed
+	// warm first asks its context between its start and the session's lock.
+	ctx := &onFirstErr{Context: context.Background(), do: func() {
+		r.cache.DropAll()
+		r.read()
+		again = r.cache.get(r.id)
+		_, err := r.d.Exec(`UPDATE terminal_sessions SET kind = 'shell' WHERE id = ?`, r.id)
+		require.NoError(t, err)
+	}}
+	read, _ := r.cache.warm(ctx, r.d, r.id, r.env, func() bool { return false })
+	assert.False(t, read)
+	require.NotNil(t, again)
+	assert.Same(t, again, r.cache.get(r.id))
+}
+
+// A transcript that is not there says the feed changed. feedOf lists no such
+// file, so it goes missing between the listing and the read.
+func TestReadOnOfAMissingTranscriptNeedsAWholeRead(t *testing.T) {
+	for name, conv := range map[string]string{"the last conversation": "conv-b", "an earlier one": "conv-a"} {
+		t.Run(name, func(t *testing.T) {
+			r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+			r.write("conv-a", r.userRecord("u1", "one"))
+			r.use("conv-b")
+			r.write("conv-b", r.userRecord("v1", "two"))
+			r.read()
+			held := r.cache.get(r.id)
+			require.Len(t, held.convs, 2)
+			require.NoError(t, os.Remove(r.path(conv)))
+
+			_, ok, err := r.cache.readOn(context.Background(), held, held.convs)
+			require.NoError(t, err, "no probe error: KeepWarm drops the entry")
+			assert.False(t, ok)
+		})
+	}
+}
+
+// A last transcript that is another file or cut is gone, whether it opens or
+// not.
+func TestFeedCacheKeepWarmDropsAnUnreadableReplacement(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	for name, change := range map[string]func(r *cacheRig){
+		"replaced": func(r *cacheRig) {
+			r.file("new", r.userRecord("w1", "another chat")+r.userRecord("w2", "its second line"))
+			require.NoError(r.t, os.Rename(filepath.Join(r.dir, "new"), r.path("conv-a")))
+		},
+		"cut": func(r *cacheRig) { require.NoError(r.t, os.Truncate(r.path("conv-a"), 1)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+			r.write("conv-a", r.userRecord("u1", "one"))
+			r.read()
+			change(r)
+			require.NoError(t, os.Chmod(r.path("conv-a"), 0))
+			t.Cleanup(func() { _ = os.Chmod(r.path("conv-a"), 0o600) })
+
+			assert.Zero(t, r.keepWarm(context.Background()))
+			assert.Zero(t, r.cache.Len())
+		})
+	}
+}
+
+// A stop seen once the lock is held ends the round.
+func TestFeedCacheKeepWarmStopAfterTheLockEndsTheRound(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+	r.tick()
+	for _, id := range r.sessions(2) {
+		r.readID(id)
+	}
+	r.write("conv-1", r.userRecord("late", "go on"))
+	before, asked := r.parsed, 0
+	assert.Zero(t, r.cache.KeepWarm(context.Background(), r.d, r.env, func() bool { asked++; return asked == 2 }))
+	assert.Zero(t, r.parsed-before)
 }
