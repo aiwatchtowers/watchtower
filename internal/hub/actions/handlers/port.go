@@ -58,7 +58,30 @@ type StartRequest struct {
 	// The start of an agent Watchman cannot take is refused, a
 	// *workbenchfolders.Refusal with CodeAgentUnguarded, before any row.
 	ForWatchman bool
+	// Early asks for the answer before the start is over (nil = after it, as
+	// every start is answered by default). SessionPort.Start alone reads it.
+	Early *EarlyStart
 }
+
+// EarlyStart is what a caller that is answered early hears of the start's
+// background part. A new session is answered with its row in Starting…: it is
+// placed and launched after the answer. A reopened session is answered once
+// the session host holds its launch, and only the launch watch is left. An
+// answer that leaves nothing to do (a refusal, a session that runs already)
+// calls neither. Both functions are set; they may be called from any goroutine.
+type EarlyStart struct {
+	// Started is called for a new session only, after its row is written and
+	// before anything is placed. An error makes the call finish the start
+	// itself, as one that is not early; Finished is not called then.
+	Started func(sessionID int64) error
+	// Finished is called once when the background part ended, with its error;
+	// the reason is on the row by then.
+	Finished func(sessionID int64, err error)
+}
+
+// StopWait is how long a session port's Close may wait for its background
+// work: the bound of a hub's stop on its other waits (stopRunningWait).
+const StopWait = stopRunningWait
 
 // StartResult is the started row and its state.
 type StartResult struct {
@@ -75,6 +98,7 @@ type SessionPort interface {
 	askanswer.Sessions
 	// Interrupt writes one Esc through InputTo.
 	Interrupt(ctx context.Context, sessionID int64, run uint64) error
+	// Start answers once the launch was checked, or earlier with r.Early.
 	Start(ctx context.Context, r StartRequest) (StartResult, error)
 	// Stop is a host Stop request: its Exit carries requested: true.
 	Stop(ctx context.Context, sessionID int64) error
