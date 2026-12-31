@@ -554,13 +554,16 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 480
         place.willJump(toEnd: true)
         scroll.contentOffset.y = 649
-        // Over other tests' feeds too: an animation one of them left behind must not keep the time where it is.
+        let landedBy = FeedClock.now.addingTimeInterval(place.landing)
+        // The jump's end tells of itself.
+        var ended: Date?
+        place.onChange = { ended = ended ?? FeedClock.now }
         #if DEBUG
-        XCTAssertTrue(FeedClock.skip(place.landing + 0.2, overAnimations: true), "the bench: the jump ends late")
-        #else
-        XCTFail("only a debug build of ChatUI has its time moved on")
+        // Over other tests' feeds too: an animation one of them left behind must not keep the time where it is.
+        FeedClock.skip(place.landing + 0.2, overAnimations: true)
         #endif
         turn()
+        XCTAssertGreaterThan(try XCTUnwrap(ended, "the bench: the jump is over"), landedBy, "the bench: it ended late")
         XCTAssertEqual(scroll.contentOffset.y, 0)
     }
 
@@ -934,11 +937,11 @@ extension BottomAnchoredScrollPhoneTests {
 
     /// A feed with a store opens with a jump to its end, and for `BottomUpPlace.landing` a scroll with no finger on it is
     /// taken back there; one without a store makes no jump. Past that time, and once the feed rests (`FeedRest`: a busy
-    /// runner lands the jump later), both scroll alike. All of it takes its real time, nothing is skipped (`FeedClock`):
+    /// runner lands the jump later), both scroll alike. All of it takes its real time, nothing is skipped (`FeedClock.skip`):
     /// the costs count the whole process's instructions, and what the opening still has going on would run in the
     /// measured part. So both feeds, with a store and without, also end with the same idle time.
     private func letTheOpeningLand() {
-        var rest = FeedRest(floor: 0.6, skips: false)
+        var rest = FeedRest(floor: 0.6)
         repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } while !rest.isOver()
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     }

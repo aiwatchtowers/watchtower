@@ -392,7 +392,7 @@ final class ShortChatLayoutTests: XCTestCase {
             let feed = try open(kind, source)
             for count in 3...20 {
                 source.messages = Self.messages(count)
-                pumpUntilQuiet(feed)
+                pumpUntilQuiet(feed, floor: 0.05)
             }
             func assertAtBottom(_ name: String, line: UInt = #line) {
                 XCTAssertGreaterThan(feed.bottomOffset, 0, "\(kind) \(name) overflows", line: line)
@@ -400,7 +400,7 @@ final class ShortChatLayoutTests: XCTestCase {
             }
             assertAtBottom("row by row")
             source.messages = Self.messages(80)
-            pumpUntilQuiet(feed)
+            pumpUntilQuiet(feed, floor: 0.15)
             assertAtBottom("many at once")
         }
     }

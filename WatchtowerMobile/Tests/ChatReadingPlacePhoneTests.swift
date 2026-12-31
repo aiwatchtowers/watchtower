@@ -55,16 +55,6 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         var isTurnRunning = false
         var hasEarlier: Bool { !earlier.isEmpty && messages.first?.id != earlier.first?.id }
 
-        struct State: Equatable {
-            var messages: [ChatFeed.Message]
-            var lost: CGFloat
-            var isTurnRunning: Bool
-        }
-
-        var state: State { State(messages: messages, lost: lost, isTurnRunning: isTurnRunning) }
-        /// What `Chat` was last built from.
-        @ObservationIgnored var shown: State?
-
         func loadEarlier() -> ChatEarlierOutcome {
             guard let first = messages.first?.id, let index = earlier.firstIndex(where: { $0.id == first }), index > 0 else {
                 return .nothing
@@ -81,7 +71,6 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         var style: any ChatUIStyle = PlainChatUIStyle()
 
         var body: some View {
-            source.shown = source.state
             var context = ChatFeedContext()
             var follow = ChatFeedFollow(conversationID: 1)
             follow.anchorsBottom = true
@@ -135,7 +124,6 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         style: any ChatUIStyle = PlainChatUIStyle()
     ) throws -> UIScrollView {
         source.messages = messages
-        opened = source
         let view = Chat(source: source, place: ChatReadingPlace(key: "a", store: store),
                         clock: placeClock, style: style)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
@@ -164,16 +152,10 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         }
     }
 
-    /// The source of the last `open`.
-    private var opened: Source?
-
-    /// Until the feed rests (`FeedRest`), its landing with the second scroll over; `each` runs after every turn. With no
-    /// `floor` it waits for the feed to be built from what its source now has, which nothing here brings later, and for
-    /// what the feed does after that. `floor`: real seconds, longer than a landing, for what shows no event: a tap, a
-    /// late scroll of SwiftUI's that must not come, a feed that `open` did not make.
-    private func land(floor: TimeInterval = 0, _ each: () throws -> Void) rethrows {
-        let source = opened
-        var rest = FeedRest(floor: source == nil ? 1 : floor, event: source.map { source in { source.shown == source.state } })
+    /// Longer than a landing with its second scroll, and on until the feed rests (`FeedRest`); `each` runs after every
+    /// turn.
+    private func land(_ each: () throws -> Void) rethrows {
+        var rest = FeedRest(floor: 1)
         repeat {
             turn()
             try each()
@@ -208,13 +190,13 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         let first = try XCTUnwrap(source.frames[102], "the row is laid out in the first frame").minY
         XCTAssertEqual(scroll.convert(CGPoint(x: 0, y: scroll.contentOffset.y + scroll.bounds.height), to: nil).y - first, 120,
                        accuracy: 8, "120 pt of the row are above the view")
-        let began = FeedClock.now
-        try land(floor: 1) {
+        let began = Date()
+        try land {
             // A capture, if any were allowed, would run at once.
             clock.advance(1)
             let kept = try XCTUnwrap(store.record(for: "a"))
             // SwiftUI may land its jump again for 0.3 s.
-            if FeedClock.now.timeIntervalSince(began) < 0.25 { XCTAssertEqual(kept, record, "nothing is kept on the way") }
+            if Date().timeIntervalSince(began) < 0.25 { XCTAssertEqual(kept, record, "nothing is kept on the way") }
             XCTAssertEqual(kept.item, record.item, "kept at \(scroll.contentOffset.y)")
             XCTAssertEqual(kept.hidden, record.hidden, accuracy: 2)
         }
@@ -263,7 +245,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
             turn()
         }
         isDragging = false
-        land(floor: 1) {}
+        land {}
         XCTAssertEqual(scroll.contentOffset.y, start + 800, accuracy: 40, "the landing does not take the feed back")
         clock.advance(5)
         let kept = try XCTUnwrap(store.record(for: "a"))
@@ -700,12 +682,12 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         let folded = try gap()
 
         XCTAssertTrue(WorkbenchHostedDemo.activate(label))
-        land(floor: 1) {}
+        land {}
         XCTAssertGreaterThan(try gap(), folded + 100, "the bench: the steps opened")
         XCTAssertEqual(try XCTUnwrap(frame(label, in: scroll)).minY, before.minY, accuracy: 2, "opened")
 
         XCTAssertTrue(WorkbenchHostedDemo.activate(label))
-        land(floor: 1) {}
+        land {}
         XCTAssertEqual(try gap(), folded, accuracy: 2, "the bench: the steps folded")
         XCTAssertEqual(try XCTUnwrap(frame(label, in: scroll)).minY, before.minY, accuracy: 2, "folded")
     }
@@ -765,7 +747,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         for state in ["opened", "folded"] {
             let offset = scroll.contentOffset.y
             XCTAssertTrue(WorkbenchHostedDemo.activate(label))
-            land(floor: 1) {}
+            land {}
             XCTAssertGreaterThan(abs(scroll.contentOffset.y - offset), 100, "the bench: the steps \(state)")
             XCTAssertEqual(try XCTUnwrap(frame(line, in: scroll)).minY, before.minY, accuracy: 2, state)
         }

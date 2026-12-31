@@ -137,7 +137,7 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
     /// The window once the feed has come to rest at `place`.
     private func settled(_ window: UIWindow, at place: String, _ label: String) async throws -> Shot {
         guard place != "newest" else { return try await atRest(window, label) }
-        await feedAtRest()
+        try await feedAtRest(window, label)
         let scroll = try XCTUnwrap(ScreenshotHost.tallScrollView(in: window), label)
         XCTAssertGreaterThan(scroll.contentSize.height - scroll.bounds.height, 900, label)
         if place == "back" {
@@ -146,40 +146,46 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
         }
         // Rows measured on the way to the end move it, so it is set again after the first settle.
         scroll.contentOffset.y = scroll.contentSize.height - scroll.bounds.height
-        await feedAtRest()
+        try await feedAtRest(window, label)
         scroll.contentOffset.y = scroll.contentSize.height - scroll.bounds.height
         let shot = try await atRest(window, label)
         XCTAssertEqual(scroll.contentOffset.y, scroll.contentSize.height - scroll.bounds.height, accuracy: 1, label)
         return shot
     }
 
-    /// Waits for the feed's own landing first (`FeedRest`), which no draw has to be made for, then draws the window until its
-    /// feed's size, its offset and the picture stay the same for five draws running, 40 ms or more after each
-    /// other, so that a slow change over some frames shows. The limit is a number of draws, not a time: a stalled machine draws fewer of them and says
-    /// nothing about the feed.
+    /// What the window shows at rest.
     private func atRest(_ window: UIWindow, _ label: String) async throws -> Shot {
-        await feedAtRest()
-        var last: (size: CGSize, offset: CGFloat, shot: Shot)?
-        var same = 0
-        for _ in 0..<100 {
-            try await Task.sleep(for: .milliseconds(40))
-            guard let scroll = ScreenshotHost.tallScrollView(in: window) else { continue }
-            let now = (size: scroll.contentSize, offset: scroll.contentOffset.y, shot: try Shot(window))
-            same = last.map { $0 == now } == true ? same + 1 : 0
-            if same == 5 { return now.shot }
-            last = now
-        }
-        XCTFail("\(label): the feed did not come to rest")
-        return try XCTUnwrap(last, label).shot
+        try await unchanged(window, label) { try Shot(window) }
     }
 
-    /// Past the feed's landings and moves, with no picture of it taken.
-    private func feedAtRest() async {
+    /// The feed at rest, its rows measured, for a step no picture is asserted after: none is taken.
+    private func feedAtRest(_ window: UIWindow, _ label: String) async throws {
+        _ = try await unchanged(window, label) { 0 }
+    }
+
+    /// Waits for the feed's own landing (`FeedRest`), then until its size, its offset and what `look` makes of it stay the
+    /// same for five looks running, 40 ms of real time or more between them. The limit is a number of looks, not a time:
+    /// a stalled machine takes fewer of them and says nothing about the feed.
+    private func unchanged<Look: Equatable>(
+        _ window: UIWindow, _ label: String, _ look: () throws -> Look
+    ) async throws -> Look {
         var rest = FeedRest(floor: 0)
         repeat {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             await Task.yield()
         } while !rest.isOver()
+        var last: (size: CGSize, offset: CGFloat, look: Look)?
+        var same = 0
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(40))
+            guard let scroll = ScreenshotHost.tallScrollView(in: window) else { continue }
+            let now = (size: scroll.contentSize, offset: scroll.contentOffset.y, look: try look())
+            same = last.map { $0 == now } == true ? same + 1 : 0
+            if same == 5 { return now.look }
+            last = now
+        }
+        XCTFail("\(label): the feed did not come to rest")
+        return try XCTUnwrap(last, label).look
     }
 
     private func view<Found: UIView>(_ type: Found.Type, in root: UIView) -> Found? {
