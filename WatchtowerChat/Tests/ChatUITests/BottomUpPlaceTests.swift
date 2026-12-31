@@ -62,12 +62,26 @@ final class BottomUpPlaceTests: XCTestCase {
     }
 
     /// Like `turn`, and until the work `place` has due has run: a process that stalls comes back with the time over and
-    /// that work still to run.
-    private func turn(_ seconds: TimeInterval, andWorkOf place: BottomUpPlace) {
+    /// that work still to run. Work that is not done `graceTurns` later had a longer delay than the test allows for.
+    private func turn(
+        _ seconds: TimeInterval,
+        andWorkOf place: BottomUpPlace,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
         turn(seconds)
-        while place.hasWorkDue { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) }
+        var turns = 0
+        while place.hasWorkDue, turns < Self.graceTurns {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+            turns += 1
+        }
+        if place.hasWorkDue { XCTFail("the place still has work due \(turns) turns after \(seconds) s", file: file, line: line) }
         turn()
     }
+
+    /// In turns, not seconds: a stalled process takes fewer. A turn waits 5 ms at most, so this is half a second at most
+    /// on a machine that is not stalled.
+    private static let graceTurns = 100
 
     /// An animated jump goes on for some turns: growth in that time does not hold the feed back.
     func testGrowthDuringAnAnimatedJumpDoesNotMoveTheFeed() {

@@ -270,8 +270,8 @@ class HostedFeedTestCase: XCTestCase {
     /// Past the longest wait of the feed's own: a settle never hangs on a feed that keeps scheduling work or moving.
     static let settleWall: TimeInterval = 2
     /// The turns a feed gets before `settle` gives up, whatever the clock says: a process that gets no CPU spends
-    /// `settleWall` in one to three turns, and being still takes three. The longest settle seen takes 72; a machine
-    /// that is not starved makes more than this within `settleWall`.
+    /// `settleWall` in one to three turns, and being still takes three. The longest settle seen takes 72. On a
+    /// CI runner, where a turn takes over 20 ms, this and not `settleWall` is what ends a settle.
     static let settleTurns = 100
 
     /// What `settle` watches: every marked row and every scroll view's offset and content.
