@@ -26,6 +26,17 @@ func OpenTestDB(t *testing.T) *DB {
 	return d
 }
 
+// SetTestFault installs f as the fault seam between the statements of a
+// writer (inbox_writes.go) for the rest of the test: an error it returns
+// fails the writer after that step. For tests of a transaction that another
+// package orders (freshstart.Run).
+func SetTestFault(t *testing.T, f func(step string) error) {
+	t.Helper()
+	prev := faultAfter
+	faultAfter = f
+	t.Cleanup(func() { faultAfter = prev })
+}
+
 // SeedTestHomeFolders gives every workbench a fixture planted with raw SQL
 // (an INSERT INTO projects) its home folder row, as CreateWorkbench and
 // migration 00209 do; a workbench that has one is left alone.

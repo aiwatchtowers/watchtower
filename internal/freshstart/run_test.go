@@ -1,0 +1,555 @@
+package freshstart
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/aoh/journal"
+	"watchtower/internal/db"
+	"watchtower/internal/inboxrules"
+)
+
+// TestFreshStart_DeletesExactlyTheList (P10): with a row in every table of
+// the schema, only the listed tables change, and only as listed.
+func TestFreshStart_DeletesExactlyTheList(t *testing.T) {
+	d := oldInbox(t)
+	fillEmptyTables(t, d)
+	mustExec(t, d, `UPDATE track_events SET source_type = 'inbox', source_id = '1'`)
+	before := dump(t, d)
+	for table, rows := range before {
+		require.NotEmptyf(t, rows, "%s has no row: this test says nothing about it", table)
+	}
+	lastProcessed, err := d.GetInboxLastProcessedTS()
+	require.NoError(t, err)
+	revision := scanOne[int64](t, d, `SELECT revision FROM inbox_folder_state`)
+
+	requireDone(t, d, at(clearedAt))
+
+	after := dump(t, d)
+	changed := []string{}
+	for table := range before {
+		if !assert.ObjectsAreEqual(before[table], after[table]) {
+			changed = append(changed, table)
+		}
+	}
+	assert.ElementsMatch(t, []string{"inbox_items", "situation_signals", "automation_outputs", "briefings", "inbox_folder_routes",
+		"inbox_folders", "inbox_folder_state", "inbox_setup", "inbox_fresh_seen", "track_events", "day_plans"}, changed)
+
+	for _, table := range []string{"inbox_items", "situation_signals", "briefings", "inbox_folder_routes"} {
+		assert.Empty(t, after[table], table)
+	}
+	assert.Equal(t, []string{"report", "briefing"}, texts(t, d, `SELECT kind FROM automation_outputs ORDER BY id`))
+	assert.Equal(t, []string{"root", "approvals"}, texts(t, d, `SELECT kind FROM inbox_folders ORDER BY id`))
+	assert.Equal(t, revision+1, scanOne[int64](t, d, `SELECT revision FROM inbox_folder_state`))
+	assert.Equal(t, len(before["day_plans"]), scanOne[int](t, d, `SELECT count(*) FROM day_plans WHERE briefing_id IS NULL`))
+	assert.Equal(t, "https://acme.example.com/p1", scanOne[string](t, d, `SELECT source_permalink FROM track_events`))
+	mustExec(t, d, `UPDATE track_events SET source_permalink = ''`)
+	assert.Equal(t, before["track_events"], dump(t, d)["track_events"], "only the link was written")
+	got, err := d.GetInboxLastProcessedTS()
+	require.NoError(t, err)
+	assert.InDelta(t, lastProcessed, got, 0)
+
+	state, moment, reason := setup(t, d)
+	assert.Equal(t, "done", state)
+	assert.Equal(t, clearedAt.Unix(), moment)
+	assert.Empty(t, reason, "the reason of an earlier try is gone")
+	assert.Empty(t, texts(t, d, `SELECT "table" FROM pragma_foreign_key_check WHERE "table" LIKE 'inbox%' OR "table" = 'automation_outputs'`))
+}
+
+// What was stored is remembered under the keys the detectors look up, each
+// source in key order, and today's brief by its date.
+func TestFreshStart_Remembers(t *testing.T) {
+	d := oldInbox(t)
+	mustExec(t, d, `INSERT INTO linear_accounts (id, org_id) VALUES (1, 'o')`)
+	mustExec(t, d, `INSERT INTO linear_issues (account_id, id, key, updated_at) VALUES (1, 'l1', 'ENG-1', '2026-12-03')`)
+	mustExec(t, d, `INSERT INTO linear_comments (account_id, id, issue_id) VALUES (1, 'lc1', 'l1')`)
+	requireDone(t, d, at(clearedAt))
+	assert.Equal(t, []string{
+		"calendar 4 event caldav:4:ev 1798797600|1798801200|confirmed|no",
+		"google 0 brief 2026-12-31 ",
+		"google 1 event ev1 1798797600|1798801200|confirmed|yes",
+		"google 1 mail m1 ", "google 1 mail m2 ", "google 2 mail m3 ",
+		"imap 1 mail 7:INBOX:41 ", "imap 1 mail 7:INBOX:5 ",
+		"jira 1 comment 10001 ", "jira 1 issue DEMO-1 2026-12-02",
+		"linear 1 comment lc1 ", "linear 1 issue l1 2026-12-03",
+	}, texts(t, d, `SELECT source || ' ' || account_id || ' ' || kind || ' ' || ref || ' ' || version FROM inbox_fresh_seen ORDER BY 1`))
+	for _, source := range []string{"google", "imap"} {
+		assert.IsIncreasing(t, texts(t, d, `SELECT account_id || ref FROM inbox_fresh_seen WHERE source = ? AND kind = 'mail' ORDER BY rowid`, source))
+	}
+
+	s, err := Load(context.Background(), d)
+	require.NoError(t, err)
+	assert.True(t, seen(t, s, Record{Source: SourceGoogle, Kind: KindBrief, Ref: "2026-12-31"}))
+	assert.False(t, seen(t, s, Record{Source: SourceGoogle, Kind: KindBrief, Ref: "2026-12-30"}), "only today's")
+}
+
+func TestFreshStart_NoBriefTodayIsNotRemembered(t *testing.T) {
+	d := oldInbox(t)
+	mustExec(t, d, `DELETE FROM briefings WHERE date = '2026-12-31'`)
+	requireDone(t, d, at(clearedAt))
+	assert.Zero(t, scanOne[int](t, d, `SELECT count(*) FROM inbox_fresh_seen WHERE kind = 'brief'`))
+	assert.Zero(t, scanOne[int](t, d, `SELECT count(*) FROM briefings`))
+}
+
+func TestFreshStart_SetupDraftStays(t *testing.T) {
+	d := oldInbox(t)
+	requireDone(t, d, at(clearedAt))
+	assert.Equal(t, "half a rule", scanOne[string](t, d, `SELECT text FROM chat_queued_drafts WHERE surface_key = 'inbox_setup.draft'`))
+}
+
+// The owner may finish the setup before the clearing: the words, the rules,
+// the state and the revision stay, and a new item follows the rules (P31).
+func TestFreshStart_SetupDoneWhilePending(t *testing.T) {
+	d := oldInbox(t)
+	ctx := context.Background()
+	_, err := d.SaveInboxSetup(ctx, "rules", "bots are noise", 7, []inboxrules.Rule{
+		{Action: "fold", Senders: []string{"bot@example.com"}, Label: "Bots", Origin: "words"}})
+	require.NoError(t, err)
+	setupBefore, rulesBefore, err := d.InboxSetup(ctx)
+	require.NoError(t, err)
+	require.Len(t, rulesBefore, 1)
+
+	requireDone(t, d, at(clearedAt))
+
+	setupAfter, rulesAfter, err := d.InboxSetup(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, rulesBefore, rulesAfter)
+	setupBefore.FreshStart, setupBefore.FreshStartAt, setupBefore.FreshStartError = "done", clearedAt.Unix(), ""
+	assert.Equal(t, setupBefore, setupAfter)
+	id, err := d.CreateInboxItem(db.InboxItem{ChannelID: "gmail:1:t1", MessageTS: "3", SenderUserID: "bot@example.com", TriggerType: "email_received"})
+	require.NoError(t, err)
+	assert.Equal(t, "fold", scanOne[string](t, d, `SELECT rule_action FROM inbox_items WHERE id = ?`, id))
+}
+
+// TestFreshStart_FaultAtEachStatement (P11): a failure after any statement
+// leaves every table as it was and a reason that names the step, and the next
+// try works.
+func TestFreshStart_FaultAtEachStatement(t *testing.T) {
+	var steps []string
+	db.SetTestFault(t, func(step string) error { steps = append(steps, step); return nil })
+	requireDone(t, oldInbox(t), at(clearedAt))
+	require.Contains(t, steps, "fresh_start.done")
+	assert.GreaterOrEqual(t, len(steps), 18, "one seam per statement")
+
+	injected := errors.New("something about bob@example.com")
+	for i, step := range steps {
+		t.Run(fmt.Sprintf("%d %s", i, step), func(t *testing.T) {
+			d := oldInbox(t)
+			before := dump(t, d)
+			n := 0
+			db.SetTestFault(t, func(string) error {
+				n++
+				if n == i+1 {
+					return injected
+				}
+				return nil
+			})
+			done, err := Run(context.Background(), d, at(clearedAt))
+			require.ErrorIs(t, err, injected)
+			assert.False(t, done)
+			requireUntouched(t, before, d)
+			_, _, reason := setup(t, d)
+			name, why, ok := strings.Cut(reason, ": ")
+			assert.True(t, ok && name != "", reason)
+			assert.Equal(t, "unexpected error", why, "an error that is not SQLite's may hold data")
+
+			requireDone(t, d, at(clearedAt))
+		})
+	}
+}
+
+// The reason says what SQLite said, at most 200 characters of it.
+func TestFreshStart_ReasonIsSQLites(t *testing.T) {
+	for name, c := range map[string]struct{ raise, want string }{
+		"short": {"database or disk is full", "deleting the briefs: database or disk is full"},
+		"long":  {strings.Repeat("é", 300), "deleting the briefs: " + strings.Repeat("é", 200-len("deleting the briefs: "))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := oldInbox(t)
+			mustExec(t, d, `CREATE TRIGGER no_delete BEFORE DELETE ON briefings BEGIN SELECT RAISE(ABORT, '`+c.raise+`'); END`)
+			before := dump(t, d)
+			_, err := Run(context.Background(), d, at(clearedAt))
+			require.ErrorContains(t, err, c.raise)
+			requireUntouched(t, before, d)
+			_, _, reason := setup(t, d)
+			assert.Equal(t, c.want, reason)
+		})
+	}
+}
+
+// database/sql quotes a value it cannot convert: it is not stored.
+func TestFreshStart_ReasonHoldsNoData(t *testing.T) {
+	d := oldInbox(t)
+	mustExec(t, d, `UPDATE imap_messages SET uid = 'bob@example.com' WHERE uid = 5`)
+	_, err := Run(context.Background(), d, at(clearedAt))
+	require.ErrorContains(t, err, "bob@example.com", "the fixture fails on the value")
+	_, _, reason := setup(t, d)
+	assert.Equal(t, "remembering the other mail: unexpected error", reason)
+}
+
+func TestFreshStart_ErrorCannotBeWritten(t *testing.T) {
+	d := oldInbox(t)
+	before := dump(t, d)
+	first, second := errors.New("first"), errors.New("second")
+	db.SetTestFault(t, func(step string) error {
+		switch step {
+		case "fresh_start.items":
+			return first
+		case "fresh_start.error":
+			return second
+		}
+		return nil
+	})
+	done, err := Run(context.Background(), d, at(clearedAt))
+	assert.False(t, done)
+	require.ErrorIs(t, err, first)
+	require.ErrorIs(t, err, second)
+	assert.Equal(t, before, dump(t, d), "still pending, with the reason of before")
+}
+
+// A stop of the daemon part-way undoes the clearing; the reason is stored
+// even though the caller's context is gone.
+func TestFreshStart_Stopped(t *testing.T) {
+	d := oldInbox(t)
+	before := dump(t, d)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	db.SetTestFault(t, func(step string) error {
+		if step == "fresh_start.items" {
+			cancel()
+		}
+		return nil
+	})
+	done, err := Run(ctx, d, at(clearedAt))
+	require.ErrorIs(t, err, context.Canceled)
+	assert.False(t, done)
+	requireUntouched(t, before, d)
+	_, _, reason := setup(t, d)
+	assert.Contains(t, reason, ": stopped before it was finished")
+}
+
+const killedHelperEnv = "WATCHTOWER_FRESH_START_HELPER_DB"
+
+// TestFreshStart_KilledBeforeCommit: a process killed after the last
+// statement leaves the old Inbox, still pending.
+func TestFreshStart_KilledBeforeCommit(t *testing.T) {
+	d, path := oldInboxFile(t)
+	before := dump(t, d)
+	require.NoError(t, d.Close())
+
+	child := exec.Command(os.Args[0], "-test.run=^TestFreshStart_KilledHelper$", "-test.v")
+	child.Env = append(os.Environ(), killedHelperEnv+"="+path)
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := child.StdinPipe() // the child ends by itself when this closes
+	require.NoError(t, err)
+	defer stdin.Close()
+	stdout, err := child.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, child.Start())
+	kill := func() {
+		_ = syscall.Kill(-child.Process.Pid, syscall.SIGKILL)
+		_ = child.Wait()
+	}
+	inside := false
+	for lines := bufio.NewScanner(stdout); !inside && lines.Scan(); {
+		inside = lines.Text() == "inside"
+	}
+	kill()
+	require.True(t, inside, "the child never reached the last statement")
+
+	d, err = db.Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	assert.Equal(t, before, dump(t, d))
+	requireDone(t, d, at(clearedAt))
+}
+
+// TestFreshStart_KilledHelper is the process that KilledBeforeCommit kills.
+func TestFreshStart_KilledHelper(t *testing.T) {
+	path := os.Getenv(killedHelperEnv)
+	if path == "" {
+		t.Skip("runs in the child process only")
+	}
+	d, err := db.Open(path)
+	require.NoError(t, err)
+	defer d.Close()
+	db.SetTestFault(t, func(step string) error {
+		if step == "fresh_start.done" {
+			fmt.Println("inside")
+			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+			return errors.New("the parent is gone")
+		}
+		return nil
+	})
+	_, _ = Run(context.Background(), d, at(clearedAt))
+}
+
+// TestFreshStart_OnlyOnce: of two at once one clears; the other waits for the
+// lock, reads that it is done and does nothing. So does a later one.
+func TestFreshStart_OnlyOnce(t *testing.T) {
+	first, path := oldInboxFile(t)
+	second, err := db.Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = second.Close() })
+
+	inside, goOn := make(chan struct{}), make(chan struct{})
+	type result struct {
+		done bool
+		err  error
+	}
+	a, b := make(chan result, 1), make(chan result, 1)
+	go func() {
+		o := at(clearedAt)
+		o.Fence = func() error { close(inside); <-goOn; return nil }
+		done, err := Run(context.Background(), first, o)
+		a <- result{done, err}
+	}()
+	select {
+	case <-inside:
+	case r := <-a:
+		require.Failf(t, "the first one never asked for the lease", "%+v", r)
+	}
+	var asked atomic.Int32
+	later := at(clearedAt.Add(time.Hour))
+	later.Fence = func() error { asked.Add(1); return nil }
+	go func() {
+		done, err := Run(context.Background(), second, later)
+		b <- result{done, err}
+	}()
+	time.Sleep(100 * time.Millisecond) // let it read pending and wait for the lock
+	close(goOn)
+	assert.Equal(t, result{true, nil}, <-a)
+	assert.Equal(t, result{false, nil}, <-b)
+	after := dump(t, first)
+	assert.Zero(t, asked.Load())
+
+	done, err := Run(context.Background(), second, later)
+	require.NoError(t, err)
+	assert.False(t, done)
+	assert.Equal(t, after, dump(t, first))
+}
+
+func TestFreshStart_NotOnANewInstall(t *testing.T) {
+	d := db.OpenTestDB(t)
+	before := dump(t, d)
+	o := at(clearedAt)
+	o.Fence = func() error { t.Error("asked for the lease with nothing to clear"); return nil }
+	done, err := Run(context.Background(), d, o)
+	require.NoError(t, err)
+	assert.False(t, done)
+	assert.Equal(t, before, dump(t, d))
+
+	mustExec(t, d, `DELETE FROM inbox_setup`)
+	done, err = Run(context.Background(), d, o)
+	require.NoError(t, err, "no row is nothing to clear")
+	assert.False(t, done)
+}
+
+// TestFreshStart_LeaseLostInside: the fence is asked once, with the write
+// lock held; a refusal writes nothing, not even a reason, and the next hold
+// clears.
+func TestFreshStart_LeaseLostInside(t *testing.T) {
+	d, path := oldInboxFile(t)
+	other, err := db.OpenExistingRW(path, 10*time.Millisecond)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = other.Close() })
+	before := dump(t, d)
+	asked, refusal := 0, errors.New("another epoch")
+	o := at(clearedAt)
+	o.Fence = func() error {
+		asked++
+		_, err := other.Exec(`UPDATE inbox_setup SET words = 'x'`)
+		assert.Error(t, err, "the write lock is held")
+		return refusal
+	}
+	done, err := Run(context.Background(), d, o)
+	require.ErrorIs(t, err, ErrLeaseLost)
+	require.ErrorIs(t, err, refusal)
+	assert.False(t, done)
+	assert.Equal(t, 1, asked)
+	assert.Equal(t, before, dump(t, d))
+
+	o.Fence = func() error { return nil }
+	requireDone(t, d, o)
+}
+
+// TestFreshStart_UsedModulesStaySetUp (P18).
+func TestFreshStart_UsedModulesStaySetUp(t *testing.T) {
+	d := oldInbox(t)
+	for i, id := range []string{"workbench", "watchman", "meetings", "catch-up", "digests", "people", "memory", "statistics", "tracks",
+		"morning-brief", "idea-finder", "track-my-threads"} {
+		mustExec(t, d, `INSERT INTO module_state (module_id, set_up_at) VALUES (?, ?)`, id, 1000+i)
+	}
+	before := dump(t, d)["module_state"]
+	require.Len(t, before, 12)
+	requireDone(t, d, at(clearedAt))
+	assert.Equal(t, before, dump(t, d)["module_state"])
+}
+
+func eventVersions(t *testing.T, d *db.DB) []string {
+	t.Helper()
+	return texts(t, d, `SELECT source || ' ' || account_id || ' ' || ref || ' ' || substr(version, 23) FROM inbox_fresh_seen WHERE kind = 'event' ORDER BY rowid`)
+}
+
+// A Google calendar that lost its account, and an event whose calendar row is
+// gone, are remembered under account 0.
+func TestFreshStart_AccountlessCalendar(t *testing.T) {
+	d := oldInbox(t)
+	mustExec(t, d, `UPDATE calendar_calendars SET account_id = NULL WHERE id = 'team'`)
+	mustExec(t, d, `PRAGMA foreign_keys = OFF`)
+	mustExec(t, d, `INSERT INTO calendar_events (id, calendar_id, start_time, end_time) VALUES ('ev0', 'gone', '2027-01-01T10:00:00Z', '2027-01-01T11:00:00Z')`)
+	mustExec(t, d, `PRAGMA foreign_keys = ON`)
+	requireDone(t, d, at(clearedAt))
+	assert.Equal(t, []string{"calendar 4 caldav:4:ev confirmed|no", "google 0 ev0 confirmed|no", "google 0 ev1 confirmed|yes"}, eventVersions(t, d))
+}
+
+// An event whose attendees cannot be read, and every event while no address
+// of the owner is known, say so in their version.
+func TestFreshStart_UnreadableAttendees(t *testing.T) {
+	d := oldInbox(t)
+	mustExec(t, d, `UPDATE calendar_events SET attendees = '{not json' WHERE id = 'ev1'`)
+	requireDone(t, d, at(clearedAt))
+	assert.Equal(t, []string{"calendar 4 caldav:4:ev confirmed|no", "google 1 ev1 confirmed|unknown"}, eventVersions(t, d))
+
+	d = oldInbox(t)
+	mustExec(t, d, `UPDATE google_accounts SET email = '' WHERE id = 1`)
+	mustExec(t, d, `DELETE FROM google_accounts WHERE id = 2`)
+	mustExec(t, d, `UPDATE email_accounts SET email_address = ''`)
+	requireDone(t, d, at(clearedAt))
+	assert.Equal(t, []string{"calendar 4 caldav:4:ev confirmed|unknown", "google 1 ev1 confirmed|unknown"}, eventVersions(t, d))
+}
+
+// journalled installs the triggers of a Mac linked to an always-on host and
+// empties their log.
+func journalled(t *testing.T, d *db.DB) {
+	t.Helper()
+	_, err := journal.InstallTriggers(context.Background(), d.DB, journal.RolePrimary)
+	require.NoError(t, err)
+	mustExec(t, d, `DELETE FROM handback_log`)
+}
+
+// Children go before their parents; the root and Needs approval stay.
+func TestFreshStart_NestedFolders(t *testing.T) {
+	d := oldInbox(t)
+	mustExec(t, d, `CREATE TEMP TABLE gone (id INTEGER)`)
+	mustExec(t, d, `CREATE TEMP TRIGGER log_gone AFTER DELETE ON main.inbox_folders BEGIN INSERT INTO gone (id) VALUES (OLD.id); END`)
+	revision := scanOne[int64](t, d, `SELECT revision FROM inbox_folder_state`)
+	requireDone(t, d, at(clearedAt))
+	assert.Equal(t, []string{"13", "12", "11"}, texts(t, d, `SELECT id FROM gone ORDER BY rowid`))
+	assert.Equal(t, []string{"root", "approvals"}, texts(t, d, `SELECT kind FROM inbox_folders ORDER BY id`))
+	assert.Equal(t, revision+1, scanOne[int64](t, d, `SELECT revision FROM inbox_folder_state`))
+}
+
+// The always-on host receives the rows in the order they were written: what
+// is old is known there before the old cards go.
+func TestFreshStart_SeenBeforeDeletes(t *testing.T) {
+	d := oldInbox(t)
+	journalled(t, d)
+	requireDone(t, d, at(clearedAt))
+	assert.Equal(t, 10, scanOne[int](t, d, `SELECT count(*) FROM handback_log WHERE tbl = 'inbox_fresh_seen'`))
+	assert.Equal(t, []string{"automation_outputs", "briefings", "inbox_items"},
+		texts(t, d, `SELECT DISTINCT tbl FROM handback_log WHERE op = 'delete' ORDER BY tbl`))
+	assert.Less(t, scanOne[int](t, d, `SELECT max(rowid) FROM handback_log WHERE tbl = 'inbox_fresh_seen'`),
+		scanOne[int](t, d, `SELECT min(rowid) FROM handback_log WHERE op = 'delete'`))
+	assert.Equal(t, 1, scanOne[int](t, d, `SELECT count(*) FROM handback_log WHERE tbl = 'inbox_fresh_seen'
+		AND nkey = '["google",0,"brief","2026-12-31"]' AND account_id IS NULL`), "the brief ships with no account")
+}
+
+func TestFreshStart_LinksCopied(t *testing.T) {
+	d := oldInbox(t)
+	mustExec(t, d, `INSERT INTO tracks (id, text) VALUES (1, 'watch')`)
+	for i, e := range [][2]string{{"inbox", "1"}, {"inbox", "2"}, {"digest", "1"}, {"inbox", "1x"}, {"inbox", "99"}, {"inbox", ""}} {
+		mustExec(t, d, `INSERT INTO track_events (id, track_id, source_type, source_id) VALUES (?, 1, ?, ?)`, i+1, e[0], e[1])
+	}
+	requireDone(t, d, at(clearedAt))
+	assert.Equal(t, []string{"https://acme.example.com/p1", "", "", "", "", ""},
+		texts(t, d, `SELECT source_permalink FROM track_events ORDER BY id`))
+}
+
+func setHoldLimit(t *testing.T, limit time.Duration) {
+	t.Helper()
+	prev := holdLimit
+	holdLimit = limit
+	t.Cleanup(func() { holdLimit = prev })
+}
+
+// TestFreshStart_TooLongIsUndone (C147): past the limit the clearing is
+// undone, also when the time runs out after its last statement, and the wait
+// for the lock does not count.
+func TestFreshStart_TooLongIsUndone(t *testing.T) {
+	assert.Equal(t, 4*time.Second, holdLimit)
+	for _, slow := range []string{"fresh_start.items", "fresh_start.done"} {
+		t.Run(slow, func(t *testing.T) {
+			d := oldInbox(t)
+			before := dump(t, d)
+			setHoldLimit(t, 300*time.Millisecond)
+			db.SetTestFault(t, func(step string) error {
+				if step == slow {
+					time.Sleep(400 * time.Millisecond)
+				}
+				return nil
+			})
+			done, err := Run(context.Background(), d, at(clearedAt))
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.False(t, done)
+			requireUntouched(t, before, d)
+			_, _, reason := setup(t, d)
+			assert.Contains(t, reason, ": it took too long")
+		})
+	}
+	t.Run("the wait does not count", func(t *testing.T) {
+		d, path := oldInboxFile(t)
+		other, err := db.Open(path)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = other.Close() })
+		setHoldLimit(t, 2*time.Second)
+		tx, err := other.Begin()
+		require.NoError(t, err)
+		released := make(chan error, 1)
+		go func() { time.Sleep(2200 * time.Millisecond); released <- tx.Rollback() }()
+		requireDone(t, d, at(clearedAt))
+		require.NoError(t, <-released)
+	})
+}
+
+// TestFreshStart_TimeOf200k logs how long a large database takes, on a Mac
+// alone and on one linked to an always-on host. The limit is lifted, so a
+// slow machine is a number in the log and not a failure.
+func TestFreshStart_TimeOf200k(t *testing.T) {
+	if testing.Short() {
+		t.Skip("stores 220,000 rows")
+	}
+	setHoldLimit(t, 10*time.Minute)
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("linked=%v", linked), func(t *testing.T) {
+			d, _ := oldInboxFile(t)
+			mustExec(t, d, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 80000)
+				INSERT INTO gmail_messages (account_id, id) SELECT 1, printf('%016x', (i * 2654435761) % 4294967296) FROM n`)
+			mustExec(t, d, `WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM n WHERE i < 80099)
+				INSERT INTO imap_messages (account_id, uid, uidvalidity) SELECT 1, i, 7 FROM n`)
+			mustExec(t, d, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40000)
+				INSERT INTO calendar_events (id, calendar_id, start_time, end_time, attendees)
+				SELECT 'many' || i, 'team', '2027-01-01T10:00:00Z', '2027-01-01T11:00:00Z', '[{"email":"bob@example.com"},{"email":"me@example.com"}]' FROM n`)
+			mustExec(t, d, `WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM n WHERE i < 20099)
+				INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type) SELECT i, '1:C1', 'ts' || i, '1:U1', 'mention' FROM n`)
+			if linked {
+				journalled(t, d)
+			}
+			start := time.Now()
+			requireDone(t, d, at(clearedAt))
+			t.Logf("%d remembered rows and 20,002 items in %s", scanOne[int](t, d, `SELECT count(*) FROM inbox_fresh_seen`), time.Since(start).Round(time.Millisecond))
+		})
+	}
+}
