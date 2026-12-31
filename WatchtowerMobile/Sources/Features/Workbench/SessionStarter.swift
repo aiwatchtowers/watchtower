@@ -172,6 +172,9 @@ struct StartAttempt: Equatable {
     /// echo came), by session id. A resume's record from before the start
     /// reads not live; only a newer Mac state than this ends the start.
     var baseline: [Int64: TerminalSessionState] = [:]
+    /// The sheet that sent the start opened its session by itself, maybe before the launch was over (#4097). The attempt
+    /// stays only to show a launch that fails, and never opens the session again.
+    var openedEarly = false
 }
 
 /// One close the phone sent this run, until its echo.
@@ -605,6 +608,46 @@ final class SessionStarter {
     /// target's sheet starts fresh.
     func clear(targetID: Int64) throws {
         try clear(.target(targetID))
+    }
+
+    /// The sheet opened the session of its start by itself: as `clear`, but the attempt stays until the launch is over,
+    /// so a launch that fails still shows on the target and in a reopened sheet.
+    func openedEarly(_ subject: StartSubject, snapshot: WorkbenchReplicaSnapshot) throws {
+        let opened = attempt(subject)
+        defer {
+            if var opened {
+                opened.openedEarly = true
+                setAttempt(opened, on: subject)
+                receive(snapshot: snapshot)
+            }
+        }
+        try clear(subject)
+    }
+
+    /// The replica changed: a start whose session was opened by itself is over once that session ran.
+    func receive(snapshot: WorkbenchReplicaSnapshot) {
+        let opened = attempts.map { (StartSubject.target($0.key), $0.value) }
+            + untargetedAttempts.map { (StartSubject.untargeted(workbenchID: $0.key), $0.value) }
+        for (subject, attempt) in opened where attempt.openedEarly {
+            switch StartStage.of(subject, attempt: attempt, snapshot: snapshot, now: now()) {
+            case .open:
+                setAttempt(nil, on: subject)
+            case let .ended(sessionID):
+                // It ran and stopped while the phone was not looking. A failed launch stays, and so does a session that
+                // never ran.
+                let kind = snapshot.session(sessionID)?.stateKind
+                if kind != .failed, kind != .notStarted { setAttempt(nil, on: subject) }
+            default:
+                break
+            }
+        }
+    }
+
+    private func setAttempt(_ attempt: StartAttempt?, on subject: StartSubject) {
+        switch subject {
+        case let .target(id): attempts[id] = attempt
+        case let .untargeted(workbenchID): untargetedAttempts[workbenchID] = attempt
+        }
     }
 
     /// A Watchman start that ran a session, or may have, keeps its row: only `dismissWatchmanStart` drops that one.

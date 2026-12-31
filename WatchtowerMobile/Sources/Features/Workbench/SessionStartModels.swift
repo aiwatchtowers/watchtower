@@ -161,7 +161,8 @@ enum StartStage: Equatable {
                 return session.stateKind == .notStarted ? .starting(sessionID: sessionID) : .open(sessionID: sessionID)
             }
             // The tower answered before the agent ran: the record is there first, not live yet.
-            if attempt.params.mode == .new, session.stateKind == .notStarted, session.starting {
+            // Whatever the mode: `open_existing` makes a new session when the old one is gone.
+            if session.stateKind == .notStarted, session.starting {
                 return session.startingIsFresh(now: now, within: recordWait)
                     ? .starting(sessionID: sessionID) : .unconfirmed(sessionID: sessionID)
             }
@@ -197,6 +198,38 @@ enum StartStage: Equatable {
         case .pending:
             self = row.echoStatus == nil ? .sent : .pickedUp
         }
+    }
+}
+
+/// The starts one start sheet sent, until the owner leaves it: which session the sheet opens by itself.
+struct SheetStarts: Equatable {
+    /// By subject: a send that finishes late never takes the place of one on another subject.
+    private var actionIDs: [StartSubject: String] = [:]
+    private var left = false
+
+    /// The sheet is on the screen.
+    mutating func appear() { left = false }
+
+    /// The owner leaves: a record that lands while the sheet goes opens nothing, nor does a start still being queued.
+    mutating func leave() {
+        left = true
+        actionIDs = [:]
+    }
+
+    /// A start on `subject` was queued as `actionID`.
+    mutating func sent(_ actionID: String?, on subject: StartSubject) {
+        guard !left else { return }
+        actionIDs[subject] = actionID
+    }
+
+    /// The session of this sheet's start on `subject`, once it is there to open.
+    func sessionToOpen(on subject: StartSubject, attempt: StartAttempt?, snapshot: WorkbenchReplicaSnapshot) -> Int64? {
+        guard let attempt else { return nil }
+        let id = attempt.sessionID
+        let opens = StartStage.shouldOpen(
+            sentHere: actionIDs[subject] == attempt.actionID, alreadyOpened: attempt.openedEarly, attempt: attempt,
+            hasRecord: id.flatMap(snapshot.session) != nil)
+        return opens ? id : nil
     }
 }
 
@@ -289,10 +322,11 @@ struct StartProgressModel: Equatable {
         }
     }
 
-    /// The reason on the record of a new start whose launch failed; nil without one.
+    /// The reason on the record of a start, new or resumed, whose launch failed; nil without one. Read only for an ended
+    /// start: a resume's record from before it does not end it, so an older run's reason never shows.
     private static func launchError(_ attempt: StartAttempt?, _ snapshot: WorkbenchReplicaSnapshot) -> String? {
-        guard let attempt, attempt.params.mode == .new, let session = attempt.sessionID.flatMap(snapshot.session),
-              session.stateKind == .failed, !session.agentError.isEmpty
+        guard let session = attempt?.sessionID.flatMap(snapshot.session), session.stateKind == .failed,
+              !session.agentError.isEmpty
         else { return nil }
         return session.agentError
     }

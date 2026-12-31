@@ -29,10 +29,8 @@ struct StartSessionSheet: View {
     /// Photos picked from the library are still loading: not staged yet.
     @State private var loadingPhotos = false
     @State private var runner: SessionRunner
-    /// The action of the start this sheet sent: its session opens by itself.
-    @State private var sentStart: String?
-    /// The start whose session this sheet opened by itself: once per start.
-    @State private var openedStart: String?
+    /// The starts this sheet sent: their session opens by itself.
+    @State private var sent = SheetStarts()
     @State private var watchman: WatchmanStartModel?
     /// The Watchman start sent from this sheet: how it ended shows on the whole sheet, not on a panel.
     @State private var followed: String?
@@ -135,6 +133,7 @@ struct StartSessionSheet: View {
             }
         }
         .onAppear {
+            sent.appear()
             starter.sheet(sheetID, shows: subject, actionID: retried)
             if images == nil { images = env.activeSession.stagedImages(workbenchID: workbenchID) }
             if watchman == nil { watchman = env.watchmanStartForms.make(workbenchID: workbenchID, targetID: draft.targetID) }
@@ -156,7 +155,7 @@ struct StartSessionSheet: View {
         // Cancelled, swiped away or done: the images go with the draft.
         .onDisappear {
             guard !camera else { return }
-            sentStart = nil
+            sent.leave()
             images?.clear()
             watchman?.close()
             if let done = watchmanProgress(now: .now, place: .screen), done.isSeen { starter.forgetWatchmanStart(actionID: done.actionID) }
@@ -515,24 +514,26 @@ struct StartSessionSheet: View {
 
     /// The owner leaves: a record that lands while the sheet goes opens nothing.
     private func leave() {
-        sentStart = nil
+        sent.leave()
         dismiss()
     }
 
     /// The session of the start this sheet sent, once it is there to open.
     private var sessionToOpen: Int64? {
-        guard let attempt = subject.flatMap(starter.attempt) else { return nil }
-        let id = attempt.sessionID
-        let opens = StartStage.shouldOpen(
-            sentHere: attempt.actionID == sentStart, alreadyOpened: attempt.actionID == openedStart, attempt: attempt,
-            hasRecord: id.flatMap(env.workbenchReplica.snapshot.session) != nil)
-        return opens ? id : nil
+        guard let subject else { return nil }
+        return sent.sessionToOpen(on: subject, attempt: starter.attempt(subject), snapshot: env.workbenchReplica.snapshot)
     }
 
-    /// The one place the sheet opens a session by itself. The Open session button does the same on a tap.
+    /// The one place the sheet opens a session by itself. Unlike the Open session button, which waits for a live
+    /// record, it may come before the launch is over: the starter keeps the start until it is (`openedEarly`).
     private func openStarted(_ sessionID: Int64) {
-        openedStart = sentStart
-        clear(subject)
+        if let subject {
+            do {
+                try starter.openedEarly(subject, snapshot: env.workbenchReplica.snapshot)
+            } catch {
+                sendError = BoardWriteText.sendError(error)
+            }
+        }
         open(sessionID)
     }
 
@@ -551,7 +552,7 @@ struct StartSessionSheet: View {
     private func run(_ subject: StartSubject?, _ work: @escaping @MainActor () async throws -> Bool) {
         Task {
             do {
-                if try await work() { sentStart = subject.flatMap(starter.attempt)?.actionID }
+                if try await work(), let subject { sent.sent(starter.attempt(subject)?.actionID, on: subject) }
             } catch {
                 sendError = BoardWriteText.sendError(error)
             }
