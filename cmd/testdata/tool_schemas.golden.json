@@ -2589,6 +2589,21 @@
     },
     "type": "object"
   },
+  "read_goal_channel": {
+    "additionalProperties": false,
+    "properties": {
+      "channel": {
+        "type": "string"
+      },
+      "since_id": {
+        "type": [
+          "null",
+          "integer"
+        ]
+      }
+    },
+    "type": "object"
+  },
   "record_decision": {
     "additionalProperties": false,
     "properties": {
@@ -2714,7 +2729,6 @@
     "type": "object"
   },
   "restart_session": {
-    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -2842,6 +2856,58 @@
       "session_id",
       "text",
       "reason"
+    ],
+    "type": "object"
+  },
+  "session_file": {
+    "additionalProperties": false,
+    "properties": {
+      "mode": {
+        "type": "string"
+      },
+      "offset": {
+        "type": "integer"
+      },
+      "path": {
+        "type": "string"
+      },
+      "session_id": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "session_id",
+      "path"
+    ],
+    "type": "object"
+  },
+  "session_replies": {
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "type": [
+          "null",
+          "integer"
+        ]
+      },
+      "session_id": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "type": "object"
+  },
+  "session_work": {
+    "additionalProperties": false,
+    "properties": {
+      "session_id": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "session_id"
     ],
     "type": "object"
   },
@@ -3367,6 +3433,76 @@
     ],
     "type": "object"
   },
+  "watchman_channel_post": {
+    "additionalProperties": false,
+    "properties": {
+      "channel": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "channel",
+      "text",
+      "reason"
+    ],
+    "type": "object"
+  },
+  "watchman_criterion_tasks": {
+    "additionalProperties": false,
+    "properties": {
+      "criterion": {
+        "type": "integer"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "revision": {
+        "type": "integer"
+      },
+      "target_ids": {
+        "items": {
+          "type": "integer"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      }
+    },
+    "required": [
+      "criterion",
+      "revision",
+      "target_ids",
+      "reason"
+    ],
+    "type": "object"
+  },
+  "watchman_decision_record": {
+    "additionalProperties": false,
+    "properties": {
+      "decision": {
+        "type": "string"
+      },
+      "owner_quote": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "decision",
+      "owner_quote",
+      "reason"
+    ],
+    "type": "object"
+  },
   "watchman_goal_set": {
     "additionalProperties": false,
     "properties": {
@@ -3404,6 +3540,12 @@
   "watchman_instruction_set": {
     "additionalProperties": false,
     "properties": {
+      "merge_cap": {
+        "type": [
+          "null",
+          "string"
+        ]
+      },
       "reason": {
         "type": "string"
       },

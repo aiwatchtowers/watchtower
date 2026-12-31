@@ -91,17 +91,16 @@ package enum WatchmanGoalQueries {
     }
 
     /// The nearest target with a goal from `target` up when `session` is
-    /// handed over by its own row, an armed target covers it (the rules of
-    /// `WatchmanArmingQueries`), or that goal is reached (reaching it deletes
-    /// the arming, and its card stays shown), else `target`. Mirrors Go's
+    /// handed over by its own row or with its parent
+    /// (`WatchmanArmingQueries.rowCovers`), an armed target covers it, or that
+    /// goal is reached (reaching it deletes the arming, and its card stays
+    /// shown), else `target`. Mirrors Go's
     /// `watchmangoal.ShownGoalTarget` step for step; a parent cycle ends the
     /// walk.
     private static func shownGoalTarget(_ db: Database, session: Int64, from target: Int64) throws -> Int64 {
         var visited: Set<Int64> = []
         var nearest: Int64?
-        var covered = try Bool.fetchOne(
-            db, sql: "SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?)",
-            arguments: [session]) == true
+        var covered = try WatchmanArmingQueries.rowCovers(db, session: session)
         var next: Int64? = target
         while let id = next, visited.insert(id).inserted {
             if nearest == nil, let reached = try Bool.fetchOne(
@@ -119,6 +118,9 @@ package enum WatchmanGoalQueries {
 
     // MARK: - The session's Watchman view
 
+    /// How many parent links the walk over the goals above follows: Go's `watchmanUpLimit`.
+    static let goalsUpLimit = 64
+
     /// The goal of `session`'s Watchman view: the one it is held by, or the
     /// one it just reached (`shownGoalTarget`). nil: the session, its target or
     /// the goal is gone, and the view has nothing to show.
@@ -130,7 +132,7 @@ package enum WatchmanGoalQueries {
         let own: Int64 = row["target_id"]
         let target = try shownGoalTarget(db, session: session, from: own)
         guard let goal = try Row.fetchOne(db, sql: """
-            SELECT goal, revision, reached_at, judge_failures
+            SELECT goal, revision, reached_at, judge_failures, merge_cap
             FROM watchman_goals WHERE target_id = ?
             """, arguments: [target]) else { return nil }
         let workbench: Int64? = row["project_id"]
@@ -142,7 +144,38 @@ package enum WatchmanGoalQueries {
             sessions: sessions(db, under: target, workbench: workbench),
             autoMerge: String.fetchOne(db, sql: """
                 SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = 'auto_merge'
-                """, arguments: [workbench]))
+                """, arguments: [workbench]),
+            mergeCap: WatchmanMergeCap(rawValue: goal["merge_cap"]) ?? .off,
+            treeMergeCap: treeMergeCap(db, over: target, session: session))
+    }
+
+    /// The narrowest merge rule the gate applies to `session` on `target`: of the goals at and above it, and of those
+    /// over the sessions that cover it. Mirrors Go's `WatchmanMergeRuleOn`.
+    private static func treeMergeCap(_ db: Database, over target: Int64, session: Int64) throws -> WatchmanMergeCap {
+        let targets = try [target] + WatchmanArmingQueries.coveringTargets(db, session: session)
+        let caps = try targets.map { try treeMergeCap(db, over: $0) }
+        // The list goes from the widest to the narrowest.
+        return WatchmanMergeCap.allCases.last(where: caps.contains) ?? .project
+    }
+
+    /// The narrowest merge rule of the goals at and above `target`. Mirrors Go's `capsOver`: a walk cut at
+    /// `goalsUpLimit` counts as `off`, for a goal it did not reach may narrow the rule; a parent loop is no cut.
+    private static func treeMergeCap(_ db: Database, over target: Int64) throws -> WatchmanMergeCap {
+        let caps = try String.fetchAll(db, sql: """
+            WITH RECURSIVE up(id, depth) AS (
+              SELECT ?1, 0
+              UNION
+              SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
+              WHERE t.parent_id IS NOT NULL AND up.depth < ?2
+            )
+            SELECT merge_cap FROM watchman_goals WHERE target_id IN (SELECT id FROM up)
+            UNION ALL
+            SELECT 'off' FROM up JOIN targets t ON t.id = up.id
+            WHERE up.depth = ?2 AND t.parent_id IS NOT NULL AND t.parent_id NOT IN (SELECT id FROM up)
+            """, arguments: [target, goalsUpLimit])
+        // The list goes from the widest to the narrowest.
+        let found = Set(caps.map { WatchmanMergeCap(rawValue: $0) ?? .off })
+        return WatchmanMergeCap.allCases.last(where: found.contains) ?? .project
     }
 
     /// The live agent sessions whose goal is reached and that Watchman gave
@@ -166,6 +199,46 @@ package enum WatchmanGoalQueries {
             )
             SELECT session FROM nearest WHERE nth = 1 AND reached_at IS NOT NULL
             """))
+    }
+
+    /// Of `sessions` under a reached goal, the ones Watchman had for that goal (the nearest one up, as in
+    /// `reachedSessions`). The reach deletes the arming rows, so it is read from the rows that stay (none of them is
+    /// pruned): the hand-over's own line to the session about that goal, an item Watchman handled in it, or a start of
+    /// it by Watchman, each for a target of the goal's tree. An item without a target (a permission, an ask of no task)
+    /// counts. A held first prompt is filed as a guard item without a key also for a session nobody handed over, so it
+    /// is no sign. The tree test differs by arm: items are found by session, so one list of pairs serves them; starts
+    /// are indexed by target only, and the tuple form would probe them under every goal shown.
+    package static func hadWatchman(_ db: Database, among sessions: Set<Int64>) throws -> Set<Int64> {
+        guard !sessions.isEmpty else { return [] }
+        return try Set(Int64.fetchAll(db, sql: """
+            WITH RECURSIVE up(session, id, depth) AS (
+              SELECT id, target_id, 0 FROM terminal_sessions
+              WHERE id IN (\(databaseQuestionMarks(count: sessions.count))) AND delete_requested_at IS NULL
+                AND target_id IS NOT NULL
+              UNION ALL
+              SELECT up.session, t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
+              WHERE t.parent_id IS NOT NULL AND up.depth < 64
+            ), nearest AS (
+              SELECT up.session, g.target_id AS goal, g.reached_at,
+                     ROW_NUMBER() OVER (PARTITION BY up.session ORDER BY up.depth) AS nth
+              FROM up JOIN watchman_goals g ON g.target_id = up.id
+            ), shown(session, goal) AS (
+              SELECT session, goal FROM nearest WHERE nth = 1 AND reached_at IS NOT NULL
+            ), tree(goal, id) AS (
+              SELECT goal, goal FROM shown
+              UNION
+              SELECT tree.goal, t.id FROM targets t JOIN tree ON t.parent_id = tree.id
+            )
+            SELECT h.session FROM shown h
+            WHERE EXISTS (SELECT 1 FROM session_messages m
+                          WHERE m.to_session_id = h.session AND m.goal_armed = 1 AND m.goal_target_id = h.goal)
+              OR EXISTS (SELECT 1 FROM watchman_items i
+                         WHERE i.session_id = h.session AND NOT (i.kind = 'guard' AND i.guard_key = '')
+                           AND (i.target_id IS NULL OR (h.goal, i.target_id) IN (SELECT goal, id FROM tree)))
+              OR EXISTS (SELECT 1 FROM watchman_starts st
+                         WHERE st.session_id = h.session AND st.ok = 1
+                           AND st.target_id IN (SELECT id FROM tree WHERE goal = h.goal))
+            """, arguments: StatementArguments(sessions)))
     }
 
     private static func criteria(_ db: Database, target: Int64) throws -> [WatchmanGoalPanel.Criterion] {

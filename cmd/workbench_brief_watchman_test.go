@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -83,6 +86,139 @@ func TestProj12_BriefWatchmanReadErrorGoesToStderr(t *testing.T) {
 	require.Contains(t, stderr.String(), "brief: watchman arming:")
 }
 
+// branchTarget adds a target of workbench pid under parent (0 = none) on
+// branch ("" = none) and returns its id.
+func branchTarget(t *testing.T, database *db.DB, pid, parent int64, branch string) int64 {
+	t.Helper()
+	id, err := database.CreateTarget(db.Target{Text: "acme task", Status: "todo", Priority: "medium", Ownership: "mine",
+		SourceType: "manual", ParentID: sql.NullInt64{Int64: parent, Valid: parent != 0},
+		WorkbenchID: sql.NullInt64{Int64: pid, Valid: true}})
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE targets SET branch = ? WHERE id = ?`, branch, id)
+	require.NoError(t, err)
+	return id
+}
+
+func setBriefSessionTarget(t *testing.T, database *db.DB, row, target int64) {
+	t.Helper()
+	_, err := database.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, target, row)
+	require.NoError(t, err)
+}
+
+// A helper session has the line through its covered parent alone, and keeps it
+// once it is on the parent's target (Watchman manager D34).
+func TestBriefWatchmanLine_ChildOfArmed(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	target := branchTarget(t, database, pid, 0, "")
+	parent := insertHookRow(t, database, pid, "claude")
+	setBriefSessionTarget(t, database, parent, target)
+	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	_, err := database.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, row)
+	require.NoError(t, err)
+
+	out, _ := runBriefHook(t, pid, "")
+	require.Contains(t, out, watchmanBriefLine)
+
+	n, err := database.BindArmedChildren(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	out, _ = runBriefHook(t, pid, "")
+	require.Contains(t, out, watchmanBriefLine)
+}
+
+func mergeClaimLine(branch string) string {
+	return "Before you merge into the umbrella branch, claim `merge:" + branch + "`; release it after the push."
+}
+
+func TestBriefWatchmanLine_NamesTheMergeClaim(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	umbrella := branchTarget(t, database, pid, 0, "feature/acme")
+	setBriefSessionTarget(t, database, row, branchTarget(t, database, pid, umbrella, "wt/task"))
+
+	out, _ := runBriefHook(t, pid, "")
+	require.NotContains(t, out, "claim `merge:", "not armed")
+
+	armBriefSession(t, database, row)
+	out, _ = runBriefHook(t, pid, "")
+	require.Contains(t, out, watchmanBriefLine+"\n"+mergeClaimLine("feature/acme"))
+
+	// The default branch is no umbrella, and neither is no branch at all.
+	for _, parent := range []string{"main", ""} {
+		setBriefSessionTarget(t, database, row, branchTarget(t, database, pid, branchTarget(t, database, pid, 0, parent), ""))
+		out, _ = runBriefHook(t, pid, "")
+		require.Contains(t, out, watchmanBriefLine)
+		require.NotContains(t, out, "claim `merge:", "parent branch %q", parent)
+	}
+}
+
+// A target's own branch is an umbrella only when the target has sub-targets.
+func TestBriefWatchmanLine_OwnBranchNeedsSubTargets(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	own := branchTarget(t, database, pid, 0, "feature/x")
+	setBriefSessionTarget(t, database, row, own)
+	armBriefSession(t, database, row)
+
+	out, _ := runBriefHook(t, pid, "")
+	require.Contains(t, out, watchmanBriefLine)
+	require.NotContains(t, out, "claim `merge:", "a lone target")
+
+	branchTarget(t, database, pid, own, "")
+	out, _ = runBriefHook(t, pid, "")
+	require.Contains(t, out, mergeClaimLine("feature/x"), "the umbrella's own session")
+}
+
+// The default branch is the session folder's own: origin/HEAD's, whatever its
+// name.
+func TestBriefWatchmanLine_DefaultBranchOfTheSessionFolderIsNoUmbrella(t *testing.T) {
+	repo := gitBranchRepo(t)
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+	gitIn(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+	database, pid, row := claudeRowFixture(t)
+	_, err := database.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, repo, row)
+	require.NoError(t, err)
+	armBriefSession(t, database, row)
+	setBriefSessionTarget(t, database, row, branchTarget(t, database, pid, branchTarget(t, database, pid, 0, "trunk"), ""))
+
+	out, _ := runBriefHook(t, pid, "")
+	require.Contains(t, out, watchmanBriefLine)
+	require.NotContains(t, out, "claim `merge:")
+}
+
+// A folder whose git cannot name the default branch keeps main and master, and
+// the hook says so on stderr without git's own text.
+func TestBriefWatchmanLine_UnreadDefaultBranchIsLogged(t *testing.T) {
+	repo := gitBranchRepo(t)
+	database, pid, row := claudeRowFixture(t)
+	_, err := database.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, repo, row)
+	require.NoError(t, err)
+	armBriefSession(t, database, row)
+	setBriefSessionTarget(t, database, row, branchTarget(t, database, pid, branchTarget(t, database, pid, 0, "feature/acme"), "wt/task"))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "config"), []byte("[canary\n"), 0o600))
+
+	out, errOut := runBriefHook(t, pid, "")
+	require.Contains(t, out, mergeClaimLine("feature/acme"))
+	require.Contains(t, errOut, fmt.Sprintf("watchtower: workbench %d brief: merge claim: default branch: other\n", pid))
+	require.NotContains(t, errOut, "bad config") // git's own words for it
+}
+
+// The claim names the branch the merge goes to: a parent's branch in another
+// repository is not one this session's work can be merged into.
+func TestBriefWatchmanLine_UmbrellaOfAnotherRepositoryIsNotClaimed(t *testing.T) {
+	home, other := gitBranchRepo(t), gitBranchRepo(t)
+	database, pid, row := claudeRowFixture(t)
+	_, err := database.Exec(`UPDATE projects SET folder_path = ? WHERE id = ?`, home, pid)
+	require.NoError(t, err)
+	armBriefSession(t, database, row)
+	setBriefSessionTarget(t, database, row, branchTarget(t, database, pid, branchTarget(t, database, pid, 0, "feature/acme"), "wt/task"))
+	for folder, claimed := range map[string]bool{home: true, other: false} {
+		_, err = database.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, folder, row)
+		require.NoError(t, err)
+		out, _ := runBriefHook(t, pid, "")
+		require.Contains(t, out, watchmanBriefLine)
+		require.Equal(t, claimed, strings.Contains(out, mergeClaimLine("feature/acme")), "the session's folder is the umbrella's: %v", claimed)
+	}
+}
+
 // briefGoalTarget puts row on a task under a workbench goal and returns the
 // goal's id (spec 2026-12-29 §1.4).
 func briefGoalTarget(t *testing.T, database *db.DB, pid, row int64, withGoal bool) int64 {
@@ -115,7 +251,9 @@ func TestProj12_BriefCarriesWatchmanLineNamingTheGoal(t *testing.T) {
 
 	require.Contains(t, out, fmt.Sprintf("The owner handed this session to Watchman with goal #%d; asks are answered by his twin; "+
 		"do not wait, keep working. Create this goal's tasks under #%d. "+
-		"Break the goal into tasks under #%d (create_targets) and set their statuses as you work.", goal, goal, goal))
+		"Break the goal into tasks under #%d (create_targets) and set their statuses as you work. "+
+		"Reply in your next turn with: what done means, the tasks left, what blocks you. "+
+		"Create a target under target #%d for every task that is not on the board.", goal, goal, goal, goal))
 	require.NotContains(t, out, watchmanBriefLine)
 }
 
@@ -153,7 +291,7 @@ func TestBriefWatchmanLine_ReachedGoalGetsTheGenericLine(t *testing.T) {
 	_, err := database.Exec(`UPDATE watchman_goals SET reached_at = '2026-12-29T10:00:00Z' WHERE target_id = ?`, goal)
 	require.NoError(t, err)
 
-	require.Equal(t, watchmanBriefLine, briefWatchmanLine(database, pid, row, "claude", io.Discard))
+	require.Equal(t, watchmanBriefLine, briefWatchmanLine(context.Background(), database, pid, row, "claude", io.Discard))
 }
 
 // The hand-over's message and the brief of the session's next run say the
@@ -172,5 +310,5 @@ func TestBriefWatchmanLine_SaysWhatTheHandOverMessageSays(t *testing.T) {
 
 	var message string
 	require.NoError(t, database.QueryRow(`SELECT text FROM session_messages WHERE to_session_id = ?`, row).Scan(&message))
-	require.Equal(t, message, "Watchman: "+briefWatchmanLine(database, pid, row, "claude", io.Discard))
+	require.Equal(t, message, "Watchman: "+briefWatchmanLine(context.Background(), database, pid, row, "claude", io.Discard))
 }

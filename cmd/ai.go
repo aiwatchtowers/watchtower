@@ -246,6 +246,9 @@ func init() {
 	aiQueryCmd.Flags().StringVar(&aiFlagCheckin, "checkin", "",
 		"with --compose watchman_goal --turn-origin watchman: the turn is the Watchman check-in of this slot (RFC 3339); "+
 			"stdin carries no owner_text, the turn writes the slot's trigger row or reruns it")
+	aiQueryCmd.Flags().BoolVar(&aiFlagTaken, "taken", false,
+		"with --compose watchman_goal: the turn is the phone message --turn that waits on this Mac; its row goes with the message's write")
+	_ = aiQueryCmd.Flags().MarkHidden("taken")
 }
 
 // queryContext tags ctx with the --purpose value for the LLM usage ledger.
@@ -550,7 +553,9 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	// chat. Its turn lock is held to the process's end, after the persisted
 	// turn's final write (defers run in reverse).
 	if aiFlagCompose != "" {
-		composeLive = func(ctx context.Context) (map[int64]bool, error) { return hostRuns(ctx, cfg) }
+		composeLive = func(ctx context.Context) (map[int64]bool, error) { return checkinRuns(ctx, cfg) }
+		composeStarts = func(ctx context.Context) (map[int64]time.Time, error) { return checkinRunStarts(ctx, cfg) }
+		composeReplies = sessionReplies
 		ignoreSIGPIPE()
 		composed, err := beginCompose(ctx, cfg, dbPath, prompt)
 		if err != nil {

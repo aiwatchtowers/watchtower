@@ -68,6 +68,18 @@ func (db *DB) CountWatchmanStarts(targetID int64, since time.Time) (int, error) 
 	return n, nil
 }
 
+// DeleteWatchmanArming takes one row out from under a fixture: only tests call
+// it. What the owner's Take back does besides is DisarmWatchmanTarget's and
+// watchmangoal's.
+func (db *DB) DeleteWatchmanArming(scope string, refID int64) (gone bool, err error) {
+	err = db.WithTx(func(tx *sql.Tx) error {
+		a, err := DeleteWatchmanArmingTx(tx, scope, refID)
+		gone = a != nil
+		return err
+	})
+	return gone, err
+}
+
 // SeedTestWorkbenchTarget creates one target on workbench workbenchID's board (the
 // board defaults, via CreateWorkbenchTargetsTx) and returns its id.
 func SeedTestWorkbenchTarget(t *testing.T, d *DB, workbenchID int64, parent sql.NullInt64, title string) int64 {

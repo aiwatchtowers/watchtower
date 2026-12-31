@@ -182,6 +182,10 @@ func withBackgroundWrites(ctx context.Context, commonDir string) context.Context
 	return context.WithValue(ctx, backgroundWritesKey{}, commonDir)
 }
 
+// WithUnattendedWrites is withBackgroundWrites for a session's close nobody
+// asked for (a Watchman check-in's), with no repository named, as AutoRun's.
+func WithUnattendedWrites(ctx context.Context) context.Context { return withBackgroundWrites(ctx, "") }
+
 // backgroundWrites is the mark's repository, and whether ctx carries one.
 func backgroundWrites(ctx context.Context) (string, bool) {
 	dir, on := ctx.Value(backgroundWritesKey{}).(string)

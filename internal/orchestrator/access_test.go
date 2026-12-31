@@ -111,8 +111,9 @@ func TestOrchestratorTurnOrigin_StalePhone(t *testing.T) {
 	}
 }
 
-// TestOrchestratorTools_SeedEqualsWriteTools: the goal chat's execute seed
-// (00234) is WriteTools plus GoalToolGrants' tools, so no write tool of the
+// TestOrchestratorTools_SeedEqualsWriteTools: the goal chat's execute seeds
+// (the watchman rows of every migration that seeds tool_trust, read from a
+// fully migrated file) are WriteTools plus GoalToolGrants' tools, so no write tool of the
 // goal chat runs on a missing trust row and no seed row names a tool that is
 // gone.
 func TestOrchestratorTools_SeedEqualsWriteTools(t *testing.T) {
@@ -133,30 +134,55 @@ func TestOrchestratorTools_SeedEqualsWriteTools(t *testing.T) {
 	assert.Equal(t, want, seeded)
 }
 
-// TestParseAccess_WatchmanOnlyProposes: a check-in turn (origin watchman,
-// #3048 D4) keeps its own origin, so the journal and the ledger tell it
-// from the owner's turn, but writes only the goal chat's three proposals,
-// each as a card (AsksOnly); every other write is refused, the goal chat's
-// session tools included. The Mac's turn asks for no card.
-func TestParseAccess_WatchmanOnlyProposes(t *testing.T) {
+// TestParseAccess_WatchmanActsInsideItsList: a check-in turn (origin
+// watchman) keeps its own origin, so the journal and the ledger tell it from
+// the owner's turn. It acts with eleven tools, files two more as cards
+// (CardOnly) whatever the owner's trust, and every other write is refused.
+// The Mac's and a phone's turn ask for no card. A start turn, the one that
+// writes the goal of a target just handed over, sets the goal at once.
+func TestParseAccess_WatchmanActsInsideItsList(t *testing.T) {
 	watchman, mac := ParseAccess("watchman", ""), ParseAccess("mac", "")
 	assert.Equal(t, OriginWatchman, watchman.Origin)
 	assert.Equal(t, "watchman", OriginWatchman)
-	assert.True(t, watchman.AsksOnly())
-	assert.False(t, mac.AsksOnly())
-	assert.False(t, ParseAccess("phone", "typing").AsksOnly())
-	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line"}, CheckinTools)
-	for _, name := range CheckinTools {
+	assert.False(t, watchman.StartTurn, "an ordinary check-in unless its caller says so")
+	assert.Equal(t, []string{"message_session", "watchman_agent_line", "restart_session", "stop_session",
+		"start_project_session", "answer_ask", "close_session", "watchman_channel_post",
+		"create_targets", "update_target", "watchman_criterion_tasks"}, CheckinActs)
+	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set"}, CheckinCards)
+
+	start := watchman
+	start.StartTurn = true
+	macStart := mac
+	macStart.StartTurn = true
+	for _, name := range CheckinActs {
 		assert.NoError(t, watchman.Allows(name, nil), name)
+		assert.False(t, watchman.CardOnly(name), name)
+		assert.False(t, start.CardOnly(name), name)
 	}
+	for _, name := range CheckinCards {
+		assert.NoError(t, watchman.Allows(name, nil), name)
+		assert.True(t, watchman.CardOnly(name), name)
+		for _, a := range []Access{mac, macStart, ParseAccess("phone", "typing,permissions"), ParseAccess("stale", ""), ParseAccess("", "")} {
+			assert.False(t, a.CardOnly(name), "%q %s", a.Origin, name)
+		}
+	}
+	assert.False(t, start.CardOnly("watchman_goal_set"))
+	assert.True(t, start.CardOnly("watchman_instruction_set"))
+
+	// The list covers every write of the goal chat but the owner's decision,
+	// which no check-in records, and nothing is allowed by being unknown.
+	allowed := slices.Concat(CheckinActs, CheckinCards)
+	assert.NotContains(t, allowed, "watchman_decision_record")
 	writes := append(writeNames(t), slices.Collect(maps.Keys(GoalToolGrants))...)
 	for _, name := range writes {
-		if slices.Contains(CheckinTools, name) {
-			continue
+		if name != "watchman_decision_record" {
+			assert.Contains(t, allowed, name)
 		}
-		assert.ErrorIs(t, watchman.Allows(name, json.RawMessage(`{"watchman":{}}`)), ErrCheckinNotAllowed, name)
 		assert.NoError(t, mac.Allows(name, json.RawMessage(`{"watchman":{}}`)), name)
 	}
-	assert.ErrorIs(t, watchman.Allows("not_in_the_table", nil), ErrCheckinNotAllowed)
+	for _, name := range []string{"watchman_decision_record", "not_in_the_table", "send_slack_message", "ask_owner", "set_workbench_setting", "delete_target", ""} {
+		assert.ErrorIs(t, watchman.Allows(name, json.RawMessage(`{"watchman":{}}`)), ErrCheckinNotAllowed, name)
+		assert.ErrorIs(t, start.Allows(name, nil), ErrCheckinNotAllowed, name)
+	}
 	assert.Equal(t, OriginWatchman, TurnOrigin(OriginWatchman, "", time.Now()), "a check-in never ages into stale")
 }

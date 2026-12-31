@@ -144,6 +144,8 @@ func TestWatchmanUpkeep_PrunesInstructions(t *testing.T) {
 
 func TestArmWatchmanSet_OneTransaction(t *testing.T) {
 	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	wmSession(t, d, 7, 1, "claude", nil, false)
 	t0 := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	first := "first"
 	inserted, err := d.ArmWatchmanSet([]WatchmanArming{{Scope: "session", RefID: 7, ArmedAt: t0, ArmedBy: "cli"}}, &first)

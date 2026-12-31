@@ -93,6 +93,9 @@ func insertWorkbenchTarget(tx *sql.Tx, workbenchID int64, day, actor string, it 
 			return 0, err
 		}
 	}
+	if err := markGoalsDueOnParents(tx, parent); err != nil {
+		return 0, err
+	}
 	return id, nil
 }
 

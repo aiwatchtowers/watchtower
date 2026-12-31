@@ -161,6 +161,8 @@ struct WatchmanSessionView: View {
                 journal.know([item])
                 journal.beginCorrect(item.id, origin: session)
             },
+            setMergeCap: { [weak center] target, cap in await center?.setMergeCap(target: target, cap) ?? .notSaved },
+            isSavingMerge: { [weak center] in center?.savingMergeCaps.contains($0) ?? false },
             item: center.readItem ?? { _ in nil }
         )
     }
@@ -255,8 +257,8 @@ struct WatchmanLegacyPane: View {
             VStack(spacing: Spacing.regular) {
                 Label(WatchmanArmingCopy.paneTitle, systemImage: WatchmanStyle.icon)
                     .foregroundStyle(.secondary)
-                if !state.targets.isEmpty {
-                    Text(WatchmanArmingCopy.viaTargetHelp(targets: state.targets, direct: state.ownRow))
+                if let help = WatchmanArmingCopy.throughHelp(state) {
+                    Text(help)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

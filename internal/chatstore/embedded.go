@@ -221,6 +221,11 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		}
 		replyParent = &trigger
 	case ownerText != nil:
+		if s.taken {
+			if err := s.claimTakenTurnTx(ctx, tx, conv, turnID); err != nil {
+				return nil, err
+			}
+		}
 		if err := s.writeOwnerRowTx(tx, et, *ownerText, newTurn{form: form, target: target, ct: ct, now: now},
 			attachmentIDs, files); err != nil {
 			return nil, err
@@ -268,6 +273,45 @@ type newTurn struct {
 	target formTarget
 	ct     *consoleTurn
 	now    float64
+}
+
+// ErrTakenTurnGone refuses the turn of a taken message (WithTakenTurn) that
+// waits no more: the owner took it back, it failed, or its chat was cleared.
+var ErrTakenTurnGone = errors.New("chatstore: the taken message does not wait any more")
+
+// ErrHandOverEnded refuses the turn of a taken message when nothing of the
+// chat's goal is handed to Watchman any more; the hub's drain returns it.
+var ErrHandOverEnded = errors.New("chatstore: the goal is not handed to Watchman any more")
+
+// ErrHandOverUnreadable refuses the turn of a taken message whose hand-over
+// could not be read: it may be tried again.
+var ErrHandOverUnreadable = errors.New("chatstore: the hand-over could not be read")
+
+// claimTakenTurnTx lets the taken message turnID become the owner's message:
+// it still waits, and the goal is still handed over. Its row goes in the
+// transaction that writes the message, so it is never in both places, and of
+// a Take back, the end of the hand-over and this start the first commit wins.
+func (s *Store) claimTakenTurnTx(ctx context.Context, tx *sql.Tx, conv int64, turnID string) error {
+	var goal int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(context_id, 0) FROM chat_conversations WHERE id = ? AND context_type = ?`,
+		conv, db.WatchmanGoalContextType).Scan(&goal); err != nil {
+		return fmt.Errorf("reading the goal of the taken message: %w", err)
+	}
+	covered, err := db.WatchmanGoalCovered(ctx, tx, goal)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrHandOverUnreadable, err)
+	}
+	if !covered {
+		return ErrHandOverEnded
+	}
+	claimed, err := db.DeleteWaitingTakenTurn(ctx, tx, turnID)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		return ErrTakenTurnGone
+	}
+	return nil
 }
 
 // writeOwnerRowTx writes a turn's owner row (text, its files) into et.
@@ -460,12 +504,15 @@ func removeOrphanConversationDirs(ctx context.Context, d *db.DB, root string) {
 // (or an abandoned phone draft) leaves its rows behind.
 const stalePendingAge = 7 * 24 * time.Hour
 
-// sweepStalePendingTx deletes conv's pending files attached before cutoff
+// sweepStalePendingTx deletes conv's pending files attached before cutoff,
+// except those a message the Mac took names (chat_taken_turns: it waits),
 // and answers the paths no row points at any more: the caller removes them
 // after its commit (a crash in between leaves the file until the chat is
 // deleted, RemoveConversationFiles).
 func sweepStalePendingTx(tx *sql.Tx, conv int64, cutoff float64) ([]string, error) {
-	const stale = `conversation_id = ? AND message_id IS NULL AND created_at < ?`
+	const stale = `conversation_id = ? AND message_id IS NULL AND created_at < ?
+		AND NOT EXISTS (SELECT 1 FROM chat_taken_turns t, json_each(t.attachment_ids) f
+			WHERE t.conversation_id = chat_attachments.conversation_id AND f.value = chat_attachments.id)`
 	rows, err := tx.Query(`SELECT path FROM chat_attachments WHERE `+stale, conv, cutoff)
 	if err != nil {
 		return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)

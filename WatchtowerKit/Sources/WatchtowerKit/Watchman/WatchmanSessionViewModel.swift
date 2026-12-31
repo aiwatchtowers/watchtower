@@ -625,7 +625,10 @@ public final class WatchmanSessionViewModel {
             if let record, !record.hasOwnArming {
                 takenBack = nil
                 if record.armed {
-                    notice = WatchmanText.stillHandedOver(target: record.armedTargetID)
+                    let cover = record.armedSessionID != 0
+                        ? WatchmanText.stillHandedOver(session: record.armedSessionID)
+                        : WatchmanText.stillHandedOver(target: record.armedTargetID)
+                    notice = cover + WatchmanText.releasedLines(of: notice)
                 } else {
                     // The toast always shows its 8 s; its Undo only within the undo window.
                     let shown = time.addingTimeInterval(Self.toastTime)

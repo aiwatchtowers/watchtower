@@ -15,6 +15,7 @@ import (
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 )
 
@@ -197,7 +198,8 @@ func (t *Twin) decidePermission(ctx context.Context, it db.WatchmanItem, req *db
 		return o, line, nil
 	}
 	dec, err := t.d.Decide(ctx, watchman.Item{
-		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, Category: watchman.CategoryPermission, Options: permissionOptions,
+		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, TargetID: it.TargetID, Category: watchman.CategoryPermission,
+		Options:   permissionOptions,
 		Situation: permissionSituation(verdict, req), DecidedBefore: now,
 	})
 	if err != nil {
@@ -268,7 +270,7 @@ func (t *Twin) permissionVerdict(ctx context.Context, it db.WatchmanItem, req *d
 	ask, err := t.permissionAsk(ctx, req)
 	if err != nil {
 		log.Printf("watchman twin: item %d: %v", it.ID, err)
-		return v, reasonUnreadablePrefix + err.Error()
+		return v, reasonUnreadablePrefix + reasonText(err)
 	}
 	extra, err := t.d.DB.WatchmanExtraLimits()
 	if err != nil {
@@ -408,7 +410,7 @@ func (t *Twin) ownPRBase(ctx context.Context, dir string) (base string, hasPR bo
 // noPullRequest reports gh's answer for a branch with no PR (not a
 // failed read).
 func noPullRequest(err error) bool {
-	text := err.Error()
+	text := logredact.Full(err)
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		text += " " + string(ee.Stderr)

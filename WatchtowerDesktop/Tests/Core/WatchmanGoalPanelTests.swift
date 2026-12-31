@@ -141,6 +141,30 @@ final class WatchmanGoalPanelTests: XCTestCase {
         }
     }
 
+    /// The steps of Go's `TestGoalShownTarget_ThroughTheParent`: a sub-session on a task under the goal, covered by its
+    /// parent alone, shows the goal above in the panel and in Edit; another session on the same task does not.
+    func testSubSessionShowsTheGoalAboveItsTask() throws {
+        try queue.write { db in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: goal)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
+            let main = try session(db, target: goal)
+            try TestDatabase.armWatchman(db, "session", main)
+            let sub = try session(db, target: task)
+            try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [main, sub])
+            let other = try session(db, target: task)
+
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: sub)?.targetID, goal, "with its parent: the goal above")
+            XCTAssertEqual(try WatchmanGoalQueries.snapshot(db, session: sub, shown: true)?.goalTarget, goal)
+            XCTAssertNil(try WatchmanGoalQueries.panel(db, session: other), "not handed over: the own target")
+            XCTAssertEqual(try WatchmanGoalQueries.snapshot(db, session: other, shown: true)?.goalTarget, task)
+
+            try db.execute(sql: "DELETE FROM watchman_arming")
+            XCTAssertNil(try WatchmanGoalQueries.panel(db, session: sub), "the parent taken back: the own target")
+            XCTAssertEqual(try WatchmanGoalQueries.snapshot(db, session: sub, shown: true)?.goalTarget, task)
+        }
+    }
+
     /// #2811 (P3): the arming poll reads the reached sessions in a fixed number of queries, however many sessions
     /// run — the same sessions as the nearest-goal rule picks one by one.
     func testReachedSessionsReadInFixedQueries() throws {
@@ -168,6 +192,118 @@ final class WatchmanGoalPanelTests: XCTestCase {
             defer { db.trace(options: [], nil) }
             XCTAssertEqual(try WatchmanGoalQueries.reachedSessions(db), reached)
             XCTAssertLessThanOrEqual(statements, 2, "no query per session")
+        }
+    }
+
+    /// Each row that says Watchman had a session, and the near ones that do not, one session a case. In one statement.
+    func testHadWatchmanReadsTheRowsThatStay() throws {
+        let project = self.project
+        try queue.write { db in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let open = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            for target in [goal, open] { try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["met"]) }
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-09T15:05:00Z' WHERE target_id = ?", arguments: [goal])
+            func item(_ kind: String, key: String = "") -> (Int64) throws -> Void {
+                { id in
+                    try db.execute(sql: """
+                        INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, guard_key, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, '2026-12-09T14:00:00Z')
+                        """, arguments: [project, id, kind, kind == "guard" ? "guard" : "ask", id, key])
+                }
+            }
+            func start(ok: Bool) -> (Int64) throws -> Void {
+                { id in
+                    try db.execute(sql: """
+                        INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok)
+                        VALUES (?, 'drive', ?, '2026-12-09T14:00:00Z', ?)
+                        """, arguments: [goal, id, ok])
+                }
+            }
+            let cases: [(name: String, had: Bool, write: (Int64) throws -> Void)] = [
+                ("nothing", false, { _ in }),
+                ("the hand-over's line", true, { try TestDatabase.insertHandOverLine(db, session: $0, goal: goal) }),
+                ("a line of a session not handed over", false,
+                 { try TestDatabase.insertHandOverLine(db, session: $0, goal: goal, armed: false) }),
+                ("a line about a goal still open", false, { try TestDatabase.insertHandOverLine(db, session: $0, goal: open) }),
+                ("an ask it answered", true, item("ask")),
+                ("a stopped call it checked", true, item("guard", key: "k")),
+                ("a held first prompt", false, item("guard")),
+                ("started by it", true, start(ok: true)),
+                ("a start that failed", false, start(ok: false))
+            ]
+            let ids = try cases.map { _ in try session(db, target: goal) }
+            for (one, id) in zip(cases, ids) { try one.write(id) }
+
+            var statements = 0
+            db.trace { _ in statements += 1 }
+            defer { db.trace(options: [], nil) }
+            let had = try WatchmanGoalQueries.hadWatchman(db, among: Set(ids))
+            for (one, id) in zip(cases, ids) { XCTAssertEqual(had.contains(id), one.had, one.name) }
+            XCTAssertEqual(statements, 1, "no query per session")
+            XCTAssertEqual(try WatchmanGoalQueries.hadWatchman(db, among: [ids[0], ids[1]]), [ids[1]], "only the asked ones")
+            XCTAssertEqual(try WatchmanGoalQueries.hadWatchman(db, among: []), [])
+            XCTAssertEqual(statements, 2, "nothing reached: no read")
+        }
+    }
+
+    /// The evidence is of the reached goal the session shows: what Watchman did for another goal says nothing about it.
+    func testHadWatchmanIsScopedToTheReachedGoalShown() throws {
+        let project = self.project
+        try queue.write { db in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: goal)
+            let other = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            for target in [goal, other] {
+                try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["met"])
+                try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-09T15:05:00Z' WHERE target_id = ?",
+                               arguments: [target])
+            }
+            func item(on target: Int64) -> (Int64) throws -> Void {
+                { id in
+                    try db.execute(sql: """
+                        INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, created_at)
+                        VALUES (?, ?, ?, 'ask', 'ask', ?, '2026-12-09T14:00:00Z')
+                        """, arguments: [project, id, target, id])
+                }
+            }
+            func start(on target: Int64) -> (Int64) throws -> Void {
+                { id in
+                    try db.execute(sql: """
+                        INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok)
+                        VALUES (?, 'drive', ?, '2026-12-09T14:00:00Z', 1)
+                        """, arguments: [target, id])
+                }
+            }
+            let cases: [(name: String, had: Bool, write: (Int64) throws -> Void)] = [
+                ("a line about another reached goal", false,
+                 { try TestDatabase.insertHandOverLine(db, session: $0, goal: other) }),
+                ("an item of another goal", false, item(on: other)),
+                ("a start for another goal", false, start(on: other)),
+                ("an item of a task under the goal", true, item(on: task)),
+                ("a start for a task under the goal", true, start(on: task))
+            ]
+            let ids = try cases.map { _ in try session(db, target: goal) }
+            for (one, id) in zip(cases, ids) { try one.write(id) }
+            let had = try WatchmanGoalQueries.hadWatchman(db, among: Set(ids))
+            for (one, id) in zip(cases, ids) { XCTAssertEqual(had.contains(id), one.had, one.name) }
+        }
+    }
+
+    /// As Go's `WatchmanMergeRuleOn`: a sub-session held through its parent merges under the parent's goals too.
+    func testTreeMergeCapCountsTheCoveringSessionsGoals() throws {
+        try queue.write { db in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let above = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            for target in [goal, above] { try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"]) }
+            try TestDatabase.setMergeCap(db, target: above, "off")
+            let parent = try session(db, target: above)
+            let sub = try session(db, target: goal)
+            try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [parent, sub])
+            try TestDatabase.armWatchman(db, "session", parent)
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: sub)?.treeMergeCap, .off)
+            try TestDatabase.armWatchman(db, "session", sub)
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: sub)?.treeMergeCap, .project,
+                           "held in its own right, the walk stops at it")
         }
     }
 
@@ -252,7 +388,10 @@ final class WatchmanGoalPanelTests: XCTestCase {
             {"target_id":0,"met":0,"total":0,"merged":0,"tasks":0,"running":0,"rounds_today":0,"decisions":0,"corrections":0,
             "items":null,"timeline":null}
             """.utf8)
-        XCTAssertEqual(try JSONDecoder().decode(WatchmanProgress.self, from: empty).items, [])
+        let bare = try JSONDecoder().decode(WatchmanProgress.self, from: empty)
+        XCTAssertEqual(bare.items, [])
+        XCTAssertEqual(bare.criteria, [], "an older CLI")
+        XCTAssertFalse(bare.heldByRewrite, "an older CLI")
         XCTAssertEqual(progress.items[0].serves, [], "absent: none")
         XCTAssertTrue(progress.items[0].changes.isEmpty, "absent: none known")
     }
@@ -275,5 +414,32 @@ final class WatchmanGoalPanelTests: XCTestCase {
         XCTAssertFalse(task.changes.isEmpty)
         XCTAssertEqual(task.rounds.map(\.end), [nil])
         XCTAssertEqual(progress.rootSessionID, 9)
+        let line = try XCTUnwrap(task.line)
+        XCTAssertEqual([line.messageID, line.sessionID], [51, 9])
+        XCTAssertEqual([line.state, line.reason], ["queued", "agent_busy"])
+        XCTAssertEqual(line.queuedAt, AutomationDates.parse("2026-12-10T08:00:00Z"))
+        XCTAssertNil(progress.items.last?.line, "absent: none")
+        XCTAssertNotNil(task.nowSince)
+        XCTAssertTrue(task.stalled)
+        XCTAssertTrue(task.longCall)
+        XCTAssertEqual(task.stalledSince, AutomationDates.parse("2026-12-10T08:00:00Z"))
+        XCTAssertEqual(task.restartedAt, AutomationDates.parse("2026-12-10T08:31:00Z"))
+        XCTAssertNil(progress.items.last?.stalledSince, "absent: not stalled")
+        XCTAssertEqual(progress.rootLine?.messageID, 52)
+        XCTAssertEqual([progress.rootLine?.state, progress.rootLine?.reason], ["failed", "not_running"])
+        XCTAssertEqual(progress.criteria, [
+            WatchmanProgress.Criterion(id: 11, tasks: 3, merged: 3, judgedAfterMerge: true),
+            WatchmanProgress.Criterion(id: 13, tasks: 2, merged: 1, waitsFor: [6], uncheckable: true)
+        ])
+        XCTAssertTrue(progress.heldByRewrite)
+        let group = try XCTUnwrap(progress.elsewhere.first)
+        XCTAssertEqual([group.targetID, Int64(group.openLeaves)], [40, 5])
+        XCTAssertEqual(group.title, "Export pipeline")
+        XCTAssertTrue(group.clean)
+        let old = Data("""
+        {"target_id":7,"met":0,"total":0,"merged":0,"tasks":0,"running":0,"rounds_today":0,"decisions":0,"corrections":0}
+        """.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(WatchmanProgress.self, from: old).elsewhere, [], "an older CLI")
+        XCTAssertNil(try JSONDecoder().decode(WatchmanProgress.self, from: old).rootLine, "an older CLI")
     }
 }

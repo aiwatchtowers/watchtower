@@ -69,7 +69,7 @@ func TestMerge_FixStartAsksAboutTheItemsAgent(t *testing.T) {
 func TestWatchmanMerge_OffDuringRefusalReleases(t *testing.T) {
 	takeOver := func(e *fixStartEnv) {
 		live := e.twin.d.LiveForTarget
-		e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
+		e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) ([]int64, error) {
 			e.autoMerge("off")
 			return live(ctx, target, except)
 		}
@@ -250,7 +250,7 @@ func owedStart(t *testing.T) (e *twinEnv, itemID int64, def *string) {
 
 func (e *twinEnv) busy() bool {
 	e.t.Helper()
-	busy, err := e.db.WatchmanTargetBusy(e.target)
+	busy, err := e.db.WatchmanLeafBusy(context.Background(), e.target)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false // the target is gone
 	}
@@ -399,7 +399,7 @@ func TestTwin_OwedStartOutlivesOtherSessions(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e, itemID, def := owedStart(t)
 			act(e)
-			e.twin.d.LiveForTarget = func(context.Context, int64, int64) (int64, bool, error) { return 9, true, nil }
+			e.twin.d.LiveForTarget = func(context.Context, int64, int64) ([]int64, error) { return []int64{9}, nil }
 			e.twin.d.Live = func(context.Context, int64) (askanswer.LiveRun, bool, error) { return askanswer.LiveRun{}, true, nil }
 			e.run()
 			assert.True(t, e.busy(), "still owed before the switch")
@@ -429,7 +429,7 @@ func TestTwin_GuardedStartIsNeverHeldBack(t *testing.T) {
 				e, itemID := continueEnv(t, func() error { return err })
 				def := "claude"
 				e.twin.d.CheckAgent = checkAgents(&def, "acme")
-				e.twin.d.LiveForTarget = func(context.Context, int64, int64) (int64, bool, error) { return 9, true, nil }
+				e.twin.d.LiveForTarget = func(context.Context, int64, int64) ([]int64, error) { return []int64{9}, nil }
 				e.twin.d.Live = func(context.Context, int64) (askanswer.LiveRun, bool, error) { return askanswer.LiveRun{}, true, nil }
 				starts := 1
 				if retry {
@@ -779,7 +779,7 @@ func TestMerge_SwitchedFixHasItsDeadline(t *testing.T) {
 	}{
 		"no worktree": {func(e *fixStartEnv) { e.gh.makeErr = errors.New("disk full") },
 			fixParkPrefix + placeCardPrefix + "task/export: making a worktree on task/export: disk full"},
-		"another live session": {func(e *fixStartEnv) { e.live[7] = true }, fixParkPrefix + conflictLine("main")},
+		"three other live sessions": {func(e *fixStartEnv) { e.fillLive() }, fixParkPrefix + conflictLine("main")},
 		"final item, no worktree": {func(e *fixStartEnv) { e.gh.makeErr = errors.New("disk full") },
 			fixParkPrefix + placeCardPrefix + "feature/x: making a worktree on feature/x: disk full"},
 	} {

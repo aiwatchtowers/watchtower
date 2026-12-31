@@ -95,7 +95,7 @@ func TestParse_WatchmanLinesAreWatchtower(t *testing.T) {
 	res := parseStr(t, join(
 		userStr("u1", "Watchman: The PR conflicts with main. Merge main into the branch, resolve, push, finish the session; Watchman reviews and merges again. Fix it on branch task/x, push, then finish_session."),
 		userStr("u2", "Watchman: task #4 is obsolete: dropped (abc1234). It is closed; take the next one."),
-		userStr("u4", "Watchman: The owner handed this session to Watchman with goal #31; asks are answered by his twin; do not wait, keep working. Create this goal's tasks under #31. Break the goal into tasks under #31 (create_targets) and set their statuses as you work."),
+		userStr("u4", "Watchman: The owner handed this session to Watchman with goal #31; asks are answered by his twin; do not wait, keep working. Create this goal's tasks under #31. Break the goal into tasks under #31 (create_targets) and set their statuses as you work. Reply in your next turn with: what done means, the tasks left, what blocks you. Create a target under target #31 for every task that is not on the board."),
 		userStr("u3", "Watchman was wrong here"),
 	), 0)
 	require.Len(t, res.Entries, 4)

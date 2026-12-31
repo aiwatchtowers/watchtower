@@ -64,7 +64,7 @@ failure table (F1–F12), writers table and guard-test table are part of every t
 | `internal/hub/actions/handlers/session_start.go` | reads `early`, builds `Early`, defers `BringForward` |
 | `internal/hub/actions/handlers/early_starts.go` (new) | marker store and the recovery pass |
 | `internal/hub/actions/handlers/running.go` | `StartRunning` calls the recovery pass |
-| `internal/hub/state/migrations/00024_early_starts.sql` (new) | the marker table |
+| `internal/hub/state/migrations/00025_early_starts.sql` (new) | the marker table |
 | `internal/hub/slices/sources/terminal_session.go`, `internal/hub/wiring.go` | `starting` on the record |
 | `WatchtowerKit/Sources/WatchtowerKit/Models/TerminalSessionState.swift` | `starting` |
 | `WatchtowerMobile/Sources/Features/Workbench/SessionStarter.swift`, `SessionStartModels.swift`, `StartSessionSheet.swift` | the param, `tappedAt`, stages, auto-open |
@@ -248,7 +248,7 @@ func (s *Running) earlyFinished(sessionID int64, forward *earlyForward)
 **Depends on:** Task 2
 
 **Files:**
-- Create: `internal/hub/state/migrations/00024_early_starts.sql`,
+- Create: `internal/hub/state/migrations/00025_early_starts.sql`,
   `internal/hub/actions/handlers/early_starts.go`, `internal/hub/actions/handlers/early_starts_test.go`
 - Modify: `internal/hub/actions/handlers/port.go`, `running.go`, `session_start.go` (`earlyStarted`),
   `internal/hub/slices/sources/terminal_session.go`, `internal/hub/wiring.go`, the sidecar's schema tests

@@ -6,6 +6,7 @@
   "settings": {
     "review_design": "me",
     "checkin_every": "1h",
+    "parallel_sessions": "4",
     "review_plan": "watchman"
   },
   "goal": "Ship billing"

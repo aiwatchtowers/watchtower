@@ -285,7 +285,8 @@ func askOld(dev state.Device, now time.Time) bool {
 // apply decides and commits the outcome of the next action: a begun record
 // (the hub stopped mid-apply) is outcome_unknown and never dispatched; the
 // gates (device, hub, age, kind) answer without a handler; otherwise a
-// non-idempotent kind is claimed begun first (with its received echo), the
+// non-idempotent kind is claimed begun first (with its received echo), an
+// idempotent one with a received echo is held first (receive), the
 // handler runs outside any transaction, and one transaction marks the
 // record done, moves the phone's last applied seq, drops it from the held
 // actions and queues the final echo. seq 0 is a legacy action (legacy.go):
@@ -342,6 +343,10 @@ func (p *Processor) apply(ctx context.Context, b mailbox, r record, o secure.Ope
 		}
 		if !claimed {
 			out, run = failed(reasonOutcomeUnknown, restartedMessage), false
+		}
+	} else if run && reg.opts.ReceivedEcho && seq > 0 {
+		if err := p.receive(ctx, b, r, o, a, seq, plain, ps); err != nil {
+			return err
 		}
 	}
 	if run {
@@ -453,15 +458,44 @@ func (p *Processor) claim(ctx context.Context, b mailbox, r record, o secure.Ope
 		return false, err
 	}
 	if recv != nil {
-		ps.report.Echoed++
-		p.mu.Unlock()
-		err := p.flushBox(ctx, b)
-		p.lockMu()
-		if err != nil {
+		if err := p.flushReceived(ctx, b, ps); err != nil {
 			return true, err
 		}
 	}
 	return true, nil
+}
+
+// receive writes the received echo of an action of an idempotent kind before
+// its handler runs. The echo replaces the phone's record, so the action is
+// held in the same commit: a hub that stops before the outcome is stored
+// applies it again from there (drainHeld), where a claimed kind answers
+// outcome_unknown. The done commit drops the held row.
+func (p *Processor) receive(ctx context.Context, b mailbox, r record, o secure.Opened, a wire.ActionRequest, seq uint64, plain string, ps *pass) error {
+	q, err := p.sealEcho(b, r.name, plain, a, Outcome{Status: wire.StatusReceived}, r.expect)
+	if err != nil {
+		return err
+	}
+	if err := p.decide(ctx, b, func(tx *sql.Tx) error {
+		if err := mark(tx, b, r.name, o); err != nil {
+			return err
+		}
+		if err := state.Hold(tx, b.id.String(), seq, r.name, r.env); err != nil {
+			return err
+		}
+		return state.Enqueue(tx, q.control(b.queue))
+	}); err != nil {
+		return err
+	}
+	return p.flushReceived(ctx, b, ps)
+}
+
+// flushReceived writes a queued received echo now, p.mu released meanwhile
+// (see claim; b's mailbox lock is held by the pass).
+func (p *Processor) flushReceived(ctx context.Context, b mailbox, ps *pass) error {
+	ps.report.Echoed++
+	p.mu.Unlock()
+	defer p.lockMu()
+	return p.flushBox(ctx, b)
 }
 
 // gate answers an action that must not reach its handler (Swift's

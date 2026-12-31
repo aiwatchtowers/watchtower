@@ -20,6 +20,8 @@ struct WorkbenchReplicaSnapshot: Equatable {
     var permissionRequests: [PermissionRequest] = []
     /// What Watchman has of each unfinished session; empty from a hub older than the slice.
     var watchmanSessions: [WatchmanSession] = []
+    /// When the hub published each of them, by session id (the record's `modifiedAt`, the hub's clock).
+    var watchmanPublishedAt: [Int64: Date] = [:]
     var heartbeat: HeartbeatPayload?
     /// The hub's `device_grant` records (spec §4.13); `grant(for:)` picks
     /// this phone's. An undecodable one is left out.
@@ -64,6 +66,10 @@ struct WorkbenchReplicaSnapshot: Equatable {
         snapshot.watchmanSessions = try snapshot.decodeAll(
             WatchmanSession.self, store: store, from: db, cache: cache, versions: versions
         )
+        for record in snapshot.watchmanSessions {
+            let name = WatchmanSession.sliceKind.recordName(id: String(record.sessionID))
+            snapshot.watchmanPublishedAt[record.sessionID] = try store.modifiedAt(forRecordName: name, from: db)
+        }
         snapshot.heartbeat = try cache.value(HeartbeatPayload.recordName, version: versions[.heartbeat] ?? 0) {
             try ReplicaStore.heartbeat(from: db, store: store)
         }

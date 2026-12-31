@@ -55,6 +55,8 @@ type TerminalSession struct {
 	AgentSessionID sql.NullString // the agent's own session id (Claude Code or Codex); NULL on a codex row until its first SessionStart
 	TranscriptPath sql.NullString // agent_transcript_path; GetTerminalSession leaves it unread (sessionagent.LoadSession, TerminalTranscriptPath)
 	WorktreeBranch sql.NullString // worktree_branch: the wt/<slug> branch of the worktree Watchtower created for this row; NULL = none
+	WorktreeBase   string         // worktree_base: the commit WorktreeBranch was cut from; "" with no worktree
+	TargetID       int64          // target_id: the target the session works on; 0 = none
 	AgentState     sql.NullString
 	AgentStateAt   time.Time     // zero when never reported
 	AgentFailure   *AgentFailure // nil when the stored state is no StopFailure
@@ -131,11 +133,12 @@ func (db *DB) GetTerminalSession(id int64) (*TerminalSession, error) {
 		agent_state, agent_state_at, agent_failed_at, agent_error, finished_at IS NOT NULL,
 		agent_turn_end, agent_tool_run, agent_background, agent_background_at, worktree_branch,
 		CASE WHEN chat_question IS NULL THEN '' ELSE COALESCE(chat_question_at, '') END,
-		automation_run_id, `+links+`
+		automation_run_id, COALESCE(worktree_base, ''), COALESCE(target_id, 0), `+links+`
 		FROM terminal_sessions WHERE id = ?`, id).
 		Scan(&s.ID, &s.WorkbenchID, &s.Kind, &s.Title, &s.TitleSource, &s.FolderPath, &s.AgentSessionID,
 			&s.AgentState, &stateAt, &failedAt, &agentError, &s.Finished, &s.TurnEnd, &s.ToolRun,
 			&s.Background, &backgroundAt, &s.WorktreeBranch, &s.ChatQuestionAt, &s.AutomationRunID,
+			&s.WorktreeBase, &s.TargetID,
 			&s.WorkbenchFolderID, &s.ParentSessionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTerminalSessionNotFound
@@ -343,17 +346,24 @@ func (db *DB) WorkbenchSessionIDs(ctx context.Context, workbenchID int64) ([]int
 // while it still carries the close's stamp. False when the mark was cleared
 // or replaced meanwhile (a Mac Resume), or the row is gone.
 func (db *DB) DeleteMarkedTerminalSession(ctx context.Context, id int64, stamp string) (bool, error) {
-	return db.deleteMarkedSession(ctx, id, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?`, stamp)
+	return db.deleteMarkedSession(ctx, id, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?`, stamp, nil, nil)
 }
 
 // deleteMarkedSession runs del, which deletes row id while it carries stamp, and
-// gives back the owner's lines in a first prompt that was never sent.
-func (db *DB) deleteMarkedSession(ctx context.Context, id int64, del, stamp string) (gone bool, err error) {
+// gives back the owner's lines in a first prompt that was never sent. check,
+// when set, is asked first (checkLifted). with, when set, writes in the same
+// transaction once the row is deleted. An error of either keeps the row.
+func (db *DB) deleteMarkedSession(ctx context.Context, id int64, del, stamp string, check, with func(*sql.Tx) error) (gone bool, err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if check != nil {
+		if ours, err := checkLifted(ctx, tx, id, stamp, check); err != nil || !ours {
+			return false, err
+		}
+	}
 	lines, err := openedLinesOf(ctx, tx, id) // the delete unties them from the row
 	if err != nil {
 		return false, err
@@ -370,6 +380,11 @@ func (db *DB) deleteMarkedSession(ctx context.Context, id int64, del, stamp stri
 	if err := reopenHeldLines(ctx, tx, lines, held, target); err != nil {
 		return false, err
 	}
+	if with != nil {
+		if err := with(tx); err != nil {
+			return false, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
 	}
@@ -383,10 +398,83 @@ func (db *DB) deleteMarkedSession(ctx context.Context, id int64, del, stamp stri
 // close's own check keeps the row (deleting it would set the child's parent
 // to NULL and cut it off the tree). False when a child holds it, the mark
 // was cleared or replaced, or the row is gone. The phone close keeps
-// DeleteMarkedTerminalSession: its semantics do not change.
-func (db *DB) DeleteMarkedChildlessTerminalSession(ctx context.Context, id int64, stamp string) (bool, error) {
+// DeleteMarkedTerminalSession: its semantics do not change. check (nil = none)
+// is asked first in the delete's own transaction (checkLifted), so a Take back
+// that committed before it keeps the row. with (nil = none) writes in that
+// transaction too, and only when this call deleted the row: what it says of the
+// close is said once, whoever else tries.
+func (db *DB) DeleteMarkedChildlessTerminalSession(ctx context.Context, id int64, stamp string, check, with func(*sql.Tx) error) (bool, error) {
 	return db.deleteMarkedSession(ctx, id, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?
-		AND NOT EXISTS (SELECT 1 FROM terminal_sessions c WHERE c.parent_session_id = terminal_sessions.id AND c.kind <> 'shell')`, stamp)
+		AND NOT EXISTS (SELECT 1 FROM terminal_sessions c WHERE c.parent_session_id = terminal_sessions.id AND c.kind <> 'shell')`, stamp, check, with)
+}
+
+// MarkTerminalClosing is MarkTerminalDeleteRequested with a say: with runs
+// first in the mark's own transaction, so what it reads (is the session still
+// Watchman's to close?) and what it writes stand or fall with the mark. Its
+// error, returned as it is, marks nothing.
+func (db *DB) MarkTerminalClosing(ctx context.Context, id int64, stamp string, with func(*sql.Tx) error) (marked bool, err error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("marking terminal session %d closing: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if with != nil {
+		if err := with(tx); err != nil {
+			return false, err
+		}
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ? AND delete_requested_at IS NULL`, stamp, id)
+	if err != nil {
+		return false, fmt.Errorf("marking terminal session %d closing: %w", id, err)
+	}
+	if marked, err = rowsChanged(res, fmt.Sprintf("marking terminal session %d closing", id)); err != nil || !marked {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("marking terminal session %d closing: %w", id, err)
+	}
+	return true, nil
+}
+
+// ErrCloseMarkLost is CheckMarkedSession's for a row that no longer carries
+// the close's mark: another writer cleared or replaced it, or deleted the row.
+var ErrCloseMarkLost = errors.New("the session is no longer marked by this close")
+
+// CheckMarkedSession asks check about a session this close marked with stamp,
+// as if it were not marked; it changes nothing.
+func (db *DB) CheckMarkedSession(ctx context.Context, id int64, stamp string, check func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("checking closed terminal session %d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ours, err := checkLifted(ctx, tx, id, stamp, check)
+	if err == nil && !ours {
+		return ErrCloseMarkLost
+	}
+	return err
+}
+
+// checkLifted runs check with row id's own close mark lifted (every list hides
+// a marked row) and puts the mark back. False when the row does not carry
+// stamp; an error of check is returned as it is, and the caller rolls back.
+func checkLifted(ctx context.Context, tx *sql.Tx, id int64, stamp string, check func(*sql.Tx) error) (bool, error) {
+	res, err := tx.ExecContext(ctx,
+		`UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ? AND delete_requested_at = ?`, id, stamp)
+	if err != nil {
+		return false, fmt.Errorf("checking closed terminal session %d: %w", id, err)
+	}
+	if ours, err := rowsChanged(res, fmt.Sprintf("checking closed terminal session %d", id)); err != nil || !ours {
+		return false, err
+	}
+	if err := check(tx); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, stamp, id); err != nil {
+		return false, fmt.Errorf("checking closed terminal session %d: %w", id, err)
+	}
+	return true, nil
 }
 
 // runStartExpr is the row's run mark stamp, agent_turns' since; NULL when
@@ -1251,6 +1339,9 @@ type NewTerminalSession struct {
 	// (00209); ParentSessionID the session starting it as a sub-session.
 	WorkbenchFolderID int64
 	ParentSessionID   int64
+	// TargetInherited: TargetID is the parent session's, not one the start
+	// was given (target_inherited, 00287).
+	TargetInherited bool
 }
 
 // CreateTerminalSession inserts a new session row with the same columns as
@@ -1318,13 +1409,17 @@ func createTerminalSession(ctx context.Context, q contextExecer, n NewTerminalSe
 	if err := ValidateKind(n.Kind, n.AgentSessionID); err != nil {
 		return 0, fmt.Errorf("creating terminal session: %w", err)
 	}
+	inherited := 0
+	if n.TargetInherited {
+		inherited = targetInherited
+	}
 	res, err := q.ExecContext(ctx, `INSERT INTO terminal_sessions
 		(project_id, kind, title, target_id, folder_path, agent_session_id,
-		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id, target_inherited)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sessionNullID(n.WorkbenchID), n.Kind, n.Title, sessionNullID(n.TargetID), n.FolderPath, sessionNullText(n.AgentSessionID),
 		sessionNullText(n.WorktreeBranch), sessionNullText(n.WorktreeBase), sessionNullID(n.AutomationRunID),
-		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID))
+		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID), inherited)
 	if err != nil {
 		return 0, fmt.Errorf("creating terminal session: %w", err)
 	}

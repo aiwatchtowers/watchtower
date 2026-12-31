@@ -58,6 +58,40 @@ final class ChatAgentActionTests: XCTestCase {
         XCTAssertEqual(row("executing").withServerFlags(of: payload("executing", false)), row("executing"))
     }
 
+    /// The state of a line to an agent comes from the payload and the feed action alike, onto a row the device read
+    /// itself too; without the field (an older engine) there is none.
+    func testLineStateComesFromThePayload() throws {
+        func json(_ state: String) -> Data {
+            Data(#"{"id": 4, "tool": "watchman_agent_line", "status": "applied"\#(state)}"#.utf8)
+        }
+        let decoder = ChatWireCoder.makeDecoder()
+        let row = ChatAgentAction(id: 4, tool: "watchman_agent_line", argsJSON: "{}", status: "applied")
+        let line = #", "state_text": "delivered 12:31", "state_kind": "done""#
+        for (state, want) in [(line, "delivered 12:31"), ("", nil)] as [(String, String?)] {
+            let kind: ChatAgentAction.LineKind? = want == nil ? nil : .done
+            let payload = try decoder.decode(ChatApprovalPayload.self, from: json(state))
+            let feed = ChatApprovalPayload(action: try decoder.decode(ChatFeed.Action.self, from: json(state)))
+            for payload in [payload, feed] {
+                XCTAssertEqual(ChatAgentAction(payload: payload).lineState, want)
+                XCTAssertEqual(row.withServerFlags(of: payload).lineState, want)
+                XCTAssertEqual(ChatAgentAction(payload: payload).lineKind, kind)
+                XCTAssertEqual(row.withServerFlags(of: payload).lineKind, kind)
+            }
+        }
+    }
+
+    /// The state the device read itself is newer than the payload's (the Mac reads the line on its own; the payload only
+    /// changes with a feed event), so it is kept, its kind with it.
+    func testLineStateTheDeviceReadIsKept() throws {
+        let row = ChatAgentAction(id: 4, tool: "watchman_agent_line", argsJSON: "{}", status: "applied")
+            .withLine(text: "delivered 12:31", kind: .done)
+        for state in ["", #", "state_text": "waits for the prompt", "state_kind": "waiting""#] {
+            let json = #"{"id": 4, "tool": "watchman_agent_line", "status": "applied"\#(state)}"#
+            let payload = try ChatWireCoder.makeDecoder().decode(ChatApprovalPayload.self, from: Data(json.utf8))
+            XCTAssertEqual(row.withServerFlags(of: payload), row)
+        }
+    }
+
     /// The chat feed's `dismissed_at` (mobile Inbox spec §12.9): a dismissed session call stops awaiting dismissal; a
     /// payload or feed action without the field (an older engine) reads as not dismissed.
     func testDismissedAtDecodesWithAndWithoutTheField() throws {
@@ -203,6 +237,24 @@ final class ChatAgentActionTests: XCTestCase {
         let first = ChatAgentAction(id: 4, tool: "watchman_instruction_set", argsJSON: args, status: "applied",
                                     resultJSON: #"{"scope":"session","ref_id":4,"previous":""}"#)
         XCTAssertEqual(ActionSummaryLines.summaryLines(for: first), ["Instruction for session #4:", "run the billing tests"])
+    }
+
+    /// A done `watchman_criterion_tasks` row shows the task list it replaced, as the phone's text and from the Mac's
+    /// stored ids; an empty list before, no line.
+    func testDoneCriterionTasksShowTheListTheyReplaced() {
+        let args = #"{"criterion":1,"revision":2,"target_ids":[7],"reason":"it delivers it"}"#
+        func action(_ previous: String) -> ChatAgentAction {
+            ChatAgentAction(id: 5, tool: "watchman_criterion_tasks", argsJSON: args, status: "applied",
+                            resultJSON: #"{"criterion":1,"target_ids":[7],"previous":\#(previous)}"#)
+        }
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: action("[4,5]")).last, "Was: #4, #5")
+        XCTAssertFalse(ActionSummaryLines.summaryLines(for: action("[]")).contains { $0.hasPrefix("Was:") })
+
+        let phone = ChatAgentAction(payload: ChatApprovalPayload(
+            id: 5, tool: "watchman_criterion_tasks", title: "", argsDisplay: args, argsSHA256: "abc",
+            status: "applied", result: ["previous": "#4, #5"], argsComplete: true
+        ))
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: phone).last, "Was: #4, #5")
     }
 
     /// Args over the args_display limit reach the phone clipped; the "Was:" line comes from the result, which is whole,

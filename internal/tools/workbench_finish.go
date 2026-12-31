@@ -206,7 +206,8 @@ func finishSession(ctx context.Context, d *db.DB, b Binding, a finishSessionArgs
 	if a.TargetID != 0 {
 		reportLinkFailure(out, linkTargets(d, sessionID, false, []int64{a.TargetID}))
 	}
-	// A failed release leaves the claims to the daemon's 24 h stale sweep.
+	// A failed release leaves the claims to the daemon's stale sweep
+	// (agentbus.SweepStaleClaims).
 	if err := agentbus.ReleaseAll(ctx, d, sessionID); err != nil {
 		fmt.Fprintf(os.Stderr, "watchtower: releasing session %d's claims: %v\n", sessionID, err)
 		out["claims_warning"] = "the session is finished, but its claims were not released and stay until they go stale: " + err.Error()

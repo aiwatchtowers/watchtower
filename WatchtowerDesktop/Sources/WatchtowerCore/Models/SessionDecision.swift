@@ -67,6 +67,16 @@ package struct SessionDecision: FetchableRecord, Decodable, Identifiable, Equata
         )
     }
 
+    /// The owner's words on one line, for a row that shows one line: a quote of
+    /// several lines (a whole message from the Watchman chat) with each run of
+    /// line breaks as one space. For display only; `ownerQuote` is the text.
+    package var ownerQuoteLine: String {
+        ownerQuote.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, decision, why
         case workbenchID = "workbench_id"

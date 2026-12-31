@@ -71,7 +71,7 @@ func (j *job) guardCheck(ctx context.Context) {
 		return
 	}
 	dec, err := j.t.d.Decide(ctx, watchman.Item{
-		WorkbenchID: j.it.WorkbenchID, ItemID: j.it.ID, SessionID: j.it.SessionID, Category: watchman.CategoryPermission,
+		WorkbenchID: j.it.WorkbenchID, ItemID: j.it.ID, SessionID: j.it.SessionID, TargetID: j.it.TargetID, Category: watchman.CategoryPermission,
 		Options: permissionOptions, Situation: guardSituation(j.it.ParkReason, call), DecidedBefore: j.now(),
 	})
 	if err != nil {
@@ -122,7 +122,7 @@ func (j *job) guardFailed(ctx context.Context, call string, err error) {
 		j.release()
 		return
 	}
-	text := watchman.Clip(watchman.Redact(err.Error()), errorTextLimit)
+	text := watchman.Clip(watchman.Redact(reasonText(err)), errorTextLimit)
 	var f *providers.Failure
 	refused := ctx.Err() == nil && errors.As(err, &f) && providerRefused(f)
 	if refused || j.it.Attempts >= MaxAttempts {

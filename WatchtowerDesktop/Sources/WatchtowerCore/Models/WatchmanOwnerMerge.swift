@@ -17,16 +17,27 @@ package struct WatchmanOwnerMerge: Identifiable, Equatable, Sendable {
         package let title: String
         package let hasCI: Bool
         package let notLandedAt: Date?
+        /// The pending "Settle anyway" waits: git could not read the umbrella
+        /// task's repository. Go tries again.
+        package let settleHeld: Bool
 
         enum CodingKeys: String, CodingKey {
             case pr, base, branch, title
             case prURL = "pr_url"
             case hasCI = "has_ci"
             case notLandedAt = "not_landed_at"
+            case settleHeld = "settle_held"
         }
 
         package init(
-            pr: Int, prURL: String?, base: String, branch: String, title: String, hasCI: Bool, notLandedAt: Date?
+            pr: Int,
+            prURL: String?,
+            base: String,
+            branch: String,
+            title: String,
+            hasCI: Bool,
+            notLandedAt: Date?,
+            settleHeld: Bool = false
         ) {
             self.pr = pr
             self.prURL = prURL
@@ -35,6 +46,7 @@ package struct WatchmanOwnerMerge: Identifiable, Equatable, Sendable {
             self.title = title
             self.hasCI = hasCI
             self.notLandedAt = notLandedAt
+            self.settleHeld = settleHeld
         }
 
         package init(from decoder: Decoder) throws {
@@ -48,6 +60,7 @@ package struct WatchmanOwnerMerge: Identifiable, Equatable, Sendable {
             // Any stamp Go wrote means "not landed"; one that does not parse still does.
             notLandedAt = try box.decodeIfPresent(String.self, forKey: .notLandedAt)
                 .flatMap { $0.isEmpty ? nil : AutomationDates.parse($0) ?? .distantPast }
+            settleHeld = try box.decodeIfPresent(Bool.self, forKey: .settleHeld) ?? false
         }
 
         /// The stored JSON, or nil when it does not decode.

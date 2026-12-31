@@ -91,6 +91,9 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
     package let sessions: [Session]
     /// The project's stored `auto_merge`; nil when it has none of its own.
     package let autoMerge: String?
+    /// The goal's own merge rule, and the narrowest of it and those of the goals above.
+    package let mergeCap: WatchmanMergeCap
+    package let treeMergeCap: WatchmanMergeCap
 
     package struct Session: Identifiable, Equatable, Sendable {
         package let id: Int64
@@ -114,7 +117,9 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
         reachedAt: Date? = nil,
         judgeFailures: Int = 0,
         sessions: [Session] = [],
-        autoMerge: String? = nil
+        autoMerge: String? = nil,
+        mergeCap: WatchmanMergeCap = .project,
+        treeMergeCap: WatchmanMergeCap? = nil
     ) {
         self.session = session
         self.workbenchID = workbenchID
@@ -126,7 +131,12 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
         self.judgeFailures = judgeFailures
         self.sessions = sessions
         self.autoMerge = autoMerge
+        self.mergeCap = mergeCap
+        self.treeMergeCap = treeMergeCap ?? mergeCap
     }
+
+    /// The merging row and its menu.
+    package var merge: WatchmanGoalMerge { WatchmanGoalMerge(autoMerge: autoMerge, cap: mergeCap, treeCap: treeMergeCap) }
 
     package var met: Int { criteria.count { $0.verdict == .met } }
 
@@ -140,11 +150,41 @@ package struct WatchmanDecisions: Equatable, Sendable {
     package let total: Int
     /// Those the owner can still judge and did not.
     package let new: Int
+    /// Those the owner said in the Watchman chat, newest first; in `total`, never new.
+    package let owner: [SessionDecision]
 
-    package init(items: [WatchmanItem] = [], total: Int = 0, new: Int = 0) {
+    package init(items: [WatchmanItem] = [], total: Int = 0, new: Int = 0, owner: [SessionDecision] = []) {
         self.items = items
         self.total = total
         self.new = new
+        self.owner = owner
+    }
+
+    package enum Row: Identifiable, Equatable, Sendable {
+        case watchman(WatchmanItem), owner(SessionDecision)
+
+        /// The two tables count their ids apart.
+        package var id: String {
+            switch self {
+            case let .watchman(item): "watchman \(item.id)"
+            case let .owner(decision): "owner \(decision.id)"
+            }
+        }
+
+        package var date: Date? {
+            switch self {
+            case let .watchman(item): item.decidedAt ?? item.createdAt
+            case let .owner(decision): TimeFormatting.parseISO(decision.createdAt)
+            }
+        }
+    }
+
+    /// Watchman's and the owner's in one list, newest first.
+    package var rows: [Row] {
+        let all = items.map(Row.watchman) + owner.map(Row.owner)
+        return all.enumerated()
+            .sorted { ($0.element.date ?? .distantPast, $1.offset) > ($1.element.date ?? .distantPast, $0.offset) }
+            .map(\.element)
     }
 }
 

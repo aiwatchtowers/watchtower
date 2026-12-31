@@ -12,6 +12,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/workbenchfolders"
 )
 
 // Access classifies what a tool does: a read never needs approval, a write
@@ -179,11 +181,43 @@ type Binding struct {
 	// Watchman goal chat sets it from its turn's origin and grants (spec
 	// 2026-12-13-watchman-chat-session-control §4); reads never pass it.
 	TurnGate func(tool string, args json.RawMessage) error
+	// AdmitTx, when set, is asked inside the write transaction that records a
+	// proposal, after its row (id) is inserted: an error leaves no row and
+	// refuses the call. A limit counted from the rows belongs here: TurnGate
+	// reads before the insert, so two calls at once may both pass it. It must
+	// read through tx only and call nothing slow. A Watchman check-in turn
+	// sets it (orchestrator.CheckinAdmit). Not persisted.
+	AdmitTx func(tx *sql.Tx, id int64, tool string, args json.RawMessage) error
+	// TurnRunning, when set, checks at the call that this binding's turn is
+	// the chat's own turn and still runs. A read that changes what the chat
+	// has read (read_goal_channel's cursor) changes it only when this is set
+	// and answers nil; the Watchman goal chat sets it. An Unattended write
+	// needs it too, at the proposal, right before it runs, and in the tool's
+	// body after a slow step (UnattendedTurnRuns). Not persisted.
+	TurnRunning func() error
 	// AskOnly files every write this binding admits as a pending card the
-	// owner approves, whatever trust row or grant exists. Set only for a
-	// Watchman check-in turn (orchestrator.Access.AsksOnly, #3048 D4); not
-	// persisted — the owner's later Apply does not need it.
+	// owner approves, whatever trust row or grant exists. Not persisted — the
+	// owner's later Apply does not need it.
 	AskOnly bool
+	// CardOnly, when set, is AskOnly for the tools it answers true for: a
+	// Watchman check-in turn's goal and instruction writes
+	// (orchestrator.CheckinCardOnly). Not persisted, like AskOnly.
+	CardOnly func(tool string) bool
+	// ReadGate, when set, is asked before a read tool runs: an error refuses
+	// the call, and ListFor leaves the tool out. A Watchman check-in turn sets
+	// it (orchestrator.CheckinReadGate). Not persisted: an applied row is a
+	// write.
+	ReadGate func(tool string) error
+	// Unattended is true for a Watchman check-in turn: nobody is at the chat,
+	// so what a write says of its actor is Watchman, not the owner, and its
+	// session tools act on armed sessions only. Not persisted, like AskOnly:
+	// a card the owner approves is applied as the owner's, so a rule keyed on
+	// it must refuse the proposal, not only the run.
+	Unattended bool
+	// StartTurn is true for the check-in that starts a goal: it moves a clean
+	// group of tasks under the goal with no card (update_target, mayAdoptNow).
+	// Not persisted, like Unattended.
+	StartTurn bool
 	// BeforeEffect, set only by the automations executor for a run's call,
 	// runs in Apply right before an External tool's Execute, after the row
 	// is claimed executing: the run's begun record ships and the writer
@@ -347,7 +381,7 @@ type Tool struct {
 	// same parameters, worded for a chat (chatSchemaOf). Calls are still
 	// validated against InputSchema.
 	chatSchema *jsonschema.Schema
-	// needsWorkbench marks a workbench tool (WorkbenchTools): it works only
+	// needsWorkbench marks a workbench tool (WorkbenchTools, NeedsWorkbench): it works only
 	// in a workbench, so a binding with none is offered it only when it takes
 	// workbench_id (ListFor).
 	needsWorkbench bool
@@ -659,20 +693,29 @@ func (r *Registry) List(surface string) []*Tool {
 // ListFor is the tools a binding is offered: List(b.Surface), less the
 // workbench tools that cannot name a workbench by argument when the binding
 // has none — a chat with no workbench is never offered a tool that could only
-// answer "works only in a workbench session". MCP tools/list and the
-// runtime-B loop list through it. A binding whose workbench cannot be read
-// lists as one with none — the same tools a bound chat sees, since every
-// workbench tool on a chat takes workbench_id — and each call then fails on
-// that read (live). That read's error is returned beside the list, which is
-// still the one to serve, for the caller to log.
+// answer "works only in a workbench session". A narrow surface with no
+// workbench is offered no workbench tool at all (outsideEveryWorkbench). MCP
+// tools/list and the runtime-B loop list through it. A binding whose
+// workbench cannot be read keeps the workbench tools that take workbench_id —
+// a transient read must not take them off a narrow surface for the whole
+// session — and loses the ones that cannot name a workbench (session_work,
+// session_file, session_replies); each call then fails on that read (live). A
+// read the binding's ReadGate refuses is left out. The workbench read's error
+// is returned beside the list, which is still the one to serve, for the caller
+// to log.
 func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 	b, err := b.live()
 	if err != nil {
 		b.WorkbenchID = 0
 	}
 	out := r.List(b.Surface)
+	if b.ReadGate != nil {
+		out = slices.DeleteFunc(out, func(t *Tool) bool { return t.Access == AccessRead && b.ReadGate(t.Name) != nil })
+	}
 	if b.Surface != WorkbenchSurface && b.WorkbenchID == 0 {
-		out = slices.DeleteFunc(out, func(t *Tool) bool { return t.needsWorkbench && !t.AcceptsWorkbenchArg })
+		out = slices.DeleteFunc(out, func(t *Tool) bool {
+			return (t.needsWorkbench && !t.AcceptsWorkbenchArg) || (err == nil && outsideEveryWorkbench(t, b))
+		})
 	}
 	if !KnownChatSurface(b.Surface) {
 		return out, err
@@ -893,7 +936,7 @@ func (r *Registry) propose(ctx context.Context, name string, args json.RawMessag
 	if err != nil {
 		return Receipt{}, err
 	}
-	id, err := r.insertProposal(newProposalRow(t, args, trust, b))
+	id, err := r.insertProposal(newProposalRow(t, args, trust, b), b)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -922,8 +965,9 @@ func (r *Registry) propose(ctx context.Context, name string, args json.RawMessag
 // open proposal for the button and one whose task already exists (AGENT-05);
 // a Reply to an Inbox item goes through db.InsertInboxReplyProposal, which
 // refuses a second open reply to the same item. Typed refusals come back
-// wrapped.
-func (r *Registry) insertProposal(row db.AgentAction) (int64, error) {
+// wrapped. Any other row passes b.AdmitTx in the insert's own transaction; the
+// two Inbox kinds never carry one (a check-in's context is its goal chat).
+func (r *Registry) insertProposal(row db.AgentAction, b Binding) (int64, error) {
 	var (
 		id  int64
 		err error
@@ -934,12 +978,46 @@ func (r *Registry) insertProposal(row db.AgentAction) (int64, error) {
 	case row.ContextType == db.InboxItemContextType && IsInboxReplyTool(row.Tool):
 		id, err = r.db.InsertInboxReplyProposal(row, inboxReplyTools)
 	default:
-		return r.wdb().InsertAgentAction(row)
+		return r.insertAdmitted(row, b)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", row.Tool, err)
 	}
 	return id, nil
+}
+
+// insertAdmitted inserts row under b.AdmitTx, whose refusal leaves no row and
+// comes back in its own words.
+func (r *Registry) insertAdmitted(row db.AgentAction, b Binding) (int64, error) {
+	if b.AdmitTx == nil {
+		return r.wdb().InsertAgentAction(row)
+	}
+	var refused error
+	id, err := r.wdb().InsertAgentAction(row, func(tx *sql.Tx, id int64) error {
+		refused = b.AdmitTx(tx, id, row.Tool, json.RawMessage(row.ArgsJSON))
+		return refused
+	})
+	if refused != nil {
+		return 0, &ValidationError{Msg: refused.Error()}
+	}
+	return id, err
+}
+
+// UnattendedTurnRuns refuses an Unattended write whose turn no longer runs, or
+// whose turn cannot be read: the MCP child of a cancelled check-in may outlive
+// it. Another binding passes. A tool with a slow step asks it again before its
+// effect; never inside a transaction (TurnRunning may read the database).
+func (b Binding) UnattendedTurnRuns() error {
+	if !b.Unattended {
+		return nil
+	}
+	if b.TurnRunning == nil {
+		return &ValidationError{Msg: "this check-in has ended: its turn cannot be read"}
+	}
+	if err := b.TurnRunning(); err != nil {
+		return &ValidationError{Msg: "this check-in has ended: " + err.Error()}
+	}
+	return nil
 }
 
 // Approve moves a pending row to approved, first merging the owner's edit
@@ -1115,6 +1193,9 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	if err != nil {
 		return nil, b, err
 	}
+	if err := b.UnattendedTurnRuns(); err != nil {
+		return nil, b, err
+	}
 	if b.TurnGate != nil {
 		if err := b.TurnGate(t.Name, args); err != nil {
 			return nil, b, &ValidationError{Msg: err.Error()}
@@ -1250,7 +1331,8 @@ func directApplyGate(t *Tool, b Binding) error {
 // External — the read side decides too (AGENT-03). DirectApply is execute for
 // this call only; the stored trust row is not consulted or changed. An
 // AlwaysAsk tool is ask on the same grounds as External, and so is every
-// call of an AskOnly binding (a Watchman check-in). Otherwise the row
+// call of an AskOnly binding and every call the binding's CardOnly names (a
+// Watchman check-in's goal and instruction writes). Otherwise the row
 // for the binding's own surface decides: an execute set for another surface
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.
@@ -1262,7 +1344,7 @@ func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessa
 			return TrustAsk, false, nil //nolint:nilerr // an error is an answer here: the owner's Approve
 		}
 	}
-	if b.AskOnly {
+	if b.AskOnly || (b.CardOnly != nil && b.CardOnly(t.Name)) {
 		return TrustAsk, false, nil
 	}
 	if b.Surface == AutomationSurface {
@@ -1537,6 +1619,7 @@ func (r *Registry) applyTrusted(ctx context.Context, id int64, live Binding) (Re
 // Mac is hidden from the call unless b.LocalModel: a RawRefuse tool is refused,
 // a RawFilter one leaves the text out (rawtext.go). A narrow surface reads only
 // through the tools its row names; the other surfaces check at the listing.
+// A read the binding's ReadGate refuses is a ValidationError.
 func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessage, b Binding) (any, error) {
 	t, ok := r.Get(name)
 	if !ok {
@@ -1547,6 +1630,11 @@ func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessa
 	}
 	if !SurfaceAllows(b.Surface, t.Name) {
 		return nil, &ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", t.Name, b.Surface)}
+	}
+	if b.ReadGate != nil {
+		if err := b.ReadGate(t.Name); err != nil {
+			return nil, &ValidationError{Msg: err.Error()}
+		}
 	}
 	b, err := b.live()
 	if err != nil {
@@ -1679,22 +1767,24 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	call.Binding.TerminalSessionID = live.TerminalSessionID
 	call.Binding.BeforeEffect = live.BeforeEffect
 	call.Binding.Fence = live.Fence
+	call.Binding.Unattended, call.Binding.StartTurn = live.Unattended, live.StartTurn
+	call.Binding.TurnRunning = live.TurnRunning
 	// Re-scope against the stored binding: a retried or late-applied workbench
 	// row — an automation run's included, its workbench resolved from the run —
 	// must still belong to a live workbench and touch only its rows.
 	if call.Binding, err = r.automationWorkbench(call.Binding); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	// A chat's workbench tool row names its workbench in its pinned args:
 	// a workbench deleted since the propose fails here, before Execute.
 	if call.Args, call.Binding, err = workbenchArgOf(ctx, r.db, t, call.Args, call.Binding); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	if err := r.WorkbenchAlive(ctx, call.Binding); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	if err := t.scope(ctx, r.db, call.Args, call.Binding); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	if t.External && call.Binding.BeforeEffect != nil {
 		if err := call.Binding.BeforeEffect(ctx, id); err != nil {
@@ -1721,7 +1811,13 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	if !t.External {
 		fence = nil
 	}
+	// Last, since the wait for the apply lock and the scope may outlive a
+	// check-in's turn. A tool with a slow step of its own asks again.
+	if err := call.Binding.UnattendedTurnRuns(); err != nil {
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
+	}
 	result, execErr := t.Execute(ctx, r.db, call)
+	execErr = refusalOf(live, execErr)
 	if execErr != nil {
 		var re ResultError
 		if errors.As(execErr, &re) {
@@ -1736,6 +1832,21 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 		resultJSON = []byte("{}")
 	}
 	return r.finishTransition(id, from, "applied", string(resultJSON), "", fence)
+}
+
+// refusalOf makes the refusal (a ValidationError, or a session's, folder's or
+// agent's workbenchfolders.Refusal) of a check-in's write permanent: it is the
+// check-in's answer, not a card, and the checks that only a check-in passes
+// read Binding.Unattended, which a Retry of the stored row does not have, so a
+// Retry would do what the check-in was refused. A tool returns a refusal typed
+// for this; any other failure keeps its row for the owner.
+func refusalOf(b Binding, err error) error {
+	var verr *ValidationError
+	var refusal *workbenchfolders.Refusal
+	if b.Unattended && (errors.As(err, &verr) || errors.As(err, &refusal)) {
+		return Permanent(err)
+	}
+	return err
 }
 
 // ResultError is an Execute error that carries a result too: a typed

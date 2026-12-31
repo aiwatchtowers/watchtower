@@ -102,6 +102,27 @@ func TestWriteFeed_WritesAndIsIdempotent(t *testing.T) {
 	}
 }
 
+// Watchman manager D16: a helper session bound to its parent's target is in
+// the goal's lines; before that its command is in none.
+func TestWriteFeed_ChildOfArmedIsCovered(t *testing.T) {
+	d, goal, _, session := feedBoard(t)
+	child := newSession(t, d, int64(count(t, d, `SELECT project_id FROM terminal_sessions WHERE id = ?`, session)), "claude", 0)
+	exec(t, d, `UPDATE terminal_sessions SET target_id = NULL, parent_session_id = ? WHERE id = ?`, session, child)
+	exec(t, d, `INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, ?, 'cli') ON CONFLICT DO NOTHING`, goal, at8601(testNow))
+	guard := allowedCommand(t, d, child, goal, testNow.Add(time.Minute))
+	exec(t, d, `UPDATE watchman_items SET target_id = NULL WHERE session_id = ?`, child)
+	_, err := WriteFeed(context.Background(), d, feedAt)
+	require.NoError(t, err)
+	require.Empty(t, goalNotes(t, d, goal))
+
+	n, err := d.BindArmedChildren(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	_, err = WriteFeed(context.Background(), d, feedAt)
+	require.NoError(t, err)
+	assert.Equal(t, []note{{guard, "**Commands** · 1 allowed once"}}, goalNotes(t, d, goal))
+}
+
 func TestWriteFeed_NothingNewWritesNothing(t *testing.T) {
 	d, _, _, _ := feedBoard(t)
 	inTx, writes := between(d, nil)

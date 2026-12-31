@@ -41,12 +41,26 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         /// The criteria it serves, by id, in the goal's order: those whose judge cited its PR, branch or commits.
         package let serves: [Int64]
         package let changes: Changes
+        /// A line to its agent that waits or did not go in; nil: none.
+        package let line: Line?
+        /// When the tool call in `now` started; nil: no open call.
+        package let nowSince: Date?
+        /// Parked by the stall watch: the only thing that says "stalled".
+        package let stalled: Bool
+        /// Its open call already has a card for the owner.
+        package let longCall: Bool
+        /// Since when a stalled task's agent stands; nil: not stalled, or an older CLI.
+        package let stalledSince: Date?
+        /// When a stalled task's session replaced a stalled one; nil: never, or that start failed.
+        package let restartedAt: Date?
 
         package var id: Int64 { targetID }
 
         private enum CodingKeys: String, CodingKey {
             case targetID = "target_id", title, stage, blocked, block, snoozedUntil = "snoozed_until", now
-            case sinceChange = "since_change_ns", sessionID = "session_id", rounds, serves, changes
+            case sinceChange = "since_change_ns", sessionID = "session_id", rounds, serves, changes, line
+            case nowSince = "now_since", stalled, longCall = "long_call"
+            case stalledSince = "stalled_since", restartedAt = "restarted_at"
         }
 
         package init(from decoder: Decoder) throws {
@@ -63,6 +77,12 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
             rounds = try box.decodeIfPresent([Round].self, forKey: .rounds) ?? []
             serves = try box.decodeIfPresent([Int64].self, forKey: .serves) ?? []
             changes = try box.decodeIfPresent(Changes.self, forKey: .changes) ?? Changes()
+            line = try box.decodeIfPresent(Line.self, forKey: .line)
+            nowSince = try box.decodeIfPresent(String.self, forKey: .nowSince).flatMap(AutomationDates.parse)
+            stalled = try box.decodeIfPresent(Bool.self, forKey: .stalled) ?? false
+            longCall = try box.decodeIfPresent(Bool.self, forKey: .longCall) ?? false
+            stalledSince = try box.decodeIfPresent(String.self, forKey: .stalledSince).flatMap(AutomationDates.parse)
+            restartedAt = try box.decodeIfPresent(String.self, forKey: .restartedAt).flatMap(AutomationDates.parse)
         }
 
         /// The goal's own target as a row: it is held, and has no tasks.
@@ -79,6 +99,36 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
             rounds = []
             serves = []
             changes = Changes()
+            line = nil
+            nowSince = nil
+            stalled = false
+            longCall = false
+            stalledSince = nil
+            restartedAt = nil
+        }
+    }
+
+    /// A line Watchman sent to an agent that did not arrive (Go's `watchmangoal.LineState`).
+    package struct Line: Equatable, Sendable, Decodable {
+        package let messageID: Int64
+        package let sessionID: Int64
+        /// queued, delivering or failed.
+        package let state: String
+        /// Why it failed, or what holds it now ("agent_busy"); "" = not known.
+        package let reason: String
+        package let queuedAt: Date?
+
+        private enum CodingKeys: String, CodingKey {
+            case messageID = "message_id", sessionID = "session_id", state, reason, queuedAt = "queued_at"
+        }
+
+        package init(from decoder: Decoder) throws {
+            let box = try decoder.container(keyedBy: CodingKeys.self)
+            messageID = try box.decode(Int64.self, forKey: .messageID)
+            sessionID = try box.decode(Int64.self, forKey: .sessionID)
+            state = try box.decode(String.self, forKey: .state)
+            reason = try box.decodeIfPresent(String.self, forKey: .reason) ?? ""
+            queuedAt = try box.decodeIfPresent(String.self, forKey: .queuedAt).flatMap(AutomationDates.parse)
         }
     }
 
@@ -153,6 +203,50 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         }
     }
 
+    /// One criterion's tasks (Go's `watchmangoal.CriterionProgress`).
+    package struct Criterion: Identifiable, Equatable, Sendable, Decodable {
+        package let id: Int64
+        /// 0: Watchman named none.
+        package let tasks: Int
+        package let merged: Int
+        /// Its tasks that are not merged, in the board's order.
+        package let waitsFor: [Int64]
+        /// Nothing could settle its text: it needs a new one.
+        package let uncheckable: Bool
+        /// All its tasks are merged and the judge read it after the last merge. False with all merged: checked now.
+        package let judgedAfterMerge: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case id, tasks, merged, waitsFor = "waits_for", uncheckable, judgedAfterMerge = "judged_after_merge"
+        }
+
+        package init(
+            id: Int64,
+            tasks: Int = 0,
+            merged: Int = 0,
+            waitsFor: [Int64] = [],
+            uncheckable: Bool = false,
+            judgedAfterMerge: Bool = false
+        ) {
+            self.id = id
+            self.tasks = tasks
+            self.merged = merged
+            self.waitsFor = waitsFor
+            self.uncheckable = uncheckable
+            self.judgedAfterMerge = judgedAfterMerge
+        }
+
+        package init(from decoder: Decoder) throws {
+            let box = try decoder.container(keyedBy: CodingKeys.self)
+            id = try box.decode(Int64.self, forKey: .id)
+            tasks = try box.decodeIfPresent(Int.self, forKey: .tasks) ?? 0
+            merged = try box.decodeIfPresent(Int.self, forKey: .merged) ?? 0
+            waitsFor = try box.decodeIfPresent([Int64].self, forKey: .waitsFor) ?? []
+            uncheckable = try box.decodeIfPresent(Bool.self, forKey: .uncheckable) ?? false
+            judgedAfterMerge = try box.decodeIfPresent(Bool.self, forKey: .judgedAfterMerge) ?? false
+        }
+    }
+
     package let targetID: Int64
     package let met: Int
     package let total: Int
@@ -171,10 +265,32 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
     package let rootNow: String
     /// What holds the goal's target itself, when it is blocked and has no tasks.
     package let block: WatchmanBlock?
+    /// One per criterion, in the goal's order.
+    package let criteria: [Criterion]
+    /// Every task is merged, and only a criterion that needs a new text holds the goal.
+    package let heldByRewrite: Bool
+    /// The groups of tasks its sessions work on under another target, the most open first; in no count above.
+    package let elsewhere: [Elsewhere]
+    /// A line to the agent on the goal's target itself that waits or did not go in; nil: none.
+    package let rootLine: Line?
+
+    /// Go's `watchmangoal.ElsewhereTarget`.
+    package struct Elsewhere: Identifiable, Equatable, Sendable, Decodable {
+        package let targetID: Int64
+        package let title: String
+        package let openLeaves: Int
+        /// Watchman may move it under the goal without a card.
+        package let clean: Bool
+
+        package var id: Int64 { targetID }
+
+        private enum CodingKeys: String, CodingKey { case targetID = "target_id", title, openLeaves = "open_leaves", clean }
+    }
 
     private enum CodingKeys: String, CodingKey {
         case targetID = "target_id", met, total, merged, tasks, running, roundsToday = "rounds_today"
         case decisions, corrections, block, items, timeline, rootSessionID = "root_session_id", rootNow = "root_now"
+        case criteria, heldByRewrite = "held_by_rewrite", elsewhere, rootLine = "root_line"
     }
 
     package init(from decoder: Decoder) throws {
@@ -194,7 +310,11 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         // Absent from an older CLI's reply.
         rootSessionID = try box.decodeIfPresent(Int64.self, forKey: .rootSessionID) ?? 0
         rootNow = try box.decodeIfPresent(String.self, forKey: .rootNow) ?? ""
+        elsewhere = try box.decodeIfPresent([Elsewhere].self, forKey: .elsewhere) ?? []
         block = WatchmanBlock.read(box, .block)
+        criteria = try box.decodeIfPresent([Criterion].self, forKey: .criteria) ?? []
+        heldByRewrite = try box.decodeIfPresent(Bool.self, forKey: .heldByRewrite) ?? false
+        rootLine = try box.decodeIfPresent(Line.self, forKey: .rootLine)
     }
 }
 

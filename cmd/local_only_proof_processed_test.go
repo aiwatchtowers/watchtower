@@ -135,7 +135,7 @@ var processedElsewhere = map[string]string{
 	"watchman.judge":           "a session's question, or a goal with its commits and reviews",
 	"watchman.label":           "the owner's decisions in sessions",
 	"watchman.profile":         "the owner's decisions in sessions",
-	"watchman.draft":           "a target, or a session's title and first prompt",
+	"watchman.draft":           "a target, or a session's title, prompts, targets and last report",
 	"watchman.relevance":       "a target and a git log",
 }
 

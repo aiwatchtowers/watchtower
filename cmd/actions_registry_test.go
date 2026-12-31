@@ -1,8 +1,15 @@
 package cmd
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -529,6 +536,36 @@ func TestBuildToolRegistry_TuningToolsOnWorkbench(t *testing.T) {
 		assert.False(t, main[name], "%s leaked onto main", name)
 	}
 	assert.Empty(t, tools.UndecidedReadTools(reg.All()))
+}
+
+// The shipped create_targets holds the tasks of handed-over work on those
+// their plan names (spec 2026-12-29-watchman-manager §4.4).
+func TestBuildToolRegistry_CreateTargetsHoldsWatchmansTasksOnTheirPlan(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	database.SetMaxOpenConns(1)
+	defer database.Close()
+	folder := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(folder, "plans"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(folder, "plans/p.md"),
+		[]byte("### Task 1: A\n\n**Depends on:** none\n\n### Task 2: B\n\n**Depends on:** Task 1\n"), 0o600))
+	wb, err := database.CreateWorkbench("acme", folder)
+	require.NoError(t, err)
+	goal := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "The feature")
+	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: goal, ArmedAt: time.Now(), ArmedBy: "cli"}))
+
+	create, ok := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database).Get("create_targets")
+	require.True(t, ok)
+	_, err = create.Execute(context.Background(), database, tools.Call{
+		Binding: tools.Binding{Surface: tools.WorkbenchSurface, WorkbenchID: wb},
+		Args: json.RawMessage(fmt.Sprintf(`{"items":[
+			{"text":"A","intent":"Plan plans/p.md — Task 1","parent_id":%d},
+			{"text":"B","intent":"Plan plans/p.md — Task 2","parent_id":%d}],"reason":"r"}`, goal, goal))})
+	require.NoError(t, err)
+
+	var held, on string
+	require.NoError(t, database.QueryRow(`SELECT t.text, a.text FROM targets t JOIN targets a ON a.id = t.blocked_on WHERE t.blocked_by_plan = 1`).Scan(&held, &on))
+	assert.Equal(t, []string{"B", "A"}, []string{held, on})
 }
 
 // Every workbench write tool a chat is offered is named in that surface's

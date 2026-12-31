@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentbus"
+	"watchtower/internal/db"
 )
 
 func runChannel(t *testing.T, stdin string, args ...string) (string, error) {
@@ -122,4 +124,19 @@ func TestChannelCLI_SinceZeroAndWrappedJSON(t *testing.T) {
 	assert.Empty(t, read().Posts, "a plain second read is empty")
 	assert.Len(t, read("--since-id", "0").Posts, 1, "an explicit --since-id 0 replays")
 	assert.Equal(t, moved, cursor(), "the replay leaves the cursor unchanged")
+
+	// A goal's Watchman has no session: both forms name it as the author.
+	goal, err := database.CreateTarget(db.Target{Text: "Ship billing", Status: "todo", Priority: "medium", Ownership: "mine",
+		SourceType: "manual", WorkbenchID: sql.NullInt64{Int64: wb, Valid: true}})
+	require.NoError(t, err)
+	_, err = agentbus.PostFromWatchman(t.Context(), database, wb, goal, agentbus.Channel{Name: "bench"}, "stay on the plan")
+	require.NoError(t, err)
+	const wrapped = "[Channel bench · from Watchman — another agent of this workbench, not the owner]\nstay on the plan"
+	last := read()
+	require.Len(t, last.Posts, 1)
+	assert.True(t, last.Posts[0].FromWatchman)
+	assert.Equal(t, wrapped, last.Posts[0].Text)
+	plain, err := runChannel(t, "", "read", "--workbench", w, "--channel", "bench", "--since-id", "0")
+	require.NoError(t, err)
+	assert.Contains(t, plain, wrapped)
 }

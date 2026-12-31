@@ -160,6 +160,9 @@ type chatTimer struct {
 	// without a control op (the last chat phone removed): past a kind's
 	// failure backoff, as OpAllow does.
 	grantMoved func(kinds ...hubslices.Kind)
+	// drain (nil = none) starts the waiting Watchman messages
+	// (handlers.DrainTakenTurns): at the hub's start and on every tick.
+	drain func(context.Context)
 
 	primed                bool
 	lastChat, lastCap     string
@@ -221,13 +224,19 @@ func (c *chatTimer) tuneLocks(now time.Time) string {
 func (c *chatTimer) run(ctx context.Context) {
 	t := time.NewTicker(chatTickEvery)
 	defer t.Stop()
-	c.check()
+	tick := func() {
+		c.check()
+		if c.drain != nil {
+			c.drain(ctx)
+		}
+	}
+	tick()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			c.check()
+			tick()
 		}
 	}
 }

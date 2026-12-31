@@ -9,6 +9,8 @@ enum WatchmanSettingsText {
     static let progressReport = "Progress report"
     static let progressReportCaption =
         "While a goal is handed over, Watchman checks the plan and writes a short report in the goal chat."
+    static let sessionsAtOnce = "Sessions at once"
+    static let sessionsAtOnceCaption = "How many sessions of one goal may run when Watchman starts another."
     static let goal = "Goal"
     static let goalPlaceholder = "e.g. Never touch billing…"
     static let limits = "Limits, all projects"
@@ -27,7 +29,7 @@ enum WatchmanSettingsText {
         switch value {
         case .off: "Off"
         case .every1h: "Every hour"
-        default: "Every \(value.rawValue.dropLast()) h"
+        default: "Every \(value.pill)"
         }
     }
 }
@@ -81,6 +83,23 @@ struct WatchmanCheckinPicker: View {
         .pickerStyle(.menu)
         .disabled(!isEnabled)
         WatchmanCaption(text: WatchmanSettingsText.progressReportCaption)
+    }
+}
+
+/// How many sessions of one goal may run at once, the same menu picker.
+struct WatchmanSessionsPicker: View {
+    let selection: WatchmanParallelSessions
+    let isEnabled: Bool
+    let select: (WatchmanParallelSessions) -> Void
+
+    var body: some View {
+        WatchmanSectionLabel(text: WatchmanSettingsText.sessionsAtOnce)
+        Picker(WatchmanSettingsText.sessionsAtOnce, selection: Binding(get: { selection }, set: select)) {
+            ForEach(WatchmanParallelSessions.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.menu)
+        .disabled(!isEnabled)
+        WatchmanCaption(text: WatchmanSettingsText.sessionsAtOnceCaption)
     }
 }
 

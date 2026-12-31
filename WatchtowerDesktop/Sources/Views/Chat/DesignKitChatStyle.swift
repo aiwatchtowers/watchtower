@@ -184,8 +184,8 @@ struct DesignKitChatStyle: ChatUIStyle {
     /// label before the action's headline, which then reads in the primary tone.
     func approvalHeader(_ header: ChatApprovalHeader) -> AnyView {
         AnyView(HStack(spacing: Spacing.compact) {
-            Image(systemName: header.external ? "arrow.up.right.square" : "checklist")
-                .foregroundStyle(Color.accentColor)
+            Image(systemName: header.icon ?? (header.external ? "arrow.up.right.square" : "checklist"))
+                .foregroundStyle(header.icon == nil ? Color.accentColor : approvalRowTone(header.kind))
             if let label = header.label {
                 Text("\(label) ·").font(.caption).foregroundStyle(.secondary).fixedSize()
             }

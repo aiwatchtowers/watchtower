@@ -5,23 +5,29 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentfiles"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/hostkind"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/policy/policytest"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -176,6 +182,138 @@ func TestPhoneWatchmanDeps_DraftIsTheOwners(t *testing.T) {
 	assert.Equal(t, "watchman.draft", gen.source)
 	_, _, err = deps.Draft(context.Background(), 0, 9999)
 	require.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+// The phone's draft reads the session's transcript through the hooks the
+// daemon sets.
+func TestPhoneWatchmanDeps_DraftReadsTheTranscript(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	home := draftFeedHome(t)
+	d := db.OpenTestDB(t)
+	sid := phoneTitleSession(t, d, "claude", "auto")
+	dir := filepath.Join(home, "projects", agentfiles.Slug("/tmp/acme"))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, terminalTestSessionUUID+".jsonl"),
+		[]byte(claudeLine("fix the login")+claudeLine("and add a test")), 0o600))
+	gen := &phoneTitleGen{reply: `{"goal":"Ship it","criteria":["Tests pass"]}`}
+	stubDaemonTerminalTitleGenerator(t, gen)
+	deps := phoneWatchmanDeps(&config.Config{ActiveWorkspace: "acme"}, d, log.New(io.Discard, "", 0))
+	_, _, err := deps.Draft(context.Background(), 0, sid)
+	require.NoError(t, err)
+	require.Len(t, gen.calls, 1)
+	assert.Contains(t, gen.calls[0], `"owner_prompts":"- fix the login\n- and add a test"`)
+}
+
+// A session that is not there is an error before the model call, whatever
+// the target.
+func TestPhoneWatchmanDeps_DraftUnknownSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d := db.OpenTestDB(t)
+	gen := &phoneTitleGen{reply: `{"goal":"Ship it","criteria":["Tests pass"]}`}
+	stubDaemonTerminalTitleGenerator(t, gen)
+	deps := phoneWatchmanDeps(&config.Config{ActiveWorkspace: "acme"}, d, log.New(io.Discard, "", 0))
+	_, _, err := deps.Draft(context.Background(), draftTestTarget(t, d), 999999)
+	require.ErrorContains(t, err, "session 999999")
+	assert.Empty(t, gen.calls)
+}
+
+func draftTestTarget(t *testing.T, d *db.DB) int64 {
+	t.Helper()
+	res, err := d.Exec(`INSERT INTO targets (text, period_start, period_end) VALUES ('Ship the export', '2026-11-01', '2026-11-30')`)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
+}
+
+// liveCtxGen fails like a provider whose context has already ended.
+type liveCtxGen struct{ phoneTitleGen }
+
+func (g *liveCtxGen) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, "", err
+	}
+	return g.phoneTitleGen.Generate(ctx, system, user, session)
+}
+
+// Slow transcripts use up the collection budget, not the model's time: the
+// draft goes on with the target's text and the active conversation, which is
+// read first although it is the oldest in the ledger.
+func TestPhoneWatchmanDeps_DraftSlowTranscripts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	home := draftFeedHome(t)
+	d := db.OpenTestDB(t)
+	sid := phoneTitleSession(t, d, "claude", "auto")
+	target := draftTestTarget(t, d)
+	const third = "33333333-3333-4333-8333-333333333333"
+	dir := filepath.Join(home, "projects", agentfiles.Slug("/tmp/acme"))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	for conv, seen := range map[string]string{terminalTestSessionUUID: "2001-01-01T00:00:00Z", draftSecondConv: "2098-01-01T00:00:00Z", third: "2099-01-01T00:00:00Z"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, conv+".jsonl"), []byte(claudeLine("canary")), 0o600))
+		_, err := d.Exec(`INSERT INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at) VALUES (?, ?, ?)
+			ON CONFLICT DO UPDATE SET first_seen_at = excluded.first_seen_at`, sid, conv, seen)
+		require.NoError(t, err)
+	}
+	var read []string
+	old := draftFeedBuild
+	t.Cleanup(func() { draftFeedBuild = old })
+	draftFeedBuild = func(ctx context.Context, convs []sessionfeed.Conversation, _ *sessionfeed.Cursor, _ sessionfeed.AskLookup) (*sessionfeed.Feed, error) {
+		read = append(read, convs[0].AgentSessionID)
+		if convs[0].AgentSessionID == terminalTestSessionUUID {
+			return &sessionfeed.Feed{Entries: []sessionfeed.Entry{draftEntry("fix the login", 1)}}, nil
+		}
+		<-ctx.Done()
+		return nil, fmt.Errorf("export of /tmp/canary: signal: killed")
+	}
+	gen := &liveCtxGen{phoneTitleGen{reply: `{"goal":"Ship it","criteria":["Tests pass"]}`}}
+	stubDaemonTerminalTitleGenerator(t, gen)
+	deps := phoneWatchmanDeps(&config.Config{ActiveWorkspace: "acme"}, d, log.New(io.Discard, "", 0))
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, _, err := deps.Draft(context.Background(), target, sid)
+		require.NoError(t, err)
+		assert.Less(t, time.Since(start), watchmanDraftTimeout)
+	})
+	assert.Equal(t, []string{terminalTestSessionUUID, third}, read, "the active one, then the newest; none after the budget")
+	require.Len(t, gen.calls, 1)
+	assert.Contains(t, gen.calls[0], "Ship the export")
+	assert.Contains(t, gen.calls[0], `"owner_prompts":"- fix the login"`)
+	assert.Contains(t, logged.String(), "one conversation left out (timeout)")
+	assert.NotContains(t, logged.String(), "canary")
+}
+
+// A transcript read only in part still drafts from what was read, and the log
+// says a part was left out.
+func TestPhoneWatchmanDeps_DraftLogsAPartialRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	home := draftFeedHome(t)
+	d := db.OpenTestDB(t)
+	sid := phoneTitleSession(t, d, "claude", "auto")
+	dir := filepath.Join(home, "projects", agentfiles.Slug("/tmp/acme"))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, terminalTestSessionUUID+".jsonl"), []byte(claudeLine("canary")), 0o600))
+	old := draftFeedBuild
+	t.Cleanup(func() { draftFeedBuild = old })
+	draftFeedBuild = func(context.Context, []sessionfeed.Conversation, *sessionfeed.Cursor, sessionfeed.AskLookup) (*sessionfeed.Feed, error) {
+		return &sessionfeed.Feed{Entries: []sessionfeed.Entry{draftEntry("fix the login", 1)}, Partial: true}, nil
+	}
+	gen := &phoneTitleGen{reply: `{"goal":"Ship it","criteria":["Tests pass"]}`}
+	stubDaemonTerminalTitleGenerator(t, gen)
+	deps := phoneWatchmanDeps(&config.Config{ActiveWorkspace: "acme"}, d, log.New(io.Discard, "", 0))
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	_, _, err := deps.Draft(context.Background(), draftTestTarget(t, d), sid)
+	require.NoError(t, err)
+	require.Len(t, gen.calls, 1)
+	assert.Contains(t, gen.calls[0], `"owner_prompts":"- fix the login"`)
+	assert.Contains(t, logged.String(), "part of one conversation left out")
+	assert.NotContains(t, logged.String(), "canary")
 }
 
 // So does the draft of a session not started yet, from the text it is given.

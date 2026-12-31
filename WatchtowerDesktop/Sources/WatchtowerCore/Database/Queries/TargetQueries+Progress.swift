@@ -131,6 +131,9 @@ extension TargetQueries {
                 """,
             arguments: [newParentID, id]
         )
+        if oldParentID != newParentID {
+            try markWatchmanGoalsDue(db, overParents: [oldParentID.map(Int64.init), Int64(newParentID)])
+        }
         try applyStatusProgress(db, id: id, status: status)
         if let oldParentID, oldParentID != newParentID {
             try recomputeParentProgress(db, parentID: oldParentID)

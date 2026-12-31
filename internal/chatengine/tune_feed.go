@@ -17,6 +17,8 @@ import (
 
 	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
+	"watchtower/internal/orchestrator"
+	"watchtower/internal/wiretime"
 )
 
 // TuneProposal is one agent_actions row of a Tune chat: the phone's strip
@@ -31,11 +33,14 @@ type TuneProposal struct {
 	// removed"), which the phone's strip shows under a row the Inbox does
 	// not hold; omitted for any other row.
 	Line string `json:"line,omitempty"`
-	// Previous is what an applied goal chat watchman_goal_set or
-	// watchman_instruction_set replaced, as the Mac card's "Was:" row shows
-	// it (clipped to maxResultValueBytes, a cut one ending "…"); omitted for
+	// Previous is what an applied goal chat write (previousTools) replaced,
+	// as the Mac card's "Was:" row shows it (clipped to maxResultValueBytes, a cut one ending "…"); omitted for
 	// any other row and when nothing was replaced.
 	Previous string `json:"previous,omitempty"`
+	// StateText is what became of the line an applied watchman_agent_line
+	// queued (FeedAction.StateText); omitted for any other row and when the
+	// message row is gone.
+	StateText string `json:"state_text,omitempty"`
 }
 
 // TuneFeed is a Tune chat read in one snapshot: its newest PageSize messages
@@ -63,6 +68,21 @@ type TuneFeed struct {
 	// one does not hide Retry on the newest failed reply. Only a Watchman
 	// goal chat sets it; nil when none is shown.
 	Notes []int64
+	// Taken are a Watchman goal chat's messages the Mac holds for their turn
+	// or could not start, oldest first; read with the messages, so one that
+	// starts is in exactly one of the two. nil for any other chat.
+	Taken []TakenMessage
+}
+
+// TakenMessage is one message the Mac took from a phone and that is not in
+// the chat yet: CreatedAt is when it was sent, StartedBy the phone that sent
+// it, Error why it never will be ("" while it waits). Its text is never cut.
+type TakenMessage struct {
+	TurnID    string        `json:"turn_id"`
+	Text      string        `json:"text"`
+	CreatedAt wiretime.Time `json:"created_at"`
+	StartedBy string        `json:"started_by"`
+	Error     string        `json:"error"`
 }
 
 // ReadTuneFeed reads composed conversation conv (an Inbox Tune or a Watchman
@@ -113,10 +133,16 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 			if out.Notes, err = goalNotesTx(ctx, tx, conv, msgs); err != nil {
 				return err
 			}
+			if err = goalTurnMarksTx(ctx, tx, conv, msgs); err != nil {
+				return err
+			}
+			if out.Taken, err = takenMessagesTx(ctx, tx, conv); err != nil {
+				return err
+			}
 		}
 		out.Feed = Feed{Conversation: meta, Messages: msgs, HasMore: more,
 			Artifacts: []FeedArtifact{}, Actions: []FeedAction{}}
-		out.Proposals, err = tuneProposalsTx(ctx, tx, conv, maxProposals)
+		out.Proposals, err = tuneProposalsTx(ctx, tx, conv, maxProposals, now)
 		return err
 	})
 	return out, err
@@ -160,6 +186,61 @@ func goalNotesTx(ctx context.Context, tx *sql.Tx, conv int64, msgs []FeedMessage
 		}
 	}
 	return out, nil
+}
+
+// takenMessagesTx are goal chat conv's taken messages, never nil.
+func takenMessagesTx(ctx context.Context, tx *sql.Tx, conv int64) ([]TakenMessage, error) {
+	taken, err := db.TakenTurns(ctx, tx, conv)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TakenMessage, 0, len(taken))
+	for _, t := range taken {
+		out = append(out, TakenMessage{TurnID: t.TurnID, Text: t.Text, CreatedAt: wiretime.Time{Time: t.SentAt}, StartedBy: t.Device, Error: t.Error})
+	}
+	return out, nil
+}
+
+// goalTurnMarksTx sets ReadOnly and PickDropped on goal chat conv's owner
+// messages among msgs, from the newest turn that answered each (a Regenerate
+// is a turn of its own). A turn's age is judged as its MCP child judges it:
+// at the time the turn was composed, and one with no readable time only reads.
+func goalTurnMarksTx(ctx context.Context, tx *sql.Tx, conv int64, msgs []FeedMessage) error {
+	byID := map[int64]*FeedMessage{}
+	args := []any{conv}
+	for i := range msgs {
+		if msgs[i].Role == "user" {
+			byID[msgs[i].ID] = &msgs[i]
+			args = append(args, msgs[i].ID)
+		}
+	}
+	if len(byID) == 0 {
+		return nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(byID)), ",")
+	//nolint:gosec // G202: marks holds only placeholders; every value is bound.
+	rows, err := tx.QueryContext(ctx, `SELECT owner_message_id, origin, sent_at, created_at, pick_dropped FROM orchestrator_turns
+		WHERE conversation_id = ? AND owner_message_id IN (`+marks+`) ORDER BY rowid`, args...)
+	if err != nil {
+		return fmt.Errorf("goal chat turns: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var owner int64
+		var origin, sentAt, composed string
+		var dropped bool
+		if err := rows.Scan(&owner, &origin, &sentAt, &composed, &dropped); err != nil {
+			return fmt.Errorf("goal chat turns: %w", err)
+		}
+		m := byID[owner]
+		m.PickDropped = dropped
+		at, err := time.Parse(time.RFC3339, composed)
+		m.ReadOnly = origin == orchestrator.OriginPhone && (err != nil || orchestrator.TurnOrigin(origin, sentAt, at) == orchestrator.OriginStale)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("goal chat turns: %w", err)
+	}
+	return nil
 }
 
 // pickRouting is a Watchman goal chat's pick as the next turn runs it
@@ -411,7 +492,7 @@ func rememberOutcomesTx(ctx context.Context, tx *sql.Tx, msgs []FeedMessage) (ma
 
 // tuneProposalsTx is conv's newest limit agent_actions rows, oldest first,
 // each with the reply of the turn that proposed it.
-func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]TuneProposal, error) {
+func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int, now time.Time) ([]TuneProposal, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.tool, a.status, a.surface, a.result_json,
 		       COALESCE((SELECT MIN(m.id) FROM chat_messages m
 		                 WHERE a.turn_id <> '' AND m.conversation_id = a.conversation_id AND m.turn_id = a.turn_id AND m.role = 'assistant'), 0)
@@ -424,6 +505,7 @@ func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]
 	}
 	defer func() { _ = rows.Close() }()
 	out := []TuneProposal{}
+	lines := map[int]int64{}
 	for rows.Next() {
 		var p TuneProposal
 		var surface, result string
@@ -433,11 +515,23 @@ func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]
 		if p.Status == "applied" {
 			p.Line = ResultLine(p.Tool, surface, result)
 			p.Previous = ResultPrevious(p.Tool, surface, result)
+			if id := lineMessageID(p.Tool, surface, p.Status, result); id != 0 {
+				lines[len(out)] = id
+			}
 		}
 		out = append(out, p)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading Tune proposals: %w", err)
+	}
+	states, err := readLinesTx(ctx, tx, lines)
+	if err != nil {
+		return nil, err
+	}
+	for i, id := range lines {
+		if r, ok := states[id]; ok {
+			out[i].StateText = r.text(now.Location())
+		}
 	}
 	slices.Reverse(out)
 	return out, nil

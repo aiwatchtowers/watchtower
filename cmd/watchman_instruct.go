@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 )
 
 // The owner's instruction for a handed session or target (tuning spec §2,
@@ -101,7 +102,7 @@ func runWatchmanInstruct(cmd *cobra.Command, _ []string) error {
 	err := watchmanInstruct(cmd, &out)
 	out.OK = err == nil
 	if err != nil {
-		out.Error = err.Error()
+		out.Error = logredact.Full(err)
 	}
 	if watchmanInstructFlagJSON {
 		if werr := writeJSON(cmd.OutOrStdout(), out); werr != nil && err == nil {

@@ -169,7 +169,9 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
   phone's `device` record.
 - `00023_running_actions_session` (#3675) — nullable `running_actions.session_id`: the session an action still running
   has started (`watchman_start`; an early `session_start` too), still never its params.
-- `00024_early_starts` (#4097) — `early_starts(session_id PRIMARY KEY, started_at)`: early phone starts not yet settled
+- `00024_latency_taken_steps` (#3950) — `latency_samples` also takes the steps `taken_started` and `started_text` with the
+  transport `mac`: a message the Mac took from a phone for a Watchman chat, up to the first text of its reply.
+- `00025_early_starts` (#4097) — `early_starts(session_id PRIMARY KEY, started_at)`: early phone starts not yet settled
   ([Early session start](#early-session-start-4097)).
 
 New columns hold ids, counters, timestamps and error classes only, except 00021's `devices.model`, `devices.app_version` and `pending_devices.app_version`: unsealed TEXT device labels the phone's hello and record carry (payload content stays sealed). The only plaintext the
@@ -1372,7 +1374,7 @@ The phone's Tune sheet runs on the Mac panel's embedded path, not on the chat en
 
 - **Kinds** (`internal/hub/actions/handlers/tune.go`, `tuneKinds`, kept apart from `chatKinds`: `relay_ops.json` and the engine's op lists do not cover them), each behind `chatGate` (chat on, the device's chat grant), and acting only on an `inbox_tuning` or, but for `tune_start`, a `watchman_goal` conversation (`chatstore.ComposedContextTypes`; any other is `not_found`; the second is in "Watchman from the phone" below):
   - `tune_start {folder_id, new, client_key}`: with `new` false the newest Tune chat of any folder (the Mac panel's rule), else (or with none) a new one in `folder_id` through the tower's `chat.new` as the hub. A repeated `client_key` answers the first id: a reuse answer is kept in the hub's memory (`tuneStarts`) until the hub restarts, and only a creation goes through the tower, whose ledger keeps the `chat.new` answer by request id. Result `{conversation_id}`.
-  - `tune_turn {conversation_id, text, client_key}`: turn id `hub-<client_key>` (a UUID-like token of at most 64 bytes). The answer waits for the child's start, judged by its events, never its exit status: `started` is the turn; without it the turn id is looked up first (a child can die after its start commit), so a row there is the turn (`already: true` when the child said `turn_exists` or busy); only with no row does the reason decide (`conversation_busy`, `not_found`, else `write_failed`). A resend while the same turn's child still runs never starts a second one (`ErrTuneTurnRunning`: `already: true`, else `outcome_unknown` "still starting"). Result `{conversation_id, turn_id, owner_message_id, already}`. Optional `mode` `send` (default) `|edit|regenerate` with `message_id` (#3014, `watchman_goal` only, never the by-context form; a regenerate carries no text or files): `TuneArgv` maps it to `--edit <id>` / `--regenerate <id>`; an off-branch message, or a select landing before the child's start (`stale_retry`, `branch_moved`), is `conflict`; a regenerate's turn is found by its reply row, whose parent is the owner.
+  - `tune_turn {conversation_id, text, client_key}`: turn id `hub-<client_key>` (a UUID-like token of at most 64 bytes). The answer waits for the child's start, judged by its events, never its exit status: `started` is the turn; without it the turn id is looked up first (a child can die after its start commit), so a row there is the turn (`already: true` when the child said `turn_exists` or busy); only with no row does the reason decide (`conversation_busy`, `not_found`, else `write_failed`). A resend while the same turn's child still runs never starts a second one (`ErrTuneTurnRunning`: `already: true`, else `outcome_unknown` "still starting"). Result `{conversation_id, turn_id, owner_message_id, already}`. The exception is a `watchman_goal` `send`, stored in `chat_taken_turns` and answered `applied` with `owner_message_id` 0: at once, without a child, for a text one and for one with files when the chat is not free at the first check; a send with files that looked free is started, and is stored only after `Tune.Start` answered full or `conversation_busy`. It is refused `conversation_busy` instead when five messages already wait or their texts leave no room in the byte budget ([watchman.md](watchman.md) "The goal chat on the iPhone"). Optional `mode` `send` (default) `|edit|regenerate` with `message_id` (#3014, `watchman_goal` only, never the by-context form; a regenerate carries no text or files): `TuneArgv` maps it to `--edit <id>` / `--regenerate <id>`; an off-branch message, or a select landing before the child's start (`stale_retry`, `branch_moved`), is `conflict`; a regenerate's turn is found by its reply row, whose parent is the owner.
   - `tune_branch_select {conversation_id, message_id}` (#3014, `watchman_goal` only, else `not_found`): `chatstore.SelectEmbeddedBranch` moves the leaf to the newest leaf under the message; a set, so a replay answers applied again. Nudges `tune_feed`, whose Watchman rows carry `siblings {index, count, ids}` on the active path, and whose record says `"branches": true` (omitempty) only for a `watchman_goal` chat: the phone's signal that this tower takes the modes and the select (older towers already sent `siblings {1,1}`).
   - `tune_cancel {conversation_id, turn_id}`: SIGTERM to the hub's own child of that turn, only from the phone that sent it (its reply ends partial). A reply the Mac runs is "This reply runs on the Mac — stop it there", another phone's "This reply was started from another phone — stop it there" (both `not_permitted`); a turn no longer holding the conversation is `already: true`. A Stop that lands while the child is still forking is held and sent right after the fork: `already: false` when delivered, `already: true` when the child had already ended (or never forked), `outcome_unknown` when the signal failed. A child is signalled at most once, whoever stops it (the phone, the hub's stop, a stop during the fork).
   - `tune_feed_request {conversation_id, purpose open|prefetch}`: watches the chat's `tune_feed` record as `chat_feed_request` watches a chat (its own `TuneWatches`).
@@ -1392,7 +1394,7 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 
 - **`watchman_session-<session>` record** (`internal/hub/slices/sources/watchman_session.go`), one per unfinished
   session of the `terminal_session` window, handed over or not: `{session_id, target_id, armed, since, armed_by,
-  armed_target_id, instruction, goal{target_id, text, revision, reached_at, criteria[{id, text, verdict, why,
+  armed_target_id, armed_session_id, instruction, goal{target_id, text, revision, reached_at, criteria[{id, text, verdict, why,
   evidence, history[{at, verdict, why, by, drafted_from}]}], drafted_from, decisions[{item_id, message_id, session_id,
   kind, outcome, question, choice, decided_at, feedback, feedback_text, judgeable}]}, merging{value, source},
   reviews{design, spec, plan}, reviews_hint, progress, journal}`. Each `reviews`
@@ -1415,11 +1417,15 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 - **`progress`** (`watchman_progress.go`, from `watchmangoal.LoadProgressOf`; absent for a session with no target that is
   not armed): `{target_id, met, total, merged, tasks, running, rounds_today, decisions, corrections, items[{target_id,
   title, stage, blocked, snoozed_until, now, changed_at, session_id, rounds[{start, end, sent_back}], serves,
-  changes{pr, pr_state, branch, additions, deletions, commits}}], timeline[{at, kind, text, ref}]}`. `serves` is the
+  changes{pr, pr_state, branch, additions, deletions, commits}, number}], timeline[{at, kind, text, ref}],
+  criteria[{id, tasks, merged, waits_for, uncheckable, judged_after_merge, waits_for_numbers}], held_by_rewrite}`. `criteria` is one per
+  criterion in the goal's order, with the tasks Watchman named for it (`watchman.md`, "The tasks a criterion waits
+  for"); `uncheckable`, `judged_after_merge` and `held_by_rewrite` are left out when false. `serves` is the
   criteria (ids, goal order) whose judge evidence names the task, its review rounds or their head commits, in the
   current verdict or a past judge event; `changes` is the PR cache (`workbench_pr_states`) and the newest 5 round
   heads. File and test counts are not stored, so the phone does not show them (`progress_changes.go`). It holds times and no spans, so time alone republishes nothing. At most 60 `items` (merged ones
-  leave first; `tasks` is the whole count), the newest 10 rounds of each and 50 events.
+  leave first; `tasks` is the whole count; `number` and `waits_for_numbers` are places in the whole plan, set before the cut,
+  so a blocker that was cut is still named; without them, from an older Mac, the phone counts the places in `items`), the newest 10 rounds of each and 50 events.
   A guard denial in the timeline is its limit and the tool's name, never the command.
 - **`progress` reads are bounded** because they run under the publish cycle's lock. A build reads once per (workbench,
   target), whatever number of sessions is on it; a session with no target has its own read. A target with an armed
@@ -1528,6 +1534,11 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   approves the design, the spec and the plan, and `reviews` does not bring the missing ones), `reviews_changed` (a
   choice sent differs from one stored since the phone read it: read again; WATCHMAN-09). A refused hand-over
   writes nothing, the first-time turn-on of Watchman included.
+- **Sub-sessions** ([watchman.md](watchman.md), "Sub-sessions of a handed session"). `armed_session_id` in the record
+  is the session a sub-session is armed through; it is set only when the session is not armed in its own right, and the
+  phone then offers no Take back. An older phone still offers it: the hub refuses with `through_target`, "This session
+  was handed to Watchman with session 12 — take that session back". A Take back that released replaced sessions names
+  them in `warning` ("Released with it: session 12"), its Undo too ("Back with Watchman too: session 12").
 - **After the commit.** A sidecar or git hook failure does not undo a hand-over: the echo is `applied` with a
   `warning` sentence, and the daemon's upkeep repairs both at its next cycle, as it does when the hub stops between
   the commit and the effects (`TestHubWatchmanHandOver_WarnsWhenEffectsFail`). The effects cover every armed session;
@@ -1672,7 +1683,7 @@ before, and the CLI's `Begin`/`Finish` are unchanged.
 - **`starting` on `terminal_session`.** True while this hub process holds the start in flight
   (`sessionstart.Starting`): every new session it creates, early or synchronous, from the row's insert until the finish
   ends. False for a reopen and for a row another process started.
-- **Marker and recovery.** `early_starts(session_id, started_at)` (sidecar 00024) says an early start has not settled.
+- **Marker and recovery.** `early_starts(session_id, started_at)` (sidecar 00025) says an early start has not settled.
   A finish that could not say how it ended (`handlers.ErrStartNotSettled`: cut off, the host unreadable, the failure
   not written, a panic) keeps it, and the attached hub settles it at once. `StartRunning` settles, in the background,
   the starts that ended with no hub attached and every marker whose start is not in flight in this process:

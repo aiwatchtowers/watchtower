@@ -280,7 +280,7 @@ func ignored(ctx context.Context, root string, rels []string, locateGit func() (
 		if string(name) == "." {
 			return nil
 		}
-		for _, rel := range asked[string(name)] {
+		for _, rel := range asked[strings.TrimPrefix(string(name), "./")] {
 			set[rel] = true
 		}
 	}
@@ -289,7 +289,8 @@ func ignored(ctx context.Context, root string, rels []string, locateGit func() (
 
 // checkIgnoreInput is check-ignore's stdin for rels — the folder itself,
 // then each path inside the folder once, clean, NUL-separated — and the
-// caller's spellings of each clean path.
+// caller's spellings of each clean path. A path goes in, and comes back,
+// behind "./": git reads a leading ":" as pathspec magic.
 func checkIgnoreInput(rels []string) (in []byte, asked map[string][]string) {
 	asked = map[string][]string{}
 	in = []byte(".\x00")
@@ -299,7 +300,7 @@ func checkIgnoreInput(rels []string) (in []byte, asked map[string][]string) {
 			continue
 		}
 		if asked[clean] == nil {
-			in = append(append(in, clean...), 0)
+			in = append(in, "./"+clean+"\x00"...)
 		}
 		asked[clean] = append(asked[clean], rel)
 	}
@@ -397,13 +398,15 @@ var repositoryEnv = []string{
 }
 
 // gitEnv is the environment git runs with: no inherited repository
-// or pathspec variables, no optional locks, no prompts, C locale.
+// or pathspec variables, no optional locks, no prompts, C locale, and no
+// fetch of what a partial clone lacks.
 func gitEnv() []string {
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		key, _, _ := strings.Cut(kv, "=")
 		return slices.Contains(repositoryEnv, key)
 	})
-	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	env = append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	return append(env, gitbin.NoLazyFetchEnv()...)
 }
 
 // gitOutput runs one git read (subcommand first) from the folder and

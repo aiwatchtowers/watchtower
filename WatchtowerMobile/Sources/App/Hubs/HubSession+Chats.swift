@@ -41,6 +41,7 @@ extension HubSession {
         )
         demo?.center = center
         center.prefetches = demo == nil
+        center.taken.deviceID = deviceID
         return (center, ledger)
     }
 

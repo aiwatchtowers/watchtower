@@ -89,6 +89,8 @@ struct WatchmanProjectSettingsContent: View {
                 Divider()
                 checkinRow
                 Divider()
+                sessionsRow
+                Divider()
                 goalRow
                 Divider()
                 limitsRow
@@ -153,6 +155,20 @@ struct WatchmanProjectSettingsContent: View {
         } control: {
             WatchmanCheckinMenu(value: model.checkinEvery) { value in Task { await model.setCheckinEvery(value) } }
                 .disabled(model.isSaving || model.rows == nil)
+        }
+    }
+
+    // MARK: - Sessions at once
+
+    private var sessionsRow: some View {
+        WatchmanSetupRow(title: Copy.sessionsAtOnce) {
+            small(Copy.sessionsAtOnceCaption)
+            if let error = model.sessionsError { WatchmanErrorLine(text: error) }
+        } control: {
+            WatchmanSessionsMenu(value: model.parallelSessions) { value in
+                Task { await model.setParallelSessions(value) }
+            }
+            .disabled(model.isSaving || model.rows == nil)
         }
     }
 
@@ -318,6 +334,28 @@ struct WatchmanCheckinMenu: View {
         .fixedSize()
         .accessibilityLabel(Copy.progressReport)
         .accessibilityValue(value.map(Copy.checkin) ?? "")
+    }
+}
+
+/// How many sessions of one goal may run at once, as the same menu pill.
+struct WatchmanSessionsMenu: View {
+    let value: WatchmanParallelSessions?
+    let onPick: (WatchmanParallelSessions) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(WatchmanParallelSessions.allCases, id: \.self) { item in
+                Toggle(item.rawValue, isOn: Binding(get: { value == item }, set: { _ in onPick(item) }))
+            }
+        } label: {
+            MenuLabel(text: value?.rawValue ?? "—", systemImage: "square.stack", color: Tone.status("gray"))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(WatchmanSetupCopy.sessionsAtOnce)
+        .accessibilityValue(value?.rawValue ?? "")
     }
 }
 

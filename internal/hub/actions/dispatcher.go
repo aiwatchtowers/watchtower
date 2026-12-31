@@ -61,7 +61,7 @@ var NonIdempotentKinds = []string{
 }
 
 // ReceivedEchoKinds get a non-final received echo before their handler runs.
-var ReceivedEchoKinds = []string{"session_start", "session_input", "board_target_create", "chat_turn", "session_close", "watchman_start"}
+var ReceivedEchoKinds = []string{"session_start", "session_input", "board_target_create", "chat_turn", "tune_turn", "session_close", "watchman_start"}
 
 // RefusedKinds are the pre-POC Today/task kinds: failed unsupported_in_poc,
 // never dispatched, even with a handler registered.

@@ -63,7 +63,9 @@ func TestHubWatchmanChat_RoutesToGoalConversation(t *testing.T) {
 		t.Fatalf("chats %d and %d", conv, again)
 	}
 
+	c.arm(target)
 	wantOutcome(t, c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "How far?", "client_key": "K1"}), wire.StatusApplied, "")
+	c.drain()
 	if got := c.tune.starts[0]; got.ConversationID != conv || got.ContextType != "watchman_goal" ||
 		got.ContextID != strconv.FormatInt(target, 10) || got.TurnID != "hub-K1" || got.Text != "How far?" {
 		t.Fatalf("turn %+v", got)
@@ -75,9 +77,11 @@ func TestHubWatchmanChat_RoutesToGoalConversation(t *testing.T) {
 	}
 	c.tune.start = func(TuneTurn) (TuneStart, error) { return TuneStart{}, ErrTuneFull }
 	full := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "And now?", "client_key": "K2"})
-	if full.Reason != reasonConversationBusy || full.Message != composedFullMessage {
+	c.drain()
+	if full.Status != wire.StatusApplied || c.messageCount() != 2 {
 		t.Fatalf("full: %+v", full)
 	}
+	c.wantTaken(conv, "hub-K2")
 }
 
 // The session changed on the Mac between the phone's tap and the write.
@@ -144,11 +148,14 @@ func TestHubWatchmanChat_StartsTheShownGoalsChat(t *testing.T) {
 func TestHubWatchmanChat_RetrySameClientKeyOneTurn(t *testing.T) {
 	c := newChatEnv(t, false)
 	c.commitTurns()
-	conv := resultInt(t, c.startWatchmanChat(c.goalSession()), "conversation_id")
+	sid, target := c.goalSession()
+	conv := resultInt(t, c.startWatchmanChat(sid, target), "conversation_id")
+	c.arm(target)
 	turn := map[string]any{"conversation_id": conv, "text": "How far?", "client_key": "K1"}
 	if first := c.runTune("tune_turn", turn); first.Result["already"] != false {
 		t.Fatalf("first: %+v", first)
 	}
+	c.drain()
 	owner := resultInt(t, c.runTune("tune_turn", turn), "owner_message_id")
 
 	c.h.d.Running = nil

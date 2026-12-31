@@ -56,8 +56,10 @@ public enum ActionSummaryLines {
         "close_session", "stop_session", "restart_session", "start_project_session", "message_session", "answer_ask"
     ]
 
-    /// The Watchman chat's writes whose result carries `previous`.
-    private static let watchmanWrites: Set<String> = ["watchman_goal_set", "watchman_instruction_set"]
+    /// The Watchman chat's writes whose result carries `previous` (Go `chatengine.previousTools`).
+    private static let watchmanWrites: Set<String> = [
+        "watchman_goal_set", "watchman_instruction_set", "watchman_criterion_tasks"
+    ]
 
     private static func argLines(for action: ChatAgentAction) -> [String] {
         // Clipped args cannot be read: the tool's "too long" line, or the clipped text itself.
@@ -181,7 +183,8 @@ public enum ActionSummaryLines {
     }
 
     /// The Watchman chat's proposals word for word: the goal with every criterion, the instruction with what it is for,
-    /// the line with its session (a done write's "Was: …" is `summaryLines`'). Go's `inboxfeed.watchmanLines` is its twin.
+    /// the line with its session, the post with its channel, the decision with the owner's words, the
+    /// criterion with its tasks (a done write's "Was: …" is `summaryLines`'). Go's `inboxfeed.watchmanLines` is its twin.
     /// Nil for any other tool.
     private static func watchmanSummaryLines(for action: ChatAgentAction) -> [String]? {
         guard ChatAgentAction.watchmanTools.contains(action.tool) else { return nil }
@@ -193,12 +196,34 @@ public enum ActionSummaryLines {
             return ["Goal: \(value("goal"))", "Done when:"] + criteria.map { "• \($0)" }
         case "watchman_instruction_set":
             let place = "\(value("scope")) #\(value("ref_id"))"
-            guard let text = ChatAgentAction.stringValue(args["text"]), !text.isEmpty else {
-                return ["Remove the instruction for \(place)"]
+            let rule = ChatAgentAction.stringValue(args["merge_cap"]) ?? ""
+            var lines: [String] = []
+            if let text = ChatAgentAction.stringValue(args["text"]), !text.isEmpty {
+                lines = ["Instruction for \(place):", text]
+            } else if rule.isEmpty { // with a merge rule, an empty text leaves the instruction
+                lines = ["Remove the instruction for \(place)"]
             }
-            return ["Instruction for \(place):", text]
+            switch rule {
+            case "": break
+            case "umbrella":
+                lines.append("Merges for \(place): at most Watchman merges tasks and you merge into main; "
+                    + "the project's setting still applies")
+            case "off": lines.append("Merges for \(place): you merge everything")
+            default: lines.append("Merges for \(place): \(rule)")
+            }
+            return lines
         case "watchman_agent_line":
             return ["To the agent of session #\(value("session_id")):", ChatAgentAction.stringValue(args["text"]) ?? ""]
+        case "watchman_channel_post":
+            return ["In channel \(value("channel")):", ChatAgentAction.stringValue(args["text"]) ?? ""]
+        case "watchman_decision_record":
+            // The decision only: `owner_quote` is the model's argument, and the
+            // journal keeps it only when it is the owner's whole message.
+            return [value("decision")]
+        case "watchman_criterion_tasks":
+            let tasks = (args["target_ids"] as? [Any])?.compactMap { ChatAgentAction.stringValue($0) } ?? []
+            if tasks.isEmpty { return ["Criterion \(value("criterion")) waits for no task"] }
+            return ["Criterion \(value("criterion")) waits for:", tasks.map { "#\($0)" }.joined(separator: ", ")]
         default:
             return nil
         }
@@ -231,7 +256,7 @@ public enum ActionSummaryLines {
     }
 
     /// A Watchman write's `previous` as one line: the relay's text as is (Go's `chatengine.previousText` rendered
-    /// it), or the Mac's stored object, a goal with its criteria, rendered the same way.
+    /// it), or the Mac's stored value, a goal with its criteria or a list of tasks, rendered the same way.
     static func previousText(_ value: Any?) -> String? {
         switch value {
         case let text as String:
@@ -241,6 +266,8 @@ public enum ActionSummaryLines {
             let criteria = (goal["criteria"] as? [Any])?.compactMap { ChatAgentAction.stringValue($0) } ?? []
             if criteria.isEmpty { return text }
             return text + " — done when: " + criteria.joined(separator: "; ")
+        case let tasks as [Any]:
+            return tasks.compactMap { ChatAgentAction.stringValue($0) }.map { "#\($0)" }.joined(separator: ", ")
         default:
             return nil
         }

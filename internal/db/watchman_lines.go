@@ -94,8 +94,10 @@ func (l WatchmanLine) Text() string {
 // session is handed to Watchman or not, so only the owner's press may leave
 // one (WATCHMAN-04). A blocked task goes back to the status it was blocked in:
 // in_progress when none is known or the task was closed then. Any other status
-// stays, and the step that held it goes. settled: nothing holds the task any
-// more, or its sub-targets do, and nothing is written.
+// stays, and the step that held it goes. The owner's word stands, whoever held
+// the task: the line its plan has for it holds it no more (PlanReleased).
+// settled: nothing holds the task any more, or its sub-targets do, and nothing
+// is written.
 func (db *DB) SettleBlockTx(tx *sql.Tx, targetID int64, actor string, session int64, line string, now time.Time) (settled bool, err error) {
 	var status, from string
 	var held bool
@@ -107,6 +109,11 @@ func (db *DB) SettleBlockTx(tx *sql.Tx, targetID int64, actor string, session in
 	}
 	if !held {
 		return true, nil
+	}
+	if status != "blocked" && actor == ActorOwner {
+		if err := releasePlanHoldTx(tx, targetID); err != nil {
+			return false, err
+		}
 	}
 	if status == "blocked" {
 		if from == "" || from == "done" || from == "dismissed" {

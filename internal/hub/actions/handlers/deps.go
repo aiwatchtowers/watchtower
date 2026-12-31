@@ -306,6 +306,8 @@ type Handlers struct {
 	tuneMu     sync.Mutex
 	tuneConvs  map[int64]*sync.Mutex
 	tuneStarts map[string]int64
+	// taken is the drain of the messages the Mac took (taken_turns.go).
+	taken takenDrain
 	// lastOpenDropped is the malformed last_open classes already logged
 	// (under mu).
 	lastOpenDropped map[string]bool

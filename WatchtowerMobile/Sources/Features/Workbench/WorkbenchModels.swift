@@ -352,7 +352,8 @@ struct WorkbenchMenuModel {
         for session in sessions {
             var group = Group(session, continues: SessionInputModel.waitsToContinue(session, in: snapshot, typing: typing))
             if let record = armed[session.id] {
-                watchman.append(WatchmanListRow(record, session: session, now: now, asOf: asOf))
+                watchman.append(WatchmanListRow(
+                    record, session: session, now: now, asOf: asOf, publishedAt: snapshot.watchmanPublishedAt[session.id]))
                 continue
             }
             if group == .ended, now.timeIntervalSince(Self.endedAt(session)) > Self.endedWindow {

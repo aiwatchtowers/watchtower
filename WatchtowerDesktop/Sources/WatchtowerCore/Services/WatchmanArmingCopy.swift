@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerInterface
 
 /// Every string of Watchman's arming controls (spec
 /// `docs/superpowers/specs/2026-11-16-watchman-design.md` §2, §5, D21, D47):
@@ -55,6 +56,51 @@ package enum WatchmanArmingCopy {
             + "or Watchman keeps working on it"
     }
 
+    /// A sub-session covered through the session above it: who keeps it
+    /// Watchman's, and where that is taken back.
+    package static func throughSessionHelp(_ through: WatchmanArmedState.Through, direct: Bool) -> String {
+        let session = "session \(through.session)"
+        if direct {
+            return "Handed over through \(session) and directly — Take back here removes the direct hand-over; "
+                + "take \(session) back there"
+        }
+        guard !through.targets.isEmpty else { return "Handed over through \(session) — take it back there" }
+        let targets = names(through.targets)
+        return "Handed over through \(session), under \(targets) — take \(targets) back on \(panels(through.targets))"
+    }
+
+    /// Take back on a session its parent covers as well.
+    package static func takeBackDirectHelp(session: Int64) -> String {
+        "Takes back only this session's own hand-over; session \(session) still hands it to Watchman"
+    }
+
+    /// The menu's line over Take back, for the same session.
+    package static func alsoThroughSession(_ session: Int64) -> String {
+        "Also handed over through session \(session): take it back there too"
+    }
+
+    /// What else hands this session over beside its own row, or instead of it;
+    /// nil when nothing does.
+    package static func throughHelp(_ state: WatchmanArmedState) -> String? {
+        guard state.targets.isEmpty else { return viaTargetHelp(targets: state.targets, direct: state.ownRow) }
+        return state.through.map { throughSessionHelp($0, direct: state.ownRow) }
+    }
+
+    /// Go's `watchmangoal.ReleasedLine`: the sessions a check-in had replaced,
+    /// whose own hand-over went with this Take back.
+    package static func releasedLine(_ sessions: [Int64]) -> String {
+        "Released with it: \(sessionList(sessions))"
+    }
+
+    /// Go's `watchmangoal.RestoredLine`: the same sessions after Undo.
+    package static func restoredLine(_ sessions: [Int64]) -> String {
+        "Back with Watchman too: \(sessionList(sessions))"
+    }
+
+    private static func sessionList(_ sessions: [Int64]) -> String {
+        sessions.map { "session \($0)" }.joined(separator: ", ")
+    }
+
     /// The Watchman view's link to a covering target.
     package static func openTarget(_ target: Int64) -> String { "Open #\(target) on the board" }
 
@@ -79,11 +125,16 @@ package enum WatchmanArmingCopy {
         "\(stripPrefix)learning \(percent)%"
     }
 
-    /// The strip's button while Watchman has the session with its goal (spec
-    /// 2026-12-09-watchman-mode §4): "Watchman · 2/5 · 6 h". Without criteria
+    /// The strip's button once the goal is reached.
+    package static let stripReached = stripPrefix + "goal reached"
+    /// The same in the one place it takes beside the mode button; the help and VoiceOver say `stripReached`.
+    package static let stripReachedShort = "Goal reached"
+
+    /// The strip's button while Watchman has the session with its goal: "Watchman · 7/10 tasks · 10 h". Without tasks
     /// only the time, without a time only the count.
     package static func stripGoal(_ goal: WatchmanArmedState.Progress, since: Date?, now: Date) -> String {
-        let count = goal.total > 0 ? "\(goal.met)/\(goal.total)" : nil
+        guard !goal.isReached else { return stripReached }
+        let count = goal.tasks > 0 ? "\(goal.merged)/\(goal.tasks) tasks" : nil
         let parts = [count, since.map { elapsed(since: $0, now: now) }].compactMap(\.self)
         return stripPrefix + (parts.isEmpty ? "on" : parts.joined(separator: " · "))
     }
@@ -99,7 +150,7 @@ package enum WatchmanArmingCopy {
     package static let menuGoal = "Goal and criteria…"
     package static let goalTitle = "Goal and criteria"
     package static let goalLabel = "Goal"
-    package static let criteriaLabel = "Done when"
+    package static let criteriaLabel = WatchmanGoalProgress.doneWhen
     package static let addCriterion = "Add"
     package static let removeCriterion = "Remove"
     package static let criterionPlaceholder = "What must be true"
@@ -173,14 +224,17 @@ package enum WatchmanArmingCopy {
     package static let undo = "Undo"
     package static let toggleHeldHelp = "Watchman has this session — Take back to switch"
     /// What gives the terminal of a session Watchman has back to the owner:
-    /// the session's own Take back, its targets', or all of them. With `note`, the
-    /// line left for the owner in that terminal; without, why ⌃` is off.
+    /// the session's own Take back, its targets', its parent's, or all of them. With
+    /// `note`, the line left for the owner in that terminal; without, why ⌃` is off.
     package static func takeBackFirst(_ state: WatchmanArmedState, note: String? = nil) -> String {
-        let targets = state.targets
-        guard !targets.isEmpty else {
+        let targets = state.ownRow || !state.targets.isEmpty ? state.targets : state.through?.targets ?? []
+        guard !targets.isEmpty || state.through != nil else {
             return note.map { "Take back first. \($0)" } ?? toggleHeldHelp
         }
-        let way = if !state.ownRow {
+        let way = if targets.isEmpty, let through = state.through {
+            state.ownRow ? "Take back both this session and session \(through.session) first."
+                : "Take session \(through.session) back first."
+        } else if !state.ownRow {
             "Take \(names(targets)) back on \(panels(targets)) first."
         } else if targets.count > 1 {
             "Take back this session, \(names(targets)) (on their panels) first."
@@ -252,6 +306,7 @@ package enum WatchmanArmingCopy {
     package static func armedNotice(_ reply: WatchmanArmReply) -> String? {
         var lines: [String] = []
         if reply.analyticsTurnedOn { lines.append(analyticsLine) }
+        if !reply.restored.isEmpty { lines.append(restoredLine(reply.restored)) }
         lines += reply.warnings
         if !reply.sidecarError.isEmpty { lines.append(sidecarNote) }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")

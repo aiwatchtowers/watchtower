@@ -34,6 +34,9 @@ type watchmanRig struct {
 	// doing is each agent's open call, reads the sessions it was read for.
 	doing map[int64]watchmangoal.Activity
 	reads []int64
+	// runs is when each live run started; the sessions of doing ran before
+	// their calls.
+	runs func() map[int64]time.Time
 	// loads is the progress reads, beforeLoads runs between the records' read
 	// and the first of them.
 	loads       []watchmangoal.ProgressKey
@@ -46,7 +49,15 @@ func newWatchmanRig(t *testing.T) *watchmanRig {
 	r.bench = insertWorkbench(t, r.d, "acme", "/tmp/acme")
 	r.target = insertTarget(t, r.d, r.bench, targetSeed{})
 	r.session = insertSession(t, r.d, r.bench, sessionSeed{target: &r.target})
+	r.runs = func() map[int64]time.Time {
+		runs := map[int64]time.Time{}
+		for id := range r.doing {
+			runs[id] = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		}
+		return runs
+	}
 	r.src = WatchmanSession(r.d, TerminalSessions(r.d, TerminalSessionOptions{}), WatchmanSessionOptions{
+		Live: func() Liveness { return Liveness{Runs: r.runs(), Settled: true} },
 		Activity: func(_ context.Context, session int64) watchmangoal.Activity {
 			r.reads = append(r.reads, session)
 			return r.doing[session]
@@ -161,6 +172,33 @@ func TestWatchmanSessionSlice_ArmedThroughTarget(t *testing.T) {
 
 	r.arm("session", r.session, "2026-12-09T12:00:00Z", "phone")
 	wantArmed(t, r.record(), "2026-12-09T12:00:00Z", "phone", 0)
+}
+
+// A sub-session covered through its parent names that session, so the phone
+// shows no Take back; with the parent on an armed target the record names both.
+func TestSubSession_HubRecordNamesTheCoveringSession(t *testing.T) {
+	r := newWatchmanRig(t)
+	child := insertSession(t, r.d, r.bench, sessionSeed{})
+	exec(t, r.d, `UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, r.session, child)
+	record := func() watchmanSessionPayload { return r.records()[strconv.FormatInt(child, 10)] }
+	if p := record(); p.Armed || p.ArmedSessionID != 0 {
+		t.Fatalf("not handed over: %+v", p)
+	}
+	r.changed("watchman_arming", func() { r.arm("target", r.target, armedAt, "desktop") })
+	wantArmed(t, record(), armedAt, "desktop", r.target)
+	if p := record(); p.ArmedSessionID != r.session {
+		t.Errorf("through session %d, want %d", p.ArmedSessionID, r.session)
+	}
+	r.arm("session", r.session, "2026-12-09T11:00:00Z", "phone")
+	wantArmed(t, record(), "2026-12-09T11:00:00Z", "phone", 0)
+	if p := record(); p.ArmedSessionID != r.session {
+		t.Errorf("through session %d, want %d", p.ArmedSessionID, r.session)
+	}
+	r.arm("session", child, "2026-12-09T12:00:00Z", "cli")
+	wantArmed(t, record(), "2026-12-09T12:00:00Z", "cli", 0)
+	if p := record(); p.ArmedSessionID != 0 {
+		t.Errorf("its own row, yet through session %d", p.ArmedSessionID)
+	}
 }
 
 // A session armed through a target above it, whose own target has no goal,
@@ -419,27 +457,50 @@ func TestWatchmanSessionSlice_Merging(t *testing.T) {
 	}
 }
 
-// The record carries the effective check-in interval: the default 2h until
+// The record carries the effective check-in interval: the default 30m until
 // the project saves its own.
 func TestWatchmanSessionSlice_CheckinEvery(t *testing.T) {
 	r := newWatchmanRig(t)
-	if got := r.record().CheckinEvery; got != "2h" {
+	if got := r.record().CheckinEvery; got != "30m" {
 		t.Errorf("default check-in %q", got)
 	}
+	for _, every := range []string{"1h", "15m", "30m"} {
+		r.changed("watchman_project_settings", func() {
+			if _, err := db.SetWatchmanProjectSetting(r.d, r.bench, "checkin_every", every, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if got := r.record().CheckinEvery; got != every {
+			t.Errorf("saved check-in %q, want %q", got, every)
+		}
+		items, err := r.src.Items(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(items[0].Payload), `"checkin_every":"`+every+`"`) {
+			t.Errorf("%s lacks checkin_every %s", items[0].Payload, every)
+		}
+	}
+}
+
+// The record carries how many sessions run at once per goal: the default 3
+// until the project saves its own.
+func TestWatchmanSessionSlice_ParallelSessions(t *testing.T) {
+	r := newWatchmanRig(t)
+	if got := r.record().ParallelSessions; got != "3" {
+		t.Errorf("default parallel sessions %q", got)
+	}
 	r.changed("watchman_project_settings", func() {
-		if _, err := db.SetWatchmanProjectSetting(r.d, r.bench, "checkin_every", "1h", time.Now()); err != nil {
+		if _, err := db.SetWatchmanProjectSetting(r.d, r.bench, "parallel_sessions", "5", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if got := r.record().CheckinEvery; got != "1h" {
-		t.Errorf("saved check-in %q", got)
-	}
 	items, err := r.src.Items(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(items[0].Payload), `"checkin_every":"1h"`) {
-		t.Errorf("%s lacks checkin_every", items[0].Payload)
+	if !strings.Contains(string(items[0].Payload), `"parallel_sessions":"5"`) {
+		t.Errorf("%s lacks parallel_sessions", items[0].Payload)
 	}
 }
 
@@ -573,6 +634,22 @@ func TestWatchmanSessionSlice_PublishesOnSubtreeChange(t *testing.T) {
 	}
 }
 
+// A decision the owner stated in the goal chat goes out in the next build.
+func TestWatchmanSessionSlice_PublishesOnOwnerDecision(t *testing.T) {
+	r := newWatchmanRig(t)
+	r.arm("session", r.session, armedAt, "desktop")
+	if p := r.record().Progress; p == nil || p.Decisions != 0 {
+		t.Fatalf("progress %+v", p)
+	}
+	r.changed("session_decisions", func() {
+		exec(t, r.d, `INSERT INTO session_decisions (workbench_id, target_id, decided_by, decision, why, owner_quote)
+			SELECT project_id, id, 'owner', 'keep task 8', ?, 'keep T8' FROM targets WHERE id = ?`, db.OwnerChatDecisionWhy, r.target)
+	})
+	if p := r.record().Progress; p.Decisions != 1 {
+		t.Fatalf("after the decision: %+v", p)
+	}
+}
+
 // Nothing in the progress is bound to the phone's poll or to the number of
 // commits: an agent is read at most once in nowReadEvery, and only while a
 // phone is linked and it works.
@@ -621,7 +698,8 @@ func TestWatchmanSessionSlice_CapsTheReadsOfOneBuild(t *testing.T) {
 	r := newWatchmanRig(t)
 	r.arm("session", r.session, armedAt, "desktop")
 	for range nowReadsMax + 2 {
-		r.task("Task")
+		_, session := r.task("Task")
+		r.doing[session] = watchmangoal.Activity{} // it has a live run
 	}
 	for _, want := range []int{nowReadsMax, nowReadsMax + 2, nowReadsMax + 2} {
 		if r.record(); len(r.reads) != want {

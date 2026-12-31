@@ -736,6 +736,23 @@ func ExecEnv(ctx context.Context, dir string, extraEnv []string, stdin []byte, n
 	return run(ctx, dir, extraEnv, stdin, false, name, args...)
 }
 
+// NoLazyFetchEnv is the extraEnv of a read of blobs that must not reach the
+// network: in a partial clone git would fetch a missing one from origin, and
+// fails instead. The empty protocol list is for a git older than the variable.
+func NoLazyFetchEnv() []string { return []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="} }
+
+// ExecTo is ExecEnv without stdin whose stdout goes to w as it comes, for an
+// output of no known size. When w fails, the rest is not read and err is w's
+// error, or that of the process that could write no further.
+func ExecTo(ctx context.Context, dir string, extraEnv []string, w io.Writer, name string, args ...string) (stderr []byte, err error) {
+	c, sweep := command(ctx, dir, extraEnv, false, name, args...)
+	defer sweep()
+	var errOut bytes.Buffer
+	c.Stdout, c.Stderr = w, &errOut
+	err = c.Run()
+	return bytes.TrimSpace(errOut.Bytes()), err
+}
+
 // groupKey marks a context under which every process runs in its own
 // process group (WithProcessGroup).
 type groupKey struct{}
@@ -781,10 +798,28 @@ func WithOutputFiles(ctx context.Context) context.Context {
 // own process group, killed whole when ctx ends; so does WithGracefulStop,
 // with its warning first.
 func run(ctx context.Context, dir string, extraEnv []string, stdin []byte, group bool, name string, args ...string) (stdout, stderr []byte, err error) {
-	c := exec.CommandContext(ctx, name, args...)
+	c, sweep := command(ctx, dir, extraEnv, group, name, args...)
+	defer sweep()
+	if ctx.Value(outputFilesKey{}) != nil {
+		return runWithFiles(c, stdin)
+	}
+	if stdin != nil {
+		c.Stdin = bytes.NewReader(stdin)
+	}
+	var out, errOut bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errOut
+	err = c.Run()
+	return out.Bytes(), bytes.TrimSpace(errOut.Bytes()), err
+}
+
+// command is run's process before its input and output are set. sweep is to
+// be called once it has run.
+func command(ctx context.Context, dir string, extraEnv []string, group bool, name string, args ...string) (c *exec.Cmd, sweep func()) {
+	c = exec.CommandContext(ctx, name, args...)
 	c.WaitDelay = time.Second
+	sweep = func() {}
 	if grace, ok := ctx.Value(gracefulKey{}).(time.Duration); ok {
-		defer stopGracefully(c, grace)()
+		sweep = stopGracefully(c, grace)
 	} else if group || ctx.Value(groupKey{}) != nil {
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
@@ -796,16 +831,7 @@ func run(ctx context.Context, dir string, extraEnv []string, stdin []byte, group
 	})
 	env = append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true", "GH_PROMPT_DISABLED=1", "LC_ALL=C")
 	c.Env = append(env, extraEnv...)
-	if ctx.Value(outputFilesKey{}) != nil {
-		return runWithFiles(c, stdin)
-	}
-	if stdin != nil {
-		c.Stdin = bytes.NewReader(stdin)
-	}
-	var out, errOut bytes.Buffer
-	c.Stdout, c.Stderr = &out, &errOut
-	err = c.Run()
-	return out.Bytes(), bytes.TrimSpace(errOut.Bytes()), err
+	return c, sweep
 }
 
 // runWithFiles is c's run under WithOutputFiles.

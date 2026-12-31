@@ -29,8 +29,9 @@ type StatusReport struct {
 	// Armed is every arming row, oldest first.
 	Armed []ArmedEntry `json:"armed"`
 	// ArmedSessions is the live sessions the twin decides for, armed
-	// directly or under an armed target (db.WatchmanArmedSessions), so the
-	// Desktop's session strip need not resolve the target subtree itself.
+	// directly, under an armed target or through a parent session
+	// (db.WatchmanArmedSessions), so the Desktop's session strip need not
+	// resolve the target subtree itself.
 	ArmedSessions []ArmedSession `json:"armed_sessions"`
 	// DaemonRunning: the daemon that runs the twin is up; when it is not,
 	// nothing decides ("Watchman is not running — the daemon is stopped").
@@ -48,10 +49,14 @@ type ArmedEntry struct {
 // ArmedSession is one session the twin decides for: Target is the armed
 // target whose subtree holds it (0 = armed only by its own row; a session
 // under an armed target is returned only by taking the target back), and
-// ArmedAt is that target's arming time, else the session row's.
+// ArmedAt is that target's arming time, else the session row's. Session is
+// the covering session of one covered only through its parent (0 = covered in
+// its own right): it is returned by taking that session back, or Target when
+// a target covers that session.
 type ArmedSession struct {
 	ID      int64  `json:"id"`
 	Target  int64  `json:"target"`
+	Session int64  `json:"session"`
 	ArmedAt string `json:"armed_at"` // RFC 3339 UTC
 	// Instructions is the session row's own instruction ("" = none); the
 	// sheet pre-fills it (a target's text is read on the target panel).
@@ -68,13 +73,17 @@ func ArmedEntries(rows []db.WatchmanArming) []ArmedEntry {
 }
 
 // armedSessions lists the armed live sessions with the target that covers
-// each and its arming time; never nil.
-func armedSessions(d *db.DB, arming []db.WatchmanArming) ([]ArmedSession, error) {
+// each, or the session it is covered through, and the arming time; never nil.
+func armedSessions(ctx context.Context, d *db.DB, arming []db.WatchmanArming) ([]ArmedSession, error) {
 	sessions, err := d.WatchmanArmedSessions()
 	if err != nil {
 		return nil, err
 	}
 	under, err := d.WatchmanSessionsUnderArmedTargets()
+	if err != nil {
+		return nil, err
+	}
+	why, err := db.WatchmanSessionArmings(ctx, d)
 	if err != nil {
 		return nil, err
 	}
@@ -95,6 +104,9 @@ func armedSessions(d *db.DB, arming []db.WatchmanArming) ([]ArmedSession, error)
 		}
 		if t, ok := at[key]; ok {
 			e.ArmedAt = t.UTC().Format(time.RFC3339)
+		}
+		if w := why[s.SessionID]; w.SessionID != 0 {
+			e.Target, e.Session, e.ArmedAt = w.TargetID, w.SessionID, w.ArmedAt.UTC().Format(time.RFC3339)
 		}
 		e.Instructions = texts[s.SessionID]
 		out = append(out, e)
@@ -227,7 +239,7 @@ func Status(ctx context.Context, d *db.DB, workbenchID int64, o StatusOptions) (
 	if err != nil {
 		return StatusReport{}, fmt.Errorf("watchman status: %w", err)
 	}
-	armedSessions, err := armedSessions(d, arming)
+	armedSessions, err := armedSessions(ctx, d, arming)
 	if err != nil {
 		return StatusReport{}, fmt.Errorf("watchman status: %w", err)
 	}

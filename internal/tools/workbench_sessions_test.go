@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -284,6 +285,139 @@ func TestStartSessionHostDownReturnsTheError(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, "the session host cannot be reached from this process", err.Error())
 	assert.Len(t, w.args, 3)
+}
+
+// armedCaller is a calling session on fx.aTarget, a bench folder "hub" and,
+// when armed, the target handed to Watchman.
+func armedCaller(t *testing.T, fx workbenchFixture, armed bool) (caller int64, w *startWorld, reg *Registry) {
+	t.Helper()
+	addBenchFolder(t, fx.d, fx.a, "hub")
+	caller = childOf(t, fx.d, fx.a, 0)
+	launchedFor(t, fx.d, caller, fx.aTarget)
+	if armed {
+		require.NoError(t, fx.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: fx.aTarget, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	}
+	w = newStartWorld()
+	return caller, w, startRegistry(t, fx.d, caller, w.deps())
+}
+
+const plainStart = `{"folder":"hub","brief":"b","reason":"r"}`
+
+// Watchman manager D16: a helper session a covered session starts without a
+// target is started on its parent's.
+func TestStartSession_ArmedParentBindsChild(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	_, w, reg := armedCaller(t, fx, true)
+	before := countWorkbenchTargets(t, fx.d, fx.a)
+
+	mustApply(t, reg, fx.a, "start_session", plainStart)
+	require.Len(t, w.args, 1)
+	assert.Equal(t, strconv.FormatInt(fx.aTarget, 10), flag(w.args[0], "--target"))
+	assert.Contains(t, w.args[0], "--target-inherited")
+	assert.Equal(t, before, countWorkbenchTargets(t, fx.d, fx.a), "no new target")
+}
+
+// A parent handed over by itself, its target under no armed one: the target
+// would add nothing to the cover the helper has through its parent, so it
+// starts without one.
+func TestStartSession_ParentArmedAloneBindsNothing(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	caller, w, reg := armedCaller(t, fx, false)
+	require.NoError(t, fx.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: caller, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	armed, err := fx.d.WatchmanSessionArmed(caller)
+	require.NoError(t, err)
+	require.True(t, armed)
+
+	mustApply(t, reg, fx.a, "start_session", plainStart)
+	require.Len(t, w.args, 1)
+	assert.NotContains(t, w.args[0], "--target")
+	assert.NotContains(t, w.args[0], "--target-inherited")
+}
+
+func TestStartSession_UnarmedParentDoesNot(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	_, w, reg := armedCaller(t, fx, false)
+
+	mustApply(t, reg, fx.a, "start_session", plainStart)
+	require.Len(t, w.args, 1)
+	assert.NotContains(t, w.args[0], "--target")
+}
+
+func TestStartSession_ExplicitTargetWins(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	_, w, reg := armedCaller(t, fx, true)
+	own := db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{}, "Hub endpoint")
+
+	mustApply(t, reg, fx.a, "start_session", fmt.Sprintf(`{"folder":"hub","brief":"b","target_id":%d,"reason":"r"}`, own))
+	require.Len(t, w.args, 1)
+	assert.Equal(t, strconv.FormatInt(own, 10), flag(w.args[0], "--target"))
+	assert.NotContains(t, w.args[0], "--target-inherited")
+
+	mustApply(t, reg, fx.a, "start_session", fmt.Sprintf(`{"folder":"hub","brief":"b","target_id":%d,"reason":"r"}`, fx.aTarget))
+	require.Len(t, w.args, 2)
+	assert.NotContains(t, w.args[1], "--target-inherited", "the parent's target by name is the sub-session's own")
+}
+
+// An armed session with no target, or one whose target sits on another
+// workbench (which the start would refuse), starts its helper without one.
+func TestStartSession_ArmedParentWithoutUsableTarget(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	caller, w, reg := armedCaller(t, fx, true)
+	require.NoError(t, fx.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: caller, ArmedAt: time.Now(), ArmedBy: "cli"}))
+
+	launchedFor(t, fx.d, caller, fx.bTarget)
+	mustApply(t, reg, fx.a, "start_session", plainStart)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, caller)
+	require.NoError(t, err)
+	mustApply(t, reg, fx.a, "start_session", plainStart)
+	require.Len(t, w.args, 2)
+	for _, args := range w.args {
+		assert.NotContains(t, args, "--target")
+	}
+}
+
+// An arming that cannot be read starts nothing: a helper Watchman does not
+// cover would go unnoticed.
+func TestStartSession_ArmingReadFails(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	_, w, reg := armedCaller(t, fx, true)
+	_, err := fx.d.Exec(`ALTER TABLE watchman_arming RENAME TO watchman_arming_gone`)
+	require.NoError(t, err)
+
+	rc, err := proposeIn(t, reg, fx.a, "start_session", plainStart)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, "armed")
+	assert.Empty(t, w.args)
+}
+
+// The start fails after the target was chosen: no session row, no target and
+// no link of either is left.
+func TestStartSession_StartFailsLeavesNothing(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	caller, w, reg := armedCaller(t, fx, true)
+	state := func() (out [4]int) {
+		for i, q := range []string{`SELECT COUNT(*) FROM terminal_sessions`, `SELECT COUNT(*) FROM targets`,
+			`SELECT COUNT(*) FROM terminal_session_targets`, `SELECT COUNT(*) FROM target_status_history`} {
+			require.NoError(t, fx.d.QueryRow(q).Scan(&out[i]))
+		}
+		return out
+	}
+	before := state()
+	w.answer = func() ([]byte, error) {
+		return nil, errors.New("exit status 1: Error: the session host is not running")
+	}
+
+	rc, err := proposeIn(t, reg, fx.a, "start_session", plainStart)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, "the session host is not running")
+	require.Len(t, w.args, 1)
+	assert.Equal(t, strconv.FormatInt(fx.aTarget, 10), flag(w.args[0], "--target"), "the target was chosen")
+	assert.Equal(t, before, state())
+	ticket, err := fx.d.SessionTicket(caller)
+	require.NoError(t, err)
+	assert.Equal(t, fx.aTarget, ticket, "the parent keeps its target")
 }
 
 func TestListSessionsShowsOnlyLiveOnesOfTheBench(t *testing.T) {

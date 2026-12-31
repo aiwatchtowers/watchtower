@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 )
 
 var (
@@ -44,7 +45,7 @@ func runWatchmanAcceptUnprotected(cmd *cobra.Command, _ []string) error {
 	if watchmanAcceptFlagJSON {
 		out := watchmanAcceptJSON{OK: err == nil}
 		if err != nil {
-			out.Error = err.Error()
+			out.Error = logredact.Full(err)
 		}
 		if werr := writeJSON(cmd.OutOrStdout(), out); werr != nil && err == nil {
 			err = werr

@@ -1,13 +1,16 @@
 package cmd
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,6 +20,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 )
@@ -51,6 +55,9 @@ func TestQueryCompose_WatchmanGoalTurn(t *testing.T) {
 	evs := runQuery(t, query(t, text, ptr(text), ""), args...)
 	assert.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
 	assert.Contains(t, e.captured(t, "system.txt"), "You are Watchman")
+	// No --tools: nothing to read with, so no read-first rule.
+	assert.NotContains(t, e.captured(t, "system.txt"), "read with the tools before you answer")
+	assert.Contains(t, e.captured(t, "system.txt"), "You have no tools to read with either")
 	assert.Contains(t, e.captured(t, "prompt.txt"), "Ship the search")
 	assert.Equal(t, 2, rowCount(t, e.d, e.conv))
 	var remembered int
@@ -85,8 +92,13 @@ func TestQueryCompose_WatchmanGoalNow(t *testing.T) {
 		VALUES ('Index the docs', '2026-12-10', '2026-12-10', ?, ?, 'in_progress')`, wb, goal)
 	const session = `INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_state)
 		VALUES (?, 'claude', 'T', ?, ?, ?, 'working')`
-	armSessionForGuard(t, e.d, insert(session, wb, folder, "conv-lead", goal))
+	lead := insert(session, wb, folder, "conv-lead", goal)
+	armSessionForGuard(t, e.d, lead)
 	agent := insert(session, wb, folder, "conv-task", task)
+	// The host runs the task's agent, from before its call, and not the lead.
+	// Its scope is the config's workspace, whatever --db-path says.
+	serveRuns(t, sessionhost.SessionInfo{Row: agent, Scope: sessionhost.Scope((&config.Config{ActiveWorkspace: "test-ws"}).DBPath()),
+		StartedAtMs: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC).UnixMilli()})
 	path := filepath.Join(agentsClaudeDir(), "projects", agentlog.Slug(folder), "conv-task.jsonl") // under the test's HOME
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	turn := func(key, transcript string) (prompt, stderr string) {
@@ -111,6 +123,102 @@ func TestQueryCompose_WatchmanGoalNow(t *testing.T) {
 	assert.Contains(t, "\n"+stderr, fmt.Sprintf("\nwatchtower: activity of session %d: other\n", agent))
 	assert.NotContains(t, stderr, "secret")
 	assert.NotContains(t, stderr, "conv-task")
+
+	// The armed agent died in that call (no host runs it): its parked stall
+	// stands.
+	insert(`UPDATE terminal_sessions SET agent_state = 'waiting' WHERE project_id = ?`, wb)
+	at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, e.d.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: lead, StoppedAt: at, ParkedAt: &at}))
+	path = filepath.Join(filepath.Dir(path), "conv-lead.jsonl")
+	prompt, _ = turn("k3", feedUser("u1", "go")+feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make docs-index", "description": "Index the pages"}))
+	assert.Contains(t, prompt, `"stalled":true`)
+	assert.NotContains(t, prompt, `"now":`)
+}
+
+// The age of a handed-over session's open call is known only from the host's
+// run start, so `ai query --compose watchman_goal` gives the prompt that read,
+// in the config's workspace whatever --db-path says.
+func TestQueryCompose_WatchmanGoalCallAge(t *testing.T) {
+	call := time.Date(2026, 10, 1, 10, 0, 9, 0, time.UTC) // feedToolUse's
+	t.Run("a call of this run", func(t *testing.T) {
+		prompt := goalCallPrompt(t, call.Add(-9*time.Second))
+		assert.Contains(t, prompt, `"now":"Index the pages"`)
+		assert.Contains(t, prompt, `"now_for_min":`)
+	})
+	// The run started after the call: the call died with the run before.
+	t.Run("a call of an earlier run", func(t *testing.T) {
+		prompt := goalCallPrompt(t, call.Add(time.Minute))
+		assert.Contains(t, prompt, `"working":true`)
+		assert.NotContains(t, prompt, `"now":`)
+		assert.NotContains(t, prompt, `"now_for_min":`)
+	})
+}
+
+// goalCallPrompt is the prompt of a goal turn whose armed lead has an open
+// call and a run the host says started at started.
+func goalCallPrompt(t *testing.T, started time.Time) string {
+	t.Helper()
+	e, goal := newGoalComposeEnv(t)
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	wb, err := e.d.CreateWorkbench("acme", folder)
+	require.NoError(t, err)
+	_, err = e.d.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, wb, goal)
+	require.NoError(t, err)
+	res, err := e.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_state)
+		VALUES (?, 'claude', 'T', ?, 'conv-lead', ?, 'working')`, wb, folder, goal)
+	require.NoError(t, err)
+	lead, err := res.LastInsertId()
+	require.NoError(t, err)
+	armSessionForGuard(t, e.d, lead)
+	serveRuns(t, sessionhost.SessionInfo{Row: lead, Scope: sessionhost.Scope((&config.Config{ActiveWorkspace: "test-ws"}).DBPath()),
+		StartedAtMs: started.UnixMilli()})
+	path := filepath.Join(agentsClaudeDir(), "projects", agentlog.Slug(folder), "conv-lead.jsonl") // under the test's HOME
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(feedUser("u1", "go")+
+		feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make docs-index", "description": "Index the pages"})), 0o600))
+
+	p := startCLI(t, e.goalArgs("k1")...)
+	_, err = p.stdin.Write(query(t, "Hi", ptr("Hi"), ""))
+	require.NoError(t, err)
+	require.NoError(t, p.stdin.Close())
+	require.NoError(t, p.wait())
+	return e.captured(t, "prompt.txt")
+}
+
+// liveActivity asks the host once and counts a call only in the live run; a
+// host that does not answer leaves none, and stderr says so.
+func TestLiveActivity(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make lint"}))
+	started := time.Date(2026, 10, 1, 10, 0, 9, 0, time.UTC) // feedToolUse's
+	for name, tc := range map[string]struct {
+		runs map[int64]time.Time
+		err  error
+		open bool
+		text string
+	}{
+		"its own run":             {runs: map[int64]time.Time{fx.session: started.Add(-time.Minute)}, open: true, text: "make lint"},
+		"a later run":             {runs: map[int64]time.Time{fx.session: started.Add(time.Minute)}},
+		"no run":                  {runs: map[int64]time.Time{}},
+		"the host did not answer": {err: errors.New("asking the session host"), text: "make lint"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr strings.Builder
+			asked := 0
+			read := liveActivity(t.Context(), fx.database, &stderr, func(context.Context) (map[int64]time.Time, error) {
+				asked++
+				return tc.runs, tc.err
+			})
+			for range 2 {
+				a := read(t.Context(), fx.session)
+				assert.Equal(t, tc.open, !a.Since.IsZero())
+				assert.Equal(t, tc.text, a.Text)
+			}
+			assert.Equal(t, 1, asked)
+			assert.Equal(t, tc.err != nil, strings.Contains(stderr.String(), "asking the session host"))
+		})
+	}
 }
 
 // TestWatchmanGoalNow_NoSecretReachesThePrompt: an agent's now never carries a
@@ -399,6 +507,7 @@ func TestQueryCompose_WatchmanToolTurn(t *testing.T) {
 		e.goalArgs("t1", "--tools", "chat", "--surface", watchmangoal.ChatSurface, "--context-type", "watchman_goal", "--context-id", target)...)
 	assert.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
 	assert.Equal(t, 2, rowCount(t, e.d, e.conv))
+	assert.Contains(t, e.captured(t, "system.txt"), "read with the tools before you answer")
 }
 
 // TestWatchmanGoalTools_NotOnOtherServers: a terminal session's server

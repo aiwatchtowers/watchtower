@@ -29,12 +29,28 @@ func (j *job) guardMergeCheck(ctx context.Context, pr db.GuardPR) {
 		j.guardMergeUnread(ctx, pr, cmp.Or(j.it.Error, guardOutOfTime))
 		return
 	}
-	mode, err := mergeModeFor(j.t.d.DB, j.it.WorkbenchID)
-	if err != nil {
+	// The hook queues a check for every covered session; through its parent alone
+	// a session gets no merge (WATCHMAN-04). 0: by where the session is now.
+	switch own, err := j.t.d.DB.WatchmanItemArmed(j.it.SessionID, 0); {
+	case err != nil:
 		j.guardMergeFailed(ctx, pr, err)
 		return
+	case !own:
+		j.guardMergeToOwner(ctx, pr, "this session is handed over through its parent only, and Watchman merges nothing for it")
+		return
 	}
-	if mode != "all" {
+	rule, err := j.t.d.DB.WatchmanMergeRuleFor(ctx, j.it.WorkbenchID, j.it.SessionID, j.it.TargetID)
+	switch {
+	case err != nil:
+		j.guardMergeFailed(ctx, pr, err)
+		return
+	case rule.Mode != "all" && rule.Above:
+		j.guardMergeToOwner(ctx, pr, "the owner's merge rule for another goal over this work does not cover it")
+		return
+	case rule.Mode != "all" && rule.ByGoal():
+		j.guardMergeToOwner(ctx, pr, "the owner's merge rule for this goal does not cover it")
+		return
+	case rule.Mode != "all":
 		j.guardMergeToOwner(ctx, pr, "auto_merge of this project does not cover it")
 		return
 	}
@@ -134,12 +150,18 @@ func (j *job) guardMergeAllowed(ctx context.Context, pr db.GuardPR, folder int64
 	o := j.outcome(OutcomeAnswered)
 	o.Rationale = fmt.Sprintf("CI on pull request #%d is green and it has no conflicts; auto_merge is all.", pr.Number)
 	j.endGuard(ctx, true, guardMergeLine(pr), func(tx *sql.Tx, now time.Time) (bool, error) {
-		// Read again under the write lock: the owner may have changed it while
+		// Read again under the write lock: the owner may have changed them while
 		// GitHub was read. The check goes back to the queue and is parked there.
-		switch s, err := db.WatchmanEffectiveSettings(tx, j.it.WorkbenchID); {
+		switch own, err := db.WatchmanItemArmedTx(tx, j.it.SessionID, 0); {
 		case err != nil:
 			return false, err
-		case s.Values["auto_merge"].Value != "all":
+		case !own:
+			return false, errors.New("the session is no longer handed over by itself")
+		}
+		switch rule, err := db.WatchmanMergeRuleOn(ctx, tx, j.it.WorkbenchID, j.it.SessionID, j.it.TargetID); {
+		case err != nil:
+			return false, err
+		case rule.Mode != "all":
 			return false, errors.New("auto_merge changed during the check")
 		}
 		return j.t.d.DB.AllowGuardMergeTx(tx, j.it.ID, j.lease, MergePassKey(PinnedMerge(pr)), pr, folder, o, now)
@@ -173,7 +195,7 @@ func (j *job) guardMergeFailed(ctx context.Context, pr db.GuardPR, err error) {
 		j.release()
 		return
 	}
-	text := watchman.Clip(watchman.Redact(err.Error()), errorTextLimit)
+	text := watchman.Clip(watchman.Redact(reasonText(err)), errorTextLimit)
 	if j.it.Attempts >= MaxAttempts {
 		j.guardMergeUnread(ctx, pr, text)
 		return

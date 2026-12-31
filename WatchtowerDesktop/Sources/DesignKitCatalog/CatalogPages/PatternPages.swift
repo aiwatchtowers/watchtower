@@ -360,7 +360,7 @@ private struct StripButtonsSample: View {
                 Button("Tinted") {}.buttonStyle(.kitStrip(width: StripButton.width, tint: Tone.status("purple")))
             }
             HStack(spacing: Spacing.regular) {
-                Menu("Held · 2/5 · 6 h") { Button("Take back") {} }
+                Menu("Held · 7/10 tasks · 6 h") { Button("Take back") {} }
                     .menuStyle(.button)
                     .menuIndicator(.hidden)
                     .buttonStyle(.kitStrip(width: StripButton.doubleWidth, tint: Tone.status("purple")))

@@ -34,18 +34,38 @@ type TaskProgress struct {
 	Block *watchmanblock.Block `json:"block,omitempty"`
 	// SnoozedUntil is nil unless the task is snoozed until a readable time.
 	SnoozedUntil *time.Time `json:"snoozed_until,omitempty"`
-	// Now is what the task's agent does at the moment, "" unless it works.
+	// Now is what the task's agent does at the moment, "" unless it works or
+	// has a call open.
 	Now string `json:"now"`
+	// NowSince is when the open tool call in Now started, zero without one.
+	NowSince time.Time `json:"now_since,omitzero"`
+	// Stalled is that Watchman parked a stall of the task's session and it does
+	// not work now: the parked row outlives the stall, so a working state or an
+	// open call wins over it. A long call is work.
+	Stalled bool `json:"stalled,omitempty"`
+	// LongCall is that a card asked the owner whether to restart the session
+	// for the call in Now.
+	LongCall bool `json:"long_call,omitempty"`
+	mark     stallMark
 	// SinceChange is the time since the last status change, 0 when unknown.
 	SinceChange time.Duration `json:"since_change_ns"`
 	// SessionID is the task's live agent session that was active last, 0
 	// without one.
-	SessionID int64   `json:"session_id"`
-	Rounds    []Round `json:"rounds"`
+	SessionID int64 `json:"session_id"`
+	// Line is the line Watchman sent to one of the task's sessions that did
+	// not arrive, nil without one (progress_lines.go).
+	Line   *LineState `json:"line,omitempty"`
+	Rounds []Round    `json:"rounds"`
 	// Serves is the ids of the goal's criteria the task serves, in the goal's
 	// order (progress_changes.go).
 	Serves  []int64     `json:"serves,omitempty"`
 	Changes TaskChanges `json:"changes"`
+	// StalledSince is when the agent of a stalled task stopped; RestartedAt is
+	// when its session was started in place of one that had stalled. Zero on a
+	// task that is not stalled and where nothing readable is recorded; a
+	// restart that failed left the old session, which has none.
+	StalledSince time.Time `json:"stalled_since,omitzero"`
+	RestartedAt  time.Time `json:"restarted_at,omitzero"`
 }
 
 // Round is a span in in_review; End is zero while it runs. SentBack: it went
@@ -57,7 +77,8 @@ type Round struct {
 }
 
 // TimelineEvent is one thing that happened today. Kind is status, criterion,
-// watchman or merge; Ref is target:N, criterion:N or item:N.
+// watchman or merge; Ref is target:N, criterion:N or item:N, "" for a decision
+// the owner stated in the Watchman chat.
 type TimelineEvent struct {
 	At   time.Time `json:"at"`
 	Kind string    `json:"kind"`
@@ -76,7 +97,7 @@ type Progress struct {
 	Tasks       int             `json:"tasks"`
 	Running     int             `json:"running"`      // live agent sessions: this one and the subtree's
 	RoundsToday int             `json:"rounds_today"` // review rounds that started today
-	Decisions   int             `json:"decisions"`    // as the journal counts them, without the owner's merges; every day
+	Decisions   int             `json:"decisions"`    // as the journal counts them, without the owner's merges, and the owner's own in the chat; every day
 	Corrections int             `json:"corrections"`
 	Items       []TaskProgress  `json:"items"`
 	Timeline    []TimelineEvent `json:"timeline"`
@@ -90,6 +111,18 @@ type Progress struct {
 	// RootNow is what that session's agent does at the moment, "" unless it
 	// works.
 	RootNow string `json:"root_now"`
+	// Criteria is one entry per criterion, in the goal's order.
+	Criteria []CriterionProgress `json:"criteria"`
+	// HeldByRewrite: the judge's last run found the plan finished (by the
+	// merge mode: with auto-merge off a reviewed PR is enough), no run is due,
+	// and every criterion is met but the ones nothing can settle, so only a
+	// new text for them lets the goal be reached.
+	HeldByRewrite bool `json:"held_by_rewrite"`
+	// Elsewhere are the tasks its sessions work on under another target.
+	Elsewhere []ElsewhereTarget `json:"elsewhere"`
+	// RootLine is the line Watchman sent to a session on the target itself that
+	// did not arrive, nil without one.
+	RootLine *LineState `json:"root_line,omitempty"`
 }
 
 // stages maps a status to its stage; blocked has none of its own.
@@ -110,10 +143,24 @@ type Activity struct {
 	// Last marks a completed call: Tool is its name, Detail is empty, Text
 	// can be a raw shell command.
 	Last bool
+	// Since is when the open tool call started, zero without one; CallID is its
+	// id in the agent's log, "" when that names none.
+	Since  time.Time
+	CallID string
+	// Others are the calls open beside that one: an agent may run several at
+	// once, and those of one reply share their start.
+	Others []OpenCall
+	// TurnAt is, while its turn runs with no call open, the turn's last sign:
+	// its start or the end of its last call. Zero in any other case.
+	TurnAt time.Time
+	// Known is that the agent's log was read: with a zero Since, no call is
+	// open. Without it nobody may say that a call ended.
+	Known bool
 }
 
 // ActivityFunc is what the agent of a session does at the moment, zero when
-// that is nothing or cannot be read.
+// that is nothing or cannot be read. What it reads is the agent's log, which
+// does not know that the agent died: a reader of the progress passes OfRuns.
 type ActivityFunc func(ctx context.Context, sessionID int64) Activity
 
 // LoadProgress reads the progress of session sessionID of workbench
@@ -184,8 +231,14 @@ func load(ctx context.Context, d *db.DB, now time.Time, activity ActivityFunc, r
 	// After the snapshot, not inside it: activity reads files, and d too,
 	// where a handle with one connection would wait for its own transaction.
 	for i := range p.Items {
-		if it := &p.Items[i]; working[it.SessionID] {
-			it.Now = line(activity(ctx, it.SessionID).Text)
+		it := &p.Items[i]
+		if !working[it.SessionID] && !it.Stalled {
+			continue
+		}
+		// A parked session with no call open is stalled, and does nothing now.
+		if a := activity(ctx, it.SessionID); working[it.SessionID] || !a.Since.IsZero() {
+			it.Now, it.NowSince, it.LongCall, it.Stalled = line(a.Text), a.Since, it.mark.longCall(a), false
+			it.StalledSince, it.RestartedAt = time.Time{}, time.Time{}
 		}
 	}
 	if working[p.RootSessionID] {
@@ -200,7 +253,10 @@ type snapshot struct {
 	workbench, session, root int64
 	working                  map[int64]bool
 	refs                     map[int64]taskRef // by task, from tasks
-	now, dayStart, dayEnd    time.Time
+	// done is when each merged task was merged, zero when unknown; from tasks
+	// and history.
+	done                  map[int64]time.Time
+	now, dayStart, dayEnd time.Time
 }
 
 // loadSnapshot reads the progress without Now, and the live sessions whose
@@ -227,9 +283,10 @@ func loadSnapshot(ctx context.Context, d *db.DB, now time.Time, resolve func(*sq
 // target, where root is 0. The timeline is the whole day's, newest first.
 func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int64, now time.Time) (p Progress, working map[int64]bool, err error) {
 	dayStart, dayEnd := today(now)
-	s := snapshot{tx: tx, workbench: workbench, session: session, root: root, working: map[int64]bool{}, refs: map[int64]taskRef{}, now: now,
+	s := snapshot{tx: tx, workbench: workbench, session: session, root: root, working: map[int64]bool{}, refs: map[int64]taskRef{}, done: map[int64]time.Time{}, now: now,
 		dayStart: dayStart, dayEnd: dayEnd}
-	p = Progress{TargetID: root, Items: []TaskProgress{}, Timeline: []TimelineEvent{}}
+	p = Progress{TargetID: root, Items: []TaskProgress{}, Timeline: []TimelineEvent{}, Criteria: []CriterionProgress{},
+		Elsewhere: []ElsewhereTarget{}}
 	for _, read := range []struct {
 		what string
 		run  func(context.Context, *Progress) error
@@ -238,9 +295,13 @@ func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int6
 		{"changes", s.changes},
 		{"status history", s.history},
 		{"sessions", s.sessions},
+		{"stalls", s.stalls},
+		{"lines", s.lines},
 		{"criteria", s.criteria},
 		{"Watchman items", s.items},
+		{"owner decisions", s.ownerDecisions},
 		{"blocks", s.blocks},
+		{"tasks elsewhere", s.elsewhere},
 	} {
 		if err := read.run(ctx, &p); err != nil {
 			return Progress{}, nil, fmt.Errorf("%s: %w", read.what, err)
@@ -301,6 +362,7 @@ func (s snapshot) tasks(ctx context.Context, p *Progress) error {
 		}
 		if it.Stage == "merged" {
 			p.Merged++
+			s.done[it.TargetID] = time.Time{}
 		}
 		p.Items = append(p.Items, it)
 	}
@@ -344,6 +406,9 @@ func (s snapshot) history(ctx context.Context, p *Progress) error {
 		it := byID[id]
 		if it.Blocked && stages[to] != "" {
 			it.Stage = stages[to]
+		}
+		if _, done := s.done[id]; done && to == "done" {
+			s.done[id] = at
 		}
 		it.SinceChange = max(0, s.now.Sub(at))
 		if n := len(it.Rounds); n > 0 && it.Rounds[n-1].End.IsZero() {
@@ -398,12 +463,13 @@ func (s snapshot) blocks(ctx context.Context, p *Progress) error {
 }
 
 // sessions counts the live agent sessions, notes the working ones and gives
-// each task the one that was active last (the last row of a target), as
-// sessionstart's latestTargetSession does.
+// each task the one that was active last (the last row of a target), a helper
+// that inherited the target only when no other works on it, as sessionstart's
+// latestTargetSession does.
 func (s snapshot) sessions(ctx context.Context, p *Progress) error {
 	rows, err := s.tx.QueryContext(ctx, subtree+`SELECT COALESCE(target_id, 0), id, COALESCE(agent_state, '') FROM terminal_sessions
 		WHERE project_id = ?2 AND (id = ?3 OR target_id IN (SELECT id FROM sub))
-		  AND finished_at IS NULL AND `+db.NotDeletingSQL+` AND kind IN `+agentkind.SQLKinds()+` ORDER BY last_active_at, id`,
+		  AND finished_at IS NULL AND `+db.NotDeletingSQL+` AND kind IN `+agentkind.SQLKinds()+` ORDER BY target_inherited = 1 DESC, last_active_at, id`,
 		s.root, s.workbench, s.session)
 	if err != nil {
 		return err
@@ -427,10 +493,33 @@ func (s snapshot) sessions(ctx context.Context, p *Progress) error {
 	return rows.Err()
 }
 
-// criteria adds the goal's counters and today's criterion events.
+// stalls says which tasks' sessions the stall watch gave up on and are not at
+// work again, and keeps the calls the owner was asked about for load, which
+// reads what runs now.
+func (s snapshot) stalls(ctx context.Context, p *Progress) error {
+	ids := make([]int64, 0, len(p.Items))
+	for _, it := range p.Items {
+		if it.SessionID != 0 {
+			ids = append(ids, it.SessionID)
+		}
+	}
+	marks, err := stallMarks(ctx, s.tx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range p.Items {
+		it := &p.Items[i]
+		it.mark = marks[it.SessionID]
+		if it.mark.stalled && !s.working[it.SessionID] {
+			it.Stalled, it.StalledSince, it.RestartedAt = true, it.mark.since, it.mark.restarted
+		}
+	}
+	return nil
+}
+
+// criteria adds the goal's counters, its criteria and today's criterion events.
 func (s snapshot) criteria(ctx context.Context, p *Progress) error {
-	if err := s.tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(verdict = 'met'), 0) FROM watchman_criteria WHERE target_id = ?`,
-		s.root).Scan(&p.Total, &p.Met); err != nil {
+	if err := s.criterionProgress(ctx, p); err != nil {
 		return err
 	}
 	// The events outlive a criterion the owner removed.
@@ -466,6 +555,23 @@ func (s snapshot) items(ctx context.Context, p *Progress) error {
 		`+db.WatchmanShownChoiceSQL+`, outcome
 		FROM watchman_items WHERE state = 'done' AND `+isToday+` AND `+ofProgress+` ORDER BY happened DESC, id DESC`,
 		itemEvent)
+}
+
+// ofOwnerChat picks the decisions the owner stated in the Watchman chat of the
+// progress's target or of one under it.
+const ofOwnerChat = `workbench_id = ?2 AND target_id IN (SELECT id FROM sub) AND ` + db.OwnerChatDecisionSQL
+
+// ownerDecisions counts the decisions the owner stated in the chat and adds
+// today's.
+func (s snapshot) ownerDecisions(ctx context.Context, p *Progress) error {
+	var n int
+	if err := s.tx.QueryRowContext(ctx, subtree+`SELECT COUNT(*) FROM session_decisions WHERE `+ofOwnerChat, s.root, s.workbench).Scan(&n); err != nil {
+		return err
+	}
+	p.Decisions += n
+	return s.events(ctx, p, subtree+`SELECT id, created_at AS happened, 'watchman', decision, '', '' FROM session_decisions
+		WHERE `+ofOwnerChat+` AND `+isToday+` ORDER BY happened DESC, id DESC`,
+		func(ev *TimelineEvent, _ int64, decision, _, _ string) { ev.Text = "You: " + line(decision) })
 }
 
 // itemEvent sets the Ref and Text of a finished Watchman item's event; Kind
