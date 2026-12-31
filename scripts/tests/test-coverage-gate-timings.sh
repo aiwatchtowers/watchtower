@@ -69,15 +69,16 @@ once() {
     [[ "$(cat "$d"/s* | sort)" == "$(grep -vxF "$DB" "$TMP/pkgs" | sort)" ]] \
         || note_fail "$1: the $2 shards are not a partition of the packages"
 }
-# report <dir> <k> <wall> <db seconds>: the report of shard k of 3, which ran
-# the packages in $TMP/before/s<k> in the fixture's seconds.
+# report <dir> <k> <wall> <db seconds> [<n> <dealt>]: the report of shard k of
+# n (3), which ran the packages in <dealt>/s<k> ($TMP/before) in the fixture's
+# seconds.
 report() {
     awk -v wall="$3" -v db="$4" '
         FILENAME ~ /pkgs$/ { print "tree", $1; next }
         FILENAME ~ /seconds$/ { if ($1 != "db" && $2 != "-") s[$1] = $2; next }
         { print "ran", $1; if ($1 in s) print "time", $1, s[$1] }
         END { print "wall", wall; print "time watchtower/internal/db", db }' \
-        "$TMP/pkgs" "$TMP/seconds" "$TMP/before/s$2" > "$1/shard.${2}of3.txt"
+        "$TMP/pkgs" "$TMP/seconds" "${6:-$TMP/before}/s$2" > "$1/shard.${2}of${5:-3}.txt"
 }
 
 grep -v '^#' "$FIXTURE" > "$TMP/seconds"
@@ -119,14 +120,43 @@ echo "weights dealt, no extra: $even; with it: $(loads "$TMP/extra" 3 0 0)"
 level "$(loads "$TMP/extra" 3 100 55)" || note_fail "the split does not follow COVER_SHARD_EXTRA: $(loads "$TMP/extra" 3 100 55)"
 
 # An extra for a shard there is not, or half a pair, fails the deal.
-for bad in "5 100" "0 100" "2 100 3" "2 abc"; do
+for bad in "5 100" "0 100" "2 100 3" "2 abc" "2 -1" "2 1.2.3"; do
     if out="$(COVER_SHARD_EXTRA="$bad" SHARD=1/4 bash "$GATE" --packages 2>&1)"; then note_fail "COVER_SHARD_EXTRA='$bad' of 4 shards must fail"; fi
     [[ "$out" == *"COVER_SHARD_EXTRA must be"* ]] || note_fail "COVER_SHARD_EXTRA='$bad': got: $(tail -3 <<<"$out")"
 done
 
+# One shard checks the pairs as any other count does; seconds may be decimal;
+# a run without SHARD never reads them.
+if out="$(COVER_SHARD_EXTRA="2 100" SHARD=1/1 bash "$GATE" --packages 2>&1)"; then note_fail "COVER_SHARD_EXTRA='2 100' of 1 shard must fail"; fi
+[[ "$out" == *"COVER_SHARD_EXTRA must be"* ]] || note_fail "COVER_SHARD_EXTRA of 1 shard: got: $(tail -3 <<<"$out")"
+for good in "1 1/1" "2 1/4"; do
+    COVER_SHARD_EXTRA="${good% *} 0.5" SHARD="${good#* }" bash "$GATE" --packages > /dev/null 2>&1 \
+        || note_fail "COVER_SHARD_EXTRA='${good% *} 0.5' of SHARD=${good#* } must pass"
+done
+COVER_SHARD_EXTRA="9 abc" bash "$GATE" --packages > /dev/null 2>&1 || note_fail "without SHARD, COVER_SHARD_EXTRA must be ignored"
+
 # db's slices: a figure each, keyed by the shard count, from the shards' reports.
-for k in 1 2 3; do grep -q "^$DB#${k}of3 [1-9]" <<<"$timings" || note_fail "no timing for db slice ${k}of3: $timings"; done
-grep -qx "$DB#2of3 624" <<<"$timings" || note_fail "an uncrowded shard's db slice must weigh its measured 624.4 s"
+# Shard 1's is scaled down with the rest of cmd's shard (441.2 s measured).
+for want in "1of3 287" "2of3 624" "3of3 457"; do
+    grep -qx "$DB#$want" <<<"$timings" || note_fail "expected db slice $want: $timings"
+done
+
+# Four shards: a figure per slice of 4, an old #4of4 one averaged with the new,
+# the 3-shard keys dropped, and a deal loaded by the new ones.
+deal 4 "$timings" "$TMP/before4"
+mkdir -p "$TMP/reports4"
+for r in "1 600 400" "2 100000 200" "3 100000 300" "4 100000 900"; do
+    read -r k wall secs <<<"$r"
+    report "$TMP/reports4" "$k" "$wall" "$secs" 4 "$TMP/before4"
+done
+four="$(COVER_TIMINGS="$timings $DB#4of4 100" bash "$GATE" --shards "$TMP/reports4" 2> "$TMP/err")" || note_fail "--shards over 4 reports failed: $(cat "$TMP/err")"
+got="$(grep "^$DB#" <<<"$four" | sed "s|^$DB#||" | tr '\n' ',')"
+[[ "$got" == "1of4 346,2of4 200,3of4 300,4of4 500," ]] || note_fail "4 reports: expected db's four slices, got: $got"
+once "4-shard keys" 4 "$four"
+deal 4 "$four" "$TMP/after4"
+deal 4 "$(grep -v "^$DB#" <<<"$four")" "$TMP/unloaded4"
+[[ "$(cat "$TMP/after4/s4")" != "$(cat "$TMP/unloaded4/s4")" ]] || note_fail "4-shard keys must load the deal"
+level "$(loads "$TMP/after4" 4 0 0 "$four")" || note_fail "4 shards do not follow db's slices: $(loads "$TMP/after4" 4 0 0 "$four")"
 # A slice figure loads its shard: with db 2 heavy, shard 2 gets less.
 heavy="$(sed "s|^$DB#2of3 .*|$DB#2of3 1500|" <<<"$timings")"
 deal 3 "$heavy" "$TMP/heavy"
@@ -323,7 +353,8 @@ out="$(COVER_SHARD_EXTRA="$extra" SHARD="1/$count" bash "$GATE" --packages 2>&1)
 keys="$(awk '{ for (i = 1; i < NF; i += 2) print $i }' <<<"$extra" | sort)"
 steps="$(job go-test | sed -n 's/^        if: matrix\.shard == \([0-9]*\)$/\1/p' | sort)"
 [[ -n "$keys" && "$keys" == "$steps" ]] || note_fail "COVER_SHARD_EXTRA names shards '$keys', the steps run on '$steps'"
-if grep -qE '(SHARD=|Go Test \()[^ ]*/[0-9]' <<<"$(job go-test)"; then note_fail "ci.yml's go-test job must not spell the shard count out"; fi
+# The shard before the slash is a number or a ${{ }} expression with spaces.
+if grep -qE '(SHARD=|Go Test \()(\$\{\{[^}]*\}\}|[^ /]*)/[0-9]' <<<"$(job go-test)"; then note_fail "ci.yml's go-test job must not spell the shard count out"; fi
 if grep -q 'actions/cache' <<<"$(job go-test)"; then note_fail "a Go Test shard must not read a cache of its own"; fi
 grep -A1 'name: Save Go Test timings' "$CI" | grep -F "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" > /dev/null \
     || note_fail "only a push to main may save the timings"

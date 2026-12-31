@@ -20,8 +20,9 @@
 # selects.
 #
 # The split: packages dealt heaviest first, each to the shard with the least
-# weight so far (ties to the lower shard), so watchtower/cmd, the heaviest,
-# opens shard 1. A package weighs, in this order: its seconds in
+# weight so far (ties to the lower shard), so watchtower/cmd, the heaviest, goes
+# to the shard that starts lightest (COVER_SHARD_EXTRA plus db slice seconds,
+# below; shard 1 when they start level). A package weighs, in this order: its seconds in
 # COVER_TIMINGS ("<pkg> <whole seconds>" pairs, any whitespace between), its
 # seconds in the static COVER_WEIGHTS list (cmd: CMD_WEIGHT), else
 # COVER_WEIGHT_DEFAULT. Weights decide only the balance: a missing, partial or
@@ -29,7 +30,8 @@
 # run must get the same COVER_TIMINGS, or a package runs twice or never. The
 # same goes for COVER_SHARD_EXTRA ("<shard> <seconds>" pairs, wall-clock): what
 # a CI job runs besides its packages, which its shard starts loaded with; a
-# pair naming a shard outside 1..N fails every shard. A shard also starts
+# pair naming a shard outside 1..N fails every shard. A run without SHARD
+# ignores it. A shard also starts
 # loaded with its SPREAD_PKG slice's seconds ("<pkg>#<K>of<N>" pairs in
 # COVER_TIMINGS), when there is one for each of the N slices.
 #
@@ -251,8 +253,9 @@ else
 # the default, their median rounded up). CMD_WEIGHT is cmd's share in the same
 # units: the seconds of its slices added up (4 x ~260 s when it ran as four, the
 # way the other packages' seconds add up as they share -p). Only the balance
-# hangs on it. It is the heaviest, so shard 1, alone there (2026-11-19 on the
-# Mac: ~250 s of test step in each of the three shards).
+# hangs on it. It is the heaviest, dealt first: to the shard with the lightest
+# db slice seconds plus COVER_SHARD_EXTRA, ties to the lower one (2026-11-19 on
+# the Mac: ~250 s of test step in each of the three shards).
 CMD_WEIGHT=1040
 COVER_WEIGHTS="workbenchcheck 118 sessioncleanup 113 automations 104 workbenchgit 94 transporttest 90 hub/adopt 89 daemon 87 tools 74 sessionreport 67 diagnostics 57 devpack 45 agentreport 44 chat 40 sessionstart 40 kb 39 harness/codex 39 hub/switcher 38 hub 36 hub/slices/sources 35 agentlog 34 coach 34 hub/actions 34 memory 31 reviewdiff 29 ai 27 hub/actions/handlers 24 sync 21 reviewmap 17 chatengine 17 ideas 16 confluenceedit 16 digest 15"
 COVER_WEIGHT_DEFAULT=3
@@ -268,17 +271,19 @@ MY_PKGS="$(echo "$ALL_PKGS" | COVER_TIMINGS="$COVER_TIMINGS" awk -v extra="$COVE
         if (shard == "") { for (i = 1; i <= NR; i++) print pkgs[i]; exit }
         split(shard, kn, "/")
         k = kn[1] + 0; n = kn[2] + 0
+        nx = split(extra, xs, " ")
+        for (j = 1; j <= nx; j += 2) {
+            if (xs[j] !~ /^[1-9][0-9]*$/ || xs[j] + 0 > n || xs[j + 1] !~ /^([0-9]+([.][0-9]*)?|[.][0-9]+)$/) {
+                print "coverage-gate: COVER_SHARD_EXTRA must be \"<shard 1.." n "> <seconds>\" pairs, got: " extra > "/dev/stderr"
+                exit 1
+            }
+        }
         if (n == 1) { for (i = 1; i <= NR; i++) print pkgs[i]; exit }
         nw = split(weights, ws, " ")
         for (j = 1; j < nw; j += 2) w["watchtower/internal/" ws[j]] = ws[j + 1] + 0
         w[cmd] = cmdw
         load_timings(measured)
-        nx = split(extra, xs, " ")
         for (j = 1; j <= nx; j += 2) {
-            if (xs[j] !~ /^[1-9][0-9]*$/ || xs[j] + 0 > n || xs[j + 1] !~ /^[0-9]+$/) {
-                print "coverage-gate: COVER_SHARD_EXTRA must be \"<shard 1.." n "> <seconds>\" pairs, got: " extra > "/dev/stderr"
-                exit 1
-            }
             load[xs[j] + 0] += xs[j + 1] * lanes
             if (xs[j] + 0 == k) other += xs[j + 1]
         }

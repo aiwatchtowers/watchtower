@@ -509,7 +509,9 @@ jobs:
       # shard 2 (89-111 s) and the hub smoke test in shard 3 (49-59 s; three
       # main runs, 2026-12-30/31). The dealer gives those shards that much less;
       # one value for the whole job, as every shard must deal alike. Apart, and
-      # not on shard 1, where cmd goes when the shards start level.
+      # not on shard 1. cmd is dealt first, to the shard with the lightest db
+      # slice figure (from the cache) plus this extra; ties to the lower one,
+      # so shard 1 while no slice figures are cached.
       COVER_SHARD_EXTRA: "2 100 3 55"
     steps:
       - uses: actions/checkout@v4
