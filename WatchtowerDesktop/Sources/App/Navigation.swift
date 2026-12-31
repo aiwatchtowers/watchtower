@@ -402,7 +402,7 @@ struct MainNavigationView: View {
                 VStack(spacing: 0) {
                     SidebarTopRow(showMenu: $showMenu)
 
-                    SidebarView(selection: $state.selectedDestination, compact: !showMenu)
+                    SidebarView(selection: $state.pickedDestination, compact: !showMenu)
                 }
                 .frame(width: showMenu ? Self.menuWidth : Self.railWidth)
                 .clipped()
