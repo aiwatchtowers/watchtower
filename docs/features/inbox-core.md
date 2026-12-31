@@ -224,7 +224,7 @@ Write transactions start `BEGIN IMMEDIATE`, so a detector, a save, a wipe and a 
 
 **The Mac's reading pane** reads the card's row from the database, so it lays the feed's `blocks` and `body` over it while both have the same `content_hash` (`AutomationOutputCard.showing`). **The phone** has no record for the feed itself: the root's `inbox_folder` record carries `setup` and `folded`, and `HubTransport.assemble` puts them back.
 
-The Morning brief's list (`GetInboxItemsForBriefing`) takes no folded item and starts with the raised ones. The header of `watchtower inbox` (`GetInboxCounts`) counts the open items: pending and unread without the folded ones, which it names apart ("1 folded").
+The Morning brief's list (`GetInboxItemsForBriefing`) takes no folded item and starts with the raised ones. The header of `watchtower inbox` (`GetInboxCounts`) counts the pending, not archived items of the list under it, any trigger: pending and unread without the folded ones, which it names apart ("1 folded").
 
 ## The setup commands (quiet start, Task 4)
 

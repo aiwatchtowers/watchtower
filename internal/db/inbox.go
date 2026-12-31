@@ -331,15 +331,17 @@ func (db *DB) LinkInboxTarget(id int, targetID int) error {
 	return nil
 }
 
-// GetInboxCounts counts the open inbox items (openAnyInboxClause): the ones
-// that wait on the owner, how many of those are unread, and the ones a rule
-// folds, which are in neither (INBOX-10).
+// GetInboxCounts counts the pending items of the list `watchtower inbox`
+// prints (GetInboxItems: any trigger, not archived), how many of those are
+// unread, and the pending ones a rule folds, which are in neither (INBOX-10).
+// It is wider than what waits in the Inbox (openAnyInboxClause): the header
+// agrees with the rows under it.
 func (db *DB) GetInboxCounts() (pending, unread, folded int, err error) {
 	err = db.QueryRow(`SELECT
 		COUNT(*) FILTER (WHERE rule_action != 'fold'),
 		COUNT(*) FILTER (WHERE rule_action != 'fold' AND read_at IS NULL),
 		COUNT(*) FILTER (WHERE rule_action = 'fold')
-		FROM inbox_items WHERE `+openAnyInboxClause, time.Now().UTC().Format("2006-01-02T15:04:05Z")).Scan(&pending, &unread, &folded)
+		FROM inbox_items WHERE status = 'pending' AND archived_at IS NULL`).Scan(&pending, &unread, &folded)
 	return pending, unread, folded, err
 }
 
