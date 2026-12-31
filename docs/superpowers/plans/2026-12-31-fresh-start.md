@@ -26,13 +26,13 @@ Lane A: 1, then 2 → 3. Lane B: 4. Lane C: 5 → 6. Then 7. At most three agent
 | 6. The Mac | 5 |
 | 7. Together: races, handover, documents | 1–6 |
 
-## 1. The storing time under the lock
+## Task 1: The storing time under the lock
 
 `internal/sync/search_sync.go`: `upsertSearchPage` stamps the page's messages after `Begin` returned (`BEGIN IMMEDIATE`: the lock is held), with `stampSyncedAt`; the caller no longer sets `SyncedAt`. The value's rule (C71) does not change. `message_sync.go` already does this: a test pins it.
 
 Tests: `TestSearchPage_StampedUnderTheLock` (fetched before `T`, written after; and a write that waits while another connection holds the lock past `T`), `TestHistoryPage_StampedUnderTheLock`, `TestSearchPage_OldMessageSyncedAgain`, the existing `synced_at_test.go` unchanged.
 
-## 2. `freshstart.Run`
+## Task 2: `freshstart.Run`
 
 `internal/freshstart/run.go`:
 
@@ -57,7 +57,7 @@ func Run(ctx context.Context, d *db.DB, o Options) (done bool, err error)
 
 Tests: `DeletesExactlyTheList` (a row in every table; a new table without one fails it; `chat_queued_drafts` with `inbox_setup.draft` unchanged), `SetupDraftStays`, `SetupDoneWhilePending`, `FaultAtEachStatement`, `ErrorCannotBeWritten`, `KilledBeforeCommit`, `OnlyOnce` (two handles at once), `NotOnANewInstall`, `LeaseLostInside`, `UsedModulesStaySetUp`, `AccountlessCalendar`, `UnreadableAttendees`, `NestedFolders`, `LinksCopied`, `WrittenRefsAreSeen` (the real `Run` in place of `clear()` in `fresh_start_detect_test.go`, so T9's whole table runs on it), `TooLongIsUndone`, `TimeOf200k` (logs the time, with the always-on triggers and without; skipped with `-short`).
 
-## 3. The daemon's step
+## Task 3: The daemon's step
 
 `internal/daemon/fresh_start.go`: `func (d *Daemon) FreshStart(ctx context.Context) error`, set in `cmd/sync.go` by `SetOnLeaseHeld` in place of `RematchInbox`.
 
@@ -68,14 +68,14 @@ Tests: `DeletesExactlyTheList` (a row in every table; a new table without one fa
 
 Tests: `FreshStartWaitsForTheLease` (before the first detector and any built-in; a later loss and return: no second run), `HostNeverRunsIt`, `UnreadableLinkNeverRunsIt`, `FailureLetsTheDaemonStart`, `NoSecondBriefAfterTheClearing` (made here; made on the other host; none made yet: one comes; Run Now works), `ClearedIsNotANewInstall`, `cmd/fresh_start_test.go` (the order in `runSync`: before `wireBuiltins`).
 
-## 4. Cards of old runs, and the host's card into a deleted folder
+## Task 4: Cards of old runs, and the host's card into a deleted folder
 
 - `FinishAutomationRun`: with a commit and `started_at < T`, outputs of kind `inbox` are dropped before `commitRunTx`, with one journal step, "The Inbox was cleared while this ran, so its card was not added". State, removals, reports and briefs stay. `RunFinish.Card` and `SettleStrandedEffectUnknown` are not touched (C141).
 - `TestApply_CardIntoADeletedFolder` first, on today's code. If the batch waits, `internal/aoh/journal/apply.go` writes `folder_id` as NULL when that folder is not here; the card then follows its route or goes to the main Inbox. If the test passes as is, only the test stays.
 
 Tests: `RunStartedBefore` (both sides of the second, a run with no commit, system cards, a living card), the one above.
 
-## 5. Older rows and the gone card in Go
+## Task 5: Older rows and the gone card in Go
 
 - `api.LegacyItem.Older bool` (`json:"older,omitempty" swift:"zero"`), then `make gen-interface` and the golden files.
 - `internal/inboxfeed/legacy.go`: `readLegacy` reads `T`; tracks and ideas get `Older` as the spec defines it; old rows are not `Unread`, are left out of the counts and are placed after the others, stopped tracks where they are today. Nothing else reads the flag: the short brief keeps its lines about old threads.
@@ -84,7 +84,7 @@ Tests: `RunStartedBefore` (both sides of the second, a run with no commit, syste
 
 Tests: `OlderTracksAndIdeas`, `DayPlansStayAfterT`, `TestAct_GoneCard`, `TestProject_OlderIsLast`, `NoClearingNothingIsOlder` (the feed of every existing case is byte for byte the same), `ApprovalsAndLinksSurvive` (approve, edit, dismiss an action naming a deleted item; the native card is drawn).
 
-## 6. The Mac
+## Task 6: The Mac
 
 - `InboxTowerEntries.sections`: the Older fold after Stopped, for tracks and ideas; `InboxLegacyListPane` keeps which folds are open.
 - `InboxCardPane.swift`: "This card is no longer in the Inbox" in place of both lines.
@@ -93,7 +93,7 @@ Tests: `OlderTracksAndIdeas`, `DayPlansStayAfterT`, `TestAct_GoneCard`, `TestPro
 
 Tests: `testOlderGroupIsLastAndClosed`, `testOldRowOpens`, `testOpenCardGoneAfterFreshStart`, `testNextBriefTomorrowLine`, `testNoBriefForTodayYet`, `testClearedIsNotANewInstall`, `testOldTrackEventKeepsItsSlackLink`; shots of screens 1–5 and 7.
 
-## 7. Together
+## Task 7: Together
 
 - `TestAOH_HandoverAfterFreshStart`, `TestFreshStart_SeenBeforeDeletes`: the real step, then pack, ship and apply on the host's copy.
 - A real search sync and a real `/sync` run against a fake Slack while the clearing runs.
