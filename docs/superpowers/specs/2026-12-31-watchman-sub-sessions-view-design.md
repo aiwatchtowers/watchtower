@@ -34,6 +34,7 @@ The owner hands one session to Watchman. Its sub-sessions are covered with it (`
 | D8 | When the owner writes while Watchman is deciding, Watchman waits until the owner has been quiet for 60 s and decides again. The question does not go to the owner for this. A command or a permission the agent waits on is decided again at once | the review ask of this spec. If refused: the decision made before the line stands |
 | D9 | A line the owner writes after the review stops Watchman's merge, and its request to the agent to merge, and leaves the merge to the owner, whatever the line says. An agent's own `gh pr merge` gets no pass from Watchman after such a line either | ask #1743, the owner's comment: merges need a rule, with this one as the example; the exact rule is approved by the review ask of this spec. If refused: the merge goes on as today, and that becomes a v1 limit |
 | D10 | A line written in a sub-session does not stop its parent agent from merging the sub-session's branch: that agent works by itself, and the owner writes to it. A merge into the default branch by Watchman, or with its pass, sees the line, whether it was written before the approval (the review reads it) or after (Go stops the merge) | the review ask of this spec. If refused: Watchman passes such a line on to the parent agent, a new kind of message with rules of its own |
+| D11 | Watchman keeps the owner's lines of the goal's sessions in the database, redacted, until the goal is over or taken back, also after the session itself was closed or deleted | the review ask of this spec. If refused: a session is not closed by Watchman before its umbrella is merged, so finished sessions stay in the list, and one the owner deletes takes its lines with it |
 
 ## Approaches
 
@@ -56,7 +57,7 @@ Mockup: [`docs/design/mockups/watchman-sub-sessions/`](../../design/mockups/watc
 | Mac: a session of the goal that was also handed over itself: the Watchman button's menu | 2c | the button's menu of today, one more item on top |
 | iPhone: umbrella row folded and open, the count is 1 | 3a, 3b | With Watchman block, one row per covered session |
 | iPhone: a sub-session's Workchat | 3c | the Watchman overview of the parent's goal |
-| Both: a question left because the owner's lines could not be read, or a review left because there are too many of them | 3d | the journal's Waiting for you card, a new reason text |
+| Both: a question left because the owner's lines could not be read, or a review left because there are too many of them or a conversation is gone | 3d | the journal's Waiting for you card, a new reason text |
 | Both: a merge the owner stopped with a line (a PR, a task) | 4a, 4b | the merge card, which says the merge is the owner's on this project |
 
 ## Part 1: which session shows the Watchman view
@@ -131,8 +132,19 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 |---|---|
 | read in full, no owner's line | no lines; not a failure |
 | the session never ran a conversation | no lines; not a failure |
-| the session ran one and its transcript is missing | failure (today the feed gives an empty result without an error; the reader checks for it) |
+| the session ran one, its transcript is missing, and its lines were saved to the end ("Saved lines") | the saved lines; not a failure |
+| the session ran one, its transcript is missing, and they were not | failure (today the feed gives an empty result without an error; the reader checks for it) |
 | read in part (`Partial`, `instructions.ErrPartialFeed`), an error, or no answer in 5 s | failure |
+
+**Saved lines.** Transcripts do not live as long as a goal: Watchman closes a merged session and its row is deleted, and Claude Code removes old transcripts after about 30 days. So the daemon keeps the lines.
+
+- A new table (one migration) holds, for each session of a goal handed over: the session's id and title, its target and parent, the owner's lines (redacted, with their times), and the time up to which the transcript was read in full. It has no foreign key to `terminal_sessions`, so a delete leaves it.
+- It is written after any read above, when the agent's turn ends, when the session finishes, and before Watchman closes a session (after a merge or in a check-in). Writing the same lines again changes nothing.
+- A close waits for it: a read that fails keeps the session, with today's Kept line and a new try after 5 minutes. A transcript that is already gone does not hold the close; the session is recorded as not read to the end.
+- A reader joins the saved lines with the transcript. A deleted session is in the set by its saved target and parent.
+- "Saved to the end" means the transcript was read in full after the session's last turn.
+- The rows go when the goal is reached or taken back. Nothing else reads them, and they are not sent to the phone.
+- After the update the first pass saves every session the goals in hand still have.
 
 **The twin.**
 
@@ -154,10 +166,11 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 - **One set of sessions** is read by the review before a merge and by the merge itself, so a line is seen by one or the other:
   - a task's branch: its session, its sub-sessions at any depth, the helpers whose approved work waits for this merge (`HelperMergeWaits`) and the session started to make the merge;
   - the umbrella branch: every session of the goal.
-  - Finished sessions are in the set. The review and the merge each make the set anew, so a session added in between is read by the merge.
+  - Finished sessions are in the set, and so are closed and deleted ones, by their saved lines. The review and the merge each make the set anew, so a session added in between is read by the merge.
 - The review that comes before a merge is a model decision. Its `owner_lines` hold the lines of the whole set, each with its session's title. Its prompt adds: when the owner's words in any of them say to wait or not to merge, and no later line takes that back, do not approve, leave it to the owner. "Thanks" in a finished sub-session stops nothing here: the model judges the meaning.
 - This review does not cut the lines to the newest 10. It gets every line no approval of this branch has read, up to 40,000 characters in all. When they do not fit, Watchman does not approve and leaves the review to the owner: `you wrote more in these sessions than Watchman can read before a merge`.
 - The re-read right before the approval is applied covers the whole set. A failed read of any session in it is a failed read of the review.
+- **A conversation that is gone** and was not saved to the end will not come back, so it is not tried again: the review goes to the owner at once, with `the conversation of “<title>” is gone; check that you did not ask to wait`. His approval covers the whole set, so that session does not stop this branch's merge or its later reviews: a session with no turn after an approval that covers it is not read again. Found first at the merge, such a session parks the merge at once with the same reason; found at the agent's own merge, it makes the check the owner's stop, not a "try again".
 - After the approval, any owner's line in the set that no approval of this branch has read makes the merge the owner's. Go does not judge what the line says. It takes the path of today's merge left to the owner (`stopForOwner`): the item waits with its card, nothing is parked, and a merge the owner makes is found by the next pass. It stays the owner's for this approval, whatever the project's merge setting says. The card says why ("The card" below).
 - The lines are read at every place where Watchman lands a branch or has it landed:
 
@@ -200,7 +213,11 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 | The owner is typing in a sub-session when it turns into the Watchman view | the draft is kept, as at a hand-over today | the draft survives and `SessionLineHint` shows |
 | The umbrella is deleted between the click and the open | today's "That session no longer exists." line | the line's click with a missing session |
 | The feed read fails | queued again; at the third attempt parked with the read's reason | twin: 1, 2 and 3 read failures; a mix of two model failures and one read failure, and the reverse: parked at the third with the last one's reason |
-| The transcript is missing, or was read in part | a failure, never "no lines" | the reader: missing after a run, never ran, partial |
+| Watchman closed a task's session after its merge, or the owner deleted it | its saved lines still reach the umbrella's review | the set: a line in a closed and in a deleted session; two sub-session levels, the middle one deleted |
+| The lines cannot be saved before a close | the session is kept, tried again after 5 minutes; closed at once when its transcript is already gone | close after merge and `close_session`: a failed read, then a good one; a missing transcript |
+| Claude Code removed an old transcript | saved to the end: nothing changes. Not saved: one review goes to the owner, and after his approval the branch goes on | the reader: missing with and without the full save; review: left at once, no retries; then approved by the owner: the merge and the next review pass; first found at the merge and at the agent's own merge |
+| The goal is over or taken back | its saved lines are deleted | upkeep: both, another goal's rows stay |
+| The transcript is missing and was not saved to the end, or was read in part | a failure, never "no lines" | the reader: missing after a run, never ran, partial |
 | The app's start prompt is the only "owner" entry | no lines | the reader: start prompt alone, and with the owner's own text after it |
 | A command check or a permission prompt cannot read the lines | refused after three tries with no pause, never parked for this; for command checks one card after five in a row | guard and permission: one failure then a read, three failures; guard: five in a row |
 | The owner writes "do not merge yet" before the review | the review reads it and leaves the branch to the owner | review: the line is in the input; a decision that leaves it queues no merge |
@@ -216,7 +233,7 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 | The lines cannot be read for that merge | no pass is given or taken; the agent is told to try again | merge check: one and three failures; taking the pass: a failure and a timeout, then a read (the pass still works) |
 | A folded session has a merge left to the owner | the fold line counts it | the `M waiting for you` test above, on the Mac and the iPhone |
 | The card is read by an older app, or has an unknown reason | today's text | Mac and iPhone card text: `owner_wrote` for a PR and a task, no reason, an unknown one; Go: the reason is stored, kept on the next pass, absent when the setting leaves the merge to the owner |
-| A session cannot be read before the merge | retried, then parked; no merge call and no request to merge | PR merge and task merge: one failure then a read, three failures, a missing transcript; a failure right before typing |
+| A session cannot be read before the merge | retried, then parked; no merge call and no request to merge | PR merge and task merge: one failure then a read, three failures; a failure right before typing |
 | The same command runs again after such a refusal | checked anew, also within 30 minutes; a pass given before still holds (Watchman's pass for a merge does not after an owner's line, "The merge") | guard: a repeat after each of the two refusals, a repeat after an ordinary refusal (still stands), a repeat with a pass |
 | The owner writes during a command check or a permission prompt | decided again at once; refused after the third start, not counted as a failed check | guard and permission: one and three new lines, the failure count unchanged; the owner answers the prompt first |
 | The umbrella moves while it is live | the open Watchman view follows the goal; the new umbrella's own pane becomes the view | `WorkspaceLayout` and the phone's session screen: by a hand-over and by a bind; single pane and split |
@@ -250,6 +267,7 @@ Docs in the same change: `docs/features/watchman.md`, `workbench.md`, `mobile-co
 - D10: an agent that merges a sub-session's branch into its own does it by itself, without Watchman. A line in the sub-session does not reach that agent; the owner writes to the agent that merges.
 - Under `auto_merge: all` one line to an agent makes its next own `gh pr merge` ask the owner, even when the line was "merge it".
 - The owner and Watchman can both write to an agent within seconds of each other. Both lines arrive; the agent sees both.
+- A session deleted while its agent still works loses the lines of that last turn, unless a read saved them.
 - The fold is remembered per device, not synced.
 
 ## Left to the builder
