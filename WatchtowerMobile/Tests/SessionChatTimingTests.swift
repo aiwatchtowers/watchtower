@@ -89,10 +89,11 @@ final class SessionChatTimingTests: XCTestCase {
         let requester = SessionChatRequester(ticks: ticks, timings: timings, send: { _ in }) // swiftlint:disable:this trailing_closure
         let clock = ScriptedClock(script)
         return SessionChatViewModel(
-            sessionID: session, agentID: nil, store: store, requester: requester,
+            sessionID: session, agentID: nil, store: store, requester: requester, recordConfirm: { _, _ in },
             sleep: { await sleeps.sleep($0) },
             clock: { clock.read() },
-            decodeClock: { decode.read() }
+            decodeClock: { decode.read() },
+            confirmClock: { 0 } // the script holds the open's own reads only
         )
     }
 
@@ -144,7 +145,10 @@ final class SessionChatTimingTests: XCTestCase {
         let ticks: () -> AsyncStream<Void> = { AsyncStream { _ in } }
         let requester = SessionChatRequester(ticks: ticks, timings: timings, send: { _ in }) // swiftlint:disable:this trailing_closure
         let host = HostedStack(
-            WorkchatView(replica: env.workbenchReplica, sessionID: 10, store: demo.store, requester: requester, readingPlaces: places)
+            WorkchatView(
+                replica: env.workbenchReplica, sessionID: 10, store: demo.store, requester: requester,
+                recordConfirm: { _, _ in }, readingPlaces: places
+            )
                 .environment(\.scenePhase, .active),
             env: env, linking: root.linking)
         defer { host.close() }

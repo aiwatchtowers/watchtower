@@ -59,7 +59,7 @@ final class WorkchatWiringTests: XCTestCase {
     func testOpeningTheSessionStartsTheChatWatch() async throws {
         var sent: [String] = []
         let requester = SessionChatRequester(ticks: { AsyncStream { _ in } }, send: { sent.append("\($0.sessionID)/\($0.agentID ?? "-")") })
-        let chat = WorkchatView.chatModel(sessionID: 10, store: try TestPhone.replica(), requester: requester)
+        let chat = WorkchatView.chatModel(sessionID: 10, store: try TestPhone.replica(), requester: requester) { _, _ in }
 
         XCTAssertNil(chat.agentID, "the workchat is the session's main chat")
         chat.appeared()

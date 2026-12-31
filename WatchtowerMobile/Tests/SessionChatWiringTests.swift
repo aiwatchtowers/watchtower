@@ -47,7 +47,9 @@ final class SessionChatWiringTests: XCTestCase {
 
     func testRequestsOnAppearAndEvery60s() async throws {
         let spy = Spy()
-        let model = SessionChatViewModel(sessionID: 11, agentID: nil, store: try TestPhone.replica(), requester: requester(spy))
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: try TestPhone.replica(), requester: requester(spy)
+        ) { _, _ in }
         model.appeared()
         try await poll({ spy.sent == ["11/-/-"] }, "no request on appear")
         spy.tick?.yield()
@@ -348,8 +350,8 @@ final class SessionChatWiringTests: XCTestCase {
         let spy = Spy()
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 17, agentID: nil, store: try await demoStore(), requester: requester(spy),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 17, agentID: nil, store: try await demoStore(), requester: requester(spy), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await poll({ releases.count == 1 }, "the wait never began")
@@ -365,7 +367,9 @@ final class SessionChatWiringTests: XCTestCase {
 
     func testStopsOnDisappear() async throws {
         let spy = Spy()
-        let model = SessionChatViewModel(sessionID: 11, agentID: nil, store: try TestPhone.replica(), requester: requester(spy))
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: try TestPhone.replica(), requester: requester(spy)
+        ) { _, _ in }
         model.appeared()
         try await poll({ spy.sent.count == 1 }, "no request on appear")
         model.disappeared()
@@ -380,8 +384,8 @@ final class SessionChatWiringTests: XCTestCase {
         let spy = Spy()
         var release: CheckedContinuation<Void, Never>?
         let model = SessionChatViewModel(
-            sessionID: 17, agentID: nil, store: try await demoStore(), requester: requester(spy),
-            sleep: { _ in await withCheckedContinuation { release = $0 } } // swiftlint:disable:this trailing_closure
+            sessionID: 17, agentID: nil, store: try await demoStore(), requester: requester(spy), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { release = $0 } }
         )
         model.appeared()
         try await poll({ release != nil }, "the wait never began")
@@ -396,8 +400,8 @@ final class SessionChatWiringTests: XCTestCase {
 
     func testTheDemoChatArrivesAndClearsTheWait() async throws {
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: try await demoStore(), requester: requester(Spy()),
-            sleep: { _ in } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: try await demoStore(), requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in }
         )
         model.appeared()
         try await poll({ model.chat != nil }, "the demo chat never arrived")
@@ -422,8 +426,8 @@ final class SessionChatWiringTests: XCTestCase {
         let store = try await demoStore()
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: store, requester: requester(Spy()),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await poll({ model.chat != nil }, "the demo chat never arrived")
@@ -452,8 +456,8 @@ final class SessionChatWiringTests: XCTestCase {
         let spy = Spy()
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(spy),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(spy), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await pollBounded({ model.chat != nil }, "the kept copy never showed")
@@ -476,8 +480,8 @@ final class SessionChatWiringTests: XCTestCase {
         // Only the record's waits count: a kept copy on screen also sleeps until it ages out.
         var recordWaits = 0
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { interval in // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { interval in
                 if interval == SessionChatViewModel.waitLimit { recordWaits += 1 }
                 await withCheckedContinuation { releases.append($0) }
             }
@@ -500,8 +504,8 @@ final class SessionChatWiringTests: XCTestCase {
         try await demo.deleteChat("session_chat-11")
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await pollBounded({ model.keptAt != nil && !releases.isEmpty }, "no kept copy, or no wait for the record")
@@ -528,8 +532,8 @@ final class SessionChatWiringTests: XCTestCase {
         }
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         let store = demo.store
@@ -584,8 +588,8 @@ final class SessionChatWiringTests: XCTestCase {
         let wire = try XCTUnwrap(try demo.store.keptWireName("session_chat-11"))
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
@@ -611,8 +615,8 @@ final class SessionChatWiringTests: XCTestCase {
         try await demo.sendPartialChat(now: now)
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await pollBounded({ model.chat?.partial == true }, "the tail never showed")
@@ -642,8 +646,8 @@ final class SessionChatWiringTests: XCTestCase {
         }
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await pollBounded({ model.keptAt != nil }, "the unreadable record hid the kept copy")
@@ -661,8 +665,8 @@ final class SessionChatWiringTests: XCTestCase {
         var releases: [CheckedContinuation<Void, Never>] = []
         var intervals: [TimeInterval] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { interval in // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { interval in
                 intervals.append(interval)
                 await withCheckedContinuation { releases.append($0) }
             }
@@ -688,8 +692,8 @@ final class SessionChatWiringTests: XCTestCase {
         var releases: [CheckedContinuation<Void, Never>] = []
         var rechecks = 0
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { interval in // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { interval in
                 if interval > SessionChatViewModel.waitLimit { rechecks += 1 }
                 await withCheckedContinuation { releases.append($0) }
             }
@@ -713,8 +717,8 @@ final class SessionChatWiringTests: XCTestCase {
         let store = try await demoStore()
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: store, requester: requester(Spy()),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await poll({ model.chat != nil }, "the demo chat never arrived")
@@ -754,8 +758,8 @@ final class SessionChatWiringTests: XCTestCase {
         var releases: [CheckedContinuation<Void, Never>] = []
         let chatRequester = requester(Spy())
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: chatRequester,
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: chatRequester, recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
@@ -792,8 +796,8 @@ final class SessionChatWiringTests: XCTestCase {
         var releases: [CheckedContinuation<Void, Never>] = []
         let chatRequester = requester(Spy())
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: chatRequester,
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: chatRequester, recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
@@ -827,8 +831,8 @@ final class SessionChatWiringTests: XCTestCase {
         var releases: [CheckedContinuation<Void, Never>] = []
         let chatRequester = requester(Spy())
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: chatRequester,
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: chatRequester, recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
@@ -852,8 +856,8 @@ final class SessionChatWiringTests: XCTestCase {
         try await demo.deleteChat("session_chat-11")
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
@@ -873,8 +877,8 @@ final class SessionChatWiringTests: XCTestCase {
         var releases: [CheckedContinuation<Void, Never>] = []
         var rechecks = 0
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { interval in // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { interval in
                 if interval > SessionChatViewModel.waitLimit { rechecks += 1 }
                 await withCheckedContinuation { releases.append($0) }
             }
@@ -921,8 +925,8 @@ final class SessionChatWiringTests: XCTestCase {
         try await demo.sendPartialChat(now: now)
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await pollBounded({ model.chat?.partial == true }, "the tail never showed")
@@ -951,8 +955,8 @@ final class SessionChatWiringTests: XCTestCase {
         try await demo.deleteChat("session_chat-11")
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         model.appeared()
         try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
@@ -979,8 +983,8 @@ final class SessionChatWiringTests: XCTestCase {
         var releases: [CheckedContinuation<Void, Never>] = []
         var rechecks = 0
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { interval in // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { interval in
                 if interval > SessionChatViewModel.waitLimit { rechecks += 1 }
                 await withCheckedContinuation { releases.append($0) }
             }
@@ -1015,8 +1019,8 @@ final class SessionChatWiringTests: XCTestCase {
         try await demo.deleteChat("session_chat-11")
         var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } }
         )
         func badge() -> WorkchatAgents.Badge? {
             WorkchatAgents(entries: model.chat?.entries ?? [], sessionID: 11, isKept: model.showsKeptEntries).badge
@@ -1115,8 +1119,8 @@ final class SessionChatWiringTests: XCTestCase {
         let demo = try await DemoReplica.make(self, now: now)
         try await demo.deleteChat("session_chat-11")
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { _ in await untilCancelled() } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await untilCancelled() }
         )
         defer { model.disappeared() }
         model.appeared()
@@ -1135,8 +1139,8 @@ final class SessionChatWiringTests: XCTestCase {
         let demo = try await DemoReplica.make(self, now: now)
         try await demo.deleteChat("session_chat-11")
         let model = SessionChatViewModel(
-            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { _ in await untilCancelled() } // swiftlint:disable:this trailing_closure
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()), recordConfirm: { _, _ in },
+            sleep: { _ in await untilCancelled() }
         )
         defer { model.disappeared() }
         model.appeared()

@@ -1372,7 +1372,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         @MainActor
         func view(_ store: ChatReadingPlaceStore, replica: WorkbenchReplicaModel? = nil) -> WorkchatView {
             WorkchatView(replica: replica ?? root.env.workbenchReplica, sessionID: 10, store: demo.store,
-                         requester: root.env.chatRequests, readingPlaces: store)
+                         requester: root.env.chatRequests, recordConfirm: { _, _ in }, readingPlaces: store)
         }
     }
 
@@ -1428,7 +1428,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
             let screen = agent.map { id in
                 AnyView(SessionChatView(
                     replica: env.workbenchReplica, route: SessionChatRoute(sessionID: 10, agentID: id, toolUseID: "toolu_demo2"),
-                    store: chat.demo.store, requester: env.chatRequests))
+                    store: chat.demo.store, requester: env.chatRequests) { _, _ in })
             } ?? AnyView(chat.view(store))
             let (window, _) = try await openScreen(screen, env: env, rows: Self.entryNames)
             func values() -> [String] { HostedStack.accessibilityValues(in: window, labelled: WorkchatAgentsText.title) }
@@ -1702,7 +1702,9 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         let kept = places.record(for: "session:10")
         let route = SessionChatRoute(sessionID: 10, agentID: "demo-2", toolUseID: "toolu_demo2")
         let (window, _) = try await openScreen(
-            SessionChatView(replica: env.workbenchReplica, route: route, store: chat.demo.store, requester: env.chatRequests),
+            SessionChatView(
+                replica: env.workbenchReplica, route: route, store: chat.demo.store, requester: env.chatRequests
+            ) { _, _ in },
             env: env, rows: Self.entryNames)
         XCTAssertEqual(try XCTUnwrap(feed.offset), 0, accuracy: 1, "a report opens at its end")
         try await scrollUp(600)

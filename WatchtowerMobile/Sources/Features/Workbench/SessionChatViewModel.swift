@@ -567,6 +567,12 @@ final class SessionChatViewModel {
     @ObservationIgnored let decodeCache = ReplicaDecodeCache()
     @ObservationIgnored private let clock: @Sendable () -> TimeInterval
     @ObservationIgnored private let decodeClock: @Sendable () -> TimeInterval
+    /// Writes one tap → shown timing with the hub's own transport (#4099).
+    @ObservationIgnored private let recordConfirm: (ActionKind, Int) -> Void
+    /// `clock`, unless the timing tests, which script each read of it, give the confirm samples their own.
+    @ObservationIgnored private let confirmClock: @Sendable () -> TimeInterval
+    /// `noteOutgoing` has seen the outbox once: a row new to it from then on was sent on this screen.
+    @ObservationIgnored private var knowsOutbox = false
     /// How many times the wait limit was logged for an open still awaiting its record.
     @ObservationIgnored private(set) var waitingTooLongLogs = 0
     /// What the open's first frame drew from: `.kept` when the kept copy was on screen first (Part 3).
@@ -589,6 +595,9 @@ final class SessionChatViewModel {
         /// The tap's context (board #3119), taken with `start`.
         var tap: SessionChatOpenTimings.Tap?
         var finished = false
+        /// The open's one confirm sample was taken, or its screen closed before any content (#4099). Apart from
+        /// `finished`: the sample ends at the content, the open at its first frame.
+        var confirmSettled = false
         /// When the record (never the kept copy) arrived.
         var tapToRecordMs: Int?
         /// The record's decode.
@@ -613,6 +622,9 @@ final class SessionChatViewModel {
         let id: String
         let text: String
         let sentAt: Date
+        /// The send on the model's clock, until its confirm sample is taken; nil when there is none to take: sent
+        /// before this screen or from another one, or the screen was closed since.
+        var tappedAt: TimeInterval?
         var uploadIDs: [String] = []
         /// `text` stands for the images ("2 images"): the owner typed nothing.
         var imagesOnly = false
@@ -651,10 +663,14 @@ final class SessionChatViewModel {
         toolUseID: String? = nil,
         store: ReplicaStore,
         requester: SessionChatRequester,
+        recordConfirm: @escaping (ActionKind, Int) -> Void,
         sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
         clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-        decodeClock: (@Sendable () -> TimeInterval)? = nil
+        decodeClock: (@Sendable () -> TimeInterval)? = nil,
+        confirmClock: (@Sendable () -> TimeInterval)? = nil
     ) {
+        self.recordConfirm = recordConfirm
+        self.confirmClock = confirmClock ?? clock
         self.clock = clock
         self.decodeClock = decodeClock ?? clock
         self.sessionID = sessionID
@@ -715,6 +731,7 @@ final class SessionChatViewModel {
     /// The screen went away: stop asking.
     func disappeared() {
         shown = false
+        dropConfirmTimes()
         restoring(false)
         if open.start != nil, !open.finished {
             // A kept copy drawn before the record still counts as the first frame.
@@ -942,12 +959,26 @@ final class SessionChatViewModel {
 
     /// The outbox rows now: a text line that leaves the outbox without
     /// having failed was applied, and keeps a bubble until the feed shows it
-    /// or 90 s pass.
-    func noteOutgoing(_ rows: [Outgoing]) {
+    /// or 90 s pass. `isRead`: the replica's outbox was read; false while the
+    /// screen has no session yet, whose first rows are not sent just now.
+    func noteOutgoing(_ rows: [Outgoing], isRead: Bool = true) {
         let current = Set(rows.map(\.id))
+        let sentHere = knowsOutbox && shown
+        knowsOutbox = knowsOutbox || isRead
         for row in rows {
-            tracked[row.id] = row.failed ? nil : SentLine(
-                id: row.id, text: row.text, sentAt: row.sentAt, uploadIDs: row.uploadIDs, imagesOnly: row.imagesOnly
+            guard !row.failed else {
+                tracked[row.id] = nil
+                continue
+            }
+            let tappedAt: TimeInterval?
+            if let known = tracked[row.id] {
+                tappedAt = known.tappedAt // its first time, also when that was taken (nil)
+            } else {
+                tappedAt = sentHere ? confirmClock() : nil
+            }
+            tracked[row.id] = SentLine(
+                id: row.id, text: row.text, sentAt: row.sentAt, tappedAt: tappedAt,
+                uploadIDs: row.uploadIDs, imagesOnly: row.imagesOnly
             )
         }
         for (id, line) in tracked where !current.contains(id) {
@@ -971,7 +1002,40 @@ final class SessionChatViewModel {
 
     private func dropShownSent() {
         guard let chat else { return }
-        for line in sentLines where line.isShown(in: chat) { dropSent(line.id) }
+        for line in sentLines where line.isShown(in: chat) {
+            confirmShown(line)
+            dropSent(line.id)
+        }
+        // The feed can show a line before its row leaves the outbox: it is confirmed now and gets no sent bubble.
+        for (id, line) in tracked where line.tappedAt != nil && line.isShown(in: chat) {
+            confirmShown(line)
+            tracked[id]?.tappedAt = nil
+        }
+    }
+
+    // MARK: - Confirm samples (#4099)
+
+    private func confirmShown(_ line: SentLine) {
+        confirm(.sessionInput, from: line.tappedAt)
+    }
+
+    /// The first content of this open is on screen: the kept copy or the tower's record, whichever came first.
+    private func confirmOpen() {
+        guard chat != nil, open.start != nil, !open.confirmSettled else { return }
+        open.confirmSettled = true
+        confirm(.sessionChatRequest, from: open.start)
+    }
+
+    private func confirm(_ kind: ActionKind, from start: TimeInterval?) {
+        guard let start, let ms = ConfirmInterval.ms(from: start, to: confirmClock()) else { return }
+        recordConfirm(kind, ms)
+    }
+
+    /// The screen closed: what shows from here on, also after a return, is not timed from a tap made before.
+    private func dropConfirmTimes() {
+        open.confirmSettled = true
+        for id in tracked.keys { tracked[id]?.tappedAt = nil }
+        for index in sentLines.indices where sentLines[index].tappedAt != nil { sentLines[index].tappedAt = nil }
     }
 
     private func observe() {
@@ -1045,6 +1109,7 @@ final class SessionChatViewModel {
             // whether or not a kept copy is shown.
             if shown, patience == nil { startPatience() }
         }
+        confirmOpen()
         dropShownSent()
         waitingForKeys = false
     }

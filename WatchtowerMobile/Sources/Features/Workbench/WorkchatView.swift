@@ -46,18 +46,28 @@ struct WorkchatView: View {
         sessionID: Int64,
         store: ReplicaStore,
         requester: SessionChatRequester,
+        recordConfirm: @escaping (ActionKind, Int) -> Void,
         readingPlaces: ChatReadingPlaceStore? = nil,
         handOver: (() -> Void)? = nil
     ) {
         self.replica = replica
         self.handOver = handOver
         _readingPlaces = State(initialValue: readingPlaces)
-        _chat = State(initialValue: Self.chatModel(sessionID: sessionID, store: store, requester: requester))
+        _chat = State(initialValue: Self.chatModel(
+            sessionID: sessionID, store: store, requester: requester, recordConfirm: recordConfirm
+        ))
     }
 
     /// The session's main chat: the workchat never shows a subagent's.
-    static func chatModel(sessionID: Int64, store: ReplicaStore, requester: SessionChatRequester) -> SessionChatViewModel {
-        SessionChatViewModel(sessionID: sessionID, agentID: nil, store: store, requester: requester)
+    static func chatModel(
+        sessionID: Int64,
+        store: ReplicaStore,
+        requester: SessionChatRequester,
+        recordConfirm: @escaping (ActionKind, Int) -> Void
+    ) -> SessionChatViewModel {
+        SessionChatViewModel(
+            sessionID: sessionID, agentID: nil, store: store, requester: requester, recordConfirm: recordConfirm
+        )
     }
 
     private var sessionID: Int64 { chat.sessionID }
@@ -139,9 +149,12 @@ struct WorkchatView: View {
                 .environment(\.localPushScope, push(.ask).slot)
         }
         .navigationDestination(item: env.navigation.localPush(push(.subagent), as: SessionChatRoute.self)) { route in
-            SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
-                .detailRoot(isFirst: false)
-                .environment(\.localPushScope, push(.subagent).slot)
+            SessionChatView(
+                replica: replica, route: route, store: env.store, requester: env.chatRequests,
+                recordConfirm: env.recordConfirm
+            )
+            .detailRoot(isFirst: false)
+            .environment(\.localPushScope, push(.subagent).slot)
         }
         .navigationDestination(item: env.navigation.localPush(push(.session), as: SessionRoute.self)) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
@@ -184,8 +197,9 @@ struct WorkchatView: View {
         } message: {
             Text(sendError ?? "")
         }
-        .onChange(of: lines, initial: true) { _, rows in
-            chat.noteOutgoing(rows.compactMap(SessionChatViewModel.Outgoing.init))
+        .onChange(of: readLines, initial: true) { _, read in
+            let rows = read ?? []
+            chat.noteOutgoing(rows.compactMap(SessionChatViewModel.Outgoing.init), isRead: read != nil)
             draft.keepSentImages(of: rows.map(\.id) + chat.sentLines.map(\.id))
         }
         .onChange(of: session?.workbenchID, initial: true) { _, id in
@@ -249,8 +263,11 @@ struct WorkchatView: View {
     }
 
     /// The outbox rows of this session's lines.
-    private var lines: [SessionInputModel.LineRow] {
-        replica.snapshot.session(sessionID).map { input($0, now: .now).lines } ?? []
+    private var lines: [SessionInputModel.LineRow] { readLines ?? [] }
+
+    /// `lines`, or nil while the replica has no session yet: its outbox is not known to be empty then.
+    private var readLines: [SessionInputModel.LineRow]? {
+        replica.snapshot.session(sessionID).map { input($0, now: .now).lines }
     }
 
     // MARK: - Layout

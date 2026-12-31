@@ -23,7 +23,7 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
 
         @MainActor
         func screen() -> SessionChatViewModel {
-            SessionChatViewModel(sessionID: 10, agentID: nil, store: session.store, requester: session.chatRequests)
+            SessionChatViewModel(sessionID: 10, agentID: nil, store: session.store, requester: session.chatRequests) { _, _ in }
         }
 
         /// The delivery state of each chat request the phone holds.
@@ -337,7 +337,7 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
         private var rows: [PendingAction] { (try? store.pendingActions()) ?? [] }
 
         func screen() -> SessionChatViewModel {
-            SessionChatViewModel(sessionID: 10, agentID: nil, store: store, requester: requester)
+            SessionChatViewModel(sessionID: 10, agentID: nil, store: store, requester: requester) { _, _ in }
         }
     }
 

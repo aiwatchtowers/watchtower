@@ -587,7 +587,7 @@ final class ScreenshotTourTests: XCTestCase {
         try await poll({ env.macReachability(now: Date()) != .online }, "the demo Mac fell asleep")
         try await host.capture("01s-now-mac-asleep", Self.app(.inbox)(env))
         try await host.capture("09s-session-10-mac-asleep", NavigationStack {
-            WorkchatView(replica: env.workbenchReplica, sessionID: 10, store: env.store, requester: env.chatRequests)
+            WorkchatView(replica: env.workbenchReplica, sessionID: 10, store: env.store, requester: env.chatRequests) { _, _ in }
         })
         // #1873: the stale line on the Workbench tab, then every state of the line side by side.
         try await host.capture("05s-workbenches-stale", Self.app(.workbench)(env))
@@ -709,7 +709,7 @@ final class ScreenshotTourTests: XCTestCase {
         }
         func workchat(_ name: String, _ id: Int64) async throws {
             try await host.capture(name, NavigationStack {
-                WorkchatView(replica: env.workbenchReplica, sessionID: id, store: env.store, requester: env.chatRequests)
+                WorkchatView(replica: env.workbenchReplica, sessionID: id, store: env.store, requester: env.chatRequests) { _, _ in }
             })
         }
         func grant(permissions: Bool) -> DeviceGrant {
@@ -808,7 +808,7 @@ final class ScreenshotTourTests: XCTestCase {
                 && env.macReachability(now: Date()) == .online
         }, "the server tower")
         try await host.capture("10v-session-12-approval-server-tower", NavigationStack {
-            WorkchatView(replica: env.workbenchReplica, sessionID: 12, store: env.store, requester: env.chatRequests)
+            WorkchatView(replica: env.workbenchReplica, sessionID: 12, store: env.store, requester: env.chatRequests) { _, _ in }
         })
         try await host.capture("18v-start-session-server-tower", StartSessionSheet(
             workbenchID: DemoSeed.acmeID, target: env.workbenchReplica.snapshot.targets.first { $0.id == 415 }, fixed: true
@@ -1777,7 +1777,7 @@ final class ScreenshotTourTests: XCTestCase {
         let shots = [("09", 11, "waiting"), ("09w", 10, "working"), ("10", 12, "needs-approval"), ("11", 13, "finished"), ("12", 16, "failed")]
             .map { number, id, slug in
                 Shot(number: number, slug: "session-\(id)-\(slug)", source: workchat, reached: .bareStack, make: stack {
-                    WorkchatView(replica: $0.workbenchReplica, sessionID: id, store: $0.store, requester: $0.chatRequests)
+                    WorkchatView(replica: $0.workbenchReplica, sessionID: id, store: $0.store, requester: $0.chatRequests) { _, _ in }
                 })
             }
         return shots + [
