@@ -33,9 +33,9 @@ failed far more often there than in the cloud, so they moved back (#3439).
   (not on pull requests).
 - Every other job always runs in the cloud. Three of them for reasons of their
   own, so do not move them to the Mac:
-  - **Mobile App** (`macos-26`; on a pull request only when the gate's
-    `mobile` filter matches, always on a push): a simulator needs a window
-    server (see *Why not Swift Test* below);
+  - **Mobile App** (`macos-26`; on a pull request or a branch push only when
+    the gate's `mobile` filter matches, always on a push to main): a simulator
+    needs a window server (see *Why not Swift Test* below);
   - **Swift UI Tests** (`macos-26`, above);
   - **Go Test (race 1..3/3)** (`ubuntu-24.04`, nightly on main and on
     `workflow_dispatch` only): three race shards beside the owner's own
@@ -188,7 +188,8 @@ covers them; Mobile App stays in the cloud.
    contributors*). Read a fork PR's workflow changes before approving it.
 
 7. **Check:** Settings → Actions → Runners lists `wt-mac-general-1..5` and `wt-mac-swift` as
-   Idle. Push a branch: the gate's *pick* step logs
+   Idle. Run CI by hand (Actions → CI → *Run workflow*; a branch push that
+   changes nothing Swift Test covers skips the step): the gate's *pick* step logs
    `runs-on: swifttest=["self-hosted","wt-swift"]`.
 
 ## Organization runners
@@ -337,7 +338,7 @@ One-time steps for the owner, in order:
 
 7. **Check:** organization Settings → Actions → Runners lists
    `wt-mac-general-1..5` and `wt-mac-swift` as Idle, the repository's own
-   runner list is empty, and a push's *pick* step logs
+   runner list is empty, and the *pick* step of a push to main logs
    `runs-on: swifttest=["self-hosted","wt-swift"]` here (the private
    repository has its own copy of the workflow and the picker).
 

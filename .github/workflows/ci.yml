@@ -42,7 +42,8 @@ jobs:
   # sometimes never fires, so a push run with an open PR waits up to ~2 min
   # for that run and goes ahead without it; any gh/API error also lets the
   # run go ahead (fail-open). See scripts/ci-dedupe-gate.sh.
-  # On a pull request it also says which jobs the change can affect:
+  # On a pull request, and on a push to a branch other than main, it also says
+  # which jobs the change can affect:
   #   go     — Go Test, Go Lint, the Go builds and the code index: anything
   #            but docs and the three Swift trees, plus the Swift files Go
   #            and shell tests read (the Desktop's Sources, which several
@@ -65,9 +66,17 @@ jobs:
   #   mobile — the iPhone app, the Kit it builds on, the Makefile or this file.
   #   deck   — the Stream Deck plugin, the mac_load.get golden its tests
   #            read, the Makefile or this file.
-  # A push (main included) and workflow_dispatch always run everything; the
-  # nightly schedule runs only the race pass and Swift UI Tests (go, swift,
-  # mobile, guide and deck false).
+  # A push to main and workflow_dispatch always run everything; the nightly
+  # schedule runs only the race pass and Swift UI Tests (go, swift, mobile,
+  # guide and deck false).
+  # A pushed branch is compared with its merge base with main, not with the
+  # commit before the push: a first push, a force push and a push after a red
+  # or cancelled run all see everything the branch changes. What a merge of
+  # main brings in is left out, as on a pull request: main ran it.
+  # Fail-open: a job is left out only when its filter answered `false`. A
+  # filter that was skipped or gave no answer has the output '', which counts
+  # as "run", and on a push a failing filter step does not fail the gate
+  # (continue-on-error). scripts/tests/test-ci-gate-push-filter.sh.
   # It also picks where Swift Test runs (scripts/ci-pick-runner.sh): the
   # owner's Mac when its self-hosted runner is online (set up by
   # scripts/ci-runner/setup-mac-runner.sh), else macos-26 — always for a fork
@@ -86,17 +95,31 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.check.outputs.run }}
-      go: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.go == 'true' || steps.scope.outputs.go_input == 'true') }}
-      swift: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.scope.outputs.swift == 'true') }}
-      mobile: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.mobile == 'true') }}
-      guide: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.guide == 'true') }}
-      deck: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.deck == 'true') }}
+      go: ${{ github.event_name != 'schedule' && (steps.filter.outputs.go != 'false' || steps.scope.outputs.go_input != 'false') }}
+      swift: ${{ github.event_name != 'schedule' && steps.scope.outputs.swift != 'false' }}
+      mobile: ${{ github.event_name != 'schedule' && steps.filter.outputs.mobile != 'false' }}
+      guide: ${{ github.event_name != 'schedule' && steps.filter.outputs.guide != 'false' }}
+      deck: ${{ github.event_name != 'schedule' && steps.filter.outputs.deck != 'false' }}
       swifttest: ${{ steps.pick.outputs.swifttest || '"macos-26"' }}
     steps:
+      # Only the gate scripts: the job stays a few seconds long. Before the
+      # filters: on a push they compare with git, not through the API, and
+      # need the merge base with main, so a pushed branch gets the whole
+      # history ('0': the bare number is falsy) — commits and trees only
+      # (sparse-checkout fetches with blob:none), ~30 MB.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && '0' || '1' }}
+          sparse-checkout: |
+            scripts/ci-dedupe-gate.sh
+            scripts/ci-pick-runner.sh
+          sparse-checkout-cone-mode: false
+
       # every: a file counts for a filter only when it matches all of its
       # patterns, which is what the `!` exclusions need.
       - id: filter
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
+        continue-on-error: ${{ github.event_name == 'push' }}
         uses: dorny/paths-filter@v3
         with:
           predicate-quantifier: every
@@ -122,7 +145,8 @@ jobs:
       # counts when it matches any line. scripts/tests/test-ci-path-filters.sh
       # checks them against what the tests read across the Go/Swift line.
       - id: scope
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
+        continue-on-error: ${{ github.event_name == 'push' }}
         uses: dorny/paths-filter@v3
         with:
           filters: |
@@ -216,20 +240,13 @@ jobs:
               # packages it links.
               - 'internal/{agentkind,asks,db,dbfile,dbkey,fsutil,gitdir,llmusage,netsec,oauthclient,plantask,pricing,providers/caps,secretstore,slack,textutil}/**'
 
-      # Only the gate scripts: the job stays a few seconds long.
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: |
-            scripts/ci-dedupe-gate.sh
-            scripts/ci-pick-runner.sh
-          sparse-checkout-cone-mode: false
-
       # scripts/ci-pick-runner.sh, tested by scripts/tests/test-ci-pick-runner.sh.
       # Never fails the gate: anything unexpected — the script's own error
       # included (continue-on-error, then the outputs' cloud defaults above) —
-      # keeps Swift Test in the cloud. Skipped when a PR runs no Swift Test.
+      # keeps Swift Test in the cloud. Skipped when the change needs no
+      # Swift Test.
       - id: pick
-        if: github.event_name != 'pull_request' || steps.scope.outputs.swift == 'true'
+        if: steps.scope.outputs.swift != 'false'
         continue-on-error: true
         env:
           EVENT: ${{ github.event_name }}
