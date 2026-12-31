@@ -319,9 +319,16 @@ struct StartProgressModel: Equatable {
         let stage = StartStage.of(subject, attempt: attempt, snapshot: snapshot, now: now)
         // Its session was opened already and runs: the attempt waits only for a launch that fails.
         if case .open? = stage, attempt?.openedEarly == true { return nil }
-        let workbenchID = switch subject {
-        case let .target(id): snapshot.targets.first { $0.id == id }?.workbenchID
-        case let .untargeted(workbenchID): Optional(workbenchID)
+        let workbenchID: Int64?
+        switch subject {
+        case let .target(id):
+            workbenchID = snapshot.targets.first { $0.id == id }?.workbenchID
+        case let .untargeted(id):
+            // The workbench's next start is another task: an opened one comes back to the form only once it ended.
+            if attempt?.openedEarly == true {
+                guard case .ended? = stage else { return nil }
+            }
+            workbenchID = id
         }
         let agentName = SessionStartText.agentName(workbenchID.flatMap(snapshot.workbench))
         return stage.map {

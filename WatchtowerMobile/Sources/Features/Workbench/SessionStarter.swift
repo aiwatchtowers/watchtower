@@ -631,9 +631,9 @@ final class SessionStarter {
         try clear(subject)
     }
 
-    /// The replica changed: a start whose session was opened by itself is over once its agent reported a state, once
-    /// `StartAttempt.launchWatch` passed since it was first seen running, or once the session's record,
-    /// there when it was opened, is gone.
+    /// The replica changed: a start whose session was opened by itself is over once its agent reported a state other
+    /// than a failure, once `StartAttempt.launchWatch` passed since it was first seen running, or once the session's
+    /// record, there when it was opened, is gone.
     func receive(snapshot: WorkbenchReplicaSnapshot) {
         let opened = attempts.map { (StartSubject.target($0.key), $0.value) }
             + untargetedAttempts.map { (StartSubject.untargeted(workbenchID: $0.key), $0.value) }
@@ -644,6 +644,8 @@ final class SessionStarter {
             }
             let isOver: Bool = switch StartStage.of(subject, attempt: attempt, snapshot: snapshot, now: now()) {
             // `running`: the process runs and its agent has said nothing yet, so the launch may still fail.
+            // A live `failed` may be the launch's: the tower lists its runs less often than it reads the row.
+            case .open where session.stateKind == .failed: false
             case .open: session.stateKind != .running || isPastLaunchWatch(attempt, on: subject)
             // It ran and stopped while the phone was not looking. A failed launch stays, and so does a session that
             // never ran.

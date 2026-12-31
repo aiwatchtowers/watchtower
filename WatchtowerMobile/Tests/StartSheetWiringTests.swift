@@ -1350,6 +1350,53 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertNil(fixture.starter.attempts[400])
     }
 
+    /// The tower lists its runs less often than it reads the row: the failure of a launch may come while the record is
+    /// still live.
+    func testAFailedLaunchStillShowsAfterARecordThatWasStillLive() async throws {
+        let reason = "Claude Code was not found on the tower"
+        let (fixture, _) = try await openedStart(.new, over: try launching(["starting": true]))
+        let lagging = try launching(["live": true, "state_kind": "failed", "agent_error": reason])
+        fixture.starter.receive(snapshot: lagging)
+        XCTAssertNotNil(fixture.starter.attempts[400], "it may be the launch's failure")
+        XCTAssertNil(try form(400, lagging, fixture.starter).progress, "nothing to show while it runs")
+
+        let failed = try launching(["state_kind": "failed", "agent_error": reason])
+        fixture.starter.receive(snapshot: failed)
+        XCTAssertEqual(try form(400, failed, fixture.starter).progress?.caption, reason)
+
+        // The failure was a turn's: the next state ends the start.
+        let (ran, _) = try await openedStart(.new, over: try launching(["starting": true]))
+        ran.starter.receive(snapshot: lagging)
+        ran.starter.receive(snapshot: try launching(["live": true, "state_kind": "working"]))
+        XCTAssertNil(ran.starter.attempts[400])
+    }
+
+    /// The workbench's next task does not wait on the start whose session the sheet opened: only its end shows.
+    func testAnOpenedStartWithNoTargetLeavesTheFormToTheNextTask() throws {
+        let stages: [(record: [String: Any], age: TimeInterval, stage: StartStage)] = [
+            (["starting": true], 0, .starting(sessionID: 7)),
+            (["starting": true], StartStage.recordWait, .unconfirmed(sessionID: 7)),
+            (["live": true, "state_kind": "running"], 0, .open(sessionID: 7)),
+            (["state_kind": "failed", "agent_error": "Not found"], 0, .ended(sessionID: 7))
+        ]
+        let untargeted = StartSubject.untargeted(workbenchID: DemoSeed.acmeID)
+        var attempt = try appliedAttempt()
+        for (record, age, stage) in stages {
+            let replica = try launching(record)
+            let at = now.addingTimeInterval(age)
+            func shown(_ subject: StartSubject) -> StartProgressModel? {
+                StartProgressModel.of(subject, attempt: attempt, snapshot: replica, now: at)
+            }
+            attempt.openedEarly = false
+            XCTAssertEqual(shown(untargeted)?.stage, stage, "not opened yet")
+            attempt.openedEarly = true
+            let ended = stage == .ended(sessionID: 7)
+            XCTAssertEqual(shown(untargeted)?.stage, ended ? stage : nil, "\(stage)")
+            let runs = stage == .open(sessionID: 7)
+            XCTAssertEqual(shown(.target(400))?.stage, runs ? nil : stage, "a target's start holds the target")
+        }
+    }
+
     /// The sheet opens the session before it is placed, and placement may take a minute: the watch starts with the first
     /// running record, not with the open.
     func testAFailedLaunchStillShowsAfterASlowPlacement() async throws {
