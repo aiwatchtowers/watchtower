@@ -24,7 +24,7 @@
 #   - cmd, db and ai are found in a list longer than a pipe holds (a `| grep -q`
 #     there ends its writer by SIGPIPE and loses them)
 set -euo pipefail
-unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA COVER_SHARDS
+unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA GITHUB_ACTIONS GITHUB_STEP_SUMMARY COVER_BUDGET COVER_BUDGET_ENFORCE COVER_BUDGET_SPREAD COVER_SHARDS
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 GATE="$SCRIPT_DIR/../coverage-gate.sh"
@@ -43,6 +43,8 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/coverage-gate-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin" "$TMP/merge"
+: > "$TMP/budget.txt"
+export COVER_BUDGET_LIST="$TMP/budget.txt" # not the tracked list
 
 cat > "$TMP/pkgs" <<'EOF'
 watchtower

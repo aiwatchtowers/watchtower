@@ -12,7 +12,7 @@ GATE="$SCRIPT_DIR/../coverage-gate.sh"
 CI="$SCRIPT_DIR/../../.github/workflows/ci.yml"
 FIXTURE="$SCRIPT_DIR/testdata/go-test-seconds.txt"
 DB=watchtower/internal/db
-unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA COVER_SHARDS
+unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA GITHUB_ACTIONS GITHUB_STEP_SUMMARY COVER_BUDGET COVER_BUDGET_ENFORCE COVER_BUDGET_SPREAD COVER_SHARDS
 
 FAILURES=0
 note_fail() {
@@ -23,6 +23,8 @@ note_fail() {
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/coverage-timings-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
+: > "$TMP/budget.txt"
+export COVER_BUDGET_LIST="$TMP/budget.txt" # not the tracked list
 fresh_dir() { mktemp -d "$TMP/d.XXXXXX"; }
 
 cat > "$TMP/bin/go" <<EOF

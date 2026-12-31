@@ -599,9 +599,15 @@ jobs:
           path: coverage-in
           merge-multiple: true
 
-      - name: Every package dealt to one shard
+      # Then the time budget per package (go-test-budget.txt): it names what is
+      # over in the log, as annotations and in the step summary, and only warns,
+      # also about a list it cannot use (the budget is then not checked).
+      # "1" makes it fail the job, before the two steps below: a red budget on
+      # main then also skips saving the timings.
+      - name: Every package dealt to one shard, time budget
         env:
           COVER_TIMINGS: ${{ needs.gate.outputs.gotimings }}
+          COVER_BUDGET_ENFORCE: "0"
         run: ./scripts/coverage-gate.sh --shards coverage-in > go-test-timings.txt
 
       - name: Coverage gate (merged)
