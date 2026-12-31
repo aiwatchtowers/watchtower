@@ -79,7 +79,8 @@ type ChatFetch func(ctx context.Context, sessionID int64, toolUseID string) ([]s
 // the store (a cold open with a tail: after its full payload), outside the
 // source's mutex: id is the record id, readAt when that read began, changed
 // whether the stored payload differs from the previous one. A failed read
-// does not call it.
+// does not call it. A cold open whose full payload fails to encode after its
+// tail was stored gets no call; the next read gets its own.
 type SessionChatOptions struct {
 	Timing   ChatTiming
 	Fetch    ChatFetch

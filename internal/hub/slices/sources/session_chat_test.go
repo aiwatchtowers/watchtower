@@ -1200,7 +1200,7 @@ func TestSessionChatItemsCarryReadAt(t *testing.T) {
 		defer close(done)
 		s.RunDue(ctx)
 	}()
-	<-started
+	waitEntered(t, started, done)
 	check("read in flight", map[string]time.Time{"7": t1, "8": t2}, map[string]string{"7": "one", "8": "two"})
 	r.clock.advance(time.Second)
 	release()
@@ -1221,6 +1221,47 @@ func TestSessionChatItemsCarryReadAt(t *testing.T) {
 		t.Fatalf("%d reads, want 5", r.callCount())
 	}
 	check("failed read", map[string]time.Time{"7": t4, "8": t2}, map[string]string{"7": "three", "8": "two"})
+
+	// The copy a failed read stores without the activity keeps the good
+	// read's start.
+	m := newActivityRig(t)
+	at := m.clock.Now()
+	m.src.RunDue(ctx)
+	m.failNext()
+	m.src.RunDue(ctx)
+	items, err := m.src.Items(ctx)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("after the failed read: %d items, %v", len(items), err)
+	}
+	if _, ok := decode(t, items[0].Payload)["activity"]; ok || !items[0].ReadAt.Equal(at) {
+		t.Fatalf("stripped payload %s read at %v, want no activity and %v", items[0].Payload, items[0].ReadAt, at)
+	}
+}
+
+// activityRig is a live main chat whose payload carries activity; failNext
+// advances to the next cadence and makes that read fail.
+type activityRig struct {
+	*chatRig
+	src  *SessionChatSource
+	fail error
+}
+
+func newActivityRig(t *testing.T) *activityRig {
+	m := &activityRig{chatRig: newChatRig(t)}
+	m.live[7] = m.clock.Now()
+	m.liveRead = func(context.Context, int64) (*sessionfeed.Live, error) {
+		return &sessionfeed.Live{TurnActive: true}, nil
+	}
+	m.src = m.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		return []sessionfeed.Entry{feedEntry(1, "one")}, m.fail
+	}, ChatTiming{})
+	m.watch(7, "", "")
+	return m
+}
+
+func (m *activityRig) failNext() {
+	m.fail = errors.New("boom")
+	m.clock.advance(StandardChatTiming.Every)
 }
 
 type chatReadCall struct {
@@ -1246,8 +1287,15 @@ func TestSessionChatOnRead(t *testing.T) {
 			return
 		}
 		s.mu.Unlock()
-		if _, err := s.Items(ctx); err != nil {
-			t.Error(err)
+		// The read's full payload is already what Items returns.
+		items, err := s.Items(ctx)
+		if err != nil || len(items) != 1 || items[0].ID != id || !items[0].ReadAt.Equal(readAt) {
+			t.Errorf("inside OnRead: %d items, %v; want %s read at %v", len(items), err, id, readAt)
+			return
+		}
+		p := decode(t, items[0].Payload)
+		if _, partial := p["partial"]; partial || len(chatEntries(t, p)) != n {
+			t.Errorf("inside OnRead: partial=%v, %d entries, want the full %d", partial, len(chatEntries(t, p)), n)
 		}
 	}
 	want := func(when string, w ...chatReadCall) {
@@ -1293,4 +1341,19 @@ func TestSessionChatOnRead(t *testing.T) {
 		t.Fatalf("%d reads, want 4", r.callCount())
 	}
 	want("failed read")
+
+	// A failed read of a live main chat also stores, without the activity:
+	// still no call.
+	m := newActivityRig(t)
+	reads := 0
+	m.src.o.OnRead = func(string, time.Time, bool) { reads++ }
+	m.src.RunDue(ctx)
+	if _, ok := stored(t, m.src, "7")["activity"]; !ok || reads != 1 {
+		t.Fatalf("the good read: activity %v, %d calls", ok, reads)
+	}
+	m.failNext()
+	m.src.RunDue(ctx)
+	if _, ok := stored(t, m.src, "7")["activity"]; ok || reads != 1 {
+		t.Fatalf("the failed read: activity kept %v, %d calls", ok, reads)
+	}
 }
