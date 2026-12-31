@@ -4,7 +4,7 @@ The Inbox is where what waits on you lands, and where your automations put what 
 
 ## Why use it
 
-**Waiting for you** lists the draft Jira issue your :ticket: reaction asked for, and a Slack ping. You read the draft and press **Approve**; on the ping, **Reply…**. Reports sit under **Today**.
+**Waiting for you** lists the draft Jira issue your :ticket: reaction asked for, and a Slack ping: press **Approve** on one, **Reply…** on the other.
 
 ## How it works
 
@@ -25,7 +25,7 @@ The list has these groups, each with its count:
 - **Waiting for you**: approvals, due reminders and the rows that wait on you (a message to answer, an idea to judge). The selected row shows its buttons in place. On **All** only, rows older than 7 days fold under **Older than 7 days** at the end.
 - **Today**: today's cards, newest first; a dot marks an unread one.
 - **Earlier**: everything older. It starts folded.
-- **Folded by your rules** (on **All**, once set up): messages your Inbox rules fold, each with its rule. Starts closed; nothing in it notifies or counts as waiting. Click one to answer or close it.
+- **Folded by your rules** (on **All**): messages [your rules](inbox-tune.md#say-what-matters-to-you) fold, each with its rule. Starts closed; nothing in it notifies or counts as waiting. Click one to answer or close it.
 
 The card pane's header has segments (**Card**, **Automation**; the brief adds **Today** and **History**) and **⋯**; its status bar holds the state and buttons.
 
@@ -73,7 +73,7 @@ replaces: [inbox-needs-approval]
 changed: Reject closes a failed action; one unanswered for 7 days or bound for a gone Slack workspace closes itself.
 -->
 
-**Needs approval** holds every action waiting for you, whatever started it (a reaction, a chat, an automation, a terminal, **Reply…**), and every reminder once due. It can't be moved, renamed, hidden or deleted. An approval card has **Approve**, **Reject** and **Edit…**; after a failure, **Retry** or **Reject** (**Dismiss** where retrying is unsafe). After 7 days, or once its Slack workspace is gone, it closes itself. A reminder has **Done** and **Snooze 1h**. A Confluence edit has no **Approve** in a row: open the card. **View full call** shows a chat's whole call. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve.
+**Needs approval** holds every action waiting for you, whatever started it, and every reminder once due. It can't be moved, renamed, hidden or deleted. An approval card has **Approve**, **Reject** and **Edit…**; after a failure, **Retry** or **Reject** (**Dismiss** where retrying is unsafe). After 7 days, or once its Slack workspace is gone, it closes itself. A reminder has **Done** and **Snooze 1h**. A Confluence edit has no **Approve** in a row: open the card. **View full call** shows a chat's whole call. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve.
 
 ### Waiting for me
 <!-- learn
@@ -164,7 +164,7 @@ since: 0.24.0
 action: nav:inbox
 -->
 
-Click a row, or step with **↑**/**↓**: the card opens and counts as read (opening the Inbox never marks one). **⌘↩** presses the main button, **Space** marks read ([shortcuts](../reference/keyboard-shortcuts.md)).
+Click a row, or step with **↑**/**↓**: the card opens and counts as read. **⌘↩** presses the main button, **Space** marks read ([shortcuts](../reference/keyboard-shortcuts.md)).
 
 A message card has **Open in Slack** (or Mail, Jira, Linear), **Reply…**, **Done**, **Hide**, **Snooze** (**Tomorrow**, **In 3 days**, **Next week**), **Discuss in Chat** and **Hand to Agent…**. A track has **Done** and **⋯**, an idea its verdict buttons. A failed press shows the error and **Retry**. The list re-reads every 30 seconds.
 
@@ -194,12 +194,12 @@ action: nav:inbox
 
 ### Manage an automation from its card
 
-Its **⋯** has the Automations tab's commands, such as **Run Now**, **Schedule…** and **Turn Off**.
+Its **⋯** has **Run Now**, **Schedule…**, **Turn Off** and more.
 
 ### Tune what lands here
 <!-- learn: none -->
 
-The Tune icon in the card's header opens a chat that proposes folder moves and recipe edits: [Tune the Inbox](inbox-tune.md).
+The first time, the Inbox asks **What matters to you at work?** and makes rules of your answer. The Tune icon in the card's header changes them, and opens a chat that proposes folder moves and recipe edits: [Tune the Inbox](inbox-tune.md).
 
 ### Teach it your preferences
 <!-- learn
@@ -215,7 +215,7 @@ replaces: [inbox-learned-rules]
 changed: Learned Rules moved to the Inbox menu.
 -->
 
-**Inbox ⌄** also opens **Learned Rules** (**Mutes** and **Boosts** for a sender, channel, Jira label or trigger) and **Assistant Profile** (**Who you are**, **Communication style**) in the card pane.
+**Inbox ⌄** also opens **Learned Rules** (your **Inbox** rules, then **Mutes** and **Boosts** for a sender, channel, Jira label or trigger) and **Assistant Profile** (**Who you are**, **Communication style**) in the card pane.
 
 ## When it's empty or wrong
 
@@ -223,11 +223,12 @@ changed: Learned Rules moved to the Inbox menu.
 - **"Nothing in Release yet".** No automation writes there; **Move to Folder** on a card.
 - **"This card is gone".** Handled on another device or closed by its automation.
 - **"Showing approvals in the standard card — …".** The built-in Needs approval is off, stopped, or its last run failed. **Turn On** or **Run History**.
-- **"The menu changed — reloaded. Drag again if needed."** Another change came first; nothing moved.
 - **"Couldn't refresh the Inbox: …".** The list stays; **Retry** or **Restart**.
 - **A message you answered is still listed.** A Slack, Jira or Linear row leaves at the next sync after your answer; mail needs **Done**.
 - **"Connect Slack, Google, Jira, Linear or an email account so Watchtower knows who you are".** Detection and the brief need one: **Open Connections**.
 - **A reaction did nothing.** Check the emoji is in the dictionary and on, and Slack connected; then **Sync Now**.
+
+- **The Inbox shows a question, not a list.** It isn't set up: [answer or skip it](inbox-tune.md#say-what-matters-to-you).
 
 Still empty? See [A tab is empty](../troubleshooting/tab-is-empty.md).
 

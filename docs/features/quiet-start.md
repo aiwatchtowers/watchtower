@@ -8,7 +8,7 @@ This note owns the modules. The other parts are described where their code lives
 
 | Part | Note | Contract |
 |---|---|---|
-| Inbox rules: top and fold, the feed, `inbox.setup.get`/`save`, the draft | [inbox-core.md](inbox-core.md) | INBOX-10 |
+| Inbox rules: top and fold, the feed, `inbox.setup.get`/`save`, the draft, the setup on the Mac | [inbox-core.md](inbox-core.md) | INBOX-10 |
 | What was stored before the Inbox was cleared (`internal/freshstart`, `inbox_fresh_seen`) | [attention-detection.md](attention-detection.md), [history-backfill.md](history-backfill.md), [revoke-purge.md](revoke-purge.md) | PURGE-02 |
 | The rules on both hosts of an always-on pair | [always-on-hub.md](always-on-hub.md) | AOH-03 |
 | Onboarding goals start unchosen | [onboarding-v2.md](onboarding-v2.md) | |
