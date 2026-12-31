@@ -1090,8 +1090,11 @@ jobs:
           ls -l mobile-diagnostics
 
       # Its own step after the bundle: a simulator that hangs here must not cost the bundle.
+      # continue-on-error: after a failed Build the simulator may not be
+      # running, and this step must not add a second failure.
       - name: Keep storekitd's log
         if: failure()
+        continue-on-error: true
         timeout-minutes: 5
         run: |
           mkdir -p mobile-diagnostics

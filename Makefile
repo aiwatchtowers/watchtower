@@ -302,11 +302,15 @@ mobile-test: mobile-dd-check
 # mobile-test in two halves, so CI compiles once and still reports a compile
 # error and a test failure in different steps. The second half compiles nothing:
 # it runs what the first left in MOBILE_DD (stale if the sources changed since,
-# an error if there is nothing).
+# an error if there is nothing). The first half starts the simulator so that it
+# warms up during the compile; the second waits for the boot to finish, or its
+# first tests would spend their time limit on a simulator still starting.
 mobile-build-for-testing: mobile-dd-check
+	xcrun simctl boot "$(SIM)" 2>/dev/null || true
 	$(LOW_PRIO) xcodebuild build-for-testing $(MOBILE_TEST_XCB)
 
 mobile-test-without-building: mobile-dd-check
+	xcrun simctl bootstatus "$(SIM)" -b
 	$(mobile_fresh_sim)
 	$(LOW_PRIO) xcodebuild test-without-building $(MOBILE_TEST_XCB) $(MOBILE_TEST_RUN)
 
