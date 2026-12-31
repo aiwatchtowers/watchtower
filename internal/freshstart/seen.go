@@ -35,7 +35,9 @@ const (
 	KindComment Kind = "comment"
 	// KindBrief says that the brief of a day was made: Ref is the date
 	// (YYYY-MM-DD), under SourceGoogle and account 0, for it belongs to no
-	// account. The one row is that of the day of the fresh start.
+	// account. Kept are the briefs of the day before the fresh start to the
+	// day after, by the date of the Mac that cleared: the other machine may be
+	// in another time zone.
 	KindBrief Kind = "brief"
 )
 

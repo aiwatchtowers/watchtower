@@ -78,16 +78,18 @@ func TestInbox11_DeletesOnlyTheList(t *testing.T) {
 }
 
 // What was stored is remembered under the keys the detectors look up, each
-// source in key order, and today's brief by its date.
+// source in key order, and the briefs of the day before to the day after by
+// their dates.
 func TestFreshStart_Remembers(t *testing.T) {
 	d := oldInbox(t)
 	mustExec(t, d, `INSERT INTO linear_accounts (id, org_id) VALUES (1, 'o')`)
 	mustExec(t, d, `INSERT INTO linear_issues (account_id, id, key, updated_at) VALUES (1, 'l1', 'ENG-1', '2026-12-03')`)
 	mustExec(t, d, `INSERT INTO linear_comments (account_id, id, issue_id) VALUES (1, 'lc1', 'l1')`)
+	mustExec(t, d, `INSERT INTO briefings (user_id, date) VALUES ('u', '2027-01-02'), ('u', '2027-01-01'), ('u', '2026-12-29'), ('other', '2026-12-30')`)
 	requireDone(t, d, at(clearedAt))
 	assert.Equal(t, []string{
 		"calendar 4 event caldav:4:ev 1798797600|1798801200|confirmed|no",
-		"google 0 brief 2026-12-31 ",
+		"google 0 brief 2026-12-30 ", "google 0 brief 2026-12-31 ", "google 0 brief 2027-01-01 ",
 		"google 1 event ev1 1798797600|1798801200|confirmed|yes",
 		"google 1 mail m1 ", "google 1 mail m2 ", "google 2 mail m3 ",
 		"imap 1 mail 7:INBOX:41 ", "imap 1 mail 7:INBOX:5 ",
@@ -101,14 +103,15 @@ func TestFreshStart_Remembers(t *testing.T) {
 	s, err := Load(context.Background(), d)
 	require.NoError(t, err)
 	assert.True(t, seen(t, s, Record{Source: SourceGoogle, Kind: KindBrief, Ref: "2026-12-31"}))
-	assert.False(t, seen(t, s, Record{Source: SourceGoogle, Kind: KindBrief, Ref: "2026-12-30"}), "only today's")
+	assert.False(t, seen(t, s, Record{Source: SourceGoogle, Kind: KindBrief, Ref: "2026-12-29"}), "no machine is still on that day")
+	assert.IsIncreasing(t, texts(t, d, `SELECT ref FROM inbox_fresh_seen WHERE kind = 'brief' ORDER BY rowid`))
 }
 
 func TestFreshStart_NoBriefTodayIsNotRemembered(t *testing.T) {
 	d := oldInbox(t)
 	mustExec(t, d, `DELETE FROM briefings WHERE date = '2026-12-31'`)
 	requireDone(t, d, at(clearedAt))
-	assert.Zero(t, scanOne[int](t, d, `SELECT count(*) FROM inbox_fresh_seen WHERE kind = 'brief'`))
+	assert.Equal(t, []string{"2026-12-30"}, texts(t, d, `SELECT ref FROM inbox_fresh_seen WHERE kind = 'brief'`))
 	assert.Zero(t, scanOne[int](t, d, `SELECT count(*) FROM briefings`))
 }
 
@@ -489,7 +492,7 @@ func TestFreshStart_SeenBeforeDeletes(t *testing.T) {
 	d := oldInbox(t)
 	journalled(t, d)
 	requireDone(t, d, at(clearedAt))
-	assert.Equal(t, 10, scanOne[int](t, d, `SELECT count(*) FROM handback_log WHERE tbl = 'inbox_fresh_seen'`))
+	assert.Equal(t, 11, scanOne[int](t, d, `SELECT count(*) FROM handback_log WHERE tbl = 'inbox_fresh_seen'`))
 	assert.Equal(t, []string{"automation_outputs", "briefings", "inbox_items"},
 		texts(t, d, `SELECT DISTINCT tbl FROM handback_log WHERE op = 'delete' ORDER BY tbl`))
 	assert.Less(t, scanOne[int](t, d, `SELECT max(rowid) FROM handback_log WHERE tbl = 'inbox_fresh_seen'`),

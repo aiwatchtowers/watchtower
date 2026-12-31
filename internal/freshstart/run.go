@@ -20,7 +20,7 @@ var ErrLeaseLost = errors.New("the writer lease was lost")
 
 // Options are what Run takes from its caller.
 type Options struct {
-	Now   func() time.Time // nil = time.Now; the date of today's brief is in its location
+	Now   func() time.Time // nil = time.Now; the dates of the remembered briefs are in its location
 	Fence func() error     // asked once, under the write lock; never touches the database. nil = no lease to hold
 }
 
@@ -169,8 +169,10 @@ func clearInbox(ctx context.Context, tx *sql.Tx, t time.Time, ownerEmail string)
 		name string
 		do   func() error
 	}{
-		{"remembering today's brief", func() error {
-			return db.RememberBriefTx(ctx, tx, SourceGoogle, string(KindBrief), t.Format(time.DateOnly))
+		{"remembering the latest briefs", func() error {
+			y, m, day := t.Date()
+			date := func(day int) string { return time.Date(y, m, day, 0, 0, 0, 0, time.UTC).Format(time.DateOnly) }
+			return db.RememberBriefsTx(ctx, tx, SourceGoogle, string(KindBrief), date(day-1), date(day+1))
 		}},
 		{"remembering the calendar", func() error { return rememberEvents(ctx, tx, ownerEmail) }},
 		{"remembering the Gmail mail", table(db.FreshSeenGmail, SourceGoogle, KindMail)},

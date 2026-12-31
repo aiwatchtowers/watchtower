@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -250,8 +251,10 @@ func TestDaemon_FreshStartLeaseLostInside(t *testing.T) {
 	}
 }
 
-// blinkLease is held but for one question: the one from inside the clearing.
-type blinkLease struct{ blinked bool }
+// blinkLease is held but for one question, the first from inside the
+// clearing: it answers "not held" and is back at once, or, with rehold,
+// another hold has begun.
+type blinkLease struct{ rehold, blinked bool }
 
 func (l *blinkLease) HeldNow() (uint64, bool) {
 	pcs := make([]uintptr, 32)
@@ -260,10 +263,56 @@ func (l *blinkLease) HeldNow() (uint64, bool) {
 		var f runtime.Frame
 		if f, more = frames.Next(); strings.HasSuffix(f.Function, "freshstart.Run") {
 			l.blinked = true
-			return 1, false
+			return l.epoch(), l.rehold
 		}
 	}
-	return 1, true
+	return l.epoch(), true
+}
+
+func (l *blinkLease) epoch() uint64 {
+	if l.rehold && l.blinked {
+		return 2
+	}
+	return 1
+}
+
+// Nothing gated runs between a lease lost inside the clearing and the next
+// try, though the lease is held again by the time the caller asks: that check
+// says no, and the next one clears first.
+func TestDaemon_NothingGatedBeforeTheNextTry(t *testing.T) {
+	for name, check := range map[string]func(d *Daemon) func() bool{
+		"a gated phase":          func(d *Daemon) func() bool { return func() bool { return d.leaseAllows("inbox") } },
+		"the automations' probe": func(d *Daemon) func() bool { return d.AutomationsWriter() },
+		"the automations' lease": func(d *Daemon) func() bool { return func() bool { return d.AutomationsLease()().Held } },
+	} {
+		for _, rehold := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, rehold=%v", name, rehold), func(t *testing.T) {
+				r := newFreshRig(t, db.OpenTestDB(t), writeLinkFile(t, "", true))
+				lease := &blinkLease{rehold: rehold}
+				r.d.SetWriterLease(lease)
+				allowed := check(r.d)
+
+				assert.False(t, allowed(), "the old Inbox is still there")
+				require.True(t, lease.blinked)
+				require.Equal(t, 1, r.items())
+				assert.True(t, allowed())
+				assert.Zero(t, r.items())
+				assert.True(t, allowed())
+				assert.Equal(t, 2, r.rematches, "then the hold is done")
+			})
+		}
+	}
+	t.Run("the match of the rules fails too", func(t *testing.T) {
+		r := newFreshRig(t, db.OpenTestDB(t), writeLinkFile(t, "", true))
+		r.d.SetWriterLease(&blinkLease{})
+		rematch := r.d.held.rematch
+		r.d.held.rematch = func(context.Context) (int, string, error) { return 0, "", errors.New("database is locked") }
+		assert.False(t, r.d.leaseAllows("inbox"))
+		require.Equal(t, 1, r.items())
+		r.d.held.rematch = rematch
+		assert.True(t, r.d.leaseAllows("inbox"))
+		assert.Zero(t, r.items())
+	})
 }
 
 // A lease seen lost only inside the clearing leaves the hold not done: the
@@ -311,6 +360,14 @@ func (f *mbFixture) forgetStamp(t *testing.T) {
 	if err := os.Remove(f.d.lastBriefingPath()); !errors.Is(err, os.ErrNotExist) {
 		require.NoError(t, err)
 	}
+}
+
+// setLocal puts the process in another time zone: the machine it plays.
+func setLocal(t *testing.T, zone *time.Location) {
+	t.Helper()
+	prev := time.Local
+	time.Local = zone
+	t.Cleanup(func() { time.Local = prev })
 }
 
 // TestDaemon_NoSecondBriefAfterTheClearing (C146).
@@ -361,6 +418,34 @@ func TestDaemon_NoSecondBriefAfterTheClearing(t *testing.T) {
 		assert.Zero(t, f.briefs(t), "it waits for its hour")
 		f.cycle(mbAt(9, 5))
 		assert.Equal(t, 1, f.briefs(t))
+	})
+	// The two machines may be in different time zones (C146): the date the
+	// brief was made for is not always the date of the Mac that clears.
+	t.Run("the host is still on the day before", func(t *testing.T) {
+		setLocal(t, time.UTC)
+		f := newMBFixture(t, func(cfg *config.Config) { cfg.DayPlan.Enabled = false })
+		f.seedBrief(t, "2026-10-22")
+		setLocal(t, time.FixedZone("UTC+2", 2*60*60))
+		f.clearAt(t, time.Date(2026, 10, 23, 0, 30, 0, 0, time.Local))
+		assert.True(t, f.d.shouldRunBriefingAt(time.Date(2026, 10, 23, 9, 0, 0, 0, time.Local)), "the next one comes at its hour")
+
+		setLocal(t, time.UTC)
+		f.forgetStamp(t)
+		f.cycle(mbAt(22, 35))
+		assert.Zero(t, f.gen.count(), "the brief of the 22nd was made")
+		assert.False(t, f.d.shouldRunBriefingAt(mbAt(8, 59).AddDate(0, 0, 1)))
+		assert.True(t, f.d.shouldRunBriefingAt(mbAt(9, 0).AddDate(0, 0, 1)), "on the host too")
+	})
+	t.Run("the host is a day ahead", func(t *testing.T) {
+		setLocal(t, time.FixedZone("UTC-10", -10*60*60))
+		f := newMBFixture(t, func(cfg *config.Config) { cfg.DayPlan.Enabled = false })
+		f.seedBrief(t, "2026-10-21")
+		f.seedBrief(t, "2026-10-22") // the host made it at 09:00 UTC
+		f.clearAt(t, mbAt(23, 10).AddDate(0, 0, -1))
+		f.forgetStamp(t)
+		f.cycle(mbAt(9, 5))
+		assert.Zero(t, f.gen.count(), "the brief of the 22nd was made")
+		assert.True(t, f.d.shouldRunBriefingAt(mbAt(9, 0).AddDate(0, 0, 1)), "the next one comes at its hour")
 	})
 	t.Run("Run Now", func(t *testing.T) {
 		f := newMBFixture(t, func(cfg *config.Config) { cfg.DayPlan.Enabled = false })

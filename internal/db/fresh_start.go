@@ -94,11 +94,11 @@ func RememberRowsTx(ctx context.Context, tx *sql.Tx, step string, rows []FreshSe
 	return fault("fresh_start." + step)
 }
 
-// RememberBriefTx remembers that the brief of date (YYYY-MM-DD) was made,
-// when there is one. It belongs to no account: account 0.
-func RememberBriefTx(ctx context.Context, tx *sql.Tx, source, kind, date string) error {
-	return freshExec(ctx, tx, "seen_brief", insertFreshSeen+`SELECT ?, 0, ?, ?, ''
-		WHERE EXISTS (SELECT 1 FROM briefings WHERE date = ?)`, source, kind, date, date)
+// RememberBriefsTx remembers the dates (YYYY-MM-DD), from first to last, whose
+// brief was made. A brief belongs to no account: account 0.
+func RememberBriefsTx(ctx context.Context, tx *sql.Tx, source, kind, first, last string) error {
+	return freshExec(ctx, tx, "seen_brief", insertFreshSeen+`SELECT DISTINCT ?, 0, ?, date, ''
+		FROM briefings WHERE date BETWEEN ? AND ? ORDER BY date`, source, kind, first, last)
 }
 
 // KeepTrackLinksTx copies the message link of every Inbox item into the track
