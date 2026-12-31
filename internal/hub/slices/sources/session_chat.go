@@ -1002,7 +1002,9 @@ func (s *SessionChatSource) readActivity(ctx, rctx context.Context, d dueRun) *c
 }
 
 // holdFull encodes the full payload of the read whose tail was just stored
-// and holds it on the run for the next pass, which stores it with no read.
+// and holds it on the run. It is stored with no read once the publisher saved
+// the tail or a Wake passed since the tail was stored (takeable): after any
+// turn of this pass, or by a later one.
 // A full payload that fails to encode leaves the tail until the next run.
 func (s *SessionChatSource) holdFull(d dueRun, gen int, entries []sessionfeed.Entry, live bool, act *chatActivity) {
 	full, err := s.encode(entries, d.key.session, d.key.agent, live, act, MaxChatEntries)

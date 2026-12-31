@@ -236,6 +236,32 @@ func TestSessionChatAReplacedWatchIsReadNextAndOnce(t *testing.T) {
 	})
 }
 
+// A watch replaced after its feed had its turn waits for the next pass, so
+// requests cannot keep a pass from its queue.
+func TestSessionChatAReplacedWatchThatHadItsTurnWaitsForTheNextPass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		o := newOrderChat(t, shortFeed())
+		now := o.clock.Now()
+		o.live[9] = now
+		o.watches.Watch(handlers.ChatWatch{SessionID: 9, Expires: now.Add(10 * time.Second), ReceivedAt: now})
+		o.onRead = func(id int64) {
+			if id == 7 {
+				o.clock.advance(10 * time.Second) // 9's watch ends
+				o.request(9)
+			}
+		}
+		o.s.RunDue(ctx)
+		o.wantReads(t, "9/", "7/", "8/")
+		o.onRead = nil
+		o.calls = nil
+		// The next pass takes it as new, ahead of 7; 8 was read after the clock
+		// moved, so it is not due yet (the MinGap floor).
+		o.s.RunDue(ctx)
+		o.wantReads(t, "9/", "7/")
+	})
+}
+
 // Inside a group the order is session then agent, for the new feeds of a pass
 // and for the joiners of one batch; a later batch goes ahead of what is left
 // of an earlier one.
@@ -286,19 +312,21 @@ func TestSessionChatAHeldFullPayloadGoesBeforeAColdRead(t *testing.T) {
 	})
 }
 
+// The failed first read is of the highest session id, so only its group puts
+// it between the new request and the feeds that have a payload.
 func TestSessionChatANewFeedGoesBeforeAFailedFirstRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		o := newOrderChat(t, shortFeed())
-		o.failing = 5
-		o.request(5)
-		o.s.RunDue(ctx)
-		o.wantReads(t, "5/", "7/", "8/")
-		o.clock.advance(kickTiming.Every)
-		o.calls = nil
+		o.failing = 9
 		o.request(9)
 		o.s.RunDue(ctx)
-		o.wantReads(t, "9/", "5/", "7/", "8/")
+		o.wantReads(t, "9/", "7/", "8/")
+		o.clock.advance(kickTiming.Every)
+		o.calls = nil
+		o.request(5)
+		o.s.RunDue(ctx)
+		o.wantReads(t, "5/", "9/", "7/", "8/")
 	})
 }
 
