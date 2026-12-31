@@ -681,6 +681,15 @@ func (h *hubRuntime) publishSoon(kinds ...slices.Kind) {
 	}
 }
 
+// noteChatRead gives the latency recorder a chat feed read that found nothing
+// new (none before the publisher is built); a read that did is published, and
+// measured by the cycle that saves it.
+func (h *hubRuntime) noteChatRead(id string, readAt time.Time, changed bool) {
+	if h.pub != nil && !changed {
+		h.pub.NoteRead(slices.KindSessionChat, id, readAt)
+	}
+}
+
 // phoneLinked is the runners' gate: they work only while a phone is linked.
 func (h *hubRuntime) phoneLinked() bool {
 	devices, err := h.st.Devices()

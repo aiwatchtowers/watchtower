@@ -2,14 +2,22 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"watchtower/internal/agentlog"
+	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/hub/link"
 	"watchtower/internal/hub/measure"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/hub/state"
@@ -233,5 +241,277 @@ func TestMeasureLoopFlushesOnStop(t *testing.T) {
 		if len(rows) != 1 || rows[0].Step != state.StepReadApplied || rows[0].Samples != 1 {
 			t.Fatalf("rows after stop %+v, want the one buffered read_applied", rows)
 		}
+	})
+}
+
+// feedPort is a session host whose sessions all run idle and take every line.
+type feedPort struct {
+	noSessionHost
+	sessions []int64
+	at       time.Time
+}
+
+func (p feedPort) Live(_ context.Context, id int64) (handlers.LiveRun, bool, error) {
+	if !slices.Contains(p.sessions, id) {
+		return handlers.LiveRun{}, false, nil
+	}
+	return handlers.LiveRun{SessionID: id, Run: 1, Agent: "claude", StartedAt: p.at}, true, nil
+}
+
+func (p feedPort) RunsWithPrompts(context.Context) (map[int64]time.Time, map[int64]bool, error) {
+	out := map[int64]time.Time{}
+	for _, id := range p.sessions {
+		out[id] = p.at
+	}
+	return out, nil, nil
+}
+
+func (feedPort) Deliver(context.Context, handlers.DeliverRequest) (handlers.DeliverResult, error) {
+	return handlers.DeliverResult{Outcome: handlers.DeliverSubmitted}, nil
+}
+
+// feedHub is a whole hub over a database (so its actions are the ones
+// handlers.Register registers) with a linked phone that may type into the
+// running Claude sessions 7 and 8.
+type feedHub struct {
+	t   *testing.T
+	e   endToEnd
+	dir string // of the sessions' transcripts
+}
+
+func newFeedHub(t *testing.T) *feedHub {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &feedHub{t: t, dir: filepath.Join(home, ".claude", "projects", agentlog.Slug(folder))}
+	if err := os.MkdirAll(f.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d, project := fileDB(t)
+	port := feedPort{sessions: []int64{7, 8}, at: time.Now().Add(-time.Minute)}
+	for _, id := range port.sessions {
+		if _, err := d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id, agent_state, agent_state_at)
+VALUES (?, ?, 'claude', 'Session', ?, ?, 'waiting', ?)`, id, project, folder, feedConv(id), db.AgentStateStamp(time.Now())); err != nil {
+			t.Fatal(err)
+		}
+		f.say(id, "hello")
+	}
+	var ticks atomic.Int64
+	f.e = runEndToEnd(t, "", func(o *Options) {
+		o.DB, o.Sessions = d, port
+		// As in TestFreshSliceGivesNoSlowSample: no two readings are equal.
+		o.Clock = func() time.Time { return time.Now().Add(time.Duration(ticks.Add(1))) }
+	})
+	c := f.e.rig.dial()
+	defer func() { _ = c.Close() }()
+	if a, err := c.Do(ControlRequest{Op: OpAllow, Device: f.e.phone.ID().String(), Grant: string(link.GrantTyping), On: true}); err != nil || !a.OK {
+		t.Fatalf("allow typing: %+v, %v", a, err)
+	}
+	return f
+}
+
+func feedConv(id int64) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", id) }
+
+// say appends one agent message to session id's transcript: its feed changes
+// at the next read.
+func (f *feedHub) say(id int64, text string) {
+	f.t.Helper()
+	line, err := json.Marshal(map[string]any{"type": "assistant", "uuid": text, "timestamp": time.Now().UTC().Format(time.RFC3339),
+		"message": map[string]any{"id": text, "role": "assistant", "content": []map[string]any{{"type": "text", "text": text}}}})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(f.dir, feedConv(id)+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := file.Write(append(line, '\n')); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// act sends kind for session id and waits until the phone sees it applied.
+func (f *feedHub) act(kind string, id int64, params map[string]string) {
+	f.t.Helper()
+	a := f.e.phone.NewAction(kind)
+	entity := strconv.FormatInt(id, 10)
+	a.EntityID = &entity
+	for k, v := range params {
+		a.Params[k] = json.RawMessage(v)
+	}
+	seq, err := f.e.phone.Queue(a)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.e.phone.Send(seq); err != nil {
+		f.t.Fatal(err)
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := f.e.phone.Sync(); err != nil {
+			f.t.Fatal(err)
+		}
+		if f.e.phone.Echoes[seq].Status == wire.StatusApplied {
+			return
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatalf("%s for session %d is %q, not applied", kind, id, f.e.phone.Echoes[seq].Status)
+		}
+	}
+}
+
+func (f *feedHub) input(id int64) { f.act("session_input", id, map[string]string{"text": `"go on"`}) }
+
+// openChat watches session id's chat and waits until its feed is published
+// and the opening's own wait is closed.
+func (f *feedHub) openChat(id int64) {
+	f.t.Helper()
+	before := len(f.published())
+	f.act("session_chat_request", id, map[string]string{"session_id": strconv.FormatInt(id, 10)})
+	time.Sleep(10 * time.Second)
+	if got := len(f.published()); got != before+1 {
+		f.t.Fatalf("%d feeds published after opening session %d's chat, want %d", got, id, before+1)
+	}
+}
+
+// published is the session_chat records of the zone: name to payload hash.
+func (f *feedHub) published() map[string]string {
+	f.t.Helper()
+	st, err := state.OpenReadOnly(f.e.dir)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	known, err := st.SliceHashes(string(hubslices.KindSessionChat))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	out := map[string]string{}
+	for name, s := range known {
+		out[name] = s.Hash
+	}
+	return out
+}
+
+// steps is the samples of action so far, by step.
+func (f *feedHub) steps(action string) map[string]int {
+	f.t.Helper()
+	st, err := state.OpenReadOnly(f.e.dir)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	_, rows, err := st.LatencyStatsWithKinds(time.Now().Add(-time.Hour))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	out := map[string]int{}
+	for _, r := range rows {
+		if r.Kind == action {
+			out[r.Step] = r.Samples
+		}
+	}
+	return out
+}
+
+func (f *feedHub) wantSteps(when, action string, want map[string]int) {
+	f.t.Helper()
+	if got := f.steps(action); !maps.Equal(got, want) {
+		f.t.Fatalf("%s: samples of %s %v, want %v", when, action, got, want)
+	}
+}
+
+// feedSettle is long enough for the feed's next read, its cycle and the
+// recorder's flush, and shorter than the publisher's full diff.
+const feedSettle = 6 * time.Second
+
+var (
+	feedReadOnly = map[string]int{state.StepReadApplied: 1}
+	feedWritten  = map[string]int{state.StepReadApplied: 1, state.StepNudgeSaved: 1, state.StepAppliedSaved: 1, state.StepReadSaved: 1}
+)
+
+// TestChatRequestOnFreshFeedClosesAtOnce: a chat opened again while its feed
+// is published and unchanged is closed by the source's next read; nothing is
+// written, so no cycle is needed.
+func TestChatRequestOnFreshFeedClosesAtOnce(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		const action = "session_chat_request"
+		f := newFeedHub(t)
+		f.openChat(7)
+		base, feed := f.steps(action), f.published()
+		f.act(action, 7, map[string]string{"session_id": "7"})
+		time.Sleep(feedSettle)
+		want := maps.Clone(base)
+		want[state.StepReadApplied]++
+		want[state.StepNudgeSaved]++
+		f.wantSteps("after an unchanged re-read", action, want)
+		if !maps.Equal(f.published(), feed) {
+			t.Fatal("the feed was written: the test shows nothing")
+		}
+	})
+}
+
+// TestSessionInputClosesOnFeedWrite: a phone line's wait is not closed by the
+// reads that find the feed as it was, only by the one that is written.
+func TestSessionInputClosesOnFeedWrite(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		const action = "session_input"
+		f := newFeedHub(t)
+		f.openChat(7)
+		feed := f.published()
+		f.input(7)
+		time.Sleep(feedSettle)
+		if !maps.Equal(f.published(), feed) {
+			t.Fatal("the feed was written before the agent spoke")
+		}
+		f.wantSteps("after unchanged re-reads", action, feedReadOnly)
+		f.say(7, "done")
+		time.Sleep(feedSettle)
+		f.wantSteps("after the feed changed", action, feedWritten)
+	})
+}
+
+// TestTwoOpenChatsCloseOnlyTheirOwn: with two chats open, the write of
+// another session's feed does not close a line's wait.
+func TestTwoOpenChatsCloseOnlyTheirOwn(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		const action = "session_input"
+		f := newFeedHub(t)
+		f.openChat(7)
+		f.openChat(8)
+		feed := f.published()
+		f.input(7)
+		f.say(8, "other")
+		time.Sleep(feedSettle)
+		if maps.Equal(f.published(), feed) {
+			t.Fatal("session 8's feed was not written")
+		}
+		f.wantSteps("after session 8's feed", action, feedReadOnly)
+		f.say(7, "done")
+		time.Sleep(feedSettle)
+		f.wantSteps("after session 7's feed", action, feedWritten)
+	})
+}
+
+// TestSessionInputUnwatchedFeedGivesNoSavedSample: a line sent with no chat
+// open has no feed to show it; its wait ends after the recorder's 60 s, so a
+// chat opened later does not close it with a sample of minutes.
+func TestSessionInputUnwatchedFeedGivesNoSavedSample(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		const action = "session_input"
+		f := newFeedHub(t)
+		f.input(7)
+		f.say(7, "done")
+		time.Sleep(61 * time.Second)
+		f.wantSteps("after 60 s without a chat", action, feedReadOnly)
+		f.openChat(7) // its feed is written now
+		f.wantSteps("after a later chat", action, feedReadOnly)
 	})
 }

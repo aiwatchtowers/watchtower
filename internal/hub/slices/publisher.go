@@ -155,7 +155,8 @@ type Config struct {
 	OnError func(error)
 	// Latency (nil = none) takes a stamp per kind a cycle handled and per
 	// record of it saved or found as published (internal/hub/measure), after
-	// its state write committed.
+	// its state write committed; and one per unchanged re-read a source
+	// reports (NoteRead).
 	Latency SaveLatency
 	// OnAlertSaved (nil = none) is called once per alert key, after its
 	// first successful save, while the transport that save went to is the
@@ -184,8 +185,10 @@ type Config struct {
 // SaveLatency is the publisher's side of the latency samples
 // (measure.Recorder): one handling of kind, or of its record item ("" = the
 // kind as a whole), on transport (the one its write went to, else the current
-// one), from a source read that began at readAt, done at doneAt; wrote says
-// whether a record was written (for a kind, a delete counts).
+// one), from a source read that began at readAt (a record's own, Item.ReadAt,
+// when it has one), done at doneAt; wrote says whether a record was written
+// (for a kind, a delete counts). It is called from the cycle and from NoteRead,
+// so from more than one goroutine.
 type SaveLatency interface {
 	Handled(transport, kind, item string, readAt, doneAt time.Time, wrote bool)
 }
@@ -1369,6 +1372,7 @@ type pushed struct {
 	signal               secure.Record
 	alert                *secure.WorkAlertFields
 	resignal             bool
+	readAt               time.Time // Item.ReadAt
 }
 
 // readItems reads every source of k. ok is false, with no error, when a
@@ -1434,7 +1438,7 @@ func (p *Publisher) diffItems(pr *prepared, rep *CycleReport) (saves []transport
 			if p.c.OnSaved != nil {
 				p.c.OnSaved(k, it.ID, p.clock(), true)
 			}
-			p.noteRecordHandled(pr, it.ID, false)
+			p.noteRecordHandled(pr, it.ID, it.ReadAt, false)
 			continue
 		}
 		rec, err := p.seal(k, name, it)
@@ -1443,7 +1447,7 @@ func (p *Publisher) diffItems(pr *prepared, rep *CycleReport) (saves []transport
 			p.warnOnce(name, hash, fmt.Sprintf("not sealed (%s), payload %d bytes", errClass(err), len(it.Payload)))
 			continue
 		}
-		pu := pushed{name: name, wire: rec.WireName(), hash: hash, id: it.ID, resignal: resig}
+		pu := pushed{name: name, wire: rec.WireName(), hash: hash, id: it.ID, resignal: resig, readAt: it.ReadAt}
 		_, published := pr.known[name]
 		if k == KindAskAlert && (!published || resig) && p.alertSignals() {
 			if pu.signal, err = p.c.Sealer.Signal(rec); err != nil {
@@ -1551,7 +1555,7 @@ func (p *Publisher) recordSaved(ctx cycleCtx, pr *prepared, outs []transport.Out
 		if p.c.OnSaved != nil {
 			p.c.OnSaved(k, d.id, at, false)
 		}
-		p.noteRecordHandled(pr, d.id, true)
+		p.noteRecordHandled(pr, d.id, d.readAt, true)
 	}
 	pr.doneAt = p.clock()
 	return true, sigErr
@@ -1671,12 +1675,18 @@ func (p *Publisher) stampTransport(pr *prepared) transport.Kind {
 // noteRecordHandled takes the latency stamp of pr's record id, just saved
 // (wrote) or found as published, with the time it is now. The recorder gets it
 // from stampRecords: a kind that then fails stamps nothing. A record without
-// an id is its kind, which has a stamp of its own.
-func (p *Publisher) noteRecordHandled(pr *prepared, id string, wrote bool) {
+// an id is its kind, which has a stamp of its own. itemReadAt is the item's own
+// read (Item.ReadAt): a payload read before the cycle does not show what was
+// applied since, however late the cycle began. Zero is the kind's read.
+func (p *Publisher) noteRecordHandled(pr *prepared, id string, itemReadAt time.Time, wrote bool) {
 	if p.c.Latency == nil || id == "" {
 		return
 	}
-	pr.handled = append(pr.handled, handledRecord{id: id, transport: p.stampTransport(pr), doneAt: p.clock(), wrote: wrote})
+	readAt := itemReadAt
+	if readAt.IsZero() {
+		readAt = pr.readAt
+	}
+	pr.handled = append(pr.handled, handledRecord{id: id, readAt: readAt, transport: p.stampTransport(pr), doneAt: p.clock(), wrote: wrote})
 }
 
 // stampRecords hands the latency recorder the records of pr noted so far.
@@ -1685,9 +1695,22 @@ func (p *Publisher) stampRecords(pr *prepared) {
 		return
 	}
 	for _, h := range pr.handled {
-		p.c.Latency.Handled(string(h.transport), string(pr.kind), h.id, pr.readAt, h.doneAt, h.wrote)
+		p.c.Latency.Handled(string(h.transport), string(pr.kind), h.id, h.readAt, h.doneAt, h.wrote)
 	}
 	pr.handled = nil
+}
+
+// NoteRead hands the latency recorder a source's own re-read of record id of
+// kind that began at readAt and found the record unchanged: what the phone has
+// shows it already and no cycle runs for it. The recorder's mutex orders it
+// with a cycle that stamps the same record; the first of them after an apply
+// closes the wait, the other finds none. It takes no lock of the publisher's
+// and may run on any goroutine.
+func (p *Publisher) NoteRead(kind Kind, id string, readAt time.Time) {
+	if p.c.Latency == nil || id == "" {
+		return
+	}
+	p.c.Latency.Handled(string(p.transportKind()), string(kind), id, readAt, p.clock(), false)
 }
 
 // stampKind hands the latency recorder pr's kind, handled when its own work

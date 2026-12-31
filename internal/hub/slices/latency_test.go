@@ -455,3 +455,104 @@ func TestUnchangedCycleResolvesNudgeSaved(t *testing.T) {
 		t.Fatalf("nudge_saved rows %+v, want %+v", got, want)
 	}
 }
+
+// kindRows is the recorder's flushed samples of kind (the action), by step.
+func kindRows(t *testing.T, r *rig, rec *measure.Recorder, kind string) []state.LatencyRow {
+	t.Helper()
+	if err := rec.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := r.st.LatencyStatsByKind(r.clock().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(rows, func(row state.LatencyRow) bool {
+		return row.Kind != kind || row.Step == state.StepReadApplied
+	})
+}
+
+// TestCycleStaleRecordDoesNotCloseApply: a cycle that starts after an apply
+// but publishes a payload its source read before it does not show the apply's
+// result, so it closes no wait on that record, saved or not. A record read
+// after the apply does, and one without a read time of its own counts from
+// the cycle's read of the kind.
+func TestCycleStaleRecordDoesNotCloseApply(t *testing.T) {
+	const action = "session_chat_request"
+	for _, tc := range []struct {
+		name    string
+		readAt  time.Duration // of the item's own read, from the apply
+		unset   bool
+		changed bool // the cycle saves the record
+		want    []string
+	}{
+		{name: "read before, saved", readAt: -time.Millisecond, changed: true},
+		{name: "read before, unchanged", readAt: -time.Millisecond},
+		{name: "read at the apply, saved", changed: true},
+		{name: "read after, saved", readAt: time.Millisecond, changed: true,
+			want: []string{state.StepAppliedSaved, state.StepNudgeSaved, state.StepReadSaved}},
+		{name: "read after, unchanged", readAt: time.Millisecond, want: []string{state.StepNudgeSaved}},
+		{name: "no read time, saved", unset: true, changed: true,
+			want: []string{state.StepAppliedSaved, state.StepNudgeSaved, state.StepReadSaved}},
+		{name: "no read time, unchanged", unset: true, want: []string{state.StepNudgeSaved}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, transport.KindRelay)
+			rec := measure.New(r.st, r.clock)
+			feed := &fakeSource{kind: KindSessionChat}
+			feed.set(item("7", `{"v":1}`))
+			p := r.publisherWith(Config{Latency: rec}, feed)
+			r.cycle(p)
+			r.advance(time.Minute)
+			applied := r.clock()
+			rec.Applied("relay", action, applied.Add(-time.Second), applied, []string{string(KindSessionChat)}, "7", false)
+
+			it := item("7", `{"v":1}`)
+			if tc.changed {
+				it = item("7", `{"v":2}`)
+			}
+			if !tc.unset {
+				it.ReadAt = applied.Add(tc.readAt)
+			}
+			feed.set(it)
+			r.advance(30 * time.Millisecond)
+			if rep := r.cycle(p); (rep.Saved == 1) != tc.changed {
+				t.Fatalf("the cycle saved %d records, changed %v", rep.Saved, tc.changed)
+			}
+			var got []string
+			for _, row := range kindRows(t, r, rec, action) {
+				got = append(got, row.Step)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("samples %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestNoteReadClosesUnchangedReRead: a source's re-read that found its record
+// unchanged closes the apply it began after, once, with no cycle; a read that
+// began before the apply, or of another record, closes nothing.
+func TestNoteReadClosesUnchangedReRead(t *testing.T) {
+	const action = "session_chat_request"
+	r := newRig(t, transport.KindRelay)
+	rec := measure.New(r.st, r.clock)
+	p := r.publisherWith(Config{Latency: rec}, &fakeSource{kind: KindSessionChat})
+	applied := r.clock()
+	rec.Applied("relay", action, applied, applied, []string{string(KindSessionChat)}, "7", false)
+	r.advance(20 * time.Millisecond)
+	p.NoteRead(KindSessionChat, "7", applied)
+	p.NoteRead(KindSessionChat, "8", applied.Add(10*time.Millisecond))
+	if got := kindRows(t, r, rec, action); len(got) != 0 {
+		t.Fatalf("a stale read or another record's gave %+v", got)
+	}
+	want := []state.LatencyRow{{Step: state.StepNudgeSaved, Transport: "relay", Kind: action,
+		P50: 20 * time.Millisecond, P90: 20 * time.Millisecond, Samples: 1}}
+	for _, call := range []string{"first", "second"} {
+		p.NoteRead(KindSessionChat, "7", applied.Add(10*time.Millisecond))
+		if got := kindRows(t, r, rec, action); !slices.Equal(got, want) {
+			t.Fatalf("after the %s NoteRead\n got  %+v\n want %+v", call, got, want)
+		}
+		r.advance(time.Second)
+	}
+	r.publisherWith(Config{}).NoteRead(KindSessionChat, "7", applied) // no recorder: a no-op
+}

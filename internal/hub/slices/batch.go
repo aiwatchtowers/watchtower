@@ -55,9 +55,11 @@ type prepared struct {
 
 // handledRecord is the latency stamp of one record of a prepared kind, kept
 // until the kind settles: when it was found as published or its save was
-// recorded (wrote), and the transport of that moment.
+// recorded (wrote), the transport of that moment, and when the read behind
+// its payload began.
 type handledRecord struct {
 	id        string
+	readAt    time.Time
 	transport transport.Kind
 	doneAt    time.Time
 	wrote     bool

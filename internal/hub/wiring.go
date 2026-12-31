@@ -335,6 +335,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		Activity:       o.Activity,
 		AgentEnv:       o.AgentEnv,
 		OnChatChange:   func() { h.publishSoon(slices.KindSessionChat) },
+		OnChatRead:     h.noteChatRead,
 		OnReportChange: func() { h.publishSoon(reportKinds...) },
 		OnGitChange:    func() { h.publishSoon("workbench") },
 		ReportFetch:    o.reportFetch,
