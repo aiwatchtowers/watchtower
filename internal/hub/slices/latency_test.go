@@ -350,6 +350,56 @@ func TestCycleKeptRecordStampsItsSiblings(t *testing.T) {
 	wantStamps(t, "record stamps", lat.records, []recordStamp{{"relay", "workbench", "1", start, start, true}})
 }
 
+// refusing is a transport whose Saves refuse the record name (its wire name)
+// and take the others.
+func refusing(f *memfake.Fake, name string) *stuckWrite {
+	tr := newStuckWrite(f, "save")
+	tr.refuseRecord = name
+	close(tr.answer)
+	return tr
+}
+
+// TestCycleSkippedRecordGivesNoKindStamp: a changed record the transport
+// refused did not reach the phone, so its kind is not stamped, also when
+// another record of it was saved; the records that were handled are.
+func TestCycleSkippedRecordGivesNoKindStamp(t *testing.T) {
+	for name, saved := range map[string]bool{"alone": false, "beside a saved one": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, transport.KindRelay)
+			src := &fakeSource{kind: "workbench"}
+			src.set(item("1", `{"v":1}`), item("2", `{"v":1}`))
+			r.cycle(r.publisher(src))
+			r.advance(time.Second)
+			at := r.clock()
+			items := []Item{item("1", `{"v":2}`), item("2", `{"v":1}`)}
+			want := []recordStamp{{"relay", "workbench", "2", at, at, false}}
+			if saved {
+				items = append(items, item("3", `{"v":1}`))
+				want = append(want, recordStamp{"relay", "workbench", "3", at, at, true})
+			}
+			src.set(items...)
+			lat := &fakeSaveLatency{}
+			tr := refusing(r.tr, r.wireName("workbench-1"))
+			p := r.publisherWith(Config{Latency: lat, Transport: tr}, src)
+			if rep := r.cycle(p); len(rep.Skipped) != 1 {
+				t.Fatalf("cycle = %+v, want one record refused", rep)
+			}
+			if len(lat.kinds) != 0 {
+				t.Errorf("kind stamps %+v, want none", lat.kinds)
+			}
+			wantStamps(t, "record stamps", lat.records, want)
+			// The retry gets it through: the kind is handled.
+			tr.refuseRecord = ""
+			r.advance(time.Second)
+			lat.reset()
+			r.cycle(p)
+			if len(lat.written()) != 1 {
+				t.Errorf("kind stamps after the retry %+v, want one, written", lat.kinds)
+			}
+		})
+	}
+}
+
 // TestCycleDeleteCountsAsWrite: a cycle that only deletes a record of the
 // kind wrote it.
 func TestCycleDeleteCountsAsWrite(t *testing.T) {

@@ -50,6 +50,7 @@ type prepared struct {
 	wrote     bool // a record of it was saved or deleted
 	recorded  bool // a save of it is in the slice state
 	handled   []handledRecord
+	doneAt    time.Time // when its own work ended, last its save or its delete
 }
 
 // handledRecord is the latency stamp of one record of a prepared kind, kept
@@ -129,7 +130,11 @@ func (p *Publisher) finishKind(ctx cycleCtx, pr *prepared, rep *CycleReport) err
 	}
 	deleted, err := p.deleteGone(ctx, pr, rep)
 	pr.wrote = pr.wrote || deleted
-	return err
+	if err != nil {
+		return err
+	}
+	pr.doneAt = p.clock()
+	return nil
 }
 
 // sealedUnderLatest is errEpochMoved when any of prs was sealed under an
@@ -399,14 +404,11 @@ func (c *cycleRun) settle(ctx cycleCtx, pr *prepared, err error, rest []Kind) (s
 	}
 	failed, moved := slices.Contains(rep.Failed, k), errors.Is(err, errEpochMoved)
 	if err == nil {
-		// Also beside a record its source could not rebuild (Item.Keep), which
-		// leaves the kind itself unfinished and unstamped.
-		p.stampRecords(pr)
+		c.stamp(pr)
 	}
 	if err == nil && !failed && !slices.Contains(rep.Kept, k) {
 		p.kindPublished(k)
 		c.published++
-		p.stampKind(pr)
 	}
 	if !moved {
 		p.noteKindOutcome(k, err == nil && !failed && !pr.skipped, pr.now)
@@ -456,6 +458,17 @@ func (c *cycleRun) settle(ctx cycleCtx, pr *prepared, err error, rest []Kind) (s
 	return true
 }
 
+// stamp gives the latency recorder pr's records, and pr's kind unless a record
+// of it did not go out: one its source could not rebuild (Item.Keep, a kept
+// kind) or one that was skipped. What was applied may be in that record, and
+// the phone does not show it yet.
+func (c *cycleRun) stamp(pr *prepared) {
+	c.p.stampRecords(pr)
+	if !pr.skipped && !slices.Contains(c.rep.Failed, pr.kind) && !slices.Contains(c.rep.Kept, pr.kind) {
+		c.p.stampKind(pr)
+	}
+}
+
 // unfinished adds kinds to the report's Unfinished, each once (a kept record
 // already left its kind there).
 func (c *cycleRun) unfinished(kinds ...Kind) {
@@ -474,8 +487,7 @@ func (c *cycleRun) noteCut(pr *prepared) {
 		c.p.lastWrite[pr.kind] = pr.now
 	}
 	if pr.recorded {
-		c.p.stampRecords(pr)
-		c.p.stampKind(pr)
+		c.stamp(pr)
 	}
 	if pr.skipped {
 		c.p.noteKindOutcome(pr.kind, false, pr.now)

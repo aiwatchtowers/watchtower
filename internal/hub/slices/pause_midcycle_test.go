@@ -309,8 +309,10 @@ func TestPauseForEndsAKindBetweenItsSaveAndItsDelete(t *testing.T) {
 	r.cycle(r.publisher(src))
 	src.set(item("2", `{"v":1}`))
 	tr := newStuckWrite(r.tr, "save")
+	lat := &fakeSaveLatency{}
+	at := r.clock()
 
-	rep, err := pauseDuringWrite(t, r.publisherWith(Config{Transport: tr}, src), tr, true)
+	rep, err := pauseDuringWrite(t, r.publisherWith(Config{Transport: tr, Latency: lat}, src), tr, true)
 	if err != nil || !rep.Aborted || !slices.Equal(rep.Unfinished, []Kind{"target"}) || rep.Saved != 1 || rep.Deleted != 0 {
 		t.Errorf("cycle paused before its delete = %+v %v; want target unfinished with its save done", rep, err)
 	}
@@ -318,11 +320,36 @@ func TestPauseForEndsAKindBetweenItsSaveAndItsDelete(t *testing.T) {
 	if err != nil || len(hashes) != 2 || len(r.live()) != 2 {
 		t.Errorf("slice state = %v %v, %d live records; want both records in both", hashes, err, len(r.live()))
 	}
+	wantStamps(t, "kind stamps", lat.kinds, []kindStamp{{"relay", "target", at, at, true}})
+	wantStamps(t, "record stamps", lat.records, []recordStamp{{"relay", "target", "2", at, at, true}})
+}
+
+// A kind with a record its source could not rebuild (Item.Keep) is unfinished
+// with or without the pause: cut after its save, it has no kind stamp, the
+// saved record has its own.
+func TestPauseGivesNoKindStampToAKindWithAKeptRecord(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	src := &fakeSource{kind: "target"}
+	src.set(item("1", `{"v":1}`), item("kept", `{"v":1}`))
+	r.cycle(r.publisher(src))
+	src.set(item("2", `{"v":1}`), Item{ID: "kept", Keep: true})
+	tr := newStuckWrite(r.tr, "save")
+	lat := &fakeSaveLatency{}
+	at := r.clock()
+
+	rep, err := pauseDuringWrite(t, r.publisherWith(Config{Transport: tr, Latency: lat}, src), tr, true)
+	if err != nil || rep.Saved != 1 || rep.Deleted != 0 || !slices.Contains(rep.Failed, "target") {
+		t.Fatalf("cycle = %+v %v; want one record saved, no delete, target failed for the kept one", rep, err)
+	}
+	if len(lat.kinds) != 0 {
+		t.Errorf("kind stamps %+v, want none", lat.kinds)
+	}
+	wantStamps(t, "record stamps", lat.records, []recordStamp{{"relay", "target", "2", at, at, true}})
 }
 
 // What a save did before the pause stopped the kind's delete counts as in any
-// cycle: the latency recorder gets it, and a record the transport refused
-// makes the kind stuck. Only the delete is left to the next diff.
+// cycle: the latency recorder gets the saved record, and one the transport
+// refused makes the kind stuck and leaves it without a stamp. Only the delete is left to the next diff.
 func TestPauseAccountsTheSaveBeforeACutDelete(t *testing.T) {
 	r := newRig(t, transport.KindRelay)
 	src := &fakeSource{kind: "target"}
@@ -338,9 +365,10 @@ func TestPauseAccountsTheSaveBeforeACutDelete(t *testing.T) {
 	if err != nil || rep.Saved != 1 || rep.Deleted != 0 || len(rep.Skipped) != 1 {
 		t.Fatalf("cycle = %+v %v; want one record saved, one refused, no delete", rep, err)
 	}
-	if len(lat.written()) != 1 {
-		t.Errorf("the latency recorder got %d saves, want 1", len(lat.written()))
+	if len(lat.kinds) != 0 {
+		t.Errorf("kind stamps %+v, want none: a record of it was refused", lat.kinds)
 	}
+	wantStamps(t, "record stamps", lat.records, []recordStamp{{"relay", "target", "2", r.clock(), r.clock(), true}})
 	if _, ok := p.StuckSince(); !ok {
 		t.Error("a kind with a refused record is not stuck")
 	}

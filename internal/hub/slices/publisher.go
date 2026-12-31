@@ -1550,6 +1550,7 @@ func (p *Publisher) recordSaved(ctx cycleCtx, pr *prepared, outs []transport.Out
 		}
 		p.noteRecordHandled(pr, d.id, true)
 	}
+	pr.doneAt = p.clock()
 	return true, sigErr
 }
 
@@ -1686,12 +1687,13 @@ func (p *Publisher) stampRecords(pr *prepared) {
 	pr.handled = nil
 }
 
-// stampKind hands the latency recorder pr's kind, handled now.
+// stampKind hands the latency recorder pr's kind, handled when its own work
+// ended: in a batch it settles only after the other kinds are recorded.
 func (p *Publisher) stampKind(pr *prepared) {
 	if p.c.Latency == nil {
 		return
 	}
-	p.c.Latency.Handled(string(p.stampTransport(pr)), string(pr.kind), "", pr.readAt, p.clock(), pr.wrote)
+	p.c.Latency.Handled(string(p.stampTransport(pr)), string(pr.kind), "", pr.readAt, pr.doneAt, pr.wrote)
 }
 
 // alertSignals reports whether new alerts get a signal record: on CloudKit,
