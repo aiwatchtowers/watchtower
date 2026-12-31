@@ -63,7 +63,7 @@ The step runs when this process begins to hold the writer lease, before any gate
 1. Nothing is done unless `fresh_start` is `pending`, this Mac is not the always-on host (a link that cannot be read counts as the host), and this process has not tried yet.
 2. `BEGIN IMMEDIATE`. `pending` is read again, then the lease is asked again, with its epoch. Lease lost: nothing is written, it does not count as a try, nothing gated runs until the step was tried again, and the next hold tries.
 3. `T` = now, whole seconds.
-4. What is stored is written to `inbox_fresh_seen`, in key order, through `internal/freshstart`. This goes before every deletion: the always-on host receives rows in the order they were written, and must know what is old before the old cards go. The briefs dated yesterday, today and tomorrow, if there are any, are remembered by their dates (C146): the two hosts may be in different time zones.
+4. A marker with `T` is written to `inbox_fresh_seen`, then what is stored, in key order, through `internal/freshstart`. `inbox_setup` reaches the always-on host in another record than the deletions, so the marker tells it `T`. This goes before every deletion: the always-on host receives rows in the order they were written, and must know what is old before the old cards go. The briefs dated yesterday, today and tomorrow, if there are any, are remembered by their dates (C146): the two hosts may be in different time zones.
 5. Links are copied into `track_events`; then items, cards, briefs, routes and folders (children first) are deleted; the folder revision goes up; `fresh_start = 'done'`.
 6. Commit.
 
@@ -85,9 +85,21 @@ The error text stored after a failure names the step and SQLite's reason, never 
 
 - The Mac's clock is set back right after the clearing: messages stored until it catches up may be missed by the Inbox. They stay in search and digests.
 - The Mac falls asleep right after the clearing, before its changes reached the always-on host, and the host takes over: it works with the old cards for that time, and a few that changed there may come back. They are ordinary cards: nothing says why they are back, and Done or Dismiss closes them for good. It takes the lid closed within a minute or so of the first start after the update.
-- With an always-on host, a new Slack message may be missing from the Inbox in two rare cases around the clearing (accepted by the owner, ask #1729). It stays in the database and in search.
-  - The Mac cleared and slept before the host learned of it, and the host added the message to an old open card of the same conversation. The card is gone on the Mac. The message is missed if it was stored more than half an hour before the host's last Inbox pass.
-  - The host stored the message just before `T`, made no card of it yet and lost its lease by expiry. The Mac cleared before the message reached it and takes it for old.
+- With an always-on host, a new Slack message may be missing from the Inbox in two rare cases around the clearing (accepted by the owner, ask #1729). Only its place in the Inbox is lost: the message is in Slack, in Watchtower's database and in its search. Without an always-on host neither case exists.
+  - **A message in an old card.** All of this must happen:
+    1. The Mac clears the Inbox and sleeps or goes offline before the host learns of it.
+    2. The host takes over and still has the old cards. A new message comes to a conversation whose old card is open there, and the host adds it to that card.
+    3. The Mac comes back. It deleted that card, so the host's change to it is dropped, and the message has no card.
+    4. The message was stored more than half an hour before the host's last Inbox pass, so the Inbox does not look at it again.
+
+    The longer the Mac is away, the likelier this is.
+  - **A message from just before the clearing.** All of this must happen:
+    1. The host stores a message before `T` and has made no card of it yet.
+    2. The host's lease expires, with no orderly hand-back.
+    3. The Mac takes over and clears the Inbox before that message reaches it.
+    4. The message arrives with the host's storing time, before `T`, and is taken for old. The Mac's own Slack sync saves it only if both that sync and an Inbox pass ran before the host's copy arrived.
+
+    Mail is not affected by this one: it is looked up by its id.
 - A `watchtower inbox` run by hand at the same moment may add one old card (decision 70).
 
 **Proved by a test:** a card the host wrote into a folder that the Mac deleted did hold up the hand-back. A card that is new on the Mac now goes by its route or to the main Inbox; one the Mac already holds stays in its folder.

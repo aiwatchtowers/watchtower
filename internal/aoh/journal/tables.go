@@ -656,8 +656,9 @@ var Tables = map[string]TableSpec{
 	},
 	// what the fresh start remembered as already stored (quiet start §1.1):
 	// the detectors on either host ask it what is old. The account is named
-	// by source; ('google', 0) is an event of a calendar that names none,
-	// and no other source has an account 0. A CalDAV or ICS event id in ref
+	// by source; ('google', 0) is an event of a calendar that names none, the
+	// date of a brief or the clearing's marker, and no other source has an
+	// account 0. A CalDAV or ICS event id in ref
 	// embeds the calendar account
 	"inbox_fresh_seen": {
 		Class:      Journal,

@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/aoh/simtest"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/hub/transport"
 	"watchtower/internal/inbox"
 )
 
@@ -36,7 +37,12 @@ type freshPair struct {
 	w       *simtest.World
 	mac, pi *freshHost
 	T       time.Time
+	between func() // the Mac's tick runs it once, after the settings are published and before the journal is shipped
 }
+
+type tickFunc func()
+
+func (f tickFunc) Tick(context.Context, transport.Transport) error { f(); return nil }
 
 // freshHost is one of them: its runner, and a daemon with the step
 // cmd/sync.go wires, the runner being its lease.
@@ -62,7 +68,13 @@ func newFreshPair(t *testing.T) *freshPair {
 		return aohconfig.Env{DB: d, ConfigPath: path, WorkspaceDir: dir}
 	}
 	mac := p.w.Node(simtest.NodeConfig{ID: "mac", Peer: "pi", Primary: "mac", Role: journal.RolePrimary, Edit: func(c *host.Config) {
-		c.Tickers = append(c.Tickers, &aohconfig.Publisher{Env: settings(c.DB), Zone: simtest.Zone, Keys: simtest.Ring{K: p.w.Key}, AccountKeys: keys, Logf: logf})
+		c.Tickers = append(c.Tickers, &aohconfig.Publisher{Env: settings(c.DB), Zone: simtest.Zone, Keys: simtest.Ring{K: p.w.Key}, AccountKeys: keys, Logf: logf},
+			tickFunc(func() {
+				if f := p.between; f != nil {
+					p.between = nil
+					f()
+				}
+			}))
 	}})
 	pi := p.w.Node(simtest.NodeConfig{ID: "pi", Peer: "mac", Primary: "mac", Role: journal.RoleAOH, Edit: func(c *host.Config) {
 		c.RecipeDir = t.TempDir()
@@ -279,6 +291,7 @@ func TestAOH_HandoverAfterFreshStart(t *testing.T) {
 		p.pi.Tick()
 		p.expire(p.pi)
 		p.pi.exec(`UPDATE inbox_setup SET fresh_start_at = 0`)
+		p.pi.exec(`DELETE FROM inbox_fresh_seen WHERE kind = 'cleared'`)
 		assert.Equal(t, oldRecords, p.pi.pass())
 	})
 
@@ -306,6 +319,32 @@ func TestAOH_HandoverAfterFreshStart(t *testing.T) {
 		p.pi.Tick()
 		assert.Equal(t, "4 items, 1 cards, 0 briefs", p.pi.inbox(), "both hosts have the same")
 	})
+}
+
+// TestAOH_ClearedBetweenSettingsAndJournal: the Mac clears after the tick has
+// published the settings and before it ships the journal, then goes away. The
+// host has the deletions and what is remembered, but not the setup row that
+// says when: the marker in the journal tells it.
+func TestAOH_ClearedBetweenSettingsAndJournal(t *testing.T) {
+	p := newFreshPair(t)
+	p.between = p.clear
+	p.mac.Tick()
+	require.Nil(t, p.between, "the clearing ran inside the tick")
+	p.pi.Tick()
+	require.Equal(t, "0 items, 0 cards, 0 briefs", p.pi.inbox())
+	require.Zero(t, p.pi.count(`SELECT fresh_start_at FROM inbox_setup`), "the settings came without the moment")
+
+	p.expire(p.pi)
+	assert.Zero(t, p.pi.pass(), "what was old on the Mac is old here: "+p.pi.items())
+	assert.False(t, p.pi.d.shouldRunBriefingAt(p.at(10, 0)), "the brief of that day was made")
+	assert.False(t, p.pi.d.shouldRunBriefingAt(p.at(3, 0).AddDate(0, 0, 1)), "no new install: the next one waits for its hour")
+	assert.True(t, p.pi.d.shouldRunBriefingAt(p.at(9, 0).AddDate(0, 0, 1)))
+	p.pi.Tick()
+
+	p.handBack()
+	assert.Equal(t, "0 items, 0 cards, 0 briefs", p.mac.inbox())
+	p.mac.watermark(p.T.Add(-2 * time.Hour))
+	assert.Zero(t, p.mac.pass(), p.mac.items())
 }
 
 // A message that joins a card of the old Inbox while the host does not know

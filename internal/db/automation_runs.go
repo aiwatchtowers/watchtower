@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -940,7 +941,7 @@ const clearedCardLine = "The Inbox was cleared while this ran, so its card was n
 
 // dropClearedCardsTx is c without its Inbox cards when the run started
 // before the second the Inbox was cleared in (the fresh start,
-// inbox_setup.fresh_start_at): such a card tells of the time before it. The
+// FreshStartMoment): such a card tells of the time before it. The
 // journal gets one line. State, removals, reports and briefs stay, and c
 // itself is not changed (the executor retries a refused finish with it). A
 // run that started in that same second keeps its cards: the daemon starts
@@ -953,10 +954,13 @@ func dropClearedCardsTx(tx *sql.Tx, runID int64, startedAt sql.NullString, stamp
 	if c == nil || !slices.ContainsFunc(c.Outputs, isCard) {
 		return c, nil
 	}
+	cleared, err := FreshStartMoment(context.Background(), tx)
+	if err != nil {
+		return nil, fmt.Errorf("finishing automation run %d: %w", runID, err)
+	}
 	var before bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM inbox_setup WHERE id = 1 AND unixepoch(?) < fresh_start_at)`,
-		startedAt).Scan(&before); err != nil {
-		return nil, fmt.Errorf("finishing automation run %d: reading the moment of the fresh start: %w", runID, err)
+	if err := tx.QueryRow(`SELECT COALESCE(unixepoch(?) < ?, 0)`, startedAt, cleared).Scan(&before); err != nil {
+		return nil, fmt.Errorf("finishing automation run %d: comparing its start with the fresh start: %w", runID, err)
 	}
 	if !before {
 		return c, nil

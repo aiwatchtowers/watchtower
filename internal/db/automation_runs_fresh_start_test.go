@@ -1,7 +1,10 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -99,6 +102,64 @@ func TestFreshStart_RunStartedBefore(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The always-on host can have the clearing's rows before its setup row: the
+// moment is then the marker's, for a run's card too. The setup row goes first.
+func TestFreshStartMoment(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	moment := func() int64 {
+		at, err := FreshStartMoment(ctx, d)
+		require.NoError(t, err)
+		return at
+	}
+	assert.Zero(t, moment(), "never cleared")
+
+	at := runTestNow.Add(time.Second)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return MarkFreshStartTx(ctx, tx, at) }))
+	assert.Equal(t, at.Unix(), moment(), "only the marker")
+	a, run := seedRunningAutomationRun(t, d)
+	mustFinishAutomationRun(t, d, run, RunFinish{Status: RunSucceeded, Now: at},
+		&RunCommit{Outputs: []AutomationOutput{{Kind: "inbox", Title: "card"}, {Kind: "report", Title: "report"}}})
+	assert.Equal(t, []string{"report"}, outputTitles(t, d, a))
+
+	clearedAt(t, d, at.Add(time.Hour))
+	assert.Equal(t, at.Add(time.Hour).Unix(), moment(), "the setup row")
+	_, err := d.Exec(`DELETE FROM inbox_setup`)
+	require.NoError(t, err)
+	assert.Equal(t, at.Unix(), moment(), "no setup row")
+	_, err = d.Exec(`ALTER TABLE inbox_fresh_seen RENAME TO hidden_table`)
+	require.NoError(t, err)
+	_, err = FreshStartMoment(ctx, d)
+	require.Error(t, err, "in doubt it is no zero")
+}
+
+// The marker and the briefs' dates belong to no account: no removal of a
+// Google account takes them.
+func TestFreshStart_MarkerOutlivesTheAccounts(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	var ids [2]int64
+	for i := range ids {
+		var err error
+		ids[i], err = d.CreateGoogleAccount(GoogleAccount{Email: fmt.Sprintf("g%d@example.com", i)})
+		require.NoError(t, err)
+		_, err = d.Exec(`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref) VALUES ('google', ?, 'mail', 'm1')`, ids[i])
+		require.NoError(t, err)
+	}
+	_, err := d.Exec(`INSERT INTO briefings (user_id, date) VALUES ('u', '2026-12-31')`)
+	require.NoError(t, err)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		if err := MarkFreshStartTx(ctx, tx, runTestNow); err != nil {
+			return err
+		}
+		return RememberBriefsTx(ctx, tx, "google", "brief", "2026-12-30", "2027-01-01")
+	}))
+
+	drainPurge(t, d, "google", ids[0], 1)
+	require.NoError(t, d.DeleteGoogleAccount(ids[1]))
+	assert.Equal(t, []string{"google/0/brief/2026-12-31", "google/0/cleared/inbox"}, freshSeenRows(t, d))
 }
 
 // An old run with no card to lose gets no journal line: one that commits

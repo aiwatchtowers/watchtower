@@ -8,6 +8,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // wipeFixture is testdata/wipe_llm.json: a seed with a row in every table
@@ -118,6 +121,19 @@ func TestWipeLLMData_OneTransaction(t *testing.T) {
 			t.Errorf("%s changed after a failed wipe", table)
 		}
 	}
+}
+
+// TestWipeLLMData_TheBriefIsMadeAgain: Reset AI data forgets that a brief was
+// made. The moment of the clearing and what else was stored before it stay,
+// so the emptied Inbox does not bring it back.
+func TestWipeLLMData_TheBriefIsMadeAgain(t *testing.T) {
+	d := openTestDB(t)
+	_, err := d.Exec(`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref, version) VALUES
+		('google', 0, 'cleared', 'inbox', '1000'), ('google', 0, 'brief', '2026-12-30', ''), ('google', 0, 'brief', '2026-12-31', ''),
+		('google', 0, 'event', 'ev1', 'v'), ('google', 1, 'mail', 'm1', ''), ('jira', 1, 'issue', 'DEMO-1', 'v')`)
+	require.NoError(t, err)
+	require.NoError(t, d.WipeLLMData())
+	assert.Equal(t, []string{"google/0/cleared/inbox", "google/0/event/ev1", "google/1/mail/m1", "jira/1/issue/DEMO-1"}, freshSeenRows(t, d))
 }
 
 // TestWipeLLMDataPreservesProjectTargets (PROJ-02, moved from the Desktop's
