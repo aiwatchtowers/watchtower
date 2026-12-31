@@ -397,7 +397,7 @@ func attentionOf(raw string, has bool) []api.LegacyAttention {
 	return out
 }
 
-// olderThanClearing reports whether news at at came before the fresh start
+// olderThanClearing reports whether news dated at came before the fresh start
 // (cleared, whole Unix seconds; 0 = there was none). Its second is new, and
 // so is a time that cannot be read: nothing is hidden on a guess.
 func olderThanClearing(at time.Time, cleared int64) bool {
