@@ -947,15 +947,20 @@ final class SessionChatViewModel {
     }
 
     /// The kept entries before the tail's first one, then the tail; the rest of the record is the tail's. Nil when
-    /// the kept copy does not have that entry (the agent wrote more than a tail since) or the tail is empty. The entry
-    /// is the same one by its id, kind and time, which its growth does not change: an older Codex's ids (`L<offset>`)
-    /// repeat across a session's files. No id comes twice, and the tail's version of an entry wins.
+    /// that would add nothing: the kept copy does not have that entry (the agent wrote more than a tail since), no
+    /// older entry remains ahead of it, or the tail is empty. The entry is the first with the same id, kind and time,
+    /// none of which its growth changes; an id alone repeats across a session's files under an older Codex
+    /// (`L<offset>`). The time is stable for Claude, Codex and Copilot, but an OpenCode entry may take it from another
+    /// source between reads, and a notice with no source time is stamped when read: the join is then refused and the
+    /// tail shows alone. No id comes twice, and the tail's version of an entry wins.
     nonisolated static func joined(kept: SessionChat, tail: SessionChat) -> SessionChat? {
         guard let first = tail.entries.first,
-              let index = kept.entries.firstIndex(where: { $0.id == first.id }),
-              kept.entries[index].kind == first.kind, kept.entries[index].at == first.at else { return nil }
+              let index = kept.entries.firstIndex(where: {
+                  $0.id == first.id && $0.kind == first.kind && $0.at == first.at
+              }) else { return nil }
         var seen = Set(tail.entries.map(\.id))
         let older = kept.entries[..<index].filter { seen.insert($0.id).inserted }
+        guard !older.isEmpty else { return nil }
         return SessionChat(
             sessionID: tail.sessionID, agentID: tail.agentID, live: tail.live, entriesMore: tail.entriesMore,
             partial: tail.partial, entries: older + tail.entries, activity: tail.activity)

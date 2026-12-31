@@ -1073,6 +1073,39 @@ final class SessionChatWiringTests: XCTestCase {
         XCTAssertNil(ids(SessionChat.Entry(id: "L20", kind: .agent, at: now.addingTimeInterval(60), text: "short")), "another time")
     }
 
+    /// A repeated `L<offset>` id ahead of the right entry does not refuse the join: the match is id, kind and time at once.
+    func testJoinedFindsTheSameEntryPastARepeatedID() throws {
+        func entry(_ id: String, _ offset: TimeInterval, _ text: String) -> SessionChat.Entry {
+            SessionChat.Entry(id: id, kind: .agent, at: now.addingTimeInterval(offset), text: text)
+        }
+        let kept = SessionChat(
+            sessionID: 11, live: true,
+            entries: [entry("L10", 0, "a"), entry("L20", 1, "b"), entry("L10", 2, "c"), entry("L20", 3, "d")])
+        let tail = SessionChat(sessionID: 11, live: true, partial: true, entries: [entry("L20", 3, "d, longer"), entry("L30", 4, "e")])
+        let joined = try XCTUnwrap(SessionChatViewModel.joined(kept: kept, tail: tail))
+        XCTAssertEqual(joined.entries.map(\.text), ["a", "d, longer", "e"])
+    }
+
+    /// An entry's time may differ between reads (`joined`): the join is refused and the tail shows alone.
+    func testATailWhoseEntryHasAnotherTimeShowsAlone() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+
+        try await demo.sendPartialChat(now: now.addingTimeInterval(60))
+        try await pollBounded({ model.keptAt == nil }, "the tail never replaced the kept copy")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e5"])
+        XCTAssertFalse(model.showsKeptEntries)
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
     /// Ids the kept copy repeats give no second row: the join is at the first of them, and the tail's version wins.
     func testJoinedShowsNoIDTwice() throws {
         let tail = chat(["c", "d"], from: "tail", partial: true)

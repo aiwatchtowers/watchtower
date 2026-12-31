@@ -427,6 +427,54 @@ final class SessionChatTimingTests: XCTestCase {
         sleeps.releaseAll()
     }
 
+    /// The joined view's end was drawn while the feed was on its way to a place, which was then given up: the older
+    /// entries on screen are the kept copy's, so that is the source.
+    func testAnEndDrawnInAJoinedViewKeepsTheKeptSource() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        // Reads: appeared, tail arrived, joined end drawn.
+        let model = model(demo.store, script: [100, 100.3, 100.6], sleeps: sleeps, timings: timings)
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.restoring(true)
+        try await demo.sendPartialChat(now: now)
+        try await pollBounded({ model.chat?.partial == true && model.keptAt == nil }, "the tail never arrived")
+        XCTAssertEqual(model.chat?.entries.first?.id, "e1", "joined above the tail")
+        model.newestBubbleAppeared()
+        XCTAssertNil(timings.last, "still on its way to the place")
+        model.restoring(false)
+        let timing = try XCTUnwrap(timings.last)
+        XCTAssertEqual(timing.source, .kept)
+        XCTAssertEqual(timing.firstFrameMs, 600)
+        sleeps.releaseAll()
+    }
+
+    /// A tail that starts where the kept copy does borrows nothing: the view and the open are the record's, and no
+    /// recheck of the kept copy stays armed.
+    func testAJoinThatBorrowsNothingIsNotAKeptView() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        // Reads: appeared, tail arrived, place reached.
+        let model = model(demo.store, script: [100, 100.3, 100.6], sleeps: sleeps, timings: timings)
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        try await pollBounded({ sleeps.registrations == 2 }, "the wait and the recheck never began")
+        model.restoring(true)
+        try await demo.sendPartialChat(now: now, text: "Archive them.", last: 5)
+        try await pollBounded({ model.chat?.partial == true && model.keptAt == nil }, "the tail never arrived")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e1", "e2", "e3", "e4", "e5"])
+        XCTAssertEqual(model.chat?.entries.first?.text, "Archive them.", "the tail's")
+        XCTAssertFalse(model.showsKeptEntries)
+        try await pollBounded({ sleeps.held.isEmpty }, "a recheck of the kept copy stayed armed")
+        model.placeReached()
+        XCTAssertEqual(timings.last?.source, .replica)
+        sleeps.releaseAll()
+    }
+
     func testARecordBeforeTheKeptFrameIsAReplicaOpen() async throws {
         let demo = try await DemoReplica.make(self, now: now)
         try await demo.deleteChat("session_chat-11")
