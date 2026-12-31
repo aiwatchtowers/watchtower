@@ -216,8 +216,14 @@ table. The tap time is kept in memory.
 | Kind | From | To | No sample when |
 |---|---|---|---|
 | `session_start` | the tap on Start (`StartAttempt.tappedAt`, added by package A) | the sheet opens the started session (`openStarted(_:)`, package A's single auto-open point: the applied echo with a session id and the session's record in the replica) | the start fails; the sheet is closed before; the app is killed or restarted (a restored attempt has no tap time) |
-| `session_input` | `SessionChatViewModel.noteOutgoing` (the line is sent from the chat) | the sent line is found in the feed record (`dropShownSent`, `SentLine.isShown(in:)`) | the line passes its 90 s sent limit; the line is sent from another screen (no chat model holds its tap time); the screen is closed; the app is killed |
-| `session_chat_request` | the chat screen appears (`appeared()`) | the first content of the feed is on screen for this open: the kept copy when there is one, else the first record from the tower | the screen is closed before any content; the app is killed |
+| `session_input` | `SessionChatViewModel.noteOutgoing` (the line is sent from the chat) | the sent line is found in the feed record (`dropShownSent`, `SentLine.isShown(in:)`) | the send fails; the line passes its 90 s sent limit; the feed already shows the line when its outbox row is first seen; the line is sent from another screen (no chat model holds its tap time); the screen is closed; the app goes to the background; the app is killed |
+| `session_chat_request` | the chat screen appears (`appeared()`) | the first content of the feed is on screen for this open: the kept copy when there is one, else the first record from the tower | the screen is closed before any content; the app goes to the background; the replica was read and has no such session; the app is killed |
+
+Added in review: an open made before the replica's first read (a cold start into the session) ends at the later of
+the first feed content and the session's record. Known limits, not fixed: of two identical lines sent in a row one
+feed entry confirms both; a Retry row is timed as a send; a line sent in the moment before the app leaves for the
+background, or one whose session record was gone for 90 s and came back, can give one wrong sample; a read whose
+keys were refused loses the open's sample.
 
 The owner's words are "from the tap to the visible result", and the mockup says "to the first content shown". So
 a kept copy on screen is a confirmation, and such an open gives a small number. How fast the tower's record

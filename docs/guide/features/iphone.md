@@ -143,7 +143,7 @@ From a target, the sheet shows its intent and a ready brief: press **Start sessi
 ### Read your timings
 <!-- learn: none -->
 
-**Apps → Settings → Diagnostics** times the last 7 days, on this iPhone only: "Action → result on screen" (p50, p90, "Tower's answer"), "Tap → shown on this iPhone" (board changes, ask answers, automation runs) and "Return to the app → data read"; the last two need the first. "Timings need an updated Watchtower on your tower." means none can be timed yet. **Battery** is here too.
+**Apps → Settings → Diagnostics** times the last 7 days, on this iPhone only: "Action → result on screen" (p50, p90, "Tower's answer"), "Tap → shown on this iPhone" (sessions, board changes, asks, automations) and "Return to the app → data read"; the last two need the first. "Timings need an updated Watchtower on your tower." means none can be timed yet. **Battery** is here too.
 
 ### Link another tower, or unlink
 <!-- learn
