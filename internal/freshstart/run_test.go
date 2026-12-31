@@ -25,6 +25,7 @@ import (
 	"watchtower/internal/aoh/simtest"
 	"watchtower/internal/db"
 	"watchtower/internal/inboxrules"
+	"watchtower/internal/sqlcipher"
 )
 
 // TestInbox11_DeletesOnlyTheList (P10): with a row in every table of
@@ -150,11 +151,67 @@ func TestFreshStart_SetupDoneWhilePending(t *testing.T) {
 	assert.Equal(t, "fold", scanOne[string](t, d, `SELECT rule_action FROM inbox_items WHERE id = ?`, id))
 }
 
-// TestInbox11_WholeOrNotAtAll: a failure after any statement and a clearing
-// that takes too long are both undone.
+// TestInbox11_WholeOrNotAtAll: a failure after any statement, a clearing that
+// takes too long and a full disk are all undone.
 func TestInbox11_WholeOrNotAtAll(t *testing.T) {
 	t.Run("a fault", testFaultAtEachStatement)
 	t.Run("too long", testTooLongIsUndone)
+	t.Run("a full disk", testFullDiskIsUndone)
+}
+
+// testFullDiskIsUndone: SQLite itself refuses to grow the file, which can end
+// the transaction before Run rolls it back. Every table is as it was, the
+// connection goes on, and the next try works once there is room.
+func testFullDiskIsUndone(t *testing.T) {
+	const (
+		mails   = 5000
+		oldRoom = 1 << 30 // pages: no limit
+	)
+	limit := func(t *testing.T, d *db.DB, pages int) {
+		t.Helper()
+		require.Equal(t, pages, scanOne[int](t, d, fmt.Sprintf(`PRAGMA max_page_count = %d`, pages)))
+	}
+	for name, c := range map[string]struct {
+		// reasonNeedsRoom: the reason does not fit in the file either.
+		reasonNeedsRoom bool
+		reason          string
+	}{
+		"the reason fits":        {false, "remembering the Gmail mail: database or disk is full"},
+		"the reason has no room": {true, "an old reason"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := oldInboxFile(t)
+			d.KeepConnectionWarm() // the limit belongs to the connection
+			mustExec(t, d, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+				INSERT INTO gmail_messages (account_id, id) SELECT 1, printf('%016x', i) FROM n`, mails)
+			if c.reasonNeedsRoom {
+				mustExec(t, d, `CREATE TABLE filler (b BLOB)`)
+				mustExec(t, d, `CREATE TRIGGER big_reason AFTER UPDATE ON inbox_setup WHEN new.fresh_start_error != ''
+					BEGIN INSERT INTO filler VALUES (zeroblob(1000000)); END`)
+			}
+			mustExec(t, d, `VACUUM`) // no free page left to use
+			before := dump(t, d)
+			full := scanOne[int](t, d, `PRAGMA page_count`)
+			limit(t, d, full)
+
+			done, err := Run(context.Background(), d, at(clearedAt))
+			assert.False(t, done)
+			var sqliteErr sqlcipher.Error
+			require.ErrorAs(t, err, &sqliteErr)
+			require.Equal(t, sqlcipher.ErrFull, sqliteErr.Code)
+			assert.Equal(t, c.reasonNeedsRoom, strings.Contains(err.Error(), "fresh start (error)"), "%v", err)
+			requireUntouched(t, before, d)
+			_, _, reason := setup(t, d)
+			assert.Equal(t, c.reason, reason)
+			assert.Equal(t, full, scanOne[int](t, d, `PRAGMA max_page_count`), "still the same connection, not left in a transaction")
+
+			limit(t, d, oldRoom)
+			mustExec(t, d, `INSERT INTO gmail_messages (account_id, id) VALUES (1, 'later')`)
+			requireDone(t, d, at(clearedAt))
+			assert.Zero(t, scanOne[int](t, d, `SELECT count(*) FROM inbox_items`))
+			assert.Equal(t, mails+4, scanOne[int](t, d, `SELECT count(*) FROM inbox_fresh_seen WHERE source = 'google' AND kind = 'mail'`))
+		})
+	}
 }
 
 // testFaultAtEachStatement (P11): a failure after any statement
