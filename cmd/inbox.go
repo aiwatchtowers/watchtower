@@ -160,7 +160,7 @@ func runInbox(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 
-	pending, unread, err := database.GetInboxCounts()
+	pending, unread, folded, err := database.GetInboxCounts()
 	if err != nil {
 		return fmt.Errorf("getting inbox counts: %w", err)
 	}
@@ -173,6 +173,9 @@ func runInbox(cmd *cobra.Command, _ []string) error {
 	header := fmt.Sprintf("Inbox (%d pending", pending)
 	if unread > 0 {
 		header += fmt.Sprintf(", %d unread", unread)
+	}
+	if folded > 0 {
+		header += fmt.Sprintf(", %d folded", folded)
 	}
 	header += ")\n"
 	fmt.Fprintln(out, header)

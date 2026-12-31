@@ -331,14 +331,16 @@ func (db *DB) LinkInboxTarget(id int, targetID int) error {
 	return nil
 }
 
-// GetInboxCounts returns (pending, unread) inbox item counts.
-func (db *DB) GetInboxCounts() (int, int, error) {
-	var pending, unread int
-	err := db.QueryRow(`SELECT
-		COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN status = 'pending' AND read_at IS NULL THEN 1 ELSE 0 END), 0)
-		FROM inbox_items`).Scan(&pending, &unread)
-	return pending, unread, err
+// GetInboxCounts counts the open inbox items (openAnyInboxClause): the ones
+// that wait on the owner, how many of those are unread, and the ones a rule
+// folds, which are in neither (INBOX-10).
+func (db *DB) GetInboxCounts() (pending, unread, folded int, err error) {
+	err = db.QueryRow(`SELECT
+		COUNT(*) FILTER (WHERE rule_action != 'fold'),
+		COUNT(*) FILTER (WHERE rule_action != 'fold' AND read_at IS NULL),
+		COUNT(*) FILTER (WHERE rule_action = 'fold')
+		FROM inbox_items WHERE `+openAnyInboxClause, time.Now().UTC().Format("2006-01-02T15:04:05Z")).Scan(&pending, &unread, &folded)
+	return pending, unread, folded, err
 }
 
 // GetInboxItemsForBriefing returns pending inbox items for the daily
