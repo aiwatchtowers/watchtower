@@ -138,7 +138,7 @@ kind: tip
 since: 0.28.3
 -->
 
-From a target, the sheet has a ready brief: press **Start session**. Stay and the session opens: **Starting** while the tower sets it up (over 3 minutes, check the tower), or why it failed. Editing it needs typing allowed.
+From a target, the sheet has a ready brief: press **Start session**. Stay and it opens: **Starting** during setup (over 3 minutes, check the tower), or why it failed. Editing it needs typing allowed.
 
 ### Read your timings
 <!-- learn: none -->
