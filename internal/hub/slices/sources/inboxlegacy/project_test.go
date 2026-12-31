@@ -118,6 +118,35 @@ func TestProject_TracksFlagsStoppedInsideTheOneCard(t *testing.T) {
 	wantRef(t, ls[1].Rows[0], blocks.RefTrack, 6)
 }
 
+// Older rows are the card's last section, after Recent and Stopped.
+func TestProject_OlderIsLast(t *testing.T) {
+	tracks := lists(project(t, api.LegacySection{Kind: api.LegacyTracks, Items: []api.LegacyItem{
+		{RefKind: api.RefTrack, ID: 4, Title: "New", Subtitle: "Track", Unread: true},
+		{RefKind: api.RefTrack, ID: 6, Title: "Stopped", Subtitle: "Track", Stopped: true},
+		{RefKind: api.RefTrack, ID: 5, Title: "Old", Subtitle: "Track", Older: true},
+	}}))
+	if len(tracks) != 3 || tracks[0].Title != "" || tracks[1].Title != "Stopped · 1" || tracks[2].Title != "Older · 1" {
+		t.Fatalf("tracks %+v", tracks)
+	}
+	wantRef(t, tracks[2].Rows[0], blocks.RefTrack, 5)
+	ideas := lists(project(t, api.LegacySection{Kind: api.LegacyIdeas, Items: []api.LegacyItem{
+		{RefKind: api.RefIdea, ID: 1, Title: "Judge", Unread: true},
+		{RefKind: api.RefIdea, ID: 2, Title: "Kept"},
+		{RefKind: api.RefIdea, ID: 3, Title: "Old one", Older: true},
+		{RefKind: api.RefIdea, ID: 4, Title: "Old two", Older: true},
+	}}))
+	if len(ideas) != 3 || ideas[0].Title != "To judge · 1" || ideas[1].Title != "Recent" || ideas[2].Title != "Older · 2" ||
+		len(ideas[1].Rows) != 1 {
+		t.Fatalf("ideas %+v", ideas)
+	}
+	wantRef(t, ideas[2].Rows[1], blocks.RefIdea, 4)
+	only := lists(project(t, api.LegacySection{Kind: api.LegacyIdeas, Items: []api.LegacyItem{
+		{RefKind: api.RefIdea, ID: 3, Title: "Old one", Older: true}}}))
+	if len(only) != 1 || only[0].Title != "Older · 1" {
+		t.Fatalf("only older %+v", only)
+	}
+}
+
 func TestProject_IdeaFinder(t *testing.T) {
 	d := project(t, api.LegacySection{Kind: api.LegacyIdeas, Items: []api.LegacyItem{
 		{RefKind: api.RefIdea, ID: 7, Title: "Self-serve release notes", Subtitle: "Idea · proposed", Preview: "One page per release", Unread: true},
