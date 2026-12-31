@@ -137,6 +137,19 @@ final class SessionChatConfirmTests: XCTestCase {
         model.disappeared()
     }
 
+    /// The workchat shows "Session not found" whatever the chat holds: that is no confirm of the open.
+    func testMissingSessionRecordsNoOpen() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let model = model(demo)
+        model.appeared()
+        model.sessionMissing()
+        clock.advance(1)
+        try await feed(demo, ["Hello."])
+        try await waitForFeed(model, ["Hello."])
+        XCTAssertEqual(recorder.samples, [])
+        model.disappeared()
+    }
+
     // MARK: - A sent line
 
     func testSentLineRecordsWhenShown() async throws {
@@ -192,6 +205,39 @@ final class SessionChatConfirmTests: XCTestCase {
         try await feed(demo, ["Run the linter.", "Again."])
         try await waitForFeed(model, ["Run the linter.", "Again."])
         XCTAssertEqual(recorder.inputs, [700])
+        model.disappeared()
+    }
+
+    /// The replica loses the session for a moment: the row leaves the outbox and comes back, still one send.
+    func testRecordGoneAndBackGivesOneSample() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let model = openScreen(demo)
+        clock.advance(10)
+        model.noteOutgoing([line("a", "Run the linter.")])
+        clock.advance(1)
+        model.noteOutgoing([], isRead: false)
+        model.noteOutgoing([line("a", "Run the linter.")])
+        clock.advance(1)
+        try await feed(demo, ["Run the linter."])
+        try await waitForFeed(model, ["Run the linter."])
+        XCTAssertEqual(recorder.inputs, [2000])
+        model.disappeared()
+    }
+
+    /// The clock stops while the device sleeps: nothing is timed across a stay in the background.
+    func testBackgroundDropsPendingTimes() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let model = openScreen(demo)
+        clock.advance(10)
+        // One line still in the outbox when the app leaves, one past it; the open shows nothing yet.
+        model.noteOutgoing([line("a", "First."), line("b", "Second.")])
+        model.noteOutgoing([line("b", "Second.")])
+        clock.advance(1)
+        model.enteredBackground()
+        clock.advance(1)
+        try await feed(demo, ["First.", "Second."])
+        try await waitForFeed(model, ["First.", "Second."])
+        XCTAssertEqual(recorder.samples, [], "neither the lines nor the open")
         model.disappeared()
     }
 

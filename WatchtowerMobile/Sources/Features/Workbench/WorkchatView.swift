@@ -24,6 +24,7 @@ struct WorkchatView: View {
     static let screen = ChatScreen.session
 
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.columnTab) private var columnTab
     @Environment(\.localPushScope) private var pushScope
     let replica: WorkbenchReplicaModel
@@ -201,6 +202,13 @@ struct WorkchatView: View {
             let rows = read ?? []
             chat.noteOutgoing(rows.compactMap(SessionChatViewModel.Outgoing.init), isRead: read != nil)
             draft.keepSentImages(of: rows.map(\.id) + chat.sentLines.map(\.id))
+        }
+        // The same condition as the body's "Session not found".
+        .onChange(of: session == nil, initial: true) { _, isMissing in
+            if isMissing { chat.sessionMissing() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { chat.enteredBackground() }
         }
         .onChange(of: session?.workbenchID, initial: true) { _, id in
             if let id { draft.attach(env.active?.stagedImages(workbenchID: id)) }

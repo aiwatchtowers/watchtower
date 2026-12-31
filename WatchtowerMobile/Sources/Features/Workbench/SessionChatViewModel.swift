@@ -744,6 +744,16 @@ final class SessionChatViewModel {
         cancelKeptExpiry()
     }
 
+    /// The app went to the background: the clock stops while the device sleeps, so nothing that waits is timed.
+    func enteredBackground() {
+        dropConfirmTimes()
+    }
+
+    /// The screen has no session to show the chat of ("Session not found"): its open is never confirmed.
+    func sessionMissing() {
+        open.confirmSettled = true
+    }
+
     /// Rechecks what is shown from a kept copy once, when the copy passes `KeptChats.maxAge` (its read then
     /// serves none): it goes from the screen as a copy opened later would not show. Scheduled once per `keptAt`.
     private func scheduleKeptExpiry(_ keptAt: Date) {
@@ -971,7 +981,8 @@ final class SessionChatViewModel {
                 continue
             }
             let tappedAt: TimeInterval?
-            if let known = tracked[row.id] {
+            // A row can be back after the replica lost the session for a moment, its bubble already a sent one.
+            if let known = tracked[row.id] ?? sentLines.first(where: { $0.id == row.id }) {
                 tappedAt = known.tappedAt // its first time, also when that was taken (nil)
             } else {
                 tappedAt = sentHere ? confirmClock() : nil
@@ -1005,6 +1016,7 @@ final class SessionChatViewModel {
         for line in sentLines where line.isShown(in: chat) {
             confirmShown(line)
             dropSent(line.id)
+            tracked[line.id]?.tappedAt = nil // the same send, should its row be back in the outbox
         }
         // The feed can show a line before its row leaves the outbox: it is confirmed now and gets no sent bubble.
         for (id, line) in tracked where line.tappedAt != nil && line.isShown(in: chat) {
@@ -1031,7 +1043,7 @@ final class SessionChatViewModel {
         recordConfirm(kind, ms)
     }
 
-    /// The screen closed: what shows from here on, also after a return, is not timed from a tap made before.
+    /// The screen closed or the app left: what shows from here on, also after a return, is not timed from a tap made before.
     private func dropConfirmTimes() {
         open.confirmSettled = true
         for id in tracked.keys { tracked[id]?.tappedAt = nil }
