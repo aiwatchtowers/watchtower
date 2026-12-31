@@ -134,10 +134,10 @@ printf '%s\n' "$K soon" "$K 0/3 5" "$K 4/3 5" > "$TMP/t"
 check "every line unreadable" 0 1
 says "every line unreadable" "NOTHING was judged: 1 without seconds, 3 lines unreadable"
 silent "every line unreadable" " over"
-printf '%s\n' "$K 5" "$Q fast" $'\x01\xff <html>' "$K 1 2 3" > "$TMP/t"
+printf '%s\n' "$K 5" "$Q fast" $'\x01\xff <html>' "$K 1 2 3" "$Q coverage: 0.0% of statements" "$Q coverage:" > "$TMP/t"
 check "garbled timings" 0 1
 says "garbled timings" "the timings have line 2 that is not"
-says "garbled timings" "3 lines unreadable"
+says "garbled timings" "4 lines unreadable"
 printf '%s\n' "$K 75 raw=unavailable" "$K 75 raw=" "$Q 5 raw=10" > "$TMP/t"
 check "a garbled raw figure" 0 1
 says "a garbled raw figure" "0 of 1 packages and slices over, 0 to remove from list.txt, 1 not judged, 2 lines unreadable"
@@ -169,6 +169,9 @@ says "CRLF timings" "1 of 2 packages and slices over, 0 to remove from list.txt,
     printf '%s\n' "=== RUN   TestX" "--- FAIL: TestX (0.00s)" "    x_test.go:12: got 1, want 2" FAIL "coverage: 80.0% of statements" "exit status 1"
     printf 'FAIL\t%s\t120.5s\n' "$A"
     printf 'FAIL\t%s [build failed]\n' "$K"
+    printf '%s\n' "panic: boom" "goroutine 1 [running]:" "$A.TestX(0x14000102b60)" "created by testing.(*T).Run in goroutine 1"
+    printf '\t/src/internal/ai/x_test.go:12 +0x1c\n'
+    printf '%s\n' "2026/01/01 10:00:00 a log line" "testing: warning: no tests to run" "x_test.go:3:1: undefined: x" "free text 5" "ok then" "FAIL soon" "# $A"
     printf 'PASS\nok  \t%s\t5s\n' "$Q"
 } > "$TMP/t"
 check "go test ./..." 0 1
@@ -178,6 +181,9 @@ says "go test ./..." "1 of 2 packages and slices over, 0 to remove from list.txt
 printf '    %s soon\n' "$K" > "$TMP/t"
 check "an indented package line" 0 1
 says "an indented package line" "1 lines unreadable"
+printf 'FAIL\t%s\tsoon\nok  \twatchtower/a[b]\t5s\n' "$K" > "$TMP/t"
+check "package lines of go test that do not parse" 0 1
+says "package lines of go test that do not parse" "2 lines unreadable"
 
 # A step of the check that fails is no verdict.
 mkdir -p "$TMP/nosort"
@@ -302,6 +308,19 @@ says "--shards, bad list" "list.txt line 2: $CMD is listed twice"
 rc=0
 out="$(shards 1)" || rc=$?
 [[ $rc -eq 2 ]] || note_fail "--shards, bad list, enforced: exits $rc, want 2"
+# No helper command of the check may cost the timings, on either path.
+mkdir -p "$TMP/broken"
+for list in "$CMD 120 one" "$CMD soon"; do
+    echo "$list" > "$TMP/list.txt"
+    for tool in basename cat mktemp sed; do
+        printf '#!/bin/bash\nexit 1\n' > "$TMP/broken/$tool"
+        chmod +x "$TMP/broken/$tool"
+        out="$(PATH="$TMP/broken:$PATH" GITHUB_STEP_SUMMARY="$TMP/sum" shards 0)" || note_fail "--shards, $tool fails, list '$list': must pass, got: $out"
+        says "--shards, $tool fails" "go test budget: "
+        [[ "$(wc -l < "$TMP/next")" -eq 3 ]] || note_fail "--shards, $tool fails: the timings must be written"
+        rm "$TMP/broken/$tool"
+    done
+done
 # Removable: every slice of cmd fits even x1.8 (125 and 75 s, budget 230).
 echo "$CMD 240 slices" > "$TMP/list.txt"
 out="$(COVER_BUDGET=230 shards 0)" || note_fail "--shards: a removable entry must not fail the warning mode"

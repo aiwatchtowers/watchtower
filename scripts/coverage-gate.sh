@@ -53,8 +53,9 @@
 # in this run. go-test-budget.txt at the repo root lists the packages allowed
 # more, and why; its header has the rules. `coverage-gate.sh --budget <file>`
 # runs the same check over "<pkg> <seconds>" or "<pkg> <k>/<n> <seconds>" lines
-# ("-" for seconds: none known), or go test's output. It only warns, about a
-# list it cannot use too: COVER_BUDGET_ENFORCE=1 (in ci.yml's go-coverage job)
+# ("-" for seconds: none known), or over the output of `go test`: a line that
+# starts with a package, or with "ok" or "FAIL" and a package, must parse, any
+# other is passed over. It only warns, about a list it cannot use too: COVER_BUDGET_ENFORCE=1 (in ci.yml's go-coverage job)
 # makes it fail. COVER_BUDGET_SPREAD: the slowest runner against the fastest; an
 # entry is called removable only if it would fit on the slowest one.
 # The seconds are go test's own "ok <pkg> <s>s": the test binary's run, without
@@ -221,22 +222,23 @@ budget_list() {
             why="$pkg is no package with tests in the tree; remove the line"
         fi
         if [[ -n "$why" ]]; then
-            BUDGET_ERRORS="$BUDGET_ERRORS$(basename "$COVER_BUDGET_LIST") line $nr: $why"$'\n'
+            BUDGET_ERRORS="$BUDGET_ERRORS${COVER_BUDGET_LIST##*/} line $nr: $why"$'\n'
         fi
         seen="$seen$pkg "
         BUDGET_ALLOWED="$BUDGET_ALLOWED$pkg $secs"$'\n'
-    done < "$COVER_BUDGET_LIST"
+    done < "$COVER_BUDGET_LIST" || BUDGET_ERRORS="${BUDGET_ERRORS}cannot read the budget list $COVER_BUDGET_LIST"$'\n'
 }
 
 # The budget cannot be checked, for the reasons in $1 (one per line): says so.
-# Only the enforced check fails (2); a warning must not cost main its timings.
+# Only the enforced check fails (2); a warning must not cost main its timings, so
+# no command here or in the check may end the script.
 budget_skip() {
     local first="${1%%$'\n'*}" level=warning
     if [[ "$COVER_BUDGET_ENFORCE" == 1 ]]; then level=error; fi
-    printf '%s\n' "$1" | sed -e '/^$/d' -e 's/^/coverage-gate: /'
+    printf '%s\n' "$1" | sed -e '/^$/d' -e 's/^/coverage-gate: /' || printf 'coverage-gate: %s\n' "$1"
     echo "go test budget: check skipped, NOTHING was judged"
     if [[ "${GITHUB_ACTIONS:-}" == true ]]; then echo "::$level title=Go test time budget::budget check skipped: $first"; fi
-    budget_summary <<<"Check skipped, nothing was judged: $first"
+    budget_summary <<<"Check skipped, nothing was judged: $first" || echo "coverage-gate: could not make the step summary"
     if [[ "$COVER_BUDGET_ENFORCE" == 1 ]]; then return 2; fi
 }
 
@@ -244,7 +246,7 @@ budget_skip() {
 # first: leaving early would end the writer by SIGPIPE, and so the check.
 budget_summary() {
     local text
-    text="$(cat)"
+    text="$(cat)" || return 1
     if [[ -z "${GITHUB_STEP_SUMMARY:-}" ]]; then return 0; fi
     printf '### Go test time budget (%s s per package)\n\n%s\n' "$COVER_BUDGET" "$text" 2> /dev/null >> "$GITHUB_STEP_SUMMARY" \
         || echo "coverage-gate: could not write the step summary"
@@ -270,14 +272,16 @@ budget_check() {
         budget_skip "$BUDGET_ERRORS"
         return
     fi
-    list="$(basename "$COVER_BUDGET_LIST")"
+    list="${COVER_BUDGET_LIST##*/}"
     if [[ "$COVER_BUDGET_ENFORCE" == 1 ]]; then level=error; fi
     # One tab-separated verdict per line: kind, seconds, name, limit, note on the
     # seconds. A limit is compared at the 0.1 s the figure is printed with, and
     # exactly the limit is within it; "removable" is worked out unrounded. A
     # sliced package's added-up seconds say nothing about a slice: not judged
-    # ("whole"). Nor is a slice the file lacks. The rest of go test's output is
-    # passed over, but not a line that starts like a package's.
+    # ("whole"). Nor is a slice the file lacks. Only a line that starts with a
+    # package, or with "ok" or "FAIL" and a package, must parse ("bad" if not);
+    # any other, and go test's coverage-only line of a package without tests, is
+    # passed over.
     if ! verdicts="$(ALLOWED="$BUDGET_ALLOWED" LC_ALL=C awk -v budget="$COVER_BUDGET" -v spread="$COVER_BUDGET_SPREAD" -v sliced=" $CMD_PKG $SPREAD_PKG " '
         BEGIN {
             OFS = "\t"
@@ -286,10 +290,8 @@ budget_check() {
         }
         function bad() { print "bad", 0, "line " FNR, 0, "" }
         { sub(/\r$/, "") }
-        /^[ \t]*(#|$)/ { next }
-        /^(PASS|FAIL|exit status [0-9]+)$/ || /^(coverage:|---|===) / { next }
-        /^    / && $1 !~ /^watchtower/ { next } # what a test logged
-        /^\?.*\[no test files\]$/ || $2 == "coverage:" { next }
+        !($1 ~ /^watchtower(\/[A-Za-z0-9_.-]+)*$/ || (($1 == "ok" || $1 == "FAIL") && $2 ~ /^watchtower(\/|$)/)) { next }
+        /^\t[^ \t]+[ \t]+coverage: 0\.0% of statements$/ { next }
         {
             nf = NF; raw = ""; p = $1; slice = ""
             if ($nf ~ /^raw=/) {
@@ -350,7 +352,7 @@ budget_check() {
         $1 == "stale" { stale++; print "go test budget: " $3 " took " $2 " s" $5 ", within the general " budget " s even on a " spread " times slower runner: remove it from " list }
         $1 == "none" { gaps++; names = names (gaps > 1 ? ", " : "") $3 }
         $1 == "whole" { whole++; wholes = wholes (whole > 1 ? ", " : "") $3 }
-        $1 == "bad" { bad++; print "go test budget: the timings have " $3 " that is not \"<package> [<k>/<n>] <seconds>\" or a line of go test; not judged" }
+        $1 == "bad" { bad++; print "go test budget: the timings have " $3 " that is not \"<package> [<k>/<n>] <seconds>\" or an \"ok\" or \"FAIL\" line of go test; not judged" }
         END {
             printf "%s", notes
             if (gaps) print "go test budget: NOT judged, no seconds in this run (a cached result?) for " gaps ": " names
@@ -397,11 +399,11 @@ if [[ -n "$SHARDS_DIR" ]]; then
     # slices beside the other packages it runs 5.4-6.4 at once, so its raw
     # seconds count almost double. The other shards' stay as measured. A "part"
     # line has seconds that count for the shard alone, not as a weight.
-    # The budget reads its own list, UNITS: every package's figure of this run, a
-    # sliced one's per slice, "-" where a package that has tests reported none.
-    UNITS="$(mktemp)"
-    trap 'rm -f "$UNITS"' EXIT
-    COVER_TIMINGS="$COVER_TIMINGS" LC_ALL=C awk -v units="$UNITS" -v lanes="$LANES" -v cmd="$CMD_PKG" -v n="$n" -v spread="$SPREAD_PKG" "$TIMINGS_AWK"'
+    # After the timings and a line "budget" come the budget's own figures: every
+    # package's of this run, a sliced one's per slice, "-" where a package that has
+    # tests reported none. No temporary file: one that cannot be written must not
+    # cost the timings.
+    OUTPUT="$(COVER_TIMINGS="$COVER_TIMINGS" LC_ALL=C awk -v lanes="$LANES" -v cmd="$CMD_PKG" -v n="$n" -v spread="$SPREAD_PKG" "$TIMINGS_AWK"'
         FNR == 1 { f++ }
         $1 == "tree" {
             if ((f, $2) in listed) bad($2 " is listed twice in " FILENAME)
@@ -419,9 +421,9 @@ if [[ -n "$SHARDS_DIR" ]]; then
         function scale(f) { return (f == crowded && wall[f] > 0 && total[f] > lanes * wall[f]) ? lanes * wall[f] / total[f] : 1 }
         function figure(s, f) { return (s ~ /^[0-9]+(\.[0-9]+)?$/) ? s * scale(f) (scale(f) == 1 ? "" : " raw=" s) : "-" }
         function unit(p,    k) {
-            if (p in slices) for (k = 1; k <= slices[p]; k++) print p, k "/" slices[p], figure(took[p, k], at[p, k]) > units
-            else if (p in secs) print p, figure(secs[p], from[p]) > units
-            else if (!(p in untested)) print p, "-" > units
+            if (p in slices) for (k = 1; k <= slices[p]; k++) print p, k "/" slices[p], figure(took[p, k], at[p, k])
+            else if (p in secs) print p, figure(secs[p], from[p])
+            else if (!(p in untested)) print p, "-"
         }
         function bad(msg) { print "coverage-gate: " msg > "/dev/stderr"; failed = 1 }
         END {
@@ -436,7 +438,6 @@ if [[ -n "$SHARDS_DIR" ]]; then
             if (failed) exit 1
             for (i = 1; i <= m; i++) {
                 p = order[i]
-                unit(p)
                 if (p == spread && n > 1) continue
                 if (p in secs) {
                     s = secs[p] * scale(from[p])
@@ -445,9 +446,14 @@ if [[ -n "$SHARDS_DIR" ]]; then
                     print p, (s < 1) ? 1 : s
                 } else if (p in w) print p, w[p]
             }
-        }' "${files[@]}"
+            print "budget\n#"
+            for (i = 1; i <= m; i++) unit(order[i])
+        }' "${files[@]}")"
+    OUTPUT=$'\n'"$OUTPUT"
+    TIMINGS="${OUTPUT%%$'\nbudget\n'*}"
+    if [[ -n "$TIMINGS" ]]; then printf '%s\n' "${TIMINGS#$'\n'}"; fi
     echo "coverage-gate: every package was dealt to exactly one of $n shard(s)" >&2
-    budget_check "$UNITS" shards >&2 # stdout is the timings
+    budget_check <(printf '%s\n' "${OUTPUT#*$'\nbudget\n'}") shards >&2 # stdout is the timings
     exit 0
 fi
 
