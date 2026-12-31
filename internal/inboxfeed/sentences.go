@@ -47,7 +47,7 @@ const (
 	reasonIdeaChanged = "this idea changed — look again."
 	reasonClosed      = "the item was already closed on the Mac."
 	reasonNotFound    = "it's no longer on the Mac."
-	// reasonLeftInbox: a message, a card or a brief that is not in the Inbox
+	// reasonLeftInbox: a message or a card that is not in the Inbox
 	// any more, whatever took it out (another device, its automation, the
 	// fresh start).
 	reasonLeftInbox    = "it's no longer in the Inbox."

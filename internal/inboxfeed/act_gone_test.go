@@ -28,7 +28,6 @@ func TestAct_GoneCard(t *testing.T) {
 		{"card done", "o42", api.ActDone, api.ActParams{ContentHash: "h"}, "Couldn't mark it done: " + gone},
 		{"card dismiss", "o42", api.ActDismiss, api.ActParams{ContentHash: "h"}, "Couldn't dismiss it: " + gone},
 		{"card press", "o42", api.ActPress, api.ActParams{Index: new(int), ContentHash: "h"}, "Couldn't do that: " + gone},
-		{"past brief", "brief-2026-11-10", api.ActRead, api.ActParams{}, "Couldn't mark it read: " + gone},
 		{"track", "tracks", api.ActRef, api.ActParams{RefKind: api.RefTrack, RefID: 42, RefVerb: api.RefDone}, "Couldn't mark it done: " + mac},
 		{"idea", "ideas", api.ActRef, api.ActParams{RefKind: api.RefIdea, RefID: 42, RefVerb: api.RefApprove}, "Couldn't approve it: " + mac},
 	} {
@@ -47,9 +46,9 @@ func TestAct_GoneCard(t *testing.T) {
 			}
 		})
 	}
-	// Today's brief became the "no brief yet" card, and a day with a plan
-	// is still listed: both are there, with nothing to mark.
-	d := seeded(t, []string{"INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (1, 'U1', '2026-11-10', '2026-11-10T07:00:00Z')"})
+	// The clients mark a brief read by themselves when it opens: one that is
+	// gone answers already, never an error the owner did not cause.
+	d := seeded(t, nil)
 	tw := actTower(d, actNow, fixtureDeps(t, d))
 	for _, target := range []string{"brief-2026-11-16", "brief-2026-11-10"} {
 		if r := actResult(t, callAct(t, tw, actParams(t, target, api.ActRead, api.ActParams{}), socket)); !r.Already {

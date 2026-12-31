@@ -334,19 +334,11 @@ func (a actor) read(ctx context.Context, kind string, num int64, date string) (a
 	case KindBrief:
 		return a.write(ctx, func(tx *sql.Tx) (api.ActResult, error) {
 			ids, err := intColumn(tx, `SELECT id FROM briefings WHERE date = ? AND read_at IS NULL ORDER BY id`, date)
-			if err != nil {
-				return api.ActResult{}, err
-			}
-			if len(ids) == 0 {
-				gone, err := a.briefLeft(ctx, tx, date)
-				if err != nil {
-					return api.ActResult{}, err
-				}
-				if gone {
-					return api.ActResult{}, a.refuse(api.CodeNotFound, reasonLeftInbox)
-				}
-				// Read already, or today's placeholder: nothing to mark.
-				return already, nil
+			if err != nil || len(ids) == 0 {
+				// Read already, today's placeholder or a day that is gone:
+				// nothing to mark. The clients send this by themselves when a
+				// brief opens, so it is never an error.
+				return already, err
 			}
 			return api.ActResult{}, db.MarkBriefingReadTx(tx, ids)
 		})
@@ -356,23 +348,6 @@ func (a actor) read(ctx context.Context, kind string, num int64, date string) (a
 		return already, nil
 	}
 	return api.ActResult{}, a.unsupported()
-}
-
-// briefLeft reports whether date's Morning brief left the Inbox: a past day
-// with neither a briefing nor a plan. A day that may be today somewhere (a
-// client's date is at most one behind UTC's) can be the placeholder card,
-// which is there.
-func (a actor) briefLeft(ctx context.Context, tx *sql.Tx, date string) (bool, error) {
-	if date >= a.c.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02") {
-		return false, nil
-	}
-	var listed bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM briefings WHERE date = ?)
-		OR EXISTS (SELECT 1 FROM day_plans WHERE plan_date = ?)`, date, date).Scan(&listed)
-	if err != nil {
-		return false, fmt.Errorf("inboxfeed: reading the brief of %s: %w", date, err)
-	}
-	return !listed, nil
 }
 
 func (a actor) readInboxItem(ctx context.Context, id int64) (api.ActResult, error) {
