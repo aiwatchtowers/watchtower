@@ -951,8 +951,9 @@ final class SessionChatViewModel {
     /// none of which its growth changes, to the tail's entry at the same place; where several places are, the first.
     /// Nil when there is no such place (a gap, the agent having written more than a tail since; or a kept end that
     /// the tail does not repeat entry for entry), when no older entry remains above it, or when the tail or the kept
-    /// copy is empty. One entry is not proof: an id repeats across a session's files under an older Codex
-    /// (`L<offset>`). A time can change between reads (an OpenCode entry may take it from another source; the
+    /// copy is empty. The tail's first entry found higher up in the kept copy is not proof of the place: an id
+    /// repeats across a session's files under an older Codex (`L<offset>`). A kept end that the chat repeats exactly
+    /// further on is taken for the join. A time can change between reads (an OpenCode entry may take it from another source; the
     /// separator of a conversation with no entry yet has none until its first), and a subagent's report stays last
     /// behind what it writes later: with such an entry in the kept end the tail shows alone. The tail's version of an
     /// entry wins. An older entry is left out only as a repeat of one that stays (in the tail, or above it), two equal
