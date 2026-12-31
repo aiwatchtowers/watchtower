@@ -113,12 +113,14 @@ call) stays in it.
   `RunNotMarkedReason`.
 - A failed finish calls `tellParentOfFailedStart` as the synchronous path does.
 - **Every way out of the finish leaves the row either launched or with a reason.** `finish` already records a reason
-  on most paths. The background wrapper adds the last line of defence: if `finish` returned an error other than
-  `ErrAlreadyLaunched`, **and this finish did not put a run into the host**, it records "The start did not finish —
-  start it again" with one guarded statement: only on a row that still has no agent state. So a row that already
-  carries a reason keeps it, a row the Mac launched is not touched (that finish ended with `ErrAlreadyLaunched` or
-  `ErrRowRunning`), a row whose run this finish launched is left to the watch and the run's hooks, and a row that is
-  gone is skipped. The write needs no session-host call, so it works after `Close` has closed the host connections.
+  on most paths; one whose own context was cut while it waited for the host or the placement lock leaves it to the
+  wrapper, since neither is at fault. The background wrapper adds the last line of defence: if `finish` returned an
+  error other than `ErrAlreadyLaunched`, **and this finish did not put a run into the host**, it records "The start
+  did not finish — start it again" with one guarded statement: only on a row that still has no agent state. So a row
+  that already carries a reason keeps it, a row the Mac launched is not touched (that finish ended with
+  `ErrAlreadyLaunched` or `ErrRowRunning`), a row whose run this finish launched is left to the watch and the run's
+  hooks, and a row that is gone is skipped. The write needs no session-host call, so it works after `Close` has closed
+  the host connections.
 - **Parallel finishes.** Two early starts of different targets run their finishes at the same time on the port's one
   control connection. That is safe and already happens today (a start past the handler's deadline runs on while the
   next action is handled; Watchman's starts use the same port): `sessionhost.Client` runs one exchange at a time
@@ -152,6 +154,14 @@ every new session the hub's process is starting — an early start, and also a s
 phone build) for the time it is placed and launched. That is the truth for those rows too, and the new phone shows
 "Starting" for them instead of "Not running". It is false for a reopened session and for a row started by another
 process (the CLI, the Mac): those look as they do today. The phone reads the flag; nothing on the Mac does.
+
+**The record says why a launch failed.** The state of a session that is not live ignores what its hooks said
+(`sessionstate.Resolve`, PROJ-11), so a failed launch would be published as `not_started` with no reason. The
+`terminal_session` slice therefore publishes `failed` with `agent_error` when the row is not live and its failure is
+still its last state (`agent_failed_at = agent_state_at`; a finish or a later hook moves `agent_state_at` on, a new
+run clears the failure). An open ask or review still comes first. The rule is the slice's alone: the Mac, the
+Watchman and every other reader of `Resolve` keep "not running", and `state_at` stays empty, so it raises no work
+alert.
 
 **The Mac during an early start.** The Mac sees a fresh row with no agent state, exactly as it sees a row whose CLI
 detached finish is still running, and shows it the same way. If the owner launches that row from the Mac's window
@@ -196,13 +206,14 @@ them moves the limit by the skew and nothing else.
 A record that is live is unchanged (`starting` while `notStarted`, else `open`). A resumed start is unchanged: an
 applied echo with the old, stale record already reads `starting`, and a newer state of the record ends it.
 
-**The sheet opens the session itself.** The sheet watches the progress of the start it sent. The first time that
-start has an applied echo with a session id **and** the replica holds that session's record (live or not), the sheet
-marks the start as opened, dismisses itself and calls `onOpenSession(id)`. The starter keeps an opened start until
-its launch is over (the record is gone, live and not running, running for 30 s, or ended without a failure, or the
-session is closed), so a failed launch still shows on the target. It happens once per start and only in the sheet that sent it: a sheet opened later on the same
-target shows the progress and the button, and does not jump. The button stays for that case. The sheet's own look
-does not change.
+**The sheet opens the session itself.** The sheet watches the progress of the start it sent. The first time that start
+has an applied echo with a session id **and** the replica holds that session's record (live or not), the sheet marks
+the start as opened, dismisses itself and calls `onOpenSession(id)`. The starter keeps an opened start until its
+launch is over (the record is gone, live and neither running nor failed, running for 30 s, or ended without a failure,
+or the session is closed), so a failed launch still shows on the target. An opened start without a target shows only
+once it ended: until then the workbench's next start gets the form. It happens once per start and only in the sheet
+that sent it: a sheet opened later on the same target shows the progress and the button, and does not jump. The button
+stays for that case. The sheet's own look does not change.
 
 Waiting for the record matters: a session screen with no record says "Session not found — it was removed on your
 tower". The hub publishes the record in the same cycle as the echo (`NudgeSlices`), so the wait is one replica read.
@@ -237,14 +248,15 @@ a layout the card already has.
   app is relaunched and on a second phone, and it offers no "New session" while the start is in flight.
 - Not live, `failed`, a non-empty `agentError` → the second card. This holds for every such session, not only for
   one whose start just failed: `agent_error` is the reason of the row's present failed state (a launch failure
-  writes it, a later run's hooks clear the failed state), so the line is true whenever the card shows. It is the
-  row's short reason (60 runes at most), the same text the Mac shows.
+  writes it, a new run clears it), so the line is true whenever the card shows. It is the row's short reason (60 runes
+  at most).
 - Every other case is today's card.
 
-**The sheet after a failed launch.** The target's start caption and the reopened sheet show the record's
-`agentError` (from the `ended` stage above) with today's "Start a new one". The sheet shows that line together with
-"The session ended" (two lines). "Dismiss" forgets the start and the sheet goes back to its form. Pressing "Open
-session" or "Done" before the failure arrives clears the start, and the reason is then only on the session. A refusal from before the row is
+**The sheet after a failed launch.** The target's start caption and the reopened sheet show the record's `agentError`
+(from the `ended` stage above) with today's "Start a new one". The sheet shows that line together with "The session
+ended" (two lines). "Dismiss" forgets the start and the sheet goes back to its form. Pressing "Open session", or
+"Done" once the start is applied, before the failure arrives clears the start, and the reason is then only on the
+session; after "Done" before the `applied` echo the echo brings the start back. A refusal from before the row is
 unchanged: the `failed` row, its message, "Try again".
 
 **New texts, all of them.** "Starting", "Your tower is setting the session up." and "Your tower has not confirmed

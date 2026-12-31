@@ -103,7 +103,8 @@ with `Could not move the session into its worktree: …` instead of deleting it,
 exit 127 (`<agent> was not found`). The Desktop's reasons are pinned by `internal/sessionstart/testdata/desktop_contract.json`.
 The finish's budget is `sessionstart.FinishBudget` (3 min), shared with the phone's early start
 ([Early session start](#early-session-start-4097)), which reports a missing binary the same way: refused before the row
-when `launch-args` detects it, while an exit 127 after the answer is only on the row.
+when the hub can detect it (the agents with `harness.Caps.LaunchViaCLI`), while an exit 127 after the answer is only
+on the row.
 **Migration numbers (merges of main, 2026-11-09 and 2026-11-10).** The branch's `start_notice` and `upload_id`
 migrations were first numbered 00169/00170, then 00179/00180; main took both pairs (`llm_call_attempts`/
 `daily_digest_attempt`, then `review_overview_parts`/`review_reviewer_threads`), so they are now 00184/00185. A dev
@@ -1644,14 +1645,21 @@ before, and the CLI's `Begin`/`Finish` are unchanged.
 - **Reopen (`open_existing`).** Answered once the session host holds the launch; only the launch watch (about 3 s)
   runs behind the answer. No marker. A session that already runs is answered at once.
 - **What `applied` means.** The session exists and its launch is under way, not that the agent runs. A refusal before
-  the row (validation, a start in flight, a missing agent binary that `launch-args` can detect: the agents with
-  `harness.Caps.LaunchViaCLI`, which are Codex, Copilot, Antigravity and OpenCode; a missing Claude shows as exit 127
-  after the answer) is still a failed echo with no row. A failure after
-  the answer is written on the row: the agent's "was not found" line (exit 127), "Watchtower could not record the
-  session's launch" (a run never marked), "another start of this workbench is still placing" (the placement lock; not
-  written when the wait was cancelled), a placement's own reason, else, for a finish that ended with an error without
-  having launched (not when another client had already launched the row), "The start did not finish — start it again"
-  (only while the row has no `agent_state`).
+  the row (validation, a start in flight, a missing agent binary the hub can detect before the row: that of the agents
+  with `harness.Caps.LaunchViaCLI`, which are Codex, Copilot, Antigravity and OpenCode; a missing Claude shows as exit
+  127 after the answer) is still a failed echo with no row. A failure after the answer is written on the row: the
+  agent's "was not found" line (exit 127), "Watchtower could not record the session's launch" (a run never marked),
+  "another start of this workbench is still placing" (the placement lock), "the session host is not running" or "could
+  not be read", a placement's own reason, else, for a finish that ended with an error without having launched (not
+  when another client had already launched the row), "The start did not finish — start it again" (only while the row
+  has no `agent_state`). A wait for the lock or the host that the finish's own context cut (the port's close, its
+  budget) writes none of the lock's and host's reasons, only that last line.
+- **The failure on `terminal_session`.** A session that is not live and whose failure is still its row's last state
+  (`agent_failed_at = agent_state_at`) is published `failed` with its `agent_error` (`resolveState` in
+  `internal/hub/slices/sources`), for a failed launch and for a run that exited after a failed turn. A finished
+  session, one with a later state and one with an open ask or review read as before. Only this record says so:
+  `sessionstate.Resolve` keeps hook states run-scoped (PROJ-11), and the Mac shows "Not running". `state_at` stays
+  empty, as for every session that is not live, so no work alert follows from it.
 - **`starting` on `terminal_session`.** True while this hub process holds the start in flight
   (`sessionstart.Starting`): every new session it creates, early or synchronous, from the row's insert until the finish
   ends. False for a reopen and for a row another process started.
