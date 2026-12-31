@@ -455,6 +455,152 @@ func TestSessionChatKeepWarmStopsWithTheSource(t *testing.T) {
 	})
 }
 
+// Cancelling Run ends the round with Run's context: it reads no further
+// session, also one the cache holds again after the source dropped everything.
+func TestSessionChatKeepWarmEndsWithRunsContext(t *testing.T) {
+	c := newCacheChat(t)
+	ids := []int64{c.id, c.session(t, "conv-1")}
+	synctest.Test(t, func(t *testing.T) {
+		c.s = c.newSource(nil)
+		_, stop := c.hold(t, ids...)
+		release := c.hangNextLook(t) // the round's read of ids[0]
+		c.clock.advance(time.Minute)
+		c.pass()
+		if err := stop(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run returned %v", err)
+		}
+		c.fetched(t, ids[1])
+		c.wantRoundEnds(t, release)
+	})
+}
+
+// roundBesideAWatch leaves the loop with a keep-warm round parked in its first
+// read, started after the pass that read a watch of watched.
+func (c *cacheChat) roundBesideAWatch(t *testing.T, watched int64) (release func()) {
+	t.Helper()
+	open := make(chan struct{})
+	release = sync.OnceFunc(func() { close(open) })
+	t.Cleanup(release)
+	var parked atomic.Bool
+	c.watch(watched, "", "")
+	c.onNextLook(func() { // the watch's read
+		c.onNextLook(func() {
+			parked.Store(true)
+			<-open
+		})
+	})
+	c.clock.advance(time.Minute)
+	c.pass()
+	if !parked.Load() {
+		t.Fatal("no read was parked")
+	}
+	return release
+}
+
+// wantRoundEnds releases the parked read and wants no read after it.
+func (c *cacheChat) wantRoundEnds(t *testing.T, release func()) {
+	t.Helper()
+	looks := c.looks.Load()
+	release()
+	synctest.Wait()
+	if n := c.looks.Load() - looks; n != 0 {
+		t.Fatalf("the round read %d feeds on", n)
+	}
+}
+
+// A wake ends a round also when no run is takeable for it: here a kick under
+// its MinGap floor, which the loop has consumed by the time the round asks.
+func TestSessionChatAWakeEndsTheKeepWarmRound(t *testing.T) {
+	c := newCacheChat(t)
+	ids := []int64{c.id, c.session(t, "conv-1")}
+	watched := c.session(t, "conv-new")
+	synctest.Test(t, func(t *testing.T) {
+		c.s = c.newSource(nil)
+		c.hold(t, ids...)
+		release := c.roundBesideAWatch(t, watched)
+		c.s.Kick(watched)
+		synctest.Wait() // no bubble time passes: the floor holds
+		c.wantRoundEnds(t, release)
+	})
+}
+
+// A run that comes due during a round ends it, though nothing woke the loop
+// and the pass has read it by the time the round asks.
+func TestSessionChatADueRunEndsTheKeepWarmRound(t *testing.T) {
+	c := newCacheChat(t)
+	ids := []int64{c.id, c.session(t, "conv-1")}
+	watched := c.session(t, "conv-new")
+	c.live[watched] = time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		c.s = c.newSource(nil)
+		// No activity read: the pass's one lookup is its feed read.
+		c.s.o.Live = func(context.Context, int64) (*sessionfeed.Live, error) { return nil, nil }
+		c.hold(t, ids...)
+		release := c.roundBesideAWatch(t, watched)
+		reads := c.reads.Load()
+		c.clock.advance(StandardChatTiming.Every)
+		time.Sleep(StandardChatTiming.Wake + time.Millisecond) // bubble time: the loop's tick
+		synctest.Wait()
+		if n := c.reads.Load() - reads; n != 1 {
+			t.Fatalf("%d reads of the due run, want 1", n)
+		}
+		c.wantRoundEnds(t, release)
+	})
+}
+
+// A request pending when a round would start holds it back without counting as
+// this minute's one: the round runs once the request is served.
+func TestSessionChatKeepWarmStartsAfterAPendingRequest(t *testing.T) {
+	c := newCacheChat(t)
+	ids := []int64{c.id, c.session(t, "conv-1")}
+	watched, fresh := c.session(t, "conv-new"), c.session(t, "conv-fresh")
+	synctest.Test(t, func(t *testing.T) {
+		c.s = c.newSource(nil)
+		c.hold(t, ids...)
+		for _, id := range ids {
+			c.add(t, id, "early")
+		}
+		c.watch(watched, "", "")
+		c.onNextLook(func() { // the pass before the round's start
+			now := c.clock.Now()
+			c.s.RequestWatches().Watch(handlers.ChatWatch{SessionID: fresh, Expires: now.Add(handlers.ChatWatchLength), ReceivedAt: now})
+		})
+		c.clock.advance(time.Minute)
+		c.pass()
+		if _, ok := chatItems(t, c.s)[itoa(int(fresh))]; !ok {
+			t.Fatal("the request was not served")
+		}
+		for _, id := range ids {
+			c.rewrite(t, id, "early", "later")
+			c.add(t, id, "last")
+			if !slices.Contains(c.fetched(t, id), "early") {
+				t.Fatalf("session %d: no round read it on after the request", id)
+			}
+		}
+	})
+}
+
+// A round that read nothing still counts as this minute's one: without that
+// the loop would start the next one as soon as it returned.
+func TestSessionChatKeepWarmRoundThatReadNothingCounts(t *testing.T) {
+	c := newCacheChat(t)
+	synctest.Test(t, func(t *testing.T) {
+		c.s = c.newSource(nil)
+		c.start(t) // a round over an empty cache
+		c.fetched(t, c.id)
+		looks := c.looks.Load()
+		c.pass()
+		if n := c.looks.Load() - looks; n != 0 {
+			t.Fatalf("%d keep-warm reads within the minute of the last round", n)
+		}
+		c.clock.advance(StandardChatTiming.Warm)
+		c.pass()
+		if n := c.looks.Load() - looks; n != 1 {
+			t.Fatalf("%d keep-warm reads a minute after it, want 1", n)
+		}
+	})
+}
+
 // A keep-warm read that does not return holds neither the loop nor the
 // phone's requests, and no other round starts until it returns.
 func TestSessionChatHungKeepWarmReadDoesNotHoldTheLoop(t *testing.T) {

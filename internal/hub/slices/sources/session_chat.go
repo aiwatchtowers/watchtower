@@ -47,7 +47,7 @@ var phoneFeedKinds = []sessionfeed.Kind{
 type ChatTiming struct {
 	// Every is the regular run of a live session.
 	Every time.Duration
-	// Timeout bounds one feed read.
+	// Timeout bounds one feed read, and a whole keep-warm round.
 	Timeout time.Duration
 	// Wake is how often the loop looks for due watches.
 	Wake time.Duration
@@ -377,8 +377,11 @@ func (s *SessionChatSource) Run(ctx context.Context) error {
 				gt = time.NewTimer(d)
 				gap = gt.C
 			}
-			// A round that would stop before its first read is not started,
-			// so it does not count as this minute's one.
+			// No round starts while a wake or a due run waits: it would stop
+			// before its first read. A round that did start counts as this
+			// minute's one even when it read nothing (an empty cache, every
+			// held session busy or failing): its return wakes the loop, and
+			// nothing else would keep the next one from starting at once.
 			if s.cache != nil && round == nil && s.o.Timing.Warm > 0 && s.o.Now().Sub(warmed) >= s.o.Timing.Warm && !s.waiting() {
 				round = s.startKeepWarm(ctx)
 			}
@@ -418,10 +421,11 @@ type warmRound struct {
 // The loop goes on beside the round, so a request waits for none of its
 // reads, but for an open of the very session the round is reading: that one
 // waits for the session's lock in the cache, at worst its own Timeout when
-// the round's read hangs. The round's ctx ends after Timeout. A read that has
-// not returned even then may sit in a system call or wait for the database,
-// where another round would only queue behind it: the loop starts none until
-// it returns.
+// the round's read hangs; the feeds a serial pass takes after that one wait
+// behind it, as behind any hung read. The round's ctx ends after Timeout. A
+// read that has not returned even then may sit in a system call or wait for
+// the database, where another round would only queue behind it: the loop
+// starts none until it returns.
 func (s *SessionChatSource) startKeepWarm(ctx context.Context) *warmRound {
 	r := &warmRound{returned: make(chan struct{})}
 	stop := func() bool { return r.yield.Load() || s.waiting() }
