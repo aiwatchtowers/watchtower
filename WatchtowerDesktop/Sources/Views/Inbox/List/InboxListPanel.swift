@@ -8,7 +8,8 @@ import WatchtowerInterface
 /// buttons) with, under All, its rows older than 7 days folded at its end
 /// ("▸ Older than 7 days · M", Home switches §8), Today as session rows,
 /// Earlier folded ("Earlier ▸ N"), and last, under All, what the owner's
-/// rules fold ("▸ Folded by your rules · N", quiet start spec §1.4).
+/// rules fold ("▸ Folded by your rules · N", quiet start spec §1.4) and the
+/// line for the modules that are not set up (`InboxNotSetUpLine`, §2.4).
 /// Groups, counts and rows are `InboxListModel`'s (Go's); nothing here
 /// re-derives them. A click selects a row and marks its card read; the
 /// automatic selection (`ActionStripViewModel.autoSelect`) never does.
@@ -26,6 +27,8 @@ struct InboxListPanel: View {
     /// Needs approval's ⋯ (Edit the Look…, Turn Off/On, Run History); nil
     /// (tests, shots) draws none.
     var artifactMenu: InboxArtifactMenuModel?
+    /// Its modules, for the last line; without it (tests, shots) there is no line.
+    @Environment(AppState.self) private var appState: AppState?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -35,29 +38,10 @@ struct InboxListPanel: View {
                 InboxApprovalsMenuLine(menu: artifactMenu, isEnabled: vm.folderMenu.approvalsEnabled)
             }
             ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Spacing.tight) {
-                        if vm.listFilter == .needsApproval, let note = vm.approvalsNoteContent {
-                            NeedsApprovalNote(content: note, onPress: onApprovalsNote)
-                                .padding(.horizontal, Spacing.regular)
-                        }
-                        let model = vm.listModel
-                        ForEach(model?.groups ?? [], id: \.group) { group in
-                            groupView(group)
-                        }
-                        if let folded = model?.folded {
-                            foldedGroup(folded)
-                        }
-                        if model?.groups.isEmpty ?? true, model?.folded == nil, vm.towerFeed != nil {
-                            Text("Nothing here")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, Spacing.wide)
-                                .accessibilityIdentifier("inbox.emptyList")
-                        }
+                GeometryReader { viewport in
+                    ScrollView {
+                        rows(proxy, viewport: viewport.size)
                     }
-                    .padding(.bottom, Spacing.regular)
                 }
                 // A route's row (Earlier unfolded for it) comes into view,
                 // and the selected row when the list appears.
@@ -79,6 +63,43 @@ struct InboxListPanel: View {
         }
         .onAppear { vm.autoSelect() }
         .accessibilityIdentifier("inbox.listPanel")
+    }
+
+    private static let notSetUpID = "inbox.notSetUp"
+
+    /// The list, at least as high as the panel, so that the last line stands
+    /// at its bottom while the list is short.
+    private func rows(_ proxy: ScrollViewProxy, viewport: CGSize) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            if vm.listFilter == .needsApproval, let note = vm.approvalsNoteContent {
+                NeedsApprovalNote(content: note, onPress: onApprovalsNote)
+                    .padding(.horizontal, Spacing.regular)
+            }
+            let model = vm.listModel
+            ForEach(model?.groups ?? [], id: \.group) { group in
+                groupView(group)
+            }
+            if let folded = model?.folded {
+                foldedGroup(folded)
+            }
+            if model?.groups.isEmpty ?? true, model?.folded == nil, vm.towerFeed != nil {
+                Text("Nothing here")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, Spacing.wide)
+                    .accessibilityIdentifier("inbox.emptyList")
+            }
+            if vm.listFilter == .all, let store = appState?.modules {
+                Spacer(minLength: 0)
+                InboxNotSetUpLine(store: store, setupState: vm.towerFeed?.setup, panelWidth: viewport.width) {
+                    withAnimation(Motion.panel) { proxy.scrollTo(Self.notSetUpID, anchor: .bottom) }
+                }
+                .id(Self.notSetUpID)
+            }
+        }
+        .padding(.bottom, Spacing.regular)
+        .frame(minHeight: viewport.height, alignment: .top)
     }
 
     @ViewBuilder

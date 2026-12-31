@@ -3,10 +3,11 @@ import WatchtowerCore
 
 /// A module that is not set up, the same everywhere: what it does, Try and
 /// Remove (quiet start spec §2.1). `compact` is a row on Home and in the
-/// Inbox, `full` the module's tab. Remove, its dialog and its reason are
-/// inside, so a screen only places it.
+/// Inbox, `stacked` the same row with its buttons under the text, for a panel
+/// too narrow for them beside it, `full` the module's tab. Remove, its dialog
+/// and its reason are inside, so a screen only places it.
 struct ModuleNotSetUpView: View {
-    enum Size { case compact, full }
+    enum Size { case compact, stacked, full }
 
     let row: ModuleRow
     let store: ModuleStateStore
@@ -23,6 +24,7 @@ struct ModuleNotSetUpView: View {
         Group {
             switch size {
             case .compact: compact
+            case .stacked: stacked
             case .full: full
             }
         }
@@ -38,6 +40,17 @@ struct ModuleNotSetUpView: View {
             Spacer(minLength: Spacing.regular)
             buttons
         }
+        .controlSize(.small)
+    }
+
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Text(row.name).font(.callout.weight(.medium))
+            Text(row.sentence).font(.caption).foregroundStyle(.secondary)
+            notes
+            HStack(spacing: Spacing.regular) { buttons }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .controlSize(.small)
     }
 

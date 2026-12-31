@@ -1,6 +1,7 @@
 # The Inbox line "Not set up": design
 
 **Target:** #1466 (T19 of the quiet start). **Parent spec:** `2026-12-27-quiet-start-design.md` §2.4, D30, C32, P19, P22.
+**Status:** approved by the owner (ask #1723).
 **Mockup:** [five states of the list panel](../../design/mockups/inbox-not-set-up-line/index.html). State 1 is screen 3 of the approved quiet start mockup; the unfolded states are new.
 
 ## What and why
@@ -26,11 +27,11 @@ Not set up: Idea finder, Track my threads      Show
 
 | # | Decision | Why |
 |---|---|---|
-| C140 | The line is the last thing in the list and scrolls with it. While the list is short, it stands at the bottom of the panel | Always visible at the bottom, three open rows would take a third of the list from what waits. The cost: with a long list the line is seen only at its end |
-| C141 | Only under the **All** filter | Under Needs approval or a folder the owner looks for something specific. "Folded by your rules" does the same |
-| C142 | **Show** scrolls the open rows into view. **Show less**, or leaving the Inbox, folds them | The line is at the very end, so without the scroll a press would seem to do nothing. Home folds the same way |
-| C143 | The 15% limit is for the folded line. The open rows may take more | The owner asked to see them. Home's "N more" works the same way |
-| C144 | The names wrap to a second line and are never cut. In a narrow panel Try and Remove go under the text | The panel can be 280 pt wide |
+| C160 | The line is the last thing in the list and scrolls with it. While the list is short, it stands at the bottom of the panel | Always visible at the bottom, three open rows would take a third of the list from what waits. The cost: with a long list the line is seen only at its end |
+| C161 | Only under the **All** filter | Under Needs approval or a folder the owner looks for something specific. "Folded by your rules" does the same |
+| C162 | **Show** scrolls the open rows into view. **Show less**, or leaving the Inbox, folds them | The line is at the very end, so without the scroll a press would seem to do nothing. Home folds the same way |
+| C163 | The 15% limit is for the folded line. The open rows may take more | The owner asked to see them. Home's "N more" works the same way |
+| C164 | The names wrap to a second line and are never cut. In a narrow panel Try and Remove go under the text | The panel can be 280 pt wide |
 
 ## When something changes or fails
 
