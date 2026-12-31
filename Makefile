@@ -305,6 +305,11 @@ mobile-test: mobile-dd-check
 # first tests would spend their time limit on a simulator still starting. Both
 # look the device up from MOBILE_DEST and hand simctl and xcodebuild the one
 # UDID; a destination that names no simulator goes to xcodebuild as it is.
+# The second half can run the test classes on MOBILE_TEST_WORKERS clones of that
+# simulator at once, made after it has booted; the default is one stream on the
+# simulator itself, like mobile-test. CI passes its number in ci.yml.
+MOBILE_TEST_WORKERS ?= 1
+MOBILE_TEST_PARALLEL = $(if $(filter-out 1,$(MOBILE_TEST_WORKERS)),-parallel-testing-enabled YES -parallel-testing-worker-count $(MOBILE_TEST_WORKERS))
 MOBILE_SIM_UDID = udid="$$(python3 scripts/mobile-sim-udid.py '$(MOBILE_DEST)')" || exit 1; dest='$(MOBILE_DEST)'
 mobile-build-for-testing mobile-test-without-building: MOBILE_XCB_DEST = "$$dest"
 mobile-build-for-testing: mobile-dd-check
@@ -316,7 +321,7 @@ mobile-test-without-building: mobile-dd-check
 	$(MOBILE_SIM_UDID); [ -z "$$udid" ] || { dest="platform=iOS Simulator,id=$$udid"; \
 		xcrun simctl bootstatus "$$udid" -b || exit 1; \
 		xcrun simctl uninstall "$$udid" $(MOBILE_BUNDLE_ID) 2>/dev/null || true; }; \
-		$(LOW_PRIO) xcodebuild test-without-building $(MOBILE_TEST_XCB) $(MOBILE_TEST_RUN)
+		$(LOW_PRIO) xcodebuild test-without-building $(MOBILE_TEST_XCB) $(MOBILE_TEST_RUN) $(MOBILE_TEST_PARALLEL)
 
 # Build, boot the simulator, install and launch: the mobile app-dev.
 mobile-run: mobile-dd-check mobile-build
@@ -559,6 +564,11 @@ test-swift-strict-pool:
 # binaries — no real build, no codesign. The self-hosted runner setup needs
 # sudo, so it gets only a syntax check.
 test-scripts:
+	@# bash 3.2 exits 0 on a syntax error in a script with an EXIT trap.
+	@rc=0; for t in scripts/tests/test-*.sh; do \
+	  bash -n "$$t" || { echo "test-scripts: syntax error in $$t"; rc=1; }; \
+	done; \
+	exit $$rc
 	@rc=0; for t in scripts/tests/test-*.sh; do \
 	  echo "==> $$t"; \
 	  bash "$$t" || rc=1; \

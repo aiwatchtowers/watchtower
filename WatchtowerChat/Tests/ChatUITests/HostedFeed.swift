@@ -210,12 +210,12 @@ class HostedFeedTestCase: XCTestCase {
         return view.subviews.lazy.compactMap(scrollView(in:)).first
     }
 
-    /// Lays the windows out without showing them, until nothing has moved for three turns, no feed has work due on time
-    /// alone (`FeedWorkDue`) and at least `settleFloor` has gone by; a relayout held back by its limit keeps it up to a
-    /// second. At `settleWall`, once it had `settleTurns` turns, it gives up and fails the test: the step after it would
-    /// start on a feed still moving.
-    /// Forty fixed turns cost over a second on a CI runner, where a turn is slower, and settling is most of these
-    /// tests' time.
+    /// Lays the windows out without showing them, until nothing has moved for `stillTurns` turns and no feed has work
+    /// due on time alone (`FeedWorkDue`). Such a wait is not sat out: once nothing moves, the feeds' time is moved on
+    /// (`FeedClock.skip`), a little a turn, so each thing that comes due is laid out before the next. An animated jump
+    /// takes real time, and so does `settleFloor`, which starts again at each skip, as the still turns do: what is not on
+    /// the feeds' time (SwiftUI's own updates, the blank check) gets it whole. After `settleWall` and `settleLimit` turns,
+    /// both, it gives up and fails the test: the step after it would start on a feed still moving.
     func settle(file: StaticString = #filePath, line: UInt = #line) {
         var settling = Settling(look: stillLook())
         while !settleTurn(&settling, file: file, line: line) {}
@@ -231,9 +231,11 @@ class HostedFeedTestCase: XCTestCase {
 
     private struct Settling {
         let start = ContinuousClock.now
+        var turns = 0
         var look: [[String: CGRect]]
         var still = 0
-        var turns = 0
+        /// The start, or the last time the feeds' time was moved on.
+        var floorStart = Date()
     }
 
     /// One turn of `settle`; true once it is done.
@@ -242,17 +244,26 @@ class HostedFeedTestCase: XCTestCase {
             window.contentView?.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
         }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.002))
         let now = stillLook()
         settling.still = now == settling.look ? settling.still + 1 : 0
         settling.look = now
         settling.turns += 1
-        let elapsed = ContinuousClock.now - settling.start
         let isDue = Self.feedHasWorkDue
-        if settling.still >= 3, !isDue, elapsed >= .seconds(Self.settleFloor) { return true }
-        guard elapsed >= .seconds(Self.settleWall), settling.turns >= Self.settleTurns else { return false }
+        let isPastFloor = Date().timeIntervalSince(settling.floorStart) >= Self.settleFloor
+        if settling.still >= Self.stillTurns, !isDue, isPastFloor { return true }
+        let elapsed = ContinuousClock.now - settling.start
+        guard elapsed >= .seconds(Self.settleWall), settling.turns >= Self.settleLimit else {
+            #if DEBUG
+            if isDue, settling.still >= 3, FeedClock.skip(0.05) {
+                settling.still = 0
+                settling.floorStart = Date()
+            }
+            #endif
+            return false
+        }
         let why = isDue ? "a feed still has work due" : "the feed still moves"
-        XCTFail("settle gave up after \(Self.settleWall) s and \(settling.turns) turns: \(why)", file: file, line: line)
+        XCTFail("settle gave up after \(settling.turns) turns: \(why)", file: file, line: line)
         return true
     }
 
@@ -265,14 +276,16 @@ class HostedFeedTestCase: XCTestCase {
         #endif
     }
 
-    /// A margin kept from before the feeds told their due work: SwiftUI's own updates after a change.
+    /// More than the three that tell a feed at rest: a margin for SwiftUI's own updates after a change.
+    static let stillTurns = 10
+    /// Seconds of real time.
     static let settleFloor: TimeInterval = 0.1
-    /// Past the longest wait of the feed's own: a settle never hangs on a feed that keeps scheduling work or moving.
+    /// Past the longest animated jump, which takes real time however fast the turns go.
     static let settleWall: TimeInterval = 2
-    /// The turns a feed gets before `settle` gives up, whatever the clock says: a process that gets no CPU spends
-    /// `settleWall` in one to three turns, and being still takes three. The longest settle seen takes 72. On a
-    /// CI runner, where a turn takes over 20 ms, this and not `settleWall` is what ends a settle.
-    static let settleTurns = 100
+    /// The turns a feed gets whatever the clock says: a stalled process spends `settleWall` in a few. The longest settle
+    /// seen takes 141, so a settle never hangs on a feed that keeps scheduling work or moving, and no healthy one is
+    /// cut short. On a CI runner, which makes under 100 turns in 2 s, this is what ends it.
+    static let settleLimit = 1_000
 
     /// What `settle` watches: every marked row and every scroll view's offset and content.
     private func stillLook() -> [[String: CGRect]] {
