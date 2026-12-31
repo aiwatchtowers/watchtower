@@ -107,7 +107,7 @@ Tests: `testOlderGroupIsLastAndClosed`, `testOldRowOpens`, `testOpenCardGoneAfte
 
 | Page of `docs/guide` | What changes |
 |---|---|
-| `features/inbox.md` | the one-time clearing and what stays; line 224 still quotes "This card is gone": now "This card is no longer in the Inbox", for any reason; the two hand-over limits in plain words |
+| `features/inbox.md` | the one-time clearing and what stays; line 224 still quotes "This card is gone": now "This card is no longer in the Inbox", for any reason. D148 needs no words here: it takes a host that syncs Slack itself, and the guide says Slack syncs only on the Mac |
 | the pages on tracks and ideas | "Older · N": last, closed, not counted; on the iPhone always open |
 | `features/briefings.md` | line 97 quotes "No briefings yet" for today: now "No brief for today yet."; no brief is made again on the day of the clearing, **Make today's brief** makes one |
 | `features/day-plan.md`, `features/home.md` | today's plan stays; "Next brief tomorrow at 8:00 AM" |
