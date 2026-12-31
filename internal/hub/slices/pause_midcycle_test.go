@@ -349,7 +349,8 @@ func TestPauseGivesNoKindStampToAKindWithAKeptRecord(t *testing.T) {
 
 // What a save did before the pause stopped the kind's delete counts as in any
 // cycle: the latency recorder gets the saved record, and one the transport
-// refused makes the kind stuck and leaves it without a stamp. Only the delete is left to the next diff.
+// refused makes the kind stuck and leaves it without a stamp. Only the delete
+// is left to the next diff.
 func TestPauseAccountsTheSaveBeforeACutDelete(t *testing.T) {
 	r := newRig(t, transport.KindRelay)
 	src := &fakeSource{kind: "target"}

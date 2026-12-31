@@ -131,7 +131,10 @@ read first, then the rest, concurrently. Details: [relay-client.md](relay-client
 - **Limits:**
   - `session_report_request` closes when the cycle after it handled `session_report`, which may still be the old report.
   - The hub does not look for a `session_input` line in the feed, so a write caused by other agent output closes it.
-  - With the session's feed not watched by any phone, the session actions get only `read_applied`.
+  - With the session's feed not watched by any phone, `session_input` gets only `read_applied`.
+  - After a `session_input`, an unchanged successful read advances the record's `ReadAt`; if the next read fails and
+    the stored feed had an activity line, the cleanup publishes it without that line under that `ReadAt`, and this
+    write closes the input's wait although no new dialog was read.
   - A kind with a permanently skipped record (a refused delete included) gets no kind stamp, so an action waiting for
     the whole kind is not closed by that cycle.
   - When a kind's delete fails, the records that cycle saved lose their stamp too.
@@ -168,8 +171,7 @@ read first, then the rest, concurrently. Details: [relay-client.md](relay-client
 ## Stand numbers (local relay stand, `wrangler dev`)
 
 Measured 2026-11-18 on the feature branch with the relay at `771a99e`, one Go phone and the hub on one Mac
-(`make relay-interop RELAY=<relay checkout> RELAY_INTEROP_RUN='^TestMeasure_'`, 200 actions back to back): The saved and
-nudge steps follow the definitions of that date, before the #4099 rule above.
+(`make relay-interop RELAY=<relay checkout> RELAY_INTEROP_RUN='^TestMeasure_'`, 200 actions back to back).
 
 | Step (relay) | p50 | p90 | Samples |
 |---|---|---|---|
@@ -178,6 +180,8 @@ nudge steps follow the definitions of that date, before the #4099 rule above.
 | `applied_saved` | 20 ms | 175 ms | 200 |
 | `nudge_saved` | 20 ms | 175 ms | 200 |
 | `read_saved` | 21 ms | 175 ms | 200 |
+
+The saved and nudge steps follow the definitions of that date, before the #4099 rule above.
 
 Before the live link the same run gave `read_saved` p50 71 ms, p90 140 ms (Task 7, ops over HTTPS). Every op went
 over the socket: 4.72 relay ops per action (`ws:save` 2.29, `ws:changes` 1.82, `ws:get_account_state` 0.30,

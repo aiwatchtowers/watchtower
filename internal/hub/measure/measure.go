@@ -6,10 +6,10 @@
 // handled and each record of it, written or not (Handled); the runtime stamps
 // a mailbox event read (EventRead). A waiting apply is closed by the first
 // handling of one of its slice kinds whose data was read after it (or of its
-// record, read after the action was): that gives nudge_saved, and applied_saved and read_saved too when
-// the handling wrote. Samples are buffered in memory and written by Flush
-// (once a second) outside any pass or cycle transaction; nothing leaves the
-// device.
+// record, read after the action was): that gives nudge_saved, and
+// applied_saved and read_saved too when the handling wrote. Samples are
+// buffered in memory and written by Flush (once a second) outside any pass or
+// cycle transaction; nothing leaves the device.
 package measure
 
 import (

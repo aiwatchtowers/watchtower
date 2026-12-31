@@ -758,3 +758,22 @@ func TestNoteReadDuringTheSaveOfItsPayload(t *testing.T) {
 	}
 	f.wantSteps("after the save", state.StepNudgeSaved)
 }
+
+// TestNoteReadReadsTheClockUnderTheLock: a time read before Publisher.mu is
+// taken could be older than a save that landed meanwhile.
+func TestNoteReadReadsTheClockUnderTheLock(t *testing.T) {
+	f := newFeedRig(t, nil)
+	reads := 0
+	f.p.clock = func() time.Time {
+		reads++
+		if f.p.mu.TryLock() {
+			f.p.mu.Unlock()
+			t.Error("NoteRead read the clock without holding Publisher.mu")
+		}
+		return f.clock()
+	}
+	f.p.NoteRead(KindSessionChat, "7", f.clock())
+	if reads != 1 {
+		t.Fatalf("NoteRead read the clock %d times, want 1", reads)
+	}
+}

@@ -78,8 +78,8 @@ A waiting apply holds what `Applied` gave it: the measured kinds, an optional re
 - the transport is the same and `kind` is among the apply's kinds;
 - the apply's `item` equals the handling's `item` (an apply with no item matches only kind-level handlings; an
   apply with an item matches only handlings of that record);
-- the data was read after the apply: `readAt.After(appliedAt)`; for a `needsWrite` apply `readAt.After(readAt of
-  the apply)` (see §4.4);
+- the data was read after the apply: `readAt.After(appliedAt)`; for an apply with an `item` or `needsWrite`
+  `readAt.After(readAt of the apply)` (see §4.4);
 - `wrote`, when the apply is `needsWrite`;
 - `doneAt − appliedAt ≤ SaveWait` (60 s).
 
@@ -131,8 +131,9 @@ the handling, not the new report. This package does not change it.
 `SessionChatSource` gets one option, `OnRead func(id string, readAt time.Time, changed bool)`: called at the end
 of every successful feed read with the record id, outside the source's mutex. A failed read does not call it.
 
-The wiring connects it: when `changed` is false it calls `Publisher.NoteRead(KindSessionChat, id, readAt)`, which
-calls `Latency.Handled(currentTransport, kind, id, readAt, clock(), false)`. When `changed` is true nothing is
+The wiring connects it: when `changed` is false it calls `Publisher.NoteRead(KindSessionChat, id, readAt)`, which,
+when the record is current, calls `Latency.Handled(currentTransport, kind, id, readAt, clock(), false)`, and
+otherwise notes the read for the running cycle. When `changed` is true nothing is
 stamped here: the source's `OnChange` already asks for a publish, and that cycle stamps the record with `wrote`.
 
 `session_chat.go` is being rewritten by package B. Session #652 fills `Item.ReadAt` and adds `OnRead` in its branch with
@@ -202,7 +203,7 @@ wait (an item, or `needsWrite`) matches a read that began after the processor re
 | `session_input`, feed re-read unchanged, then written with the line | The unchanged read closes nothing; the write gives all three samples. | `TestRecorder_NeedsWriteIgnoresUnchanged`, `TestSessionInputClosesOnFeedWrite` (wiring) |
 | A record's payload read before the processor read the action (`Item.ReadAt` old) | No match. | `TestCycleStaleRecordDoesNotCloseApply` (old, fresh, unset) |
 | A newer feed read is stored between `Items` and the save | The stamp carries the read time of the payload that was saved, not the newer one. | `TestItemsReadAtBelongsToItsPayload` (`session_chat_test.go`) |
-| The feed read fails | `OnRead` is not called; the wait stays. | `session_chat` source test added with the hook |
+| The feed read fails | `OnRead` is not called; the wait stays. Exception: a failed read that strips the activity line publishes the payload under the last successful read's `ReadAt`, and that write can close a `session_input` wait with no new dialog. | `session_chat` source test added with the hook |
 | The transport switches between apply and handling | Transports differ: no match; the wait expires. As today. | the existing switch case in `latency_test.go`, moved to the new call |
 
 ## 5. The phone

@@ -5,8 +5,9 @@ import WatchtowerSync
 // MARK: - Confirm samples outside the overlay book (session speed metrics, #4099)
 
 extension HubSession {
-    /// Writes one tap → shown timing to the replica's `latency_confirm`, on the same transport rule, and log
-    /// it. A negative time writes and logs nothing.
+    /// Writes one tap → shown timing to the replica's `latency_confirm` and logs it. The transport rule is the
+    /// overlay book's writer's (`makeWriters`, HubSession+Overlays.swift): the route's transport, and no route
+    /// is the private CloudKit one. A negative time writes and logs nothing.
     static func confirmWriter(store: ReplicaStore, route: HubRoute?) -> (ActionKind, Int) -> Void {
         let transport = transportKind(of: route ?? .cloudKit(.private))
         return { kind, ms in

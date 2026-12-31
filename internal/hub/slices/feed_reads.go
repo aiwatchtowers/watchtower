@@ -54,6 +54,7 @@ func (p *Publisher) NoteRead(kind Kind, id string, readAt time.Time) {
 	}
 	p.mu.Unlock()
 	if current {
+		// Outside p.mu: the switcher's Kind() takes a lock it also holds across sidecar writes.
 		p.c.Latency.Handled(string(p.transportKind()), string(kind), id, readAt, now, false)
 	}
 }
