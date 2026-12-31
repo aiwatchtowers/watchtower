@@ -305,9 +305,10 @@ mobile-test: mobile-dd-check
 # first tests would spend their time limit on a simulator still starting. Both
 # look the device up from MOBILE_DEST and hand simctl and xcodebuild the one
 # UDID; a destination that names no simulator goes to xcodebuild as it is.
-# The second half runs the test classes on MOBILE_TEST_WORKERS clones of that
-# simulator at once; 1 is one stream on the simulator itself, like mobile-test.
-MOBILE_TEST_WORKERS ?= 3
+# The second half can run the test classes on MOBILE_TEST_WORKERS clones of that
+# simulator at once, made after it has booted; the default is one stream on the
+# simulator itself, like mobile-test. CI passes its number in ci.yml.
+MOBILE_TEST_WORKERS ?= 1
 MOBILE_TEST_PARALLEL = $(if $(filter-out 1,$(MOBILE_TEST_WORKERS)),-parallel-testing-enabled YES -parallel-testing-worker-count $(MOBILE_TEST_WORKERS))
 MOBILE_SIM_UDID = udid="$$(python3 scripts/mobile-sim-udid.py '$(MOBILE_DEST)')" || exit 1; dest='$(MOBILE_DEST)'
 mobile-build-for-testing mobile-test-without-building: MOBILE_XCB_DEST = "$$dest"

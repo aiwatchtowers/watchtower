@@ -107,7 +107,7 @@ jobs:
               - '!WatchtowerChat/**'
               - '!WatchtowerChatText/**'
             mobile:
-              - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,Makefile,scripts/mobile-sim-udid.py,.github/workflows/ci.yml}'
+              - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,Makefile,scripts/mobile-*,.github/workflows/ci.yml}'
             guide:
               - 'docs/guide/**'
             deck:
@@ -1076,10 +1076,18 @@ jobs:
         timeout-minutes: 20
         run: make mobile-build-for-testing SIM="$SIM"
 
-      # On MOBILE_TEST_WORKERS (Makefile) clones of the simulator at once.
+      # The test classes run on this many clones of the simulator at once (the
+      # Makefile's default is one stream).
       - name: Test
+        id: test
         timeout-minutes: 30
-        run: make mobile-test-without-building SIM="$SIM"
+        run: make mobile-test-without-building SIM="$SIM" MOBILE_TEST_WORKERS=3
+
+      # Also after a red Test, so a run that lost tests says so.
+      - name: Check how many tests ran
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
+        timeout-minutes: 5
+        run: python3 scripts/mobile-test-count.py
 
       # A StoreKit purchase sometimes answers after minutes (seen on four runs),
       # and the job's log does not say who waited for what. The result bundle
@@ -1094,8 +1102,6 @@ jobs:
           done
           ls -l mobile-diagnostics
 
-      # The tests run on clones of the simulator that xcodebuild deletes at the
-      # end, so the log comes from the result bundle, which keeps each clone's.
       # Its own step after the bundle, and continue-on-error: diagnostics must
       # neither cost the bundle nor add a failure of their own.
       - name: Keep storekitd's log
@@ -1104,16 +1110,7 @@ jobs:
         timeout-minutes: 5
         run: |
           mkdir -p mobile-diagnostics
-          for bundle in WatchtowerMobile/DerivedData/Logs/Test/*.xcresult; do
-            [ -e "$bundle" ] || continue
-            out="$RUNNER_TEMP/$(basename "$bundle").diagnostics"
-            xcrun xcresulttool export diagnostics --path "$bundle" --output-path "$out"
-            find "$out" -name system.logarchive -print0 | while IFS= read -r -d '' archive; do
-              echo "== clone $(basename "$(dirname "$archive")")"
-              /usr/bin/log show --archive "$archive" --info --debug --style compact \
-                --predicate 'process == "storekitd" OR subsystem CONTAINS[c] "storekit"'
-            done
-          done > mobile-diagnostics/storekit.log 2>&1
+          bash scripts/mobile-storekit-log.sh > mobile-diagnostics/storekit.log 2>&1
 
       - uses: actions/upload-artifact@v4
         if: failure()
