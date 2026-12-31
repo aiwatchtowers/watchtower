@@ -24,7 +24,7 @@
 #   - cmd, db and ai are found in a list longer than a pipe holds (a `| grep -q`
 #     there ends its writer by SIGPIPE and loses them)
 set -euo pipefail
-unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA GITHUB_ACTIONS GITHUB_STEP_SUMMARY COVER_BUDGET COVER_BUDGET_ENFORCE COVER_BUDGET_SPREAD
+unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA GITHUB_ACTIONS GITHUB_STEP_SUMMARY COVER_BUDGET COVER_BUDGET_ENFORCE COVER_BUDGET_SPREAD COVER_SHARDS
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 GATE="$SCRIPT_DIR/../coverage-gate.sh"
@@ -135,6 +135,8 @@ for k in 1 2 3; do SHARD=$k/3 COVER_OUT="$TMP/shared" gate "$TMP/thresholds" > /
 out="$(gate --merge "$TMP/merge" "$TMP/thresholds")" || note_fail "merge: expected a pass, got: $out"
 [[ "$out" == *"✓ watchtower/internal/db 100.0% (≥ 90%)"* && "$out" == *"PASSED (1 package(s) checked)"* ]] \
     || note_fail "merge: expected db alone checked on the merged figure, got: $out"
+if out="$(COVER_SHARDS=4 gate --merge "$TMP/merge" "$TMP/thresholds")"; then note_fail "merge: 3 profiles must fail when 4 are expected"; fi
+[[ "$out" == *"are of 3 shard(s), expected '4'"* ]] || note_fail "merge: expected the count line, got: $out"
 rm "$TMP/merge/watchtower_internal_db.2of3.cov"
 if out="$(gate --merge "$TMP/merge" "$TMP/thresholds")"; then note_fail "merge: a missing slice must fail"; fi
 [[ "$out" == *"slice 2of3 missing"* ]] || note_fail "merge: expected the missing-slice line, got: $out"

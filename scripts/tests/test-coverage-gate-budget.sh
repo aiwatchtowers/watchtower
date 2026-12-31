@@ -10,7 +10,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 GATE="$SCRIPT_DIR/../coverage-gate.sh"
 CI="$SCRIPT_DIR/../../.github/workflows/ci.yml"
-unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA GITHUB_ACTIONS GITHUB_STEP_SUMMARY COVER_BUDGET COVER_BUDGET_ENFORCE COVER_BUDGET_LIST COVER_BUDGET_SPREAD
+unset SHARD COVER_TIMINGS COVER_REPORT COVER_OUT COVER_SHARD_EXTRA COVER_SHARDS GITHUB_ACTIONS GITHUB_STEP_SUMMARY COVER_BUDGET COVER_BUDGET_ENFORCE COVER_BUDGET_LIST COVER_BUDGET_SPREAD
 
 FAILURES=0
 note_fail() {
@@ -296,15 +296,15 @@ says "--shards, not averaged with the old 10 s" "$K took 170.0 s, over the 90 s 
 says "--shards" "$DB slice 2/2 took 95.0 s, over"
 says "--shards" "3 of 6 packages and slices over"
 says "--shards, a package that ran without seconds" "for 1: $Q"
-[[ "$(tr '\n' ' ' < "$TMP/next")" == "$CMD 200 $A 85 $K 90 " ]] || note_fail "--shards: stdout must be the timings alone, got: $(cat "$TMP/next")"
+[[ "$(tr '\n' ' ' < "$TMP/next")" == "$CMD 200 $A 85 $K 90 $DB#1of2 65 $DB#2of2 95 " ]] || note_fail "--shards: stdout must be the timings alone, got: $(cat "$TMP/next")"
 out="$(shards 1)" && note_fail "--shards: the enforced mode must fail"
-[[ "$(wc -l < "$TMP/next")" -eq 3 ]] || note_fail "--shards: the timings must be written before the budget fails"
+[[ "$(wc -l < "$TMP/next")" -eq 5 ]] || note_fail "--shards: the timings must be written before the budget fails"
 # Two branches each listed the same package and merged cleanly: main's timings
 # are still written and the job stays green.
 printf '%s\n' "$CMD 120 one" "$CMD 130 two" > "$TMP/list.txt"
 out="$(shards 0)" || note_fail "--shards: an unusable list must not fail the warning mode"
 says "--shards, bad list" "list.txt line 2: $CMD is listed twice"
-[[ "$(wc -l < "$TMP/next")" -eq 3 ]] || note_fail "--shards, bad list: the timings must be written"
+[[ "$(wc -l < "$TMP/next")" -eq 5 ]] || note_fail "--shards, bad list: the timings must be written"
 rc=0
 out="$(shards 1)" || rc=$?
 [[ $rc -eq 2 ]] || note_fail "--shards, bad list, enforced: exits $rc, want 2"
@@ -317,7 +317,7 @@ for list in "$CMD 120 one" "$CMD soon"; do
         chmod +x "$TMP/broken/$tool"
         out="$(PATH="$TMP/broken:$PATH" GITHUB_STEP_SUMMARY="$TMP/sum" shards 0)" || note_fail "--shards, $tool fails, list '$list': must pass, got: $out"
         says "--shards, $tool fails" "go test budget: "
-        [[ "$(wc -l < "$TMP/next")" -eq 3 ]] || note_fail "--shards, $tool fails: the timings must be written"
+        [[ "$(wc -l < "$TMP/next")" -eq 5 ]] || note_fail "--shards, $tool fails: the timings must be written"
         rm "$TMP/broken/$tool"
     done
 done
