@@ -49,6 +49,22 @@ type prepared struct {
 	skipped   bool // a record of it was skipped
 	wrote     bool // a record of it was saved or deleted
 	recorded  bool // a save of it is in the slice state
+	handled   []handledRecord
+	doneAt    time.Time // when its own work ended, last its save or its delete
+	// feedChanges is feedReads.changes before its source read (session_chat).
+	feedChanges uint64
+}
+
+// handledRecord is the latency stamp of one record of a prepared kind, kept
+// until the kind settles: when it was found as published or its save was
+// recorded (wrote), the transport of that moment, and when the read behind
+// its payload began.
+type handledRecord struct {
+	id        string
+	readAt    time.Time
+	transport transport.Kind
+	doneAt    time.Time
+	wrote     bool
 }
 
 // prepareKind reads and diffs pr's kind and seals what changed; nothing is
@@ -64,6 +80,7 @@ func (p *Publisher) prepareKind(ctx cycleCtx, pr *prepared, rep *CycleReport) (o
 		return false, err
 	}
 	pr.readAt = p.clock()
+	p.startFeedRead(pr)
 	if pr.items, ok, err = p.readItems(ctx.read, k, p.sourcesOf(k), rep); !ok || err != nil {
 		return false, err
 	}
@@ -85,7 +102,7 @@ func (p *Publisher) prepareKind(ctx cycleCtx, pr *prepared, rep *CycleReport) (o
 		pr.resignal = p.resignalWanted()
 	}
 	skipped := len(rep.Skipped)
-	pr.saves, pr.pending, pr.seen = p.diffItems(k, pr.items, pr.known, pr.resignal, rep)
+	pr.saves, pr.pending, pr.seen = p.diffItems(pr, rep)
 	pr.skipped = len(rep.Skipped) > skipped
 	return true, nil
 }
@@ -118,7 +135,11 @@ func (p *Publisher) finishKind(ctx cycleCtx, pr *prepared, rep *CycleReport) err
 	}
 	deleted, err := p.deleteGone(ctx, pr, rep)
 	pr.wrote = pr.wrote || deleted
-	return err
+	if err != nil {
+		return err
+	}
+	pr.doneAt = p.clock()
+	return nil
 }
 
 // sealedUnderLatest is errEpochMoved when any of prs was sealed under an
@@ -173,7 +194,6 @@ type cycleRun struct {
 	// group is the batch being collected: kinds of todo Cycle is past.
 	group      []*prepared
 	groupBytes int
-	handled    []handledKind
 	errs       []error
 	published  int
 }
@@ -388,12 +408,12 @@ func (c *cycleRun) settle(ctx cycleCtx, pr *prepared, err error, rest []Kind) (s
 		return true
 	}
 	failed, moved := slices.Contains(rep.Failed, k), errors.Is(err, errEpochMoved)
+	if err == nil {
+		c.stamp(pr)
+	}
 	if err == nil && !failed && !slices.Contains(rep.Kept, k) {
 		p.kindPublished(k)
 		c.published++
-		if p.c.Latency != nil {
-			c.handled = append(c.handled, p.handledStamp(pr))
-		}
 	}
 	if !moved {
 		p.noteKindOutcome(k, err == nil && !failed && !pr.skipped, pr.now)
@@ -401,9 +421,6 @@ func (c *cycleRun) settle(ctx cycleCtx, pr *prepared, err error, rest []Kind) (s
 	p.noteFill(ctx.caller, k, failed, err)
 	if pr.wrote {
 		p.lastWrite[k] = pr.now
-		if err == nil {
-			p.stampSaved(pr)
-		}
 	}
 	if err == nil {
 		p.alone = slices.DeleteFunc(p.alone, func(a Kind) bool { return a == k })
@@ -446,6 +463,17 @@ func (c *cycleRun) settle(ctx cycleCtx, pr *prepared, err error, rest []Kind) (s
 	return true
 }
 
+// stamp gives the latency recorder pr's records, and pr's kind unless a record
+// of it did not go out: one its source could not rebuild (Item.Keep, a kept
+// kind) or one that was skipped. What was applied may be in that record, and
+// the phone does not show it yet.
+func (c *cycleRun) stamp(pr *prepared) {
+	c.p.stampRecords(pr)
+	if !pr.skipped && !slices.Contains(c.rep.Failed, pr.kind) && !slices.Contains(c.rep.Kept, pr.kind) {
+		c.p.stampKind(pr)
+	}
+}
+
 // unfinished adds kinds to the report's Unfinished, each once (a kept record
 // already left its kind there).
 func (c *cycleRun) unfinished(kinds ...Kind) {
@@ -464,7 +492,7 @@ func (c *cycleRun) noteCut(pr *prepared) {
 		c.p.lastWrite[pr.kind] = pr.now
 	}
 	if pr.recorded {
-		c.p.stampSaved(pr)
+		c.stamp(pr)
 	}
 	if pr.skipped {
 		c.p.noteKindOutcome(pr.kind, false, pr.now)

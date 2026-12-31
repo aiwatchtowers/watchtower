@@ -12,6 +12,7 @@ import (
 
 	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/transport"
+	"watchtower/internal/hub/transport/memfake"
 	"watchtower/internal/hub/transport/relay"
 )
 
@@ -195,6 +196,115 @@ func TestBatchKindsWithinTheWindowGoInOneSave(t *testing.T) {
 	}
 	ru.step(5 * time.Second)
 	b.wantSaved("target+digest+workbench")
+}
+
+// The batched path stamps as the cycle path does: each saved and each
+// unchanged record at its own moment, each kind when its own work ended (one
+// with a record to delete after that delete), not when the batch settled, and
+// a failed kind not at all.
+func TestBatchStampsKindAndRecords(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, append([]Kind{"track"}, batched...)...)
+	b.src["digest"].set(item("1", `{"v":1}`), item("gone", `{"v":1}`))
+	b.cycle(b.publisher(b.all...))
+	b.advance(time.Second)
+	b.src["target"].set(item("1", `{"v":2}`), item("same", `{"v":2}`))
+	b.cycle(b.publisher(b.src["target"]))
+	b.advance(time.Second)
+
+	b.src["target"].set(item("1", `{"v":3}`), item("same", `{"v":2}`))
+	b.src["digest"].set(item("1", `{"v":3}`))
+	b.src["workbench"].set(item("1", `{"v":3}`))
+	b.src["track"].fail(errors.New("boom"))
+	lat := &fakeSaveLatency{}
+	tr := &slowWrites{Fake: b.rig.tr, r: b.rig, d: 10 * time.Millisecond}
+	start := b.clock()
+	// Recording a kind's save takes time too.
+	onSaved := func(_ Kind, _ string, _ time.Time, unchanged bool) {
+		if !unchanged {
+			b.advance(time.Millisecond)
+		}
+	}
+	b.cycle(b.publisherWith(Config{Transport: tr, Latency: lat, OnSaved: onSaved}, b.all...))
+
+	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
+	if tr.saves != 1 {
+		t.Fatalf("%d saves, want one batch", tr.saves)
+	}
+	byKind := func(a, b kindStamp) int { return strings.Compare(a.kind, b.kind) }
+	slices.SortFunc(lat.kinds, byKind)
+	wantStamps(t, "kind stamps", lat.kinds, []kindStamp{
+		{"relay", "digest", start, at(23), true},
+		{"relay", "target", start, at(11), true},
+		{"relay", "workbench", start, at(13), true},
+	})
+	wantStamps(t, "record stamps", sortedRecords(lat), []recordStamp{
+		{"relay", "digest", "1", start, at(12), true},
+		{"relay", "target", "1", start, at(11), true},
+		{"relay", "target", "same", start, start, false},
+		{"relay", "workbench", "1", start, at(13), true},
+	})
+
+	// A batch that fails as a whole handled none of its kinds.
+	b.advance(time.Second)
+	b.src["track"].set()
+	b.src["target"].set(item("1", `{"v":4}`), item("same", `{"v":2}`))
+	b.src["workbench"].set(item("1", `{"v":4}`))
+	lat.reset()
+	_, err := b.publisherWith(Config{Transport: &failingSave{b.rig.tr, transport.ErrUnavailable}, Latency: lat}, b.src["target"], b.src["workbench"]).Cycle(context.Background(), nil)
+	if err == nil || len(lat.kinds) != 0 || len(lat.records) != 0 {
+		t.Fatalf("a failed batch (%v) stamped %+v, want nothing", err, lat)
+	}
+}
+
+// A record refused in a batch leaves its kind unstamped, as in the cycle path:
+// its other records and the other kinds of the batch are stamped.
+func TestBatchSkippedRecordGivesNoKindStamp(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	b.src["digest"].set(item("1", `{"v":1}`), item("2", `{"v":1}`))
+	b.src["target"].set(item("1", `{"v":1}`))
+	b.src["workbench"].set(item("1", `{"v":1}`))
+	lat := &fakeSaveLatency{}
+	at := b.clock()
+	rep := b.cycle(b.publisherWith(Config{Transport: refusing(b.rig.tr, b.wireName("digest-2")), Latency: lat}, b.all...))
+	if rep.Saved != 3 || len(rep.Skipped) != 1 {
+		t.Fatalf("cycle = %+v, want three records saved and one refused", rep)
+	}
+	wantStamps(t, "kind stamps", lat.kinds, []kindStamp{
+		{"relay", "target", at, at, true},
+		{"relay", "workbench", at, at, true},
+	})
+	wantStamps(t, "record stamps", sortedRecords(lat), []recordStamp{
+		{"relay", "digest", "1", at, at, true},
+		{"relay", "target", "1", at, at, true},
+		{"relay", "workbench", "1", at, at, true},
+	})
+}
+
+// sortedRecords is the record stamps by kind and item.
+func sortedRecords(lat *fakeSaveLatency) []recordStamp {
+	out := slices.Clone(lat.records)
+	slices.SortFunc(out, func(a, b recordStamp) int { return strings.Compare(a.kind+a.item, b.kind+b.item) })
+	return out
+}
+
+// slowWrites moves the rig's clock while a Save or a Delete runs, and counts
+// the saves.
+type slowWrites struct {
+	*memfake.Fake
+	r     *rig
+	d     time.Duration
+	saves int
+}
+
+func (s *slowWrites) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
+	s.saves++
+	s.r.advance(s.d)
+	return s.Fake.Save(ctx, items)
+}
+
+func (s *slowWrites) Delete(ctx context.Context, zone string, items []transport.DeleteItem) ([]transport.Outcome, error) {
+	s.r.advance(s.d)
+	return s.Fake.Delete(ctx, zone, items)
 }
 
 func TestBatchSteadyWritesGiveOneSaveASecond(t *testing.T) {

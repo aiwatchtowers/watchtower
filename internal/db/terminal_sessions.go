@@ -1483,6 +1483,18 @@ func (db *DB) SetTerminalSessionLaunchError(ctx context.Context, id int64, reaso
 	return db.setLaunchError(ctx, id, reason, at, false, "")
 }
 
+// SetSessionStartFailure writes what SetTerminalSessionLaunchError does, only
+// on a row whose agent state is still unset, as the insert leaves it. wrote is
+// false for a row that has a state (a recorded failure, a hook of a run) or is
+// gone: neither is written.
+func (db *DB) SetSessionStartFailure(ctx context.Context, sessionID int64, reason string, at time.Time) (wrote bool, err error) {
+	err = db.setLaunchError(ctx, sessionID, reason, at, false, ` AND agent_state IS NULL`)
+	if errors.Is(err, ErrTerminalSessionNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // SessionLaunch names one launch of a row: the row's launch_gen and the
 // conversation the launch opens ("" = none yet).
 type SessionLaunch struct {

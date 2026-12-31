@@ -65,6 +65,9 @@ type TerminalSessionOptions struct {
 	ReportSummary func(workbenchID, sessionID int64) (ReportSummary, bool)
 	Now           func() time.Time
 	View          func() (hidden map[int64]bool, displayOver map[int64]ShownOver)
+	// Starting (nil = nothing is starting) reports whether a session
+	// is a new one this process is placing or launching.
+	Starting func(sessionID int64) bool
 }
 
 // ShownOver is a background count the Desktop shows over (the Swift
@@ -117,6 +120,9 @@ func TerminalSessions(d *db.DB, o TerminalSessionOptions) *TerminalSessionSource
 	}
 	if o.View == nil {
 		o.View = func() (map[int64]bool, map[int64]ShownOver) { return nil, nil }
+	}
+	if o.Starting == nil {
+		o.Starting = func(int64) bool { return false }
 	}
 	return &TerminalSessionSource{d: d, o: o}
 }
@@ -180,6 +186,9 @@ type sessionPayload struct {
 	// sub-session; absent for a top-level one. The phone lists
 	// sub-sessions flat, as "from #<id>".
 	ParentSessionID *int64 `json:"parent_session_id,omitempty"`
+	// Starting is true for any new session the tower's process is placing or
+	// launching, however its start is answered (#4097); absent from a tower older than the key.
+	Starting bool `json:"starting"`
 }
 
 // publishedSession is one session of the window with its resolved state.
@@ -237,6 +246,7 @@ func (s *TerminalSessionSource) payload(p publishedSession, closedAsks int) sess
 		LastActiveAt: requiredDate(p.lastActiveAt, "last_active_at", record),
 		StateAt:      p.stateAt,
 		Live:         st.live,
+		Starting:     s.o.Starting(p.id),
 		StateKind:    st.wireKind(),
 		StateCaption: caption, StateCaptionClipped: captionClipped,
 		StateTone:     st.tone(),
@@ -567,8 +577,19 @@ func watchHelp(issue string) string {
 // notWatched: a working session the Mac cannot watch (§3.5, U6).
 func (st sessionState) notWatched() bool { return st.kind == kindWorking && st.watchIssue != "" }
 
+// failureIsLast: the row's state is still the write of its failure (a launch
+// error, or a run's StopFailure); a later hook moves agent_state_at on, and a
+// new run clears the failure.
+func failureIsLast(r sessionstate.Row) bool {
+	return r.AgentState != nil && *r.AgentState == "waiting" &&
+		r.AgentFailedAt != nil && r.AgentStateAt != nil && *r.AgentFailedAt == *r.AgentStateAt
+}
+
 // resolveState maps sessionstate.Resolve's state onto the presentation
-// state, the way SessionAgentStatus.effective builds it.
+// state, the way SessionAgentStatus.effective builds it, with one state the
+// Mac does not have (#4097): a session that is not running because it failed
+// reads failed with its reason, where the Mac says "Not running". Its hook
+// states stay run-scoped in Resolve (PROJ-11); an open ask still wins.
 func resolveState(r sessionstate.Row, now time.Time, agentError string, oldest *int64) sessionState {
 	st := sessionState{
 		live: r.RunStartedAt != "", openAsks: r.OpenAsks,
@@ -580,6 +601,9 @@ func resolveState(r sessionstate.Row, now time.Time, agentError string, oldest *
 	switch sessionstate.Resolve(r, now) {
 	case sessionstate.StateNotStarted:
 		st.kind = kindNotStarted
+		if agentError != "" && failureIsLast(r) {
+			st.kind, st.err = kindFailed, agentError
+		}
 	case sessionstate.StateRunning, sessionstate.StateMarkedIdle:
 		st.kind = kindRunning
 	case sessionstate.StateWorking:

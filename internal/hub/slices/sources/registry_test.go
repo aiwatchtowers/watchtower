@@ -138,6 +138,32 @@ func TestAllRunnersAreTheThreeLoops(t *testing.T) {
 	}
 }
 
+// Starting reaches the terminal_session slice All builds: without it the phone
+// would offer a new session in the middle of a start.
+func TestAllTellsTheSessionsWhatIsStarting(t *testing.T) {
+	d := openDB(t)
+	project := insertWorkbench(t, d, "acme", "/tmp/acme")
+	placed := insertSession(t, d, project, sessionSeed{})
+	other := insertSession(t, d, project, sessionSeed{})
+	set, err := All(Config{
+		DB: d, Store: openSidecar(t), Watches: handlers.NewChatWatchRegistry(), Sealer: newSealer(t), Mode: policy.MobileWorkbenchOnly,
+		Starting: func(id int64) bool { return id == placed },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range set.Sources {
+		if s.Kind() != "terminal_session" {
+			continue
+		}
+		if all := payloads(t, s); all[placed]["starting"] != true || all[other]["starting"] != false {
+			t.Fatalf("starting = %v and %v, want true and false", all[placed]["starting"], all[other]["starting"])
+		}
+		return
+	}
+	t.Fatal("no terminal_session source")
+}
+
 func TestAllNeedsItsInputs(t *testing.T) {
 	if _, err := All(Config{Mode: policy.MobileAllowed}); err == nil {
 		t.Error("no database must be refused")

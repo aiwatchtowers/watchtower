@@ -227,6 +227,8 @@ struct WorkbenchReplicaSnapshot: Equatable {
 @Observable
 final class WorkbenchReplicaModel {
     private(set) var snapshot = WorkbenchReplicaSnapshot()
+    /// A read was delivered, an empty one too: until then an empty `snapshot` says nothing about what the tower has.
+    private(set) var hasRead = false
     /// The last read, before overlays: what `OverlayBook.reconcile` checks.
     @ObservationIgnored private var replica = WorkbenchReplicaSnapshot()
     @ObservationIgnored private var overlays: OverlayBook?
@@ -241,6 +243,8 @@ final class WorkbenchReplicaModel {
     private var typingDevice: String?
     private var typingRequested = false
     @ObservationIgnored private var typingSource: TypingSource = { (nil, false) }
+    /// Called with every published change of `snapshot`.
+    @ObservationIgnored var onSnapshot: ((WorkbenchReplicaSnapshot) -> Void)?
 
     /// The phone's typing to this hub: the grant comes from the snapshot.
     var typing: PhoneTyping {
@@ -305,6 +309,7 @@ final class WorkbenchReplicaModel {
         }
         replica = value
         publish()
+        if !hasRead { hasRead = true }
     }
 
     /// The read with the live overlays applied; publishes only a change.
@@ -314,7 +319,10 @@ final class WorkbenchReplicaModel {
             next = replica.applying(overlays.reconcile(with: replica, now: now), matched: overlays.matched)
             scheduleDeadline(overlays.nextDeadline)
         }
-        if next != snapshot { snapshot = next }
+        if next != snapshot {
+            snapshot = next
+            onSnapshot?(next)
+        }
         recount()
     }
 
