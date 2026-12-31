@@ -12,6 +12,7 @@ final class ComposerCaretInViewTests: XCTestCase {
         @Published var maxHeight: CGFloat = 120
         @Published var placeholder = "Message"
         @Published var focus: UUID?
+        @Published var width: CGFloat = 500
     }
 
     private struct Host: View {
@@ -22,9 +23,10 @@ final class ComposerCaretInViewTests: XCTestCase {
                 Color.clear
                 ChatComposerField(text: $draft.text, isStreaming: false,
                                   config: ChatComposerFieldConfig(placeholder: draft.placeholder, maxHeight: draft.maxHeight,
-                                                                  focusRequest: draft.focus)) {}
+                                                                  focusRequest: draft.focus, inlinePastes: true),
+                                  onSend: {}, onInlinePaste: { _ in "[Image #1]" })
             }
-            .frame(width: 500, height: 500)
+            .frame(width: draft.width, height: 500)
         }
     }
 
@@ -111,6 +113,53 @@ final class ComposerCaretInViewTests: XCTestCase {
         view.scrollToBeginningOfDocument(nil)
         draft.maxHeight = 160
         settle(try XCTUnwrap(window.contentView))
+        XCTAssertFalse(try endIsVisible(view), "a resize leaves the owner's scroll")
+    }
+
+    /// ⇧Return on a list line, a paste's token and undo edit the text storage: AppKit scrolls for none of them.
+    func testStorageEditsPastTheLimitShowTheCaret() throws {
+        let draft = Draft()
+        let (window, view) = try host(draft)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        let coordinator = try XCTUnwrap(view.delegate as? ExpandingTextInput.Coordinator)
+        coordinator.shiftDown = { true }
+        view.insertText("- a", replacementRange: view.selectedRange())
+        for item in 2...12 {
+            XCTAssertTrue(coordinator.textView(view, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+            settle(content)
+            XCTAssertTrue(try endIsVisible(view), "list line \(item)")
+            view.insertText("a", replacementRange: view.selectedRange())
+        }
+        XCTAssertEqual(view.string.components(separatedBy: "\n- a").count, 12)
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("wt-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString((1...20).map { "log \($0)" }.joined(separator: "\n"), forType: .string)
+        view.pasteboard = pasteboard
+        view.insertText("\n", replacementRange: view.selectedRange())
+        XCTAssertTrue(view.pasteText(try XCTUnwrap(pasteboard.string(forType: .string))))
+        settle(content)
+        XCTAssertTrue(view.string.hasSuffix("[Image #1]"), view.string)
+        XCTAssertTrue(try endIsVisible(view), "a paste's token")
+    }
+
+    /// A narrower pane wraps the text into more lines under the same limit.
+    func testANarrowerPaneKeepsTheCaretInView() throws {
+        let draft = Draft()
+        let (window, view) = try host(draft)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        draft.text = (1...90).map { "word\($0)" }.joined(separator: " ")
+        settle(content)
+        XCTAssertTrue(try endIsVisible(view))
+        draft.width = 300
+        settle(content)
+        XCTAssertTrue(try endIsVisible(view), "narrower")
+        view.scrollToBeginningOfDocument(nil)
+        draft.width = 260
+        settle(content)
         XCTAssertFalse(try endIsVisible(view), "a resize leaves the owner's scroll")
     }
 }

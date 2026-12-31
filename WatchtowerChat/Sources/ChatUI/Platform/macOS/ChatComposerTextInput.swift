@@ -370,6 +370,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
                 parent.text = textView.string
             }
             recalculateHeight(textView)
+            showCaret(textView)
         }
 
         /// The @/ pickers' input. Guarded against IME composition (`hasMarkedText`)
@@ -466,11 +467,16 @@ public struct ExpandingTextInput: NSViewRepresentable {
             DispatchQueue.main.async { [weak self, weak textView] in
                 guard let self, let textView else { return }
                 self.recalculateHeight(textView)
-                guard showingCaret else { return }
-                DispatchQueue.main.async { [weak textView] in
-                    guard let textView else { return }
-                    textView.scrollRangeToVisible(textView.selectedRange())
-                }
+                if showingCaret { self.showCaret(textView) }
+            }
+        }
+
+        /// On the next run-loop turn: an edit's caret is set and the field has its new height by then. AppKit does it
+        /// for typing only, not for an edit of the text storage (a list's next item, a paste's token, an undo).
+        private func showCaret(_ textView: NSTextView) {
+            DispatchQueue.main.async { [weak textView] in
+                guard let textView else { return }
+                textView.scrollRangeToVisible(textView.selectedRange())
             }
         }
 
