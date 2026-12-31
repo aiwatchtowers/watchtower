@@ -159,6 +159,9 @@ public struct BoardTargetCreateParams: ActionParams {
 /// "Work on it" brief, honoured only from a device allowed to type.
 /// `uploadIDs` names up to four `workbench_upload` images for the first
 /// prompt, under the same rule; nil (no images) leaves the key out.
+/// `early` asks the tower to answer before the agent runs (#4097): the
+/// session record then says `starting`. The phone sends true; nil leaves
+/// the key out and the tower answers after the launch.
 public struct SessionStartParams: ActionParams {
     public static let actionKind = ActionKind.sessionStart
 
@@ -181,9 +184,16 @@ public struct SessionStartParams: ActionParams {
     public let bringForward: Bool
     public let brief: String?
     public let uploadIDs: [String]?
+    public var early: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
     public init(
-        workbenchID: Int64, mode: Mode, planFirst: Bool, bringForward: Bool, brief: String? = nil, uploadIDs: [String]? = nil
+        workbenchID: Int64,
+        mode: Mode,
+        planFirst: Bool,
+        bringForward: Bool,
+        brief: String? = nil,
+        uploadIDs: [String]? = nil,
+        early: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
     ) {
         self.workbenchID = workbenchID
         self.mode = mode
@@ -191,11 +201,12 @@ public struct SessionStartParams: ActionParams {
         self.bringForward = bringForward
         self.brief = brief
         self.uploadIDs = uploadIDs
+        self.early = early
     }
 
     enum CodingKeys: String, CodingKey {
         case workbenchID = "workbenchId"
-        case mode, planFirst, bringForward, brief
+        case mode, planFirst, bringForward, brief, early
         case uploadIDs = "uploadIds"
     }
 }

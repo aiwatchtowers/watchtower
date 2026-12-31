@@ -128,8 +128,9 @@ enum StartStage: Equatable {
     case pickedUp
     /// `applied`; the session record is not live yet.
     case starting(sessionID: Int64?)
-    /// `applied`, but no session record came within `recordWait` (#2576): not a failure, the owner looks on the
-    /// tower. A record arriving later still opens it.
+    /// `applied`, but no session record came within `recordWait` (#2576), or its record still says `starting` that
+    /// long after the session was made (#4097): not a failure, the owner looks on the tower. A record arriving later
+    /// still opens it.
     case unconfirmed(sessionID: Int64?)
     /// The session record is live and has reported a state.
     case open(sessionID: Int64)
@@ -141,7 +142,8 @@ enum StartStage: Equatable {
 
     /// How long after the applied echo the start waits for its session record before it says to check the tower.
     /// The hub publishes the record in the same cycle as the echo and a session shows a state within seconds, so a
-    /// record missing after 3 min means a lost slice or a tower that slept mid-start, not a slow start.
+    /// record missing after 3 min means a lost slice or a tower that slept mid-start, not a slow start. A record that
+    /// says `starting` is trusted for as long, from the session's creation.
     static let recordWait: TimeInterval = 180
 
     /// The stage of a start: this run's attempt, else (after a relaunch)
@@ -158,6 +160,11 @@ enum StartStage: Equatable {
             if session.live {
                 return session.stateKind == .notStarted ? .starting(sessionID: sessionID) : .open(sessionID: sessionID)
             }
+            // The tower answered before the agent ran: the record is there first, not live yet.
+            if attempt.params.mode == .new, session.stateKind == .notStarted, session.starting {
+                return session.startingIsFresh(now: now, within: recordWait)
+                    ? .starting(sessionID: sessionID) : .unconfirmed(sessionID: sessionID)
+            }
             // A resumed session's record may still read stopped from before
             // the start: only a newer Mac state than the one the start was
             // sent over ends it (the Mac's clock is never compared with the
@@ -169,6 +176,13 @@ enum StartStage: Equatable {
         }
         // No row yet: the replica read has not caught up with the save.
         return rows.first { $0.id == attempt.actionID }.map(Self.init) ?? .sent
+    }
+
+    /// Whether the start sheet opens the session by itself: the start it sent is applied with a session id, and the
+    /// phone holds that session's record, live or not. Once per start; a sheet opened later keeps its button.
+    static func shouldOpen(sentHere: Bool, alreadyOpened: Bool, attempt: StartAttempt?, hasRecord: Bool) -> Bool {
+        guard let attempt, attempt.applied, attempt.sessionID != nil else { return false }
+        return sentHere && !alreadyOpened && hasRecord
     }
 
     var isUnconfirmed: Bool {
@@ -188,8 +202,9 @@ enum StartStage: Equatable {
 
 /// The progress the start sheet draws: two steps, then Open session. Each step is a real wait: "Sent" until the
 /// tower's `received` echo, "Starting <agent>" from it until the session record is live with a state. The hub
-/// answers `applied` only after its launch watch, in the cycle that also publishes the session record, so a step
-/// between `applied` and open would never show on its own (#2724): `pickedUp`, `starting` and `unconfirmed` share it.
+/// answers `applied` in the cycle that also publishes the session record, and the sheet that sent the start then opens
+/// the session (#4097), so a step between `applied` and open would never show on its own (#2724): `pickedUp`,
+/// `starting` and `unconfirmed` share it.
 struct StartProgressModel: Equatable {
     struct Step: Equatable, Identifiable {
         /// `waiting`: the step is not confirmed and nothing is in progress on the phone (check the tower).
@@ -208,13 +223,15 @@ struct StartProgressModel: Equatable {
     let waitingLine: String?
     /// The session Open session goes to; nil until it is open.
     let openSessionID: Int64?
+    /// The refusal, or why the launch failed after the tower's answer.
     let failure: String?
     /// The session ended: the sheet offers Start a new one.
     let isEnded: Bool
     /// A line that is neither progress nor a failure: applied, but the session has not shown up (check the tower).
     let notice: String?
 
-    init(stage: StartStage, macOnline: Bool, agentName: String = SessionStartText.agent) {
+    /// `launchError`: why an ended start's launch failed, from its session record.
+    init(stage: StartStage, macOnline: Bool, agentName: String = SessionStartText.agent, launchError: String? = nil) {
         self.stage = stage
         let reached: Int
         switch stage {
@@ -247,6 +264,8 @@ struct StartProgressModel: Equatable {
         }
         if case let .failed(message, _) = stage {
             failure = message
+        } else if isEnded {
+            failure = launchError
         } else {
             failure = nil
         }
@@ -264,8 +283,18 @@ struct StartProgressModel: Equatable {
         }
         let agentName = SessionStartText.agentName(workbenchID.flatMap(snapshot.workbench))
         return StartStage.of(subject, attempt: attempt, snapshot: snapshot, now: now).map {
-            Self(stage: $0, macOnline: MacStatus(heartbeat: snapshot.heartbeat, now: now).isOnline, agentName: agentName)
+            Self(
+                stage: $0, macOnline: MacStatus(heartbeat: snapshot.heartbeat, now: now).isOnline, agentName: agentName,
+                launchError: launchError(attempt, snapshot))
         }
+    }
+
+    /// The reason on the record of a new start whose launch failed; nil without one.
+    private static func launchError(_ attempt: StartAttempt?, _ snapshot: WorkbenchReplicaSnapshot) -> String? {
+        guard let attempt, attempt.params.mode == .new, let session = attempt.sessionID.flatMap(snapshot.session),
+              session.stateKind == .failed, !session.agentError.isEmpty
+        else { return nil }
+        return session.agentError
     }
 
     /// The line under a target's Work on it button: the stage, or the

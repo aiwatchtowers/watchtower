@@ -118,6 +118,8 @@ public struct TerminalSessionState: SliceMirror, Identifiable {
     public let stateAt: Date?
     /// The process runs on the Mac.
     public let live: Bool
+    /// The key as sent; read `starting`.
+    private let startingFlag: Bool? // swiftlint:disable:this discouraged_optional_boolean
     public let stateKind: Kind
     /// `SessionStatePresentation.caption`. Cap 120.
     public let stateCaption: String
@@ -182,6 +184,7 @@ public struct TerminalSessionState: SliceMirror, Identifiable {
         case title, titleClipped
         case targetID = "targetId"
         case agent, createdAt, lastActiveAt, stateAt, live, stateKind, stateCaption, stateCaptionClipped
+        case startingFlag = "starting"
         case stateTone, stateGlyph, isRing, openAsks
         case oldestAskID = "oldestAskId"
         case closedAsks, finishSummary, finishSummaryClipped, agentError, agentErrorClipped
@@ -195,6 +198,16 @@ public struct TerminalSessionState: SliceMirror, Identifiable {
 }
 
 extension TerminalSessionState {
+    /// The tower is still launching this session: it answered the start before the agent ran (#4097). False from a
+    /// tower older than the key.
+    public var starting: Bool { startingFlag ?? false }
+
+    /// Whether the launch may still be running: `starting`, and the session is younger than `limit`. A `createdAt`
+    /// ahead of `now` (the tower's clock runs ahead) counts as fresh.
+    public func startingIsFresh(now: Date, within limit: TimeInterval) -> Bool {
+        starting && now.timeIntervalSince(createdAt) < limit
+    }
+
     /// The report line's merged share, worded as the Mac's session row
     /// (`SessionReportPresentation.rowCaption`, board #986/#1008) through
     /// `MergedShareText`.

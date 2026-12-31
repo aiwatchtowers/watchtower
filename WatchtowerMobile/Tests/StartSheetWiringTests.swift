@@ -454,7 +454,7 @@ final class StartSheetWiringTests: XCTestCase {
         let wire = try XCTUnwrap(fixture.store.pendingActions().first).action.params
         XCTAssertEqual(wire, [
             "workbench_id": .integer(DemoSeed.acmeID), "mode": .string("new"),
-            "plan_first": .bool(true), "bring_forward": .bool(false)
+            "plan_first": .bool(true), "bring_forward": .bool(false), "early": .bool(true)
         ])
     }
 
@@ -733,6 +733,7 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(row.action.kind, .sessionStart)
         XCTAssertNil(row.entityRecordName, "no target")
         XCTAssertNil(row.action.entityID)
+        XCTAssertEqual(row.action.params["early"], .bool(true))
 
         let sent = try XCTUnwrap(try model(draft, try snapshot(fixture.store, grant: grant(typing: true, start: true))).progress)
         XCTAssertEqual(sent.stage, .sent)
@@ -988,6 +989,7 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(images.uploadIDs.count, 2)
         let wire = try params(draft, images).wireParams()
         XCTAssertEqual(wire["upload_ids"], .array(images.uploadIDs.map(JSONValue.string)))
+        XCTAssertEqual(wire["early"], .bool(true))
         XCTAssertNil(wire["brief"], "images do not replace the tower's work-on prompt")
         XCTAssertNil(try params(draft, images, typing: false).wireParams()["upload_ids"])
     }
@@ -1217,6 +1219,132 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(
             StartStage.of(.target(400), attempt: attempt, snapshot: replica, now: now.addingTimeInterval(StartStage.recordWait)),
             .unconfirmed(sessionID: nil))
+    }
+
+    // MARK: - The tower answers before the agent runs (#4097)
+
+    private func appliedAttempt(_ sessionID: Int64? = 7) throws -> StartAttempt {
+        var attempt = StartAttempt(actionID: "s1", targetID: 400, params: try startParams(400))
+        attempt.applied = true
+        attempt.appliedAt = now
+        attempt.sessionID = sessionID
+        return attempt
+    }
+
+    /// The demo replica with session 7 not live, created at `now`.
+    private func launching(_ overrides: [String: Any]) throws -> WorkbenchReplicaSnapshot {
+        var replica = try snapshot(try TestPhone.replica())
+        let record = ["live": false, "state_kind": "not_started", "created_at": Int(now.timeIntervalSince1970)]
+            .merging(overrides) { _, new in new }
+        replica.sessions.append(try session(7, target: 400, record))
+        return replica
+    }
+
+    /// The record comes before the agent runs: the start goes on, it did not end.
+    func testAStartingRecordKeepsTheStartGoing() throws {
+        let replica = try launching(["starting": true])
+        let created = try XCTUnwrap(replica.session(7)).createdAt
+        for age in [-60, 0, StartStage.recordWait - 1] {
+            let progress = try XCTUnwrap(StartProgressModel.of(
+                targetID: 400, attempt: try appliedAttempt(), snapshot: replica, now: created.addingTimeInterval(age)))
+            XCTAssertEqual(progress.stage, .starting(sessionID: 7), "\(age) s old")
+            XCTAssertEqual(progress.caption, "Starting Claude Code")
+            XCTAssertFalse(progress.isEnded)
+            XCTAssertNil(progress.failure)
+        }
+    }
+
+    /// The tower died mid-launch, or its last word was lost: the start neither goes on for ever nor ends.
+    func testAStaleStartingRecordAsksToCheckTheTower() throws {
+        let replica = try launching(["starting": true])
+        let due = try XCTUnwrap(replica.session(7)).createdAt.addingTimeInterval(StartStage.recordWait)
+        let progress = try XCTUnwrap(StartProgressModel.of(
+            targetID: 400, attempt: try appliedAttempt(), snapshot: replica, now: due))
+        XCTAssertEqual(progress.stage, .unconfirmed(sessionID: 7))
+        XCTAssertEqual(progress.caption, SessionStartText.checkOnTower)
+        XCTAssertFalse(progress.isEnded)
+    }
+
+    func testANotStartedRecordWithoutTheFlagStillEndsTheStart() throws {
+        for overrides: [String: Any] in [[:], ["starting": false]] {
+            let replica = try launching(overrides)
+            XCTAssertEqual(
+                StartStage.of(.target(400), attempt: try appliedAttempt(), snapshot: replica, now: now), .ended(sessionID: 7))
+        }
+    }
+
+    /// The launch failed after the early answer: the record's reason shows, with a new start to send.
+    func testAFailedRecordEndsTheStartWithItsReason() throws {
+        let reason = "Claude Code was not found on the tower"
+        let failed = try launching(["state_kind": "failed", "agent_error": reason])
+        let progress = try XCTUnwrap(StartProgressModel.of(
+            targetID: 400, attempt: try appliedAttempt(), snapshot: failed, now: now))
+        XCTAssertEqual(progress.stage, .ended(sessionID: 7))
+        XCTAssertTrue(progress.isEnded, "Start a new one")
+        XCTAssertNil(progress.failedRow, "no row to try again")
+        XCTAssertEqual(progress.failure, reason)
+        XCTAssertEqual(progress.caption, reason)
+
+        let silent = try XCTUnwrap(StartProgressModel.of(
+            targetID: 400, attempt: try appliedAttempt(), snapshot: try launching(["state_kind": "failed"]), now: now))
+        XCTAssertNil(silent.failure)
+        XCTAssertEqual(silent.caption, SessionStartText.ended)
+    }
+
+    func testTheSheetOpensItsOwnStartOnce() throws {
+        let applied = try appliedAttempt()
+        XCTAssertTrue(StartStage.shouldOpen(sentHere: true, alreadyOpened: false, attempt: applied, hasRecord: true))
+        XCTAssertFalse(StartStage.shouldOpen(sentHere: true, alreadyOpened: false, attempt: applied, hasRecord: false), "no record")
+        XCTAssertFalse(StartStage.shouldOpen(sentHere: true, alreadyOpened: true, attempt: applied, hasRecord: true), "once")
+        XCTAssertFalse(StartStage.shouldOpen(sentHere: false, alreadyOpened: false, attempt: applied, hasRecord: true), "opened later")
+
+        XCTAssertFalse(StartStage.shouldOpen(sentHere: true, alreadyOpened: false, attempt: nil, hasRecord: true))
+        let noID = try appliedAttempt(nil)
+        XCTAssertFalse(StartStage.shouldOpen(sentHere: true, alreadyOpened: false, attempt: noID, hasRecord: true))
+        let sent = StartAttempt(actionID: "s1", targetID: 400, params: try startParams(400))
+        XCTAssertFalse(StartStage.shouldOpen(sentHere: true, alreadyOpened: false, attempt: sent, hasRecord: true), "not applied")
+    }
+
+    /// The tap is the start's, not its delivery's: Retry on a Not delivered start and the tower's answer keep it.
+    func testTheTapTimeSurvivesAResend() async throws {
+        let hub = try await WatchmanStartHub()
+        let tapped = hub.clock.now
+        try await hub.starter.start(targetID: WatchmanStartHub.targetID, params: try startParams(WatchmanStartHub.targetID))
+        let first = try XCTUnwrap(hub.starter.attempts[WatchmanStartHub.targetID])
+        XCTAssertEqual(first.tappedAt, tapped)
+
+        try await hub.giveUp(try hub.row(.sessionStart), after: .pending)
+        XCTAssertGreaterThan(hub.clock.now, tapped)
+        try await hub.retry(try hub.row(.sessionStart))
+        let second = try XCTUnwrap(hub.starter.attempts[WatchmanStartHub.targetID])
+        XCTAssertNotEqual(second.actionID, first.actionID)
+        XCTAssertEqual(second.tappedAt, tapped)
+
+        var echo = try hub.row(.sessionStart).action
+        XCTAssertEqual(echo.id, second.actionID)
+        echo.status = .applied
+        echo.result = ["session_id": .integer(7)]
+        hub.starter.receiveApplied(echo)
+        XCTAssertEqual(hub.starter.attempts[WatchmanStartHub.targetID]?.applied, true)
+        XCTAssertEqual(hub.starter.attempts[WatchmanStartHub.targetID]?.tappedAt, tapped)
+    }
+
+    /// Try again on a start an older build sent, without the key: it asks for the early answer too.
+    func testTryAgainAsksForTheEarlyAnswer() async throws {
+        let fixture = try await makeFixture()
+        let old = SessionStartParams(workbenchID: DemoSeed.acmeID, mode: .new, planFirst: true, bringForward: false)
+        try await fixture.starter.start(targetID: 400, params: old)
+        try await echo(fixture, .failed, reason: .conflict)
+        let retried = try await fixture.starter.retry(try XCTUnwrap(fixture.store.pendingActions().first))
+        XCTAssertTrue(retried)
+        XCTAssertEqual(try XCTUnwrap(fixture.store.pendingActions().first).action.params["early"], .bool(true))
+    }
+}
+
+private extension StartAttempt {
+    /// An attempt whose tap time the test does not read.
+    init(actionID: String, targetID: Int64?, params: SessionStartParams) {
+        self.init(actionID: actionID, targetID: targetID, params: params, tappedAt: .distantPast)
     }
 }
 

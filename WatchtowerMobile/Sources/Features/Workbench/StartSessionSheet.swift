@@ -10,9 +10,10 @@ import WatchtowerSync
 /// "No target — describe the task" (#1189): New Session on the Mac, with the
 /// owner's task as the first message. A target that already has a session offers
 /// Open it or Start a new one. Once sent, the sheet follows the Mac:
-/// Sent to your tower → Starting <agent> → Open session. The progress lives in `SessionStarter`, so the sheet can be
-/// left and reopened. The images of the brief (phone images mockup 5) are the sheet's own: a target switch and a sent
-/// start keep them (Start a new one sends them again), leaving the sheet drops them.
+/// Sent to your tower → Starting <agent> → Open session. The sheet that sent the start opens its session by itself once
+/// the phone holds the session's record (#4097). The progress lives in `SessionStarter`, so the sheet can be left and
+/// reopened, and then offers the button. The images of the brief (phone images mockup 5) are the sheet's own: a target
+/// switch and a sent start keep them (Start a new one sends them again), leaving the sheet drops them.
 struct StartSessionSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
@@ -28,6 +29,10 @@ struct StartSessionSheet: View {
     /// Photos picked from the library are still loading: not staged yet.
     @State private var loadingPhotos = false
     @State private var runner: SessionRunner
+    /// The action of the start this sheet sent: its session opens by itself.
+    @State private var sentStart: String?
+    /// The start whose session this sheet opened by itself: once per start.
+    @State private var openedStart: String?
     @State private var watchman: WatchmanStartModel?
     /// The Watchman start sent from this sheet: how it ended shows on the whole sheet, not on a panel.
     @State private var followed: String?
@@ -117,7 +122,7 @@ struct StartSessionSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(watchmanProgress(now: .now, place: .screen) == nil ? "Cancel" : "Close") { dismiss() }
+                    Button(watchmanProgress(now: .now, place: .screen) == nil ? "Cancel" : "Close") { leave() }
                 }
             }
             .alert("Couldn't send", isPresented: Binding(get: { shownError != nil }, set: { if !$0 { clearError() } })) {
@@ -145,11 +150,13 @@ struct StartSessionSheet: View {
         .onChange(of: watchman?.form == nil) { updateShown() }
         .onChange(of: subject) { starter.sheet(sheetID, shows: subject, actionID: retried) }
         .onChange(of: retried) { starter.sheet(sheetID, shows: subject, actionID: retried) }
+        .onChange(of: sessionToOpen) { _, id in if let id { openStarted(id) } }
         .onChange(of: draft.targetID) { retarget() }
         .onChange(of: draft.brief) { _, text in watchman?.textChanged(text) }
         // Cancelled, swiped away or done: the images go with the draft.
         .onDisappear {
             guard !camera else { return }
+            sentStart = nil
             images?.clear()
             watchman?.close()
             if let done = watchmanProgress(now: .now, place: .screen), done.isSeen { starter.forgetWatchmanStart(actionID: done.actionID) }
@@ -467,7 +474,7 @@ struct StartSessionSheet: View {
                     // Mac has not answered yet still shows from its overlay row.
                     secondaryButton("Done") {
                         clear(model)
-                        dismiss()
+                        leave()
                     }
                 }
             }
@@ -494,20 +501,45 @@ struct StartSessionSheet: View {
         let params = draft.params(workbenchID: model.workbenchID, mode: mode, grant: model.grant, uploadIDs: images?.uploadIDs ?? [])
         switch model.subject {
         case let .target(id)?:
-            run { try await starter.start(targetID: id, params: params) }
-        case .untargeted?:
-            run { try await starter.startUntargeted(params: params) }
+            run(.target(id)) { try await starter.start(targetID: id, params: params) }
+        case let .untargeted(workbenchID)?:
+            run(.untargeted(workbenchID: workbenchID)) { try await starter.startUntargeted(params: params) }
         case nil:
             break
         }
     }
 
     private func retry(_ row: PendingAction) {
-        run { try await starter.retry(row) }
+        run(StartSubject(start: row.action)) { try await starter.retry(row) }
     }
 
-    private func clear(_ model: StartSessionFormModel) {
-        guard let subject = model.subject else { return }
+    /// The owner leaves: a record that lands while the sheet goes opens nothing.
+    private func leave() {
+        sentStart = nil
+        dismiss()
+    }
+
+    /// The session of the start this sheet sent, once it is there to open.
+    private var sessionToOpen: Int64? {
+        guard let attempt = subject.flatMap(starter.attempt) else { return nil }
+        let id = attempt.sessionID
+        let opens = StartStage.shouldOpen(
+            sentHere: attempt.actionID == sentStart, alreadyOpened: attempt.actionID == openedStart, attempt: attempt,
+            hasRecord: id.flatMap(env.workbenchReplica.snapshot.session) != nil)
+        return opens ? id : nil
+    }
+
+    /// The one place the sheet opens a session by itself. The Open session button does the same on a tap.
+    private func openStarted(_ sessionID: Int64) {
+        openedStart = sentStart
+        clear(subject)
+        open(sessionID)
+    }
+
+    private func clear(_ model: StartSessionFormModel) { clear(model.subject) }
+
+    private func clear(_ subject: StartSubject?) {
+        guard let subject else { return }
         do {
             try starter.clear(subject)
         } catch {
@@ -515,10 +547,11 @@ struct StartSessionSheet: View {
         }
     }
 
-    private func run(_ work: @escaping @MainActor () async throws -> Bool) {
+    /// Sends a start on `subject`; the sheet follows it to its session.
+    private func run(_ subject: StartSubject?, _ work: @escaping @MainActor () async throws -> Bool) {
         Task {
             do {
-                _ = try await work()
+                if try await work() { sentStart = subject.flatMap(starter.attempt)?.actionID }
             } catch {
                 sendError = BoardWriteText.sendError(error)
             }

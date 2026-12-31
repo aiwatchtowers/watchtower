@@ -158,6 +158,9 @@ struct StartAttempt: Equatable {
     /// nil: a start with no target.
     let targetID: Int64?
     let params: SessionStartParams
+    /// The owner's tap (the phone's clock). A resend of the same start keeps it; one rebuilt from its row or echo reads
+    /// when that action was made.
+    let tappedAt: Date
     /// The Mac's `applied` echo arrived.
     var applied = false
     /// `result.session_id` of the applied echo.
@@ -388,6 +391,7 @@ final class SessionStarter {
     /// tower never answered: their Retry would run a second session.
     @discardableResult
     func start(targetID: Int64, params: SessionStartParams) async throws -> Bool {
+        let tappedAt = now()
         guard try !hasUnansweredStart(on: .target(targetID)) else { return false }
         let entity = Self.targetRecordName(targetID)
         let wire = try params.wireParams()
@@ -401,7 +405,8 @@ final class SessionStarter {
             actionID = try await enqueue(.sessionStart, entity, wire)
         }
         guard sent, let actionID else { return false }
-        attempts[targetID] = StartAttempt(actionID: actionID, targetID: targetID, params: params, baseline: baseline)
+        attempts[targetID] = StartAttempt(
+            actionID: actionID, targetID: targetID, params: params, tappedAt: tappedAt, baseline: baseline)
         removeReplaced(stale, refused: refused)
         return true
     }
@@ -411,6 +416,7 @@ final class SessionStarter {
     /// its way. As `start(targetID:)`, older refused ones then go.
     @discardableResult
     func startUntargeted(params: SessionStartParams) async throws -> Bool {
+        let tappedAt = now()
         let workbenchID = params.workbenchID
         let subject = StartSubject.untargeted(workbenchID: workbenchID)
         guard try !hasUnansweredStart(on: subject) else { return false }
@@ -422,17 +428,19 @@ final class SessionStarter {
             actionID = try await enqueue(.sessionStart, nil, wire)
         }
         guard sent, let actionID else { return false }
-        untargetedAttempts[workbenchID] = StartAttempt(actionID: actionID, targetID: nil, params: params)
+        untargetedAttempts[workbenchID] = StartAttempt(
+            actionID: actionID, targetID: nil, params: params, tappedAt: tappedAt)
         removeReplaced(stale, refused: refused)
         return true
     }
 
     /// Try again after a refusal: a new action with the refused one's
-    /// params.
+    /// params. A row from a build before `early` asks for it too (#4097).
     @discardableResult
     func retry(_ row: PendingAction) async throws -> Bool {
         guard row.action.kind == .sessionStart else { return false }
-        let params = try SessionStartParams(wireParams: row.action.params)
+        var params = try SessionStartParams(wireParams: row.action.params)
+        params.early = true
         guard let entity = row.action.entityID else { return try await startUntargeted(params: params) }
         guard let targetID = Int64(entity) else { return false }
         return try await start(targetID: targetID, params: params)
@@ -453,12 +461,13 @@ final class SessionStarter {
             throw StartRetryError.onItsWay
         }
         guard let actionID else { return }
-        follow(actionID, as: row.action, on: subject)
+        let resent = attempt(subject).flatMap { $0.actionID == row.id ? $0 : nil }
+        follow(actionID, as: row.action, on: subject, tappedAt: resent?.tappedAt ?? row.action.createdAt)
         removeReplaced(stale.filter { $0.id != row.id })
     }
 
-    /// The sheet of `subject` follows `actionID`, a start with the params of `action`.
-    private func follow(_ actionID: String, as action: ActionRequestPayload, on subject: StartSubject) {
+    /// The sheet of `subject` follows `actionID`, a start with the params of `action`, tapped at `tappedAt`.
+    private func follow(_ actionID: String, as action: ActionRequestPayload, on subject: StartSubject, tappedAt: Date) {
         if action.kind == .watchmanStart {
             guard let params = try? WatchmanStartParams(wireParams: action.params) else { return }
             watchmanAttempts[subject] = WatchmanStartAttempt(actionID: actionID, params: params)
@@ -468,9 +477,10 @@ final class SessionStarter {
         switch subject {
         case let .target(id):
             attempts[id] = StartAttempt(
-                actionID: actionID, targetID: id, params: params, baseline: Self.byID(targetSessions(id)))
+                actionID: actionID, targetID: id, params: params, tappedAt: tappedAt, baseline: Self.byID(targetSessions(id)))
         case let .untargeted(workbenchID):
-            untargetedAttempts[workbenchID] = StartAttempt(actionID: actionID, targetID: nil, params: params)
+            untargetedAttempts[workbenchID] = StartAttempt(
+                actionID: actionID, targetID: nil, params: params, tappedAt: tappedAt)
         }
     }
 
@@ -562,7 +572,8 @@ final class SessionStarter {
         if attempt?.actionID != action.id {
             guard let params = try? SessionStartParams(wireParams: action.params) else { return }
             attempt = StartAttempt(
-                actionID: action.id, targetID: targetID, params: params, baseline: Self.byID(targetSessions(targetID))
+                actionID: action.id, targetID: targetID, params: params, tappedAt: action.createdAt,
+                baseline: Self.byID(targetSessions(targetID))
             )
         }
         guard var attempt else { return }
@@ -578,7 +589,7 @@ final class SessionStarter {
         guard let params = try? SessionStartParams(wireParams: action.params) else { return }
         var attempt = untargetedAttempts[params.workbenchID]
         if attempt?.actionID != action.id {
-            attempt = StartAttempt(actionID: action.id, targetID: nil, params: params)
+            attempt = StartAttempt(actionID: action.id, targetID: nil, params: params, tappedAt: action.createdAt)
         }
         guard var attempt else { return }
         if !attempt.applied { attempt.appliedAt = now() }
