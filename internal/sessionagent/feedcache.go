@@ -8,7 +8,9 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"slices"
@@ -24,10 +26,21 @@ import (
 
 // The bound of a FeedCache: past either, the least recently opened feed goes
 // first. Opened is a Read; a KeepWarm read is not.
+//
+// FeedCacheMaxBytes counts the entries' texts, titles, ids and the like (see
+// textBytes): not the structs and slices around them, nor the subagents'
+// handback texts the late filler keeps for as long as the entry is held.
 const (
 	FeedCacheMaxSessions = 8
-	FeedCacheMaxBytes    = 64 << 20 // of the entries' text
+	FeedCacheMaxBytes    = 64 << 20
 )
+
+// errProbe marks a transcript that could not be looked at: unlike a file that
+// is gone, replaced or shorter, it says nothing of what is held.
+var errProbe = errors.New("probe transcript")
+
+// errUnholdable is a transcript the cache cannot hold.
+var errUnholdable = errors.New("transcript cannot be held")
 
 // FeedCache holds the parsed main feeds of sessions, in memory only, so a
 // read of one held costs the bytes its transcripts got since the last read.
@@ -42,7 +55,8 @@ const (
 // A file rewritten in place to a greater size is taken for one that grew:
 // no agent writes its transcript so.
 //
-// Writers: a session's entry is stored only by Read and KeepWarm, both under
+// Writers: a session's entry is stored only by Read and KeepWarm (which also
+// stores the old one with a later warmed after a failed read), both under
 // that session's lock, so the one that runs second reads on from the first
 // one's offsets. The bound (in any store) and DropAll remove entries under mu
 // alone, and DropAll wins over every read that began before it.
@@ -68,7 +82,7 @@ type heldFeed struct {
 	fill   func([]sessionfeed.Conversation, []sessionfeed.Entry, sessionfeed.AskLookup)
 	opened time.Time // the last Read, what the bound goes by
 	warmed time.Time // the last Read or KeepWarm read, what KeepWarm goes by
-	size   int       // textBytes of raw
+	size   int       // textBytes of raw, what FeedCacheMaxBytes counts
 }
 
 // heldFile is a transcript as of its last read: its state before that read,
@@ -112,8 +126,14 @@ func (c *FeedCache) Read(ctx context.Context, d *db.DB, sessionID int64, e harne
 		return nil, err
 	}
 	next, ok, err := c.readOn(ctx, c.get(sessionID), convs)
+	if errors.Is(err, errProbe) { // the whole read reports it
+		ok, err = false, nil
+	}
 	if err == nil && !ok {
 		next, ok, err = c.readWhole(ctx, convs)
+		if errors.Is(err, errProbe) {
+			ok, err = false, nil
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -144,16 +164,32 @@ func (c *FeedCache) Read(ctx context.Context, d *db.DB, sessionID int64, e harne
 }
 
 // KeepWarm reads on every held session, least recently warmed first, and
-// stops before the next one when stop() is true or ctx ends. It never reads
-// whole: an entry that would need it is dropped. A read that fails leaves its
-// entry as it was. It returns how many it read.
+// stops when ctx ends or stop() is true; stop is asked before each session
+// and again once its lock is held, and nil means never stop. It returns how
+// many reads it did, stored or not: DropAll may have overtaken one, or the
+// bound removed it.
+//
+// A conversation added to the list is read from its start. An entry is dropped
+// when only a whole read could tell the feed: the list lost or reordered a
+// conversation, a transcript is gone, replaced or shorter, or it cannot be
+// read on in place. KeepWarm never does that read.
+//
+// Failure: a read that fails, a transcript that cannot be looked at included,
+// leaves the entry as it was and sends it to the back of the order.
+//
+// A round costs every held feed the resolution of its paths, a stat of each
+// earlier transcript and an open of the last one, also when nothing was
+// appended.
 func (c *FeedCache) KeepWarm(ctx context.Context, d *db.DB, e harness.Env, stop func() bool) int {
+	if stop == nil {
+		stop = func() bool { return false }
+	}
 	read := 0
 	for _, id := range c.coldestFirst() {
 		if ctx.Err() != nil || stop() {
 			break
 		}
-		if c.warm(ctx, d, id, e) {
+		if c.warm(ctx, d, id, e, stop) {
 			read++
 		}
 	}
@@ -161,7 +197,7 @@ func (c *FeedCache) KeepWarm(ctx context.Context, d *db.DB, e harness.Env, stop 
 }
 
 // warm reads on the feed held for sessionID, if one still is.
-func (c *FeedCache) warm(ctx context.Context, d *db.DB, sessionID int64, e harness.Env) bool {
+func (c *FeedCache) warm(ctx context.Context, d *db.DB, sessionID int64, e harness.Env, stop func() bool) bool {
 	began := c.dropCount()
 	unlock, err := c.lock(ctx, sessionID)
 	if err != nil {
@@ -169,18 +205,24 @@ func (c *FeedCache) warm(ctx context.Context, d *db.DB, sessionID int64, e harne
 	}
 	defer unlock()
 	held := c.get(sessionID)
-	if held == nil {
+	if held == nil || stop() { // the wait for the lock may have been long
 		return false
 	}
 	convs, _, err := feedOf(ctx, d, sessionID, e)
-	if err != nil {
-		if errors.Is(err, db.ErrTerminalSessionNotFound) {
-			c.drop(sessionID)
-		}
+	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		c.drop(sessionID)
 		return false
 	}
-	next, ok, err := c.readOn(ctx, held, convs)
-	if err != nil || ctx.Err() != nil { // an ended ctx makes readOn not ok too
+	var next *heldFeed
+	ok := false
+	if err == nil {
+		next, ok, err = c.readOn(ctx, held, convs)
+	}
+	if ctx.Err() != nil { // it makes readOn fail or be not ok: the round is over
+		return false
+	}
+	if err != nil {
+		c.sendBack(sessionID, held, began)
 		return false
 	}
 	if !ok {
@@ -190,6 +232,18 @@ func (c *FeedCache) warm(ctx context.Context, d *db.DB, sessionID int64, e harne
 	next.opened, next.warmed = held.opened, c.now()
 	c.store(sessionID, next, began)
 	return true
+}
+
+// sendBack stamps held as warmed now, unless it was removed or DropAll ran
+// since began. The caller holds the session's lock.
+func (c *FeedCache) sendBack(sessionID int64, held *heldFeed, began uint64) {
+	later := *held
+	later.warmed = c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.drops == began && c.held[sessionID] == held {
+		c.held[sessionID] = &later
+	}
 }
 
 // coldestFirst is the held sessions, least recently warmed first.
@@ -220,12 +274,25 @@ func (c *FeedCache) store(sessionID int64, next *heldFeed, began uint64) {
 		total += h.size
 	}
 	for len(c.held) > FeedCacheMaxSessions || total > c.maxBytes {
+		// Of those opened at one instant, the one being stored goes last.
 		oldest := slices.MinFunc(slices.Collect(maps.Keys(c.held)), func(a, b int64) int {
-			return c.held[a].opened.Compare(c.held[b].opened)
+			return cmp.Or(c.held[a].opened.Compare(c.held[b].opened),
+				compareBool(a == sessionID, b == sessionID), cmp.Compare(a, b))
 		})
 		total -= c.held[oldest].size
 		delete(c.held, oldest)
 	}
+}
+
+// compareBool orders false before true.
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	}
+	return -1
 }
 
 // textBytes is the bytes of the texts entries hold.
@@ -311,7 +378,8 @@ func (c *FeedCache) lock(ctx context.Context, sessionID int64) (unlock func(), e
 
 // readOn is held plus what convs' transcripts got since. ok is false when
 // only a whole read can tell what the feed is now; nothing was parsed then,
-// unless a file was replaced while it was read.
+// unless a file was replaced while it was read. An errProbe says a transcript
+// could not be looked at, and nothing about held.
 func (c *FeedCache) readOn(ctx context.Context, held *heldFeed, convs []sessionfeed.Conversation) (_ *heldFeed, ok bool, _ error) {
 	if held == nil || len(convs) < len(held.convs) {
 		return nil, false, nil
@@ -324,12 +392,12 @@ func (c *FeedCache) readOn(ctx context.Context, held *heldFeed, convs []sessionf
 		if i == last {
 			break
 		}
-		if st, err := os.Lstat(h.Path); err != nil || !held.files[i].same(st) {
-			return nil, false, nil //nolint:nilerr // the whole read reports it
+		if unchanged, err := held.files[i].unchanged(h); !unchanged || err != nil {
+			return nil, false, err
 		}
 	}
-	if !allHoldable(ctx, convs[last+1:]) {
-		return nil, false, nil
+	if ok, err := allHoldable(ctx, convs[last+1:]); !ok || err != nil {
+		return nil, false, err
 	}
 	// Clipped: the first append copies, so held keeps its entries.
 	next := &heldFeed{convs: convs, files: slices.Clone(held.files), raw: slices.Clip(held.raw), last: held.last, fill: held.fill}
@@ -348,8 +416,11 @@ func (c *FeedCache) readOn(ctx context.Context, held *heldFeed, convs []sessionf
 // not one the cache holds: no conversation, one its harness reads itself, a
 // compressed rollout, or a transcript that is not there or cannot be opened.
 func (c *FeedCache) readWhole(ctx context.Context, convs []sessionfeed.Conversation) (_ *heldFeed, ok bool, _ error) {
-	if len(convs) == 0 || !allHoldable(ctx, convs) {
+	if len(convs) == 0 {
 		return nil, false, nil
+	}
+	if ok, err := allHoldable(ctx, convs); !ok || err != nil {
+		return nil, false, err
 	}
 	next := &heldFeed{convs: convs, fill: sessionfeed.LateFiller()}
 	for _, conv := range convs {
@@ -362,22 +433,31 @@ func (c *FeedCache) readWhole(ctx context.Context, convs []sessionfeed.Conversat
 
 // allHoldable reports whether the cache can hold every one of convs. It is
 // asked before any of them is parsed: a feed that is not held is then parsed
-// once, by BuildContext. False too once ctx ends.
-func allHoldable(ctx context.Context, convs []sessionfeed.Conversation) bool {
+// once, by BuildContext. False too once ctx ends. An errProbe says one of them
+// could not be looked at.
+func allHoldable(ctx context.Context, convs []sessionfeed.Conversation) (bool, error) {
 	for _, conv := range convs {
 		if ctx.Err() != nil || conv.Pulled() {
-			return false
+			return false, nil //nolint:nilerr // the callers look at ctx themselves
 		}
 		if _, ok := parserOf(conv); !ok {
-			return false
+			return false, nil
 		}
-		f, _, ok := openFeedFile(conv)
-		if !ok {
-			return false
+		f, _, err := openFeedFile(conv)
+		if err != nil {
+			return false, probeOnly(err)
 		}
 		_ = f.Close()
 	}
-	return true
+	return true, nil
+}
+
+// probeOnly is err when it is an errProbe, else nil.
+func probeOnly(err error) error {
+	if errors.Is(err, errProbe) {
+		return err
+	}
+	return nil
 }
 
 // add appends conversation conv, read from its start, to next.
@@ -386,9 +466,9 @@ func (c *FeedCache) add(ctx context.Context, next *heldFeed, conv sessionfeed.Co
 	if !ok {
 		return false, nil
 	}
-	f, info, ok := openFeedFile(conv)
-	if !ok {
-		return false, nil
+	f, info, err := openFeedFile(conv)
+	if err != nil {
+		return false, probeOnly(err)
 	}
 	defer func() { _ = f.Close() }()
 	res, err := parse(c.counted(section(ctx, f, 0, info.Size())), 0, conv.AgentSessionID)
@@ -412,9 +492,9 @@ func (c *FeedCache) add(ctx context.Context, next *heldFeed, conv sessionfeed.Co
 // got since it was read.
 func (c *FeedCache) extend(ctx context.Context, next *heldFeed, i int) (ok bool, _ error) {
 	conv, was := next.convs[i], next.files[i]
-	f, info, ok := openFeedFile(conv)
-	if !ok {
-		return false, nil
+	f, info, err := openFeedFile(conv)
+	if err != nil {
+		return false, probeOnly(err)
 	}
 	defer func() { _ = f.Close() }()
 	if was.same(info) {
@@ -464,6 +544,36 @@ func (f heldFile) same(info os.FileInfo) bool {
 	return os.SameFile(f.info, info) && f.info.Mode() == info.Mode() && f.info.Size() == info.Size() && f.info.ModTime().Equal(info.ModTime())
 }
 
+// unchanged reports that conv's transcript is as it was read. One whose mode
+// alone differs and that cannot be opened is an errProbe.
+func (f heldFile) unchanged(conv sessionfeed.Conversation) (bool, error) {
+	st, err := os.Lstat(conv.Path)
+	if err != nil {
+		return false, probeOnly(probeError(err))
+	}
+	if f.same(st) {
+		return true, nil
+	}
+	if !os.SameFile(f.info, st) || f.info.Size() != st.Size() || !f.info.ModTime().Equal(st.ModTime()) {
+		return false, nil
+	}
+	file, _, err := openFeedFile(conv)
+	if err != nil {
+		return false, probeOnly(err)
+	}
+	_ = file.Close()
+	return false, nil
+}
+
+// probeError is err from looking at a transcript: errUnholdable when the file
+// does not exist, else an errProbe.
+func probeError(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return errUnholdable
+	}
+	return fmt.Errorf("%w: %w", errProbe, err)
+}
+
 // parserOf is how conv's transcript is parsed; not ok for a harness with no
 // dialect, whose error BuildContext gives.
 func parserOf(conv sessionfeed.Conversation) (func(io.Reader, int64, string) (*sessionfeed.Result, error), bool) {
@@ -482,33 +592,41 @@ func parserOf(conv sessionfeed.Conversation) (func(io.Reader, int64, string) (*s
 }
 
 // openFeedFile opens conv's transcript, with its state taken before any byte
-// is read. Not ok when it is no plain regular file that opens.
-func openFeedFile(conv sessionfeed.Conversation) (*os.File, os.FileInfo, bool) {
+// is read. The error is errUnholdable when it is no plain regular file, or an
+// errProbe when that could not be told.
+func openFeedFile(conv sessionfeed.Conversation) (*os.File, os.FileInfo, error) {
 	// Before the open: opening a named pipe would wait for its writer.
 	st, err := os.Lstat(conv.Path)
-	if err != nil || !st.Mode().IsRegular() {
-		return nil, nil, false
+	if err != nil {
+		return nil, nil, probeError(err)
+	}
+	if !st.Mode().IsRegular() {
+		return nil, nil, errUnholdable
 	}
 	f, err := os.Open(conv.Path)
 	if err != nil {
-		return nil, nil, false
+		return nil, nil, probeError(err)
 	}
 	if conv.Rollout() {
 		rc, compressed, err := rollout.OpenFile(f) // closes f on an error
 		if err != nil {
-			return nil, nil, false
+			return nil, nil, probeError(err)
 		}
 		if compressed {
 			_ = rc.Close()
-			return nil, nil, false
+			return nil, nil, errUnholdable
 		}
 	}
 	info, err := f.Stat()
-	if err != nil || !os.SameFile(st, info) {
+	if err != nil {
 		_ = f.Close()
-		return nil, nil, false
+		return nil, nil, probeError(err)
 	}
-	return f, info, true
+	if !os.SameFile(st, info) {
+		_ = f.Close()
+		return nil, nil, errUnholdable
+	}
+	return f, info, nil
 }
 
 // section reads f's bytes [from, to) and stops when ctx ends.

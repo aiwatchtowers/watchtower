@@ -887,10 +887,11 @@ func (r *cacheRig) keepWarm(ctx context.Context) int {
 	return r.cache.KeepWarm(ctx, r.d, r.env, func() bool { return false })
 }
 
-// once is a KeepWarm that stops after its first session.
+// once is a KeepWarm that stops after its first session: stop is asked twice
+// for each, before the wait for its lock and after.
 func (r *cacheRig) once() int {
 	asked := 0
-	return r.cache.KeepWarm(context.Background(), r.d, r.env, func() bool { asked++; return asked > 1 })
+	return r.cache.KeepWarm(context.Background(), r.d, r.env, func() bool { asked++; return asked > 2 })
 }
 
 // park blocks the next read at the first piece it gives a parser, until the
@@ -1207,7 +1208,11 @@ func TestFeedCacheKeepWarmFailureKeepsTheEntry(t *testing.T) {
 	kept := func(ctx context.Context, msg string) {
 		t.Helper()
 		assert.Zero(t, r.keepWarm(ctx), msg)
-		assert.Same(t, held, r.cache.get(r.id), msg)
+		now := r.cache.get(r.id)
+		require.NotNil(t, now, msg)
+		assert.Equal(t, held.files, now.files, msg)
+		assert.Equal(t, held.raw, now.raw, msg)
+		assert.Equal(t, held.opened, now.opened, msg)
 	}
 
 	ended, cancel := context.WithCancel(context.Background())
@@ -1280,6 +1285,140 @@ func TestAllHoldableStopsWhenTheContextEnds(t *testing.T) {
 	r.read()
 	convs := r.cache.get(r.id).convs
 	require.Len(t, convs, 2)
-	assert.True(t, allHoldable(context.Background(), convs))
-	assert.False(t, allHoldable(&endsAfter{Context: context.Background(), free: 1}, convs), "between two probes")
+	ok, err := allHoldable(context.Background(), convs)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = allHoldable(&endsAfter{Context: context.Background(), free: 1}, convs)
+	require.NoError(t, err)
+	assert.False(t, ok, "between two probes")
+}
+
+// A transcript that cannot be looked at says nothing of the feed: the entry
+// stays for the next round.
+func TestFeedCacheKeepWarmKeepsAFeedItCannotProbe(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	for name, conv := range map[string]string{"the last conversation": "conv-b", "an earlier one": "conv-a"} {
+		t.Run(name, func(t *testing.T) {
+			r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+			r.write("conv-a", r.userRecord("u1", "one"))
+			r.use("conv-b")
+			r.write("conv-b", r.userRecord("v1", "two"))
+			r.read()
+			more := r.userRecord("v2", "three")
+			r.write("conv-b", more)
+			require.NoError(t, os.Chmod(r.path(conv), 0))
+			t.Cleanup(func() { _ = os.Chmod(r.path(conv), 0o600) })
+
+			assert.Zero(t, r.keepWarm(context.Background()))
+			assert.Equal(t, 1, r.cache.Len())
+			_, err := r.cache.Read(context.Background(), r.d, r.id, r.env)
+			require.ErrorIs(t, err, os.ErrPermission, "a Read still reads it whole")
+
+			require.NoError(t, os.Chmod(r.path(conv), 0o600))
+			_, n := r.read()
+			assert.Equal(t, len(more), n)
+		})
+	}
+}
+
+func TestFeedCacheKeepWarmAsksToStopAfterTheWait(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+	r.write("conv-a", r.userRecord("u1", "one"))
+	r.read()
+	r.write("conv-a", r.userRecord("u2", "two"))
+	synctest.Test(t, func(t *testing.T) {
+		r.t = t
+		release := r.park()
+		first := r.start(context.Background())
+		synctest.Wait()
+		var stop atomic.Bool
+		warm := make(chan int, 1)
+		go func() { warm <- r.cache.KeepWarm(context.Background(), r.d, r.env, stop.Load) }()
+		synctest.Wait()
+		stop.Store(true)
+		release()
+		require.NoError(t, (<-first).err)
+		assert.Zero(t, <-warm)
+	})
+}
+
+// Sessions opened at one instant go by their ids, never the one being stored.
+func TestFeedCacheEvictionOfATie(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+	r.cache.now = func() time.Time { return time.Unix(1, 0) }
+	ids := r.sessions(9)
+	for range 10 {
+		r.cache.DropAll()
+		for _, id := range ids {
+			r.readID(id)
+		}
+		require.Equal(t, []bool{false, true, true, true, true, true, true, true, true}, r.held(ids))
+	}
+	// The lowest id is stored last: another one goes for it.
+	r.cache.DropAll()
+	for _, id := range append(ids[1:], ids[0]) {
+		r.readID(id)
+	}
+	assert.Equal(t, []bool{true, false, true, true, true, true, true, true, true}, r.held(ids))
+}
+
+// A session whose keep-warm read fails goes to the back of the round.
+func TestFeedCacheKeepWarmFailureDoesNotStarveTheRest(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+	r.tick()
+	ids := r.sessions(2)
+	r.readID(ids[0])
+	r.readID(ids[1])
+	_, err := r.d.Exec(`UPDATE terminal_sessions SET kind = 'shell' WHERE id = ?`, ids[0])
+	require.NoError(t, err)
+	more := r.userRecord("late1", "go on")
+	r.write("conv-1", more)
+
+	before := r.parsed
+	assert.Zero(t, r.once())
+	assert.Equal(t, 1, r.once())
+	assert.Equal(t, len(more), r.parsed-before)
+	assert.Equal(t, []bool{true, true}, r.held(ids))
+}
+
+func TestFeedCacheKeepWarmAppliesTheBound(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+	r.tick()
+	ids := r.sessions(3)
+	total := 0
+	for _, id := range ids {
+		r.readID(id)
+		total += r.cache.get(id).size
+	}
+	r.cache.maxBytes = total + 100
+	r.write("conv-1", r.userRecord("late", strings.Repeat("x", 100)))
+
+	assert.Equal(t, 3, r.keepWarm(context.Background()))
+	require.Equal(t, []bool{false, true, true}, r.held(ids))
+	assert.LessOrEqual(t, r.cache.get(ids[1]).size+r.cache.get(ids[2]).size, r.cache.maxBytes)
+}
+
+// What was read least recently is warmed first, whatever its id.
+func TestFeedCacheKeepWarmGoesByTheReads(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+	r.tick()
+	ids := r.sessions(2)
+	r.readID(ids[1])
+	r.readID(ids[0])
+	r.write("conv-0", r.userRecord("late0", "go on"))
+	one := r.userRecord("late1", "a longer line")
+	r.write("conv-1", one)
+
+	before := r.parsed
+	assert.Equal(t, 1, r.once())
+	assert.Equal(t, len(one), r.parsed-before)
+}
+
+func TestFeedCacheKeepWarmWithNoStop(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+	r.write("conv-a", r.userRecord("u1", "one"))
+	r.read()
+	assert.Equal(t, 1, r.cache.KeepWarm(context.Background(), r.d, r.env, nil))
 }
