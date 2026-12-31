@@ -108,7 +108,7 @@ func run(args []string, out, errOut io.Writer) (code int) {
 // accept checks everything that can be checked without opening a database,
 // the sandbox before any path is looked at.
 func accept(args []string) (*rehearsal, string, error) {
-	if err := askSandbox(); err != nil {
+	if err := denied("", ""); err != nil {
 		return nil, "", err
 	}
 	if len(args) < 2 {
@@ -126,6 +126,9 @@ func accept(args []string) (*rehearsal, string, error) {
 	}
 	live, err := askLive()
 	if err != nil {
+		return nil, "", err
+	}
+	if err := rightSandbox(args[0], live); err != nil {
 		return nil, "", err
 	}
 	folder, err := checkFolder(args[0], live)

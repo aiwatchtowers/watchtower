@@ -25,12 +25,9 @@ func databaseIn(folder string) string { return filepath.Join(folder, databaseFil
 // under the account's home directory of the user database. $HOME says
 // nothing here: a rehearsal points it into its own folder.
 func liveRoot() (string, error) {
-	account, err := user.LookupId(strconv.Itoa(os.Getuid()))
+	accountHome, err := homeOfAccount()
 	if err != nil {
-		return "", at("looking up the account", err)
-	}
-	if !filepath.IsAbs(account.HomeDir) {
-		return "", said("the account has no home directory")
+		return "", err
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -44,7 +41,58 @@ func liveRoot() (string, error) {
 	if err != nil || !filepath.IsLocal(name) {
 		return "", said("the live data folder has no name under the home directory")
 	}
-	return filepath.Join(account.HomeDir, name), nil
+	return filepath.Join(accountHome, name), nil
+}
+
+func homeOfAccount() (string, error) {
+	account, err := user.LookupId(strconv.Itoa(os.Getuid()))
+	if err != nil {
+		return "", at("looking up the account", err)
+	}
+	if !filepath.IsAbs(account.HomeDir) {
+		return "", said("the account has no home directory")
+	}
+	return account.HomeDir, nil
+}
+
+// denied refuses unless the kernel denies operation on path to this process;
+// without an operation, unless the process is sandboxed.
+func denied(operation, path string) error {
+	what := operation
+	if operation == "" {
+		what = "running outside a sandbox"
+	}
+	switch askSandbox(operation, path) {
+	case 1:
+		return nil
+	case 0:
+		return said("not denied to this process: " + what + "; start the tool with run.sh")
+	}
+	return said("the system does not say whether it denies " + what)
+}
+
+// rightSandbox refuses any sandbox but one as tight as rehearse.sb: another
+// one may allow everything that matters. It only asks, and opens nothing.
+func rightSandbox(folder, live string) error {
+	home, err := homeOfAccount()
+	if err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(folder)
+	if err != nil {
+		return at("resolving the folder", err)
+	}
+	for _, ask := range [][2]string{
+		{"file-read-data", live},
+		{"file-read-data", filepath.Join(home, ".config", "watchtower")},
+		{"file-write-create", filepath.Join(filepath.Dir(abs), "beside-the-copy")},
+		{"network-outbound", ""},
+	} {
+		if err := denied(ask[0], ask[1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkFolder resolves arg and refuses it unless it is a folder apart from

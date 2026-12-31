@@ -151,11 +151,11 @@ func TestLiveRoot_IsNotFromHOME(t *testing.T) {
 
 // answer puts the test's answers in place of the kernel's and of the account's
 // live data folder.
-func answer(t *testing.T, sandbox error, live string) {
+func answer(t *testing.T, sandbox func(operation, path string) int, live string) {
 	t.Helper()
 	oldSandbox, oldLive := askSandbox, askLive
 	t.Cleanup(func() { askSandbox, askLive = oldSandbox, oldLive })
-	askSandbox = func() error { return sandbox }
+	askSandbox = sandbox
 	askLive = func() (string, error) { return live, nil }
 }
 
@@ -181,18 +181,47 @@ func refusedRun(t *testing.T, folder string, args ...string) string {
 
 // No sandbox, no run, and no path is looked at before it is asked.
 func TestRun_RefusesWithoutASandbox(t *testing.T) {
-	answer(t, said("no sandbox here"), t.TempDir())
-	askLive = func() (string, error) { t.Error("a path was looked at"); return "", nil }
 	folder := copyFolder(t, filepath.Join(t.TempDir(), "copy"))
-	assert.Contains(t, refusedRun(t, folder, folder, "probe"), "no sandbox here")
-	assert.Contains(t, refusedRun(t, folder), "no sandbox here")
+	for _, says := range []int{0, -1} {
+		answer(t, func(string, string) int { return says }, t.TempDir())
+		askLive = func() (string, error) { t.Error("a path was looked at"); return "", nil }
+		assert.Contains(t, refusedRun(t, folder, folder, "probe"), "outside a sandbox")
+		assert.Contains(t, refusedRun(t, folder), "outside a sandbox")
+	}
+}
+
+func everythingDenied(string, string) int { return 1 }
+
+// A sandbox that allows one of the things, or gives no answer to it, is not
+// the tool's.
+func TestRun_RefusesAnotherSandbox(t *testing.T) {
+	live := t.TempDir()
+	folder := copyFolder(t, filepath.Join(t.TempDir(), "copy"))
+	home, err := homeOfAccount()
+	require.NoError(t, err)
+	for _, loose := range [][2]string{
+		{"file-read-data", live},
+		{"file-read-data", filepath.Join(home, ".config", "watchtower")},
+		{"file-write-create", filepath.Join(filepath.Dir(folder), "beside-the-copy")},
+		{"network-outbound", ""},
+	} {
+		for _, says := range []int{0, -1} {
+			answer(t, func(operation, path string) int {
+				if [2]string{operation, path} == loose {
+					return says
+				}
+				return 1
+			}, live)
+			assert.Contains(t, refusedRun(t, folder, folder, "probe"), loose[0])
+		}
+	}
 }
 
 // Refusal 4, and what else is wrong with a call. Nothing is opened: the folder
 // has the same files after it.
 func TestRun_Refuses(t *testing.T) {
 	live := t.TempDir()
-	answer(t, nil, live)
+	answer(t, everythingDenied, live)
 	folder := copyFolder(t, filepath.Join(t.TempDir(), "copy"))
 	call := func(args ...string) string {
 		t.Helper()

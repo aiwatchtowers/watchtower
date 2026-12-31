@@ -34,7 +34,7 @@ const helperEnv = "REHEARSE_TEST_HELPER"
 func TestMain(m *testing.M) {
 	switch os.Getenv(helperEnv) {
 	case "tool":
-		askSandbox = func() error { return nil }
+		askSandbox = everythingDenied
 		main()
 	case "tool-in-sandbox":
 		main()
@@ -270,7 +270,7 @@ func TestRehearsal_DetectWithoutAnOwner(t *testing.T) {
 
 // The real tool, started without the sandbox.
 func TestRehearsal_RefusesOutsideTheSandbox(t *testing.T) {
-	if kernelSandbox() == nil {
+	if kernelSandbox("", "") == 1 {
 		t.Skip("the tests run in a sandbox themselves")
 	}
 	c := &tool{t: t, folder: copyFolder(t, resolvedTemp(t)), helper: "tool-in-sandbox"}
@@ -302,10 +302,24 @@ func TestRehearsal_DetectBack(t *testing.T) {
 	assert.Contains(t, out, "gmail: 1 stored rows in the window, 0 new items\n")
 	assert.Equal(t, []string{"workspace"}, changedTables(c.do("count", "--diff", "before")))
 
-	c.exec(`DELETE FROM gmail_messages`)
 	out, code = c.call("detect", "--back")
 	assert.Equal(t, exitFailed, code)
-	assert.Contains(t, out, "the pass proves nothing")
+	assert.Contains(t, out, "was already run on this copy")
+
+	// As two fresh clones: one with nothing to look at, one where an item comes.
+	for change, why := range map[string]string{
+		`DELETE FROM gmail_messages`: "the pass proves nothing",
+		`INSERT INTO gmail_messages (account_id, id, thread_id, from_email, to_json, subject)
+			VALUES (1, 'm2', 't2', 'bob@example.com', '["planted-value@example.com"]', '` + planted + `')`: "1 new items came of something else than a reaction",
+	} {
+		require.NoError(t, os.Remove(filepath.Join(c.folder, backMark)))
+		c.exec(change)
+		out, code = c.call("detect", "--back")
+		assert.Equal(t, exitFailed, code)
+		assert.Contains(t, out, why)
+		c.exec(`DELETE FROM inbox_items`)
+		c.exec(`DELETE FROM gmail_messages`)
+	}
 	c.requireNothingPlanted()
 }
 
@@ -385,16 +399,32 @@ func TestDaemonLog_HoldsNoData(t *testing.T) {
 	assert.NotContains(t, out.String(), planted)
 }
 
-// underProfile is the start of a command under rehearse.sb.
-func underProfile(t *testing.T, folder, live, conf string) []string {
+// underLooseProfile is the start of a command in a sandbox that allows all.
+func underLooseProfile(t *testing.T) []string {
 	t.Helper()
-	const bin = "/usr/bin/sandbox-exec"
 	if runtime.GOOS != "darwin" {
 		t.Skip("sandbox-exec is macOS only")
 	}
-	if err := exec.Command(bin, "-p", "(version 1)(allow default)", "/usr/bin/true").Run(); err != nil {
+	start := []string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"}
+	if err := exec.Command(start[0], append(start[1:], "/usr/bin/true")...).Run(); err != nil {
 		t.Skip("sandbox-exec does not run here (a sandbox around the tests?)")
 	}
+	return start
+}
+
+// A sandbox that allows everything is none.
+func TestSandbox_AnotherIsRefused(t *testing.T) {
+	start := underLooseProfile(t)
+	c := &tool{t: t, folder: copyFolder(t, resolvedTemp(t)), helper: "tool-in-sandbox", before: start}
+	out, code := c.call("probe")
+	assert.Equal(t, exitRefused, code, out)
+	assert.Contains(t, out, "not denied to this process: file-read-data")
+}
+
+// underProfile is the start of a command under rehearse.sb.
+func underProfile(t *testing.T, folder, live, conf string) []string {
+	t.Helper()
+	bin := underLooseProfile(t)[0]
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	exe, err = filepath.EvalSymlinks(exe)

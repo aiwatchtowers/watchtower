@@ -2,6 +2,7 @@
 
 package main
 
-func kernelSandbox() error { return said("the tool runs on macOS only, in its sandbox") }
+// No answer: the tool runs on macOS only, in its sandbox.
+func kernelSandbox(string, string) int { return -1 }
 
 func backgroundBand() string { return "unknown" }

@@ -2,27 +2,40 @@ package main
 
 /*
 #include <stddef.h>
+#include <stdlib.h>
 #include <unistd.h>
 
-// In libSystem and in no public header. Without an operation it answers
-// whether the process is sandboxed at all: 1, 0, or -1 for no answer.
+// In libSystem and in no public header. 1: denied, 0: allowed, -1: no answer.
+// Without an operation: whether the process is sandboxed at all.
 extern int sandbox_check(pid_t pid, const char *operation, int type, ...);
 
-static int wt_rehearse_sandboxed(void) { return sandbox_check(getpid(), NULL, 0); }
+static int wt_rehearse_check(const char *operation, const char *path) {
+	if (path == NULL) {
+		return sandbox_check(getpid(), operation, 0); // SANDBOX_FILTER_NONE
+	}
+	return sandbox_check(getpid(), operation, 1, path); // SANDBOX_FILTER_PATH
+}
 */
 import "C"
 
-import "golang.org/x/sys/unix"
+import (
+	"unsafe"
 
-// kernelSandbox refuses a process the kernel does not call sandboxed.
-func kernelSandbox() error {
-	switch C.wt_rehearse_sandboxed() {
-	case 1:
-		return nil
-	case 0:
-		return said("this process is not sandboxed: start the tool with run.sh")
+	"golang.org/x/sys/unix"
+)
+
+// kernelSandbox is sandbox_check for this process. It touches no file.
+func kernelSandbox(operation, path string) int {
+	var op, p *C.char
+	if operation != "" {
+		op = C.CString(operation)
+		defer C.free(unsafe.Pointer(op))
 	}
-	return said("the system does not say whether this process is sandboxed")
+	if path != "" {
+		p = C.CString(path)
+		defer C.free(unsafe.Pointer(p))
+	}
+	return int(C.wt_rehearse_check(op, p))
 }
 
 // backgroundBand says whether the process is in the background band, where

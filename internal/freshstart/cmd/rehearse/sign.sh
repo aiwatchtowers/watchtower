@@ -3,10 +3,10 @@
 #
 #   sign.sh <reviewed commit> <provisioning profile> [signing identity]
 #
-# It signs only what was built from that commit, and checks that first: the
-# commit stamped in the binary, and every other file of the bundle against the
-# commit itself. The stamp is written by the build: it shows a wrong or a
-# changed checkout, not a builder who means harm.
+# It takes a private copy of ~/watchtower-rehearsal/built, checks that it is
+# exactly what was built from that commit, signs the copy, and only then puts
+# it in ~/watchtower-rehearsal/tool in place of an older one. README.md has the
+# line that compares this script with the commit before it runs.
 set -euo pipefail
 
 die() {
@@ -24,23 +24,36 @@ identity=${3:-Developer ID Application}
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || die "the script's folder cannot be read"
 src=internal/freshstart/cmd/rehearse
-app="$HOME/watchtower-rehearsal/tool/Watchtower Rehearse.app"
-bin="$app/Contents/MacOS/watchtower-rehearse"
-[ -f "$bin" ] || die "the tool is not built"
-work=$(mktemp -d) || die "no temporary folder"
+name="Watchtower Rehearse.app"
+root="$HOME/watchtower-rehearsal"
+[ -d "$root/built/$name" ] || die "the tool is not built"
+
+# mktemp makes it 0700; beside its last place, so the move at the end is one.
+work=$(mktemp -d "$root/.signing.XXXXXX") || die "no private folder"
 trap 'rm -rf "$work"' EXIT
+app="$work/$name"
+cp -RP "$root/built/$name" "$app"
+
+# Exactly these files, and nothing that is neither a file nor a folder.
+expected="./Contents/Info.plist
+./Contents/MacOS/watchtower-rehearse
+./Contents/Resources/rehearse.sb
+./Contents/Resources/run.sh"
+files=$(cd "$app" && find . -type f | LC_ALL=C sort) || die "the bundle cannot be listed"
+others=$(cd "$app" && find . ! -type f ! -type d) || die "the bundle cannot be listed"
+[ "$files" = "$expected" ] || die "the bundle does not hold exactly the expected files"
+{ [ -z "$others" ] && [ ! -L "$app" ]; } || die "the bundle has a link in it"
 
 # same <path in the commit> <file>
 same() {
 	git -C "$here" show "$commit:$1" >"$work/reviewed" 2>/dev/null || die "the commit has no $1"
 	cmp -s "$work/reviewed" "$2" || die "$1 is not as in the commit"
 }
-same "$src/sign.sh" "$here/sign.sh"
 same "$src/Info.plist" "$app/Contents/Info.plist"
 same "$src/run.sh" "$app/Contents/Resources/run.sh"
 same "$src/rehearse.sb" "$app/Contents/Resources/rehearse.sb"
 
-go version -m "$bin" >"$work/build" || die "the binary does not say how it was built"
+go version -m "$app/Contents/MacOS/watchtower-rehearse" >"$work/build" || die "the binary does not say how it was built"
 stamped() { grep -qxF -- "$1" "$work/build"; }
 stamped $'\tpath\twatchtower/internal/freshstart/cmd/rehearse' || die "the binary is another program"
 stamped $'\tbuild\tvcs.revision='"$commit" || die "the binary was built from another commit, or does not say from which"
@@ -54,7 +67,8 @@ buddy=/usr/libexec/PlistBuddy
 security cms -D -i "$profile" >"$work/profile.plist" || die "the provisioning profile cannot be read"
 app_id=$("$buddy" -c 'Print :Entitlements:com.apple.application-identifier' "$work/profile.plist") || die "the profile has no application id"
 team_id=$("$buddy" -c 'Print :Entitlements:com.apple.developer.team-identifier' "$work/profile.plist") || die "the profile has no team id"
-{ [ -n "$app_id" ] && [ -n "$team_id" ]; } || die "the profile has an empty id"
+[[ $team_id =~ ^[A-Z0-9]+$ ]] || die "the profile has no usable team id"
+[ "$app_id" = "$team_id.com.watchtower.desktop" ] || die "the profile is not the app's (<TEAM>.com.watchtower.desktop)"
 git -C "$here" show "$commit:scripts/WatchtowerCLI.entitlements" >"$work/entitlements" || die "the commit has no entitlements"
 "$buddy" -c "Add :com.apple.application-identifier string $app_id" "$work/entitlements"
 "$buddy" -c "Add :com.apple.developer.team-identifier string $team_id" "$work/entitlements"
@@ -65,5 +79,11 @@ git -C "$here" show "$commit:scripts/WatchtowerCLI.entitlements" >"$work/entitle
 cp "$profile" "$app/Contents/embedded.provisionprofile"
 codesign --force --options runtime --timestamp=none --identifier watchtower-rehearse \
 	--entitlements "$work/entitlements" --sign "$identity" "$app"
-codesign --verify --strict "$app"
+# The requirement README.md's run line asks for.
+codesign --verify --strict -R "=identifier \"watchtower-rehearse\" and anchor apple generic and certificate leaf[subject.OU] = \"$team_id\"" "$app"
+
+mkdir -p "$root/tool"
+if [ -e "$root/tool/$name" ]; then mv "$root/tool/$name" "$work/old"; fi
+mv "$app" "$root/tool/$name"
 echo "SIGNED: $commit"
+echo "The team for the run line: $team_id"

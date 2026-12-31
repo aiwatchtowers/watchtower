@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -23,6 +27,8 @@ var passSources = []string{"slack", "jira", "linear", "calendar", "gmail", "imap
 const (
 	defaultBackDays = 7
 	maxBackDays     = 365
+	// backMark in the folder says that detect --back was run on the copy.
+	backMark = "detect-back.done"
 )
 
 // noModel is the generator of a pass that must ask no model.
@@ -111,6 +117,8 @@ func (r *rehearsal) detect(ctx context.Context) error {
 			return said(fmt.Sprintf("the pass says %d new items, and %d are stored", created, added))
 		case back > 0 && total == 0:
 			return said("no source has a stored row in the window: the pass proves nothing")
+		case back > 0 && added > fromReactions: // all of it was stored before the clearing
+			return said(fmt.Sprintf("%d new items came of something else than a reaction", added-fromReactions))
 		}
 		return nil
 	})
@@ -170,6 +178,17 @@ func (r *rehearsal) openWindow(ctx context.Context, d *db.DB, days int) (time.Ti
 		}
 		if state.state != "done" {
 			return none, said("--back is for a copy whose Inbox is cleared: run clear first")
+		}
+		// A pass leaves its items, which hide what a second one would find.
+		mark, err := os.OpenFile(filepath.Join(r.folder, backMark), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			return none, said("detect --back was already run on this copy: clone a cleared copy again")
+		}
+		if err == nil {
+			err = mark.Close()
+		}
+		if err != nil {
+			return none, at("marking the copy", err)
 		}
 		since = since.AddDate(0, 0, -days)
 		if err := d.SetInboxLastProcessedTS(float64(since.Unix())); err != nil {
