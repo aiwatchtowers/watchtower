@@ -3,11 +3,13 @@ package freshstart
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -593,17 +595,21 @@ func testTooLongIsUndone(t *testing.T) {
 }
 
 // TestFreshStart_TimeOf200k logs how long a large database with texts of an
-// ordinary length takes, on a Mac
-// alone and on one linked to an always-on host. The limit is lifted, so a
-// slow machine is a number in the log and not a failure.
+// ordinary length takes, on a Mac alone, on one linked to an always-on host,
+// and on a linked one whose sync writes the whole time: the wait for the lock
+// and the time under it. The limit is lifted, so a slow machine is a number
+// in the log and not a failure.
 func TestFreshStart_TimeOf200k(t *testing.T) {
 	if testing.Short() {
 		t.Skip("stores 220,000 rows")
 	}
 	setHoldLimit(t, 10*time.Minute)
-	for _, linked := range []bool{false, true} {
-		t.Run(fmt.Sprintf("linked=%v", linked), func(t *testing.T) {
-			d, _ := oldInboxFile(t)
+	for _, c := range []struct {
+		name            string
+		linked, syncing bool
+	}{{"alone", false, false}, {"linked", true, false}, {"linked, syncing", true, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			d, path := oldInboxFile(t)
 			mustExec(t, d, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 80000)
 				INSERT INTO gmail_messages (account_id, id, subject, snippet, body_text)
 				SELECT 1, printf('%016x', (i * 2654435761) % 4294967296), 'A subject', printf('%.*c', 200, 's'), printf('%.*c', 1500, 'b') FROM n`)
@@ -616,12 +622,75 @@ func TestFreshStart_TimeOf200k(t *testing.T) {
 			mustExec(t, d, `WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM n WHERE i < 20099)
 				INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, context, raw_text)
 				SELECT i, '1:C1', 'ts' || i, '1:U1', 'mention', printf('%.*c', 200, 's'), printf('%.*c', 1500, 'c'), printf('%.*c', 800, 'r') FROM n`)
-			if linked {
+			if c.linked {
 				journalled(t, d)
 			}
+			stopSync := func() int { return 0 }
+			if c.syncing {
+				stopSync = syncPages(t, path)
+			}
+			var locked time.Time
+			o := at(clearedAt)
+			o.Fence = func() error { locked = time.Now(); return nil }
 			start := time.Now()
-			requireDone(t, d, at(clearedAt))
-			t.Logf("%d remembered rows and 20,002 items in %s", scanOne[int](t, d, `SELECT count(*) FROM inbox_fresh_seen`), time.Since(start).Round(time.Millisecond))
+			requireDone(t, d, o)
+			end := time.Now()
+			pages := stopSync()
+			t.Logf("%d remembered rows and 20,002 items: waited %s, held the lock %s; the sync wrote %d pages",
+				scanOne[int](t, d, `SELECT count(*) FROM inbox_fresh_seen`),
+				locked.Sub(start).Round(time.Millisecond), end.Sub(locked).Round(time.Millisecond), pages)
 		})
+	}
+}
+
+// syncPages writes as a sync does, over a connection of its own and with no
+// pause: a page of 200 Slack messages in one transaction, then 50 mails one
+// by one. It returns once the first page is stored; the function it returns
+// ends the writing and says how many pages were stored.
+func syncPages(t *testing.T, path string) func() int {
+	t.Helper()
+	d, err := db.Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	page := func(n int) error {
+		msgs := make([]db.Message, 200)
+		for i := range msgs {
+			msgs[i] = db.Message{ChannelID: "1:C1", TS: fmt.Sprintf("%d.%06d", 1800000000+n, i), UserID: "1:U1", Text: strings.Repeat("m", 300)}
+		}
+		if err := d.WithTx(func(tx *sql.Tx) error { _, err := d.UpsertMessageBatch(tx, msgs); return err }); err != nil {
+			return err
+		}
+		for i := range 50 {
+			m := db.GmailMessage{ID: fmt.Sprintf("page-%d-%d", n, i), Subject: "A subject", BodyText: strings.Repeat("b", 1500)}
+			if err := d.UpsertGmailMessage(1, m); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	require.NoError(t, page(0))
+	stop, ended := make(chan struct{}), make(chan struct{})
+	pages := 1
+	var failed error
+	go func() {
+		defer close(ended)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if failed = page(pages); failed != nil {
+				return
+			}
+			pages++
+		}
+	}()
+	end := sync.OnceValue(func() int { close(stop); <-ended; return pages })
+	t.Cleanup(func() { end() })
+	return func() int {
+		n := end()
+		require.NoError(t, failed, "the sync only waits")
+		return n
 	}
 }
