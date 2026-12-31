@@ -1,6 +1,6 @@
 # Watchman is shown once: sub-sessions open as themselves
 
-**Board:** #1509. **Size:** a small project (Go, Mac, iPhone, guide). **Contracts:** additive notes to WATCHMAN-01, WATCHMAN-04 and WATCHMAN-10; nothing relaxed.
+**Board:** #1509. **Size:** a small project (Go, Mac, iPhone, guide). **Contracts:** additive notes to WATCHMAN-01, WATCHMAN-04, WATCHMAN-10 and PROJ-11; nothing relaxed.
 
 ## Why
 
@@ -29,9 +29,9 @@ The owner hands one session to Watchman. Its sub-sessions are covered with it (`
 | D3 | The Mac and the iPhone follow one rule | conversation (same) |
 | D4 | The owner's line goes straight to the agent; Watchman keeps the session and puts that line above its own judgement | conversation (same) |
 | D5 | One goal, one Watchman view. The rule covers sub-sessions, sessions Watchman started for tasks of the goal, and sub-sessions whose parent is gone | the review ask of this spec (round 1 proposed sub-sessions only). If refused: only sub-sessions with a live parent change |
-| D6 | When Watchman cannot read the owner's lines, it retries, then leaves the question to the owner. At night such a question waits until morning | the review ask of this spec. If refused: it decides without the lines, as today, and says so in the journal |
+| D6 | When Watchman cannot read the owner's lines, it retries, then leaves the question to the owner. At night such a question waits until morning. A command the agent wants to run is refused instead, as after any failed check today | the review ask of this spec. If refused: it decides without the lines, as today, and says so in the journal |
 | D7 | When the session with the Watchman view ends, the next one of the goal takes the view. While it holds it, its own work is behind it, as in any handed session today | the review ask of this spec. If refused: the view goes to the target's panel on the board, a larger change with its own mockup |
-| D8 | When the owner writes while Watchman is deciding, Watchman waits until the owner has been quiet for 60 s and decides again. The question does not go to the owner for this | the review ask of this spec. If refused: the decision made before the line stands |
+| D8 | When the owner writes while Watchman is deciding, Watchman waits until the owner has been quiet for 60 s and decides again. The question does not go to the owner for this. A command check does not wait: it runs again with the line | the review ask of this spec. If refused: the decision made before the line stands |
 
 ## Approaches
 
@@ -74,9 +74,17 @@ Every other one keeps its terminal, Workchat and mode button, and knows its umbr
 | Session with a nested goal of its own | Watchman view (another goal) |
 | Parent finished or deleted, two sub-sessions live | the older has the Watchman view, the other its own modes |
 | Target handed over, three sessions on its tasks, none on the target itself | the oldest has the Watchman view, the others their own modes |
-| Two sessions of one goal, both handed over themselves | the older has the view; the other keeps its own modes and its Watchman button with Take back |
+| Two sessions of one goal, both handed over themselves | the one on the goal's own target; when neither or both are, the top-level one; when that ties too, the older. The other keeps its own modes and its Watchman button with Take back |
 | Covered, no goal | as today |
 | A loop of parents | the order never walks parents, so it ends |
+
+**The umbrella can move while the old one is still live:** the owner hands over another session of the goal, or a session is bound to the goal's own target. The order alone decides, nothing is remembered. Then:
+
+- A pane that shows the goal's Watchman view goes on showing it: it switches to the new umbrella, and the chat and progress, which belong to the goal, stay as they are.
+- A pane that shows the new umbrella's terminal or Workchat becomes the Watchman view, as at a hand-over today, drafts included. When both were on screen in a split, the split closes to one Watchman view.
+- The old umbrella keeps the mode it had before the hand-over for its next opening.
+- The iPhone does the same: an open Watchman overview stays on the goal; an open Workchat of the new umbrella becomes the overview.
+- The remembered fold moves with the goal: it is kept per goal, not per session.
 
 - **Mac:** `WatchmanArmedState` gains `umbrella: Int64?`, computed in `WatchmanArmingQueries.armedSessions`. `heldSessions` leaves out sessions with an umbrella, so `WorkspaceLayout.reconcile` gives their panes back in the mode they had. Every other reader of `heldSessions`/`heldState` is checked against the new meaning. "Is covered" still comes from `armedState`. `WatchmanArmingQueries.session(showing:)` returns the umbrella.
 - **Go and the phone:** the `watchman_session` record gains `umbrella_session_id` (omitted when 0). `WatchmanSessionViewModel.screen` is `.watchman` only without an umbrella. An older tower sends none: the phone behaves as today. An older phone ignores it.
@@ -84,20 +92,20 @@ Every other one keeps its terminal, Workchat and mode button, and knows its umbr
 
 ## Part 2: the lists
 
-- The goal's other sessions fold under their umbrella, sub-sessions or not. Folded by default; the choice is remembered per umbrella on each device.
+- The goal's other sessions fold under their umbrella, sub-sessions or not. Folded by default; the choice is remembered per goal on each device.
 - The fold line reads `N sessions` (`1 session`) and, when any waits for the owner, `· M waiting for you`. **Waiting for the owner** means Watchman left something for the owner (a `parked` or `handed` item without feedback), or an open ask or permission prompt that has no Watchman item queued or being decided. An ask Watchman is about to answer does not count.
 - The session on screen stays visible under a folded line, as the finished group's pinned row does.
-- ⌘1…⌘9 number visible rows only. The switcher and ⌘K list every session.
+- ⌘1…⌘9 follow the finished group's rule in `docs/inventory/workbench.md` (PROJ-11, numbers): the folded rows are numbered only while the fold is open, and the one row shown under a closed fold gets no number. The switcher and ⌘K list every session.
 - iPhone: a session with an umbrella has no row of its own in With Watchman and is not repeated in the plain sessions list. Any count of sessions with Watchman counts umbrellas.
 - When Watchman no longer has the goal (Take back, goal reached), the sessions return to today's list and nesting. When only the umbrella ends, the next one takes its place (D7).
 
 | Rule | Test |
 |---|---|
-| Folded by default, remembered per umbrella | panel sections: first show, after a toggle, after a restart, a second umbrella unaffected |
+| Folded by default, remembered per goal | panel sections: first show, after a toggle, after a restart, after the umbrella moved, a second goal unaffected |
 | `N sessions`, singular | presentation: 0 (no line), 1, 2 |
 | `M waiting for you` | one row per kind: parked item, handed item, open ask without an item, permission prompt without an item count; an ask queued or being decided, a parked item with feedback do not |
 | The session on screen stays visible | folded with it on screen, then with another on screen |
-| ⌘1…⌘9 | the numbers skip folded rows and include the visible one; ⌘K lists all |
+| ⌘1…⌘9 | closed fold: neither the folded rows nor the shown one has a number; open fold: all have; ⌘K lists all |
 | iPhone block and count | list model: one umbrella with two others gives count 1 and no repeat in the sections |
 
 ## Part 3: inside such a session
@@ -127,15 +135,16 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 
 - Before each model decision for a covered session it puts the lines into a field of their own, `owner_lines`. The prompt says: these are the owner's words in this session; where they conflict with the profile, precedents or instructions, they win; the newest wins among them.
 - They never lift a hard limit: those checks run in Go before and after the model and do not read this field (WATCHMAN-01).
-- A failed read is an ordinary failed attempt of the item and counts in today's `MaxAttempts` (3) with every other kind of failure. The attempt that reaches the limit parks the item with the reason of that last failure; for a read it is `could not read what you wrote in this session`.
-- The twin reads the lines again right before it applies the decision. A new line drops the decision; the item is held until 60 s after the owner's newest line, then decided anew. This is not a failed attempt and has no limit: it lasts only while the owner is writing.
+- **A command check** (a `guard` item: the agent's call waits for the answer) is never left to the owner, today or after this change. A failed read is a failed check: tried again at once, and after the third the command is refused with `could not read what the owner wrote in this session; try again later`. It counts in today's rule of five failed checks in a row, after which the owner gets one card. A new owner's line during the check starts the check again at once, with the line; after the third start the command is refused with `the owner is writing in this session; try again in a minute`. That refusal is not a failed check.
+- **Every other item:** a failed read is an ordinary failed attempt of the item and counts in today's `MaxAttempts` (3) with every other kind of failure. After a failed read the item waits 30 s, after the second 5 min, so a short fault does not use up the attempts. The attempt that reaches the limit parks the item with the reason of that last failure; for a read it is `could not read what you wrote in this session`.
+- The twin reads the lines again right before it applies the decision. A new line drops the decision; an item other than a command check is held until 60 s after the owner's newest line, then decided anew. This is not a failed attempt and has no limit: it lasts only while the owner is writing.
 - The backtest has no session and sends no `owner_lines`.
 
 **The check-in.**
 
 - The digest carries each covered session's `owner_lines`, with the same sentence about whose words win.
-- For a session whose lines could not be read the digest says so, and Go refuses this turn's writes into it (`message_session`, `watchman_agent_line`, `answer_ask`): `could not read what the owner wrote in this session; report it`.
-- Go also refuses such a write when the owner wrote in the session after the digest was made: `the owner wrote in this session since this check-in began; leave it`. The next check-in sees the line.
+- For a session whose lines could not be read the digest says so, and Go refuses every act of this turn on that session (`message_session`, `watchman_agent_line`, `answer_ask`, `restart_session`, `stop_session`, `close_session`): `could not read what the owner wrote in this session; report it`.
+- Go also refuses these six when the owner wrote in the session after the digest was made: `the owner wrote in this session since this check-in began; leave it`. The next check-in sees the line.
 - A refused call does not count in the turn's budget, as today. The list `CheckinActs` does not change.
 
 ## Failures and races
@@ -149,7 +158,10 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 | The feed read fails | queued again; at the third attempt parked with the read's reason | twin: 1, 2 and 3 read failures; a mix of two model failures and one read failure, and the reverse: parked at the third with the last one's reason |
 | The transcript is missing, or was read in part | a failure, never "no lines" | the reader: missing after a run, never ran, partial |
 | The app's start prompt is the only "owner" entry | no lines | the reader: start prompt alone, and with the owner's own text after it |
-| A check-in meets an unreadable session, or the owner writes during it | its writes into that session are refused, others go on | check-in gate: both refusals, a second session unaffected |
+| A command check cannot read the lines | refused after three tries, never parked; one card after five failed checks in a row | guard: one failure then a read, three failures, five checks in a row |
+| The owner writes during a command check | checked again at once; refused after the third start, not counted as a failed check | guard: one and three new lines, the failure count unchanged |
+| The umbrella moves while it is live | the open Watchman view follows the goal; the new umbrella's own pane becomes the view | `WorkspaceLayout` and the phone's session screen: by a hand-over and by a bind; single pane and split |
+| A check-in meets an unreadable session, or the owner writes during it | every act on that session is refused, others go on | check-in gate: both refusals for each of the six tools, a second session unaffected |
 | The feed read hangs | bounded by a 5 s timeout, counts as a failure | twin with a blocked reader |
 | The daemon dies between the read and the apply | the lease ends and the item is decided again with a fresh read, as today | twin: expired lease reads the lines again |
 | The owner writes while the model decides | the decision is dropped; decided anew after 60 s of quiet; no attempt is used | twin: one and four new lines in a row, attempts unchanged, never parked |
@@ -163,8 +175,9 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 |---|---|
 | WATCHMAN-01 | additive: a test that an owner's line asking for a hard-limit action does not lift the limit |
 | WATCHMAN-02, PROJ-12 | unchanged; their tests pass as they are |
+| PROJ-11 (sessions panel: fold, pinned row, numbers) | additive: a second fold under the umbrella by the same rules; the finished group does not change |
 | WATCHMAN-04 | additive: `owner_lines` are read only for a covered session. Coverage does not change |
-| WATCHMAN-10 | additive: two more refusals for a check-in's writes; its list, budget and scope do not change |
+| WATCHMAN-10 | additive: two more refusals for a check-in's acts on a session; its list, budget and scope do not change |
 
 Tests that assert a covered sub-session shows the Watchman view are updated to the rule of Part 1 and named in the plan. No `Test<Module>NN_` guard is edited. If one turns out to need it, the work stops and the owner is asked.
 
