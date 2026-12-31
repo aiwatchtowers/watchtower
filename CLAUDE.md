@@ -132,6 +132,8 @@ The user-facing guide lives in `docs/guide/` (start at `docs/guide/README.md`). 
 - Stream Deck plugin (`streamdeck/`): `make deck-test` (Node 24+), `make deck-plugin` builds `build/Watchtower.streamDeckPlugin`.
 - Lint: `make lint-diff` (issues introduced vs origin/main). Full `make lint` is the gate.
 
+**Go test time budget:** a package's tests take at most 90 s on CI (`COVER_BUDGET` in `scripts/coverage-gate.sh`; `cmd` and `internal/db`: each slice). The Go Coverage job names every package over it, as a warning only for now (`COVER_BUDGET_ENFORCE: "1"` in `ci.yml` makes it fail). `go-test-budget.txt` lists the packages allowed more, with their own limit: make new tests cheaper instead of raising a number or adding a line, and remove a line once its package fits. Check locally with `scripts/coverage-gate.sh --budget <file>` (`<package> <seconds>` lines, from `go test`'s own `ok` lines).
+
 **Gate:** full `make test`, `make test-swift` (includes the Kit), `make lint-all` (lints the Desktop, Kit, chat text, interface and phone trees, and runs `make gen-interface-check`); with phone changes also `make mobile-test`; plus every other job in `.github/workflows/*.yml` run locally by its own command (Leak Check included: `scripts/leak-check.sh`, since nothing is pushed before an umbrella merge). Any failure blocks the merge; a job that cannot run locally is named in the report.
 - **Inside an umbrella:** no GitHub PR per target and no waiting on CI. The gate runs in the target's worktree before it is merged into the umbrella branch locally (`git merge`), and once more on the umbrella before its single PR into main.
 - **Outside an umbrella:** the gate runs before the PR.

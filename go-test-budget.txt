@@ -1,0 +1,32 @@
+# Go packages whose tests may take longer than the general time budget on CI.
+# Format: <package> <allowed seconds> <reason>; a line starting with # is a comment.
+#
+# The general budget is COVER_BUDGET in scripts/coverage-gate.sh, 90 s for one
+# package's tests in one CI run. CI's Go Coverage job checks it. It only warns
+# until COVER_BUDGET_ENFORCE is "1" there; an unreadable line here fails the job
+# either way. Check a timings file yourself: scripts/coverage-gate.sh --budget <file>.
+#
+# - A listed package may take up to its own number, no more. Lower a number when
+#   the package got faster; do not raise one to make room for new tests.
+# - Remove a line once its package is within the general budget (CI says so).
+# - watchtower/cmd and watchtower/internal/db run as slices: their number is for
+#   the slowest slice, not for the sum.
+#
+# The numbers: seconds of one main run of 2026-12-31, brought to the slowest
+# runner seen, rounded up to 10. The same shard took 505 to 912 s (x1.8) on
+# different hosted runners within two days. In that run shard 3 had the fast end:
+# its packages (dbencrypt, agy) and the db slice there get x1.8. Shard 2's runner
+# was 1.37 times slower than that (its db slice: 624 s against 457 s), so its
+# packages (the other six) get 1.8 / 1.37, about x1.35. cmd: 1300 s (its 2024 s,
+# scaled as the check does for the crowded shard) / 6 slices, x1.8.
+
+watchtower/cmd                        400 #4139 each of 6 slices; no t.Parallel, tests share process state (~217 s a slice)
+watchtower/internal/db                830 #4139 each shard's slice; migrations and CPU-bound SQLite (457 s on the fast runner)
+watchtower/internal/daemon            230 #4139 over budget when it was introduced (170 s)
+watchtower/internal/dbencrypt         430 #4139 over budget when it was introduced (237 s)
+watchtower/internal/harness/agy       330 #4139 over budget when it was introduced (180 s)
+watchtower/internal/harness/opencode  360 #4139 over budget when it was introduced (261 s)
+watchtower/internal/transporttest     140 #4139 over budget when it was introduced (101 s)
+watchtower/internal/watchmanact       200 #4139 over budget when it was introduced (143 s)
+watchtower/internal/workbenchfolders  360 #4139 over budget when it was introduced (263 s)
+watchtower/internal/workbenchgit      140 #4139 over budget when it was introduced (102 s)
