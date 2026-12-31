@@ -147,9 +147,11 @@ final class AOHPeerZoneFetchTests: XCTestCase {
     func testTwoReadsAtOnceShareOneRelayRead() async {
         let script = Script([.success(page([("lease", 1_000)], seq: 5))])
         let zone = fetch(script)
-        async let first = zone.read(zone: "peer/ws-1")
-        async let second = zone.read(zone: "peer/ws-1")
-        let (one, two) = await (first, second)
+        // Main-actor tasks start in the order made: the second read asks while the first runs. `async let` children start
+        // on the global pool, so on a busy machine the second could ask once the first had ended.
+        let first = Task { await zone.read(zone: "peer/ws-1") }
+        let second = Task { await zone.read(zone: "peer/ws-1") }
+        let (one, two) = await (first.value, second.value)
         XCTAssertEqual(names(one), ["lease"])
         XCTAssertEqual(names(two), ["lease"])
         XCTAssertEqual(script.requests.count, 1)

@@ -159,7 +159,7 @@ jobs:
             # One line: with `every` a second one would have to match too. The
             # testdata: goldens the phone's tests read.
             mobile:
-              - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,internal/chatengine/testdata/**,internal/hub/slices/sources/testdata/**,Makefile,scripts/mobile-sim-udid.py,.github/workflows/ci.yml}'
+              - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,internal/chatengine/testdata/**,internal/hub/slices/sources/testdata/**,Makefile,scripts/mobile-*,.github/workflows/ci.yml}'
             # The guide's tests also resolve its links to the developer docs.
             guide:
               - '{docs/guide/**,docs/features/**,docs/mcp-server.md,scripts/tests/test-ci-path-filters.sh}'
@@ -1201,9 +1201,12 @@ jobs:
         timeout-minutes: 20
         run: make mobile-build-for-testing SIM="$SIM"
 
+      # The test classes run on this many clones of the simulator at once (the
+      # Makefile's default is one stream).
       - name: Test
+        id: test
         timeout-minutes: 30
-        run: make mobile-test-without-building SIM="$SIM"
+        run: make mobile-test-without-building SIM="$SIM" MOBILE_TEST_WORKERS=3
 
       # A StoreKit purchase sometimes answers after minutes (seen on four runs),
       # and the job's log does not say who waited for what. The result bundle
@@ -1218,18 +1221,15 @@ jobs:
           done
           ls -l mobile-diagnostics
 
-      # Its own step after the bundle: a simulator that hangs here must not cost the bundle.
-      # continue-on-error: diagnostics must not add a failure of their own (this
-      # step's timeout, or a simulator that never booted).
+      # Its own step after the bundle, and continue-on-error: diagnostics must
+      # neither cost the bundle nor add a failure of their own.
       - name: Keep storekitd's log
         if: failure()
         continue-on-error: true
         timeout-minutes: 5
         run: |
           mkdir -p mobile-diagnostics
-          xcrun simctl spawn "$SIM" log show --last 45m --info --debug --style compact \
-            --predicate 'process == "storekitd" OR subsystem CONTAINS[c] "storekit"' \
-            > mobile-diagnostics/storekit.log 2>&1
+          bash scripts/mobile-storekit-log.sh > mobile-diagnostics/storekit.log 2>&1
 
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -1239,4 +1239,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           overwrite: true
+
+      # Also after a red Test, so a run that lost tests says so. Last: after
+      # a Test killed at its limit the diagnostics need the time that is left.
+      - name: Check how many tests ran
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
+        timeout-minutes: 5
+        run: python3 scripts/mobile-test-count.py
 
