@@ -136,7 +136,8 @@ const stageApplyRow = "apply-row" // Apply, before each row
 // holds but never ships (keptLocalRef, a workbench target) leaves the
 // column as it is here on update and NULL on insert; a NULL whose local
 // value names this host's own unshipped parent keeps it too, as the peer
-// never saw that parent to clear the link. "@<rule>" remaps
+// never saw that parent to clear the link. A card's Inbox folder the primary
+// no longer holds is dropped, never waited for (outputFolderGone). "@<rule>" remaps
 // (calendar ids, media parents, agent action contexts) apply as shipped
 // until Tasks 15 and 21.
 //
@@ -825,6 +826,11 @@ func (a *applier) upsert(ctx context.Context, spec TableSpec, r Row, key string,
 		if err != nil {
 			return 0, fmt.Errorf("column %s: %w", c, err)
 		}
+		if gone, err := a.outputFolderGone(ctx, r.Table, c, arg); err != nil {
+			return 0, err
+		} else if gone {
+			keep[c], arg = "-", nil
+		}
 		set(c, arg)
 	}
 	a.keepOwnRecipeContent(r, keep)
@@ -897,6 +903,25 @@ func (a *applier) upsert(ctx context.Context, spec TableSpec, r Row, key string,
 		return 0, fmt.Errorf("inserting: %w", err)
 	}
 	return rowApplied, nil
+}
+
+// outputFolderGone reports whether id, the shipped value of column c, is the
+// Inbox folder of a card and the primary, which owns the folder tree, does
+// not hold that folder: it was deleted after the peer placed the card, so
+// waiting for it would hold the batch up for nothing. A new card is then
+// inserted with no folder of its own (its automation's route, else the
+// root); one already here stays where the delete moved it (FOLDER-01). On
+// the AOH a missing folder may still come with the config record, so the
+// row waits for it as for any parent (tryRow).
+func (a *applier) outputFolderGone(ctx context.Context, table, c string, id any) (bool, error) {
+	if table != "automation_outputs" || c != "folder_id" || id == nil || a.h.Self != a.h.Primary {
+		return false, nil
+	}
+	var held bool
+	if err := a.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM inbox_folders WHERE id = ?)`, id).Scan(&held); err != nil {
+		return false, fmt.Errorf("reading a card's inbox folder: %w", err)
+	}
+	return !held, nil
 }
 
 // ownerRecipe reports whether r is an owner recipe's automations row (no
