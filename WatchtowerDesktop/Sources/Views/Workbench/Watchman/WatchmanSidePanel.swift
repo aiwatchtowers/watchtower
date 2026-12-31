@@ -56,6 +56,7 @@ struct WatchmanSidePanel: View {
                 case .status: status
                 case let .criterion(id): WatchmanCriterionDetail(model: model, criterionID: id, actions: actions)
                 case let .decision(id): WatchmanDecisionDetail(model: model, itemID: id, actions: actions)
+                case let .ownerDecision(id): WatchmanOwnerDecisionDetail(model: model, decisionID: id)
                 case let .task(id): WatchmanTaskDetail(model: model, targetID: id, actions: actions)
                 }
             }
@@ -66,9 +67,10 @@ struct WatchmanSidePanel: View {
 
     @ViewBuilder private var status: some View {
         if let panel = model.panel {
-            let plan = model.progress == nil ? nil : WatchmanPanelPlan(tasks: model.tasks, goal: model.heldGoal)
+            let plan = model.plan
             goal(panel, plan: plan)
-            criteria(panel)
+            criteria(panel, plan: plan)
+            if let plan { elsewhere(plan) }
             inWork(plan)
             if let plan {
                 next(plan, goal: panel.targetID)
@@ -77,7 +79,7 @@ struct WatchmanSidePanel: View {
             decisions
             WatchmanPanelHeader(title: WatchmanSessionCopy.merging, link: WatchmanSessionCopy.project,
                                 action: actions.openProject)
-            WatchmanPanelRow(mark: "⤳", text: WatchmanSessionCopy.merging(panel.autoMerge))
+            WatchmanMergeRow(model: model, target: panel.targetID, menu: panel.merge)
         }
     }
 
@@ -100,16 +102,31 @@ struct WatchmanSidePanel: View {
             ForEach(state.targets, id: \.self) { target in
                 WatchmanPanelRow(mark: "◈", text: WatchmanArmingCopy.openTarget(target)) { actions.showTarget(target) }
             }
+            if let session = WatchmanSessionCopy.throughSession(state) { WatchmanPanelRow(mark: "◈", text: session) }
         }
     }
 
-    @ViewBuilder private func criteria(_ panel: WatchmanGoalPanel) -> some View {
-        WatchmanPanelHeader(title: WatchmanArmingCopy.criteriaLabel, link: WatchmanSessionCopy.edit,
-                            action: actions.editGoal)
+    @ViewBuilder private func criteria(_ panel: WatchmanGoalPanel, plan: WatchmanPanelPlan?) -> some View {
+        WatchmanPanelHeader(title: WatchmanSessionCopy.doneWhen(panel.criteria),
+                            spoken: WatchmanSessionCopy.doneWhenSpoken(panel.criteria),
+                            link: WatchmanSessionCopy.edit, action: actions.editGoal)
         ForEach(panel.criteria) { criterion in
-            WatchmanPanelRow(mark: WatchmanMarks.verdict(criterion.verdict), tone: WatchmanMarks.tone(criterion.verdict),
-                             text: criterion.text, meta: WatchmanSessionCopy.criterionMeta(criterion) + " ›") {
+            let line = (plan ?? WatchmanPanelPlan(tasks: [])).line(of: criterion)
+            let mark = WatchmanMarks.criterion(line.mark)
+            WatchmanPanelRow(mark: mark.0, tone: mark.1, text: criterion.text, meta: line.meta,
+                             note: line.note.map(HiddenCharacters.visible)) {
                 model.open(.criterion(criterion.id))
+            }
+        }
+    }
+
+    @ViewBuilder private func elsewhere(_ plan: WatchmanPanelPlan) -> some View {
+        if !plan.elsewhere.isEmpty {
+            WatchmanPanelHeader(title: WatchmanSessionCopy.tasksElsewhere)
+            ForEach(plan.elsewhere) { group in
+                WatchmanPanelRow(mark: "◈", tone: WatchmanMarks.stage(.planned).1,
+                                 text: WatchmanSessionCopy.elsewhere(group), meta: "›",
+                                 note: WatchmanSessionCopy.elsewhereNote) { actions.showTarget(group.targetID) }
             }
         }
     }
@@ -118,15 +135,23 @@ struct WatchmanSidePanel: View {
         let decisions = model.snapshot?.decisions ?? WatchmanDecisions()
         WatchmanPanelHeader(title: WatchmanSessionCopy.decisions(total: decisions.total, new: decisions.new),
                             link: WatchmanSessionCopy.journal, action: actions.openJournal)
-        if decisions.items.isEmpty {
+        let rows = decisions.rows
+        if rows.isEmpty {
             WatchmanPanelRow(mark: "○", text: WatchmanSessionCopy.noDecisions)
         }
-        ForEach(decisions.items.prefix(Self.decisionRows)) { item in
-            let mark = WatchmanMarks.decision(item, new: model.offersFeedback(item))
-            WatchmanPanelRow(mark: mark.0, tone: mark.1, text: WatchmanSessionCopy.decisionLine(item),
-                             meta: WatchmanJournalCopy.time(item.decidedAt ?? item.createdAt, calendar: model.calendar)
-                                 + " ›") {
-                model.open(.decision(item.id))
+        ForEach(rows.prefix(Self.decisionRows)) { row in
+            let meta = row.date.map { WatchmanJournalCopy.time($0, calendar: model.calendar) + " ›" } ?? "›"
+            switch row {
+            case let .watchman(item):
+                let mark = WatchmanMarks.decision(item, new: model.offersFeedback(item))
+                WatchmanPanelRow(mark: mark.0, tone: mark.1, text: WatchmanSessionCopy.decisionLine(item), meta: meta) {
+                    model.open(.decision(item.id))
+                }
+            case let .owner(decision):
+                WatchmanPanelRow(mark: "✓", tone: Tone.success,
+                                 text: HiddenCharacters.visible(WatchmanSessionCopy.ownerDecision(decision)), meta: meta) {
+                    model.open(.ownerDecision(decision.id))
+                }
             }
         }
     }
@@ -178,6 +203,8 @@ struct WatchmanSidePanel: View {
 /// A section title of the panel with its link at the trailing edge ("Done when" … "Edit").
 struct WatchmanPanelHeader: View {
     let title: String
+    /// What VoiceOver reads in place of the title; nil reads the title.
+    var spoken: String?
     var link: String?
     var action: (() -> Void)?
 
@@ -187,6 +214,7 @@ struct WatchmanPanelHeader: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .accessibilityLabel(spoken ?? title)
             Spacer(minLength: Spacing.small)
             if let link, let action {
                 Button(link, action: action)
@@ -252,8 +280,10 @@ struct WatchmanPanelRow: View {
                 Text(note)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    // Two lines: a stall's restart time comes at the end.
+                    .lineLimit(2)
                     .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, IconSize.header + Spacing.compact)
             }
         }
@@ -327,6 +357,13 @@ enum WatchmanMarks {
         }
     }
 
+    static func criterion(_ mark: WatchmanPanelPlan.CriterionLine.Mark) -> (String, Color) {
+        switch mark {
+        case let .verdict(verdict): (self.verdict(verdict), tone(verdict))
+        case .rewrite: ("!", Tone.warning)
+        }
+    }
+
     /// New (yours to judge), OK'd, corrected, or simply done.
     static func decision(_ item: WatchmanItem, new: Bool) -> (String, Color) {
         if new { return ("●", Tone.status("blue")) }
@@ -341,6 +378,9 @@ enum WatchmanMarks {
         if round.end == nil { return ("●", Tone.status("blue")) }
         return round.sentBack ? ("✗", Tone.error) : ("✓", Tone.success)
     }
+
+    /// One entry of the merging menu.
+    static func choice(_ isCurrent: Bool) -> (String, Color) { isCurrent ? stage(.merged) : stage(.planned) }
 
     /// A task's mark by its stage: the row, its chip and the legend share the tone.
     static func stage(_ stage: WatchmanPanelStage) -> (String, Color) {
@@ -357,5 +397,4 @@ enum WatchmanMarks {
     /// What is still ahead is a light grey in a bar, so the coloured parts stand out.
     static let restFill = Tone.status("gray").opacity(ChipTint.strokeOpacity)
     static func barFill(_ stage: WatchmanPanelStage) -> Color { stage == .planned ? restFill : self.stage(stage).1 }
-    static func barFill(_ verdict: WatchmanGoalPanel.Verdict) -> Color { verdict == .open ? restFill : tone(verdict) }
 }

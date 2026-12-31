@@ -6,41 +6,63 @@ import Observation
 import WatchtowerTestSupport
 
 /// The feed's poll wait: records each interval and returns only when the test
-/// wakes it or the poll task is cancelled. Observable, so a test waits for a
-/// call with `untilObserved`. No clock.
+/// wakes it or the poll task is cancelled. Several may wait at once (an old and
+/// a new poll task): a wake lets all go, a cancel only its own. Observable, so
+/// a test waits for a call with `untilObserved`. No clock.
 @MainActor
 @Observable
 private final class PollSleeper {
     private(set) var intervals: [Duration] = []
     private(set) var cancelled = 0
     var calls: Int { intervals.count }
-    @ObservationIgnored private var waiter: CheckedContinuation<Void, Never>?
+    @ObservationIgnored private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    var waiting: Int { waiters.count }
 
     func sleep(_ interval: Duration) async {
         intervals.append(interval)
+        let call = intervals.count
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                if Task.isCancelled { continuation.resume() } else { waiter = continuation }
+                if Task.isCancelled { continuation.resume() } else { waiters[call] = continuation }
             }
         } onCancel: {
-            Task { @MainActor in self.cancel() }
+            Task { @MainActor in self.cancel(call) }
         }
     }
 
     func wake() {
-        waiter?.resume()
-        waiter = nil
+        let woken = waiters.values
+        waiters = [:]
+        woken.forEach { $0.resume() }
     }
 
-    private func cancel() {
+    private func cancel(_ call: Int) {
         cancelled += 1
-        wake()
+        waiters.removeValue(forKey: call)?.resume()
     }
 }
 
 @MainActor
 final class AgentActionFeedTests: XCTestCase {
     private func makePool() throws -> (DatabasePool, String) { try TestDatabase.createPool() }
+
+    /// A second wait does not drop the first: both return on a wake.
+    func testPollSleeperHoldsSeveralWaiters() async {
+        let sleeper = PollSleeper()
+        let first = Task { await sleeper.sleep(.seconds(1)) }
+        await untilObserved { sleeper.calls == 1 }
+        let second = Task { await sleeper.sleep(.seconds(2)) }
+        await untilObserved { sleeper.calls == 2 }
+        guard sleeper.waiting == 2 else {
+            first.cancel()
+            second.cancel()
+            return XCTFail("one wait is kept of two")
+        }
+        sleeper.wake()
+        await first.value
+        await second.value
+        XCTAssertEqual(sleeper.waiting, 0)
+    }
 
     /// sha256 of "{}", the args the approve tests say the card showed.
     private static let emptyDigest = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
@@ -364,6 +386,64 @@ final class AgentActionFeedTests: XCTestCase {
         await Task { @MainActor in }.value
         XCTAssertTrue(feed.rows.isEmpty, "stop() must cancel the poll")
         XCTAssertEqual(sleeper.calls, 2, "no poll interval after stop()")
+    }
+
+    /// Seeds goal chat 1 with a line queued as message 1, held while the agent is busy.
+    private func seedLine(_ pool: DatabasePool) async throws {
+        try await pool.write { db in
+            let project = try TestDatabase.insertWorkbench(db)
+            try db.execute(sql: """
+                INSERT INTO session_messages (id, workbench_id, kind, text, created_at, state, hold_reason)
+                VALUES (1, ?, 'message', 'run the tests', '2026-05-04T12:00:00Z', 'queued', 'agent_busy')
+                """, arguments: [project])
+            try TestDatabase.insertAgentAction(
+                db, tool: "watchman_agent_line", surface: "watchman", conversationID: 1, contextType: "watchman_goal",
+                status: "applied", resultJSON: #"{"message_id":1,"line":"Line to #12"}"#
+            )
+        }
+    }
+
+    /// The goal chat's card of a line to an agent says what became of the line. The daemon writes the message row, so
+    /// only the poll sees it: it runs faster while a line waits, and slows down once none does (#3950).
+    func testLineToAnAgentFollowsItsMessageRow() async throws {
+        let (pool, path) = try makePool()
+        defer { TestDatabase.cleanup(path: path) }
+        try await seedLine(pool)
+        let sleeper = PollSleeper()
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner(), pollInterval: .seconds(30),
+                                   linePollInterval: .seconds(5)) { await sleeper.sleep($0) }
+        feed.start(conversationID: 1)
+        await waitForRows(feed, count: 1)
+        XCTAssertEqual(feed.rows.first?.lineState, "waiting: the agent is busy")
+        XCTAssertEqual(feed.rows.first?.lineKind, .waiting)
+        await untilObserved { sleeper.intervals.last == .seconds(5) }
+
+        let daemon = try DatabasePool(path: path)
+        try await daemon.write { db in
+            try db.execute(sql: "UPDATE session_messages SET state = 'failed', reason = 'unknown_after_restart', hold_reason = ''")
+        }
+        sleeper.wake()
+        await untilObserved { sleeper.intervals.last == .seconds(30) }
+        XCTAssertEqual(feed.rows.first?.lineKind, .failed)
+        XCTAssertEqual(feed.rows.first?.lineState, "delivery not confirmed")
+        feed.stop()
+    }
+
+    /// The message row is gone (its workbench was cleaned up): the card keeps its status word, and nothing waits.
+    func testLineWhoseRowIsGoneKeepsTheStatusWord() async throws {
+        let (pool, path) = try makePool()
+        defer { TestDatabase.cleanup(path: path) }
+        try await seedLine(pool)
+        try await pool.write { db in try db.execute(sql: "DELETE FROM session_messages") }
+        let sleeper = PollSleeper()
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner()) { await sleeper.sleep($0) }
+        feed.start(conversationID: 1)
+        await waitForRows(feed, count: 1)
+        XCTAssertNil(feed.rows.first?.lineState)
+        await untilObserved { sleeper.calls >= 1 }
+        XCTAssertEqual(sleeper.intervals, [.seconds(30)])
+        XCTAssertNil(feed.lastError)
+        feed.stop()
     }
 
     /// Minor 22: a per-row failure inside `approveAllPending` must survive the

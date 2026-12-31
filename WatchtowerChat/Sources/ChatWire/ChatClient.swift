@@ -22,17 +22,25 @@ public protocol ChatClient: Sendable {
     /// Where the composer's own send (by its client key) stands while its echo is awaited: the provisional owner
     /// bubble's caption. A client whose echo comes at once (chat.sock) keeps the default, `.sending`.
     @MainActor func sendStage(clientKey: String) -> ChatSendStage
+    /// A turn whose answer was lost (`ChatConnectionError`) will not go again: the chat was not back in time, or its
+    /// screen stopped. A client that holds the chat for the resend lets it go here.
+    @MainActor func turnGivenUp(clientKey: String)
     /// The caption of a send at `.waitingForHost`, in the shell's words (the phone's "Waiting for your Mac…"): ChatUI
     /// names no machine. Nil keeps "Sending…".
     @MainActor var waitingForHostLine: String? { get }
     /// How long after Send the provisional bubble shows: a client whose echo comes almost at once (the Mac's
     /// chat.sock) waits 300 ms, so the bubble never flickers; the phone's relay shows it at once (`.zero`).
     @MainActor var provisionalDrawDelay: Duration { get }
+    /// The host takes a send of `conversation` while a turn runs in it and starts it itself once it can (the phone's
+    /// Watchman chat on a Mac that says so): the composer sends at once and queues nothing. False: it queues.
+    @MainActor func takesTurnsWhileRunning(_ conversation: Int64) -> Bool
 }
 
 extension ChatClient {
     public var createsConversationOnTurn: Bool { false }
+    @MainActor public func takesTurnsWhileRunning(_ conversation: Int64) -> Bool { false }
     @MainActor public func sendStage(clientKey: String) -> ChatSendStage { .sending }
+    @MainActor public func turnGivenUp(clientKey: String) {}
     @MainActor public var waitingForHostLine: String? { nil }
     @MainActor public var provisionalDrawDelay: Duration { .milliseconds(300) }
 }

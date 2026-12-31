@@ -16,9 +16,10 @@ import (
 )
 
 // The merge gate (spec 2026-12-08-watchman-settings-design.md §3): the
-// project's auto_merge says whether Watchman lands an approved branch or
-// leaves the merge to the owner. A merge left to him defers with a card; his
-// merge is found by the pass's own landing checks.
+// project's auto_merge, narrowed by the goal's own rule (merge_cap), says
+// whether Watchman lands an approved branch or leaves the merge to the owner.
+// A merge left to him defers with a card; his merge is found by the pass's own
+// landing checks.
 
 // ownerMergeDefer is how long a merge left to the owner waits between looks.
 const ownerMergeDefer = 10 * time.Minute
@@ -38,15 +39,18 @@ func (c mergeCase) allowedModes() []string {
 	return []string{"all"}
 }
 
-// mergeModeFor is the workbench's effective auto_merge.
-func mergeModeFor(d *db.DB, workbenchID int64) (string, error) {
-	return d.WatchmanAutoMerge(workbenchID)
+// mergeModeFor is who merges the work of a session on a target (0 = none of
+// either): the project's auto_merge, narrowed by the rule of the goal over
+// them (db.WatchmanMergeRuleOn, spec 2026-12-29 §5.8).
+func mergeModeFor(d *db.DB, workbenchID, sessionID, targetID int64) (string, error) {
+	r, err := d.WatchmanMergeRuleFor(context.Background(), workbenchID, sessionID, targetID)
+	return r.Mode, err
 }
 
-// leftToOwner reads whether auto_merge leaves this merge to the owner. Until
-// the merge place was read only "all" says it does not.
+// leftToOwner reads whether the merge rule leaves this merge to the owner.
+// Until the merge place was read only "all" says it does not.
 func (j *job) leftToOwner() (bool, error) {
-	mode, err := mergeModeFor(j.t.d.DB, j.it.WorkbenchID)
+	mode, err := mergeModeFor(j.t.d.DB, j.it.WorkbenchID, j.it.SessionID, j.it.TargetID)
 	if err != nil {
 		return false, err
 	}
@@ -56,10 +60,9 @@ func (j *job) leftToOwner() (bool, error) {
 	return !slices.Contains(j.place.mergeCase().allowedModes(), mode), nil
 }
 
-// ownerMerges reports whether the merge is the owner's on this project. ok is
-// false when the setting cannot be read: the item is held for
-// ownerMergeDefer and the caller merges nothing. The error is logged once per
-// item until a read succeeds.
+// ownerMerges reports whether the merge is the owner's. ok is false when the
+// rule cannot be read: the item is held for ownerMergeDefer and the caller
+// merges nothing. The error is logged once per item until a read succeeds.
 func (j *job) ownerMerges() (owner, ok bool) {
 	owner, err := j.leftToOwner()
 	if err == nil {
@@ -191,7 +194,15 @@ func (j *job) stopForOwner(ctx context.Context, p mergePlace, pr *PRInfo) {
 // owner's.
 func (j *job) tellOwnerMerges(ctx context.Context, session int64, p mergePlace) bool {
 	// "Watchman: " as in fixLine: never read as the owner's words.
-	line := fmt.Sprintf("Watchman: Merging into %s is the owner's on this project: do not merge it; the owner will.", p.umbrella)
+	where := "on this project"
+	switch r, err := j.t.d.DB.WatchmanMergeRuleFor(ctx, j.it.WorkbenchID, j.it.SessionID, j.it.TargetID); {
+	case err != nil:
+	case r.Above:
+		where = "by the rule of another goal over this work"
+	case r.ByGoal():
+		where = "for this goal"
+	}
+	line := fmt.Sprintf("Watchman: Merging into %s is the owner's %s: do not merge it; the owner will.", p.umbrella, where)
 	res, unsure := j.t.d.Answerer.DeliverLineUnsure(ctx, session, line, func() bool {
 		if owner, err := j.leftToOwner(); err == nil && !owner {
 			return false
@@ -328,19 +339,19 @@ func landedByContent(ctx context.Context, run RunFunc, dir, umbrellaRef, head st
 var beforeMergeCall = func() {}
 
 // watchmanMerges reports whether Watchman lands the work of it's session: the
-// project's auto_merge over the merge case of its branch, as at the gate
+// merge rule over the merge case of its branch, as at the gate
 // (leftToOwner). The branch is the one a review of the session would read now
 // (tools.ResolveReviewSource), since the gate merges a reviewed branch; while
 // that is no work branch (the default branch, a detached HEAD) it is the one
-// the session's target records. There is no gh call on a decision: the default
+// the work's target (workTarget) records. There is no gh call on a decision: the default
 // branch is the one origin/HEAD names locally, and without it the base is not
 // known and the owner merges.
 func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, error) {
-	mode, err := mergeModeFor(d, it.WorkbenchID)
+	mode, err := mergeModeFor(d, it.WorkbenchID, it.SessionID, it.TargetID) // the session's own target counts too
 	if err != nil || mode != "umbrella" {
 		return mode == "all", err
 	}
-	start, err := d.SessionTicket(it.SessionID)
+	start, err := workTarget(d, it.SessionID, it.TargetID)
 	if err != nil || start == 0 {
 		return false, err
 	}
@@ -350,7 +361,7 @@ func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, erro
 	}
 	src, repo, err := tools.ResolveReviewSource(ctx, d, wb, it.SessionID)
 	if err != nil {
-		return false, err
+		return false, reviewError(err)
 	}
 	const origin = "refs/remotes/origin/"
 	ref, err := GitRead(ctx, src.Folder, "git", "symbolic-ref", "--quiet", origin+"HEAD")
@@ -358,14 +369,14 @@ func watchmanMerges(ctx context.Context, d *db.DB, it watchman.Item) (bool, erro
 		return false, fmt.Errorf("reading the default branch from origin/HEAD: %w", err)
 	}
 	def := strings.TrimPrefix(strings.TrimSpace(string(ref)), origin)
-	umbrella, _, err := umbrellaOf(d, start, def)
+	umbrella, _, err := UmbrellaIn(ctx, d, GitRead, src.Folder, it.WorkbenchID, start, def)
 	if err != nil {
 		return false, err
 	}
 	branch := src.Branch()
 	if branch == "" {
 		if branch, err = repo.HeadBranch(ctx); err != nil {
-			return false, fmt.Errorf("reading the session's branch: %w", err)
+			return false, fmt.Errorf("reading the session's branch: %w", reviewError(err))
 		}
 	}
 	if branch == "" || branch == def {

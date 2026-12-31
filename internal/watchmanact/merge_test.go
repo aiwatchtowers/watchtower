@@ -74,7 +74,16 @@ type fakeGH struct {
 	// makeErr fails the making.
 	made    []string
 	makeErr error
+	// repos answers a folder's repository (its common git directory); "" =
+	// one repository for every folder.
+	repos map[string]string
+	// repoErr fails that read; repoErrIn only for one folder.
+	repoErr   error
+	repoErrIn string
 }
+
+// repoDirCmd reads a folder's repository (sameRepo).
+const repoDirCmd = "git rev-parse --path-format=absolute --git-common-dir"
 
 // branchWorktree is TwinDeps.BranchWorktree: the worktree made for branch
 // is /tmp/acme/.claude/worktrees/br-<branch>.
@@ -141,7 +150,7 @@ func (f *fakeGH) fetch(ctx context.Context, dir, branch string) error {
 	return err
 }
 
-func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte, error) {
+func (f *fakeGH) run(_ context.Context, dir, name string, args ...string) ([]byte, error) {
 	// A PR body travels in a file (`--body-file <path>`); the call is recorded
 	// with the file's text as `--body=<text>`, so a test reads what was sent.
 	for i, a := range args {
@@ -168,6 +177,13 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
+	case cmd == repoDirCmd && f.repoErr != nil && (f.repoErrIn == "" || f.repoErrIn == dir):
+		return nil, f.repoErr
+	case cmd == repoDirCmd:
+		if r := f.repos[dir]; r != "" {
+			return []byte(r + "\n"), nil
+		}
+		return []byte("/tmp/acme/.git\n"), nil
 	case strings.HasPrefix(cmd, "gh api repos/{owner}/{repo}/git/ref/heads/"):
 		switch {
 		case f.refErr != nil:
@@ -943,6 +959,58 @@ func TestMerge_TaskBranchMergedIntoUmbrellaIsDone(t *testing.T) {
 	if s, c := e.targetStatus(e.target), e.targetColumn(e.target); s != "done" || c != columnComplete {
 		t.Fatalf("leaf = %s/%s, want done/Complete", s, c)
 	}
+}
+
+// An umbrella in another repository is no place for a leaf's branch: the leaf
+// is merged by its own pull request, and the nearest umbrella of its own
+// repository counts when there is one. A repository that cannot be read
+// merges nothing.
+func TestMerge_UmbrellaOfAnotherRepository(t *testing.T) {
+	setup := func(t *testing.T) (*mergeEnv, int64) {
+		e := newMergeEnv(t)
+		root := e.umbrella()
+		_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, e.addFolder("/tmp/other"), root)
+		e.must(err)
+		e.gh.repos = map[string]string{"/tmp/other": "/tmp/other/.git"}
+		e.gh.inUmb = true // the check of a wrong umbrella would pass
+		return e, root
+	}
+	t.Run("its own pull request", func(t *testing.T) {
+		e, _ := setup(t)
+		e.run()
+		require.Len(t, e.gh.mergeCalls(), 1)
+		require.NotContains(t, e.item(e.itemID).Choice, "feature/x")
+	})
+	t.Run("a farther umbrella of its repository", func(t *testing.T) {
+		e, root := setup(t)
+		top := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "top")
+		_, err := e.db.Exec(`UPDATE targets SET branch = 'feature/top' WHERE id = ?`, top)
+		e.must(err)
+		_, err = e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, top, root)
+		e.must(err)
+		e.run()
+		require.Equal(t, "task/export into feature/top", e.item(e.itemID).Choice)
+	})
+	// The agent worked in a checkout of another repository than the workbench
+	// folder the merge was queued for, which is the umbrella's.
+	t.Run("the round is of another repository", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.umbrella()
+		_, err := e.db.Exec(`UPDATE review_rounds SET folder_root = '/tmp/other'`)
+		e.must(err)
+		e.gh.repos = map[string]string{"/tmp/other": "/tmp/other/.git"}
+		e.gh.inUmb = true
+		e.run()
+		require.NotContains(t, e.item(e.itemID).Choice, "feature/x")
+		require.Len(t, e.gh.mergeCalls(), 1)
+	})
+	t.Run("its folder cannot be read", func(t *testing.T) {
+		e, _ := setup(t)
+		e.gh.repoErr = errors.New("not a git repository")
+		e.run()
+		e.wantNoMerge()
+		require.NotEqual(t, OutcomeMerged, e.item(e.itemID).Outcome)
+	})
 }
 
 func TestMerge_TaskBranchNotInUmbrellaFixRequest(t *testing.T) {

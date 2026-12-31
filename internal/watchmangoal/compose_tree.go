@@ -51,8 +51,8 @@ func renderTree(tree []db.GoalTreeSession, running map[int64]bool, liveErr error
 			break
 		}
 		state := s.State
-		if liveErr == nil && (state == "running" || state == "starting") && !running[s.ID] {
-			state = "stopped"
+		if liveErr == nil {
+			state = liveState(s, running)
 		}
 		parts := []string{fmt.Sprintf("#%d [%s]", s.ID, state)}
 		if s.ParentSessionID > 0 {
@@ -71,6 +71,15 @@ func renderTree(tree []db.GoalTreeSession, running map[int64]bool, liveErr error
 		lines = append(lines, emptyTreeLine)
 	}
 	return lines, note
+}
+
+// liveState is s's state overlaid with the sessions the host runs: one at
+// work in the database that does not run there is stopped.
+func liveState(s db.GoalTreeSession, running map[int64]bool) string {
+	if (s.State == "running" || s.State == "starting") && !running[s.ID] {
+		return "stopped"
+	}
+	return s.State
 }
 
 func flatTitle(s string) string {

@@ -6,17 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 )
 
 // A project's Watchman settings (00223, spec 2026-12-08-watchman-settings-design.md
 // §4): one row per (workbench, key), a missing row is the key's default.
-// Nothing is cached: every reader goes through WatchmanEffectiveSettings or,
-// for the merge call, NoteWatchmanMergeCall's own condition.
+// Nothing is cached: every reader goes through WatchmanEffectiveSettings. Who
+// merges a piece of work is WatchmanMergeRuleOn, which adds the goal's own rule.
 
 // WatchmanProjectSettingKeys lists every project setting and its values,
 // strictest first. A missing row is the key's default
-// (watchmanProjectSettingDefault, the loosest); a stored value not listed
+// (watchmanProjectSettingDefault); a stored value not listed
 // reads as the strictest. The list lives here, not in internal/watchman (which
 // imports db); watchman.ProjectSettingKeys is this map.
 var WatchmanProjectSettingKeys = map[string][]string{
@@ -24,7 +25,9 @@ var WatchmanProjectSettingKeys = map[string][]string{
 	"review_design": {"me", "watchman"},
 	"review_spec":   {"me", "watchman"},
 	"review_plan":   {"me", "watchman"},
-	"checkin_every": {"off", "6h", "4h", "3h", "2h", "1h"},
+	"checkin_every": {"off", "6h", "4h", "3h", "2h", "1h", "30m", "15m"},
+	// How many sessions of one goal run at once (WatchmanParallelSessions).
+	"parallel_sessions": {"1", "2", "3", "4", "5", "6"},
 }
 
 // WatchmanReviewKeys maps the document type to the setting that says who
@@ -48,13 +51,15 @@ var (
 
 // watchmanProjectSettingDefault is each key's value when its row is missing:
 // auto_merge all (D5), every review Watchman's (C7), today's behaviour, and
-// a check-in every 2h (#3048 D1).
+// a check-in every 30m (spec 2026-12-29-watchman-manager-design.md §2.3, D11)
+// and three sessions of a goal at once (§4.1, D13 there).
 var watchmanProjectSettingDefault = map[string]string{
-	"auto_merge":    "all",
-	"review_design": "watchman",
-	"review_spec":   "watchman",
-	"review_plan":   "watchman",
-	"checkin_every": "2h",
+	"auto_merge":        "all",
+	"review_design":     "watchman",
+	"review_spec":       "watchman",
+	"review_plan":       "watchman",
+	"checkin_every":     "30m",
+	"parallel_sessions": "3",
 }
 
 // The pre-fill hints of the setup card (D6; the mockup's copy).
@@ -108,6 +113,47 @@ func effectiveWatchmanValue(key, stored string) string {
 		return stored
 	}
 	return vals[0]
+}
+
+// WatchmanParallelSessions is workbenchID's parallel_sessions through q: how
+// many live sessions a goal of it may have when Watchman starts one more. A
+// workbench with no row (0, a target with no project, included) has the
+// default; a stored value not listed reads as the strictest, 1.
+func (db *DB) WatchmanParallelSessions(ctx context.Context, q Querier, workbenchID int64) (int, error) {
+	return watchmanParallelSessionsIn(ctx, q, workbenchID)
+}
+
+// WatchmanGoalSessionsIn is what a wake is counted by, read through q: the root
+// sessions bound to goal or anywhere in its subtree, finished ones included (a
+// finished one the owner opened again runs), and the parallel_sessions of
+// goal's workbench.
+func WatchmanGoalSessionsIn(ctx context.Context, q Querier, goal int64) (ids []int64, limit int, err error) {
+	workbench, err := targetWorkbenchOn(ctx, q, goal)
+	if err != nil {
+		return nil, 0, err
+	}
+	if limit, err = watchmanParallelSessionsIn(ctx, q, workbench); err != nil {
+		return nil, 0, err
+	}
+	ids, err = readSessionIDs(ctx, q, watchmanTreeCTE+` SELECT ts.id FROM terminal_sessions ts
+		WHERE ts.target_id IN (SELECT id FROM down) AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'
+			AND ts.parent_session_id IS NULL
+		ORDER BY ts.id`, goal)
+	return ids, limit, err
+}
+
+func watchmanParallelSessionsIn(ctx context.Context, q Querier, workbenchID int64) (int, error) {
+	stored := watchmanProjectSettingDefault["parallel_sessions"]
+	err := q.QueryRowContext(ctx, `SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = 'parallel_sessions'`,
+		workbenchID).Scan(&stored)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("reading parallel_sessions of workbench %d: %w", workbenchID, err)
+	}
+	n, err := strconv.Atoi(effectiveWatchmanValue("parallel_sessions", stored))
+	if err != nil {
+		return 0, fmt.Errorf("reading parallel_sessions of workbench %d: %w", workbenchID, err)
+	}
+	return n, nil
 }
 
 // WatchmanSetting is one key's value and where it comes from: project (a
@@ -193,15 +239,6 @@ func WatchmanEffectiveSettings(q Querier, workbenchID int64) (WatchmanSettings, 
 	}
 	out.preFillReviews(last)
 	return out, nil
-}
-
-// WatchmanAutoMerge is workbenchID's effective auto_merge: off, umbrella or all.
-func (db *DB) WatchmanAutoMerge(workbenchID int64) (string, error) {
-	s, err := WatchmanEffectiveSettings(db, workbenchID)
-	if err != nil {
-		return "", fmt.Errorf("reading auto_merge: %w", err)
-	}
-	return s.Values["auto_merge"].Value, nil
 }
 
 // lastSavedWatchmanSettings is each key's newest stored value of any project,

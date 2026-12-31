@@ -287,6 +287,11 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         /// Empty on the phone and from an engine one version behind.
         public let helpers: [Helper]
         public let helpersMore: Int
+        /// An owner message that waited too long for its turn: Watchman read it and did not act on it. False from an
+        /// engine one version behind and in every other chat.
+        public let readOnly: Bool
+        /// The model picked for this owner message was gone when its turn started, and Auto answered.
+        public let pickDropped: Bool
 
         public init(
             id: Int64,
@@ -303,8 +308,12 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             parts: [ChatPart]? = nil,
             editedArtifacts: [EditedArtifact] = [],
             helpers: [Helper] = [],
-            helpersMore: Int = 0
+            helpersMore: Int = 0,
+            readOnly: Bool = false,
+            pickDropped: Bool = false
         ) {
+            self.readOnly = readOnly
+            self.pickDropped = pickDropped
             self.id = id
             self.role = role
             self.text = text
@@ -339,11 +348,13 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             editedArtifacts = try c.decodeIfPresent([EditedArtifact].self, forKey: .editedArtifacts) ?? []
             helpers = try c.decodeIfPresent([Helper].self, forKey: .helpers) ?? []
             helpersMore = try c.decodeIfPresent(Int.self, forKey: .helpersMore) ?? 0
+            readOnly = try c.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false
+            pickDropped = try c.decodeIfPresent(Bool.self, forKey: .pickDropped) ?? false
         }
 
         enum CodingKeys: String, CodingKey {
             case id, role, text, textCut, status, errorCode, errorMessage, createdAt, siblings, attachments, steps, parts
-            case editedArtifacts, helpers, helpersMore
+            case editedArtifacts, helpers, helpersMore, readOnly, pickDropped
         }
     }
 
@@ -427,6 +438,11 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         /// An artifact edit still applying 10 minutes after its decision: its writer is gone. False from an engine
         /// one version behind.
         public let interrupted: Bool
+        /// What became of the line an applied `watchman_agent_line` queued ("delivered 12:31"), shown in place of the
+        /// status word; "" for every other tool, for a line whose row is gone and from an engine one version behind.
+        public let stateText: String
+        /// The kind of `stateText`: "waiting", "done" or "failed" (`ChatAgentAction.LineKind`); "" with no text.
+        public let stateKind: String
 
         public init(
             id: Int64,
@@ -444,7 +460,9 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             dismissedAt: String = "",
             toolClass: String? = nil,
             surface: String = "",
-            interrupted: Bool = false
+            interrupted: Bool = false,
+            stateText: String = "",
+            stateKind: String = ""
         ) {
             self.id = id
             self.tool = tool
@@ -462,6 +480,8 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             self.toolClass = toolClass
             self.surface = surface
             self.interrupted = interrupted
+            self.stateText = stateText
+            self.stateKind = stateKind
         }
 
         public init(from decoder: Decoder) throws {
@@ -482,6 +502,8 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             toolClass = try c.decodeIfPresent(String.self, forKey: .toolClass)
             surface = try c.decodeIfPresent(String.self, forKey: .surface) ?? ""
             interrupted = try c.decodeIfPresent(Bool.self, forKey: .interrupted) ?? false
+            stateText = try c.decodeIfPresent(String.self, forKey: .stateText) ?? ""
+            stateKind = try c.decodeIfPresent(String.self, forKey: .stateKind) ?? ""
         }
 
         // convertFromSnakeCase maps "args_sha256" -> "argsSha256", "turn_id" -> "turnId".
@@ -489,6 +511,7 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             case id, tool, title, argsDisplay
             case argsSHA256 = "argsSha256"
             case status, reason, external, error, result, argsComplete, dismissedAt, toolClass, surface, interrupted
+            case stateText, stateKind
             case turnID = "turnId"
         }
     }

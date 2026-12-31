@@ -3,9 +3,11 @@ package foldertools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -15,6 +17,48 @@ import (
 
 	"watchtower/internal/codewalk"
 )
+
+// ReadLines pages a file through folder_read's own checks.
+func TestReadLines(t *testing.T) {
+	dir := plainDir(t)
+	long := strings.Repeat("x", MaxLineChars+5)
+	write(t, dir, "a.txt", "1\r\n2\n"+long+"\n")
+	write(t, dir, "empty.txt", "")
+	write(t, dir, "key.txt", "k")
+	f := openFolder(t, dir, filepath.Join(dir, "key.txt"))
+	for _, c := range []struct {
+		rel           string
+		offset, limit int
+		want          []string
+		more          bool
+	}{
+		{"a.txt", 0, 1, []string{"1"}, true},
+		{"a.txt", 1, 1, []string{"2"}, true},
+		{"a.txt", 0, 2, []string{"1", "2"}, true},
+		{"a.txt", 2, 5, []string{cutLine(long)}, false},
+		{"a.txt", 3, 5, nil, false},
+		{"empty.txt", 0, 5, nil, false},
+	} {
+		lines, more, err := f.ReadLines(context.Background(), c.rel, c.offset, c.limit)
+		must(t, err)
+		if !slices.Equal(lines, c.want) || more != c.more {
+			t.Errorf("%s from %d, %d lines: %q, more %v", c.rel, c.offset, c.limit, lines, more)
+		}
+	}
+	for rel, want := range map[string]error{"key.txt": errSecret, "../a.txt": codewalk.ErrOutside, "none.txt": errNoFile} {
+		if lines, _, err := f.ReadLines(context.Background(), rel, 0, 5); !errors.Is(err, want) || lines != nil {
+			t.Errorf("%s: %q, %v", rel, lines, err)
+		}
+	}
+	for _, bad := range []struct {
+		rel           string
+		offset, limit int
+	}{{"", 0, 1}, {"a.txt", -1, 1}, {"a.txt", 0, 0}} {
+		if _, _, err := f.ReadLines(context.Background(), bad.rel, bad.offset, bad.limit); err == nil {
+			t.Errorf("%+v is not refused", bad)
+		}
+	}
+}
 
 // swapFolder is a repository with src/a.txt, which the tools show, and
 // texts of "needle" they must not.
@@ -282,5 +326,48 @@ func TestResultSize_Read(t *testing.T) {
 	r := page(pad + "&")
 	if r.NextLine != 41 || strings.Count(r.Text, "\n") != 39 || sizeOf(t, r) > MaxResultBytes {
 		t.Errorf("one over: next_line %d, %d bytes; want 41", r.NextLine, sizeOf(t, r))
+	}
+}
+
+// TestFind: the real path of a file, and of one that is gone; a credential
+// is refused there or not.
+func TestFind(t *testing.T) {
+	dir := plainDir(t)
+	gitInit(t, dir)
+	write(t, dir, "sub/a.txt", "a")
+	write(t, dir, "key.txt", "k")
+	must(t, os.Symlink("sub/a.txt", filepath.Join(dir, "link")))
+	f := openFolder(t, dir, filepath.Join(dir, "key.txt"), filepath.Join(dir, "gone-key.txt"))
+	ctx := context.Background()
+	for rel, want := range map[string]Found{
+		"sub/a.txt":    {Rel: "sub/a.txt"},
+		"link":         {Rel: "sub/a.txt"},
+		"sub/gone.txt": {Rel: "sub/gone.txt", Missing: true},
+	} {
+		got, err := f.Find(ctx, rel)
+		if err != nil || got != want {
+			t.Errorf("%s: %+v, %v, want %+v", rel, got, err, want)
+		}
+		must(t, f.StillFound(ctx, rel, got))
+	}
+	for _, rel := range []string{"key.txt", "gone-key.txt"} {
+		if _, err := f.Find(ctx, rel); !errors.Is(err, errSecret) {
+			t.Errorf("%s: %v, want a refusal", rel, err)
+		}
+	}
+	if _, err := f.Find(ctx, ""); err == nil {
+		t.Error("an empty path passed")
+	}
+
+	// Changed since: gone, or leading elsewhere.
+	found, err := f.Find(ctx, "link")
+	must(t, err)
+	must(t, os.Remove(filepath.Join(dir, "link")))
+	if err := f.StillFound(ctx, "link", found); !errors.Is(err, errChanged) {
+		t.Errorf("a file that is gone: %v", err)
+	}
+	must(t, os.Symlink(t.TempDir(), filepath.Join(dir, "link")))
+	if err := f.StillFound(ctx, "link", found); err == nil {
+		t.Error("a link out of the folder passed")
 	}
 }

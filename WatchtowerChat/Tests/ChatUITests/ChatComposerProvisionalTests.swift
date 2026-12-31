@@ -189,7 +189,7 @@ final class ChatComposerProvisionalTests: XCTestCase {
 
     func testCaptionPerStage() {
         XCTAssertEqual(ChatProvisionalTurn.caption(.sending, waitingLine: nil), "Sending…")
-        XCTAssertEqual(ChatProvisionalTurn.caption(.received, waitingLine: nil), "Tower picked it up")
+        XCTAssertEqual(ChatProvisionalTurn.caption(.received, waitingLine: nil), "Received")
         XCTAssertEqual(ChatProvisionalTurn.caption(.waitingForHost, waitingLine: "Waiting for the host"),
                        "Waiting for the host", "the shell's line names its host")
         XCTAssertEqual(ChatProvisionalTurn.caption(.waitingForHost, waitingLine: nil), "Sending…")
@@ -433,6 +433,54 @@ final class ChatComposerProvisionalTests: XCTestCase {
         ])))
         XCTAssertTrue(conversation.isTurnRunning)
         XCTAssertNil(conversation.runningTurnID, "no turn id from the echo: Stop stays the feed's")
+    }
+
+    // MARK: - A host that takes messages while a turn runs
+
+    /// Off unless a client says so: every other chat queues a send while a turn runs.
+    func testTheProtocolDefaultQueuesWhileATurnRuns() async {
+        XCTAssertFalse(DefaultsChatClient().takesTurnsWhileRunning(7))
+        await queueBehindARunningTurn("Behind it")
+        XCTAssertEqual(composer.queued.map(\.preview), ["Behind it"])
+        XCTAssertTrue(client.ops.isEmpty)
+        XCTAssertTrue(conversation.feedContext(composer: composer, partActions: ChatPartActions()).waiting.isEmpty)
+    }
+
+    func testAClientThatTakesTurnsSendsWhileATurnRuns() async {
+        client.takesTurns = true
+        client.respond { _ in .applied(.none) }
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(
+            messages: [ChatUIFixtures.message(1, role: "user", text: "Earlier"),
+                       ChatUIFixtures.message(2, status: ChatMessageStatus.partial)],
+            lease: ChatFeed.Lease(owner: "desktop", turnID: "t2")
+        )))
+        composer.draft = "At once"
+        XCTAssertFalse(composer.queuesSend)
+        XCTAssertTrue(composer.canSend)
+        let applied = await composer.send()
+        XCTAssertTrue(applied)
+        XCTAssertTrue(composer.queued.isEmpty)
+        guard case .turn(let request)? = client.ops.first else { return XCTFail("the turn went: \(client.ops)") }
+        XCTAssertEqual(request.text, "At once")
+        XCTAssertEqual(composer.provisional?.text, "At once", "its bubble stays until the host shows it")
+
+        composer.beginEditing(ChatUIFixtures.message(1, role: "user", text: "Earlier"))
+        XCTAssertFalse(composer.canSend, "an edit still waits for the turn")
+    }
+
+    /// The host's own record of a taken send takes the bubble's place, before the echo or after it, for good.
+    func testAHostTakenSendGivesItsBubbleUp() async {
+        let gate = Gate()
+        let send = await sendHeld("Taken", gate: gate, echo: .applied(.none))
+        composer.endProvisional(clientKey: "another")
+        XCTAssertNotNil(composer.provisional)
+        composer.endProvisional(clientKey: composer.provisional?.clientKey ?? "")
+        XCTAssertNil(composer.provisional)
+        XCTAssertEqual(composer.draft, "Taken", "the text stays until the echo")
+        await gate.release()
+        _ = await send.value
+        XCTAssertNil(composer.provisional)
+        XCTAssertEqual(composer.draft, "")
     }
 
     // MARK: - Queue helpers

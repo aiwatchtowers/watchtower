@@ -29,6 +29,16 @@ package enum SessionMessageQueries {
             """, arguments: [SessionMessage.typedNotSubmitted, sessionID])
     }
 
+    /// What became of the lines `ids`, by id; a row that is gone is absent.
+    package static func lineStates(_ db: Database, ids: Set<Int64>) throws -> [Int64: AgentLineState] {
+        guard !ids.isEmpty else { return [:] }
+        let marks = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        let lines = try AgentLineState.fetchAll(db, sql: """
+            SELECT id, state, reason, hold_reason, delivered_at FROM session_messages WHERE id IN (\(marks))
+            """, arguments: StatementArguments(ids.sorted()))
+        return Dictionary(uniqueKeysWithValues: lines.map { ($0.id, $0) })
+    }
+
     /// The messages `fromSessionID` sent that still wait for delivery, oldest first.
     package static func queued(_ db: Database, fromSessionID: Int64) throws -> [SessionMessage] {
         try SessionMessage.fetchAll(db, sql: """

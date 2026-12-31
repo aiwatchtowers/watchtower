@@ -101,6 +101,10 @@ type Request struct {
 	// recheck marks an apply's re-check: it never reports, so it reads no
 	// display facts (dates, merged).
 	recheck bool
+	// beforeStop marks CloseReady's evaluation, made while the session's own
+	// agent still runs: its terminal (W6) and the processes in its worktree
+	// (W5) hold nothing. An apply never sets it.
+	beforeStop bool
 	// folder is the bench folder whose repository one part of a sweep
 	// evaluates (sweepBuilders); "" = the workbench's home folder.
 	folder string

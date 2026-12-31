@@ -13,8 +13,8 @@ import (
 )
 
 // editRowsEvery is how often the open artifact_edit rows of the subscribed
-// conversations are read, the helper steps of helper_waits.go and the
-// browser cards of card_waits.go.
+// conversations are read, the helper steps of helper_waits.go, the
+// browser cards of card_waits.go and the waiting lines of line_state.go.
 const editRowsEvery = time.Second
 
 // An approved artifact_edit is applied by another process (the Mac app's
@@ -86,16 +86,16 @@ func scanEditRows(rows *sql.Rows, err error) (map[int64]editRow, error) {
 	return out, nil
 }
 
-// watchRows replaces the rows s watches with those of its latest read and
+// watchRows replaces the rows s watches with those of its latest read f and
 // starts the ticker for the first one.
-func (e *Engine) watchRows(s *Subscription, edits map[int64]editRow, waits map[int64]struct{}, cards *cardWait) {
+func (e *Engine) watchRows(s *Subscription, f Feed) {
 	e.subMu.Lock()
 	if _, ok := e.subs[s]; !ok { // closed while it read
 		e.subMu.Unlock()
 		return
 	}
-	s.editRows, s.helperWaits, s.cardWait = edits, waits, cards
-	start := (len(edits)+len(waits) > 0 || cards != nil) && !e.editRowsTicking
+	s.editRows, s.helperWaits, s.cardWait, s.lineWaits = f.openEdits, f.helperWaits, f.cardWait, f.lineWaits
+	start := (len(f.openEdits)+len(f.helperWaits)+len(f.lineWaits) > 0 || f.cardWait != nil) && !e.editRowsTicking
 	if start {
 		e.editRowsTicking = true
 	}
@@ -112,7 +112,7 @@ func (e *Engine) watchRows(s *Subscription, edits map[int64]editRow, waits map[i
 	go e.tickEditRows()
 }
 
-// tickEditRows calls checkEditRows, checkHelperWaits and checkCardWaits once a second until
+// tickEditRows calls checkEditRows, checkHelperWaits, checkCardWaits and checkLineWaits once a second until
 // no subscription watches a row or the engine stops.
 func (e *Engine) tickEditRows() {
 	defer e.wg.Done()
@@ -128,13 +128,14 @@ func (e *Engine) tickEditRows() {
 			return
 		case <-t.C:
 		}
-		err := errors.Join(e.checkEditRows(e.c.Clock()), e.checkHelperWaits(), e.checkCardWaits())
+		err := errors.Join(e.checkEditRows(e.c.Clock()), e.checkHelperWaits(), e.checkCardWaits(), e.checkLineWaits())
 		if err != nil && !failing && e.stopCtx.Err() == nil {
 			log.Printf("chatengine: reading the rows other processes write failed (%s)", errClass(err))
 		}
 		failing = err != nil
 		e.subMu.Lock()
-		if len(e.watchedEditRowsLocked()) == 0 && len(e.watchedHelperWaitsLocked()) == 0 && len(e.watchedCardWaitsLocked()) == 0 {
+		if len(e.watchedEditRowsLocked()) == 0 && len(e.watchedHelperWaitsLocked()) == 0 && len(e.watchedCardWaitsLocked()) == 0 &&
+			len(e.watchedLineWaitsLocked()) == 0 {
 			e.editRowsTicking = false
 			e.subMu.Unlock()
 			return

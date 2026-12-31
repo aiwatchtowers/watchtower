@@ -79,7 +79,7 @@ var knownNonLLMExec = map[string]string{
 	"extract.runCodesign":                "codesign --verify of the OCR helper",
 	"watchman.ExecGit":                   "git (the Watchman git source reads history, no model call)",
 	"watchmanact.ExecRun":                "gh pr view / gh api for the twin's review Approve (the PR's base, the default branch) and git / gh reads of a permission's branch, no model call",
-	"gitbin.run":                         "git",
+	"gitbin.command":                     "git, and gh for GitHub reads and writes, no model call",
 	"hub.bridgeLauncher":                 "starts the CloudKit bridge helper (WatchtowerCloudBridge.app, no model call)",
 	"main.checkFiles":                    "diff -u for the tower interface generator's -check (internal/tower/gen), no model call",
 	"main.spawnGrandchild":               "the transport contract suite's fake CLI (internal/transporttest/fakecli) starting its own copy to hold stdout",

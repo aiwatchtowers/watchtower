@@ -2,7 +2,6 @@
 import ChatWire
 import SwiftUI
 import UIKit
-import WatchtowerE2ETesting
 import WatchtowerKit
 @testable import WatchtowerSync
 import XCTest
@@ -358,7 +357,8 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
     /// and the view's own header opens the model menu.
     func testWatchmanScreensHeaderOpensTheModelMenu() async throws {
         readAccessibility()
-        let (env, session, transport) = try await linkedHub()
+        let hub = try await linkedChatHub()
+        let (env, session) = (hub.env, hub.session)
         let model = WatchmanSessionViewModel(
             sessionID: 412,
             link: .init(send: { _, _, _, _ in }, dismiss: { _ in }, withdraw: { _ in }, sendError: { _ in "" }, undelivered: { "" }),
@@ -370,14 +370,10 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
         let feedback = WatchmanFeedbackModel(
             link: .init(send: { _, _, _, _ in }, dismiss: { _ in }, sendError: { _ in "" }, undelivered: { "" }))
         let window = try await open(Host(root: WatchmanChatView(
-            model: model, feedback: feedback, replica: env.workbenchReplica) { _ in }), env: env)
+            model: model, feedback: feedback, replica: env.workbenchReplica) {}), env: env)
 
-        let start = { try? session.store.pendingActions().first { $0.action.kind == .watchmanChatStart } }
-        try await pollBounded({ start() != nil }, "watchman_chat_start sent")
-        var echo = try XCTUnwrap(start()).action
-        echo.status = .applied
-        echo.result = ["conversation_id": .integer(Self.chat)]
-        _ = try await session.outbox.applyEcho(echo)
+        try await pollBounded({ hub.chatStart() != nil }, "watchman_chat_start sent")
+        try await hub.answer(try XCTUnwrap(hub.chatStart()), chat: Self.chat)
         let feed = SliceRecord(kind: .tuneFeed, id: "\(Self.chat)", modifiedAt: ChatFixture.now, payload: Data(#"""
         {"feed":{"conversation":{"id":9,"title":"Goal","routing":{"mode":"auto"},"actual_provider":"","actual_model":"",
         "routing_reason":""},"messages":[],"has_more":false,"artifacts":[],"actions":[]},
@@ -385,7 +381,7 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
         "models":[{"provider":"claude","model":"opus","display_name":"Claude","images":true,"pdf":true},
         {"provider":"codex","model":"gpt-5.6-sol","display_name":"Codex","images":true,"pdf":false}]}
         """#.utf8))
-        try await publish([CloudRecordFactory.record(for: feed)], transport, session)
+        try await hub.publish([CloudRecordFactory.record(for: feed)])
         try await pollBounded({ session.chats.snapshot.tuneFeeds[Self.chat]?.models?.count == 2 }, "the chat's models read")
         await settle()
 
@@ -393,44 +389,6 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
         XCTAssertTrue(shown.contains("Only Codex"), "\(shown)")
         XCTAssertFalse(shown.contains("# Project"), "\(shown)")
         XCTAssertTrue(labels.contains { $0.contains("#412") }, "\(labels)")
-    }
-
-    /// A linked hub that is online and lets this phone use chat, in an environment that shows it.
-    private func linkedHub() async throws -> (AppEnvironment, HubSession, InMemoryCloudTransport) {
-        let env = AppEnvironment(backend: .inMemoryDemo, defaults: try makeDefaults())
-        let transport = InMemoryCloudTransport()
-        let deviceID = TestE2E.deviceID.uuidString
-        let session = try HubSession(
-            transport: transport, replicaPath: try makeReplicaPath(), backend: .live, hubID: TestE2E.hubID.uuidString,
-            linkedDevice: LinkedDevice(
-                deviceID: deviceID, name: "Acme iPhone", model: "iPhone", appVersion: "1.0", scope: .private,
-                userRecordName: "_owner-acme"),
-            keys: try TestPhone.keys(), defaults: try makeDefaults(), recordingsDirectory: try makeRecordingsDirectory())
-        closeAtTeardown(session)
-        env.add(session)
-        env.activate(session.hubID)
-        await session.waitForBoot()
-        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
-        let beat = HeartbeatPayload(
-            updatedAt: now, appVersion: "1", hubID: session.hubID, macName: "Acme Mac", flavor: .default,
-            lastPublishAt: now, lastRelayAt: now, relayBacklog: 0, accounts: [], enabledAt: now, ownerUser: "",
-            sharing: .none, capabilities: HeartbeatCapabilities(chat: "on"))
-        let grant = DeviceGrant(
-            deviceID: deviceID, hubID: session.hubID, name: "Acme iPhone", scope: .private, linked: true, linkedAt: now,
-            typingAllowed: true, startSessionsAllowed: true, chatAllowed: true, decidedAt: now)
-        try await publish([
-            CloudRecordFactory.record(for: beat, modifiedAt: now), CloudRecordFactory.record(for: grant, modifiedAt: now)
-        ], transport, session)
-        try await pollBounded({
-            env.workbenchReplica.snapshot.heartbeat != nil && env.workbenchReplica.snapshot.grant(for: deviceID) != nil
-        }, "the hub's heartbeat and grant read")
-        return (env, session, transport)
-    }
-
-    /// The hub writes `records` and the phone pulls them.
-    private func publish(_ records: [CloudRecord], _ transport: InMemoryCloudTransport, _ session: HubSession) async throws {
-        try await transport.save(try records.map { try TestE2E.sealedDataRecord($0, seq: TestPhone.nextSeqBlock()) })
-        await session.refresh(.pull)
     }
 
     /// A chat that is not there yet, or that is shut, has the header and no menu.

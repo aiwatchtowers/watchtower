@@ -16,8 +16,10 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
+	"watchtower/internal/watchmangoal"
 )
 
 // The twin worker's limits (spec 2026-11-16-watchman-design §§4, 7): at most
@@ -69,6 +71,9 @@ type TwinDeps struct {
 	// Live reads a session's live run from the session host (the same port
 	// the Answerer delivers through); nil turns the stall watch off.
 	Live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error)
+	// Activity reads the tool call a session has open and its start, for the
+	// long-call pass of the stall watch; nil = no pass.
+	Activity watchmangoal.ActivityFunc
 	// Head reads the HEAD commit of a session's worktree folder for the
 	// stall watch's progress check; nil = GitHead over Run.
 	Head func(ctx context.Context, folder string) (string, error)
@@ -86,6 +91,11 @@ type TwinDeps struct {
 	// launch is the run the decision saw: a stop of any other run (the owner
 	// relaunched meanwhile) is ErrRunChanged, nothing stopped.
 	StopSession func(ctx context.Context, sessionID int64, launch uint64) error
+	// CloseSession closes a session after its merge as close_session does
+	// (orchestrator.CloseUnattended): nil = its row is gone; a *CloseRefusal =
+	// it stays, why, and whether its agent was stopped. nil = CloseMerged
+	// closes nothing.
+	CloseSession func(ctx context.Context, r CloseRequest) error
 	// StartSessionIn is StartSession in an existing directory with a given
 	// agent (a stall restart keeps the stalled session's worktree and kind);
 	// nil = no restart is made.
@@ -101,11 +111,11 @@ type TwinDeps struct {
 	// Feed reads the last n lines of a session's chat feed for a restart's
 	// brief; nil or an error leaves the brief without them.
 	Feed func(ctx context.Context, sessionID int64, n int) ([]string, error)
-	// LiveForTarget is a live session, armed or not, bound to the target or
-	// anywhere in its subtree, other than except (the session a restart
-	// replaces) — the start path keeps one per target (TargetLive); nil =
-	// none is live.
-	LiveForTarget func(ctx context.Context, targetID, except int64) (sessionID int64, ok bool, err error)
+	// LiveForTarget are the live sessions, armed or not, bound to root or
+	// anywhere in its subtree, sub-sessions left out, other than except (the
+	// session a restart replaces) — the start path keeps at most
+	// parallel_sessions per armed target (TargetLive); nil = none is live.
+	LiveForTarget func(ctx context.Context, root, except int64) ([]int64, error)
 	// Wake asks the caller for another pass (non-blocking; nil = none): a
 	// decision ended, so a slot is free for an item left queued, or an item
 	// put back with a not_before has come due.
@@ -125,6 +135,16 @@ type TwinDeps struct {
 // the stall decision saw.
 var ErrRunChanged = errors.New("the session's run changed")
 
+// ErrTargetMoved is the answer of a start whose claim no longer fits when its
+// row is written: the parent whose target the session takes moved to another
+// one (StartSessionIn), or somebody's session took the target first
+// (db.LinkWatchmanStartTx). No row was written.
+var ErrTargetMoved = db.ErrWatchmanStartMoved
+
+// ErrAlreadyRuns is StartSessionIn's answer, beside the session's id, when
+// another client launched the new session's row first.
+var ErrAlreadyRuns = errors.New("the session is already running")
+
 // StartPlace is one placed start: the session starts in Dir (an existing
 // worktree) and runs Agent ("" = the default).
 type StartPlace struct {
@@ -135,6 +155,23 @@ type StartPlace struct {
 	// ParentSessionID makes the new session that session's sub-session (0 =
 	// none): a restart keeps the stopped session's parent.
 	ParentSessionID int64
+	// TargetInherited: the stopped session had its target from that parent
+	// (db.SessionTargetInherited), so the new one has it the same way.
+	TargetInherited bool
+	// Restart: the new session replaces a stopped one
+	// (handlers.StartRequest.Restart).
+	Restart bool
+	// HandOver, when set, is asked with the new session's id once its row is in
+	// Dir and before its agent is launched, so the agent starts already handed
+	// over; its error starts no agent.
+	HandOver func(ctx context.Context, sessionID int64) error
+	// BriefTail, when set, is asked once after HandOver let the start go on;
+	// what it returns is added to Brief as it is.
+	BriefTail func() string
+	// BeforeLaunch, when set, is asked last, right before the host launches the
+	// agent (the session's files and its launch are prepared by then): its error
+	// starts no agent and takes the brief back off the row.
+	BeforeLaunch func(ctx context.Context, sessionID int64) error
 }
 
 // Twin answers the queued items of armed sessions in the owner's place: the
@@ -162,10 +199,13 @@ type Twin struct {
 	// settingsUnread holds the merge items whose unreadable auto_merge was
 	// logged, unknownSince when GitHub first said UNKNOWN on a merge item's PR
 	// since it last knew its mergeability, stopOwed the fix session a merge
-	// item has yet to tell that the owner merges (all guarded by merging).
+	// item has yet to tell that the owner merges, oneRepo what git last said of
+	// an umbrella's folder and a checkout, for "Settle anyway" (all guarded by
+	// merging).
 	settingsUnread map[int64]bool
 	unknownSince   map[int64]time.Time
 	stopOwed       map[int64]int64
+	oneRepo        map[folderPair]bool
 	// fixDropped maps a merge item to the time of its fix request whose line was
 	// dropped untyped (fixStillOurs): the next pass takes that request back.
 	fixDropped sync.Map
@@ -188,10 +228,27 @@ type Twin struct {
 	// noPaste holds, by session, the run that could not take a pasted line:
 	// DeliverLines leaves it alone for a while (guarded by typingLines).
 	noPaste map[int64]noPasteRun
-	// blocksAfter, stopsAfter and remindAfter are the task, the unused pass and
-	// the pass to remind of that CheckBlocks stopped at: the next pass goes on
-	// behind them. Only the daemon's one twin loop calls that.
-	blocksAfter, stopsAfter, remindAfter int64
+	// blocksAfter, stopsAfter, remindAfter and planHoldsAfter are the task, the
+	// unused pass, the pass to remind of and the task a plan held that
+	// CheckBlocks stopped at: the next pass goes on behind them. Only the
+	// daemon's one twin loop calls that.
+	blocksAfter, stopsAfter, remindAfter, planHoldsAfter int64
+	// planGaps is, by root, what the last HoldPlanTasks could not read in its
+	// plans (planWaits.gaps), so each is logged once and not every pass. Only
+	// the daemon's one twin loop calls that.
+	planGaps map[int64][]string
+	// helperWaits holds, by review item, what was seen of the parent a
+	// helper's merge waits for (releaseHelperMerges). Only the twin loop uses it.
+	helperWaits map[int64]helperWait
+	// helperAfter is the waiting merge releaseHelperMerges looked at last: the
+	// next pass begins behind it. Only the twin loop uses it.
+	helperAfter int64
+	// closeAfter is, by session, when CloseMerged may try again a close that
+	// did not go through. Only the twin loop uses it.
+	closeAfter map[int64]time.Time
+	// closeStopped are the sessions still open whose agent a close of the twin
+	// stopped: a later refusal says so. Only the twin loop uses it.
+	closeStopped map[int64]bool
 	// rel is the relevance pass's queue and backoff (relevance.go).
 	rel relevanceState
 }
@@ -221,7 +278,7 @@ func NewTwin(d TwinDeps) *Twin {
 	if d.After == nil {
 		d.After = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	}
-	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}, stopOwed: map[int64]int64{}}
+	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}, stopOwed: map[int64]int64{}, oneRepo: map[folderPair]bool{}, helperWaits: map[int64]helperWait{}, closeAfter: map[int64]time.Time{}, closeStopped: map[int64]bool{}}
 }
 
 // twinKinds are the item kinds this worker leases, each with the ref kind
@@ -233,6 +290,7 @@ var twinKinds = map[string]string{"ask": "ask", "check": "ask", "handover": "ask
 
 // RunOnce first starts the next sessions of handovers answered "Continue"
 // whose start is still owed (a crash between the answer and the start), then
+// queues the merges of helpers whose parent is gone (releaseHelperMerges), then
 // leases items while fewer than MaxDeciding are deciding — only items of a
 // session that is armed now (Mode Sleep, D47; an arming read that fails
 // leases nothing, and the lease re-checks the arming, WATCHMAN-04) and, on a
@@ -250,6 +308,7 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 		return 0
 	}
 	t.retryStarts(ctx)
+	t.releaseHelperMerges(ctx)
 	if err := t.d.DB.CloseEndedWatchmanFixCards(ctx); err != nil {
 		log.Printf("watchman twin: %v", err)
 	}
@@ -295,14 +354,20 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 			return false
 		}
 		isArmed := armed[it.SessionID]
-		if (it.Kind == "handover" || it.Kind == "merge") && !isArmed {
-			// A handover or a merge outlives its session: its arming row
-			// (kept by the prune while the item is open) or its target's arming.
-			var err error
-			if isArmed, err = t.d.DB.WatchmanItemArmed(it.SessionID, it.TargetID); err != nil {
-				log.Printf("watchman twin: %v", err)
-				return false
-			}
+		// A handover or a merge outlives its session: its arming row (kept by
+		// the prune while the item is open) or its target's arming. A merge acts
+		// on a branch, so a session covered through its parent alone, which the
+		// list has too, is not enough for it (spec 4.3a).
+		var err error
+		switch {
+		case it.Kind == "merge":
+			isArmed, err = t.d.DB.WatchmanItemArmed(it.SessionID, it.TargetID)
+		case it.Kind == "handover" && !isArmed:
+			isArmed, err = t.d.DB.WatchmanItemCovered(it.SessionID, it.TargetID)
+		}
+		if err != nil {
+			log.Printf("watchman twin: %v", err)
+			return false
 		}
 		if mode, _ := watchman.Mode(now, watchman.ModeInputs{Armed: isArmed}); mode != watchman.ModeSleep {
 			return false
@@ -694,25 +759,33 @@ func (j *job) drop() {
 // reasonGitHubDown (another gh or git failure) or failedReason; one whose
 // owner-merge card is up is held for mergeRetry on a failed gh or git read,
 // however many there are, while the setting leaves the merge to the owner or
-// cannot be read. What a pass established (no branch, no PR to open) is an
-// attempt like any other. A stopping worker releases the item instead
-// (no park, the attempt given back). A park whose answer cannot be written
-// is queued again, and from the MaxAttempts-th attempt finished parked
-// without its answer (the ask stays the owner's).
+// cannot be read. So is the owner's "Settle anyway" while git cannot say which
+// repository the umbrella is in, and the card says so. What a pass
+// established (no branch, no PR to open) is an attempt like any other. A
+// stopping worker releases the item instead (no park, the attempt given
+// back). A park whose answer cannot be written is queued again, and from the
+// MaxAttempts-th attempt finished parked without its answer (the ask stays
+// the owner's).
 func (j *job) fail(ctx context.Context, err error) {
 	if j.parent.Err() != nil {
 		j.release()
 		return
 	}
-	text := watchman.Clip(err.Error(), errorTextLimit)
+	text := watchman.Clip(reasonText(err), errorTextLimit)
 	ownersWait := false
-	if j.it.OwnerMergeSince != nil && errors.Is(err, errGitHub) {
+	switch {
+	case j.it.OwnerMergeSince != nil && j.it.OwnerMergeAsk.Ask == "settle" && errors.Is(err, errSameRepo):
+		ownersWait = true
+		if _, nerr := j.t.d.DB.NoteWatchmanSettleHeld(j.it.ID, j.lease); nerr != nil {
+			log.Printf("watchman twin: %v", nerr)
+		}
+	case j.it.OwnerMergeSince != nil && errors.Is(err, errGitHub):
 		owner, rerr := j.leftToOwner()
 		ownersWait = owner || rerr != nil
 	}
 	switch {
 	case ownersWait:
-		log.Printf("watchman twin: item %d: waiting for the owner's merge: %s", j.it.ID, text)
+		log.Printf("watchman twin: item %d: waiting for the owner's merge: %s", j.it.ID, loggedFailure(err))
 		j.holdFor(mergeRetry)
 	case j.parked != nil && j.it.Attempts >= MaxAttempts:
 		j.finishParked(ctx, *j.parked)
@@ -726,15 +799,29 @@ func (j *job) fail(ctx context.Context, err error) {
 		j.park(ctx, failedReason(text))
 	case j.it.Kind == "merge":
 		// GitHub (or the network) failed: try again later, the attempt spent.
-		// A merge already called keeps its mark (the error is logged).
+		// A merge already called keeps its mark (the failure is logged).
 		if isMergeMark(j.it.Error) {
-			log.Printf("watchman twin: item %d: %s", j.it.ID, text)
+			log.Printf("watchman twin: item %d: %s", j.it.ID, loggedFailure(err))
 			text = j.it.Error
 		}
 		j.requeue(j.now().Add(mergeRetry), text)
 	default:
 		j.requeue(j.now(), text)
 	}
+}
+
+// loggedFailure is what daemon.log says of a merge's failed attempt: what
+// failed and its class, never the error's text, which holds git's stderr and
+// folder paths (FILES-01).
+func loggedFailure(err error) string {
+	what := "the attempt failed"
+	switch {
+	case errors.Is(err, errSameRepo):
+		what = errSameRepo.Error()
+	case errors.Is(err, errGitHub):
+		what = errGitHub.Error()
+	}
+	return what + " (" + logredact.Class(err) + ")"
 }
 
 // release gives the item back to the queue as if this attempt never ran,

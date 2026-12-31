@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/tower"
 	"watchtower/internal/tower/api"
 )
@@ -92,7 +93,7 @@ func settingsSet(ctx context.Context, c *tower.Ctx, req api.WatchmanSettingsSetR
 		settings[req.Key] = *req.Value
 	}
 	if err := validProjectSetup(settings, req.Goal); err != nil {
-		return res, tower.Refuse(api.CodeUnsupported, fmt.Sprintf("Couldn't %s: %v.", what, err))
+		return res, tower.Refuse(api.CodeUnsupported, fmt.Sprintf("Couldn't %s: %s.", what, logredact.Full(err)))
 	}
 	_, err := c.Write(ctx, func(tx *sql.Tx) (any, error) {
 		prev, err := saveProjectSetupTx(tx, req.WorkbenchID, settings, req.Goal, c.Now())

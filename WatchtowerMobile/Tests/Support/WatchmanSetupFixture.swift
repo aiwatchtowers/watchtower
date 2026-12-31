@@ -17,7 +17,8 @@ final class WatchmanSetupFixture: WatchmanSetupReading {
         let hint = armed ? "Now: Watchman merges everything, as before. Pick another and Save to change it." : ""
         let reviewSettings = Self.reviewSettings(reviews)
         payload = Data("""
-        {"workbench_id":1,"goal":"\(goal)","watchman":{"settings":{"auto_merge":{"value":"\(value)","source":"\(source)"}\(reviewSettings)},
+        {"workbench_id":1,"goal":"\(goal)","watchman":{"settings":{"auto_merge":{"value":"\(value)","source":"\(source)"}\(reviewSettings),
+        "checkin_every":{"value":"30m","source":"default"},"parallel_sessions":{"value":"3","source":"default"}},
         "armed":\(armed),"pre_fill":"\(armed ? "all" : "umbrella")","pre_fill_hint":"\(hint)",\(Self.reviewPreFill(reviews))
         "limits":[{"id":1,"kind":"command","pattern":"terraform apply"}],"learning_line":"\(learning)"}}
         """.utf8)

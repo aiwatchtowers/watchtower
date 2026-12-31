@@ -377,3 +377,87 @@ func TestClaim_StaleCutoffComparesCreationInOneFormat(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, released)
 }
+
+// A merge: claim guards one short step, so it goes once its holder has no
+// live run and both the claim and the holder's last activity are older than
+// MergeStaleAfter.
+func TestSweep_MergeClaimReleasedAfter10Min(t *testing.T) {
+	ctx := context.Background()
+	now := t0.Add(time.Hour)
+	for _, tc := range []struct {
+		name          string
+		age, inactive time.Duration
+		live          bool
+		released      int64
+	}{
+		{"11 min old, inactive 11 min, holder not live", 11 * time.Minute, 11 * time.Minute, false, 1},
+		{"11 min old, active 1 min ago", 11 * time.Minute, time.Minute, false, 0},
+		{"9 min old, holder not live", 9 * time.Minute, 11 * time.Minute, false, 0},
+		{"30 min old, holder live", 30 * time.Minute, 30 * time.Minute, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			s := w.session(t, "s")
+			w.setState(t, s, now.Add(-tc.inactive))
+			require.NoError(t, Take(ctx, w.d, w.wb, s, MergeClaimPrefix+"feature/acme", "", now.Add(-tc.age)))
+
+			released, err := SweepStaleClaims(ctx, w.d, map[int64]bool{s: tc.live}, now)
+			require.NoError(t, err)
+			assert.Equal(t, tc.released, released)
+		})
+	}
+}
+
+// The 24 h rule does not reach a merge: claim: a fresh one stays however long
+// its holder showed no activity.
+func TestSweep_FreshMergeClaimOfAStaleHolderStays(t *testing.T) {
+	w := newWorld(t)
+	s := w.session(t, "s")
+	ctx := context.Background()
+	now := t0.Add(48 * time.Hour)
+	w.setState(t, s, now.Add(-30*time.Hour))
+	require.NoError(t, Take(ctx, w.d, w.wb, s, MergeClaimPrefix+"feature/acme", "", now.Add(-time.Minute)))
+
+	released, err := SweepStaleClaims(ctx, w.d, nil, now)
+	require.NoError(t, err)
+	assert.Zero(t, released)
+}
+
+// A run launched after the live read may be missing from it, so the launch
+// grace spares a merge: claim too.
+func TestSweep_MergeClaimSparesALaunchWithinTheGrace(t *testing.T) {
+	w := newWorld(t)
+	s := w.session(t, "s")
+	ctx := context.Background()
+	now := t0.Add(time.Hour)
+	w.setState(t, s, t0)
+	require.NoError(t, Take(ctx, w.d, w.wb, s, MergeClaimPrefix+"feature/acme", "", t0))
+	afterSweepRead = func() {
+		_, err := w.d.Exec(`UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, now.Format(claimTimeLayout), s)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { afterSweepRead = nil })
+
+	released, err := SweepStaleClaims(ctx, w.d, nil, now)
+	require.NoError(t, err)
+	assert.Zero(t, released)
+}
+
+func TestSweep_OtherClaimsKeep24h(t *testing.T) {
+	w := newWorld(t)
+	s := w.session(t, "s")
+	ctx := context.Background()
+	now := t0.Add(48 * time.Hour)
+	w.setState(t, s, now.Add(-23*time.Hour))
+	for _, k := range []string{"migration:00277", "file:merge:notes"} {
+		require.NoError(t, Take(ctx, w.d, w.wb, s, k, "", t0))
+	}
+
+	released, err := SweepStaleClaims(ctx, w.d, nil, now)
+	require.NoError(t, err)
+	assert.Zero(t, released)
+
+	released, err = SweepStaleClaims(ctx, w.d, nil, now.Add(2*time.Hour))
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, released)
+}

@@ -22,7 +22,7 @@ func TestParkTextStoredAsALabelIsTheTwinsAnswer(t *testing.T) {
 
 	var p asks.Payload
 	require.NoError(t, json.Unmarshal([]byte(payload), &p))
-	ans, ok := textAnswer(asks.KindQuestion, p, park)
+	ans, ok := TextAnswer(asks.KindQuestion, p, park)
 	require.True(t, ok)
 	require.Equal(t, []string{park}, ans.Answers[0].Labels, "the real path stores it as a label")
 	raw, err := json.Marshal(ans)
@@ -37,14 +37,14 @@ func TestParkTextStoredAsALabelIsTheTwinsAnswer(t *testing.T) {
 	assert.True(t, twin)
 }
 
-// textAnswer never writes a review (or a folder suggestion), so a parked
+// TextAnswer never writes a review (or a folder suggestion), so a parked
 // review the owner answered later is his even when the label or note he
 // chose starts with the park prefix.
 func TestParkedReviewAnsweredByOwnerIsTheOwners(t *testing.T) {
 	e := newTwinEnv(t)
 	park := ParkedPrefix + "the owner decides the store"
 	askID, _ := e.reviewAsk(planDoc)
-	_, ok := textAnswer(asks.KindReview, asks.Payload{}, park)
+	_, ok := TextAnswer(asks.KindReview, asks.Payload{}, park)
 	require.False(t, ok, "the twin never writes a review's answer")
 
 	owner := `{"answers":[{"id":"a","labels":["` + park + `"]}],"note":"` + park + `","checklist":[],"comments":[]}`

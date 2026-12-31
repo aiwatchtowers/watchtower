@@ -596,6 +596,23 @@ workchat with no Watchman entry. The Not delivered list names the Watchman kinds
 "Set the goal of X"). Details in [watchman.md](watchman.md) "Mac and iPhone". Tests: `WatchmanSheetTests`,
 `HandOverSheetTests`, `WatchmanSessionScreenTests`, `NotDeliveredModelTests`; shots `make mobile-shots SHOTS_ONLY=watchman-mode`.
 
+**The Watchman chat** (ask #3450) is its own screen behind the session screen's **Chat with Watchman** row. The field
+empties at once on a send; a refused text comes back ahead of the typed one (files sent without a text wait in the
+tray, held). While a turn runs the Mac takes the message (`chat_taken_turns`, migration 00289; at most five wait in a
+chat, their texts share 400,000 bytes of the record): the phone says **Received**, offers **Take back** to the phone
+that sent it, and gets the text back once, without files, when the turn cannot start or the hand-over ends. The
+record carries `taken`, `checking`, and `read_only` / `pick_dropped` on messages. A message held over 30 minutes may
+only read. An older Mac (no echo, no `taken`) makes the phone queue as before. The phone keeps its side in the
+`chat_taken` and `chat_watchman` tables of `ChatOfflineCopy`.
+
+- **Writers, who wins.** The Mac's rows: the send's insert, the turn's child, the drain, unlink, Take back, chat
+  delete; the first commit wins. The phone's draft: the composer, the send coordinator and the returned message; a
+  returned text goes ahead of the typed one and waits for an unsettled send.
+- **Failures.** Mac closed: the message waits and runs after the start, or comes back. Failure half-way: the next
+  pass or the resend under the same key repeats it. Relaunch: the phone's kept copy and the record put the bubble
+  or the text back. Another phone sees a waiting message and cannot take it back.
+- **v1 limits** and the full rules: [watchman.md](watchman.md) "The goal chat on the iPhone".
+
 Starting with Watchman (#3675): a target's **Watchman** button or **Who runs it** on New session sends
 `watchman_start` (draft: `watchman_start_draft`). The choice is always drawn; without the heartbeat's `watchman_start`
 it is off with the reason "Update Watchtower on your tower". The Kit keeps a `held` answer's `session_id` on the pending

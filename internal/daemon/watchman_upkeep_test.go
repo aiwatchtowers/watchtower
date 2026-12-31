@@ -234,6 +234,62 @@ func TestWatchmanUpkeep_PrunesStaleArmingBeforeHold(t *testing.T) {
 	assert.Equal(t, []string{WatchmanAwakeReason}, awake.holds)
 }
 
+// The row of a deleted session that an approved branch still names holds
+// nothing awake.
+func TestWatchmanUpkeep_DeletedCoverHoldsNothing(t *testing.T) {
+	d, database, _, _ := newUpkeepDaemon(t)
+	awake := &fakeAwake{}
+	d.SetWatchmanAwake(awake.hold)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	cover := upkeepSession(t, database, wb, t.TempDir())
+	armUpkeepSession(t, database, cover)
+	sub := upkeepSession(t, database, wb, t.TempDir())
+	_, err = database.Exec(`INSERT INTO watchman_items (session_id, workbench_id, kind, ref_kind, ref_id, state, outcome, error, created_at)
+		VALUES (?, ?, 'review_code', 'session', ?, 'done', 'approved', ?, '2026-11-18T01:00:00Z')`, sub, wb, sub,
+		db.HelperMergeMark{Parent: cover, Via: cover, Branch: "task/export"}.String())
+	require.NoError(t, err)
+	_, err = database.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, cover)
+	require.NoError(t, err)
+
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Empty(t, awake.holds)
+	var n int
+	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM watchman_arming`).Scan(&n))
+	assert.Equal(t, 1, n, "the row waits for the owner's card")
+}
+
+// A review whose Watchman died keeps the finished parent's row, and the Mac
+// awake, no longer than its lease by the daemon's clock.
+func TestWatchmanUpkeep_DeadReviewHoldsNothing(t *testing.T) {
+	d, database, _, clk := newUpkeepDaemon(t)
+	awake := &fakeAwake{}
+	d.SetWatchmanAwake(awake.hold)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	cover := upkeepSession(t, database, wb, t.TempDir())
+	armUpkeepSession(t, database, cover)
+	sub := upkeepSession(t, database, wb, t.TempDir())
+	_, err = database.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-18T01:00:00.000Z' WHERE id IN (?, ?)`, cover, sub)
+	require.NoError(t, err)
+	_, err = database.Exec(`INSERT INTO watchman_items (session_id, workbench_id, kind, ref_kind, ref_id, state, lease_until, error, created_at)
+		VALUES (?, ?, 'review_code', 'session', ?, 'deciding', ?, ?, '2026-11-18T01:00:00Z')`, sub, wb, sub,
+		clk.wall.UTC().Format(time.RFC3339), db.HelperMergeMark{Parent: cover, Via: cover}.String())
+	require.NoError(t, err)
+	left := func() (n int) {
+		require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM watchman_arming`).Scan(&n))
+		return n
+	}
+
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Equal(t, 1, left(), "the lease runs")
+	assert.Equal(t, []string{WatchmanAwakeReason}, awake.holds)
+	clk.advance(time.Second, time.Second)
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Zero(t, left())
+	assert.Equal(t, 1, awake.releases, "the Mac may sleep")
+}
+
 // upkeepGoalSession is an armed live session on a target with a goal.
 func upkeepGoalSession(t *testing.T, database *db.DB) (goal, session int64) {
 	t.Helper()
@@ -383,6 +439,49 @@ func TestWatchmanUpkeep_PrunesStallRows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, st, "a session not handed over loses its count")
 	assert.Contains(t, logs.String(), "1 stall count(s)")
+}
+
+// TestSubSession_TakesLinesAndKeepsAwake: a finished parent holds the Mac
+// awake, and its sub-session in the sidecar with its hooks, while that one
+// works. The lines' half is in internal/watchmanact, under the same name.
+func TestSubSession_TakesLinesAndKeepsAwake(t *testing.T) {
+	d, database, _, clk := newUpkeepDaemon(t)
+	awake := &fakeAwake{}
+	d.SetWatchmanAwake(awake.hold)
+	var hooks []string
+	d.SetWatchmanHooks(func(_ context.Context, worktree string) error {
+		hooks = append(hooks, worktree)
+		return nil
+	})
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	folder := t.TempDir()
+	parent, child := upkeepSession(t, database, wb, t.TempDir()), upkeepSession(t, database, wb, folder)
+	_, err = database.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, child)
+	require.NoError(t, err)
+	armUpkeepSession(t, database, parent)
+	finish := func(id int64) {
+		t.Helper()
+		_, err := database.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-18T01:00:00.000Z' WHERE id = ?`, id)
+		require.NoError(t, err)
+	}
+
+	finish(parent)
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Equal(t, []string{WatchmanAwakeReason}, awake.holds)
+	assert.Zero(t, awake.releases)
+	assert.Equal(t, []string{folder}, hooks)
+	sc, err := watchmanact.ReadSidecar(watchmanact.SidecarPath(d.config.WorkspaceDir()))
+	require.NoError(t, err)
+	assert.Equal(t, watchmanact.Sidecar{Sessions: []int64{child}, Worktrees: []string{folder}}, sc)
+
+	finish(child)
+	clk.advance(15*time.Minute, 15*time.Minute)
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Equal(t, 1, awake.releases, "nothing works any more")
+	armed, err := database.ListWatchmanArming()
+	require.NoError(t, err)
+	assert.Empty(t, armed)
 }
 
 // An open check of a finished session ends with it; one of a session only

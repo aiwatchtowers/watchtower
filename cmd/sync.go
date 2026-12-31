@@ -64,6 +64,7 @@ import (
 	"watchtower/internal/meeting"
 	"watchtower/internal/notify"
 	"watchtower/internal/oauthclient"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/platform"
 	"watchtower/internal/policy"
@@ -1717,10 +1718,15 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (cl
 	port := sessionstart.NewPort(startDeps, nil)
 	answerer := watchmanAnswerer(database, port, cfg.WorkspaceDir())
 	start, stop, startIn := watchmanStarts(port)
+	closing := closeToolDeps(cfg, database, func() *sessionstart.Port { return port }, log.Default())
+	d.SetWatchmanClose(func(ctx context.Context, r watchmanact.CloseRequest) error {
+		return orchestrator.CloseUnattended(ctx, database, closing, r) //nolint:wrapcheck // a CloseRefusal says what holds it
+	})
 	// CheckWatchmanStart and the starts must come from the same port: were the
 	// check to pass an agent the start refuses, a refused fix would restart its
 	// deadline on every pass.
-	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, port.CheckWatchmanStart, watchmanSessionFeed(database))
+	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, port.CheckWatchmanStart, watchmanSessionFeed(database),
+		sessionActivity(database, log.Writer()))
 	d.SetWatchmanJudge(watchmanJudgeDeps(cfg, database))
 	d.SetWatchmanCheckin(watchmanCheckinDeps(cfg, database))
 	return func() { _ = port.Close() }
@@ -1772,7 +1778,9 @@ type watchmanPort interface {
 // starts are Watchman's (sessionstart.WithWatchmanStart): start (a
 // session for a target with a brief), stop (one launch of a session; a run
 // that changed maps to watchmanact.ErrRunChanged) and startIn (a start at a
-// place: directory, agent, workbench folder and parent session).
+// place: directory, agent, workbench folder and parent session; a parent that
+// moved maps to watchmanact.ErrTargetMoved, a row another client launched
+// first to watchmanact.ErrAlreadyRuns beside its id).
 func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64, string) (int64, error),
 	stop func(context.Context, int64, uint64) error,
 	startIn func(context.Context, watchmanact.StartPlace) (int64, error)) {
@@ -1788,8 +1796,24 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 		return err
 	}
 	startIn = func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
-		res, err := port.Start(sessionstart.WithWatchmanStart(ctx), handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID,
-			ParentSessionID: p.ParentSessionID})
+		ctx = sessionstart.WithWatchmanStart(ctx)
+		if p.HandOver != nil {
+			ctx = sessionstart.WithHandOver(ctx, p.HandOver)
+		}
+		if p.BriefTail != nil {
+			ctx = sessionstart.WithBriefTail(ctx, p.BriefTail)
+		}
+		if p.BeforeLaunch != nil {
+			ctx = sessionstart.WithLaunchCheck(ctx, p.BeforeLaunch)
+		}
+		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID,
+			ParentSessionID: p.ParentSessionID, TargetInherited: p.TargetInherited, Restart: p.Restart})
+		if errors.Is(err, sessionstart.ErrInheritedTargetMoved) {
+			return 0, watchmanact.ErrTargetMoved
+		}
+		if errors.Is(err, sessionstart.ErrAlreadyLaunched) {
+			return res.SessionID, watchmanact.ErrAlreadyRuns
+		}
 		return res.SessionID, err
 	}
 	return start, stop, startIn
@@ -1944,7 +1968,7 @@ func phoneWatchmanDeps(cfg *config.Config, database *db.DB, logger *log.Logger) 
 		Draft: func(ctx context.Context, targetID, sessionID int64) (string, []string, error) {
 			ctx, cancel := context.WithTimeout(aiconsent.WithOwnerStarted(ctx), watchmanDraftTimeout)
 			defer cancel()
-			src, err := watchmangoal.DraftSourceFor(ctx, database, targetID, sessionID)
+			src, err := draftSourceFor(ctx, database, targetID, sessionID)
 			if err != nil {
 				return "", nil, err
 			}
@@ -3099,6 +3123,22 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 func liveSessions(port *sessionstart.Port) func(context.Context) (map[int64]bool, error) {
 	return func(ctx context.Context) (map[int64]bool, error) {
 		return sessioncleanup.LiveRows(port.Runs(ctx))
+	}
+}
+
+// liveRunStarts is liveSessions with when each run started. It is empty and
+// never nil when the host does not run: nil runs are a host that did not answer
+// (watchmangoal.ActivityFunc.OfRuns).
+func liveRunStarts(port *sessionstart.Port) func(context.Context) (map[int64]time.Time, error) {
+	return func(ctx context.Context) (map[int64]time.Time, error) {
+		runs, err := port.Runs(ctx)
+		if _, err := sessioncleanup.LiveRows(runs, err); err != nil {
+			return nil, err
+		}
+		if runs == nil {
+			runs = map[int64]time.Time{}
+		}
+		return runs, nil
 	}
 }
 

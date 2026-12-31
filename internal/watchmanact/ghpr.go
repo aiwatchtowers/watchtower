@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"watchtower/internal/fsutil"
+	"watchtower/internal/logredact"
 )
 
 // RunFunc is TwinDeps.Run's type: run name args… in dir, return stdout.
@@ -370,7 +371,7 @@ func commandOutput(err error) string {
 	if errors.As(err, &ee) && len(bytes.TrimSpace(ee.Stderr)) > 0 {
 		return string(ee.Stderr)
 	}
-	return err.Error()
+	return logredact.Full(err)
 }
 
 // ReadyPR takes a PR out of draft.

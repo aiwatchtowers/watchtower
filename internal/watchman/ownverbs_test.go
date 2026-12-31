@@ -27,7 +27,7 @@ func TestWATCHMAN01_AgentCannotAnswerForTheOwner(t *testing.T) {
 	for _, verb := range []string{
 		"watchman guard allow 5", "watchman guard deny 5", "watchman guard retry 5 --json", "watchman block done 7", "watchman block go-on 7 --note x",
 		"watchman limits add --kind command --pattern x", "watchman limits remove --id 1", "watchman arm --session 5", "watchman arm --session 5 --check", "watchman disarm --all",
-		"watchman backtest --workbench 1", "watchman instruct --session 5 --text-file f", "watchman merged --item 3", "watchman accept-unprotected --repo /x", "watchman goal set --target 5 --file g.json",
+		"watchman backtest --workbench 1", "watchman instruct --session 5 --text-file f", "watchman merged --item 3", "watchman accept-unprotected --repo /x", "watchman goal set --target 5 --file g.json", "watchman goal merge-cap --target 5 --mode project",
 		"watchman profile set --workbench 1 --key scope --text-file f", "watchman profile --workbench 1 set --key scope", "watchman profile unpin --workbench 1 --key scope",
 		"watchman settings set --workbench 1 --key auto_merge --value all", "watchman learn --workbench 1 --start", "watchman learn --start=true --workbench 1",
 		"hub allow 5 permissions", "hub --json allow 5 permissions", "automations confirm 5 --hash h", "automations auto 5 x on --hash h", "automations auto 5 x $S", "automations save --path a.md --file f --confirm-hash=h",

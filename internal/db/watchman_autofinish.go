@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -279,11 +280,41 @@ type WatchmanStart struct {
 	Cause     string
 	ItemID    int64
 	StartedAt time.Time
-	// Replaces is the stalled session a restart replaces (0 = none).
-	Replaces int64
-	// NextTask marks the drive's start for open leaves: refused while the
-	// drive is held (WatchmanDriveHeld).
+	// Replacing is the session a restart puts this one in the place of (0 =
+	// none): such a start is never refused by parallel_sessions.
+	Replacing int64
+	// Gone are unfinished sessions of the subtree the caller saw with no live
+	// run. The claim does not count them, unless the row alone says the
+	// session holds its place: it may still be being launched, or its restart
+	// is owed (watchmanStartRoom). A session that appeared after the caller's
+	// look is not in it, so it counts.
+	Gone []int64
+	// Alone refuses the start, below parallel_sessions too, while a session is
+	// bound to TargetID itself or another start of it is in flight. For a
+	// hand-over (SessionID set: a helper's) a sub-session there refuses it too
+	// (watchmanSubSessionOn, WithWatchmanGoneSubSessions).
+	Alone bool
+	// SessionID is a session whose own arming allows the start too (a
+	// hand-over's; 0 = only a target's arming does): with no armed target
+	// above TargetID, RootID is TargetID itself.
+	SessionID int64
+	// NextTask marks the drive's start on an open leaf (TargetID): refused
+	// while the drive is held (WatchmanDriveHeld), and once the leaf is no
+	// longer free (WatchmanEligibleLeaves, WatchmanLeafBusy).
 	NextTask bool
+	// Intent is the intent of the next task's leaf as the caller judged it (nil
+	// = not compared): one that reads otherwise by the claim may wait for other
+	// tasks of its plan, so it is refused as taken.
+	Intent *string
+	// DriveRoot is the armed target a next task's drive runs on, the outermost
+	// one (0 = RootID): its hold, its final merge and its parallel_sessions
+	// bound the start, so a nested arming gives no second limit. The daily cap
+	// stays RootID's.
+	DriveRoot int64
+	// AskHold makes a start that is not a next task's (a check-in's restart)
+	// honour the holds too: the drive's on DriveRoot, and a plan's on TargetID
+	// (WatchmanStartHeld).
+	AskHold bool
 }
 
 // ClaimWatchmanStart records a start before it is made, so a crash between
@@ -304,17 +335,38 @@ const (
 	WatchmanClaimMade     WatchmanClaim = iota // a row was written
 	WatchmanClaimCapped                        // the daily cap is reached
 	WatchmanClaimDisarmed                      // the target (and its ancestors) is no longer armed
-	WatchmanClaimMoved                         // the target's nearest armed ancestor changed since the caller read it
-	WatchmanClaimHeld                          // a next task's start, and the drive is held (WatchmanDriveHeld)
+	// WatchmanClaimMoved: the target's nearest armed ancestor changed since
+	// the caller read it, or it left the DriveRoot.
+	WatchmanClaimMoved
+	// WatchmanClaimHeld: a next task's start or one with AskHold, and a hold
+	// stands (WatchmanDriveHeld, WatchmanStartHeld).
+	WatchmanClaimHeld
+	// WatchmanClaimAtLimit: the goal has parallel_sessions live sessions, or
+	// (Alone) its target has one.
+	WatchmanClaimAtLimit
+	// WatchmanClaimTaken: a next task's start, and its leaf is no longer free
+	// (watchmanNextTaskFreeOn) or has another Intent; or a restart of a
+	// session restarted, or started by a restart, within
+	// WatchmanRestartAgainAfter.
+	WatchmanClaimTaken
 )
 
 // ClaimWatchmanStartArmed is ClaimWatchmanStart with the target's nearest
 // armed ancestor re-read inside the same write transaction: an owner's Take
 // back since the caller's own check (none left) is WatchmanClaimDisarmed, and
-// a target moved under another armed target (one other than s.RootID) is
-// WatchmanClaimMoved — never a claim or a cap, so the count and the arming
-// read the same tree. A next task's start held by a plugin stop recorded since the
-// caller's look is WatchmanClaimHeld.
+// a target moved under another armed target (one other than s.RootID), or a
+// next task's no longer under s.DriveRoot, is WatchmanClaimMoved — never a
+// claim or a cap, so the count and the arming read the same tree. A next
+// task's start held by a plugin stop recorded since the caller's look is
+// WatchmanClaimHeld, and one whose leaf was taken since then is
+// WatchmanClaimTaken, so two passes never start one leaf twice. Unless
+// s.Replacing, the claim also counts, in the same transaction, the goal's
+// live sessions and the starts in flight against the project's
+// parallel_sessions (watchmanStartRoom): WatchmanClaimAtLimit, so two
+// processes never both take the last place. A restart asks no room, but one
+// session is restarted once within WatchmanRestartAgainAfter, and so is its
+// replacement (WatchmanRestartedSince): when the stall watch and a check-in
+// both decide to restart it, the later claim is WatchmanClaimTaken.
 func (db *DB) ClaimWatchmanStartArmed(ctx context.Context, s WatchmanStart, limit int, since time.Time) (int64, WatchmanClaim, error) {
 	return db.claimWatchmanStart(ctx, s, limit, since, true)
 }
@@ -340,6 +392,15 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 		if err != nil {
 			return 0, WatchmanClaimCapped, err
 		}
+		if armed == 0 && s.SessionID != 0 {
+			own, err := watchmanStartArmedTx(ctx, tx, s.SessionID, s.TargetID)
+			if err != nil {
+				return 0, WatchmanClaimCapped, err
+			}
+			if own {
+				armed = s.TargetID
+			}
+		}
 		if armed == 0 {
 			return 0, WatchmanClaimDisarmed, nil
 		}
@@ -347,13 +408,52 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 			return 0, WatchmanClaimMoved, nil
 		}
 	}
-	if s.NextTask {
-		held, err := watchmanDriveHeldOn(ctx, tx, s.TargetID)
+	goal := root // whose parallel_sessions the start takes a place of
+	if requireArmed && s.Replacing != 0 {
+		again, err := watchmanRestartedSinceOn(ctx, tx, s.Replacing, s.StartedAt.Add(-WatchmanRestartAgainAfter))
+		if err != nil {
+			return 0, WatchmanClaimCapped, err
+		}
+		if again {
+			return 0, WatchmanClaimTaken, nil
+		}
+	}
+	if s.NextTask || s.AskHold {
+		if s.DriveRoot != 0 {
+			goal = s.DriveRoot
+		}
+		if goal != root { // root was read as an ancestor just now, the goal was not
+			under, err := targetUnderOn(ctx, tx, s.TargetID, goal)
+			if err != nil {
+				return 0, WatchmanClaimCapped, err
+			}
+			if !under {
+				return 0, WatchmanClaimMoved, nil
+			}
+		}
+		held, err := watchmanDriveHeldOn(ctx, tx, goal)
+		if err == nil && !held && s.AskHold {
+			held, err = planHeldOn(ctx, tx, s.TargetID)
+		}
 		if err != nil {
 			return 0, WatchmanClaimCapped, err
 		}
 		if held {
 			return 0, WatchmanClaimHeld, nil
+		}
+	}
+	if s.NextTask {
+		free, err := watchmanNextTaskFreeOn(ctx, tx, goal, s.TargetID, s.StartedAt)
+		if err != nil {
+			return 0, WatchmanClaimCapped, err
+		}
+		if free && s.Intent != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT intent = ? FROM targets WHERE id = ?`, *s.Intent, s.TargetID).Scan(&free); err != nil {
+				return 0, WatchmanClaimCapped, fmt.Errorf("reading the intent of target %d: %w", s.TargetID, err)
+			}
+		}
+		if !free {
+			return 0, WatchmanClaimTaken, nil
 		}
 	}
 	n, err := countWatchmanStartsUnder(ctx, tx, root, since)
@@ -363,8 +463,17 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 	if n >= limit {
 		return 0, WatchmanClaimCapped, nil
 	}
+	if requireArmed && s.Replacing == 0 {
+		room, err := db.watchmanStartRoom(ctx, tx, s, goal)
+		if err != nil {
+			return 0, WatchmanClaimCapped, err
+		}
+		if !room {
+			return 0, WatchmanClaimAtLimit, nil
+		}
+	}
 	r, err := tx.ExecContext(ctx, `INSERT INTO watchman_starts (target_id, cause, item_id, started_at, replaces_session_id) VALUES (?, ?, ?, ?, ?)`,
-		s.TargetID, s.Cause, s.ItemID, wmTime(s.StartedAt), s.Replaces)
+		s.TargetID, s.Cause, s.ItemID, wmTime(s.StartedAt), s.Replacing)
 	if err != nil {
 		return 0, WatchmanClaimCapped, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
 	}
@@ -377,9 +486,149 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 	return id, WatchmanClaimMade, nil
 }
 
+// WatchmanStartInFlight is how long a claim with no known outcome holds a
+// place of parallel_sessions: its launch may still be under way, or the
+// process that made it died.
+const WatchmanStartInFlight = 10 * time.Minute
+
+// WatchmanRestartAgainAfter is how long after a restart of a session was
+// claimed, made or not, the same session is not restarted again, and neither is
+// the session that restart started.
+const WatchmanRestartAgainAfter = 10 * time.Minute
+
+// WatchmanRestartedSince reports whether after since a restart of session id
+// was claimed, whatever came of it, or one that started id. A replacement that
+// did not start, or whose start nobody recorded, may be restarted.
+func (db *DB) WatchmanRestartedSince(ctx context.Context, id int64, since time.Time) (bool, error) {
+	return watchmanRestartedSinceOn(ctx, db, id, since)
+}
+
+func watchmanRestartedSinceOn(ctx context.Context, q Querier, id int64, since time.Time) (again bool, err error) {
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_starts
+			WHERE cause = ? AND (replaces_session_id = ? OR (session_id = ? AND ok = 1)) AND started_at > ?)`,
+		WatchmanStartRestart, id, id, wmTime(since)).Scan(&again); err != nil {
+		return false, fmt.Errorf("reading the restarts of session %d: %w", id, err)
+	}
+	return again, nil
+}
+
+// WatchmanStartHeld reports whether a start on targetID under the drive of
+// goal is held: the drive is (WatchmanDriveHeld), or a plan holds targetID.
+// The claim of a start with AskHold asks the same.
+func (db *DB) WatchmanStartHeld(ctx context.Context, goal, targetID int64) (bool, error) {
+	if held, err := watchmanDriveHeldOn(ctx, db, goal); err != nil || held {
+		return held, err
+	}
+	return planHeldOn(ctx, db, targetID)
+}
+
+// planHeldOn reports whether targetID is held (TargetHeldSQL: on a board with no
+// Blocked column too) by its plan's "Depends on".
+func planHeldOn(ctx context.Context, q Querier, targetID int64) (held bool, err error) {
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM targets t WHERE t.id = ? AND t.blocked_by_plan = 1 AND `+TargetHeldSQL("t")+`)`,
+		targetID).Scan(&held); err != nil {
+		return false, fmt.Errorf("reading the plan hold of target %d: %w", targetID, err)
+	}
+	return held, nil
+}
+
+// WatchmanStallRestarting is a stall row's last_delivery while a restart of its
+// session is owed: written before the old run is stopped, cleared when the
+// replacement took over, the stall was parked, or the run turned out to be
+// another one. Until then the session's place is reserved (watchmanStartRoom).
+const WatchmanStallRestarting = "restarting"
+
+// WatchmanStartRoom is the claim's count read ahead of it, on s.RootID: a
+// start it refuses costs nothing (no place made, no cap card). The claim's own
+// count decides.
+func (db *DB) WatchmanStartRoom(ctx context.Context, s WatchmanStart) (bool, error) {
+	return db.watchmanStartRoom(ctx, db, s, s.RootID)
+}
+
+// watchmanRestartOwedSQL is a terminal_sessions row ts whose restart is owed
+// (WatchmanStallRestarting) while Watchman still has it in its own right (it
+// restarts no other). A function, as
+// armedSessionsFrom.
+func watchmanRestartOwedSQL() string {
+	return `(ts.id IN (SELECT id FROM (` + ownArmedSessionsFrom() + `))
+		AND EXISTS (SELECT 1 FROM watchman_stalls st WHERE st.session_id = ts.id AND st.last_delivery = '` + WatchmanStallRestarting + `'))`
+}
+
+// watchmanStartRoom reports whether s may add a session under root: the
+// unfinished root sessions of root's subtree (WatchmanTargetSessions, but
+// s.Gone) and the claims in flight there are fewer than the project's
+// parallel_sessions, read through q so a changed setting applies to the next
+// start; and, with s.Alone, none of either is on s.TargetID, nor, for a
+// hand-over, a sub-session (watchmanSubSessionOn).
+//
+// A session in s.Gone holds its place all the same in two cases:
+//   - its row is younger than WatchmanStartInFlight and its launch is not
+//     known to have failed (by its claim, or by the row's own launch error,
+//     watchmanLaunchFailedSQL). The row is written before the run goes live,
+//     so the caller may have looked in between — at another Watchman process's
+//     start, marked made since, or at the owner's, which has no claim. A
+//     session that exited that soon holds its place until then too.
+//   - its restart is owed (WatchmanStallRestarting) while Watchman still has
+//     it. The marker is written before the old run is stopped, so a fix, a
+//     hand-over or the drive (another goroutine or process) never takes the
+//     place of a restart: it is refused here until the marker is cleared,
+//     and the replacement (s.Replacing) is never asked. The owner is asked
+//     nothing: his own start always wins, the replacement runs beside it.
+//
+// One start takes one place. A claim is counted only until its session's row
+// is there (LinkWatchmanStartTx links the two as the row is written), and
+// while a restart is owed, the reserved session stands for its claim and for
+// its replacement's row too. The claim of a sub-session's restart takes no
+// place, as the sub-session.
+func (db *DB) watchmanStartRoom(ctx context.Context, q Querier, s WatchmanStart, root int64) (bool, error) {
+	workbench, err := targetWorkbenchOn(ctx, q, root)
+	if err != nil {
+		return false, err
+	}
+	limit, err := db.WatchmanParallelSessions(ctx, q, workbench)
+	if err != nil {
+		return false, err
+	}
+	gone, err := json.Marshal(append([]int64{}, s.Gone...))
+	if err != nil {
+		return false, fmt.Errorf("counting the live sessions under target %d: %w", root, err)
+	}
+	var all, own int
+	if err := q.QueryRowContext(ctx, watchmanTreeCTE+`, reserved(id) AS (
+			SELECT ts.id FROM terminal_sessions ts WHERE `+watchmanRootSessionSQL+` AND ts.`+NotDeletingSQL+`
+				AND `+watchmanRestartOwedSQL()+`
+		), taken(target_id) AS (
+			SELECT ts.target_id FROM terminal_sessions ts WHERE `+watchmanRootSessionSQL+` AND ts.`+NotDeletingSQL+`
+				AND (ts.id NOT IN (SELECT value FROM json_each(?3))
+					OR (ts.created_at > ?4 AND ts.created_at <= ?5
+						AND NOT EXISTS (SELECT 1 FROM watchman_starts f WHERE f.session_id = ts.id AND f.failed = 1)
+						AND NOT (`+watchmanLaunchFailedSQL+`))
+					OR ts.id IN (SELECT id FROM reserved))
+				AND NOT EXISTS (SELECT 1 FROM watchman_starts r WHERE r.session_id = ts.id AND r.failed = 0
+					AND r.replaces_session_id IN (SELECT id FROM reserved))
+			UNION ALL
+			SELECT target_id FROM watchman_starts WHERE target_id IN (SELECT id FROM down) AND ok = 0 AND failed = 0 AND started_at > ?4
+				AND session_id = 0 AND COALESCE(replaces_session_id, 0) NOT IN (SELECT id FROM reserved)
+				AND NOT EXISTS (SELECT 1 FROM terminal_sessions o WHERE o.id = replaces_session_id AND o.parent_session_id IS NOT NULL)
+		)
+		SELECT COUNT(*), COUNT(CASE WHEN target_id = ?2 THEN 1 END) FROM taken`,
+		root, s.TargetID, string(gone), wmTime(s.StartedAt.Add(-WatchmanStartInFlight)), wmTime(s.StartedAt)).Scan(&all, &own); err != nil {
+		return false, fmt.Errorf("counting the live sessions under target %d: %w", root, err)
+	}
+	if all >= limit || s.Alone && own > 0 {
+		return false, nil
+	}
+	if s.Alone && s.SessionID != 0 {
+		sub, err := watchmanSubSessionOn(ctx, q, s)
+		return !sub, err
+	}
+	return true, nil
+}
+
 // FailWatchmanStart records that the claimed start id's launch failed, with
-// the session row it left (0: none) — in one statement, so a claim is never
-// linked to a launch without saying whether it failed.
+// the session row it left (0: none), in one statement. A claim linked to its
+// row (LinkWatchmanStartTx) with neither ok nor failed is a launch whose
+// outcome nobody recorded.
 func (db *DB) FailWatchmanStart(id, sessionID int64) error {
 	if _, err := db.Exec(`UPDATE watchman_starts SET failed = 1, session_id = CASE WHEN ? != 0 THEN ? ELSE session_id END WHERE id = ?`,
 		sessionID, sessionID, id); err != nil {
@@ -411,8 +660,8 @@ const watchmanOwnSubtreeCTE = `WITH RECURSIVE down(id) AS (
 
 // watchmanTreeCTE is target ?1 and every descendant, armed or not, with no
 // workbench filter; UNION ends the walk on a row already seen. The live
-// check reads it on the nearest armed target: any session on it or under it
-// blocks a start there (D3).
+// check reads it on the nearest armed target: every root session on it or
+// under it takes a place of parallel_sessions there (D3).
 const watchmanTreeCTE = `WITH RECURSIVE down(id) AS (
 		SELECT ?1
 		UNION
@@ -494,7 +743,9 @@ const watchmanLeafSQL = `NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id =
 // switch) and that live in the session's folder (a leaf with no folder and a
 // session with none are both the home folder: two repos may share a name).
 // A held leaf (Target.Held) is among them: the merge gate judges it too, and
-// a caller that closes what it reads skips it.
+// a caller that closes what it reads skips it. A sub-session that
+// inherited its parent's target has none (SessionTargetInherited): the
+// parent finishes and merges those leaves, once.
 func (db *DB) WatchmanSessionLeaves(ctx context.Context, sessionID int64, branch string) ([]Target, error) {
 	// One read-only transaction: a home-folder change between the reads must
 	// not pair a session with another repo's leaves.
@@ -518,6 +769,9 @@ func watchmanSessionLeavesTx(ctx context.Context, tx *sql.Tx, sessionID int64, b
 	}
 	if !bound.Valid {
 		return nil, nil
+	}
+	if inherited, err := SessionTargetInherited(ctx, tx, sessionID); err != nil || inherited {
+		return nil, err
 	}
 	// NULL is the home folder on both sides: a CLI-started session carries the
 	// home folder's real id, a target with no folder stores NULL.
@@ -545,14 +799,20 @@ func watchmanSessionLeavesTx(ctx context.Context, tx *sql.Tx, sessionID int64, b
 // todo, not held by a step (TargetHeldSQL) and no open ask on them, by
 // priority (high first), then id.
 func (db *DB) WatchmanOpenLeaves(targetID int64) ([]Target, error) {
-	var project sql.NullInt64
-	if err := db.QueryRow(`SELECT project_id FROM targets WHERE id = ?`, targetID).Scan(&project); err != nil {
-		return nil, fmt.Errorf("reading target %d for its open leaves: %w", targetID, err)
+	return watchmanOpenLeavesOn(context.Background(), db, targetID, "")
+}
+
+// watchmanOpenLeavesOn is WatchmanOpenLeaves read through q, narrowed by and
+// (an SQL condition starting with AND, its arguments from ?3 on).
+func watchmanOpenLeavesOn(ctx context.Context, q Querier, targetID int64, and string, args ...any) ([]Target, error) {
+	project, err := targetWorkbenchOn(ctx, q, targetID)
+	if err != nil {
+		return nil, fmt.Errorf("the open leaves of target %d: %w", targetID, err)
 	}
-	rows, err := db.Query(ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
+	rows, err := q.QueryContext(ctx, ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
 		AND status = 'todo' AND NOT `+TargetHeldSQL("")+` AND `+watchmanLeafSQL+`
-		AND NOT EXISTS (SELECT 1 FROM owner_asks a WHERE a.target_id = targets.id AND a.status = 'open')
-		ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id`, targetID, project.Int64)
+		AND NOT EXISTS (SELECT 1 FROM owner_asks a WHERE a.target_id = targets.id AND a.status = 'open')`+and+`
+		ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id`, append([]any{targetID, project}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("reading the open leaves of target %d: %w", targetID, err)
 	}

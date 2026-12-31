@@ -101,6 +101,8 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/workbench_agent_analytics.go:DB.AgentTerminalSessionIDs":      {1, "agent analytics: a log's session id to its row (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.WorkbenchAgentSessions":       {1, "agent analytics ingest: a deleting row's spend is still real (spec §4)"},
 	"internal/db/watchman_autofinish.go:watchmanMergeFolderTx":                 {1, "a new merge item's own session's folder by id, stored on the item at queue time: a deleting session's approved branch still lives in its folder"},
+	"internal/db/watchman_left_branch.go:ParentSessionID":                      {1, "one row's parent by id: the review item's own session"},
+	"internal/db/watchman_replaced.go:WatchmanSessionsUnderTargetTx":           {1, "a Take back of a target: a deleting session's replaced sessions are released with it, or their own arming would outlive the Take back"},
 	// sessionstart: a session folder's own row by id; a deleting row still
 	// owns its folder, which goes only once the row is gone.
 	"internal/sessionstart/sweep.go:sessionDirs": {1, "one folder's row by id: a deleting row keeps its folder until the cascade"},
@@ -120,6 +122,10 @@ var lookupByID = map[string]allowedRead{
 	"internal/orchestrator/tools_close.go:startedWithin":                       {1, "one sub-session's created_at by its id, read only for a starting row of the goal's tree"},
 	"internal/db/terminal_sessions.go:DB.DeleteMarkedChildlessTerminalSession": {1, "close_session's delete of its own marked row: a child row, deleting ones included, keeps the parent (deleting it would null their parent, ON DELETE SET NULL)"},
 	"internal/orchestrator/tools_close.go:childRows":                           {1, "the closed session's child rows by its id, deleting ones included: deleting the parent would null their parent (ON DELETE SET NULL) while a child's own close may still keep its row"},
+	// Watchman's close after a merge.
+	"internal/db/watchman_arming.go:wmArmingPrunedTail":    {1, "one arming row's session by its id: a session marked by its close keeps the row until the delete, or the close's own re-read would take the pruned row for a Take back"},
+	"internal/db/watchman_close.go:DB.SettleWatchmanClose": {1, "one row's delete mark by its id: a close that died half-way takes back the mark it made"},
+	"internal/db/watchman_close.go:LiftUncoveredCloses":    {1, "one row's target by its id: the owner's Take back lifts the mark of the close it ends, so the row it reads is a deleting one"},
 	// tuning: the goal chat's report read.
 	"internal/tuning/tools_read.go:sessionIDsOf":      {1, "goal chat's ownership check of a shared agent uuid: rows being deleted still own analytics events the report reads, so leaving them out leaks scope (a deleting row refuses the read, fail closed)"},
 	"internal/sessionreport/scope.go:workbenchLinks":  {1, "target links of sessions chosen elsewhere"},

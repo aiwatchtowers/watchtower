@@ -85,6 +85,18 @@ final class TerminalSessionPolicyTests: XCTestCase {
         XCTAssertEqual(TerminalSessionPolicy.sessionForTarget(5, in: s)?.id, 2)
     }
 
+    /// A helper that inherited its parent's target never opens for the target
+    /// while another session has it, however recent the helper is.
+    func testSessionForTargetPrefersItsOwnOverAHelper() {
+        var helper = make(2, target: 5, active: "2026-09-30T12:00:00Z")
+        helper.targetInherited = 1
+        var onPurpose = make(1, target: 5, active: "2026-09-30T10:00:00Z")
+        onPurpose.targetInherited = 2
+        XCTAssertEqual(TerminalSessionPolicy.sessionForTarget(5, in: [onPurpose, helper])?.id, 1)
+        XCTAssertEqual(TerminalSessionPolicy.sessionForTarget(5, in: [make(1, target: 5), helper])?.id, 1)
+        XCTAssertEqual(TerminalSessionPolicy.sessionForTarget(5, in: [helper])?.id, 2)
+    }
+
     func testNeedsTitleTable() {
         XCTAssertTrue(TerminalSessionPolicy.needsTitle(make(1), attempts: 0))
         XCTAssertTrue(TerminalSessionPolicy.needsTitle(make(1), attempts: 4))

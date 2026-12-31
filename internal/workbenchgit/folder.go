@@ -296,6 +296,9 @@ func within(path, base string) bool {
 	return len(path) > len(base) && samePath(path[:len(base)], base)
 }
 
+// SamePath is samePath for the packages that compare checkout roots.
+func SamePath(a, b string) bool { return samePath(a, b) }
+
 // samePath compares two paths the way the file system does: equal
 // strings are the same path; strings that differ only in case are the same
 // path only when both name one directory on disk (a case-insensitive

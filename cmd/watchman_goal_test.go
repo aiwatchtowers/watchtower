@@ -5,19 +5,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentfiles"
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -281,7 +285,7 @@ func TestWatchmanGoal_GetSetJSON(t *testing.T) {
 	assert.Equal(t, []string{"criteria", "goal", "judge_due_at", "judge_failures", "judge_runs", "judged_at", "reached_at", "revision",
 		"target_id", "updated_at", "updated_by"}, mapKeys(keys.Goal))
 	require.Len(t, raw.Goal.Criteria, 2)
-	assert.Equal(t, []string{"evidence", "id", "judged_at", "pos", "text", "verdict", "why"}, mapKeys(raw.Goal.Criteria[0]))
+	assert.Equal(t, []string{"evidence", "id", "judged_at", "pos", "text", "uncheckable", "verdict", "why"}, mapKeys(raw.Goal.Criteria[0]))
 	assert.JSONEq(t, `[]`, string(raw.Goal.Criteria[0]["evidence"]))
 
 	got, out, err := goalCLI(t, "get", "--target", id, "--json")
@@ -516,8 +520,146 @@ func TestWatchmanGoalDraft_JSON(t *testing.T) {
 	out, err = draftCLI(t, gen, "--session", strconv.FormatInt(loose, 10), "--json")
 	require.NoError(t, err, out)
 	assert.Contains(t, gen.user, "Fix redirect")
-	assert.Contains(t, gen.user, "fix the login redirect")
-	assert.NotContains(t, gen.user, "billing") // only the first owner turn
+	src := draftSent(t, gen)
+	assert.Equal(t, "fix the login redirect", src["intent"]) // only the first owner turn
+	assert.Equal(t, "- fix the login redirect\n- second turn about billing", src["owner_prompts"])
+}
+
+// draftSent is the JSON object the model was sent.
+func draftSent(t *testing.T, gen *draftCLIGen) map[string]string {
+	t.Helper()
+	_, body, _ := strings.Cut(gen.user, "<data>\n")
+	body, _, _ = strings.Cut(body, "\n</data>")
+	var src map[string]string
+	require.NoError(t, json.Unmarshal([]byte(body), &src), gen.user)
+	return src
+}
+
+// draftConversation writes one transcript of the session id in folder; the
+// second and later ones are given their ledger row, seen at seenAt.
+func draftConversation(t *testing.T, home, folder string, id int64, conv, seenAt string, lines ...string) {
+	t.Helper()
+	dir := filepath.Join(home, "projects", agentfiles.Slug(folder))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, conv+".jsonl"), []byte(strings.Join(lines, "")), 0o600))
+	if seenAt != "" {
+		_, err := openAgentsTestMain(t, new(string)).Exec(`INSERT INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at) VALUES (?, ?, ?)`, id, conv, seenAt)
+		require.NoError(t, err)
+	}
+}
+
+// draftLine is a transcript record of the owner ("user") or the agent
+// ("assistant") at minute min; each agent message has its own id.
+func draftLine(role, text string, minute int) string {
+	msg := map[string]any{"role": role, "content": text}
+	if role == "assistant" {
+		msg["id"] = "msg-" + text
+		msg["content"] = []map[string]any{{"type": "text", "text": text}}
+	}
+	b, _ := json.Marshal(map[string]any{"type": role, "uuid": "u-" + text, "message": msg,
+		"timestamp": time.Date(2026, 1, 1, 10, minute, 0, 0, time.UTC).Format(time.RFC3339)})
+	return string(b) + "\n"
+}
+
+const draftSecondConv = "22222222-2222-4222-8222-222222222222"
+
+// The newest five prompts and the agent's last words are read over all the
+// tab's conversations by the time they were said: here the first one was
+// resumed after the second.
+func TestWatchmanGoalDraft_PromptsAndReportAcrossConversations(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	home := draftFeedHome(t)
+	id, folder := draftFeedSession(t, wb, "claude")
+	draftConversation(t, home, folder, id, terminalTestSessionUUID, "",
+		draftLine("user", "p1", 1), draftLine("user", "p2", 2), draftLine("assistant", "the reader is done", 3),
+		draftLine("user", "p5", 7), draftLine("assistant", "the export is done", 8), draftLine("user", "p6", 9))
+	draftConversation(t, home, folder, id, draftSecondConv, "2099-01-01T00:00:00Z",
+		draftLine("user", "p3", 4), draftLine("user", "/model", 5), draftLine("user", "p4", 5), draftLine("assistant", "the docs are done", 6))
+
+	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+	out, err := draftCLI(t, gen, "--session", strconv.FormatInt(id, 10), "--json")
+	require.NoError(t, err, out)
+	src := draftSent(t, gen)
+	assert.Equal(t, "p1", src["intent"])
+	assert.Equal(t, "- p2\n- p3\n- p4\n- p5\n- p6", src["owner_prompts"])
+	assert.Equal(t, "the export is done", src["last_report"])
+	assert.Equal(t, 1, gen.calls)
+}
+
+// --session with --target: the target gives the text, the session its blocks.
+func TestWatchmanGoalDraft_TargetAndSession(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	home := draftFeedHome(t)
+	id, folder := draftFeedSession(t, wb, "claude")
+	draftConversation(t, home, folder, id, terminalTestSessionUUID, "", draftLine("user", "add a flag", 1), draftLine("assistant", "the flag is in", 2))
+	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+	out, err := draftCLI(t, gen, "--session", strconv.FormatInt(id, 10), "--target", strconv.FormatInt(plainTarget(t, wb), 10), "--json")
+	require.NoError(t, err, out)
+	src := draftSent(t, gen)
+	assert.Equal(t, "acme", src["text"])
+	assert.Equal(t, "- add a flag", src["owner_prompts"])
+	assert.Equal(t, "the flag is in", src["last_report"])
+}
+
+// draftTimeline is the texts of a draft's timeline over the given
+// conversations; an entry at minute 0 has no time.
+func draftTimeline(t *testing.T, convs ...[]sessionfeed.Entry) string {
+	t.Helper()
+	r := &draftReader{loaded: true, sess: &db.TerminalSession{}}
+	for _, entries := range convs {
+		r.convs = append(r.convs, draftConv{read: true, entries: entries})
+	}
+	all, err := r.timeline(context.Background(), 1)
+	require.NoError(t, err)
+	var out []string
+	for _, e := range all {
+		out = append(out, e.Text)
+	}
+	return strings.Join(out, " ")
+}
+
+func draftEntry(text string, minute int) sessionfeed.Entry {
+	e := sessionfeed.Entry{Kind: sessionfeed.KindOwner, Text: text}
+	if minute > 0 {
+		e.At = time.Date(2026, 1, 1, 10, minute, 0, 0, time.UTC)
+	}
+	return e
+}
+
+// An entry without a time stays beside its own transcript's neighbours; a
+// transcript without any keeps its ledger place among the others.
+func TestWatchmanGoalDraft_TimelineWithoutTimes(t *testing.T) {
+	type conv = []sessionfeed.Entry
+	e := draftEntry
+	assert.Equal(t, "b0 b1 b2 a1 a9", draftTimeline(t, conv{e("a1", 5), e("a9", 9)}, conv{e("b0", 0), e("b1", 2), e("b2", 0)}),
+		"a leading entry takes the next time of its own transcript")
+	assert.Equal(t, "a1 n1 n2 b1 a9", draftTimeline(t, conv{e("a1", 1), e("a9", 9)}, conv{e("n1", 0), e("n2", 0)}, conv{e("b1", 4)}),
+		"between the conversations around it")
+	assert.Equal(t, "n1 a1", draftTimeline(t, conv{e("n1", 0)}, conv{e("a1", 1)}), "first of all")
+	assert.Equal(t, "b1 a9 n1 n2", draftTimeline(t, conv{e("a9", 9)}, conv{e("b1", 4)}, conv{e("n1", 0)}, conv{e("n2", 0)}), "last of all")
+	assert.Equal(t, "n1 n2", draftTimeline(t, conv{e("n1", 0)}, conv{e("n2", 0)}), "no time anywhere")
+}
+
+// One draft reads each conversation once: the first prompt, the last prompts
+// and the last report come from one snapshot.
+func TestWatchmanGoalDraft_ReadsEachConversationOnce(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	home := draftFeedHome(t)
+	id, folder := draftFeedSession(t, wb, "claude")
+	draftConversation(t, home, folder, id, terminalTestSessionUUID, "", draftLine("user", "p1", 1), draftLine("assistant", "r1", 2))
+	draftConversation(t, home, folder, id, draftSecondConv, "2099-01-01T00:00:00Z", draftLine("user", "p2", 3))
+	reads := map[string]int{}
+	old := draftFeedBuild
+	t.Cleanup(func() { draftFeedBuild = old })
+	draftFeedBuild = func(ctx context.Context, convs []sessionfeed.Conversation, after *sessionfeed.Cursor, asks sessionfeed.AskLookup) (*sessionfeed.Feed, error) {
+		for _, c := range convs {
+			reads[c.AgentSessionID]++
+		}
+		return old(ctx, convs, after, asks)
+	}
+	out, err := draftCLI(t, &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}, "--session", strconv.FormatInt(id, 10), "--json")
+	require.NoError(t, err, out)
+	assert.Equal(t, map[string]int{terminalTestSessionUUID: 1, draftSecondConv: 1}, reads)
 }
 
 // draftFeedSession is a session without a target, titled "Fix redirect", whose
@@ -571,8 +713,8 @@ func TestWatchmanGoalDraft_ClaudePastedFirstPrompt(t *testing.T) {
 	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
 	out, err := draftCLI(t, gen, "--session", strconv.FormatInt(id, 10), "--json")
 	require.NoError(t, err, out)
-	assert.Contains(t, gen.user, "login fails on redirect")
-	assert.NotContains(t, gen.user, "billing")
+	assert.Contains(t, draftSent(t, gen)["intent"], "login fails on redirect")
+	assert.NotContains(t, draftSent(t, gen)["intent"], "billing")
 }
 
 func claudeLine(text string) string {
@@ -636,11 +778,16 @@ func TestWatchmanGoalDraft_FirstConversationWinsEvenIfALaterOneFails(t *testing.
 	bad := filepath.Join(dir, second+".jsonl")
 	require.NoError(t, os.WriteFile(bad, []byte(claudeLine("second conversation prompt")), 0o000))
 	t.Cleanup(func() { _ = os.Chmod(bad, 0o600) })
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
 	out, err := draftCLI(t, gen, "--session", strconv.FormatInt(id, 10), "--json")
 	require.NoError(t, err, out)
 	assert.Contains(t, gen.user, "first conversation prompt")
 	assert.NotContains(t, gen.user, "second conversation")
+	assert.Contains(t, logged.String(), "one conversation left out (permission)")
+	assert.NotContains(t, logged.String(), second, "the class of the error only")
 }
 
 // A transcript that cannot be read for another reason: with a title the draft
@@ -681,6 +828,10 @@ func TestWatchmanGoalDraft_TranscriptReadFails(t *testing.T) {
 func TestWatchmanGoalDraft_Failures(t *testing.T) {
 	wb, _ := watchmanFixture(t)
 	id := strconv.FormatInt(plainTarget(t, wb), 10)
+	unknown := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+	_, unknownErr := draftCLI(t, unknown, "--target", id, "--session", "999999", "--json")
+	require.ErrorContains(t, unknownErr, "session 999999")
+	assert.Zero(t, unknown.calls, "no model call for a session that is not there")
 	for name, gen := range map[string]*draftCLIGen{
 		"provider":   {err: errors.New("provider down")},
 		"unreadable": {reply: "no json here"},
@@ -691,9 +842,7 @@ func TestWatchmanGoalDraft_Failures(t *testing.T) {
 		assert.Empty(t, out, name+": nothing half-filled is printed")
 	}
 	_, err := draftCLI(t, &draftCLIGen{}, "--json")
-	require.ErrorContains(t, err, "exactly one")
-	_, err = draftCLI(t, &draftCLIGen{}, "--target", id, "--session", id, "--json")
-	require.ErrorContains(t, err, "exactly one")
+	require.ErrorContains(t, err, "--target N, --session N or both")
 	_, err = draftCLI(t, &draftCLIGen{}, "--target", "999999", "--json")
 	require.Error(t, err)
 }

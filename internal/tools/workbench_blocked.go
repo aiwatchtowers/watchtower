@@ -275,9 +275,8 @@ func applyTargetBlock(d *db.DB, tx *sql.Tx, t *db.Target, a updateTargetArgs) er
 		}
 	}
 	if stored != nil && stored.SameWait(*b) && !anew {
-		if stored.Why == b.Why {
-			return nil
-		}
+		// Written with the same reason too: a hold that came from the plan is
+		// the agent's own from here on.
 		return d.SetTargetBlockWhyTx(tx, int64(t.ID), b.Why)
 	}
 	return d.SetTargetBlockTx(tx, int64(t.ID), b)

@@ -225,6 +225,23 @@ final class ChatConversationModelTests: XCTestCase {
         XCTAssertEqual(composer.line, ChatConversationModel.unreachableSendLine)
         XCTAssertFalse(conversation.isReconnecting)
         XCTAssertTrue(composer.canSend, "the composer is not left parked")
+        let keys = client.ops.compactMap { turnRequest($0)?.clientKey }
+        XCTAssertEqual(client.givenUp, [keys.first], "the client hears the send will not go again")
+    }
+
+    /// The screen stops while a lost send waits for the client: the client hears it, the text stays.
+    func testLostSendOfAStoppedScreenIsGivenUp() async {
+        conversation.start()
+        client.respond { _ in throw FakeChatClient.Dropped() }
+        client.respond { _ in throw FakeChatClient.Dropped() }
+        composer.draft = "Ship it"
+        let send = Task { await composer.send() }
+        while !conversation.isWaitingToResend { await Task.yield() }
+        conversation.stop()
+        await send.value
+        let keys = client.ops.compactMap { turnRequest($0)?.clientKey }
+        XCTAssertEqual(client.givenUp, [keys.first])
+        XCTAssertEqual(composer.draft, "Ship it")
     }
 
     /// A failure that is not the transport is reported at once, never retried or parked.

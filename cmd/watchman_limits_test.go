@@ -151,6 +151,7 @@ func TestWatchmanLimits_SidecarFailureIsAWarning(t *testing.T) {
 		stderr, ok := rootCmd.ErrOrStderr().(*bytes.Buffer) // runWatchman's
 		require.True(t, ok)
 		assert.Equal(t, 1, strings.Count(stderr.String(), "warning: the arm sidecar was not rewritten"), stderr.String())
+		assert.Contains(t, stderr.String(), testSidecarPath(t)+".lock", "the owner sees which file")
 		assert.Empty(t, logged.String(), "shown once")
 	}
 	out, err := limitsCLI(t, "add", "--kind", "command", "--pattern", "terraform apply")

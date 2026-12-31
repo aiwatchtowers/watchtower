@@ -3,6 +3,7 @@ package agentbus
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -85,6 +86,22 @@ func (b *wakeBench) target(status string, parent int64) int64 {
 	return id
 }
 
+// arm hands target to Watchman with parallel_sessions limit.
+func (b *wakeBench) arm(target int64, limit string) {
+	b.t.Helper()
+	_, err := b.d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, ?, 'cli')`,
+		target, b.now.Format(time.RFC3339))
+	require.NoError(b.t, err)
+	b.setLimit(limit)
+}
+
+func (b *wakeBench) setLimit(limit string) {
+	b.t.Helper()
+	_, err := b.d.Exec(`INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, 'parallel_sessions', ?, ?)
+		ON CONFLICT(workbench_id, key) DO UPDATE SET value = excluded.value`, b.wb, limit, stamp(b.now))
+	require.NoError(b.t, err)
+}
+
 func (b *wakeBench) wake(session int64, state string, at time.Time) {
 	b.t.Helper()
 	_, err := b.d.Exec(`INSERT INTO session_wakes (session_id, workbench_id, state, created_at, finished_at)
@@ -163,9 +180,7 @@ func TestWake_ArmedSubtreeWithLiveSessionWaits(t *testing.T) {
 	root := b.target("in_progress", 0)
 	leafA := b.target("in_progress", root)
 	leafB := b.target("todo", root)
-	_, err := b.d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, ?, 'cli')`,
-		root, b.now.Format(time.RFC3339))
-	require.NoError(t, err)
+	b.arm(root, "1")
 	receiver := b.session("claude", 0, leafA)
 	sibling := b.session("claude", 0, leafB)
 
@@ -175,9 +190,160 @@ func TestWake_ArmedSubtreeWithLiveSessionWaits(t *testing.T) {
 	assert.True(t, b.decide(receiver, 0, map[int64]bool{}).OK, "no live sibling: it may go")
 
 	// Not armed: a live session of the same subtree does not hold it.
-	_, err = b.d.Exec(`DELETE FROM watchman_arming`)
+	_, err := b.d.Exec(`DELETE FROM watchman_arming`)
 	require.NoError(t, err)
 	assert.True(t, b.decide(receiver, 0, map[int64]bool{sibling: true}).OK)
+}
+
+func TestWake_AllowedUnderTheLimit(t *testing.T) {
+	b := newWakeBench(t)
+	root := b.target("in_progress", 0)
+	leaf := b.target("in_progress", root)
+	b.arm(root, "3")
+	receiver := b.session("claude", 0, leaf)
+	one, two := b.session("claude", 0, leaf), b.session("claude", 0, root)
+	helper, shell := b.session("claude", one, leaf), b.session("shell", 0, leaf)
+
+	got := b.decide(receiver, 0, map[int64]bool{one: true, two: true, helper: true, shell: true, receiver: true})
+	assert.True(t, got.OK, "two live of three; a sub-session, a shell and the receiver itself take no place: %s", got.Reason)
+}
+
+func TestWake_RefusedAtTheLimit(t *testing.T) {
+	b := newWakeBench(t)
+	root := b.target("in_progress", 0)
+	leaf := b.target("in_progress", root)
+	b.arm(root, "2")
+	receiver := b.session("claude", 0, leaf)
+	one, two, three := b.session("claude", 0, leaf), b.session("claude", 0, root), b.session("claude", 0, root)
+	live := map[int64]bool{one: true, two: true}
+
+	got := b.decide(receiver, 0, live)
+	assert.False(t, got.OK)
+	assert.Equal(t, "its Watchman target already runs 2 sessions", got.Reason)
+	live[three] = true
+	assert.False(t, b.decide(receiver, 0, live).OK, "above the limit (the owner's own session)")
+	assert.True(t, b.decide(b.session("claude", one, leaf), one, live).OK, "a sub-session takes no place")
+
+	b.setLimit("4")
+	assert.True(t, b.decide(receiver, 0, live).OK, "a changed setting applies to the next wake")
+}
+
+// restarted claims, ago before now, a restart that puts next (0 = no row yet)
+// in old's place, with its outcome.
+func (b *wakeBench) restarted(target, old, next int64, ago time.Duration, ok, failed int) {
+	b.t.Helper()
+	_, err := b.d.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at, replaces_session_id, session_id, ok, failed)
+		VALUES (?, 'restart', ?, ?, ?, ?, ?)`, target, stamp(b.now.Add(-ago)), old, next, ok, failed)
+	require.NoError(b.t, err)
+}
+
+// No session of a chain of Watchman's restarts is woken while another of it
+// runs, whichever came first: two agents would work one worktree. Once none
+// runs, the old rule applies again.
+func TestWake_ReplacedSessionWaitsForItsReplacement(t *testing.T) {
+	b := newWakeBench(t)
+	leaf := b.target("in_progress", 0)
+	b.arm(leaf, "3")
+	first, second, third := b.session("claude", 0, leaf), b.session("claude", 0, leaf), b.session("claude", 0, leaf)
+	b.restarted(leaf, first, second, 2*time.Hour, 1, 0)
+
+	got := b.decide(first, 0, map[int64]bool{second: true})
+	assert.False(t, got.OK)
+	assert.Equal(t, fmt.Sprintf("session #%d replaced it and runs", second), got.Reason)
+	got = b.decide(second, 0, map[int64]bool{first: true})
+	assert.False(t, got.OK, "the replaced one runs again")
+	assert.Equal(t, fmt.Sprintf("session #%d of the same chain of restarts runs", first), got.Reason)
+	assert.True(t, b.decide(second, 0, nil).OK, "the replacement itself is not held")
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, stamp(b.now), second)
+	require.NoError(t, err)
+	assert.False(t, b.decide(first, 0, map[int64]bool{second: true}).OK, "finished on the board, it still runs")
+
+	b.restarted(leaf, second, third, time.Hour, 1, 0)
+	got = b.decide(first, 0, map[int64]bool{third: true})
+	assert.False(t, got.OK)
+	assert.Equal(t, fmt.Sprintf("session #%d replaced it and runs", third), got.Reason)
+	assert.True(t, b.decide(first, 0, nil).OK, "none of the chain runs")
+	assert.False(t, b.decide(third, 0, map[int64]bool{first: true}).OK, "two restarts back")
+	beside := b.session("claude", 0, leaf)
+	b.restarted(leaf, first, beside, time.Hour, 0, 1)
+	assert.False(t, b.decide(beside, 0, map[int64]bool{third: true}).OK, "another replacement of the same session runs")
+	assert.True(t, b.decide(third, 0, map[int64]bool{b.session("claude", 0, leaf): true}).OK, "one outside the chain")
+
+	// Not under Watchman any more: the two still share the worktree.
+	_, err = b.d.Exec(`DELETE FROM watchman_arming`)
+	require.NoError(t, err)
+	assert.False(t, b.decide(first, 0, map[int64]bool{third: true}).OK)
+}
+
+// While the replacement's start has no outcome its agent may be about to run;
+// a claim nobody settled (the process died) stops holding the wake after
+// db.WatchmanStartInFlight.
+func TestWake_ReplacedSessionWaitsForTheStart(t *testing.T) {
+	b := newWakeBench(t)
+	leaf := b.target("in_progress", 0)
+	for name, tc := range map[string]struct {
+		row    bool
+		ago    time.Duration
+		failed int
+		ok     bool
+	}{
+		"no row yet":  {ago: time.Minute},
+		"its row":     {row: true, ago: time.Minute},
+		"it failed":   {row: true, ago: time.Minute, failed: 1, ok: true},
+		"nobody said": {row: true, ago: db.WatchmanStartInFlight + time.Minute, ok: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			old, next := b.session("claude", 0, leaf), int64(0)
+			if tc.row {
+				next = b.session("claude", 0, leaf)
+			}
+			b.restarted(leaf, old, next, tc.ago, 0, tc.failed)
+			got := b.decide(old, 0, nil)
+			assert.Equal(t, tc.ok, got.OK)
+			if !tc.ok {
+				assert.Equal(t, "its replacement is starting", got.Reason)
+			}
+		})
+	}
+}
+
+// A restart under way of any session of the chain holds the wake of every other
+// one: the new agent works the same worktree.
+func TestWake_WaitsForAStartInItsChain(t *testing.T) {
+	const starting = "another session of its chain of restarts is starting"
+	b := newWakeBench(t)
+	leaf := b.target("in_progress", 0)
+	chain := func() (first, second int64) {
+		first, second = b.session("claude", 0, leaf), b.session("claude", 0, leaf)
+		b.restarted(leaf, first, second, 2*time.Hour, 1, 0)
+		return first, second
+	}
+	t.Run("no row yet", func(t *testing.T) {
+		first, second := chain()
+		b.restarted(leaf, first, 0, time.Minute, 0, 0)
+		got := b.decide(second, 0, nil)
+		assert.False(t, got.OK)
+		assert.Equal(t, starting, got.Reason)
+	})
+	t.Run("its row", func(t *testing.T) {
+		first, second := chain()
+		b.restarted(leaf, first, b.session("claude", 0, leaf), time.Minute, 0, 0)
+		got := b.decide(second, 0, nil)
+		assert.False(t, got.OK)
+		assert.Equal(t, starting, got.Reason)
+	})
+	t.Run("it failed, or nobody said", func(t *testing.T) {
+		first, second := chain()
+		b.restarted(leaf, first, 0, time.Minute, 0, 1)
+		b.restarted(leaf, first, 0, db.WatchmanStartInFlight+time.Minute, 0, 0)
+		assert.True(t, b.decide(second, 0, nil).OK)
+	})
+	t.Run("another chain's", func(t *testing.T) {
+		first, _ := chain()
+		_, second := chain()
+		b.restarted(leaf, first, 0, time.Minute, 0, 0)
+		assert.True(t, b.decide(second, 0, nil).OK)
+	})
 }
 
 func TestWake_FinishedSessionWakesOnlyForItsParent(t *testing.T) {
@@ -276,17 +442,15 @@ func TestWake_ArmedSubtreeCountsALiveFinishedSession(t *testing.T) {
 	root := b.target("in_progress", 0)
 	leafA := b.target("in_progress", root)
 	leafB := b.target("todo", root)
-	_, err := b.d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, ?, 'cli')`,
-		root, b.now.Format(time.RFC3339))
-	require.NoError(t, err)
+	b.arm(root, "1")
 	receiver := b.session("claude", 0, leafA)
 	finished := b.session("claude", 0, leafB)
-	_, err = b.d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, stamp(b.now), finished)
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, stamp(b.now), finished)
 	require.NoError(t, err)
 
 	got := b.decide(receiver, 0, map[int64]bool{finished: true})
 	assert.False(t, got.OK)
-	assert.Contains(t, got.Reason, "another session of its Watchman target runs")
+	assert.Equal(t, "its Watchman target already runs 1 session", got.Reason)
 	assert.True(t, b.decide(receiver, 0, map[int64]bool{}).OK, "stopped, it holds nothing")
 }
 

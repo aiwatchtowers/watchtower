@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -126,6 +127,29 @@ func TestStartDefaultsToTheHomeFolder(t *testing.T) {
 	assert.False(t, parent.Valid)
 }
 
+// The row's insert links the Watchman claim the start was made for; the
+// outcome stays open. A refused start links nothing.
+func TestStartLinksItsWatchmanClaim(t *testing.T) {
+	w := newWorld(t)
+	now := time.Now().UTC() // the claim's stamp only; nothing waits on it
+	claim, ok, err := w.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: w.target("export"), Cause: db.WatchmanStartFix, StartedAt: now},
+		1, now.Add(-time.Hour))
+	require.NoError(t, err)
+	require.True(t, ok)
+	linked := func() (session int64) {
+		t.Helper()
+		require.NoError(t, w.db.QueryRow(`SELECT session_id FROM watchman_starts WHERE id = ? AND ok = 0 AND failed = 0`, claim).Scan(&session))
+		return session
+	}
+	ctx := db.WithWatchmanStartClaim(context.Background(), claim)
+	_, err = Begin(ctx, w.deps(), handlers.StartRequest{Workbench: w.wb, FolderID: w.addFolder(false).ID})
+	requireRefusal(t, err, CodeNotInstalled)
+	assert.Zero(t, linked())
+	res, err := Begin(ctx, w.deps(), handlers.StartRequest{Workbench: w.wb})
+	require.NoError(t, err)
+	assert.Equal(t, res.SessionID, linked())
+}
+
 // installHome installs Watchtower's hooks in the home folder, as a
 // sub-session's start needs (spec §6.5).
 func (w *world) installHome() {
@@ -172,6 +196,70 @@ func TestStartRefusesAMissingFolder(t *testing.T) {
 	_, err := Begin(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, FolderID: hub.ID})
 	requireRefusal(t, err, CodeFolderMissing)
 	assert.Zero(t, w.rowCount())
+}
+
+// replaceBy moves the folder at path away and puts a link to dest there.
+func replaceBy(t *testing.T, path, dest string) {
+	t.Helper()
+	require.NoError(t, os.Rename(path, path+"-moved"))
+	require.NoError(t, os.Symlink(dest, path))
+}
+
+// lockFolder makes a stat of path fail with "permission denied": path leads to
+// a folder inside one nobody may enter.
+func lockFolder(t *testing.T, path string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root enters a 0000-mode folder")
+	}
+	locked := t.TempDir()
+	inside := filepath.Join(locked, "repo")
+	require.NoError(t, os.Mkdir(inside, 0o700))
+	replaceBy(t, path, inside)
+	require.NoError(t, os.Chmod(locked, 0))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+}
+
+// requireUnread asserts err is an ordinary failure to read the folder, not a
+// refusal.
+func requireUnread(t *testing.T, err error) {
+	t.Helper()
+	var r *workbenchfolders.Refusal
+	require.False(t, errors.As(err, &r), "a folder that could not be read is not a missing one: %v", err)
+	require.ErrorIs(t, err, os.ErrPermission)
+}
+
+// CheckFolder refuses folder_missing only for a folder that is gone or is no
+// folder; one that could not be read is an ordinary failure, so a check-in's
+// restart_session keeps its card.
+func TestCheckFolderMissingOrUnread(t *testing.T) {
+	missing := func(t *testing.T, err error) {
+		t.Helper()
+		requireRefusal(t, err, CodeFolderMissing)
+	}
+	file := func(t *testing.T) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		return path
+	}
+	for _, c := range []struct {
+		name  string
+		spoil func(t *testing.T, path string)
+		check func(t *testing.T, err error)
+	}{
+		{"gone", func(t *testing.T, path string) { require.NoError(t, os.Rename(path, path+"-moved")) }, missing},
+		{"a file", func(t *testing.T, path string) { replaceBy(t, path, file(t)) }, missing},
+		{"under a file", func(t *testing.T, path string) { replaceBy(t, path, filepath.Join(file(t), "repo")) }, missing},
+		{"not readable", lockFolder, requireUnread},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			hub := w.addFolder(true)
+			c.spoil(t, hub.FolderPath)
+			c.check(t, CheckFolder(context.Background(), w.db, w.wb, hub.ID, true))
+		})
+	}
 }
 
 // A folder removed from the bench is refused folder_removed: when it left
@@ -303,6 +391,19 @@ func TestFinishFailsARowWhoseFolderIsGone(t *testing.T) {
 	assert.True(t, strings.HasPrefix(r.agentError, "folder_missing: "), r.agentError)
 }
 
+// A folder that cannot be read at Finish fails the row in plain words: not as
+// missing, and without the system's error text.
+func TestFinishFailsARowWhoseFolderIsUnread(t *testing.T) {
+	w := newWorld(t)
+	hub := w.addFolder(true)
+	id := w.begin(handlers.StartRequest{Workbench: w.wb, FolderID: hub.ID})
+	lockFolder(t, hub.FolderPath)
+	requireUnread(t, Finish(context.Background(), w.deps(), id, "auto", "", false))
+	r := w.row(id)
+	assert.True(t, r.failed)
+	assert.Equal(t, "the session's folder could not be read", r.agentError)
+}
+
 // A folder re-pointed by Locate between Begin and Finish: the row follows
 // it and the session starts at the new path.
 func TestFinishFollowsALocatedFolder(t *testing.T) {
@@ -410,4 +511,27 @@ func TestWorktreeSetupIsTheHomeFoldersOnly(t *testing.T) {
 	r := w.row(id)
 	require.NotEmpty(t, r.branch, "placed in a worktree of hub")
 	assert.NotContains(t, w.notice(id), SetupNotRunPrefix)
+}
+
+// The owner's session takes the leaf between Watchman's claim and the start's
+// row: the start is refused and writes no second session.
+func TestStartRefusesALeafTakenSinceItsWatchmanClaim(t *testing.T) {
+	w := newWorld(t)
+	now := time.Now().UTC() // the claim's stamp only; nothing waits on it
+	target := w.target("export")
+	claim, ok, err := w.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: target, Cause: db.WatchmanStartDrive, StartedAt: now},
+		1, now.Add(-time.Hour))
+	require.NoError(t, err)
+	require.True(t, ok)
+	beforeInsert = func() {
+		_, err := w.db.CreateTerminalSession(context.Background(), db.NewTerminalSession{WorkbenchID: w.wb, Kind: "codex", FolderPath: w.folder, Title: "owner's", TargetID: target})
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { beforeInsert = nil })
+	_, err = Begin(db.WithWatchmanStartClaim(context.Background(), claim), w.deps(), handlers.StartRequest{Workbench: w.wb, Target: &target})
+	require.ErrorIs(t, err, db.ErrWatchmanStartMoved)
+	assert.Equal(t, 1, w.rowCount(), "only the owner's")
+	var linked int64
+	require.NoError(t, w.db.QueryRow(`SELECT session_id FROM watchman_starts WHERE id = ?`, claim).Scan(&linked))
+	assert.Zero(t, linked)
 }

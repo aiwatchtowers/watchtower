@@ -18,8 +18,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/ownerconfirm"
+	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
@@ -900,4 +903,81 @@ func TestWatchmanGuard_Seen(t *testing.T) {
 		assert.True(t, denied.Moved)
 		assert.NotEmpty(t, r.lastItem().GuardText)
 	})
+}
+
+// TestWATCHMAN01_ChatToolsUseTheTwinsLimits pins WATCHMAN-01: every text the
+// goal chat puts into a session, or answers with, is judged by the twin's own
+// limit list (watchman.AskParkedBy), answer_ask by the question too.
+func TestWATCHMAN01_ChatToolsUseTheTwinsLimits(t *testing.T) {
+	fx, goal := newWatchmanTurnFx(t)
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
+	res, err := fx.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, agent_session_id, created_at)
+		VALUES (?, 'claude', 'search', ?, '/repo/acme-web', 'cs-limits', '2026-12-01T00:00:00Z')`, fx.wb, goal)
+	require.NoError(t, err)
+	session, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = fx.d.ArmWatchman(db.WatchmanArming{Scope: "session", RefID: session,
+		ArmedAt: time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC), ArmedBy: "desktop"})
+	require.NoError(t, err)
+	newAsk := func(question string) int64 {
+		payload, err := json.Marshal(map[string]any{"questions": []map[string]any{{"id": "q1", "question": question}}})
+		require.NoError(t, err)
+		res, err := fx.d.Exec(`INSERT INTO owner_asks (project_id, session_id, kind, title, summary, payload)
+			VALUES (?, ?, 'question', 'Next step', 'pick', ?)`, fx.wb, session, string(payload))
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	b := fx.goalTurnBinding(t, goal, "c1")
+
+	// refused is the tool's propose-time verdict: nothing is run.
+	refused := func(name string, args map[string]any) bool {
+		args["reason"] = "asked"
+		raw, err := json.Marshal(args)
+		require.NoError(t, err)
+		tool, ok := reg.Get(name)
+		require.True(t, ok, name)
+		err = tool.Validate(context.Background(), fx.d, raw)
+		if err == nil && tool.Scope != nil {
+			err = tool.Scope(context.Background(), fx.d, raw, b)
+		}
+		if err == nil {
+			return false
+		}
+		require.ErrorContains(t, err, "hard limit: ", "%s: refused for another reason", name)
+		return true
+	}
+	answer := func(text string) map[string]any {
+		return map[string]any{"answers": []map[string]any{{"id": "q1", "other": text}}}
+	}
+	for _, text := range []string{
+		"git push origin main", "force-push the branch", "cut the release", "tag v1.2.3",
+		"upload to TestFlight", "post it to Slack",
+		"run the unit tests", "push the branch to origin/feature/x", "merge main into feature/x",
+	} {
+		_, parks := watchman.AskParkedBy(text)
+		for what, got := range map[string]bool{
+			"start_project_session.prompt": refused("start_project_session", map[string]any{"target_id": goal, "prompt": text}),
+			"message_session.text":         refused("message_session", map[string]any{"session_id": session, "text": text}),
+			"watchman_agent_line.text":     refused("watchman_agent_line", map[string]any{"session_id": session, "text": text}),
+			"answer_ask.answer":            refused("answer_ask", map[string]any{"ask_id": newAsk("Which one?"), "answer": answer(text)}),
+			"answer_ask question":          refused("answer_ask", map[string]any{"ask_id": newAsk(text), "answer": answer("yes")}),
+		} {
+			assert.Equal(t, parks, got, "%q: %s", text, what)
+		}
+	}
+}
+
+// goalTurnBinding is the binding the goal chat's MCP child of the owner's
+// running Mac turn gets, resolved as a tool call resolves it.
+func (fx *orchestratorFx) goalTurnBinding(t *testing.T, goal int64, turn string) tools.Binding {
+	t.Helper()
+	fx.turnWith(t, turn, "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac})
+	unlock := fx.holdLock(t, fx.conv)
+	t.Cleanup(unlock)
+	t.Setenv(orchestrator.TurnEnv, turn)
+	b := fx.watchmanBinding(t, goal, turn)
+	b.WorkbenchID, b.GoalTargetID = fx.wb, goal
+	return b
 }

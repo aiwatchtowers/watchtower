@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"watchtower/internal/ai"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/foldertools"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/providers/transport"
@@ -49,10 +52,28 @@ func insertGoalTarget(t *testing.T, d *db.DB) int64 {
 // the console (spec 2026-12-13-watchman-chat-session-control §3.1).
 var goalSessionTools = []string{"message_session", "stop_session", "restart_session", "start_project_session", "answer_ask"}
 
+// insertWorkbenchGoalTarget is insertGoalTarget on a new workbench: a goal
+// whose chat has the workbench tools.
+func insertWorkbenchGoalTarget(t *testing.T, d *db.DB) (workbench, target int64) {
+	t.Helper()
+	workbench, err := d.CreateWorkbench("acme-web", t.TempDir())
+	require.NoError(t, err)
+	target = insertGoalTarget(t, d)
+	_, err = d.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, workbench, target)
+	require.NoError(t, err)
+	return workbench, target
+}
+
+// watchmanRowNotRegistered are the names of the Watchman row that have no
+// tool yet (spec 2026-12-29-watchman-manager §1.3, §1.4). The task that
+// registers one takes it out of here.
+var watchmanRowNotRegistered []string
+
 // TestAgent04_WatchmanChatMountsExactlyTheSpecSet: the real registry behind
 // the real server (with the server's own tools, get_action and the dependent
-// reads) lists the goal chat's spec set (§3.1: its three cards, its session
-// reads and writes) and refuses any other by name. Since ask #2543 the three
+// reads) lists the goal chat's spec set (spec 2026-12-29-watchman-manager
+// §1.1: its three cards, its session reads and writes, the workbench reads
+// and the board writes) and refuses any other by name. Since ask #2543 the three
 // watchman_* tools are no longer AlwaysAsk (trust decides, as for the session
 // tools) and stay NoRetry; every write, theirs included, passes only a
 // turn's gate. close_session is in the row and on no other surface.
@@ -60,7 +81,7 @@ func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 	resetMCPFlags(t)
 	resetMCPChatBindingFlags(t)
 	database := openMCPTestDB(t)
-	target := insertGoalTarget(t, database)
+	_, target := insertWorkbenchGoalTarget(t, database)
 	mcpFlagChat, mcpFlagSurface, mcpFlagContextType, mcpFlagContextID = true, tools.SurfaceWatchman, db.WatchmanGoalContextType, strconv.FormatInt(target, 10)
 	mcpFlagConversation = insertChat(t, database, mcpFlagContextType, mcpFlagContextID)
 	cfg := &config.Config{ActiveWorkspace: "test-ws"}
@@ -71,21 +92,35 @@ func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 	for _, tool := range watchmangoal.ChatTools(watchmangoal.ChatDeps{}) {
 		cards[tool.Name] = true
 	}
-	require.Len(t, cards, 3)
-	want := maps.Clone(cards)
-	want["get_agent_session"] = true
-	for _, name := range append(goalSessionTools, "close_session") {
-		want[name] = true
-	}
-	assert.Equal(t, want, names)
-	assert.Equal(t, []string{
-		"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line",
+	require.Equal(t, map[string]bool{"watchman_goal_set": true, "watchman_instruction_set": true, "watchman_agent_line": true,
+		"watchman_decision_record": true, "watchman_criterion_tasks": true}, cards)
+	row := []string{
+		"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line", "watchman_decision_record", "watchman_criterion_tasks",
 		"get_agent_session", "message_session", "stop_session", "restart_session", "start_project_session",
 		"answer_ask", "close_session",
-	}, tools.NarrowSurfaceTools(tools.SurfaceWatchman))
+		"workbench_info", "workbench_board", "list_targets", "get_target", "list_comments", "list_asks", "get_ask",
+		"get_review", "get_spec_review", "list_sessions", "search_knowledge", "get_knowledge_document",
+		"session_work", "session_file", "session_replies", "read_goal_channel",
+		"watchman_channel_post", "create_targets", "update_target",
+	}
+	assert.Equal(t, row, tools.NarrowSurfaceTools(tools.SurfaceWatchman))
+	reg := buildToolRegistry(cfg, database)
+	want := map[string]bool{}
+	var notRegistered []string
+	for _, name := range row {
+		if _, ok := reg.Get(name); ok {
+			want[name] = true
+		} else {
+			notRegistered = append(notRegistered, name)
+		}
+	}
+	assert.Equal(t, watchmanRowNotRegistered, notRegistered)
+	assert.Equal(t, want, names)
+	for _, name := range []string{"get_action", foldertools.ToolList, foldertools.ToolRead, foldertools.ToolSearch, "browser_request", "list_workbenches"} {
+		assert.False(t, names[name], "%s on the watchman surface", name)
+	}
 
 	// Every other registered tool, named through the server or the registry.
-	reg := buildToolRegistry(cfg, database)
 	for name := range cards {
 		tool, ok := reg.Get(name)
 		require.True(t, ok, name)
@@ -106,9 +141,11 @@ func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 	}
 	// Every write needs the turn's gate, the three watchman_* tools included:
 	// with none the turn only reads, and a stale phone turn only reads too.
+	goalWorkbench := chatWorkbenchFunc(database, mcpFlagContextType, mcpFlagContextID, 0)
 	stale := b
 	stale.TurnGate = orchestrator.WatchmanTurnGate(orchestrator.ParseAccess(orchestrator.OriginStale, ""))
-	for _, name := range append(append(slices.Sorted(maps.Keys(cards)), goalSessionTools...), "close_session") {
+	b.WorkbenchIDFunc, stale.WorkbenchIDFunc = goalWorkbench, goalWorkbench
+	for _, name := range append(append(slices.Sorted(maps.Keys(cards)), goalSessionTools...), "close_session", "create_targets", "update_target") {
 		_, err = reg.Propose(context.Background(), name, json.RawMessage(`{"session_id":1}`), b)
 		assert.ErrorContains(t, err, "only reads", name)
 		_, err = reg.Propose(context.Background(), name, json.RawMessage(`{"session_id":1}`), stale)
@@ -126,6 +163,108 @@ func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 			assert.False(t, got[name], "%s on %s", name, surface)
 		}
 		assert.False(t, got["close_session"], "close_session on %s", surface)
+	}
+}
+
+// TestAgent04_WatchmanReadsDeliverNothing: the goal chat reads an answered
+// ask and a sent review round, and both still wait for the session they
+// belong to.
+func TestAgent04_WatchmanReadsDeliverNothing(t *testing.T) {
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	database := openMCPTestDB(t)
+	wb, target := insertWorkbenchGoalTarget(t, database)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (?, 'claude', 'billing', '/tmp/acme')`, wb)
+	require.NoError(t, err)
+	sid, err := res.LastInsertId()
+	require.NoError(t, err)
+	session := sql.NullInt64{Int64: sid, Valid: true}
+	ask := func(title string) (id int64) {
+		require.NoError(t, database.WithTx(func(tx *sql.Tx) (err error) {
+			id, _, err = database.InsertOwnerAsk(tx, db.OwnerAsk{WorkbenchID: wb, SessionID: session, Kind: "check", Title: title,
+				Payload: `{"focus":[],"questions":[],"checklist":[]}`})
+			return err
+		}))
+		return id
+	}
+	open, answered := ask("Try the build"), ask("Try the tests")
+	_, err = database.Exec(`UPDATE owner_asks SET status = 'answered', answer = '{"note":"the tests pass"}' WHERE id = ?`, answered)
+	require.NoError(t, err)
+	round, err := database.CreateReviewRound(db.ReviewRound{ProjectID: wb, SessionID: session, FolderRoot: "/tmp/acme", BaseSHA: "b", TreeSHA: "t"})
+	require.NoError(t, err)
+	_, err = database.Exec(`INSERT INTO review_comments (round_id, path, body) VALUES (?, 'a.go', 'rename x')`, round)
+	require.NoError(t, err)
+	_, sent, err := database.SendReviewRound(wb, round)
+	require.NoError(t, err)
+	require.True(t, sent)
+	marks := func() (out []string) {
+		t.Helper()
+		rows, err := database.Query(`SELECT 'ask ' || id || ' ' || status || ' ' || COALESCE(delivered_at, '') FROM owner_asks
+			UNION ALL SELECT 'round ' || id || ' ' || status || ' ' || COALESCE(delivered_at, '') FROM review_rounds ORDER BY 1`)
+		require.NoError(t, err)
+		defer rows.Close()
+		for rows.Next() {
+			var s string
+			require.NoError(t, rows.Scan(&s))
+			out = append(out, s)
+		}
+		require.NoError(t, rows.Err())
+		return out
+	}
+	before := marks()
+	require.Equal(t, []string{
+		fmt.Sprintf("ask %d open ", open), fmt.Sprintf("ask %d answered ", answered), fmt.Sprintf("round %d sent ", round),
+	}, before)
+
+	mcpFlagChat, mcpFlagSurface, mcpFlagContextType, mcpFlagContextID = true, tools.SurfaceWatchman, db.WatchmanGoalContextType, strconv.FormatInt(target, 10)
+	mcpFlagConversation = insertChat(t, database, mcpFlagContextType, mcpFlagContextID)
+	opts, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
+	require.NoError(t, err)
+	_, chat := localToolNames(t, database, opts)
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+		says string
+	}{
+		{"get_ask", map[string]any{"ask_id": open}, "Try the build"},
+		{"get_ask", map[string]any{"ask_id": answered}, "the tests pass"},
+		{"get_review", map[string]any{"round_id": round}, "rename x"},
+	} {
+		text, isErr, err := chat.Call(context.Background(), c.tool, c.args)
+		require.NoError(t, err, c.tool)
+		require.False(t, isErr, "%s: %s", c.tool, text)
+		assert.Contains(t, text, c.says)
+	}
+	assert.Equal(t, before, marks())
+}
+
+// TestWatchmanChat_MovedTargetMidPinIsRefused: a turn composed on a workbench
+// whose goal's target moves to another one reads neither (spec
+// 2026-12-29-watchman-manager §1.2).
+func TestWatchmanChat_MovedTargetMidPinIsRefused(t *testing.T) {
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	database := openMCPTestDB(t)
+	wb, target := insertWorkbenchGoalTarget(t, database)
+	other, err := database.CreateWorkbench("acme-api", t.TempDir())
+	require.NoError(t, err)
+	mcpFlagChat, mcpFlagSurface, mcpFlagContextType, mcpFlagContextID = true, tools.SurfaceWatchman, db.WatchmanGoalContextType, strconv.FormatInt(target, 10)
+	mcpFlagConversation = insertChat(t, database, mcpFlagContextType, mcpFlagContextID)
+	mcpFlagChatWorkbench = wb
+	opts, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
+	require.NoError(t, err)
+	_, session := localToolNames(t, database, opts)
+	text, isErr, err := session.Call(context.Background(), "workbench_board", map[string]any{})
+	require.NoError(t, err)
+	require.False(t, isErr, text)
+
+	_, err = database.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, other, target)
+	require.NoError(t, err)
+	for _, args := range []map[string]any{{}, {"workbench_id": wb}, {"workbench_id": other}} {
+		text, isErr, err = session.Call(context.Background(), "workbench_board", args)
+		require.NoError(t, err)
+		assert.True(t, isErr, text)
+		assert.Contains(t, text, "this goal's target is in no workbench")
 	}
 }
 

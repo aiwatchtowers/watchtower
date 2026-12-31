@@ -373,6 +373,9 @@ func TestLocalOnlyProof_NoOtherToolReturnsRawText(t *testing.T) {
 		if b.Surface == tools.WorkbenchSurface {
 			b.WorkbenchID = workbench
 		}
+		if b.Surface == tools.SurfaceWatchman { // a goal's chat
+			b.WorkbenchID, b.ContextType, b.ContextID = workbench, db.WatchmanGoalContextType, fmt.Sprint(e.ids["board target"])
+		}
 		from := reg
 		if _, ok := reg.Get(tool.Name); !ok {
 			from = automation
@@ -396,6 +399,8 @@ func TestLocalOnlyProof_NoOtherToolReturnsRawText(t *testing.T) {
 var toolsNotSwept = map[string]string{
 	"browser_request":     "opens the app's browser, reads nothing",
 	"get_confluence_page": "reads the page from Confluence over the network; no source that can be ticked is asked",
+	"session_work":        "reads git and the pull request of a session's folder; no source that can be ticked is asked",
+	"session_file":        "reads a file of a session's folder; no source that can be ticked is asked",
 }
 
 // quietCall is a call of a tool that returns no raw text; its answer holds
@@ -444,6 +449,8 @@ func quietTools(e *proofEnv) map[string][]quietCall {
 		"get_review":                row(`{"round_id":%d}`, "round"),
 		"list_sessions":             one(`{"include_stopped":true}`, processed),
 		"read_channel":              one(`{"channel":"bench"}`, processed),
+		"read_goal_channel":         one(`{"channel":"bench"}`, processed),
+		"session_replies":           one(fmt.Sprintf(`{"session_id":%d}`, e.ids["session"]), "no reply text can be read"),
 		"get_chat_history":          seeded,
 		"list_chat_artifacts":       one(`{}`, `"note"`),
 		"get_chat_artifact":         {{`{"key":"note"}`, processed}, {`{"key":"plan"}`, "stays on this Mac"}},

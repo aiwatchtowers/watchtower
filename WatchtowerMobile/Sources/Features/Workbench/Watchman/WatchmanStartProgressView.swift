@@ -44,8 +44,8 @@ struct WatchmanStartProgress: Equatable {
     var waitsForMac = false
     /// Watchman has the session now, and its goal is not reached.
     var worksNow = false
-    /// The armed target above the session, while Watchman has it only through that one and not with this goal.
-    var coveredBy: Int64?
+    /// Names the target or the session Watchman has the session through, while it is so and not with this goal.
+    var coveredBy: String?
     /// The phone's own data says the session is over: finished, or no longer among its workbench's.
     var isSessionOver = false
 
@@ -135,7 +135,10 @@ struct WatchmanStartProgress: Equatable {
         guard let sessionID else { return }
         let record = snapshot.watchmanSessions.first { $0.sessionID == sessionID }
         worksNow = Self.works(record)
-        if let record, record.armed, !handedOver.contains(sessionID) { coveredBy = record.armedTargetID }
+        if let record, record.armed, !handedOver.contains(sessionID) {
+            coveredBy = record.armedSessionID != 0 ? WatchmanPhoneText.throughSession(record.armedSessionID)
+                : WatchmanPhoneText.throughTarget(record.armedTargetID)
+        }
         isSessionOver = Self.isOver(session: sessionID, workbench: params.workbenchID, since: row, snapshot: snapshot)
     }
 
@@ -346,7 +349,7 @@ struct WatchmanStartProgress: Equatable {
     var detail: String? {
         if offersNewStart { return WatchmanPhoneText.sessionOver }
         return switch phase {
-        case .notHanded: coveredBy.map(WatchmanPhoneText.throughTarget) ?? WatchmanPhoneText.runsWithout
+        case .notHanded: coveredBy ?? WatchmanPhoneText.runsWithout
         case .notConfirmed: WatchmanPhoneText.restartedAfter
         case .mayHaveStarted: WatchmanPhoneText.restartedDuring
         case .unconfirmed: SessionStartText.checkOnTower

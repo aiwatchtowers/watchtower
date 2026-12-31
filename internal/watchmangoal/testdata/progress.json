@@ -4,7 +4,10 @@
   "items": [
     {
       "target_id": 6, "title": "Cache", "stage": "review", "blocked": false, "now": "Run tests",
+      "now_since": "2026-12-10T08:00:00Z", "stalled": true, "long_call": true,
+      "stalled_since": "2026-12-10T08:00:00Z", "restarted_at": "2026-12-10T08:31:00Z",
       "since_change_ns": 3600000000000, "session_id": 9,
+      "line": {"message_id": 51, "session_id": 9, "state": "queued", "reason": "agent_busy", "queued_at": "2026-12-10T08:00:00Z"},
       "rounds": [{"start": "2026-12-10T08:00:00Z", "sent_back": false}],
       "serves": [11, 13],
       "changes": {"pr": 42, "pr_state": "open", "branch": "feature/cache", "additions": 212, "deletions": 38,
@@ -77,5 +80,12 @@
     }
   ],
   "timeline": [{"at": "2026-12-10T08:00:00Z", "kind": "status", "text": "Cache: Code → Review", "ref": "target:6"}],
-  "root_session_id": 9, "root_now": "Run tests"
+  "root_session_id": 9, "root_now": "Run tests",
+  "criteria": [
+    {"id": 11, "tasks": 3, "merged": 3, "waits_for": [], "uncheckable": false, "judged_after_merge": true},
+    {"id": 13, "tasks": 2, "merged": 1, "waits_for": [6], "uncheckable": true, "judged_after_merge": false}
+  ],
+  "held_by_rewrite": true,
+  "elsewhere": [{"target_id": 40, "title": "Export pipeline", "open_leaves": 5, "clean": true}],
+  "root_line": {"message_id": 52, "session_id": 9, "state": "failed", "reason": "not_running", "queued_at": "2026-12-10T08:00:00Z"}
 }

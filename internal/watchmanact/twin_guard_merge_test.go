@@ -352,3 +352,46 @@ func TestWATCHMAN01_ARefusalEndsTheEarlierPass(t *testing.T) {
 	e.must(err)
 	assert.False(t, state.Passed)
 }
+
+// TestSubSession_MergeCheckThroughParentGoesToTheOwner: a sub-session covered
+// only through its parent gets no pass for a merge into the default branch
+// (spec 4.3a, D34), whether the right was missing before the check or went
+// while GitHub was read.
+func TestSubSession_MergeCheckThroughParentGoesToTheOwner(t *testing.T) {
+	disown := func(e *mergeCheckEnv, sub int64) {
+		_, err := e.db.Exec(`DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, sub)
+		e.must(err)
+	}
+	setup := func(t *testing.T) (e *mergeCheckEnv, sub, id int64) {
+		e = newMergeCheckEnv(t)
+		sub, _ = e.throughParent("claude")
+		e.session = sub
+		id = e.merge("acme/x")
+		return e, sub, id
+	}
+	t.Run("never in its own right", func(t *testing.T) {
+		e, _, id := setup(t)
+		require.Equal(t, 1, e.run())
+		it := e.full(id)
+		wantOutcome(t, it, OutcomeParked)
+		assert.Contains(t, it.Rationale, "through its parent")
+		assert.Nil(t, it.PassUntil)
+		assert.Zero(t, e.reads, "GitHub is not asked")
+	})
+	t.Run("the right goes during the check", func(t *testing.T) {
+		e, sub, id := setup(t)
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: sub, ArmedAt: time.Now(), ArmedBy: "cli"}))
+		e.gh = func() { disown(e, sub) }
+		e.run()
+		assert.Nil(t, e.full(id).PassUntil, "no pass")
+		e.pass(time.Hour)
+		e.run()
+		wantOutcome(t, e.full(id), OutcomeParked)
+	})
+	t.Run("in its own right", func(t *testing.T) {
+		e, sub, id := setup(t)
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: sub, ArmedAt: time.Now(), ArmedBy: "cli"}))
+		require.Equal(t, 1, e.run())
+		assert.Equal(t, "allow", e.full(id).Choice)
+	})
+}

@@ -345,6 +345,7 @@ final class WatchmanSessionScreenTests: XCTestCase {
         let item = WatchmanProgress.Item(targetID: 501, title: "Atomic apply", stage: .code, now: "")
         XCTAssertTrue(item.now.isEmpty)
         XCTAssertEqual(WatchmanPhoneText.stage(item), "coding")
+        XCTAssertEqual(WatchmanPhoneText.stage(.init(targetID: 502, title: "Menu", stage: .merged, blocked: true)), "merged")
         XCTAssertEqual(WatchmanPhoneText.nothingNow, "Nothing running")
     }
 

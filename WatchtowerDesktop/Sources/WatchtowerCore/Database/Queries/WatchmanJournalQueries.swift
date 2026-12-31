@@ -154,7 +154,8 @@ package enum WatchmanJournalQueries {
     /// item that names a target by that target, one without by its session
     /// (Go's `ofProgress`), as the journal counts decisions (Go's
     /// `WatchmanDecidedClause`), without the owner's own merges
-    /// (`WatchmanOwnerMergeClause`).
+    /// (`WatchmanOwnerMergeClause`); beside them those the owner said in the
+    /// Watchman chat (Go's `ofOwnerChat`).
     package static func decisions(
         _ db: Database, target: Int64, session: Int64, workbench: Int64?
     ) throws -> WatchmanDecisions {
@@ -170,7 +171,9 @@ package enum WatchmanJournalQueries {
             \(matching) SELECT COUNT(*) AS total, COALESCE(SUM(feedback = '' AND \(WatchmanFeedbackQueries.judgeableSQL)), 0) AS new
             FROM watchman_items WHERE id IN (SELECT id FROM matching)
             """, arguments: arguments)
-        return WatchmanDecisions(items: items, total: counts?["total"] ?? 0, new: counts?["new"] ?? 0)
+        let said = try workbench.map { try SessionDecisionQueries.saidInWatchmanChat(db, target: target, workbench: $0, limit: panelDecisions) }
+        return WatchmanDecisions(items: items, total: (counts?["total"] ?? 0) + (said?.total ?? 0), new: counts?["new"] ?? 0,
+                                 owner: said?.newest ?? [])
     }
 
     /// What under the goal of `target` waits for the owner, newest first, as
@@ -199,15 +202,18 @@ package enum WatchmanJournalQueries {
             """, arguments: StatementArguments(ids))
     }
 
-    /// Items the twin is deciding right now, oldest first (the busy line).
-    package static func liveDeciding(_ db: Database) throws -> [WatchmanItem] {
+    /// Items the twin is deciding right now, oldest first (the busy line):
+    /// the rule of Go's `db.CountDecidingWatchmanItems`, which owns it — the
+    /// lease still runs. Past it Watchman stopped in the middle, and the item
+    /// may stay `deciding` with nobody to take it again.
+    package static func liveDeciding(_ db: Database, now: Date = Date()) throws -> [WatchmanItem] {
         try WatchmanItem.fetchAll(db, sql: """
             SELECT \(itemColumns)
             FROM watchman_items i LEFT JOIN projects p ON p.id = i.workbench_id
             LEFT JOIN terminal_sessions ts ON ts.id = i.session_id AND ts.delete_requested_at IS NULL
-            WHERE i.state = 'deciding'
+            WHERE i.state = 'deciding' AND i.lease_until >= ?
             ORDER BY i.created_at, i.id
-            """)
+            """, arguments: [AutomationDates.format(now)])
     }
 
     /// How many queued items of `workbench` wait for its learning to end
@@ -381,20 +387,25 @@ package enum WatchmanJournalQueries {
         """
 
     /// Go's `armedSessionsFrom` (its ids): the live sessions, of a kind
-    /// Watchman takes, armed directly or under an armed target. Computed: the
-    /// registry's answer may change which kinds those are while the app runs.
+    /// Watchman takes, armed directly, under an armed target or through a
+    /// parent session. Computed: the registry's answer may change which kinds
+    /// those are while the app runs.
     private static var armedSessions: String {
+        """
+        \(coveredSessions) SELECT ts.id FROM terminal_sessions ts JOIN covered ON covered.id = ts.id
+        JOIN projects p ON p.id = ts.project_id WHERE ts.finished_at IS NULL AND ts.delete_requested_at IS NULL
+        """
+    }
+
+    /// Opens a statement with `covered`: the sessions Watchman has, finished
+    /// ones included (Go's `watchmanItemCoveredOn` asks it of a handover).
+    private static var coveredSessions: String {
         """
         WITH RECURSIVE sub(id) AS (
             SELECT ref_id FROM watchman_arming WHERE scope = 'target'
             UNION
             SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id
-        )
-        SELECT ts.id FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
-        WHERE ts.finished_at IS NULL AND ts.delete_requested_at IS NULL
-          AND ts.kind <> 'shell' AND ts.kind NOT IN \(AgentKind.sqlUnguardedKinds)
-          AND (EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'session' AND a.ref_id = ts.id)
-               OR ts.target_id IN (SELECT id FROM sub))
+        ), \(WatchmanArmingQueries.coveredCTE)
         """
     }
 
@@ -420,7 +431,8 @@ package enum WatchmanJournalQueries {
                    OR watchman_items.target_id IN (\(armedTargets))
                    OR (SELECT ts.target_id FROM terminal_sessions ts
                        WHERE ts.id = watchman_items.session_id AND ts.delete_requested_at IS NULL)
-                      IN (\(armedTargets)), 0)
+                      IN (\(armedTargets))
+                   OR watchman_items.session_id IN (\(coveredSessions) SELECT id FROM covered), 0)
                ELSE watchman_items.session_id IN (SELECT id FROM (\(armedSessions))) END)
         """
     }

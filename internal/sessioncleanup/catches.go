@@ -73,8 +73,11 @@ func (b *builder) worktreeCatches(w worktree) []worktreeCatch {
 	if w.Prunable {
 		return []worktreeCatch{catchClaudeHome, catchFolders, own, catchUnlockPending, catchUnpushed}
 	}
-	return append([]worktreeCatch{catchClaudeHome, catchFolders, own, catchLocked, catchUncommitted, catchProcesses,
-		catchSessionInIt}, laterCatches()...)
+	catches := []worktreeCatch{catchClaudeHome, catchFolders, own, catchLocked, catchUncommitted}
+	if !b.req.beforeStop {
+		catches = append(catches, catchProcesses)
+	}
+	return append(append(catches, catchSessionInIt), laterCatches()...)
 }
 
 // laterCatches are W7–W10, the ones after the in-use catches: what keeps a
@@ -278,6 +281,9 @@ func (b *builder) sessionWorkingIn(inside func(a SessionActivity) bool) (string,
 	for _, a := range b.activity {
 		if a.AgentCwd == "" || !inside(a) {
 			continue
+		}
+		if b.req.beforeStop && a.ID == b.req.SessionID {
+			continue // the agent the close is about to stop
 		}
 		if b.req.CallerSessionID != 0 && a.ID == b.req.CallerSessionID {
 			return ReasonYouAreInIt, ""

@@ -168,7 +168,13 @@ func TestApprovalHook_DaemonThatCannotWakeIsNotLogged(t *testing.T) {
 // settles a gone turn's executing actions (internal/orchestrator/settle.go,
 // db.SettleAgentActionsTx): its callers are the daemon (its in-process hook)
 // and `ai query --compose orchestrator`, whose beginCompose installs it
-// (TestOrchestratorTurn_SettleTellsNeedsApproval).
+// (TestOrchestratorTurn_SettleTellsNeedsApproval). The Watchman twin files a
+// long-call card and closes it once it waits for nothing any more
+// (internal/watchmanact/long_call.go, db.InsertAgentAction and
+// db.SettleAgentActionsTx): it runs in the daemon alone, whose Run installs
+// its in-process hook before it starts the twin
+// (TestLongCallCard_FilingTellsNeedsApproval,
+// TestLongCallCard_CloseTellsNeedsApproval).
 func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 	writers := map[string]bool{"InsertAgentAction": true, "InsertInboxButtonProposal": true,
 		"TransitionAgentAction": true, "DismissAgentAction": true, "ApproveAgentActionWithArgs": true,
@@ -179,6 +185,9 @@ func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 		}
 		if path == "internal/orchestrator/settle.go" {
 			return writer == "SettleAgentActionsTx" // the interrupted-action settle only
+		}
+		if path == "internal/watchmanact/long_call.go" {
+			return writer == "InsertAgentAction" || writer == "SettleAgentActionsTx" // the long-call card's filing and close only
 		}
 		return strings.HasPrefix(path, "internal/db/") || strings.HasPrefix(path, "internal/tools/") || path == "cmd/actions.go" ||
 			path == "internal/inboxfeed/act.go" || path == "internal/inboxfeed/act_approval.go"
@@ -212,4 +221,5 @@ func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 	assert.Contains(t, callers, "internal/tools/registry.go")
 	assert.Contains(t, callers, "internal/workbenchfolders/merge.go")
 	assert.Contains(t, callers, "internal/orchestrator/settle.go")
+	assert.Contains(t, callers, "internal/watchmanact/long_call.go")
 }

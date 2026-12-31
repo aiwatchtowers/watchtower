@@ -70,7 +70,7 @@ type startSessionArgs struct {
 	Folder   string `json:"folder" jsonschema:"the bench folder to start in: its name, id or path (workbench_info lists them)"`
 	Brief    string `json:"brief" jsonschema:"the sub-session's task, at most 20000 characters"`
 	Title    string `json:"title,omitempty" jsonschema:"optional title, at most 200 characters"`
-	TargetID int64  `json:"target_id,omitempty" jsonschema:"the target it works on (optional)"`
+	TargetID int64  `json:"target_id,omitempty" jsonschema:"the target it works on (optional; without one, a session handed to Watchman passes its own target)"`
 	Agent    string `json:"agent,omitempty"` // described in startSessionSchema
 	Reason   string `json:"reason" jsonschema:"one sentence: why this work goes to a sub-session"`
 }
@@ -160,12 +160,27 @@ func NewStartSession(sessionEnv func() string, deps SessionDeps) *Tool {
 			if err := checkSubSessionLimits(ctx, d, deps, parent.ID); err != nil {
 				return nil, err
 			}
+			// Started without a target, a sub-session gets its parent's while
+			// that target covers it (spec 2026-12-29 §4.3, D16). An arming that
+			// cannot be read fails the start: a helper must not run uncovered
+			// without anybody knowing.
+			inherited := false
+			if a.TargetID == 0 {
+				if a.TargetID, err = d.InheritableTarget(ctx, parent.ID); err != nil {
+					return nil, fmt.Errorf("reading whether Watchman covers this session: %w", err)
+				}
+				inherited = a.TargetID != 0
+			}
 			parentFolder, err := sessionmsg.FolderName(ctx, d, parent)
 			if err != nil {
 				return nil, err //nolint:wrapcheck // FolderName names the session
 			}
 			brief := sessionmsg.SubSessionHeader(parent.ID, parent.Title, parentFolder) + "\n\n" + strings.TrimSpace(a.Brief)
-			out, err := deps.StartSession(ctx, startArgs(call.Binding.WorkbenchID, parent, folder, a), brief)
+			args := startArgs(call.Binding.WorkbenchID, parent, folder, a)
+			if inherited {
+				args = append(args, "--target-inherited")
+			}
+			out, err := deps.StartSession(ctx, args, brief)
 			return startAnswer(out, err)
 		},
 	}

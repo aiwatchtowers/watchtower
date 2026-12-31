@@ -83,8 +83,9 @@ const LostAfterPaste = "lost_after_paste"
 // ReturnLost is OutcomeNoSession's reason when the line was pasted and the
 // pause allowed its Return, but the PTY refused the Return's write: the
 // paste is in, so the line may have reached the agent. Kept apart from
-// LostAfterPaste so session-message delivery still treats it as a plain
-// no_session; a caller that must never type a line twice (Watchman's fix
+// LostAfterPaste because session-message delivery queues a sub-session's
+// finish line again after it; any other message is unconfirmed, as after
+// LostAfterPaste. A caller that must never type a line twice (Watchman's fix
 // request, askanswer.DeliverLineUnsure) reads it as unsure.
 const ReturnLost = "return_lost"
 

@@ -151,7 +151,7 @@ func OwnerTurnsContext(ctx context.Context, convs []Conversation) (turns []Owner
 			missing = append(missing, c.AgentSessionID)
 			continue
 		}
-		if res.Unknown["<zstd>"] > 0 || res.Unknown["<zstd-too-large>"] > 0 {
+		if res.Unknown[unreadZstd] > 0 || res.Unknown[tooLargeZstd] > 0 {
 			return nil, nil, fmt.Errorf("transcript %s: the compressed rollout could not be read", filepath.Base(c.Path))
 		}
 		if res.Partial {

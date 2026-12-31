@@ -44,7 +44,7 @@ func newGoalFx(t *testing.T) *goalFx {
 func (fx *goalFx) goalBinding() tools.Binding {
 	return tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: fx.conv, ContextType: db.WatchmanGoalContextType,
 		ContextID: strconv.FormatInt(fx.goal, 10), WorkbenchID: fx.wb, TurnID: "t1",
-		TurnGate: WatchmanTurnGate(ParseAccess(OriginMac, ""))}
+		TurnGate: WatchmanTurnGate(ParseAccess(OriginMac, "")), TurnRunning: func() error { return nil }}
 }
 
 // callGoal proposes tool from the goal chat; the seeded execute trust

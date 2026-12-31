@@ -1308,3 +1308,33 @@ func hasConfigPair(argv []string, kv string) bool {
 	}
 	return false
 }
+
+// stopWriter fails once it holds more than limit bytes.
+type stopWriter struct {
+	got   []byte
+	limit int
+}
+
+func (w *stopWriter) Write(p []byte) (int, error) {
+	if w.got = append(w.got, p...); len(w.got) > w.limit {
+		return 0, errors.New("enough")
+	}
+	return len(p), nil
+}
+
+// ExecTo hands the output on as it comes, with stderr and the exit code as
+// Exec has them, and a writer that has enough ends a process that would write
+// for ever.
+func TestExecTo(t *testing.T) {
+	w := &stopWriter{limit: 1 << 20}
+	stderr, err := ExecTo(context.Background(), t.TempDir(), NoLazyFetchEnv(), w,
+		"/bin/sh", "-c", `printf '%s,%s' "$GIT_NO_LAZY_FETCH" "${GIT_ALLOW_PROTOCOL-unset}"; echo ' oops ' >&2; exit 3`)
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 || string(stderr) != "oops" || string(w.got) != "1," {
+		t.Fatalf("stdout %q, stderr %q, err %v", w.got, stderr, err)
+	}
+	w = &stopWriter{limit: 1000}
+	if _, err := ExecTo(context.Background(), t.TempDir(), nil, w, "/usr/bin/yes"); err == nil {
+		t.Fatal("a writer that failed is an error")
+	}
+}

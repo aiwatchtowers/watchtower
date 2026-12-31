@@ -33,6 +33,9 @@ type fakeTuneRunner struct {
 	held    map[int64]bool    // the conversation's turn lock is held
 	// signalErr (nil = none) fails the Stop's signal.
 	signalErr error
+	// claim (nil = none) is a started child taking its message out of
+	// chat_taken_turns, as the transaction of its owner row does.
+	claim func(TuneTurn)
 }
 
 func newFakeTuneRunner() *fakeTuneRunner {
@@ -42,12 +45,23 @@ func newFakeTuneRunner() *fakeTuneRunner {
 func (f *fakeTuneRunner) Start(_ context.Context, t TuneTurn) (TuneStart, error) {
 	f.mu.Lock()
 	f.starts = append(f.starts, t)
-	start := f.start
+	start, claim := f.start, f.claim
 	f.mu.Unlock()
-	if start == nil {
-		return TuneStart{Started: true}, nil
+	st, err := TuneStart{Started: true}, error(nil)
+	if start != nil {
+		st, err = start(t)
 	}
-	return start(t)
+	if st.Started && t.Taken() && claim != nil {
+		claim(t)
+	}
+	return st, err
+}
+
+func (f *fakeTuneRunner) Runs(conv int64, turnID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.running[fmt.Sprintf("%d/%s", conv, turnID)]
+	return ok
 }
 
 func (f *fakeTuneRunner) Cancel(conv int64, turnID, device string) (found, otherDevice bool, err error) {
@@ -1068,7 +1082,7 @@ func TestTuneTurn_ModesRefused(t *testing.T) {
 	c.tune.start = func(TuneTurn) (TuneStart, error) {
 		return TuneStart{Errored: true, Reason: chat.ReasonBranchMoved}, nil
 	}
-	if out := run(map[string]any{"conversation_id": conv, "text": "hi"}); out.Reason != reasonConflict || out.Message != tuneFormStaleMessage {
+	if out := run(map[string]any{"conversation_id": tune, "text": "hi"}); out.Reason != reasonConflict || out.Message != tuneFormStaleMessage {
 		t.Errorf("a send's branch_moved: %+v", out)
 	}
 	// A regenerate of a reply with no owner message above it says so.
@@ -1142,6 +1156,7 @@ func TestTuneTurn_RegenerateResendWithItsOwnerGone(t *testing.T) {
 func TestTuneTurn_RoutingStoredBeforeSpawn(t *testing.T) {
 	c := newChatEnv(t, false)
 	conv := c.goalChat()
+	c.arm(7)
 	pick := func(id int64) [2]sql.NullString {
 		t.Helper()
 		var p [2]sql.NullString
@@ -1157,9 +1172,11 @@ func TestTuneTurn_RoutingStoredBeforeSpawn(t *testing.T) {
 	}
 	pinned := map[string]any{"mode": "pinned", "provider": "codex", "model": "gpt-x"}
 	out := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Hi", "client_key": "R1", "routing": pinned})
-	if out.Reason != reasonConversationBusy {
+	c.drain()
+	if out.Status != wire.StatusApplied || c.messageCount() != 0 {
 		t.Fatalf("%+v", out)
 	}
+	c.wantTaken(conv, "hub-R1")
 	want := [2]sql.NullString{{String: "codex", Valid: true}, {String: "gpt-x", Valid: true}}
 	if atSpawn != want {
 		t.Fatalf("the runner saw %v, want %v", atSpawn, want)
@@ -1173,6 +1190,8 @@ func TestTuneTurn_RoutingStoredBeforeSpawn(t *testing.T) {
 		return TuneStart{Started: true, OwnerMessageID: c.commitTurn(tt.ConversationID, tt.TurnID, tt.Text)}, nil
 	}
 	out = c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Hi", "client_key": "R2", "routing": map[string]any{"mode": "auto"}})
+	c.drain() // R1's waiting message
+	c.drain()
 	if out.Status != wire.StatusApplied || atSpawn != ([2]sql.NullString{}) {
 		t.Fatalf("auto: %+v, the runner saw %v", out, atSpawn)
 	}

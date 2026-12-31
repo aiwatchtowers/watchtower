@@ -34,12 +34,13 @@ type proposalData struct {
 // together; notShown counts the rest. For a turn that leaves out local turns
 // (chat.LeavesOutLocalTurns) they say no result or error, and no arguments the
 // local model wrote: each may quote raw text of a source kept on this Mac.
-func latestProposals(ctx context.Context, tx *sql.Tx, conv int64) (out []proposalData, notShown int, err error) {
-	//nolint:gosec // G202: NotLocalChatReply is a fixed clause; the values are bound
+// and is a constant "AND …" clause more ("" = none).
+func latestProposals(ctx context.Context, tx *sql.Tx, conv int64, and string) (out []proposalData, notShown int, err error) {
+	//nolint:gosec // G202: NotLocalChatReply and `and` are fixed clauses; the values are bound
 	rows, err := tx.QueryContext(ctx, `SELECT id, tool, status, args_json, result_json, error, created_at, decided_at, COUNT(*) OVER (),
 			EXISTS (SELECT 1 FROM chat_messages m WHERE m.conversation_id = a.conversation_id AND m.turn_id = a.turn_id
 				AND m.role = 'assistant' AND `+db.NotLocalChatReply+`)
-		FROM agent_actions a WHERE conversation_id = ? AND surface = ?
+		FROM agent_actions a WHERE conversation_id = ? AND surface = ? `+and+`
 		ORDER BY status IN ('pending', 'approved', 'executing') DESC, id DESC LIMIT ?`, conv, ChatSurface, maxChatProposals)
 	if err != nil {
 		return nil, 0, err
