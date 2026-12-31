@@ -9,7 +9,8 @@ import WatchtowerSync
 /// type) or a new session on the target. Not running: a new session. Needs
 /// approval with no request on the phone: where to answer it. No card while
 /// the agent works or waits on an ask, on an idle session (the composer is
-/// its continue), or when the permission card shows.
+/// its continue), or when the permission card shows. A start still in flight
+/// says Starting with no action, and a failed one says why (#4097).
 ///
 /// The phone has no restart or resume: the Mac takes a line, Stop, Finish,
 /// Interrupt and a new session (`session_start`), nothing else.
@@ -53,8 +54,14 @@ struct WorkchatStateCard: Equatable {
     /// At most two; the first is the primary one when it is not Report.
     let actions: [Action]
 
+    /// When the card of a start in flight changes with no new record (the hub may be gone); nil for any other session.
+    static func flipsAt(_ session: TerminalSessionState) -> Date? {
+        guard !session.live, session.stateKind == .notStarted, session.starting else { return nil }
+        return session.createdAt.addingTimeInterval(StartStage.recordWait)
+    }
+
     /// nil when the session needs no card.
-    init?(session: TerminalSessionState, input: SessionInputModel, permission: PermissionCardModel?, macOnline: Bool) {
+    init?(session: TerminalSessionState, input: SessionInputModel, permission: PermissionCardModel?, macOnline: Bool, now: Date) {
         let newSession = Action.newSession(targetID: session.targetID)
         let aNewSession = "a new session \(Self.onTarget(session.targetID))"
         switch session.stateKind {
@@ -75,12 +82,21 @@ struct WorkchatStateCard: Equatable {
                 details = ["It still runs on your tower: continue it there, or start \(aNewSession)here."]
                 actions = [newSession]
             }
+        // No New session: the start may still be alive, and a second one without a target makes a second session.
+        case .notStarted where !session.live && session.starting:
+            title = "Starting"
+            summary = nil
+            details = session.startingIsFresh(now: now, within: StartStage.recordWait)
+                ? ["Your tower is setting the session up."]
+                : ["Your tower has not confirmed the start — check it on the tower."]
+            actions = []
         case .failed, .stopped, .notStarted:
             // `stopped` is "Idle" on a live session: the composer continues it.
             guard !session.live else { return nil }
             title = "Not running"
             summary = nil
-            details = ["Its run ended on your tower. Start \(aNewSession)to pick the work up."]
+            let why = session.stateKind == .failed && !session.agentError.isEmpty ? [session.agentError] : []
+            details = why + ["Its run ended on your tower. Start \(aNewSession)to pick the work up."]
             actions = [newSession]
         case .needsApproval where permission == nil:
             title = "Needs approval"

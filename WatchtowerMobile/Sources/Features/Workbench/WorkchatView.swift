@@ -76,7 +76,11 @@ struct WorkchatView: View {
         let model = session.map { workchat($0, now: .now) }
         Group {
             if let session, let model {
-                content(session, model)
+                // Redraws once when a start in flight passes its limit, with no new record. `.now`, not the context's
+                // date: before that moment the explicit schedule already reports it.
+                TimelineView(.explicit([WorkchatStateCard.flipsAt(session)].compactMap { $0 })) { _ in
+                    content(session, workchat(session, now: .now))
+                }
             } else if let row = SessionActionsModel.closeRows(sessionID: sessionID, snapshot: replica.snapshot, now: .now).last {
                 // The tower hid the record mid-close (`outcome_unknown`): its sentence, not "not found".
                 CloseWithoutSessionView(row: row, onDismiss: dismissStop)
