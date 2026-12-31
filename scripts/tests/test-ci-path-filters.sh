@@ -24,11 +24,16 @@
 #      Go toolchain that can load the module is on PATH).
 #   4. a Stream Deck test's '../…' literal that leaves streamdeck/ must match
 #      the `deck` glob, and a guide page's link that leaves docs/guide (its
-#      tests check the file exists) the `guide` glob.
+#      tests check the file exists) the `guide` glob. The deck scan reads one
+#      literal that starts with ../ and names the file; any other way out of
+#      streamdeck/ fails here. Guide Check runs this script too: a guide-only
+#      change skips the jobs above.
 # Not seen: a path put together at run time (a variable, a list a test reads
 # from a file). Other directory literals in Swift tests are labels or fake
 # folders; a bare top-level Swift directory on the Go side is a skip list, not
-# a read.
+# a read. On the Swift side also: a literal with a space in it, and the calls of
+# a helper that prepends a folder (only the folder in the helper is checked, not
+# the name each call passes).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -289,11 +294,26 @@ for job in deck guide; do
         printf '  %s\n' $missing
     fi
 done
-# The scan reads '../a/b' literals: a path joined from '..' would escape it.
-if hits="$(git grep -nE "['\"\`]\.\.['\"\`]|process\.cwd" -- 'streamdeck/test/*.js')"; then
-    note_fail "a Stream Deck test builds a path the scan cannot read — write it as one '../…' literal:"
+# The scan reads '../a/b' literals. A path joined from a bare '..' chain, or
+# one from the repo root (where make deck-test runs node), would escape it.
+deck_unreadable() { # deck_unreadable <file>...
+    grep -nE "['\"\`]\.\.(/\.\.)*/?['\"\`]|process\.cwd|['\"\`](internal|Watchtower[A-Za-z]*|docs|scripts|cmd)/" "$@" /dev/null
+}
+if hits="$(deck_unreadable streamdeck/test/*.js)"; then
+    note_fail "a Stream Deck test builds a path the scan cannot read — write it as one '../…' literal that names the file:"
     printf '  %s\n' "$hits"
 fi
+while IFS= read -r line; do
+    printf '%s\n' "$line" > "$WORK_DIR/deck-sample.js"
+    if deck_unreadable "$WORK_DIR/deck-sample.js" > /dev/null; then echo "ok: a deck test's $line is refused"; else note_fail "a deck test's $line went unnoticed"; fi
+done <<'SAMPLES'
+fs.readFileSync('internal/x/y.json')
+fs.readFileSync("WatchtowerKit/Tests/x.json")
+path.join(__dirname, '../..', 'other.sql')
+path.join(__dirname, '..', 'other.sql')
+SAMPLES
+echo "new URL('../../internal/db/schema.sql', import.meta.url)" > "$WORK_DIR/deck-sample.js"
+if deck_unreadable "$WORK_DIR/deck-sample.js" > /dev/null; then note_fail "a readable '../…' literal in a deck test is refused"; fi
 
 # The checks above can fail: drop one glob each and they must notice.
 mutant() { # mutant <glob-to-drop> <filter> <reads-file> <label>
@@ -325,11 +345,19 @@ inner_mutant 'internal/tower/api/testdata/MacLoadState.json' deck
 inner_mutant 'internal/db/schema.sql' deck
 inner_mutant 'WatchtowerKit/Tests/Fixtures/permissions/allow_block_cases.json' deck
 inner_mutant 'docs/features/**' guide
-# The guide's last one, followed by the brace.
-sed 's#,docs/mcp-server\.md}#}#' "$CI" > "$WORK_DIR/mutant.yml"
-filter_regexes "$WORK_DIR/mutant.yml" guide > "$WORK_DIR/mutant.re"
-[ "$(uncovered "$WORK_DIR/mutant.re" < "$WORK_DIR/guide.reads")" = docs/mcp-server.md ] \
-    && echo "ok: dropping 'docs/mcp-server.md' from guide is caught" || note_fail "dropping 'docs/mcp-server.md' from guide went unnoticed"
+inner_mutant 'docs/mcp-server.md' guide
+
+# The guide links above are checked on a guide-only change only when Guide
+# Check runs this script, and on a change of the script itself.
+guide_guard() { # guide_guard <ci.yml>
+    awk '/^  [a-z-]+:$/ { on = ($0 == "  guide-check:") } on' "$1" \
+        | grep -qxF '        run: bash scripts/tests/test-ci-path-filters.sh'
+}
+if guide_guard "$CI"; then echo "ok: Guide Check runs this script"; else note_fail "Guide Check no longer runs scripts/tests/test-ci-path-filters.sh"; fi
+grep -vxF '        run: bash scripts/tests/test-ci-path-filters.sh' "$CI" > "$WORK_DIR/mutant.yml"
+if guide_guard "$WORK_DIR/mutant.yml"; then note_fail "dropping the Path filter guard step from Guide Check went unnoticed"; else echo "ok: dropping Guide Check's step is caught"; fi
+[ -z "$(echo scripts/tests/test-ci-path-filters.sh | uncovered "$WORK_DIR/guide.re")" ] \
+    || note_fail "the guide filter misses scripts/tests/test-ci-path-filters.sh, which Guide Check runs"
 
 # The database-encryption goldens the Swift decode tests read (Stage 2's
 # recovery answers; Stage 3's db encrypt, plaintext-copies and start-fresh
