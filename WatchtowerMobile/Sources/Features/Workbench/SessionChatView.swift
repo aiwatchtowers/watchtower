@@ -15,6 +15,7 @@ struct SessionChatView: View {
     private let requester: SessionChatRequester
     private let recordConfirm: (ActionKind, Int) -> Void
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.columnTab) private var columnTab
     @Environment(\.localPushScope) private var pushScope
     @State private var viewModel: SessionChatViewModel
@@ -75,6 +76,9 @@ struct SessionChatView: View {
             Self(replica: replica, route: route, store: store, requester: requester, recordConfirm: recordConfirm)
                 .detailRoot(isFirst: false)
                 .environment(\.localPushScope, subagentPush.slot)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { viewModel.enteredBackground() }
         }
         .onAppear { viewModel.appeared() }
         .onDisappear { viewModel.disappeared() }

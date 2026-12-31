@@ -1,3 +1,4 @@
+import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -65,6 +66,117 @@ final class WorkchatWiringTests: XCTestCase {
         chat.appeared()
         try await poll({ sent == ["10/-"] }, "opening the session asked the tower for its chat")
         chat.disappeared()
+    }
+
+    // MARK: - The confirm samples (#4099)
+
+    /// The scene's phase, moved by a test.
+    @Observable
+    final class Scene {
+        var phase = ScenePhase.active
+    }
+
+    private struct InScene<Screen: View>: View {
+        let scene: Scene
+        let screen: Screen
+
+        var body: some View { screen.environment(\.scenePhase, scene.phase) }
+    }
+
+    /// The tower writes a session's chat of these owner lines, dated ahead of what a test sent.
+    private func writeChat(_ demo: DemoReplica, session: Int64, _ lines: [String]) async throws {
+        let at = Date().addingTimeInterval(60)
+        let entries: [[String: Any]] = lines.map { ["id": $0, "kind": "owner", "at": DemoSeed.JSON.stamp(at), "text": $0] }
+        let json: [String: Any] = ["session_id": session, "live": true, "entries_more": 0, "entries": entries]
+        try await demo.hub.save([DemoSeed.record(kind: .sessionChat, id: session, json: json, modifiedAt: at)])
+        try await demo.sync()
+    }
+
+    /// Session 17 has no chat in the demo: its open and the line sent before the stay in the background still wait when
+    /// the app comes back. The line sent after it is timed, so the feed did reach the screen.
+    func testBackgroundDropsWhatTheWorkchatWaitsFor() async throws {
+        let demo = try await DemoReplica.make(self, now: Date())
+        let root = try await WorkbenchHostedDemo.root(self)
+        let env = root.env
+        func send(_ text: String) async throws {
+            _ = try await env.sessionInputs.send(sessionID: 17, text: text)
+            try await pollBounded({
+                env.workbenchReplica.snapshot.pending.contains { $0.action.params["text"] == .string(text) }
+            }, "the line never came to the outbox")
+        }
+        var samples: [ActionKind] = []
+        let scene = Scene()
+        let ticks: () -> AsyncStream<Void> = { AsyncStream { _ in } }
+        let requester = SessionChatRequester(ticks: ticks, send: { _ in }) // swiftlint:disable:this trailing_closure
+        let screen = WorkchatView(replica: env.workbenchReplica, sessionID: 17, store: demo.store, requester: requester) { kind, _ in
+            samples.append(kind)
+        }
+        let host = HostedStack(InScene(scene: scene, screen: screen), env: env, linking: root.linking)
+        defer { host.close() }
+        _ = host.pump { false }
+        try await send("Before.")
+        _ = host.pump { false }
+        scene.phase = .background
+        _ = host.pump { false }
+        scene.phase = .active
+        _ = host.pump { false }
+        try await send("After.")
+        _ = host.pump { false }
+
+        try await writeChat(demo, session: 17, ["Before.", "After."])
+        try await pollBounded({ samples.contains(.sessionInput) }, "the line sent after the return was not timed")
+        XCTAssertEqual(samples, [.sessionInput], "neither the open nor the line sent before")
+    }
+
+    /// The subagent's chat drops its open the same way; its first frame says the record did reach the screen.
+    func testBackgroundDropsTheSubagentChatsOpen() async throws {
+        let demo = try await DemoReplica.make(self, now: Date())
+        let root = try await WorkbenchHostedDemo.root(self)
+        var samples: [ActionKind] = []
+        let scene = Scene()
+        let timings = SessionChatOpenTimings()
+        let ticks: () -> AsyncStream<Void> = { AsyncStream { _ in } }
+        let requester = SessionChatRequester(ticks: ticks, timings: timings, send: { _ in }) // swiftlint:disable:this trailing_closure
+        let screen = SessionChatView(
+            replica: root.env.workbenchReplica, route: SessionChatRoute(sessionID: 17, agentID: nil),
+            store: demo.store, requester: requester
+        ) { kind, _ in samples.append(kind) }
+        let host = HostedStack(InScene(scene: scene, screen: screen), env: root.env, linking: root.linking)
+        defer { host.close() }
+        _ = host.pump { false }
+        scene.phase = .background
+        _ = host.pump { false }
+        scene.phase = .active
+        _ = host.pump { false }
+
+        try await writeChat(demo, session: 17, ["Look around."])
+        try await host.settle { timings.last?.firstFrameMs != nil }
+        XCTAssertEqual(samples, [])
+    }
+
+    /// "Session not found" confirms no open, also when the session comes later and its chat is drawn.
+    func testAMissingSessionsOpenIsNotTimed() async throws {
+        let demo = try await DemoReplica.make(self, now: Date())
+        try await writeChat(demo, session: 99, ["Hello."])
+        let (root, publish) = try await WorkbenchHostedDemo.publishing(self)
+        let env = root.env
+        XCTAssertNil(env.workbenchReplica.snapshot.session(99), "the replica was read and has no such session")
+        var samples: [ActionKind] = []
+        let timings = SessionChatOpenTimings()
+        let ticks: () -> AsyncStream<Void> = { AsyncStream { _ in } }
+        let requester = SessionChatRequester(ticks: ticks, timings: timings, send: { _ in }) // swiftlint:disable:this trailing_closure
+        let screen = WorkchatView(replica: env.workbenchReplica, sessionID: 99, store: demo.store, requester: requester) { kind, _ in
+            samples.append(kind)
+        }
+        let host = HostedStack(screen, env: env, linking: root.linking)
+        defer { host.close() }
+        _ = host.pump { false }
+
+        let json = DemoSeed.JSON.session(99, workbench: DemoSeed.acmeID)
+        try await publish([DemoSeed.record(kind: .terminalSession, id: 99, json: json, modifiedAt: Date())])
+        try await pollBounded({ env.workbenchReplica.snapshot.session(99) != nil }, "the session never came")
+        try await host.settle { timings.last?.firstFrameMs != nil }
+        XCTAssertEqual(samples, [])
     }
 
     func testWorkchatFeedHasNoAgentRows() throws {

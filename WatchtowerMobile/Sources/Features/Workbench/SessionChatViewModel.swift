@@ -980,17 +980,17 @@ final class SessionChatViewModel {
                 tracked[row.id] = nil
                 continue
             }
-            let tappedAt: TimeInterval?
-            // A row can be back after the replica lost the session for a moment, its bubble already a sent one.
-            if let known = tracked[row.id] ?? sentLines.first(where: { $0.id == row.id }) {
-                tappedAt = known.tappedAt // its first time, also when that was taken (nil)
-            } else {
-                tappedAt = sentHere ? confirmClock() : nil
-            }
-            tracked[row.id] = SentLine(
-                id: row.id, text: row.text, sentAt: row.sentAt, tappedAt: tappedAt,
+            var line = SentLine(
+                id: row.id, text: row.text, sentAt: row.sentAt, tappedAt: nil,
                 uploadIDs: row.uploadIDs, imagesOnly: row.imagesOnly
             )
+            // A row can be back after the replica lost the session for a moment, its bubble already a sent one.
+            if let known = tracked[row.id] ?? sentLines.first(where: { $0.id == row.id }) {
+                line.tappedAt = known.tappedAt // its first time, also when that was taken (nil)
+            } else if sentHere, !(chat.map(line.isShown) ?? false) {
+                line.tappedAt = confirmClock() // not for a line the feed had before its row: it was never on its way here
+            }
+            tracked[row.id] = line
         }
         for (id, line) in tracked where !current.contains(id) {
             tracked[id] = nil

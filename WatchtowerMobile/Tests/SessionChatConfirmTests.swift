@@ -208,6 +208,21 @@ final class SessionChatConfirmTests: XCTestCase {
         model.disappeared()
     }
 
+    /// The outbox can reach the screen after the feed that already has the line: it was never seen on its way.
+    func testRowAlreadyShownGetsNoSample() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let model = openScreen(demo)
+        clock.advance(10)
+        try await feed(demo, ["Run the linter."])
+        try await waitForFeed(model, ["Run the linter."])
+        model.noteOutgoing([line("a", "Run the linter.")])
+        clock.advance(3)
+        try await feed(demo, ["Run the linter.", "Again."])
+        try await waitForFeed(model, ["Run the linter.", "Again."])
+        XCTAssertEqual(recorder.inputs, [])
+        model.disappeared()
+    }
+
     /// The replica loses the session for a moment: the row leaves the outbox and comes back, still one send.
     func testRecordGoneAndBackGivesOneSample() async throws {
         let demo = try await DemoReplica.make(self, now: now)
@@ -353,7 +368,9 @@ final class SessionChatConfirmTests: XCTestCase {
 
         try await send("After.")
         _ = host.pump { false }
-        let later = now.addingTimeInterval(60) // after both sends
+        // After both sends. Not from `now`: XCTest makes every test case before the first one runs, so in a long run
+        // `now` can be minutes older than the sends, and a line dated before its send is not that send's.
+        let later = Date().addingTimeInterval(60)
         let entries: [[String: Any]] = ["Before.", "After."].map {
             ["id": $0, "kind": "owner", "at": DemoSeed.JSON.stamp(later), "text": $0]
         }
