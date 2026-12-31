@@ -21,8 +21,8 @@ Most tabs are empty for the first few minutes, and each one says what will land 
 
 ## Day 1: read Home
 
-- **Try:** open **Home** and look at **Getting ready**.
-- **See:** how many features are ready, a line per feature still preparing, with a status such as "Preparing now" or "Within ~15 min", and the finished ones on a **Ready** line. Below it, the feed shows what is waiting on you.
+- **Try:** open **Home** and look at **Getting ready**, then at **Not set up**.
+- **See:** how many features are ready, a line per feature still preparing, with a status such as "Preparing now" or "Within ~15 min", and the finished ones on a **Ready** line. Below it, **Waiting for you** shows what is waiting on you, and **Not set up** offers what you haven't started: **Try** starts it, **Remove** puts it away.
 - **Needs:** nothing.
 
 Details: [Home](../features/home.md). A tab that stays empty is explained on [A tab is empty](../troubleshooting/tab-is-empty.md).
@@ -31,7 +31,7 @@ Details: [Home](../features/home.md). A tab that stays empty is explained on [A 
 
 By now the sync has had time to write something for you.
 
-- **Try:** open **Inbox**. The first briefing on a new install skips the 08:00 hour, so it may already be there from Day 1.
+- **Try:** open **Inbox**. The first time it asks "What matters to you at work?": answer, or press **Just show what waits for me**. The first briefing on a new install skips the 08:00 hour, so it may already be there from Day 1.
 - **See:** the **Morning brief** row under **Today**, and its card: at most three things that are yours, each with one button. **What else happened** opens today's plan and the full read with **Needs you**, **Your day** and **What happened**.
 - **Needs:** **Morning brief** on (Automations → **Built in**), and Slack, Google, Jira, Linear or an email account connected so Watchtower knows who you are.
 

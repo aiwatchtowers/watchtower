@@ -352,7 +352,7 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   instead of the readiness line and button above; `extra` stays under it.
   "Getting ready", used but empty, and "not known yet" keep the empty state.
   `ModuleStateStore` (`AppState.modules`) is the one place that knows, and the
-  only writer of `module_state` after migration 00278.
+  only writer of `module_state` after migration 00278 ([quiet-start.md](quiet-start.md)).
 - **No workbench yet** (same spec, §2.5). The Workbench tab does not use
   `TabEmptyState`: it draws `FirstWorkbenchView` whenever the list was read and
   is empty, also after the last workbench was deleted; see `workbench.md`.
@@ -458,13 +458,13 @@ per account whose data is scheduled for deletion or being deleted
 ### Destination and landing
 
 - `SidebarDestination.home` (`WatchtowerDesktop/Sources/App/SidebarDestination.swift:5`)
-  is the first root item (`rootItems`, `:93`), has no feature or source gate
+  is the first root item (`rootItems`), has no feature or source gate
   and so shows on every install, and is exempt from the shared empty state
   (`EmptyStateCopyTable.exempt`, `EmptyStateCopy.swift:75`).
 - **Launch default** — `AppState.selectedDestination` starts at `.home`
   (`AppState.swift:19`).
-- **Fallback** — `SidebarDestination.fallbackDestination` (`:162`) returns
-  Home for any tab that is no longer visible (it was Inbox, else Workbench).
+- **Fallback** — `SidebarDestination.fallbackDestination` returns
+  Home for any tab that is no longer visible, a removed module's included (it was Inbox, else Workbench).
   A Home link to a tab hidden right now is left to that fallback, so a stale
   link lands back on Home.
 - **Onboarding** — a first run lands on Home for every goal set
@@ -592,7 +592,7 @@ Spec `docs/superpowers/specs/2026-11-28-inbox-redesign-design.md` §5 (D4, D5, D
 
 Spec `docs/superpowers/specs/2026-12-06-home-switches-design.md` (D1–D18; owner asks #1072, #1073, #1074, #1077, #1079, #1097, #1104, #1106), mockups `docs/design/mockups/home-switches/`. **This amends Home H2's layout (ask #1073): its rows and equal tiles are replaced by two aligned columns.** `HomeRowsLayout` and `HomeTile.minHeight` are deleted; the H2 notes above on the rows and the Daily brief tile are history.
 
-- **Grid** (`HomeGridLayout`, `Views/Home/HomeGridLayout.swift`): columns 3 fr : 2 fr with `Spacing.page` between. Rows 1–2: the left column stacks **Waiting for you** then **Workbench**, the right holds **Day**, which takes exactly the left column's height (its content never sets it: a long timeline or an expanded Week day scrolls inside Day, C9). Day has a floor (header, switch, six 44 pt hour rows, the lines under); only a left column shorter than it is stretched, and then Waiting fills it with rows (D15). Row 3: **Learn Watchtower** left, **Watchman** over **Numbers** right, as tall as the taller side (Numbers takes the difference, Watchman never stretches); with Learn hidden, Numbers left and Watchman right (D14). No block has `maxHeight: .infinity`. Below `HomeContent.twoColumnWidth` (900 pt) one column: Waiting, Day, Workbench, Learn, Watchman, Numbers, links. Banners, the background AI card and Getting ready stay above the grid.
+- **Grid** (`HomeGridLayout`, `Views/Home/HomeGridLayout.swift`): columns 3 fr : 2 fr with `Spacing.page` between. Rows 1–2: the left column stacks **Waiting for you** then **Workbench**, the right holds **Day**, which takes exactly the left column's height (its content never sets it: a long timeline or an expanded Week day scrolls inside Day, C9). Day has a floor (header, switch, six 44 pt hour rows, the lines under); only a left column shorter than it is stretched, and then Waiting fills it with rows (D15). Row 3: **Learn Watchtower** left, **Watchman** over **Numbers** right, as tall as the taller side (Numbers takes the difference, Watchman never stretches); with Learn hidden, Numbers left and Watchman right (D14). No block has `maxHeight: .infinity`. Below `HomeContent.twoColumnWidth` (900 pt) one column: Waiting, Day, Workbench, Learn, Watchman, Numbers, links. (Since the quiet start **Not set up** stands between these rows, and Watchman's block may be absent: next section.) Banners, the background AI card and Getting ready stay above the grid.
 - **Header** (D10): "Home" and `HomeContent.dateLine`; no greeting, nothing depends on the time. The help line under Home is gone (C13); ⌘/ and Help › User Guide stay in the Help menu.
 - **Switches** (D8, D9): one `KitSegmentedPicker` per block, state in the app-wide `HomeSwitches` on `HomeCenter`, persisted per install by `HomeSwitchStore` (`UserDefaults.standard`): `home.waiting.view` `new`|`older`, `home.day.view` `today`|`tomorrow`|`week`, `home.numbers.view` `today`|`week`; defaults new, today, today. Only the owner's press writes a key; a missing or unknown value reads as the default (logged once per launch, key name only). No weekday or time rule exists.
 - **Waiting for you**: New / Older from Go's `older` flags and `waiting_older` sums, Dismiss all older than 30 days, Slack drafts named by `Approval.recipient`; [inbox-core.md](inbox-core.md) "The list on the clients". No Home row is `.kitPrimary` (C7): Watchman's **Turn On** is Home's only prominent button.
@@ -603,6 +603,17 @@ Spec `docs/superpowers/specs/2026-12-06-home-switches-design.md` (D1–D18; owne
 - **Numbers** (`NumbersZoneView`): Today or Week (Monday 00:00 local to now; `HomeNumbersQueries.read` takes the range, AI spend runs `usage llm --since week`, `LLMUsagePeriod.week` kept off the Usage tab's picker by `tabPeriods`). The plan cell is gone; meetings recorded shows only above 0; a zero shows 0; a failed field "—".
 - **Mac badge** (D7, D18): New only, from the tower; [inbox-core.md](inbox-core.md) "Badge".
 - Tests: `HomeViewTests`, `HomeSwitchStoreTests`, `HomeDayBuilderTests`, `HomeWaitingInboxTests`, `HomeCenterSurvivesNavigationTests`; design shots `home-*` (`DesignShotFixtures+Home.swift`) mirror the mockup PNGs.
+
+### The Not set up card (quiet start, 2026-12-30)
+
+Spec `docs/superpowers/specs/2026-12-30-module-surfaces-design.md`; the modules themselves are in [quiet-start.md](quiet-start.md). `HomeModulesCard` takes the whole width between rows 2 and 3 of `HomeGridLayout` (slot `.modules`), in one column too: after Workbench, before Learn. It is there only while `AppState.homeModuleRows` is not nil.
+
+- **Which rows** (`HomeModuleRows.make`, pure): `ModuleStateStore.notSetUp` in the table's order, without the modules a Getting ready card or Connect row is about, without those whose next step is a source Getting ready asks for or the background AI card's Allow, and without Watchman while its own block is on the page. Nothing is asked for twice.
+- **Connect your sources** comes first while no source is connected, Getting ready asks for none, a module left on the list reads one and the policy allows one. Slack Live alone does not count as connected. It has no Remove.
+- **Two places** (`HomeModuleRows.places`), then "N more", which unfolds in place; **Show less** or leaving Home folds it (view state, never saved). Without a workbench Watchman takes no place and is only counted.
+- **Watchman's block** (`HomeModuleRows.showsWatchman`) is drawn when Watchman was used, or has something to show; otherwise its row stands in this card. Without the block Numbers fills the place.
+- **The links line** keeps the feature and source rules, without a removed module: a tab that only explains itself gets no link.
+- The folded card takes at most 15% of Home's visible height at the default window size (`testHomeSuggestionsTakeAtMost15Percent`), so a row's failure takes its note's place on one line and is whole in the tooltip.
 
 ### Today cards (retired 2026-10-19, #717)
 

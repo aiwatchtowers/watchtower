@@ -139,14 +139,17 @@ may ask for checked, like Settings' Add Google sheet, and either can be
 unchecked there. Since #1887 D11 the public build's shared Google app asks
 for Calendar only: Gmail starts off and disabled with a note (Gmail then
 connects in Connections → Google); a flavored build keeps both checked.
-A calendar granted this way fills the Meetings tab, which is always shown
-(no feature or source rule, #274), and turns `calendar.enabled` on
+A calendar granted this way fills the Meetings tab, which is shown
+unless the owner removed the module (no feature or source rule, #274), and turns `calendar.enabled` on
 (`recordGoogleConnection`), with or without the Meetings goal; the goal
 still decides only the `briefing` feature.
 
-**Sidebar visibility.** A tab shows when its feature rule AND its source
+**Sidebar visibility.** A module's tab follows its state first (quiet start,
+[quiet-start.md](quiet-start.md)): never used, it is shown also while its feature
+is off or its source is missing, and explains itself; removed, it is hidden. For
+every other tab, and for a module in use, a tab shows when its feature rule AND its source
 rule hold (`SidebarDestination.isVisible`, `ConnectedSources`): Meetings
-has neither (always shown, #274); Statistics needs Slack or mail; Catch-Up needs any source
+has neither (#274); Statistics needs Slack or mail; Catch-Up needs any source
 (Slack, mail, Jira, Linear or a calendar). Inbox has neither rule since C1 (it
 also holds the briefings, plans, tracks and ideas, whose tabs had none); Catch-Up needs
 `secretary-inbox`, `slack-digests` or `stream-digests` on (owner decision
