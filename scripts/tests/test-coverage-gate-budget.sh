@@ -56,7 +56,8 @@ says "default mode" "(warning only)"
 # A setting it cannot use: nothing is judged, and only the enforced check fails.
 for v in COVER_BUDGET=x COVER_BUDGET=0 COVER_BUDGET_SPREAD=x COVER_BUDGET_SPREAD=0.5 COVER_BUDGET_ENFORCE=true; do
     out="$(env GITHUB_ACTIONS=true "$v" bash "$GATE" --budget "$TMP/t" 2>&1)" || note_fail "$v must not fail the warning mode"
-    says "$v" "::warning title=Go test time budget::budget check skipped: COVER_BUDGET must be"
+    says "$v" "::warning title=Go test time budget::budget check skipped: ${v%%=*} must be"
+    [[ "$(grep -c '^coverage-gate: ' <<<"$out")" == 1 && "$(grep -o "got '" <<<"$out" | wc -l)" -eq 2 ]] || note_fail "$v: want only that setting named, got: $out"
     says "$v" "NOTHING was judged"
     silent "$v" " over"
     rc=0
@@ -75,7 +76,7 @@ echo "$A 200.1" > "$TMP/t"
 check "listed, over its number" 0 1
 says "listed, over its number" "$A took 200.1 s, over the 200 s allowed by list.txt"
 # Removable only if x1.8 (COVER_BUDGET_SPREAD) still fits: 50 s, not 50.1.
-for secs in 90 74 50.1; do
+for secs in 90 74 50.1 50.04; do
     echo "$A $secs" > "$TMP/t"
     check "listed, within its allowance at $secs" 0 0
     silent "listed, within its allowance at $secs" "$A"
@@ -97,7 +98,9 @@ says "slices" "$CMD slice 1/3 took 201.0 s, over the 200 s"
 says "slices" "1 of 5 packages and slices over, 0 to remove"
 printf '%s\n' "$CMD 1100" "$DB 1/2 50" "$DB 2/2 -" > "$TMP/t"
 check "a sliced package without all its slices" 0 0
-says "a sliced package without all its slices" "NOT judged, no seconds in this run (a cached result?) for 2: $CMD, $DB slice 2/2"
+says "a sliced package without all its slices" "NOT judged, no seconds in this run (a cached result?) for 1: $DB slice 2/2"
+says "a sliced package without all its slices" "NOT judged, budgeted per slice and given as a whole package: $CMD"
+says "a sliced package without all its slices" "2 not judged"
 silent "a sliced package without all its slices" "remove it"
 printf '%s\n' "$CMD 1/3 50" "$DB 2/2 201" > "$TMP/t"
 check "slices the file lacks" 0 1
@@ -120,6 +123,13 @@ says "no seconds" "2 not judged"
 check "no timings" 0 0
 says "no timings" "NOTHING was judged: 1 without seconds, 0 lines unreadable"
 silent "no timings" " over"
+# Nothing judged: one warning, in both modes, and still no failure here.
+printf 'ok  \t%s\t(cached)\n%s 1100\n' "$K" "$CMD" > "$TMP/t"
+GITHUB_ACTIONS=true check "all cached" 0 0
+for out in "$out" "$warned"; do
+    says "all cached" "::warning title=Go test time budget::nothing was judged: 2 without seconds, 1 whole instead of per slice, 0 lines unreadable"
+    [[ "$(grep -c '^::' <<<"$out")" == 1 ]] || note_fail "all cached: want one annotation, got: $out"
+done
 printf '%s\n' "$K soon" "$K 0/3 5" "$K 4/3 5" > "$TMP/t"
 check "every line unreadable" 0 1
 says "every line unreadable" "NOTHING was judged: 1 without seconds, 3 lines unreadable"
@@ -128,6 +138,9 @@ printf '%s\n' "$K 5" "$Q fast" $'\x01\xff <html>' "$K 1 2 3" > "$TMP/t"
 check "garbled timings" 0 1
 says "garbled timings" "the timings have line 2 that is not"
 says "garbled timings" "3 lines unreadable"
+printf '%s\n' "$K 75 raw=unavailable" "$K 75 raw=" "$Q 5 raw=10" > "$TMP/t"
+check "a garbled raw figure" 0 1
+says "a garbled raw figure" "0 of 1 packages and slices over, 0 to remove from list.txt, 1 not judged, 2 lines unreadable"
 
 # go test's own lines, a trailing s, CRLF.
 : > "$TMP/list.txt"
@@ -147,12 +160,44 @@ printf '%s 95\r\n\r\nok  \t%s\t5s\r\n' "$A" "$K" > "$TMP/t"
 check "CRLF timings" 0 1
 says "CRLF timings" "1 of 2 packages and slices over, 0 to remove from list.txt, 0 not judged, 0 lines unreadable"
 
+# The whole output of go test ./...: a failed package counts by its seconds, what
+# is about no package's time is passed over.
+: > "$TMP/list.txt"
+{
+    printf '?   \t%s\t[no test files]\n' watchtower/internal/x
+    printf '\t%s\t\tcoverage: 0.0%% of statements\n' watchtower/internal/y
+    printf '%s\n' "=== RUN   TestX" "--- FAIL: TestX (0.00s)" "    x_test.go:12: got 1, want 2" FAIL "coverage: 80.0% of statements" "exit status 1"
+    printf 'FAIL\t%s\t120.5s\n' "$A"
+    printf 'FAIL\t%s [build failed]\n' "$K"
+    printf 'PASS\nok  \t%s\t5s\n' "$Q"
+} > "$TMP/t"
+check "go test ./..." 0 1
+says "go test ./..." "$A took 120.5 s, over the 90 s budget"
+says "go test ./..." "for 1: $K"
+says "go test ./..." "1 of 2 packages and slices over, 0 to remove from list.txt, 1 not judged, 0 lines unreadable"
+printf '    %s soon\n' "$K" > "$TMP/t"
+check "an indented package line" 0 1
+says "an indented package line" "1 lines unreadable"
+
 # A step of the check that fails is no verdict.
 mkdir -p "$TMP/nosort"
 printf '#!/bin/bash\nexit 1\n' > "$TMP/nosort/sort"
 chmod +x "$TMP/nosort/sort"
 PATH="$TMP/nosort:$PATH" check "the check itself fails" 0 2
 says "the check itself fails" "NOTHING was judged"
+# badawk <text>: an awk that fails on the program with that text.
+mkdir -p "$TMP/badawk"
+badawk() {
+    printf '#!/bin/bash\ncase "$*" in *"%s"*) exit 1 ;; esac\nexec "%s" "$@"\n' "$1" "$(command -v awk)" > "$TMP/badawk/awk"
+    chmod +x "$TMP/badawk/awk"
+}
+echo "$K 5" > "$TMP/t"
+badawk "Nothing over."
+PATH="$TMP/badawk:$PATH" check "the summary's awk fails" 0 0
+says "the summary's awk fails" "could not make the step summary"
+badawk "lines unreadable"
+PATH="$TMP/badawk:$PATH" check "the printing awk fails" 0 2
+says "the printing awk fails" "check skipped, NOTHING was judged"
 
 # A list line that cannot be used is named by its number; nothing is judged,
 # and only the enforced check fails.
@@ -262,11 +307,32 @@ echo "$CMD 240 slices" > "$TMP/list.txt"
 out="$(COVER_BUDGET=230 shards 0)" || note_fail "--shards: a removable entry must not fail the warning mode"
 says "--shards, removable" "$CMD took 125.0 s (250.0 s in a crowded shard, scaled), within the general 230 s even"
 out="$(COVER_BUDGET=230 shards 1)" && note_fail "--shards: a removable entry must fail the enforced mode"
-# A locale with a decimal comma (where the machine has one) reads the same.
+# A report without any seconds: a warning, and no pass once enforced.
+mkdir -p "$TMP/noseconds"
+for k in 1 2; do grep -vE '^(time|slice|part) ' "$BUD/shard.${k}of2.txt" > "$TMP/noseconds/shard.${k}of2.txt"; done
+: > "$TMP/list.txt"
+out="$(BUD="$TMP/noseconds" GITHUB_ACTIONS=true shards 0)" || note_fail "--shards, no seconds: the warning mode must pass"
+says "--shards, no seconds" "::warning title=Go test time budget::nothing was judged: 5 without seconds"
+rc=0
+out="$(BUD="$TMP/noseconds" GITHUB_ACTIONS=true shards 1)" || rc=$?
+[[ $rc -eq 2 ]] || note_fail "--shards, no seconds, enforced: exits $rc, want 2"
+says "--shards, no seconds, enforced" "::warning title=Go test time budget::nothing was judged: 5 without seconds"
+# A locale with a decimal comma (the first the machine has) reads the same.
+COMMA=""
+locales="$(locale -a 2> /dev/null || true)"
+for l in de_DE fr_FR es_ES it_IT ru_RU uk_UA; do
+    for l in "$l.UTF-8" "$l.utf8"; do
+        if [[ -z "$COMMA" ]] && grep -qxF "$l" <<<"$locales"; then COMMA="$l"; fi
+    done
+done
 cp -R "$BUD" "$TMP/comma"
 sed 's/^\(slice .* 2\/2\) 95$/\1 100.5/' "$BUD/shard.2of2.txt" > "$TMP/comma/shard.2of2.txt"
-out="$(BUD="$TMP/comma" LC_ALL=de_DE.UTF-8 shards 0)" || note_fail "--shards, comma locale: must pass"
-says "--shards, comma locale" "$DB slice 2/2 took 100.5 s, over"
+if [[ -z "$COMMA" ]]; then
+    echo "comma locale: not installed, skipped"
+else
+    out="$(BUD="$TMP/comma" LC_ALL="$COMMA" shards 0)" || note_fail "--shards, comma locale: must pass"
+    says "--shards, comma locale" "$DB slice 2/2 took 100.5 s, over"
+fi
 : > "$TMP/list.txt"
 # A cancelled shard has no report: that fails before the budget says anything.
 mkdir -p "$TMP/cancelled"
@@ -302,8 +368,16 @@ printf '?   \t%s\t[no test files]\n' watchtower/internal/x
 STUB
 chmod +x "$TMP/bin/go"
 : > "$TMP/thresholds"
-PATH="$TMP/bin:$PATH" CMD_SHARDS=2 DB_SHARDS=1 COVER_REPORT=1 SHARD=1/1 COVER_OUT="$TMP/out" bash "$GATE" "$TMP/thresholds" > "$TMP/run" 2>&1 \
-    || note_fail "the shard run failed: $(cat "$TMP/run")"
+# shard_run <dir>: the run, its report into <dir>.
+shard_run() {
+    PATH="$TMP/bin:$PATH" CMD_SHARDS=2 DB_SHARDS=1 COVER_REPORT=1 SHARD=1/1 COVER_OUT="$1" bash "$GATE" "$TMP/thresholds" > "$TMP/run" 2>&1 \
+        || note_fail "the shard run failed: $(cat "$TMP/run")"
+}
+if [[ -n "$COMMA" ]]; then
+    LC_ALL="$COMMA" shard_run "$TMP/commaout"
+    grep -qx "time $DB 100.5" "$TMP/commaout/shard.1of1.txt" || note_fail "a shard's report, comma locale: $(cat "$TMP/commaout/shard.1of1.txt")"
+fi
+shard_run "$TMP/out"
 [[ "$(grep -E '^(slice|none)' "$TMP/out/shard.1of1.txt" | sort | tr '\n' ',')" == "none $Q,none watchtower/internal/x,slice $CMD 1/2 100.5,slice $CMD 2/2 -,slice $DB 1/1 100.5," ]] \
     || note_fail "the report's slice and none lines: $(cat "$TMP/out/shard.1of1.txt")"
 sed 's/^wall .*/wall 1000/' "$TMP/out/shard.1of1.txt" > "$TMP/r" && cp "$TMP/r" "$TMP/out/shard.1of1.txt"
@@ -312,10 +386,11 @@ out="$(shards 0)" || note_fail "the run's own report must be read: $out"
 says "end to end" "for 2: $CMD slice 2/2, $K"
 says "end to end" "2 of 3 packages and slices over"
 
-# The tracked list, and ci.yml's knob.
+# The tracked list is usable, and ci.yml's knob.
 unset COVER_BUDGET_LIST
-: > "$TMP/t"
+echo "$K 5" > "$TMP/t"
 check "go-test-budget.txt" 0 0
+says "go-test-budget.txt" "0 of 1 packages and slices over"
 job="$(awk '$0 == "  go-coverage:" { on = 1; next } on && /^  [a-z][a-z0-9-]*:$/ { exit } on' "$CI")"
 grep -qx '          COVER_BUDGET_ENFORCE: "[01]"' <<<"$job" || note_fail "ci.yml's go-coverage job lacks COVER_BUDGET_ENFORCE"
 

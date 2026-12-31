@@ -53,7 +53,7 @@
 # in this run. go-test-budget.txt at the repo root lists the packages allowed
 # more, and why; its header has the rules. `coverage-gate.sh --budget <file>`
 # runs the same check over "<pkg> <seconds>" or "<pkg> <k>/<n> <seconds>" lines
-# ("-" for seconds: none known), or go test's "ok" lines. It only warns, about a
+# ("-" for seconds: none known), or go test's output. It only warns, about a
 # list it cannot use too: COVER_BUDGET_ENFORCE=1 (in ci.yml's go-coverage job)
 # makes it fail. COVER_BUDGET_SPREAD: the slowest runner against the fastest; an
 # entry is called removable only if it would fit on the slowest one.
@@ -252,12 +252,17 @@ budget_summary() {
 
 # The budget check over the file $1 (--budget's format; --shards adds
 # "raw=<seconds>" where it scaled them). It fails only with
-# COVER_BUDGET_ENFORCE=1. ANNOTATION_CAP: GitHub shows a step's first 10.
+# COVER_BUDGET_ENFORCE=1; then also when it judged nothing, if $2 is "shards":
+# a report without seconds must not switch the budget off. ANNOTATION_CAP:
+# GitHub shows a step's first 10.
 ANNOTATION_CAP=10
 budget_check() {
-    local verdicts list level=warning
-    if ! [[ "$COVER_BUDGET" =~ ^[1-9][0-9]{0,4}$ && "$COVER_BUDGET_ENFORCE" =~ ^[01]$ && "$COVER_BUDGET_SPREAD" =~ ^[1-9][0-9]?(\.[0-9]+)?$ ]]; then
-        budget_skip "COVER_BUDGET must be whole seconds, COVER_BUDGET_ENFORCE 0 or 1 and COVER_BUDGET_SPREAD a number from 1, got '$COVER_BUDGET', '$COVER_BUDGET_ENFORCE' and '$COVER_BUDGET_SPREAD'"
+    local verdicts list wrong="" level=warning
+    if ! [[ "$COVER_BUDGET" =~ ^[1-9][0-9]{0,4}$ ]]; then wrong="COVER_BUDGET must be whole seconds, got '$COVER_BUDGET'"$'\n'; fi
+    if ! [[ "$COVER_BUDGET_ENFORCE" =~ ^[01]$ ]]; then wrong="${wrong}COVER_BUDGET_ENFORCE must be 0 or 1, got '$COVER_BUDGET_ENFORCE'"$'\n'; fi
+    if ! [[ "$COVER_BUDGET_SPREAD" =~ ^[1-9][0-9]?(\.[0-9]+)?$ ]]; then wrong="${wrong}COVER_BUDGET_SPREAD must be a number from 1, got '$COVER_BUDGET_SPREAD'"$'\n'; fi
+    if [[ -n "$wrong" ]]; then
+        budget_skip "$wrong"
         return
     fi
     budget_list
@@ -268,9 +273,11 @@ budget_check() {
     list="$(basename "$COVER_BUDGET_LIST")"
     if [[ "$COVER_BUDGET_ENFORCE" == 1 ]]; then level=error; fi
     # One tab-separated verdict per line: kind, seconds, name, limit, note on the
-    # seconds. Compared at the 0.1 s it is printed with; exactly the limit is
-    # within it. A sliced package's added-up seconds say nothing about a slice:
-    # not judged. Nor is a slice the file lacks.
+    # seconds. A limit is compared at the 0.1 s the figure is printed with, and
+    # exactly the limit is within it; "removable" is worked out unrounded. A
+    # sliced package's added-up seconds say nothing about a slice: not judged
+    # ("whole"). Nor is a slice the file lacks. The rest of go test's output is
+    # passed over, but not a line that starts like a package's.
     if ! verdicts="$(ALLOWED="$BUDGET_ALLOWED" LC_ALL=C awk -v budget="$COVER_BUDGET" -v spread="$COVER_BUDGET_SPREAD" -v sliced=" $CMD_PKG $SPREAD_PKG " '
         BEGIN {
             OFS = "\t"
@@ -280,12 +287,19 @@ budget_check() {
         function bad() { print "bad", 0, "line " FNR, 0, "" }
         { sub(/\r$/, "") }
         /^[ \t]*(#|$)/ { next }
+        /^(PASS|FAIL|exit status [0-9]+)$/ || /^(coverage:|---|===) / { next }
+        /^    / && $1 !~ /^watchtower/ { next } # what a test logged
+        /^\?.*\[no test files\]$/ || $2 == "coverage:" { next }
         {
             nf = NF; raw = ""; p = $1; slice = ""
-            if ($nf ~ /^raw=/) { raw = sprintf("%.1f", substr($nf, 5)); nf-- }
-            if (p == "ok") { # go test: ok <pkg> <seconds>s|(cached) ...
+            if ($nf ~ /^raw=/) {
+                raw = substr($nf, 5); nf--
+                if (raw !~ /^[0-9]+(\.[0-9]+)?$/) { bad(); next }
+                raw = sprintf("%.1f", raw)
+            }
+            if (p == "ok" || p == "FAIL") { # go test: ok <pkg> <seconds>s|(cached) ...
                 p = $2; v = $3
-                if (v == "(cached)") v = "-"
+                if (v == "(cached)" || $0 ~ /\[(build|setup) failed\]$/) v = "-"
                 else if (v !~ /s$/) { bad(); next }
             } else {
                 if (nf < 2 || nf > 3) { bad(); next }
@@ -302,10 +316,11 @@ budget_check() {
                 sets[p, kn[2]] = 1; have[p, kn[2], kn[1]] = 1
             }
             seen[p] = 1
-            if (v == "-" || (slice == "" && index(sliced, " " p " "))) { print "none", 0, name, 0, ""; gap[p] = 1; next }
+            if (v == "-") { print "none", 0, name, 0, ""; gap[p] = 1; next }
+            if (slice == "" && index(sliced, " " p " ")) { print "whole", 0, name, 0, ""; gap[p] = 1; next }
             s = sprintf("%.1f", v) + 0
             note = (raw != "") ? " (" raw " s in a crowded shard, scaled)" : ""
-            if (!(p in most) || s > most[p]) { most[p] = s; mnote[p] = note }
+            if (!(p in most) || v + 0 > most[p]) { most[p] = v + 0; mnote[p] = note }
             max = (p in limit) ? limit[p] : budget
             print (s > max) ? "over" : "ok", sprintf("%.1f", s), name, max, note
         }
@@ -323,7 +338,7 @@ budget_check() {
         budget_skip "the check itself failed"
         return
     fi
-    LC_ALL=C awk -F '\t' -v budget="$COVER_BUDGET" -v spread="$COVER_BUDGET_SPREAD" -v list="$list" -v level="$level" \
+    if ! LC_ALL=C awk -F '\t' -v budget="$COVER_BUDGET" -v spread="$COVER_BUDGET_SPREAD" -v list="$list" -v level="$level" \
         -v cap="$([[ "${GITHUB_ACTIONS:-}" == true ]] && echo "$ANNOTATION_CAP" || echo 0)" '
         $1 == "over" || $1 == "ok" { judged++ }
         $1 == "over" {
@@ -334,15 +349,23 @@ budget_check() {
         }
         $1 == "stale" { stale++; print "go test budget: " $3 " took " $2 " s" $5 ", within the general " budget " s even on a " spread " times slower runner: remove it from " list }
         $1 == "none" { gaps++; names = names (gaps > 1 ? ", " : "") $3 }
-        $1 == "bad" { bad++; print "go test budget: the timings have " $3 " that is not \"<package> [<k>/<n>] <seconds>\" or an \"ok\" line of go test; not judged" }
+        $1 == "whole" { whole++; wholes = wholes (whole > 1 ? ", " : "") $3 }
+        $1 == "bad" { bad++; print "go test budget: the timings have " $3 " that is not \"<package> [<k>/<n>] <seconds>\" or a line of go test; not judged" }
         END {
             printf "%s", notes
             if (gaps) print "go test budget: NOT judged, no seconds in this run (a cached result?) for " gaps ": " names
+            if (whole) print "go test budget: NOT judged, budgeted per slice and given as a whole package: " wholes
             mode = (level == "error") ? "enforced" : "warning only"
-            if (!judged) printf "go test budget: NOTHING was judged: %d without seconds, %d lines unreadable (%s)\n", gaps, bad, mode
-            else printf "go test budget: %d of %d packages and slices over, %d to remove from %s, %d not judged, %d lines unreadable (%s)\n", \
-                over, judged, stale, list, gaps, bad, mode
-        }' <<<"$verdicts"
+            if (!judged) {
+                why = sprintf("%d without seconds%s, %d lines unreadable", gaps, whole ? ", " whole " whole instead of per slice" : "", bad)
+                if (cap) print "::warning title=Go test time budget::nothing was judged: " why
+                print "go test budget: NOTHING was judged: " why " (" mode ")"
+            } else printf "go test budget: %d of %d packages and slices over, %d to remove from %s, %d not judged, %d lines unreadable (%s)\n", \
+                over, judged, stale, list, gaps + whole, bad, mode
+        }' <<<"$verdicts"; then
+        budget_skip "printing the verdicts failed"
+        return
+    fi
     LC_ALL=C awk -F '\t' -v list="$list" '
         $1 == "over" || $1 == "ok" { judged++ }
         $1 == "over" || $1 == "stale" {
@@ -350,12 +373,14 @@ budget_check() {
             print "| " $3 " | " $2 $5 " | " $4 " | " ($1 == "over" ? "over" : "remove from " list) " |"
         }
         $1 == "none" { gaps++ }
+        $1 == "whole" { whole++ }
         $1 == "bad" { bad++ }
         END {
             if (!judged) print "Nothing was judged."
             else if (!rows) print "Nothing over."
-            if (gaps + bad) printf "\nNot judged: %d without seconds, %d unreadable lines (see the log).\n", gaps, bad
-        }' <<<"$verdicts" | budget_summary
+            if (gaps + whole + bad) printf "\nNot judged: %d without seconds, %d whole instead of per slice, %d unreadable lines (see the log).\n", gaps, whole, bad
+        }' <<<"$verdicts" | budget_summary || echo "coverage-gate: could not make the step summary"
+    if [[ "$COVER_BUDGET_ENFORCE" == 1 && "${2:-}" == shards ]] && ! grep -qE '^(over|ok)' <<<"$verdicts"; then return 2; fi
     if [[ "$COVER_BUDGET_ENFORCE" == 1 ]] && grep -qE '^(over|stale|bad)' <<<"$verdicts"; then return 1; fi
 }
 
@@ -422,7 +447,7 @@ if [[ -n "$SHARDS_DIR" ]]; then
             }
         }' "${files[@]}"
     echo "coverage-gate: every package was dealt to exactly one of $n shard(s)" >&2
-    budget_check "$UNITS" >&2 # stdout is the timings
+    budget_check "$UNITS" shards >&2 # stdout is the timings
     exit 0
 fi
 
@@ -694,7 +719,7 @@ if [[ -n "$REPORT" ]]; then
         sed 's/^/tree /' <<<"$ALL_PKGS"
         if [[ -n "$MY_PKGS" ]]; then sed 's/^/ran /' <<<"$MY_PKGS"; fi
         echo "wall $WALL"
-        awk -F '\t' '
+        LC_ALL=C awk -F '\t' '
             ($1 == "" && $3 == "" && $4 ~ /^coverage: 0/) || /^\?.*\[no test files\]/ { print "none", $2; next }
             /^ok/ {
                 p = $2
