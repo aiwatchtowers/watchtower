@@ -448,6 +448,7 @@ final class AppEnvironment {
     var outbox: ActionOutbox { activeSession.outbox }
     var reportRequests: SessionReportRequester { activeSession.reportRequests }
     var chatRequests: SessionChatRequester { activeSession.chatRequests }
+    var recordConfirm: (ActionKind, Int) -> Void { activeSession.recordConfirm }
     var boardWriter: BoardWriter { activeSession.boardWriter }
     var askDrafts: AskDraftStore { activeSession.askDrafts }
     var askAnswerer: AskAnswerer { activeSession.askAnswerer }
