@@ -32,17 +32,29 @@ done
 uses="$(grep -v '^ *#' .github/workflows/ci.yml | grep -c MOBILE_TEST_WORKERS || true)"
 [ "$uses" = 1 ] || note_fail "ci.yml names MOBILE_TEST_WORKERS $uses times, want once, on the Test step"
 
-# Right after Test, passed or failed, CI checks how many tests ran.
-count_step="$(grep -A5 -F 'run: make mobile-test-without-building' <<<"$job" | sed -e '1d' -e '/^$/d')"
+# step <name>: that step of the job, whole.
+step() {
+  awk -v name="      - name: $1" '/^      - / { on = ($0 == name) } on && !/^$/' <<<"$job"
+}
+
+# Only the storekitd log may fail quietly: anywhere else a red step must be red.
+quiet="$(grep -c continue-on-error <<<"$job" || true)"
+log_quiet="$(step "Keep storekitd's log" | grep -c continue-on-error || true)"
+[ "$quiet" = "$log_quiet" ] || note_fail "the mobile-app job has continue-on-error outside the storekitd log step"
+
+# Test passed or failed, the job's last step checks how many tests ran.
+count_step="$(step 'Check how many tests ran')"
 want_count="      - name: Check how many tests ran
         if: \${{ !cancelled() && steps.test.outcome != 'skipped' }}
         timeout-minutes: 5
         run: python3 scripts/mobile-test-count.py"
-[ "$count_step" = "$want_count" ] || note_fail "after Test the mobile-app job must have exactly the step
+[ "$count_step" = "$want_count" ] || note_fail "the mobile-app job must have exactly the step
 $want_count
 and it has
 $count_step"
-[ "$(grep -cE '^        id: test$' <<<"$job")" = 1 ] || note_fail "the Test step has no id for the step that counts the tests"
+[ "$(grep '^      - ' <<<"$job" | tail -1)" = '      - name: Check how many tests ran' ] \
+  || note_fail "the step that counts the tests must come after the diagnostics, last in the mobile-app job"
+[ "$(step Test | grep -cE '^        id: test$')" = 1 ] || note_fail "the Test step has no id for the step that counts the tests"
 
 # recipe <target> [make args…]: the dry run, continuation lines joined and
 # spaces squeezed.

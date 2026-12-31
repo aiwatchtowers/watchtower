@@ -803,14 +803,20 @@ extension BottomAnchoredScrollPhoneTests {
         return counts.instructions
     }
 
-    /// The process's count: 0 on a machine that counts none, like CI's virtual ones.
-    private static func machineCounts() -> Bool {
-        var info = rusage_info_v4()
-        guard let procPidRusage, procPidRusage(getpid(), RUSAGE_INFO_V4, &info) == 0 else { return false }
-        return info.ri_instructions > 0
+    private struct CounterFailure: Error, CustomStringConvertible {
+        let description: String
     }
 
-    /// Skips only on a machine that counts no instructions at all; a thread counter that is gone fails the case.
+    /// The process's count: 0 on a machine that counts none, like CI's virtual ones.
+    private static func processInstructions() throws -> UInt64 {
+        var info = rusage_info_v4()
+        guard let procPidRusage, procPidRusage(getpid(), RUSAGE_INFO_V4, &info) == 0 else {
+            throw CounterFailure(description: "proc_pid_rusage does not answer: a machine that counts nothing cannot be told")
+        }
+        return info.ri_instructions
+    }
+
+    /// Skips only on a machine that says it counted no instructions at all; a counter that is gone fails the case.
     private func medians(_ cases: [() throws -> UInt64]) throws -> [Double] {
         _ = try XCTUnwrap(Self.threadSelfCounts, "thread_selfcounts is gone: count the main thread another way")
         try cases.forEach { _ = try $0() }
@@ -820,7 +826,9 @@ extension BottomAnchoredScrollPhoneTests {
         }
         let medians = costs.map { Double($0.sorted()[1]) }
         guard medians.allSatisfy({ $0 > 0 }) else {
-            XCTAssertFalse(Self.machineCounts(), "the machine counts instructions, and the main thread's count reads 0")
+            guard try Self.processInstructions() == 0 else {
+                throw CounterFailure(description: "the machine counts instructions, and the main thread's count reads 0")
+            }
             throw XCTSkip("this machine does not count retired instructions")
         }
         return medians

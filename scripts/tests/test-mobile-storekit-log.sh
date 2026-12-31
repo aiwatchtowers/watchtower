@@ -47,9 +47,12 @@ archive several b bad-clone
 archive several b clone-2
 expect several "a.xcresult: its diagnostics cannot be exported" "== clone bad-clone" "its log cannot be read" "== clone clone-2" "archive line of"
 mkdir -p "$WORK_DIR/killed/a.xcresult"
-STUB_BOOTED=1 expect killed "cannot be exported" "no system.logarchive" "== clone 11111111-" "live line"
+STUB_BOOTED=1 expect killed "cannot be exported" "no readable system.logarchive" "== clone 11111111-" "live line"
+archive unreadable a bad-clone
+STUB_BOOTED=1 expect unreadable "== clone bad-clone" "its log cannot be read" "no readable system.logarchive" "live line"
 mkdir -p "$WORK_DIR/nothing"
-expect nothing "no system.logarchive" "no simulator is booted"
+expect nothing "no readable system.logarchive" "no simulator is booted"
+[ -z "$(ls "$WORK_DIR/tmp")" ] || note_fail "the exported diagnostics are left behind: $(ls "$WORK_DIR/tmp")"
 
 if [ "$FAILURES" -ne 0 ]; then
   echo "$FAILURES failure(s)"

@@ -13,7 +13,8 @@ set -uo pipefail
 BUNDLES="${1:-WatchtowerMobile/DerivedData/Logs/Test}"
 WANTED='process == "storekitd" OR subsystem CONTAINS[c] "storekit"'
 WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/storekit-log.XXXXXX")" || exit 1
-found=0
+trap 'rm -rf "$WORK"' EXIT
+read_archives=0
 
 for bundle in "$BUNDLES"/*.xcresult; do
   [ -e "$bundle" ] || continue
@@ -21,21 +22,24 @@ for bundle in "$BUNDLES"/*.xcresult; do
   xcrun xcresulttool export diagnostics --path "$bundle" --output-path "$out" \
     || { echo "== $(basename "$bundle"): its diagnostics cannot be exported"; continue; }
   while IFS= read -r -d '' archive; do
-    found=$((found + 1))
     echo "== clone $(basename "$(dirname "$archive")")"
-    "${LOG_TOOL:-/usr/bin/log}" show --archive "$archive" --info --debug --style compact --predicate "$WANTED" \
-      || echo "== its log cannot be read"
+    if "${LOG_TOOL:-/usr/bin/log}" show --archive "$archive" --info --debug --style compact --predicate "$WANTED"; then
+      read_archives=$((read_archives + 1))
+    else
+      echo "== its log cannot be read"
+    fi
   done < <(find "$out" -name system.logarchive -print0)
 done
-[ "$found" -eq 0 ] || exit 0
+[ "$read_archives" -eq 0 ] || exit 0
 
-echo "== no system.logarchive in $BUNDLES: asking the simulators still booted"
+booted=0
+echo "== no readable system.logarchive in $BUNDLES: asking the simulators still booted"
 # read_live <what> [simctl options…]
 read_live() {
   local what="$1" udid
   shift
   for udid in $(xcrun simctl "$@" list devices booted 2>/dev/null | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}'); do
-    found=$((found + 1))
+    booted=$((booted + 1))
     echo "== $what $udid"
     xcrun simctl "$@" spawn "$udid" log show --last 45m --info --debug --style compact --predicate "$WANTED" \
       || echo "== its log cannot be read"
@@ -43,5 +47,5 @@ read_live() {
 }
 read_live clone --set testing
 read_live simulator
-[ "$found" -gt 0 ] || echo "== no simulator is booted: there is no log"
+[ "$booted" -gt 0 ] || echo "== no simulator is booted: there is no log"
 exit 0

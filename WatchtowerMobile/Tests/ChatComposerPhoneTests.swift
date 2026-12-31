@@ -227,11 +227,25 @@ final class ChatComposerPhoneTests: XCTestCase {
         XCTAssertEqual(box.text, "see ")
     }
 
+    private struct SmartDeleteIsOff: Error {
+        let left: String
+    }
+
     /// UIKit's smart delete (the space before a deleted selection goes too) works only once a text view has had the
     /// keyboard in this process: a test that needs it gives the field the keyboard, whatever ran before it.
+    /// Shown on a plain word first: where UIKit leaves its space, the test would pass without the fix, so it stops.
     private func turnOnSmartDelete(_ view: PhoneComposerUITextView) throws {
         view.smartInsertDeleteType = .yes
         XCTAssertTrue(view.becomeFirstResponder())
+        view.insertText("see word")
+        view.selectedRange = NSRange(location: 4, length: 4)
+        view.deleteBackward()
+        guard view.text == "see" else { throw SmartDeleteIsOff(left: view.text ?? "") }
+        view.selectedRange = NSRange(location: 0, length: 3)
+        view.deleteBackward()
+        pump()
+        XCTAssertEqual(view.text, "")
+        view.undoManager?.removeAllActions()
     }
 
     /// A chip goes alone: smart delete must not take the space before it.

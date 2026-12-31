@@ -1083,12 +1083,6 @@ jobs:
         timeout-minutes: 30
         run: make mobile-test-without-building SIM="$SIM" MOBILE_TEST_WORKERS=3
 
-      # Also after a red Test, so a run that lost tests says so.
-      - name: Check how many tests ran
-        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
-        timeout-minutes: 5
-        run: python3 scripts/mobile-test-count.py
-
       # A StoreKit purchase sometimes answers after minutes (seen on four runs),
       # and the job's log does not say who waited for what. The result bundle
       # holds the spindump XCTest takes when a test runs over its limit.
@@ -1120,4 +1114,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           overwrite: true
+
+      # Also after a red Test, so a run that lost tests says so. Last: after
+      # a Test killed at its limit the diagnostics need the time that is left.
+      - name: Check how many tests ran
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
+        timeout-minutes: 5
+        run: python3 scripts/mobile-test-count.py
 
