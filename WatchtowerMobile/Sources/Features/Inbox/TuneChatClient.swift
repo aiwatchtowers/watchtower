@@ -185,7 +185,8 @@ final class TuneChatClient: ChatClient {
         ChatFeed.Message(
             id: m.id, role: m.role, text: m.text, textCut: m.textCut, status: status ?? m.status, errorCode: m.errorCode,
             errorMessage: m.errorMessage, createdAt: m.createdAt, siblings: siblings ?? m.siblings, attachments: m.attachments,
-            steps: m.steps, parts: parts ?? m.parts, editedArtifacts: m.editedArtifacts
+            steps: m.steps, parts: parts ?? m.parts, editedArtifacts: m.editedArtifacts,
+            readOnly: m.readOnly, pickDropped: m.pickDropped
         )
     }
 
@@ -216,6 +217,12 @@ final class TuneChatClient: ChatClient {
         watchman != nil && tuneFeed(conversation)?.branches == true
     }
 
+    /// The Mac takes a message while a turn runs: its record of the Watchman chat has `taken`. An older Mac's has none,
+    /// and the composer queues as before; the Inbox Tune chat always does.
+    func takesTurnsWhileRunning(_ conversation: Int64) -> Bool {
+        watchman != nil && tuneFeed(conversation)?.taken != nil
+    }
+
     /// The sheet's chat: the one `tune_start` (or `watchman_chat_start`) answered, else the one the sheet watches. A
     /// branch select names a message only (the shared switcher's); it goes into this chat, and the tower checks the
     /// message is in it (a message gone answers with the tower's own line).
@@ -234,6 +241,7 @@ final class TuneChatClient: ChatClient {
         reachabilityWatches.values.forEach { $0.yield(next) }
         guard next == .connected else { return }
         Set(feedWatches.values.map(\.conversation)).forEach(requestFeed)
+        center?.taken.step()
     }
 
     nonisolated var reachability: AsyncStream<ChatReachability> {
@@ -343,7 +351,16 @@ final class TuneChatClient: ChatClient {
 
     // MARK: - Operations
 
+    /// A turn answered here (not lost) is over: a wait its lost first try left open ends with it.
     func send(_ op: ChatOperation) async throws -> ChatEcho {
+        let echo = try await perform(op)
+        if case let .turn(request) = op { turnGivenUp(clientKey: request.clientKey) }
+        return echo
+    }
+
+    func turnGivenUp(clientKey: String) { sender.resendEnded(clientKey: clientKey) }
+
+    private func perform(_ op: ChatOperation) async throws -> ChatEcho {
         switch op {
         case .new:
             guard isConnected else { return offlineRefusal }
@@ -364,12 +381,29 @@ final class TuneChatClient: ChatClient {
             guard isConnected else { return offlineRefusal }
             return await sender.attach(upload, conversationID: conversationID)
         case let .cancel(conversationID, turnID):
-            guard tuneFeed(conversationID)?.ownTurnID(deviceID: deviceID) == turnID else { return unsupported }
-            guard isConnected else { return offlineRefusal }
-            return await answer(of: TuneCancelParams(conversationID: conversationID, turnID: turnID)) { _ in ChatEchoResult.none }
+            return await cancel(turnID, conversation: conversationID)
         default:
             return unsupported
         }
+    }
+
+    /// Stop on a message whose turn has not started is its Take back that also ends the reply being prepared; one that
+    /// started meanwhile is stopped by the same request and stays in the chat.
+    private func cancel(_ turnID: String, conversation: Int64) async -> ChatEcho {
+        let waits = tuneFeed(conversation)?.taken?.contains {
+            $0.turnID == turnID && $0.error.isEmpty && $0.isOwn(deviceID: deviceID)
+        } ?? false
+        if waits {
+            guard isConnected else { return offlineRefusal }
+            switch await center?.taken.takeBack(turnID, conversation: conversation, stops: true) {
+            case .returned, .inChat, .stopped: return .applied(.none)
+            case let .refused(failure): return .refused(code: failure.reason?.rawValue ?? "unreachable", message: failure.message)
+            case .unanswered, nil: return .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
+            }
+        }
+        guard tuneFeed(conversation)?.ownTurnID(deviceID: deviceID) == turnID else { return unsupported }
+        guard isConnected else { return offlineRefusal }
+        return await answer(of: TuneCancelParams(conversationID: conversation, turnID: turnID)) { _ in ChatEchoResult.none }
     }
 
     private var unsupported: ChatEcho { .refused(code: "unsupported", message: ChatText.onlyOnTower(host)) }
@@ -393,7 +427,10 @@ final class TuneChatClient: ChatClient {
         } else {
             echo = await answer(of: TuneStartParams(folderID: folderID, new: false, clientKey: startKey), result: read)
         }
-        if case let .applied(.conversation(id)) = echo { started = id }
+        if case let .applied(.conversation(id)) = echo {
+            started = id
+            if let watchman { center?.taken.remember(session: watchman.sessionID, conversation: id) }
+        }
         return echo
     }
 
@@ -439,7 +476,9 @@ final class TuneChatClient: ChatClient {
             text: mode == .regenerate ? "" : request.text, attachments: files,
             routing: routing, draft: draft,
             attachmentIDs: takesFiles ? request.attachmentIDs : [], restoresDraft: false, tune: true,
-            watchman: watchman != nil, queued: request.draft?.queued ?? false
+            watchman: watchman != nil,
+            ownerMessageFloor: ownerMessageFloor(request.conversationID),
+            queued: request.draft?.queued ?? false
         )
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
         case let .applied(_, result):
@@ -459,6 +498,13 @@ final class TuneChatClient: ChatClient {
             return RelayChatClient.refusal(reason, message)
         case .lost: throw RelayAnswerLost()
         }
+    }
+
+    /// The newest owner message before a send goes: the feed's, or the last one the Mac named while its row is not in
+    /// the feed yet (as `ChatComposerModel.startProvisional` floors its own bubble).
+    private func ownerMessageFloor(_ conversation: Int64) -> Int64? {
+        let shown = tuneFeed(conversation)?.feed.messages.last { $0.role == "user" }?.id
+        return [shown, sender.lastOwnerMessages[conversation]].compactMap { $0 }.max()
     }
 
     static let filesExpiredLine = "Attached files expired — attach them again"

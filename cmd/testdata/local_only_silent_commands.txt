@@ -330,6 +330,7 @@ watchman block unblock
 watchman disarm
 watchman goal draft
 watchman goal get
+watchman goal merge-cap
 watchman goal set
 watchman guard allow
 watchman guard deny

@@ -29,11 +29,22 @@ const (
 // named on its own, so the guard holds even if "[Message from" ever narrows.
 var forgedPrefixes = []string{sessionfeed.OwnerChatPrefix, "[Message from", "[Sub-session", "[Message to", "(Reply with", "[Channel"}
 
-// Clean is text as it is queued: control characters stripped (line breaks
-// kept as LF, tabs kept — what the host's paste keeps), surrounding space
-// trimmed, at most MaxTextRunes, and every line that starts with a fixed
-// prefix quoted. Empty and over-long text are *workbenchfolders.Refusal.
+// Clean is text as it is queued: Strip's text with every line that starts
+// with a fixed prefix quoted. Clean it once, where it is stored: its quotes
+// would count toward the limit the next time.
 func Clean(text string) (string, error) {
+	s, err := Strip(text)
+	if err != nil {
+		return "", err
+	}
+	return QuoteForged(s), nil
+}
+
+// Strip is the sender's own text: control characters stripped (line breaks
+// kept as LF, tabs kept — what the host's paste keeps), surrounding space
+// trimmed, at most MaxTextRunes. Text it returned passes it unchanged. Empty
+// and over-long text are *workbenchfolders.Refusal.
+func Strip(text string) (string, error) {
 	s := strings.TrimSpace(sessionhost.PasteText(text, true, false))
 	switch n := utf8.RuneCountInString(s); {
 	case n == 0:
@@ -42,7 +53,7 @@ func Clean(text string) (string, error) {
 		return "", &workbenchfolders.Refusal{Code: CodeTooLong,
 			Detail: fmt.Sprintf("the message is %d characters; at most %d.", n, MaxTextRunes)}
 	}
-	return QuoteForged(s), nil
+	return s, nil
 }
 
 // QuoteForged puts "> " before every line of s (already LF-only) that

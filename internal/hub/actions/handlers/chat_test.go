@@ -142,6 +142,7 @@ func newChatEnvHolder(t *testing.T, server bool, holder func() bool) *chatEnv {
 		t.Fatal(err)
 	}
 	c.tune = newFakeTuneRunner()
+	c.tune.claim = c.claimTaken
 	var towerCommands tower.Registry
 	chatstore.RegisterCommands(&towerCommands)
 	e.h = Register(e.disp, Deps{
@@ -159,6 +160,8 @@ func newChatEnvHolder(t *testing.T, server bool, holder func() bool) *chatEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The work a wake started ends before the database closes.
+	t.Cleanup(e.h.WaitChat)
 	return c
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -644,7 +646,11 @@ type armedTree struct {
 
 func newArmedTree(t *testing.T) *armedTree {
 	t.Helper()
-	d := openTestDB(t)
+	return armedTreeOn(t, openTestDB(t))
+}
+
+func armedTreeOn(t *testing.T, d *DB) *armedTree {
+	t.Helper()
 	wb := newTestWorkbench(t, d)
 	a := &armedTree{d: d, wb: wb, now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
 	a.since = a.now.Add(-24 * time.Hour)
@@ -661,9 +667,11 @@ func (a *armedTree) arm(t *testing.T, id int64) {
 	require.NoError(t, a.d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: id, ArmedAt: a.now, ArmedBy: "cli"}))
 }
 
+// seed writes one start of target made an hour ago: it counts toward the
+// day's cap and holds no place of parallel_sessions.
 func (a *armedTree) seed(t *testing.T, target int64) {
 	t.Helper()
-	_, err := a.d.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at) VALUES (?, 'restart', ?)`, target, wmTime(a.now))
+	_, err := a.d.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at) VALUES (?, 'restart', ?)`, target, wmTime(a.now.Add(-time.Hour)))
 	require.NoError(t, err)
 }
 
@@ -1139,4 +1147,628 @@ func TestQueueWatchmanFinalMerge_RoundItemFolderMustMatch(t *testing.T) {
 	_, got, err = d.QueueWatchmanFinalMerge(ctx, final, now, nil)
 	require.NoError(t, err)
 	assert.Equal(t, WatchmanFinalQueued, got, "the home folder by id matches a target with none")
+}
+
+// limitClaim is claim for a start spelled out in s (its times filled in).
+func (a *armedTree) limitClaim(t *testing.T, d *DB, s WatchmanStart) WatchmanClaim {
+	t.Helper()
+	if s.Cause == "" {
+		s.Cause = WatchmanStartDrive
+	}
+	if s.RootID == 0 {
+		s.RootID = a.r
+	}
+	if s.StartedAt.IsZero() {
+		s.StartedAt = a.now
+	}
+	_, res, err := d.ClaimWatchmanStartArmed(context.Background(), s, 30, a.since)
+	require.NoError(t, err)
+	return res
+}
+
+func (a *armedTree) parallel(t *testing.T, value string) {
+	t.Helper()
+	_, err := SetWatchmanProjectSetting(a.d, a.wb, "parallel_sessions", value, a.now)
+	require.NoError(t, err)
+}
+
+// Two processes at one below the limit: the claims' write transactions decide,
+// so exactly one starts.
+func TestClaim_TwoProcessesAtTheLimitOneStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "acme.db")
+	first, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = first.Close() })
+	second, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = second.Close() })
+	a := armedTreeOn(t, first)
+	driveSession(t, first, a.wb, a.l1)
+	driveSession(t, first, a.wb, a.l2)
+
+	got := make([]WatchmanClaim, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i, d := range []*DB{first, second} {
+		wg.Go(func() {
+			_, got[i], errs[i] = d.ClaimWatchmanStartArmed(context.Background(),
+				WatchmanStart{TargetID: a.r, RootID: a.r, Cause: WatchmanStartFix, StartedAt: a.now}, 30, a.since)
+		})
+	}
+	wg.Wait()
+	require.NoError(t, errors.Join(errs...))
+	assert.ElementsMatch(t, []WatchmanClaim{WatchmanClaimMade, WatchmanClaimAtLimit}, got)
+	assert.Equal(t, 1, a.rows(t, a.r), "one row")
+}
+
+// A claim whose start is not known yet holds a place for 10 min; one that
+// failed, one marked made (its session is counted instead) and an old one
+// hold none.
+func TestClaim_UnmadeClaimCounts(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "1")
+	require.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1}))
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
+	assert.Zero(t, a.rows(t, a.l2), "a refused claim writes nothing")
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2, StartedAt: a.now.Add(10*time.Minute - time.Second)}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2, StartedAt: a.now.Add(10 * time.Minute)}))
+
+	t.Run("failed", func(t *testing.T) {
+		a := newArmedTree(t)
+		a.parallel(t, "1")
+		id, res := a.claim(t, a.l1, a.r)
+		require.Equal(t, WatchmanClaimMade, res)
+		require.NoError(t, a.d.FailWatchmanStart(id, 0))
+		assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
+	})
+	t.Run("made", func(t *testing.T) {
+		a := newArmedTree(t)
+		a.parallel(t, "2")
+		id, res := a.claim(t, a.l1, a.r)
+		require.Equal(t, WatchmanClaimMade, res)
+		require.NoError(t, a.d.MarkWatchmanStartMade(context.Background(), id, driveSession(t, a.d, a.wb, a.l1), ""))
+		assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}), "its session and it are one")
+	})
+}
+
+// A start that replaces a session is never refused by the count: three of the
+// owner's own sessions do not park a restart. The daily cap still holds it.
+func TestClaim_ReplacingIgnoresTheLimit(t *testing.T) {
+	a := newArmedTree(t)
+	old := driveSession(t, a.d, a.wb, a.l1)
+	for range 3 {
+		driveSession(t, a.d, a.wb, a.l2)
+	}
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Cause: WatchmanStartRestart}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Cause: WatchmanStartRestart, Replacing: old}))
+	var replaces int64
+	require.NoError(t, a.d.QueryRow(`SELECT replaces_session_id FROM watchman_starts`).Scan(&replaces))
+	assert.Equal(t, old, replaces)
+	// Another session's restart: old's own is refused by WatchmanRestartAgainAfter
+	// before the cap is asked.
+	sibling := driveSession(t, a.d, a.wb, a.l1)
+	_, res, err := a.d.ClaimWatchmanStartArmed(context.Background(),
+		WatchmanStart{TargetID: a.l1, RootID: a.r, Cause: WatchmanStartRestart, Replacing: sibling, StartedAt: a.now}, 1, a.since)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanClaimCapped, res)
+}
+
+func TestClaim_SubSessionNotCounted(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "2")
+	parent := driveSession(t, a.d, a.wb, a.l1)
+	for range 4 {
+		child := driveSession(t, a.d, a.wb, a.l1)
+		_, err := a.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, child)
+		require.NoError(t, err)
+	}
+	ids, err := a.d.WatchmanTargetSessions(a.r)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{parent}, ids)
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
+}
+
+// helperOf is a live session started by parent with no target.
+func helperOf(t *testing.T, d *DB, wb, parent int64) int64 {
+	t.Helper()
+	id := newTestSession(t, d, wb)
+	_, err := d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, id)
+	require.NoError(t, err)
+	return id
+}
+
+func bindChildren(t *testing.T, d *DB) int {
+	t.Helper()
+	n, err := d.BindArmedChildren(context.Background())
+	require.NoError(t, err)
+	return n
+}
+
+func ticketOf(t *testing.T, d *DB, session int64) int64 {
+	t.Helper()
+	id, err := d.SessionTicket(session)
+	require.NoError(t, err)
+	return id
+}
+
+// Watchman manager D16: the session a covered session started without a
+// target is bound to its parent's, once.
+func TestBindArmedChildren_Repeatable(t *testing.T) {
+	a := newArmedTree(t)
+	child := helperOf(t, a.d, a.wb, driveSession(t, a.d, a.wb, a.l1))
+	armed, err := a.d.WatchmanSessionArmed(child)
+	require.NoError(t, err)
+	require.True(t, armed, "covered through its parent before the binding")
+	own, err := a.d.WatchmanSessionOwnArmed(context.Background(), child)
+	require.NoError(t, err)
+	require.False(t, own, "without the merge right")
+
+	assert.Equal(t, 1, bindChildren(t, a.d))
+	assert.Equal(t, a.l1, ticketOf(t, a.d, child))
+	armed, err = a.d.WatchmanSessionArmed(child)
+	require.NoError(t, err)
+	assert.True(t, armed)
+	own, err = a.d.WatchmanSessionOwnArmed(context.Background(), child)
+	require.NoError(t, err)
+	assert.True(t, own, "covered through its own target")
+	var stamped bool
+	require.NoError(t, a.d.QueryRow(`SELECT target_bound_at IS NOT NULL FROM terminal_sessions WHERE id = ?`, child).Scan(&stamped))
+	assert.True(t, stamped)
+
+	assert.Zero(t, bindChildren(t, a.d), "the second pass changes nothing")
+	assert.Equal(t, a.l1, ticketOf(t, a.d, child))
+}
+
+// The pass binds nothing else: each case is one reason a session stays as it is.
+func TestBindArmedChildren_LeavesOthersAlone(t *testing.T) {
+	set := func(col string, v any) func(*testing.T, *armedTree, int64, int64) {
+		return func(t *testing.T, a *armedTree, _, child int64) {
+			_, err := a.d.Exec(`UPDATE terminal_sessions SET `+col+` = ? WHERE id = ?`, v, child)
+			require.NoError(t, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		change func(t *testing.T, a *armedTree, parent, child int64)
+		want   func(a *armedTree) int64
+	}{
+		"the parent was taken back before the write": {change: func(t *testing.T, a *armedTree, _, _ int64) {
+			_, err := a.d.DeleteWatchmanArming("target", a.r)
+			require.NoError(t, err)
+		}},
+		"the parent finished": {change: func(t *testing.T, a *armedTree, parent, _ int64) {
+			_, err := a.d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-01T00:00:00Z' WHERE id = ?`, parent)
+			require.NoError(t, err)
+		}},
+		"the parent has no target": {change: func(t *testing.T, a *armedTree, parent, _ int64) {
+			require.NoError(t, a.d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: parent, ArmedAt: a.now, ArmedBy: "cli"}))
+			require.NoError(t, a.d.SetSessionTarget(parent, sql.NullInt64{}))
+		}},
+		"set_session_target came first": {change: func(t *testing.T, a *armedTree, _, child int64) {
+			require.NoError(t, a.d.SetSessionTarget(child, nullID(a.other)))
+		}, want: func(a *armedTree) int64 { return a.other }},
+		"cleared on purpose": {change: func(t *testing.T, a *armedTree, _, child int64) {
+			require.NoError(t, a.d.SetSessionTarget(child, sql.NullInt64{}))
+		}},
+		"the parent is armed only by its own row": {change: func(t *testing.T, a *armedTree, parent, _ int64) {
+			_, err := a.d.DeleteWatchmanArming("target", a.r)
+			require.NoError(t, err)
+			require.NoError(t, a.d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: parent, ArmedAt: a.now, ArmedBy: "cli"}))
+			_, armed, err := a.d.WatchmanArmedSession(parent)
+			require.NoError(t, err)
+			require.True(t, armed)
+		}},
+		"the child finished":         {change: set("finished_at", "2026-12-01T00:00:00Z")},
+		"the child is being deleted": {change: set("delete_requested_at", "2026-12-01T00:00:00Z")},
+		"the child is a shell":       {change: set("kind", "shell")},
+		"the child has no parent":    {change: set("parent_session_id", nil)},
+		"the child is on another workbench": {change: func(t *testing.T, a *armedTree, _, child int64) {
+			set("project_id", newTestWorkbench(t, a.d))(t, a, 0, child)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newArmedTree(t)
+			parent := driveSession(t, a.d, a.wb, a.l1)
+			child := helperOf(t, a.d, a.wb, parent)
+			c.change(t, a, parent, child)
+			assert.Zero(t, bindChildren(t, a.d))
+			var want int64
+			if c.want != nil {
+				want = c.want(a)
+			}
+			assert.Equal(t, want, ticketOf(t, a.d, child))
+		})
+	}
+}
+
+// set_session_target wins over the pass whichever of them commits first.
+func TestBindArmedChildren_RepointAfterItStays(t *testing.T) {
+	a := newArmedTree(t)
+	child := helperOf(t, a.d, a.wb, driveSession(t, a.d, a.wb, a.l1))
+	require.Equal(t, 1, bindChildren(t, a.d))
+	require.NoError(t, a.d.SetSessionTarget(child, nullID(a.other)))
+	assert.Zero(t, bindChildren(t, a.d))
+	assert.Equal(t, a.other, ticketOf(t, a.d, child))
+
+	require.NoError(t, a.d.SetSessionTarget(child, sql.NullInt64{}))
+	assert.Zero(t, bindChildren(t, a.d), "cleared on purpose")
+	assert.Zero(t, ticketOf(t, a.d, child))
+}
+
+// A helper goes where its parent goes while the parent's target covers it,
+// and still gives no leaves; one given a target on purpose stays, the
+// parent's own target too.
+func TestBindArmedChildren_FollowsTheParent(t *testing.T) {
+	a := newArmedTree(t)
+	ctx := context.Background()
+	parent := driveSession(t, a.d, a.wb, a.l1)
+	helper, given := helperOf(t, a.d, a.wb, parent), helperOf(t, a.d, a.wb, parent)
+	require.NoError(t, a.d.SetSessionTarget(given, nullID(a.l1)))
+	require.Equal(t, 1, bindChildren(t, a.d))
+
+	require.NoError(t, a.d.SetSessionTarget(parent, nullID(a.l2)))
+	inherited, err := SessionTargetInherited(ctx, a.d, helper)
+	require.NoError(t, err)
+	assert.True(t, inherited, "a helper before the pass too")
+	assert.Equal(t, 1, bindChildren(t, a.d))
+	assert.Equal(t, a.l2, ticketOf(t, a.d, helper))
+	assert.Equal(t, a.l1, ticketOf(t, a.d, given))
+	leaves, err := a.d.WatchmanSessionLeaves(ctx, helper, "wt/x")
+	require.NoError(t, err)
+	assert.Empty(t, leaves)
+
+	foreign := newTestWorkbench(t, a.d)
+	elsewhere := SeedTestWorkbenchTarget(t, a.d, foreign, sql.NullInt64{}, "Elsewhere")
+	require.NoError(t, a.d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: elsewhere, ArmedAt: a.now, ArmedBy: "cli"}))
+	for _, to := range []sql.NullInt64{{}, nullID(a.other), nullID(elsewhere)} {
+		require.NoError(t, a.d.SetSessionTarget(parent, to))
+		assert.Zero(t, bindChildren(t, a.d), "no target, an unarmed one and one of another workbench")
+		assert.Equal(t, a.l2, ticketOf(t, a.d, helper))
+	}
+}
+
+// HelperLiveParent goes up through helpers to the nearest session that works.
+func TestHelperLiveParent(t *testing.T) {
+	a := newArmedTree(t)
+	root := driveSession(t, a.d, a.wb, a.l1)
+	child := helperOf(t, a.d, a.wb, root)
+	grandchild := helperOf(t, a.d, a.wb, child)
+	require.Equal(t, 1, bindChildren(t, a.d))
+	require.Equal(t, 1, bindChildren(t, a.d))
+	above := func(session int64) int64 {
+		id, err := HelperLiveParent(context.Background(), a.d, session)
+		require.NoError(t, err)
+		return id
+	}
+	set := func(col string, v any, id int64) {
+		_, err := a.d.Exec(`UPDATE terminal_sessions SET `+col+` = ? WHERE id = ?`, v, id)
+		require.NoError(t, err)
+	}
+	assert.Zero(t, above(root))
+	assert.Equal(t, root, above(child))
+	assert.Equal(t, child, above(grandchild))
+	set("finished_at", "2026-12-01T00:00:00Z", child)
+	assert.Equal(t, root, above(grandchild), "the finished one is passed over")
+	set("delete_requested_at", "2026-12-01T00:00:00Z", root)
+	assert.Zero(t, above(grandchild))
+	set("delete_requested_at", nil, root)
+	require.NoError(t, a.d.SetSessionTarget(child, nullID(a.l1)))
+	assert.Zero(t, above(grandchild), "the target of the finished one was its own")
+}
+
+// Only a parent Watchman covers counts, and one it restarted counts as the
+// session that replaced it.
+func TestHelperLiveParent_CoveredOrRestarted(t *testing.T) {
+	ctx := context.Background()
+	a := newArmedTree(t)
+	parent := driveSession(t, a.d, a.wb, a.l1)
+	child := helperOf(t, a.d, a.wb, parent)
+	require.Equal(t, 1, bindChildren(t, a.d))
+	check := func(above, works int64) {
+		t.Helper()
+		got, err := HelperLiveParent(ctx, a.d, child)
+		require.NoError(t, err)
+		assert.Equal(t, above, got)
+		got, err = WatchmanWorkingSession(ctx, a.d, parent)
+		require.NoError(t, err)
+		assert.Equal(t, works, got)
+	}
+	check(parent, parent)
+	require.NoError(t, a.d.SetSessionTarget(parent, nullID(a.other)))
+	check(0, 0)
+
+	again := driveSession(t, a.d, a.wb, a.l1)
+	_, err := a.d.Exec(`INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok, replaces_session_id)
+		VALUES (?, 'restart', ?, '2026-12-01T00:00:00Z', 1, ?)`, a.l1, again, parent)
+	require.NoError(t, err)
+	check(again, again)
+	_, err = a.d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, parent)
+	require.NoError(t, err)
+	check(0, again)
+}
+
+// A helper's waiting merge is queued once, never without its mark or after a
+// take-back; a retarget holds only under the item's lease.
+func TestQueueLeftHelperMerge_CompareAndSet(t *testing.T) {
+	ctx := context.Background()
+	a := newArmedTree(t)
+	session := driveSession(t, a.d, a.wb, a.l1)
+	res, err := a.d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, error, round_id, created_at)
+		VALUES (?, ?, ?, 'review_code', 'session', ?, 'done', 'approved', ?, 7, '2026-12-01T00:00:00Z')`,
+		a.wb, session, a.l1, session, HelperMergeWaits(12, "wt/on branch x"))
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	waiting, err := a.d.WaitingHelperMerges(ctx)
+	require.NoError(t, err)
+	require.Len(t, waiting, 1)
+	parent, branch, ok := ParseHelperMergeWaits(waiting[0].Error)
+	assert.True(t, ok)
+	assert.Equal(t, int64(12), parent)
+	assert.Equal(t, "wt/on branch x", branch)
+
+	merge := WatchmanItem{WorkbenchID: a.wb, SessionID: session, TargetID: a.l1, RefKind: "round", RefID: 7, ApprovedHead: "h1", Question: branch}
+	queue := func() bool {
+		queued, err := a.d.QueueLeftHelperMerge(waiting[0], merge)
+		require.NoError(t, err)
+		return queued
+	}
+	_, err = a.d.DeleteWatchmanArming("target", a.r)
+	require.NoError(t, err)
+	assert.False(t, queue(), "taken back")
+	a.arm(t, a.r)
+	left, err := HelperMergeWasLeft(ctx, a.d, 7)
+	require.NoError(t, err)
+	assert.False(t, left)
+	assert.True(t, queue())
+	assert.False(t, queue(), "the mark is gone")
+	left, err = HelperMergeWasLeft(ctx, a.d, 7)
+	require.NoError(t, err)
+	assert.True(t, left)
+	others, err := a.d.OtherRoundMerges(ctx, a.wb, session+1, branch)
+	require.NoError(t, err)
+	assert.Len(t, others, 1)
+	waiting2, err := a.d.WaitingHelperMerges(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, waiting2)
+
+	moved, err := a.d.RetargetWatchmanItem(id, a.now, a.l2)
+	require.NoError(t, err)
+	assert.False(t, moved, "no lease on a done item")
+}
+
+// A helper's helper follows one pass later.
+func TestBindArmedChildren_GrandchildNextPass(t *testing.T) {
+	a := newArmedTree(t)
+	child := helperOf(t, a.d, a.wb, driveSession(t, a.d, a.wb, a.l1))
+	grandchild := helperOf(t, a.d, a.wb, child)
+	for _, want := range []int{1, 1, 0} {
+		assert.Equal(t, want, bindChildren(t, a.d))
+	}
+	assert.Equal(t, a.l1, ticketOf(t, a.d, grandchild))
+}
+
+// A bound helper is no work of its own: no target is made, the goal's leaves
+// to do stay as they were and it takes no place of parallel_sessions.
+func TestChildOfArmed_NoNewTarget(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "2")
+	parent := driveSession(t, a.d, a.wb, a.l1)
+	helperOf(t, a.d, a.wb, parent)
+	read := func() (targets int, open []int64, live []int64) {
+		require.NoError(t, a.d.QueryRow(`SELECT COUNT(*) FROM targets`).Scan(&targets))
+		leaves, err := a.d.WatchmanOpenLeaves(a.r)
+		require.NoError(t, err)
+		for _, l := range leaves {
+			open = append(open, int64(l.ID))
+		}
+		live, err = a.d.WatchmanTargetSessions(a.r)
+		require.NoError(t, err)
+		return targets, open, live
+	}
+	targets, open, _ := read()
+	require.Equal(t, 1, bindChildren(t, a.d))
+	targetsAfter, openAfter, live := read()
+	assert.Equal(t, targets, targetsAfter)
+	assert.Equal(t, open, openAfter)
+	assert.Equal(t, []int64{parent}, live)
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}), "one of two places is free")
+}
+
+// A target's leaves are its root session's: a helper on the same target has
+// none, so the merge step moves them once.
+func TestSessionLeaves_ParentAndChildOneMergeItem(t *testing.T) {
+	a := newArmedTree(t)
+	leaves := func(session int64) (ids []int64) {
+		got, err := a.d.WatchmanSessionLeaves(context.Background(), session, "wt/x")
+		require.NoError(t, err)
+		_, gate, err := a.d.WatchmanSessionGate(context.Background(), session, "wt/x", a.since)
+		require.NoError(t, err)
+		require.Len(t, gate, len(got), "the merge gate reads the same leaves")
+		for _, l := range got {
+			ids = append(ids, int64(l.ID))
+		}
+		return ids
+	}
+	parent := driveSession(t, a.d, a.wb, a.l1)
+	child := helperOf(t, a.d, a.wb, parent)
+	require.Equal(t, 1, bindChildren(t, a.d))
+	assert.Equal(t, []int64{a.l1}, leaves(parent))
+	assert.Empty(t, leaves(child))
+
+	// A sub-session given a target on purpose owns its leaves, the parent's
+	// target too, and so does one whose parent has gone (a root now).
+	given := helperOf(t, a.d, a.wb, parent)
+	require.NoError(t, a.d.SetSessionTarget(given, nullID(a.l2)))
+	assert.Equal(t, []int64{a.l2}, leaves(given))
+	require.NoError(t, a.d.SetSessionTarget(given, nullID(a.l1)))
+	assert.Equal(t, []int64{a.l1}, leaves(given))
+	_, err := a.d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, parent)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{a.l1}, leaves(child))
+}
+
+// A lowered setting applies to the next start: it stops no session.
+func TestClaim_SettingLoweredStopsNothing(t *testing.T) {
+	a := newArmedTree(t)
+	var ids []int64
+	for range 3 {
+		ids = append(ids, driveSession(t, a.d, a.wb, a.l1))
+	}
+	a.parallel(t, "1")
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Cause: WatchmanStartRestart, Replacing: ids[0]}))
+	got, err := a.d.WatchmanTargetSessions(a.r)
+	require.NoError(t, err)
+	assert.Equal(t, ids, got, "no session was stopped")
+}
+
+// What the claim leaves out: finished rows, shells, rows being deleted,
+// another target's sessions, and rows the caller saw with no live run (Gone).
+func TestClaim_CountsLiveRootSessionsOnly(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "1")
+	set := func(id int64, what string) {
+		t.Helper()
+		_, err := a.d.Exec(`UPDATE terminal_sessions SET `+what+` WHERE id = ?`, id)
+		require.NoError(t, err)
+	}
+	set(driveSession(t, a.d, a.wb, a.l1), `finished_at = '2026-12-01T11:00:00Z'`)
+	set(driveSession(t, a.d, a.wb, a.l1), `delete_requested_at = '2026-12-01T11:00:00Z'`)
+	driveSession(t, a.d, a.wb, a.other)
+	exited := driveSession(t, a.d, a.wb, a.l1)
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2, Gone: []int64{exited}}))
+}
+
+// A start that asks for its target alone is refused while a session or an
+// unmade claim is on that very target, below the limit too; one on another
+// target of the goal does not hold it.
+func TestClaim_AloneOnItsTarget(t *testing.T) {
+	a := newArmedTree(t)
+	require.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Alone: true}))
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Alone: true}), "a claim in flight")
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2, Alone: true}))
+
+	b := newArmedTree(t)
+	on := driveSession(t, b.d, b.wb, b.l1)
+	assert.Equal(t, WatchmanClaimAtLimit, b.limitClaim(t, b.d, WatchmanStart{TargetID: b.l1, Alone: true}), "a session")
+	assert.Equal(t, WatchmanClaimMade, b.limitClaim(t, b.d, WatchmanStart{TargetID: b.l1, Alone: true, Gone: []int64{on}}))
+	assert.Equal(t, WatchmanClaimMade, b.limitClaim(t, b.d, WatchmanStart{TargetID: b.l1}), "a start that does not ask")
+}
+
+// A hand-over's next session may be armed by its session alone: the claim
+// takes the target itself for the root, counts there, and reads the arming in
+// its own transaction.
+func TestClaim_SessionArmedCountsItsOwnTarget(t *testing.T) {
+	a := newArmedTree(t)
+	s := driveSession(t, a.d, a.wb, a.other)
+	start := WatchmanStart{TargetID: a.other, RootID: a.other, SessionID: s, Gone: []int64{s}}
+	assert.Equal(t, WatchmanClaimDisarmed, a.limitClaim(t, a.d, start), "neither is armed")
+	require.NoError(t, a.d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s, ArmedAt: a.now, ArmedBy: "cli"}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, start))
+	for range 3 {
+		driveSession(t, a.d, a.wb, a.other)
+	}
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, start))
+	a.arm(t, a.other)
+	a.reparent(t, a.other, a.r)
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, start), "its own arming is the nearest")
+	_, err := a.d.DeleteWatchmanArming("target", a.other)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanClaimMoved, a.limitClaim(t, a.d, start), "covered by the goal now")
+}
+
+// startedAt puts a session's row at the armed tree's clock, ago before it.
+func (a *armedTree) startedAt(t *testing.T, session int64, ago time.Duration) {
+	t.Helper()
+	_, err := a.d.Exec(`UPDATE terminal_sessions SET created_at = ? WHERE id = ?`, wmTime(a.now.Add(-ago)), session)
+	require.NoError(t, err)
+}
+
+// Two of Watchman's processes at one below the limit: the second looks while
+// the first one's session is being launched (its row is there, its run is
+// not), and claims after the first marked its start made. The first one's
+// claim holds no place any more, so its row does.
+func TestClaim_ALaunchMadeSinceTheLookStillCounts(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "1")
+	id, res := a.claim(t, a.l1, a.r)
+	require.Equal(t, WatchmanClaimMade, res)
+	launched := driveSession(t, a.d, a.wb, a.l1)
+	a.startedAt(t, launched, 0)
+	second := WatchmanStart{TargetID: a.l2, Gone: []int64{launched}}
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, second), "in flight")
+	require.NoError(t, a.d.MarkWatchmanStartMade(context.Background(), id, launched, ""))
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, second), "made since the look")
+}
+
+// The owner's own start has no claim: Watchman's look between its row and its
+// run notes the row gone, and the claim counts it anyway while it is fresh.
+// A launch known to have failed holds nothing, and an old row with no run is
+// an agent that exited.
+func TestClaim_AnOwnersFreshStartCounts(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "1")
+	owners := driveSession(t, a.d, a.wb, a.l1)
+	start := WatchmanStart{TargetID: a.l2, Gone: []int64{owners}}
+	a.startedAt(t, owners, 0)
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, start), "being launched")
+	a.startedAt(t, owners, WatchmanStartInFlight-time.Second)
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, start), "may still be")
+	a.startedAt(t, owners, WatchmanStartInFlight)
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, start), "exited")
+
+	b := newArmedTree(t)
+	b.parallel(t, "1")
+	id, res := b.claim(t, b.l1, b.r)
+	require.Equal(t, WatchmanClaimMade, res)
+	failed := driveSession(t, b.d, b.wb, b.l1)
+	b.startedAt(t, failed, 0)
+	require.NoError(t, b.d.FailWatchmanStart(id, failed))
+	assert.Equal(t, WatchmanClaimMade, b.limitClaim(t, b.d, WatchmanStart{TargetID: b.l2, Gone: []int64{failed}}), "its launch failed")
+}
+
+// A session stopped for its restart keeps its place for the replacement: the
+// marker is written before the stop, and no other start takes the place until
+// it is cleared. The replacement itself is not refused.
+func TestClaim_ARestartKeepsItsPlace(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "1")
+	old := driveSession(t, a.d, a.wb, a.l1)
+	mark := func(s string) {
+		t.Helper()
+		require.NoError(t, a.d.UpsertWatchmanStall(WatchmanStallRow{SessionID: old, StoppedAt: a.now, LastDelivery: s}))
+	}
+	other := WatchmanStart{TargetID: a.l2, Gone: []int64{old}}
+	mark(WatchmanStallRestarting)
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, other), "reserved")
+	replacement := WatchmanStart{TargetID: a.l1, Cause: WatchmanStartRestart, Replacing: old, Gone: []int64{old}}
+	require.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, replacement))
+	mark("")
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, other), "the replacement's claim holds it now")
+	other.StartedAt = a.now.Add(WatchmanStartInFlight)
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, other), "given up")
+}
+
+// The marker of a session taken back from Watchman reserves nothing: no
+// restart is coming.
+func TestClaim_ATakenBackRestartHoldsNoPlace(t *testing.T) {
+	a := newArmedTree(t)
+	s, left := driveSession(t, a.d, a.wb, a.other), driveSession(t, a.d, a.wb, a.other)
+	a.parallel(t, "1")
+	require.NoError(t, a.d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s, ArmedAt: a.now, ArmedBy: "cli"}))
+	require.NoError(t, a.d.UpsertWatchmanStall(WatchmanStallRow{SessionID: left, StoppedAt: a.now, LastDelivery: WatchmanStallRestarting}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d,
+		WatchmanStart{TargetID: a.other, RootID: a.other, SessionID: s, Gone: []int64{s, left}}))
+}
+
+// A sub-session's restart takes no place, as the sub-session took none.
+func TestClaim_ASubSessionsRestartHoldsNoPlace(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "2")
+	parent, child := driveSession(t, a.d, a.wb, a.l1), driveSession(t, a.d, a.wb, a.l1)
+	_, err := a.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, child)
+	require.NoError(t, err)
+	require.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Cause: WatchmanStartRestart, Replacing: child}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
 }

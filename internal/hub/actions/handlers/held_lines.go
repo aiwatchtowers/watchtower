@@ -497,8 +497,10 @@ func (h *Handlers) startHeldLines() {
 
 // Revoked fails every held line of device that no try is typing right now
 // with device_not_allowed (spec §10: Revoke or Remove on the Mac, or the
-// phone's toggle turned off). Lines a try is typing end with that try.
+// phone's toggle turned off). Lines a try is typing end with that try. The
+// taken messages of a phone that was removed go too (takenRevoked).
 func (h *Handlers) Revoked(device string) {
+	h.takenRevoked(device)
 	rows, err := h.heldLines()
 	if err != nil {
 		log.Printf("hub handlers: held lines not read for a revoke")

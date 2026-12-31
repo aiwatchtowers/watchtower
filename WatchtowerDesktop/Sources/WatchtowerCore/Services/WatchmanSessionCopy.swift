@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerInterface
 
 /// The words of a session's Watchman view (spec 2026-12-09-watchman-mode §4,
 /// D6/D7/D12): the side panel, its drill-ins, Progress and the goal-reached
@@ -20,32 +21,27 @@ package enum WatchmanSessionCopy {
     package static let progress = "Progress ›"
 
     package static func criteriaCount(met: Int, total: Int) -> String { "\(met) of \(total) criteria" }
-    package static func tasksCount(merged: Int, total: Int) -> String { "\(merged) of \(total) tasks" }
-
-    /// The share of merged tasks; 0% and 100% only when none or every one is.
-    package static func percent(_ merged: Int, of total: Int) -> String {
-        guard total > 0, merged > 0 else { return "0%" }
-        guard merged < total else { return "100%" }
-        return "\(min(99, max(1, Int((Double(merged) / Double(total) * 100).rounded()))))%"
+    package static func tasksCount(merged: Int, total: Int) -> String {
+        WatchmanGoalProgress.tasksCount(merged: merged, total: total)
     }
+
+    /// The share of merged tasks, the phone's number.
+    package static func percent(_ merged: Int, of total: Int) -> String { WatchmanGoalProgress.percent(merged, of: total) }
 
     /// A stage in the legend and on a row's chip.
-    package static func stageLabel(_ stage: WatchmanPanelStage) -> String {
-        switch stage {
-        case .merged: "merged"
-        case .review: "in review"
-        case .coding: "coding"
-        case .needsYou: "needs you"
-        case .waiting: "waiting"
-        case .planned: "planned"
-        }
-    }
+    package static func stageLabel(_ stage: WatchmanPanelStage) -> String { stage.word }
 
     /// The criteria bar for VoiceOver: "1 of 4 criteria met, 1 not met, 2 open".
     package static func criteriaSentence(_ criteria: [WatchmanGoalPanel.Criterion]) -> String {
         func count(_ verdict: WatchmanGoalPanel.Verdict) -> Int { criteria.count { $0.verdict == verdict } }
         let rest = [(count(.notMet), "not met"), (count(.open), "open")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
         return (["\(criteriaCount(met: count(.met), total: criteria.count)) met"] + rest).joined(separator: ", ")
+    }
+
+    /// The "Done when" header for VoiceOver: "Done when, 1 of 4 criteria met, 1 not met, 2 open".
+    package static func doneWhenSpoken(_ criteria: [WatchmanGoalPanel.Criterion]) -> String {
+        guard !criteria.isEmpty else { return WatchmanGoalProgress.doneWhen }
+        return "\(WatchmanGoalProgress.doneWhen), \(criteriaSentence(criteria))"
     }
 
     /// The task bar for VoiceOver: "22 of 46 tasks merged, 1 in review, 3 coding, …".
@@ -74,25 +70,24 @@ package enum WatchmanSessionCopy {
 
     package static let noDecisions = "Nothing decided yet"
 
-    package static let noTasks = "No tasks under the goal yet"
+    package static let noTasks = WatchmanGoalProgress.noTasks
 
-    /// The panel's merging line, by the project's `auto_merge` (nil: Go's default, all).
-    package static func merging(_ value: String?) -> String {
-        switch WatchmanMergeChoice(rawValue: value ?? "all") ?? .all {
-        case .off: "You merge; Watchman stops at a reviewed, green branch"
-        case .umbrella: "Tasks → umbrella by Watchman; main is yours"
+    /// Who merges, in the panel's merging row and its menu.
+    package static func merging(_ mode: WatchmanMergeChoice) -> String {
+        switch mode {
+        case .off: "I merge everything"
+        case .umbrella: "Watchman merges tasks, I merge into main"
         case .all: "Watchman merges everything, main included"
         }
     }
 
-    /// A criterion row's trailing meta: the verdict alone; its evidence is in the detail.
-    package static func criterionMeta(_ criterion: WatchmanGoalPanel.Criterion) -> String {
-        switch criterion.verdict {
-        case .met: "met"
-        case .notMet: "not met"
-        case .open: "open"
-        }
-    }
+    package static func mergingAsProject(_ project: WatchmanMergeChoice) -> String { "As the project: " + merging(project) }
+
+    /// Under the merging row when this goal's own rule is narrower than the project's.
+    package static let mergingByGoal = "Your rule for this goal. The project allows more."
+
+    /// The rule was not saved; the row over it says the one that holds.
+    package static let mergingNotSaved = "Couldn't save who merges."
 
     package static func verdict(_ verdict: WatchmanGoalPanel.Verdict) -> String {
         switch verdict {
@@ -302,16 +297,16 @@ package enum WatchmanSessionCopy {
         return "\(working) · \(duration(now.timeIntervalSince(since)))"
     }
 
-    /// "2/5 criteria · 4/7 tasks merged · 2 running · 3 rounds today · 9 decisions · 1 correction".
+    /// "7/10 tasks merged · 2 running · 3 rounds today · 4 decisions", with the corrections when there are some.
     package static func counters(_ progress: WatchmanProgress) -> String {
-        [
-            "\(progress.met)/\(progress.total) criteria",
-            "\(progress.merged)/\(progress.tasks) tasks merged",
+        var parts = [
+            progress.tasks > 0 ? "\(progress.merged)/\(progress.tasks) tasks merged" : WatchmanGoalProgress.noTasks,
             "\(progress.running) running",
             plural(progress.roundsToday, "round") + " today",
-            plural(progress.decisions, "decision"),
-            plural(progress.corrections, "correction")
-        ].joined(separator: " · ")
+            plural(progress.decisions, "decision")
+        ]
+        if progress.corrections > 0 { parts.append(plural(progress.corrections, "correction")) }
+        return parts.joined(separator: " · ")
     }
 
     /// "6 h 25 m", "12 m", "3 d 4 h": never negative.
@@ -362,9 +357,13 @@ package enum WatchmanSessionCopy {
 
     package static let leftForYou = "Left for you"
     package static let handedThrough = "Handed over through"
-    /// Under the goal: a session held through targets is taken back on their panels, not here; nil without one.
-    package static func handedThroughHelp(_ state: WatchmanArmedState) -> String? {
-        state.targets.isEmpty ? nil : WatchmanArmingCopy.viaTargetHelp(targets: state.targets, direct: state.ownRow)
+    /// Under the goal: a session held through targets is taken back on their panels, one held through the session
+    /// above it there, not here; nil without either.
+    package static func handedThroughHelp(_ state: WatchmanArmedState) -> String? { WatchmanArmingCopy.throughHelp(state) }
+    /// The row that names the covering session; it has no link. nil beside the targets' rows.
+    package static func throughSession(_ state: WatchmanArmedState) -> String? {
+        guard state.targets.isEmpty else { return nil }
+        return state.through.map { "Session \($0.session)" }
     }
     package static let nothingLeft = "Nothing — every decision is settled"
     package static let finish = "Finish session"
@@ -372,5 +371,69 @@ package enum WatchmanSessionCopy {
 
     private static func plural(_ count: Int, _ noun: String) -> String {
         "\(count) \(noun)\(count == 1 ? "" : "s")"
+    }
+}
+
+/// The panel's words of spec 2026-12-29-watchman-manager, part 5 (mockup `watchman-manager`). What the phone says too
+/// is `WatchmanGoalProgress`.
+extension WatchmanSessionCopy {
+    // MARK: Done when
+
+    /// "Done when · 1 of 3"; the words alone without criteria.
+    package static func doneWhen(_ criteria: [WatchmanGoalPanel.Criterion]) -> String {
+        guard !criteria.isEmpty else { return WatchmanGoalProgress.doneWhen }
+        return WatchmanGoalProgress.doneWhen(met: criteria.count { $0.verdict == .met }, total: criteria.count)
+    }
+
+    /// The Progress screen's line under its counters; nil without criteria.
+    package static func doneWhenLine(met: Int, total: Int) -> String? {
+        total > 0 ? "\(WatchmanGoalProgress.doneWhen): \(met) of \(total)" : nil
+    }
+
+    // MARK: The tasks are elsewhere
+
+    package static let tasksElsewhere = WatchmanGoalProgress.elsewhereTitle
+    package static let elsewhereNote = "The session works there. Watchman moves it under the goal."
+    package static func elsewhere(_ group: WatchmanProgress.Elsewhere) -> String {
+        WatchmanGoalProgress.elsewhere(
+            target: group.targetID, title: HiddenCharacters.visible(group.title), tasks: group.openLeaves)
+    }
+
+    // MARK: A task's second line
+
+    package static func taskNote(_ item: WatchmanProgress.Item, now: Date, calendar: Calendar) -> String? {
+        note(item, doing: item.now, now: now, calendar: calendar)
+    }
+
+    /// `taskNote` without what the agent runs: the stuck line or the stall.
+    package static func stuckNote(_ item: WatchmanProgress.Item, now: Date, calendar: Calendar) -> String? {
+        note(item, doing: "", now: now, calendar: calendar)
+    }
+
+    private static func note(_ item: WatchmanProgress.Item, doing: String, now: Date, calendar: Calendar) -> String? {
+        WatchmanGoalProgress.taskNote(
+            .init(
+                doing: doing, since: item.nowSince, longCall: item.longCall, stalled: item.stalled,
+                stalledSince: item.stalledSince, restartedAt: item.restartedAt, line: item.line.map(line)),
+            at: now, calendar: calendar)
+    }
+
+    package static func lineNote(_ line: WatchmanProgress.Line, now: Date) -> String? {
+        WatchmanGoalProgress.lineNote(self.line(line), at: now)
+    }
+
+    private static func line(_ line: WatchmanProgress.Line) -> WatchmanGoalProgress.Line {
+        .init(state: line.state, reason: line.reason, queuedAt: line.queuedAt)
+    }
+
+    // MARK: Your decisions
+
+    /// "You: do all tasks, keep task 8": a decision you said in the chat.
+    package static func ownerDecision(_ decision: SessionDecision) -> String {
+        "You: \(WatchmanGoalProgress.firstLine(decision.decision) ?? "")"
+    }
+
+    package static func decisionTitle(at date: Date?, calendar: Calendar) -> String {
+        "Decision · \(date.map { WatchmanJournalCopy.time($0, calendar: calendar) } ?? "—")"
     }
 }

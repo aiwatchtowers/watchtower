@@ -52,6 +52,7 @@ func (t *Twin) CheckBlocks(ctx context.Context) {
 	p := blockPass{t: t, waits: map[int64]bool{}, asked: map[int64]bool{}}
 	p.returnStops(ctx)
 	p.remind(ctx)
+	p.planHolds(ctx)
 	p.tasks(ctx)
 }
 

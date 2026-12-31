@@ -31,7 +31,8 @@ final class WatchmanPanelRowTests: XCTestCase {
         XCTAssertEqual(WatchmanRowLayout.widths(ideal: [14, 900], row: 200, spacing: 6), [14, 180])
     }
 
-    /// A blocked row's second line: under the title, cut to one line, as narrow as the row.
+    /// A blocked row's note: under the title, cut at two lines (a stall's restart time comes at the end), as narrow as
+    /// the row.
     func testNoteIsASecondLine() {
         func row(_ note: String?) -> WatchmanPanelRow {
             WatchmanPanelRow(mark: "!", text: long, chip: .needsYou, note: note)
@@ -40,12 +41,17 @@ final class WatchmanPanelRowTests: XCTestCase {
             let plain = size(row(nil), width: width)
             let short = size(row("Waits for #31"), width: width)
             XCTAssertGreaterThan(short.height, plain.height)
-            XCTAssertEqual(size(row(long), width: width), short, "a long note is cut, not wrapped")
+            let cut = size(row(long), width: width)
+            // A wrapped pair of lines and a pair with a line break differ by a point of rounding; a third line adds a
+            // whole line height.
+            XCTAssertEqual(cut.height, size(row("one\ntwo"), width: width).height, accuracy: 1, "a long note takes two lines")
+            XCTAssertEqual(size(row(long + long), width: width), cut, "a longer note is cut at two lines, not wrapped on")
+            XCTAssertLessThanOrEqual(cut.width, width)
             XCTAssertLessThanOrEqual(short.width, width)
         }
     }
 
-    /// What is over the rows fits too: both bars with the legend of every stage, and a long error in the tasks' place.
+    /// What is over the rows fits too: the task bar with the legend of every stage, and a long error in the tasks' place.
     func testProgressBarsFitTheNarrowPanel() throws {
         func height(_ plan: WatchmanPanelPlan?, error: String? = nil) -> CGFloat {
             let criteria = (1...20).map { WatchmanGoalPanel.Criterion(id: Int64($0), text: long, verdict: .met) }
@@ -58,6 +64,11 @@ final class WatchmanPanelRowTests: XCTestCase {
         XCTAssertEqual(plan.counts.filter { $0.value > 0 }.count, 5, "every stage a task can have today")
         XCTAssertGreaterThan(height(plan), height(nil), "the task bar and the legend are drawn")
         XCTAssertGreaterThan(height(nil, error: long), height(nil), "a long error wraps")
+        let line = try JSONDecoder().decode(WatchmanProgress.Line.self, from: Data(
+            #"{"message_id":1,"session_id":42,"state":"failed","reason":"not_running"}"#.utf8
+        ))
+        XCTAssertGreaterThan(height(WatchmanPanelPlan(tasks: [], rootLine: line)), height(WatchmanPanelPlan(tasks: [])),
+                             "what the goal's own session waits for is drawn, with no tasks too")
     }
 
     /// Unfolded lists fold when the panel shows another goal, with no press there, and stay folded on the way back.

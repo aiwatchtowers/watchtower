@@ -5,11 +5,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
 	"watchtower/internal/workbenchfolders"
@@ -40,6 +43,7 @@ type restartEnv struct {
 	relaunch    bool
 	afterStop   func()
 	onLive      func() // runs inside LiveForTarget: the gap before the stop
+	onStart     func() // runs once the new session's row is written, before its agent
 	newSessions []int64
 }
 
@@ -101,19 +105,28 @@ func (e *restartEnv) wire() {
 		}
 		return nil
 	}
-	d.StartSessionIn = func(_ context.Context, p StartPlace) (int64, error) {
+	d.StartSessionIn = func(ctx context.Context, p StartPlace) (int64, error) {
 		e.mu.Lock()
 		e.places = append(e.places, p)
-		startErr := e.startErr
+		startErr, onStart := e.startErr, e.onStart
 		e.mu.Unlock()
 		var folder any
 		if p.FolderID != 0 {
 			folder = p.FolderID
 		}
-		res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, workbench_folder_id)
-			VALUES (?, ?, 'New session', ?, 'uuid2', ?, ?)`, p.WorkbenchID, p.Agent, p.Dir, p.TargetID, folder)
+		res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, workbench_folder_id, parent_session_id)
+			VALUES (?, ?, 'New session', ?, 'uuid2', ?, ?, NULLIF(?, 0))`, p.WorkbenchID, p.Agent, p.Dir, p.TargetID, folder, p.ParentSessionID)
 		e.must(err)
 		id, _ := res.LastInsertId()
+		if startErr == nil {
+			e.must(e.db.WithTx(func(tx *sql.Tx) error { return db.LinkWatchmanStartTx(ctx, tx, id) }))
+		}
+		if onStart != nil {
+			onStart()
+		}
+		if p.BeforeLaunch != nil && startErr == nil {
+			startErr = p.BeforeLaunch(ctx, id)
+		}
 		if startErr != nil {
 			_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_error = 'launch refused', agent_failed_at = ? WHERE id = ?`, db.AgentStateStamp(stallT0), id)
 			e.must(err)
@@ -129,7 +142,7 @@ func (e *restartEnv) wire() {
 		e.t.Error("a restart used the unplaced start")
 		return 0, errors.New("unplaced")
 	}
-	d.LiveForTarget = func(_ context.Context, target, except int64) (int64, bool, error) {
+	d.LiveForTarget = func(_ context.Context, target, except int64) ([]int64, error) {
 		e.mu.Lock()
 		hook := e.onLive
 		e.mu.Unlock()
@@ -148,12 +161,7 @@ func (e *restartEnv) wire() {
 		e.must(rows.Err())
 		e.port.mu.Lock()
 		defer e.port.mu.Unlock()
-		for _, id := range ids {
-			if e.port.live[id] && id != except {
-				return id, true, nil
-			}
-		}
-		return 0, false, nil
+		return slices.DeleteFunc(ids, func(id int64) bool { return !e.port.live[id] || id == except }), nil
 	}
 }
 
@@ -549,13 +557,30 @@ func TestStall_NoTargetParksWithoutStop(t *testing.T) {
 
 func TestStall_CannotStartParksWithoutStop(t *testing.T) {
 	e := newRestartEnv(t)
-	other := e.addSession()
-	e.setLive(other, true) // another live session on the target
-	e.decide(e.stalledAfterThreePings())
+	at := e.stalledAfterThreePings()
+	// A restart on the target failed just now: the retry rule holds the next.
+	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart, StartedAt: at},
+		MaxStartsPerDay, at.Add(-startWindow))
+	e.must(err)
+	require.True(t, ok)
+	e.must(e.db.FailWatchmanStart(id, 0))
+	e.decide(at)
 	require.Empty(t, e.stopped())
 	require.Empty(t, e.placed())
 	require.Equal(t, StallReason, e.parkedReason())
 	require.Zero(t, e.feedCalls, "no brief for a start that cannot be made")
+}
+
+// Other live sessions of the goal, past parallel_sessions too, do not hold a
+// restart: it takes its own session's place.
+func TestStall_RestartsBesideOtherLiveSessions(t *testing.T) {
+	e := newRestartEnv(t)
+	for range 3 {
+		e.setLive(e.addSession(), true)
+	}
+	e.decide(e.stalledAfterThreePings())
+	require.Equal(t, []int64{e.session}, e.stopped())
+	require.Len(t, e.placed(), 1)
 }
 
 func (e *restartEnv) addSession() int64 {
@@ -625,15 +650,250 @@ func TestStall_StopFailsParks(t *testing.T) {
 	require.Empty(t, e.rowOf(e.session).LastDelivery)
 }
 
-func TestStall_StartNotMadeAfterStopParks(t *testing.T) {
+// Another start under the same armed target is under way while the agent is
+// being stopped (it holds the start lock): the restart stays owed with no
+// card, and the next tick makes the one replacement.
+func TestStall_AnotherStartUnderWayKeepsTheRestartOwed(t *testing.T) {
 	e := newRestartEnv(t)
-	// A start for the target already under way in this process: nothing is
-	// started, yet the stopped agent still gets its card.
-	e.twin.targetStarts.Store(e.target, true)
-	e.decide(e.stalledAfterThreePings())
+	e.afterStop = func() { e.twin.targetStarts.Store(e.target, true) }
+	at := e.decide(e.stalledAfterThreePings())
 	require.Len(t, e.stopped(), 1)
-	require.Empty(t, e.placed())
-	require.Equal(t, "The agent stalled and the restart failed: it was not started", e.parkedReason())
+	for i := range 3 { // reconcileRestart meets it too
+		require.Empty(t, e.placed())
+		require.Zero(t, e.stallItemCount(), "nothing is parked")
+		require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery, "the marker stays")
+		e.check(at.Add(time.Duration(i+1) * time.Minute))
+	}
+	e.twin.targetStarts.Delete(e.target)
+	e.check(at.Add(4 * time.Minute))
+	e.check(at.Add(5 * time.Minute))
+	require.Len(t, e.placed(), 1, "one replacement")
+	require.Len(t, e.stopped(), 1)
+	require.Zero(t, e.stallItemCount())
+}
+
+// A replacement that cannot be prepared after the stop holds the place for
+// WatchmanStartInFlight at most: then the stall parks with the reason.
+func TestStall_ReplacementNeverPreparedParks(t *testing.T) {
+	for _, c := range []struct {
+		name, reason string
+		spoil        func(e *restartEnv)
+	}{
+		{"the parent is stuck in deletion", "being removed", func(e *restartEnv) {
+			_, err := e.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id =
+				(SELECT parent_session_id FROM terminal_sessions WHERE id = ?)`, stallT0.Format(time.RFC3339), e.session)
+			e.must(err)
+		}},
+		{"the carried asks cannot be read", "owner_asks", func(e *restartEnv) {
+			_, err := e.db.Exec(`ALTER TABLE owner_asks RENAME TO owner_asks_hidden`)
+			e.must(err)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newRestartEnv(t)
+			e.makeSub()
+			at := e.stalledAfterThreePings()
+			e.markOwed() // stopped; the replacement is owed
+			e.setLive(e.session, false)
+			c.spoil(e)
+			e.check(at)
+			e.check(at.Add(db.WatchmanStartInFlight - time.Second))
+			require.Zero(t, e.stallItemCount(), "still owed")
+			require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery)
+
+			e.check(at.Add(db.WatchmanStartInFlight))
+			require.Empty(t, e.placed())
+			require.Contains(t, e.parkedReason(), "The agent stalled and the restart failed: ")
+			require.Contains(t, e.parkedReason(), c.reason)
+			require.Empty(t, e.rowOf(e.session).LastDelivery, "its place is free")
+			require.NotNil(t, e.rowOf(e.session).ParkedAt)
+		})
+	}
+}
+
+// The time failed tries are counted over starts anew after a pause of
+// background AI: nothing was tried meanwhile.
+func TestStall_PausedAIRestartsTheCountOfFailedTries(t *testing.T) {
+	for _, inRead := range []bool{false, true} { // the pause comes before the tick, or while it reads the host
+		t.Run("during the host read "+strconv.FormatBool(inRead), func(t *testing.T) {
+			e := newRestartEnv(t)
+			at := e.stalledAfterThreePings()
+			e.markOwed()
+			e.setLive(e.session, false)
+			_, err := e.db.Exec(`ALTER TABLE owner_asks RENAME TO owner_asks_hidden`)
+			e.must(err)
+			allow := func(on bool) {
+				e.mu.Lock()
+				defer e.mu.Unlock()
+				e.allowed = on
+			}
+			e.check(at)
+			if inRead {
+				read := e.twin.d.Live
+				e.twin.d.Live = func(ctx context.Context, id int64) (askanswer.LiveRun, bool, error) {
+					allow(false)
+					return read(ctx, id)
+				}
+				e.check(at.Add(time.Minute))
+				e.twin.d.Live = read
+			} else {
+				allow(false)
+				e.check(at.Add(time.Minute))
+			}
+			allow(true)
+			at = at.Add(15 * time.Minute)
+			e.check(at)
+			e.check(at.Add(db.WatchmanStartInFlight - time.Second))
+			require.Zero(t, e.stallItemCount(), "still owed")
+			require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery)
+			e.check(at.Add(db.WatchmanStartInFlight))
+			require.Equal(t, 1, e.stallItemCount())
+			require.Empty(t, e.rowOf(e.session).LastDelivery)
+		})
+	}
+}
+
+// The agent moved from the worktree it was started in to another and is
+// stopped, its restart owed: the first one is free for a fix. While git cannot
+// tell where the agent works, no replacement starts (it would start in the
+// first one, beside that fix) and both are held. Git back, it starts where the
+// agent worked; never back, the stall parks.
+func TestStall_OwedRestartWaitsUntilItsPlaceIsKnown(t *testing.T) {
+	for _, back := range []bool{true, false} {
+		t.Run("git back "+strconv.FormatBool(back), func(t *testing.T) {
+			home, wts := realDir(t, t.TempDir()), realDir(t, t.TempDir())
+			gitInit(t, home)
+			started, moved := filepath.Join(wts, "a"), filepath.Join(wts, "b")
+			gitCmd(t, home, "worktree", "add", "-q", "-b", "a", started)
+			gitCmd(t, home, "worktree", "add", "-q", "-b", "b", moved)
+			config := filepath.Join(home, ".git", "config")
+			good, err := os.ReadFile(config)
+			require.NoError(t, err)
+
+			e := newRestartEnv(t)
+			_, err = e.db.Exec(`UPDATE projects SET folder_path = ? WHERE id = ?`, home, e.wb)
+			e.must(err)
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET folder_path = ?, agent_cwd = ?, agent_cwd_at = ? WHERE id = ?`,
+				started, moved, db.AgentStateStamp(stallT0), e.session)
+			e.must(err)
+			e.folder = started
+			at := e.stalledAfterThreePings()
+			e.markOwed()
+			e.setLive(e.session, false)
+			fixIn := func(dir string) error {
+				return e.twin.fixPlaceTaken(context.Background(), StartReq{Dir: dir}, at)
+			}
+			require.NoError(t, fixIn(started), "a fix may start there")
+			require.Error(t, fixIn(moved))
+
+			e.must(os.WriteFile(config, []byte("[broken"), 0o600)) // every git command fails
+			e.check(at)
+			require.Empty(t, e.placed(), "no start beside the fix")
+			require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery)
+			require.Error(t, fixIn(started))
+			require.Error(t, fixIn(moved))
+			if back {
+				e.must(os.WriteFile(config, good, 0o600))
+				e.check(at.Add(time.Minute))
+				require.Len(t, e.placed(), 1)
+				require.Equal(t, moved, e.placed()[0].Dir)
+				require.Zero(t, e.stallItemCount())
+				return
+			}
+			e.check(at.Add(db.WatchmanStartInFlight - time.Second))
+			require.Zero(t, e.stallItemCount(), "still owed")
+			e.check(at.Add(db.WatchmanStartInFlight))
+			require.Empty(t, e.placed())
+			require.Equal(t, 1, e.stallItemCount())
+			require.Contains(t, e.parkedReason(), "The agent stalled and the restart failed: resolving the agent's directory")
+			require.NoError(t, fixIn(moved), "its place is free")
+		})
+	}
+}
+
+// The session host cannot be read for longer than the whole window, with
+// background AI paused or not. An outage is no failed try: it parks nothing by
+// itself. Alone it stops the count (the minute that failed before it still
+// counts, so an unsteady host does not hold the place for ever); with the pause
+// the count starts anew.
+func TestStall_HostOutageIsNoFailedTry(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		paused bool
+		left   time.Duration // from the recovery to the park
+	}{
+		{"host alone", false, db.WatchmanStartInFlight - time.Minute},
+		{"AI paused too", true, db.WatchmanStartInFlight},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newRestartEnv(t)
+			at := e.stalledAfterThreePings()
+			e.markOwed()
+			e.setLive(e.session, false)
+			_, err := e.db.Exec(`ALTER TABLE owner_asks RENAME TO owner_asks_hidden`)
+			e.must(err)
+			outage := func(on bool) {
+				e.port.mu.Lock()
+				e.port.liveErr = nil
+				if on {
+					e.port.liveErr = errors.New("session-host unreachable")
+				}
+				e.port.mu.Unlock()
+				e.mu.Lock()
+				e.allowed = !on || !c.paused
+				e.mu.Unlock()
+			}
+			e.check(at) // the first failed try
+			outage(true)
+			e.check(at.Add(time.Minute))
+			e.check(at.Add(2 * time.Minute))
+			outage(false)
+			at = at.Add(20 * time.Minute)
+			e.check(at)
+			e.check(at.Add(c.left - time.Second))
+			require.Zero(t, e.stallItemCount(), "still owed")
+			require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery)
+			e.check(at.Add(c.left))
+			require.Equal(t, 1, e.stallItemCount())
+			require.Empty(t, e.rowOf(e.session).LastDelivery)
+		})
+	}
+}
+
+// The target is deleted while its session's restart is owed: no replacement
+// can come, so the next tick gives the checkout back, also while background AI
+// is paused. A stopped agent parks for the owner; one whose run is still live
+// goes on under the normal watch.
+func TestStall_TargetRemovedRetiresAnOwedRestart(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		t.Run("run live "+strconv.FormatBool(live), func(t *testing.T) {
+			e := newRestartEnv(t)
+			at := e.stalledAfterThreePings()
+			e.markOwed()
+			e.setLive(e.session, live)
+			e.allowed = false
+			fixInItsCheckout := func() error {
+				e.setLive(e.session, false)
+				defer e.setLive(e.session, live)
+				return e.twin.fixPlaceTaken(context.Background(), StartReq{Dir: "/tmp/acme"}, at)
+			}
+			_, err := e.db.Exec(`DELETE FROM targets WHERE id = ?`, e.target)
+			e.must(err)
+			require.Error(t, fixInItsCheckout(), "owed")
+
+			e.check(at)
+			require.Empty(t, e.rowOf(e.session).LastDelivery)
+			require.NoError(t, fixInItsCheckout())
+			require.Empty(t, e.placed())
+			if live {
+				require.Zero(t, e.stallItemCount())
+				return
+			}
+			require.Equal(t, "The agent stalled and the restart failed: its target was removed", e.parkedReason())
+			e.check(at.Add(time.Minute))
+			require.Equal(t, 1, e.stallItemCount(), "one card")
+		})
+	}
 }
 
 // The replacement launched but its claim can never be marked made: the
@@ -679,7 +939,7 @@ func TestStall_ClaimWithoutOutcomeAndALiveRunParksWithoutStopping(t *testing.T) 
 	at := e.stalledAfterThreePings()
 	e.markOwed()
 	_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.setLive(e.session, true)
@@ -725,7 +985,7 @@ func TestStall_DaemonDiesAfterStartSettlesByTheLink(t *testing.T) {
 			e.markOwed()
 			newID := e.addSession()
 			id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-				StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+				StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 			e.must(err)
 			require.True(t, ok)
 			e.must(e.db.MarkWatchmanStartMade(context.Background(), id, newID, ""))
@@ -754,7 +1014,7 @@ func TestStall_DaemonDiesBeforeTheLink(t *testing.T) {
 		at := e.stalledAfterThreePings()
 		e.markOwed()
 		_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-			StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+			StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 		e.must(err)
 		require.True(t, ok)
 		e.setLive(e.session, false)
@@ -782,7 +1042,7 @@ func TestStall_ClaimOfAnotherSessionIsNotAdopted(t *testing.T) {
 	e.markOwed()
 	other := e.addSession()
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: other}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: other}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, other, ""))
@@ -801,7 +1061,7 @@ func TestStall_DaemonDiesAfterLinkOfAFailedLaunchParks(t *testing.T) {
 	e.markOwed()
 	failed := e.addSession()
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.FailWatchmanStart(id, failed))
@@ -823,7 +1083,7 @@ func TestStall_DaemonDiesAfterAFailedStartWithNoRowParksAsFailed(t *testing.T) {
 	at := e.stalledAfterThreePings()
 	e.markOwed()
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.FailWatchmanStart(id, 0))
@@ -836,16 +1096,16 @@ func TestStall_DaemonDiesAfterAFailedStartWithNoRowParksAsFailed(t *testing.T) {
 	require.False(t, e.finished(e.session))
 }
 
-// A claim linked to a session with no outcome recorded (not something the
-// start path writes: the link and the outcome are one statement) is not read
-// as a success: the old session is not ended nor its worktree handed over.
+// A claim linked to a session with no outcome recorded (the daemon died
+// during the launch: the row's insert writes the link) is not read as a
+// success: the old session is not ended nor its worktree handed over.
 func TestStall_LinkWithoutAnOutcomeIsNotASuccess(t *testing.T) {
 	e := newRestartEnv(t)
 	at := e.stalledAfterThreePings()
 	e.markOwed()
 	linked := e.addSession()
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	_, err = e.db.Exec(`UPDATE watchman_starts SET session_id = ? WHERE id = ?`, linked, id)
@@ -860,9 +1120,9 @@ func TestStall_LinkWithoutAnOutcomeIsNotASuccess(t *testing.T) {
 	require.Nil(t, e.rowOf(linked))
 }
 
-// A failed launch whose outcome cannot be written leaves the claim unlinked
-// (never linked with failed = 0): the stall parks with the failure at once and
-// the old session keeps its worktree.
+// A failed launch whose outcome cannot be written gets no link from the
+// failure's record either: the stall parks with the failure at once and the
+// old session keeps its worktree.
 func TestStall_FailedLaunchIsNeverLinkedWithoutItsFailure(t *testing.T) {
 	e := newRestartEnv(t)
 	_, err := e.db.Exec(`CREATE TRIGGER no_fail BEFORE UPDATE ON watchman_starts BEGIN SELECT RAISE(ABORT, 'no write'); END`)
@@ -889,6 +1149,18 @@ func TestStall_RelaunchedBeforeTheStopIsNotStopped(t *testing.T) {
 	require.Zero(t, e.stallItemCount())
 	require.Empty(t, e.rowOf(e.session).LastDelivery, "the owed marker is withdrawn")
 	require.False(t, e.finished(e.session))
+}
+
+// Taken back and armed again while the stop is refused (arming deletes the
+// stall row): withdrawing the owed marker does not bring the old count back.
+func TestStall_WithdrawnMarkerRecreatesNoRow(t *testing.T) {
+	e := newRestartEnv(t)
+	e.twin.d.StopSession = func(_ context.Context, id int64, _ uint64) error {
+		e.must(e.db.DeleteWatchmanStall(id))
+		return ErrRunChanged
+	}
+	e.decide(e.stalledAfterThreePings())
+	require.Nil(t, e.rowOf(e.session))
 }
 
 // The replacement is started for the stalled session's workbench folder.
@@ -971,7 +1243,7 @@ func TestStall_EarlierEpisodesClaimIsNotReused(t *testing.T) {
 	at := e.stalledAfterThreePings()
 	old := e.addSession()
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: stallT0.Add(-time.Hour), Replaces: e.session}, MaxStartsPerDay, stallT0.Add(-startWindow))
+		StartedAt: stallT0.Add(-time.Hour), Replacing: e.session}, MaxStartsPerDay, stallT0.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, old, ""))
@@ -1044,7 +1316,7 @@ func TestStall_ReplacementDeletedBeforeRecovery(t *testing.T) {
 	e.markOwed()
 	gone := e.addSession()
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, gone, ""))
@@ -1144,7 +1416,7 @@ func TestStall_AgentErrorOnARunningReplacementIsNotAFailedLaunch(t *testing.T) {
 	_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_error = 'rate limit', agent_failed_at = ? WHERE id = ?`, db.AgentStateStamp(at), running)
 	e.must(err)
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, running, ""))
@@ -1181,7 +1453,7 @@ func TestStall_OnlyTheStartWorktreeIsHandedOver(t *testing.T) {
 				e.must(err)
 			}
 			_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-				StartedAt: stallT0, Replaces: e.session}, MaxStartsPerDay, stallT0.Add(-startWindow))
+				StartedAt: stallT0, Replacing: e.session}, MaxStartsPerDay, stallT0.Add(-startWindow))
 			e.must(err)
 			require.True(t, ok)
 			newID := e.addSession()
@@ -1287,12 +1559,12 @@ func TestStall_RestartBriefNamesNoAskThatDoesNotMove(t *testing.T) {
 // refused by the finish gate, and with several asks only one is handed over
 // while the others stay open for the owner (none of them "closes").
 func TestStall_InheritLineSaysWhatARefusalMeansAndWhereTheOthersGo(t *testing.T) {
-	one := inheritLine([]int64{7})
+	one := InheritLine([]int64{7})
 	require.Contains(t, one, "handover_ask_id 7;")
 	require.Contains(t, one, "not filed by this session")
 	require.Contains(t, one, "finish without it")
 
-	many := inheritLine([]int64{7, 9})
+	many := InheritLine([]int64{7, 9})
 	require.Contains(t, many, "#7, #9")
 	require.Contains(t, many, "the others stay open for the owner")
 	require.NotContains(t, many, "close")
@@ -1343,4 +1615,140 @@ func TestStall_UnguardedAgentIsNotRestarted(t *testing.T) {
 	e.now = at.Add(StartRetryAfter + time.Minute)
 	e.check(e.now)
 	require.Equal(t, 1, e.capCards())
+}
+
+// limitOne sets the project's parallel_sessions to 1.
+func (e *restartEnv) limitOne() {
+	_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", "1", stallT0)
+	e.must(err)
+}
+
+// taskStart asks for a fix session on another task of the goal, through the
+// same start path a fix, the drive or a hand-over uses.
+func (e *restartEnv) taskStart(task int64) bool {
+	started, _, err := e.twin.startForTarget(context.Background(), StartReq{WorkbenchID: e.wb, TargetID: task, Cause: db.WatchmanStartFix,
+		Brief: "x", CapCause: "x"})
+	e.must(err)
+	return started
+}
+
+// addTask adds a task under the env's target.
+func (e *restartEnv) addTask() int64 {
+	res, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id)
+		VALUES ('Another task', 'custom', 'task', '2026-11-21', '2026-11-21', 'chat', ?, ?)`, e.wb, e.target)
+	e.must(err)
+	id, _ := res.LastInsertId()
+	return id
+}
+
+// With one place on the goal, a start that comes between the stop and the
+// replacement is refused: the place is the restart's.
+func TestStall_RestartKeepsItsPlaceWhileTheOldRunStops(t *testing.T) {
+	e := newRestartEnv(t)
+	e.limitOne()
+	task := e.addTask()
+	tried := false
+	e.afterStop = func() {
+		tried = true
+		require.False(t, e.taskStart(task), "the place is reserved for the replacement")
+	}
+	e.decide(e.stalledAfterThreePings())
+	require.True(t, tried)
+	require.Len(t, e.placed(), 1, "the replacement takes its own place")
+	require.Zero(t, e.stallItemCount())
+}
+
+// The place stays reserved over a daemon that died after the stop, until the
+// replacement starts on the next tick.
+func TestStall_RestartKeepsItsPlaceOverADaemonDeath(t *testing.T) {
+	e := newRestartEnv(t)
+	e.limitOne()
+	task := e.addTask()
+	at := e.stalledAfterThreePings()
+	e.markOwed()
+	e.setLive(e.session, false)
+	e.twin = e.newTwin()
+	e.wire()
+	require.False(t, e.taskStart(task))
+	e.check(at)
+	require.Len(t, e.placed(), 1)
+}
+
+// makeSub makes the env's session a sub-session of a new session.
+func (e *restartEnv) makeSub() (parent int64) {
+	parent = e.addSession()
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, e.session)
+	e.must(err)
+	return parent
+}
+
+// A restarted sub-session stays its parent's, so it takes no place of
+// parallel_sessions.
+func TestStall_RestartedSubSessionKeepsItsParent(t *testing.T) {
+	e := newRestartEnv(t)
+	parent := e.makeSub()
+	e.decide(e.stalledAfterThreePings())
+	require.Len(t, e.placed(), 1)
+	require.Equal(t, parent, e.placed()[0].ParentSessionID)
+	counted, err := e.db.WatchmanTargetSessions(e.target)
+	e.must(err)
+	require.NotContains(t, counted, e.newSessions[0])
+}
+
+// The replacement of a helper is a helper too: it inherited the target, or it
+// would have to finish its parent's leaves and could close them. One given its
+// target by name stays its owner.
+func TestStall_RestartedHelperStaysOne(t *testing.T) {
+	for _, mark := range []int{1, 2} {
+		e := newRestartEnv(t)
+		e.makeSub()
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET target_inherited = ? WHERE id = ?`, mark, e.session)
+		e.must(err)
+		e.decide(e.stalledAfterThreePings())
+		require.Len(t, e.placed(), 1)
+		require.Equal(t, mark == 1, e.placed()[0].TargetInherited)
+		require.True(t, e.placed()[0].Restart)
+	}
+}
+
+// The parent moved to another target between the claim and the row: the claim
+// goes, no try is counted and the restart stays owed; the next tick, or the
+// next daemon's, claims again and starts.
+func TestStall_RestartedHelperOfAMovedParentClaimsAgain(t *testing.T) {
+	e := newRestartEnv(t)
+	e.makeSub()
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET target_inherited = 1 WHERE id = ?`, e.session)
+	e.must(err)
+	e.startErr = fmt.Errorf("starting: %w", ErrTargetMoved)
+	at := e.decide(e.stalledAfterThreePings())
+	require.Len(t, e.placed(), 1)
+	var claims int
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_starts`).Scan(&claims))
+	require.Zero(t, claims)
+
+	e.startErr = nil
+	e.twin = e.newTwin()
+	e.wire()
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 2)
+	require.Len(t, e.newSessions, 1)
+}
+
+// A parent being removed would refuse the start after the stop: nothing is
+// stopped, and the restart comes once the parent is gone.
+func TestStall_ParentBeingRemovedStopsNothing(t *testing.T) {
+	e := newRestartEnv(t)
+	parent := e.makeSub()
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, stallT0.Format(time.RFC3339), parent)
+	e.must(err)
+	at := e.decide(e.stalledAfterThreePings())
+	require.Empty(t, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.stallItemCount())
+
+	_, err = e.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, parent)
+	e.must(err)
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 1)
+	require.Zero(t, e.placed()[0].ParentSessionID)
 }

@@ -8,20 +8,50 @@ package enum WatchmanMergeChoice: String, CaseIterable, Hashable, Sendable {
     case umbrella
     /// Watchman merges everything.
     case all
+
+    /// The project's stored `auto_merge`; nil when it set none (Go's default, all). An unlisted one is off, as in Go.
+    package init(autoMerge: String?) { self = autoMerge.map { Self(rawValue: $0) ?? .off } ?? .all }
+
+    /// The merges Watchman does, the fewest first (the order of Go's `WatchmanProjectSettingKeys["auto_merge"]`).
+    package static let narrowestFirst: [Self] = [.off, .umbrella, .all]
+
+    /// Whether fewer merges are Watchman's than with `other`.
+    package func isNarrower(than other: Self) -> Bool { Self.narrowestFirst.first { $0 == self || $0 == other } == self && self != other }
 }
 
 /// How often Watchman reports on a handed-over goal in its chat
 /// (`checkin_every`), in the menu's order.
 package enum WatchmanCheckinEvery: String, CaseIterable, Hashable, Sendable {
     case off
+    case m15 = "15m"
+    case m30 = "30m"
     case every1h = "1h"
     case every2h = "2h"
     case every3h = "3h"
     case every4h = "4h"
     case every6h = "6h"
 
+    /// The value of a project that set none.
+    package static let unset: Self = .m30
+
     /// A stored value: an unlisted one is off, as in Go.
     package init(stored: String) { self = Self(rawValue: stored) ?? .off }
+}
+
+/// How many sessions of one goal may run when Watchman starts another
+/// (`parallel_sessions`).
+package enum WatchmanParallelSessions: String, CaseIterable, Hashable, Sendable {
+    case one = "1"
+    case two = "2"
+    case three = "3"
+    case four = "4"
+    case five = "5"
+    case six = "6"
+
+    package static let unset: Self = .three
+
+    /// A stored value: an unlisted one is 1, the strictest, as in Go.
+    package init(stored: String) { self = Self(rawValue: stored) ?? .one }
 }
 
 /// Who approves a document of a project's sessions (`review_<doc>`).
@@ -89,6 +119,7 @@ package struct WatchmanProjectSettings: Decodable, Equatable, Sendable {
         package let reviewSpec: String?
         package let reviewPlan: String?
         package let checkinEvery: String?
+        package let parallelSessions: String?
 
         enum CodingKeys: String, CodingKey {
             case autoMerge = "auto_merge"
@@ -96,6 +127,7 @@ package struct WatchmanProjectSettings: Decodable, Equatable, Sendable {
             case reviewSpec = "review_spec"
             case reviewPlan = "review_plan"
             case checkinEvery = "checkin_every"
+            case parallelSessions = "parallel_sessions"
         }
 
         package subscript(doc: WatchmanReviewDoc) -> String? {
@@ -119,11 +151,14 @@ package struct WatchmanProjectSettings: Decodable, Equatable, Sendable {
     package let reviewPreFill: ReviewPreFill?
     /// The report interval in force; nil from a CLI that does not print it.
     package let checkinEvery: String?
+    /// The sessions-at-once value in force; nil from a CLI that does not print it.
+    package let parallelSessions: String?
 
     enum CodingKeys: String, CodingKey {
         case sources
         case autoMerge = "auto_merge"
         case checkinEvery = "checkin_every"
+        case parallelSessions = "parallel_sessions"
         case preFill = "pre_fill"
         case learningLine = "learning_line"
         case reviews
@@ -176,6 +211,8 @@ package struct WatchmanProjectRows: Equatable, Sendable {
     package var reviews: [WatchmanReviewDoc: WatchmanReviewer]
     /// The project's own report interval (`checkin_every`); nil on the default.
     package var checkinEvery: String?
+    /// The project's own `parallel_sessions`; nil on the default.
+    package var parallelSessions: String?
 
     package init(
         name: String,
@@ -183,10 +220,11 @@ package struct WatchmanProjectRows: Equatable, Sendable {
         goal: String,
         limits: [WatchmanProjectLimit],
         reviews: [WatchmanReviewDoc: WatchmanReviewer] = [:],
-        checkinEvery: String? = nil
+        checkinEvery: String? = nil,
+        parallelSessions: String? = nil
     ) {
         (self.name, self.autoMerge, self.goal, self.limits) = (name, autoMerge, goal, limits)
-        (self.reviews, self.checkinEvery) = (reviews, checkinEvery)
+        (self.reviews, self.checkinEvery, self.parallelSessions) = (reviews, checkinEvery, parallelSessions)
     }
 }
 

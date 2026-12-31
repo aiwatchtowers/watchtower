@@ -44,7 +44,8 @@ func TierForSource(source string) Tier {
 		// stays strong)
 		"watchman.label",
 		// watchman.draft: a target's text, or a session's title and first
-		// prompt, to a one-line goal and a short criteria list Go clips
+		// prompt, with a few short blocks of what the session has, to a
+		// one-line goal and a short criteria list Go clips
 		"watchman.draft",
 		// inbox.setup: the owner's words to a short list of rules over given
 		// names, a JSON object Go checks name by name

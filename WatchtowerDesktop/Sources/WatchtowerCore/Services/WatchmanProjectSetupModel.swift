@@ -42,6 +42,8 @@ package final class WatchmanProjectSetupModel {
     package private(set) var reviewError: String?
     /// The Progress report row's last failed save; it shows the stored value.
     package private(set) var checkinError: String?
+    /// The Sessions at once row's last failed save; it shows the stored value.
+    package private(set) var sessionsError: String?
     /// Limits whose Remove runs.
     package private(set) var removing: Set<Int64> = []
     package private(set) var limitNote: LimitNote?
@@ -83,6 +85,11 @@ package final class WatchmanProjectSetupModel {
     /// one is off, as in Go.
     package var checkinEvery: WatchmanCheckinEvery? {
         (rows?.checkinEvery ?? settings?.checkinEvery).map(WatchmanCheckinEvery.init(stored:))
+    }
+
+    /// The Sessions at once row's value in force, read the same way.
+    package var parallelSessions: WatchmanParallelSessions? {
+        (rows?.parallelSessions ?? settings?.parallelSessions).map(WatchmanParallelSessions.init(stored:))
     }
 
     package var learningLine: String? {
@@ -165,18 +172,32 @@ package final class WatchmanProjectSetupModel {
         return failure == nil
     }
 
+    /// The Sessions at once row: the same as the Progress report one.
+    @discardableResult
+    package func setParallelSessions(_ value: WatchmanParallelSessions) async -> Bool {
+        guard !isSaving else { return false }
+        isSaving = true
+        let failure = await write(nil, reviews: [:], parallel: value)
+        isSaving = false
+        sessionsError = failure
+        await load()
+        return failure == nil
+    }
+
     /// `watchman settings set` with what is given; its failure line, nil once
     /// saved or with nothing to save.
     private func write(
         _ choice: WatchmanMergeChoice?,
         reviews: [WatchmanReviewDoc: WatchmanReviewer],
-        checkin: WatchmanCheckinEvery? = nil
+        checkin: WatchmanCheckinEvery? = nil,
+        parallel: WatchmanParallelSessions? = nil
     ) async -> String? {
-        if choice == nil, reviews.isEmpty, checkin == nil { return nil }
+        if choice == nil, reviews.isEmpty, checkin == nil, parallel == nil { return nil }
         // One value goes as --key/--value; several as --set, in one call.
         var values = WatchmanReviewDoc.allCases.compactMap { doc in reviews[doc].map { (doc.key, $0.rawValue) } }
         if let choice { values.append(("auto_merge", choice.rawValue)) }
         if let checkin { values.append(("checkin_every", checkin.rawValue)) }
+        if let parallel { values.append(("parallel_sessions", parallel.rawValue)) }
         let flags = values.count == 1
             ? ["--key", values[0].0, "--value", values[0].1]
             : values.flatMap { ["--set", "\($0.0)=\($0.1)"] }
@@ -186,6 +207,7 @@ package final class WatchmanProjectSetupModel {
         if let choice { rows?.autoMerge = choice.rawValue }
         for (doc, reviewer) in reviews { rows?.reviews[doc] = reviewer }
         if let checkin { rows?.checkinEvery = checkin.rawValue }
+        if let parallel { rows?.parallelSessions = parallel.rawValue }
         return nil
     }
 

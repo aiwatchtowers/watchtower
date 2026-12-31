@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmanblock"
 )
@@ -225,7 +226,7 @@ func runOwnerPress(cmd *cobra.Command, arg string, run ownerPressFunc) error {
 	res := ownerPressJSON{OK: err == nil && !did.notDone, Settled: did.settled, Moved: did.moved}
 	switch {
 	case err != nil:
-		res.Error = err.Error()
+		res.Error = logredact.Full(err)
 	case did.settled:
 		did.said = "Already settled."
 	case did.moved:

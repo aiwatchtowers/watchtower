@@ -501,6 +501,7 @@ var cliNoContentCommands = map[string]bool{
 	"watchman goal draft":             true, // a draft of the owner's own target or session text; writes nothing
 	"watchman goal get":               true, // the owner's goal and criteria, the judge's verdicts on the session's own work
 	"watchman goal set":               true, // as goal get
+	"watchman goal merge-cap":         true, // a target id and merge modes
 	"watchman guard allow":            true, // a status line about the agent's stopped command
 	"watchman guard deny":             true,
 	"watchman guard push-check":       true, // a verdict for the pre-push hook

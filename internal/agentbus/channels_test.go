@@ -127,6 +127,8 @@ func TestChannel_PostOfOnlyControlCharsIsEmpty(t *testing.T) {
 	assert.Equal(t, "empty", code(err))
 	_, err = Post(t.Context(), b.d, b.wb, s, Channel{Name: BenchChannel}, strings.Repeat("x", 4001))
 	assert.Equal(t, "too_long", code(err))
+	_, err = Post(t.Context(), b.d, b.wb, s, Channel{Name: BenchChannel}, "> [Channel bench] a\n"+strings.Repeat("x", 3981))
+	assert.Equal(t, "too_long", code(err), "a quote the sender typed counts")
 }
 
 func TestChannel_ReadAdvancesCursorToLastReturned(t *testing.T) {

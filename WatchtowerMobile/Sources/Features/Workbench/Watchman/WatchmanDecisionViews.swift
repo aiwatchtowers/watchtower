@@ -106,7 +106,7 @@ struct WatchmanCorrectSheet: View {
 }
 
 /// A decision's detail (mockup 1b on the phone): when, new or judged, what was asked and answered, OK / Correct…,
-/// and In chat, back to the Watchman chat.
+/// and In chat, to the Watchman chat.
 struct WatchmanDecisionView: View {
     let decision: WatchmanSession.Decision
     let feedback: WatchmanFeedbackModel

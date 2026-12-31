@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
@@ -72,8 +73,8 @@ var workbenchWatchmanGuardCmd = &cobra.Command{
 		"other work, and the denial waits for the owner in Watchman's journal. A command that may hide such an\n" +
 		"action is sent back to the agent to split; any other call the guard cannot judge is queued for\n" +
 		"Watchman, whose yes lets the identical call run once within 30 minutes. With auto_merge = all the\n" +
-		"merge of a pull request is queued for him too. A session not handed to\n" +
-		"Watchman costs one row read. When the database cannot be read in time, the arm sidecar decides.",
+		"merge of a pull request is queued for him too, unless the goal's own merge rule (merge_cap) leaves\n" +
+		"it to the owner. A session not handed to Watchman costs one row read. When the database cannot be read in time, the arm sidecar decides.",
 	PersistentPreRunE:  func(*cobra.Command, []string) error { return nil },
 	Args:               cobra.ArbitraryArgs,
 	FParseErrWhitelist: cobra.FParseErrWhitelist{UnknownFlags: true},
@@ -95,8 +96,9 @@ type watchmanGuardStore interface {
 	WatchmanArmedSession(sessionID int64) (db.ArmedSession, bool, error)
 	SessionWorktrees(ctx context.Context, sessionID int64) ([]db.SessionWorktree, error)
 	WatchmanExtraLimits() ([]db.WatchmanExtraLimit, error)
-	WatchmanAutoMerge(workbenchID int64) (string, error)
+	WatchmanMergeRuleFor(ctx context.Context, workbenchID, sessionID, targetID int64) (db.WatchmanMergeRule, error)
 	TakeGuardPass(sessionID int64, keys []string, by string, now time.Time) (db.GuardState, error)
+	TakeMergeGuardPass(ctx context.Context, workbenchID, sessionID, targetID int64, key string, now time.Time) (db.GuardState, error)
 	RetakePushPass(sessionID int64, keys []string, push string, now time.Time) (bool, error)
 	QueueGuardCheck(c db.GuardCall, now time.Time) (id int64, inserted bool, err error)
 	RecordGuardRewrite(c db.GuardCall, now time.Time) error
@@ -465,7 +467,7 @@ func judgeCall(ask watchman.PermissionAsk, in hookEvent, dir string, branchIn fu
 
 // stillWatchmans reports whether the call in of session rowID is Watchman's to
 // judge now, as the guard hook reads it; merge: whether it is a merge that
-// auto_merge leaves to him.
+// the merge rule leaves to him.
 func stillWatchmans(store watchmanGuardStore, rowID int64, in hookEvent, merge bool) (bool, error) {
 	read := readGuardStore(store, rowID)
 	if err := errors.Join(read.err, read.extraErr); err != nil || !read.armed {
@@ -479,8 +481,16 @@ func stillWatchmans(store watchmanGuardStore, rowID int64, in hookEvent, merge b
 	if !onlyMainRef(v) {
 		return false, nil
 	}
-	mode, err := store.WatchmanAutoMerge(read.session.WorkbenchID)
-	return err == nil && mode == "all", err
+	return read.watchmanMerges()
+}
+
+// watchmanMerges reports whether the merge rule over the session leaves a merge
+// into the default branch to Watchman: the project's auto_merge is all and no
+// goal over the session narrows it, that of a session it is covered through
+// included. What cannot be read does not.
+func (r watchmanGuardRead) watchmanMerges() (bool, error) {
+	rule, err := r.store.WatchmanMergeRuleFor(context.Background(), r.session.WorkbenchID, r.session.SessionID, r.session.TargetID)
+	return err == nil && rule.Mode == "all", err
 }
 
 // readPlainPush makes a passing call the owner's when its push sends a tag by a
@@ -524,7 +534,7 @@ type guardStop struct {
 // answer denies the call by its class, unless a pass of that class lets it
 // run. The class came first: Watchman's pass is looked up only for a call
 // that is review now, the owner's only for one that is his, and a rewrite
-// never has one. The one exception is a merge auto_merge leaves to Watchman
+// never has one. The one exception is a merge the merge rule leaves to Watchman
 // (mergeByWatchman). The owner's stop and a rewrite are denied before their item
 // is written, so a slow or failed write changes nothing for the agent; a
 // check is queued first, its number is in the text.
@@ -566,8 +576,7 @@ func (s guardStop) answer() {
 				return
 			}
 		}
-		if merge != nil && push == "" && s.watchmansMerge() {
-			s.mergeByWatchman(merge)
+		if merge != nil && push == "" && s.watchmansMerge() && s.mergeByWatchman(merge) {
 			return
 		}
 		s.run.deny(watchmanGuardReason(s.verdict.Limit))
@@ -607,17 +616,17 @@ func (s guardStop) stopText() (string, error) {
 	return watchman.Redact(s.command), nil
 }
 
-// watchmansMerge reports whether auto_merge leaves the stopped merge to
-// Watchman: it is all, and the call hits no limit but main_ref.
+// watchmansMerge reports whether the merge rule leaves the stopped merge to
+// Watchman, and the call hits no limit but main_ref.
 func (s guardStop) watchmansMerge() bool {
 	if !onlyMainRef(s.verdict) {
 		return false
 	}
-	mode, err := s.read.store.WatchmanAutoMerge(s.read.session.WorkbenchID)
+	his, err := s.read.watchmanMerges()
 	if err != nil {
 		s.run.warn("%v", err)
 	}
-	return err == nil && mode == "all"
+	return his
 }
 
 func onlyMainRef(v watchman.Verdict) bool {
@@ -627,16 +636,21 @@ func onlyMainRef(v watchman.Verdict) bool {
 // mergeByWatchman lets a merge run on Watchman's pass for this very command,
 // which only his check of the pull request gives (watchmanact, no model), else
 // queues that check. An earlier refusal does not stand: the pull request may
-// have been fixed since.
-func (s guardStop) mergeByWatchman(pr *db.GuardPR) {
+// have been fixed since. False: the merge rule was narrowed after
+// watchmansMerge read it, the pass is left unused and the call is the owner's.
+func (s guardStop) mergeByWatchman(pr *db.GuardPR) bool {
 	if s.command != "" {
-		state, err := s.read.store.TakeGuardPass(s.session, []string{mergeGuardKey(s.command)}, db.GuardByWatchman, s.deps.now())
-		if err != nil {
+		state, err := s.read.store.TakeMergeGuardPass(context.Background(), s.read.session.WorkbenchID, s.session, s.read.session.TargetID,
+			mergeGuardKey(s.command), s.deps.now())
+		switch {
+		case err != nil:
 			s.run.warn("Watchman's pass was not read: %v", err)
 			s.run.deny(guardCannotCheck)
-			return
-		} else if state.Passed {
-			return
+			return true
+		case state.Passed:
+			return true
+		case state.OwnerMerges:
+			return false
 		}
 	}
 	c := s.item()
@@ -645,7 +659,7 @@ func (s guardStop) mergeByWatchman(pr *db.GuardPR) {
 	if c.Text, err = s.stopText(); err != nil {
 		s.run.warn("the check was not queued: %v", err)
 		s.run.deny(guardCannotCheck)
-		return
+		return true
 	}
 	id, inserted, err := s.read.store.QueueGuardCheck(c, s.deps.now())
 	switch {
@@ -660,6 +674,7 @@ func (s guardStop) mergeByWatchman(pr *db.GuardPR) {
 	if inserted {
 		s.deps.wake()
 	}
+	return true
 }
 
 // sendBack denies a call of class rewrite.
@@ -693,11 +708,11 @@ func (s guardStop) ownerDetails() (push string, merge *db.GuardPR, why watchman.
 	case errors.Is(err, watchmanact.ErrPushUnnamed):
 		return "", nil, watchman.WhyPushRefs, false
 	case err != nil:
-		s.run.warn("the push was not read: %v", err)
+		s.run.warn("the push was not read: %s", logredact.Full(err))
 		return "", nil, watchman.WhyPushForm, errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil
 	}
 	if merge, err = s.deps.merge(ctx, s.dir, s.ask); err != nil {
-		s.run.warn("the pull request was not looked up: %v", err)
+		s.run.warn("the pull request was not looked up: %s", logredact.Full(err))
 		return "", nil, "", true
 	}
 	return push, merge, "", false

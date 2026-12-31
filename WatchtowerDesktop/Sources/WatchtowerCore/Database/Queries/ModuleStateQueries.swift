@@ -13,7 +13,7 @@ package struct ModuleState: Equatable, Sendable {
     }
 }
 
-/// `module_state`, whose only writer after migration 00278 is the Desktop,
+/// `module_state`, whose only writer after migration 00290 is the Desktop,
 /// here. The conditions below make "set up" win over Remove whichever comes
 /// first (spec §2.3).
 package enum ModuleStateQueries {
@@ -54,7 +54,7 @@ package enum ModuleStateQueries {
     // MARK: - Output
 
     /// The modules that made something (spec §2.2): the twin of the
-    /// conditions in `internal/db/migrations/00278_quiet_start.sql`, both
+    /// conditions in `internal/db/migrations/00290_quiet_start.sql`, both
     /// tested on `internal/db/testdata/module_output_cases.json`. A table
     /// missing from this DB (an install mid-migration) reads as no output.
     package static func withOutput(_ db: Database) throws -> Set<ModuleID> {

@@ -100,10 +100,13 @@ struct TuneCancelParams: ActionParams {
 
     let conversationID: Int64
     let turnID: String
+    /// A Take back: only the message that still waits, never the turn it became. Absent (nil) on a Stop.
+    var waiting: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
     enum CodingKeys: String, CodingKey {
         case conversationID = "conversationId"
         case turnID = "turnId"
+        case waiting
     }
 }
 
@@ -140,6 +143,9 @@ struct TuneFeed: SliceMirror {
         /// What an applied goal chat goal or instruction write replaced, as the Mac card's "Was:" row (Go clips it to
         /// 512 bytes, "…" when cut); "" for any other row, when nothing was replaced and from a tower one version behind.
         let previous: String
+        /// What became of the line an applied `watchman_agent_line` queued ("delivered 12:31"), in Go's words; "" for
+        /// any other row, for a line whose row is gone and from a tower one version behind.
+        let stateText: String
         /// A pending proposal's Needs approval card as the Inbox draws it (Go `inbox.Card` JSON in the record's
         /// `card` string, `folder_id` 0), so the strip can approve it before the phone's Inbox holds that card
         /// (#2985); nil once decided, past the newest ten, dropped for the record's budget, or undecodable.
@@ -152,6 +158,7 @@ struct TuneFeed: SliceMirror {
             messageID: Int64,
             line: String = "",
             previous: String = "",
+            stateText: String = "",
             card: String? = nil
         ) {
             self.actionID = actionID
@@ -160,6 +167,7 @@ struct TuneFeed: SliceMirror {
             self.messageID = messageID
             self.line = line
             self.previous = previous
+            self.stateText = stateText
             carriedCard = Self.decodeCard(card, actionID: actionID)
         }
 
@@ -172,6 +180,7 @@ struct TuneFeed: SliceMirror {
                 messageID: c.decode(Int64.self, forKey: .messageID),
                 line: c.decodeIfPresent(String.self, forKey: .line) ?? "",
                 previous: c.decodeIfPresent(String.self, forKey: .previous) ?? "",
+                stateText: c.decodeIfPresent(String.self, forKey: .stateText) ?? "",
                 card: c.decodeIfPresent(String.self, forKey: .card)
             )
         }
@@ -190,7 +199,7 @@ struct TuneFeed: SliceMirror {
 
         enum CodingKeys: String, CodingKey {
             case actionID = "actionId"
-            case tool, status, line, previous
+            case tool, status, line, previous, stateText
             case messageID = "messageId"
             case card
         }
@@ -225,6 +234,32 @@ struct TuneFeed: SliceMirror {
     /// from an older tower and for any other chat, which show no pill.
     let routing: ChatRouting?
     let models: [ChatList.Model]?
+    /// A Watchman goal chat's messages the Mac has taken, oldest first: they wait for their turn, or could not start
+    /// (`error`). Nil from an older Mac and for any other chat: the phone queues behind a running turn itself.
+    let taken: [Taken]?
+    /// The running turn is Watchman's own check, no answer to the owner.
+    let checking: Bool
+
+    /// One message the Mac has taken and not made a turn of.
+    struct Taken: Decodable, Hashable, Sendable {
+        let turnID: String
+        let text: String
+        let createdAt: Date
+        /// The device id of the phone that sent it.
+        let startedBy: String
+        /// Why it could not start; "" while it waits.
+        let error: String
+
+        /// This phone sent it: only then may it be taken back here, or its text return here.
+        func isOwn(deviceID: String?) -> Bool {
+            deviceID.map { startedBy.caseInsensitiveCompare($0) == .orderedSame } ?? false
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case turnID = "turnId"
+            case text, createdAt, startedBy, error
+        }
+    }
 
     init(
         feed: ChatFeed,
@@ -239,8 +274,12 @@ struct TuneFeed: SliceMirror {
         runningMessageID: Int64? = nil,
         notes: Set<Int64> = [],
         routing: ChatRouting? = nil,
-        models: [ChatList.Model]? = nil
+        models: [ChatList.Model]? = nil,
+        taken: [Taken]? = nil,
+        checking: Bool = false
     ) {
+        self.taken = taken
+        self.checking = checking
         self.routing = routing
         self.models = models
         self.feed = feed
@@ -280,12 +319,14 @@ struct TuneFeed: SliceMirror {
         notes = Set(try c.decodeIfPresent([Int64].self, forKey: .notes) ?? [])
         routing = try c.decodeIfPresent(ChatRouting.self, forKey: .routing)
         models = try c.decodeIfPresent([ChatList.Model].self, forKey: .models)
+        taken = try c.decodeIfPresent([Taken].self, forKey: .taken)
+        checking = try c.decodeIfPresent(Bool.self, forKey: .checking) ?? false
     }
 
     enum CodingKeys: String, CodingKey {
         case feed, running, stoppable
         case turnID = "turnId"
-        case startedBy, proposals, notice, more, branches, notes, routing, models
+        case startedBy, proposals, notice, more, branches, notes, routing, models, taken, checking
         case runningMessageID = "runningMessageId"
     }
 

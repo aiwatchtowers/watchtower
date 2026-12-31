@@ -17,7 +17,7 @@ This note owns the modules. The other parts are described where their code lives
 | The "?" on every tab and the help chat | [in-app-help.md](in-app-help.md) | |
 | The short brief on the Morning brief card | [mobile-companion.md](mobile-companion.md) (the phone), the short brief's design (rules and limits) | INBOX-10 |
 
-Migration `00278_quiet_start.sql` holds all of its schema: `inbox_rules`, `inbox_setup`, `inbox_fresh_seen`, `module_state`, and columns on `inbox_items` (`rule_action`, `rule_key`, `unlisted_messages`), `track_events` (`source_permalink`) and `chat_conversations` (`brainstorm`). Only new tables and `ADD COLUMN`, in goose's one transaction.
+Migration `00290_quiet_start.sql` holds all of its schema: `inbox_rules`, `inbox_setup`, `inbox_fresh_seen`, `module_state`, and columns on `inbox_items` (`rule_action`, `rule_key`, `unlisted_messages`), `track_events` (`source_permalink`) and `chat_conversations` (`brainstorm`). Only new tables and `ADD COLUMN`, in goose's one transaction.
 
 ## Modules
 

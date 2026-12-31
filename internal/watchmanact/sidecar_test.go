@@ -110,6 +110,25 @@ func TestRefreshSidecar_LaterStateWins(t *testing.T) {
 	assert.Equal(t, Sidecar{Sessions: []int64{s1, s2}, Worktrees: []string{f1, f2}}, got)
 }
 
+// A caller's limit covers the database reads too, not only the wait for the
+// file's lock: past it nothing is read and the old file stays.
+func TestRefreshSidecar_ReadsUnderTheCallersContext(t *testing.T) {
+	ws := t.TempDir()
+	d := db.OpenTestDB(t)
+	wb, err := d.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	sidecarSession(t, d, wb, t.TempDir())
+	require.NoError(t, WriteSidecar(SidecarPath(ws), []db.ArmedSession{{SessionID: 7}}, false))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = RefreshSidecar(ctx, ws, d)
+	require.ErrorIs(t, err, context.Canceled)
+	got, err := ReadSidecar(SidecarPath(ws))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{7}, got.Sessions)
+}
+
 func TestSidecar_CarriesTheOwnersLimits(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "watchman.armed")
 	limits := []db.WatchmanExtraLimit{

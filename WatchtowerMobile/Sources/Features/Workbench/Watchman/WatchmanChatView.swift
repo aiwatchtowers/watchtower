@@ -2,17 +2,20 @@ import SwiftUI
 import ChatWire
 import WatchtowerKit
 
-/// The Watchman chat (#3675 screens B and C): Watchman's header, the goal's panel on top, then the chat with Watchman over the hub
-/// (`watchman_chat_start` for this session), its Approve cards and the "Message Watchman…" composer.
+/// The Watchman chat (#3675 screens B and C, spec 6.1): Watchman's header, the goal in one line, then the chat with
+/// Watchman over the hub (`watchman_chat_start` for this session, sent when this screen opens), its Approve cards and
+/// the "Message Watchman…" composer.
 struct WatchmanChatView: View {
     @Environment(AppEnvironment.self) private var env
     let model: WatchmanSessionViewModel
     let feedback: WatchmanFeedbackModel
     let replica: WorkbenchReplicaModel
-    let open: (WatchmanRoute) -> Void
+    let openGoal: () -> Void
     /// The chat and the hub its Approve cards are looked up and decided on, taken together (`ProposalChat`).
     @State private var chat: ProposalChat?
     @State private var chatKey: ChatKey?
+    /// The last goal shown, for a record that is gone for a moment.
+    @State private var keptGoal: String?
 
     /// What the chat was started for: the goal the screen shows (the session's target's, or an armed ancestor's, as
     /// the hub's `watchman_chat_start` takes it). A session moved to another target, or a goal now shown from another
@@ -31,7 +34,7 @@ struct WatchmanChatView: View {
         }
     }
 
-    /// The chat under the panel, one pane per key: a new key is a new pane, so the old chat leaves the screen
+    /// The chat under the goal line, one pane per key: a new key is a new pane, so the old chat leaves the screen
     /// (its subscriptions stop, its draft is kept) and the new one appears, follows the gate and starts.
     static func pane<Header: View>(
         _ chat: InboxTuneSession,
@@ -55,11 +58,11 @@ struct WatchmanChatView: View {
                 Self.pane(
                     chat.session, key: chatKey, chats: chat.chats, inbox: chat.inbox,
                     messageFrame: WatchmanMessage.frame(record: model.record, feedback: feedback),
-                    intro: AnyView(WatchmanChatIntro(journal: model.record?.journal))
-                ) { statusPanel }
+                    intro: AnyView(WatchmanChatIntro())
+                ) { goalLine }
             } else {
                 VStack(spacing: 0) {
-                    statusPanel
+                    goalLine
                     Spacer()
                 }
             }
@@ -73,8 +76,12 @@ struct WatchmanChatView: View {
                 }
             }
         }
-        .onChange(of: model.record.map(ChatKey.init), initial: true) {
-            guard let key = Self.newChatKey(current: chatKey, record: model.record) else { return }
+        .onChange(of: model.record?.goal?.text, initial: true) { _, text in
+            if let text { keptGoal = text }
+        }
+        // A session taken back starts no chat: its screen closes.
+        .onChange(of: armedRecord.map(ChatKey.init), initial: true) {
+            guard let key = Self.newChatKey(current: chatKey, record: armedRecord) else { return }
             chatKey = key
             let deviceID = env.linkedDevice?.deviceID
             chat = env.proposalChat { $0.watchmanChat(sessionID: key.sessionID, targetID: key.targetID, deviceID: deviceID) }
@@ -91,16 +98,16 @@ struct WatchmanChatView: View {
 
     private var session: TerminalSessionState? { replica.snapshot.session(model.sessionID) }
 
-    @ViewBuilder private var statusPanel: some View {
-        if let record = model.record {
-            WatchmanStatusPanel(record: record, session: session) { open(.progress) }
-                .padding(.horizontal, Spacing.large)
-                .padding(.vertical, Spacing.regular)
+    private var armedRecord: WatchmanSession? { model.screen == .watchman ? model.record : nil }
+
+    @ViewBuilder private var goalLine: some View {
+        if let goal = model.record?.goal?.text ?? keptGoal {
+            WatchmanGoalLine(goal: goal, canEdit: model.canEditGoal, open: openGoal)
         }
     }
 }
 
-/// The marks of the Watchman screens: ✓ met or merged, ✗ not met or sent back, ● running, ○ open or waiting.
+/// The marks of the Watchman screens: ✓ met or merged, ✗ not met or sent back, ● coding, ◐ in review, ○ open or waiting.
 enum WatchmanMark {
     static func tone(_ verdict: WatchmanSession.Verdict) -> PhoneTone {
         switch verdict {
@@ -120,8 +127,9 @@ enum WatchmanMark {
 
     static func symbol(_ item: WatchmanProgress.Item) -> (String, PhoneTone) {
         if item.stage == .merged { return ("checkmark.circle.fill", .green) }
-        if item.blocked || item.sessionID == 0 { return ("circle", .gray) }
+        if item.blocked { return ("circle", .waitingForYou) }
+        if item.sessionID == 0 { return ("circle", .gray) }
         if item.rounds.last?.sentBack == true { return ("xmark.circle.fill", .red) }
-        return ("circle.fill", .blue)
+        return item.stage == .review ? ("circle.lefthalf.filled", .blue) : ("circle.fill", .purple)
     }
 }

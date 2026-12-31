@@ -118,6 +118,38 @@ func TestWatchmanMerge_ArmedAfterSessionFinished(t *testing.T) {
 	assert.False(t, armed)
 }
 
+// The mark of a merge that waits for the parent session is owed merge work too:
+// it keeps a finished helper's arming until it is cleared; the mark of a merge
+// already queued keeps nothing, the merge item does.
+func TestWatchmanMerge_WaitingMarkKeepsArming(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, finished_at) VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', '2026-12-01T09:00:00Z')`, wb)
+	require.NoError(t, err)
+	sess, _ := res.LastInsertId()
+	_, err = d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, round_id, state, outcome, created_at)
+		VALUES (?, ?, 'review_code', 'round', 1, 1, 'done', 'approved', '2026-12-01T09:00:00Z')`, wb, sess)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		mark, outcome string
+		keeps         bool
+	}{
+		{HelperMergeWaits(7, "task/export"), "approved", true},
+		{helperMergeLeft + "7 on branch task/export", "approved", false},
+		{HelperMergeWaits(7, "task/export"), "changes", false},
+		{"", "approved", false},
+	} {
+		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: sess, ArmedAt: time.Now(), ArmedBy: "cli"}))
+		_, err = d.Exec(`UPDATE watchman_items SET error = ?, outcome = ?`, tc.mark, tc.outcome)
+		require.NoError(t, err)
+		_, err = d.PruneWatchmanArming()
+		require.NoError(t, err)
+		armed, err := d.WatchmanItemArmed(sess, 0)
+		require.NoError(t, err)
+		assert.Equal(t, tc.keeps, armed, "%q %s", tc.mark, tc.outcome)
+	}
+}
+
 func TestWatchmanDoneLeavesInColumn(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)

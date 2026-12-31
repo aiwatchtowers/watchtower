@@ -27,23 +27,45 @@ const watchmanGoalOwnCTE = `WITH RECURSIVE own(id) AS (
 		WHERE NOT EXISTS (SELECT 1 FROM watchman_goals g WHERE g.target_id = t.id)
 	)`
 
+// watchmanUpLimit is how many parent links watchmanUpCTE follows.
+const watchmanUpLimit = "64"
+
 // watchmanUpCTE is target ?1 and its ancestors; UNION ends the walk on a
 // (id, depth) already seen and the depth bound ends a parent loop.
 const watchmanUpCTE = `WITH RECURSIVE up(id, depth) AS (
 		SELECT ?1, 0
 		UNION
 		SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
-		WHERE t.parent_id IS NOT NULL AND up.depth < 64
+		WHERE t.parent_id IS NOT NULL AND up.depth < ` + watchmanUpLimit + `
 	)`
 
 // markGoalsDueOn makes the judge due, WatchmanJudgeDelay after now, for the
 // goal of targetID and of every target above it. A due time that is earlier
-// stays; a reached goal is left alone.
+// stays; a reached goal is left alone. The Desktop's own moves make the same
+// write: TargetQueries.markWatchmanGoalsDue (Swift), change them together.
 func markGoalsDueOn(q sqlExecer, targetID int64, now time.Time) error {
 	if _, err := q.Exec(watchmanUpCTE+` UPDATE watchman_goals SET judge_due_at = ?2
 		WHERE target_id IN (SELECT id FROM up) AND reached_at IS NULL AND (judge_due_at IS NULL OR judge_due_at > ?2)`,
 		targetID, wmTime(now.Add(WatchmanJudgeDelay))); err != nil {
 		return fmt.Errorf("making the judge due over target %d: %w", targetID, err)
+	}
+	return nil
+}
+
+// markGoalsDueOnParents is the task list's trigger (spec 5.5): a task was
+// created under parents, moved from one to another, or deleted from under one.
+// It makes the judge due for the goals over each of them; a top-level place
+// (not Valid) has none.
+// The caller's transaction is the one that writes the task.
+func markGoalsDueOnParents(q sqlExecer, parents ...sql.NullInt64) error {
+	now := time.Now()
+	for _, p := range parents {
+		if !p.Valid {
+			continue
+		}
+		if err := markGoalsDueOn(q, p.Int64, now); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -151,6 +173,25 @@ func WatchmanGoalArmed(ctx context.Context, q Querier, targetID int64) (bool, er
 	}
 	above, err := watchmanArmedAncestorOn(ctx, q, targetID)
 	return above != 0, err
+}
+
+// WatchmanGoalCovered reports whether anything of targetID's goal is handed
+// to Watchman by the cover rule of every Watchman path (armedSessionsOn): it
+// is armed (WatchmanGoalArmed), or a live session on one of its targets is
+// covered, which also counts a session handed over only through a parent
+// session outside the goal. A message of the goal's chat waits and runs only
+// while it is true.
+func WatchmanGoalCovered(ctx context.Context, q Querier, targetID int64) (bool, error) {
+	armed, err := WatchmanGoalArmed(ctx, q, targetID)
+	if err != nil || armed {
+		return armed, err
+	}
+	var covered bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM (`+armedSessionsFrom()+`) AS s
+		WHERE s.target_id IN (SELECT id FROM (`+watchmanGoalOwnCTE+` SELECT id FROM own)))`, targetID).Scan(&covered); err != nil {
+		return false, fmt.Errorf("reading the sessions handed over for target %d: %w", targetID, err)
+	}
+	return covered, nil
 }
 
 // WatchmanGoalArming is the arming rows reaching targetID's goal deletes:

@@ -218,9 +218,19 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
         public let prURL: URL?
         /// Set when Watchman looked for the merge and did not find it.
         public let notLandedAt: String
+        /// "Settle anyway" waits: git could not say which repository the umbrella task is in
+        /// (`OrchestratorMerge.heldSettleLine`).
+        public let settleHeld: Bool
 
         public init(
-            pr: Int, base: String, branch: String, title: String, hasCI: Bool = false, prURL: URL? = nil, notLandedAt: String = ""
+            pr: Int,
+            base: String,
+            branch: String,
+            title: String,
+            hasCI: Bool = false,
+            prURL: URL? = nil,
+            notLandedAt: String = "",
+            settleHeld: Bool = false
         ) {
             self.pr = pr
             self.prURL = prURL
@@ -229,6 +239,7 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
             self.title = title
             self.hasCI = hasCI
             self.notLandedAt = notLandedAt
+            self.settleHeld = settleHeld
         }
 
         enum CodingKeys: String, CodingKey {
@@ -236,6 +247,7 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
             case hasCI = "has_ci"
             case prURL = "pr_url"
             case notLandedAt = "not_landed_at"
+            case settleHeld = "settle_held"
         }
 
         public init(from decoder: Decoder) throws {
@@ -247,6 +259,7 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
             hasCI = try c.decodeIfPresent(Bool.self, forKey: .hasCI) ?? false
             prURL = Self.webURL(try c.decodeIfPresent(String.self, forKey: .prURL))
             notLandedAt = try c.decodeIfPresent(String.self, forKey: .notLandedAt) ?? ""
+            settleHeld = try c.decodeIfPresent(Bool.self, forKey: .settleHeld) ?? false
         }
 
         /// Only an http(s) page with a host opens: anything else in the record is no link.
@@ -264,6 +277,9 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
     public let card: Card
     /// `check` or `settle` while the owner's tap waits for the next pass; "" otherwise.
     public let ask: String
+
+    /// Why a "Settle anyway" has not settled yet, in the Mac's words; nil when none is held.
+    public var heldSettleLine: String? { WatchmanHeldSettle.line(ask: ask, held: card.settleHeld) }
 
     public init(itemID: Int64, sessionID: Int64, targetID: Int64 = 0, card: Card, ask: String = "") {
         self.itemID = itemID

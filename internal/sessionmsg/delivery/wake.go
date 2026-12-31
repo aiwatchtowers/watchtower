@@ -86,6 +86,7 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, runs map[int
 		d.fail(ctx, m, sessionmsg.ReasonExpired, false)
 		return
 	}
+	d.storeHold(ctx, m, "") // no run holds it: the row waits for the next one
 	if m.Kind == sessionmsg.KindFailure && m.Notice {
 		return // a notice never wakes
 	}
@@ -211,8 +212,8 @@ func (d *Deliverer) stoppedRecently(id int64) bool {
 
 // liveSet is the sessions with a run: the host's list, plus every session
 // this tick woke or found running (errWakeLive; the list was read before
-// the wake), so a second session of the same armed Watchman subtree is not
-// woken in the same tick.
+// the wake), so each takes one of its armed Watchman subtree's
+// parallel_sessions places within the same tick too.
 func liveSet(runs map[int64]time.Time, tried wakes) map[int64]bool {
 	live := make(map[int64]bool, len(runs)+len(tried))
 	for id := range runs {
@@ -279,7 +280,7 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, cause, sender int64, li
 		}
 		// The host's list read under the reopen lock joins the tick's: a
 		// session of the same armed subtree launched since (Watchman's
-		// start, a Desktop click) holds the subtree.
+		// start, a Desktop click) takes one of its places.
 		all := maps.Clone(live)
 		for row := range running {
 			all[row] = true

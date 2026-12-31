@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -33,7 +34,7 @@ func (db *DB) SessionTicket(sessionID int64) (int64, error) {
 // ticketSubtreeCTE is targetID (?1) and its descendants on workbench ?2's
 // board; UNION ends the walk on a row already seen.
 const ticketSubtreeCTE = `WITH RECURSIVE down(id) AS (
-		SELECT id FROM targets WHERE id = ?1 AND project_id = ?2
+		SELECT top.id FROM targets top WHERE top.id = ?1 AND top.project_id = ?2
 		UNION
 		SELECT t.id FROM targets t JOIN down ON t.parent_id = down.id WHERE t.project_id = ?2
 	)`
@@ -66,8 +67,14 @@ func (db *DB) OpenTicketLeaves(projectID, targetID int64) ([]OpenTicketLeaf, err
 // InTicketSubtree reports whether id is targetID or one of its descendants
 // on workbench projectID's board.
 func (db *DB) InTicketSubtree(projectID, targetID, id int64) (bool, error) {
+	return InTicketSubtreeOn(context.Background(), db, projectID, targetID, id)
+}
+
+// InTicketSubtreeOn is InTicketSubtree on q: a write asks it again inside its
+// own transaction.
+func InTicketSubtreeOn(ctx context.Context, q Querier, projectID, targetID, id int64) (bool, error) {
 	var in bool
-	err := db.QueryRow(ticketSubtreeCTE+` SELECT EXISTS (SELECT 1 FROM down WHERE id = ?3)`,
+	err := q.QueryRowContext(ctx, ticketSubtreeCTE+` SELECT EXISTS (SELECT 1 FROM down WHERE id = ?3)`,
 		targetID, projectID, id).Scan(&in)
 	if err != nil {
 		return false, fmt.Errorf("checking target %d under target %d: %w", id, targetID, err)

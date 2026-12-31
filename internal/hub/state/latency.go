@@ -12,17 +12,24 @@ import (
 // → the slice that shows it saved, and read → saved (the per-action total,
 // recorded together with applied_saved). 00018 (live link R7) adds a mailbox
 // event's arrival → the read it starts, and applied → the end of the first
-// cycle that handled a kind it nudged, written or not.
+// cycle that handled a kind it nudged, written or not. 00024 adds the two of
+// a Watchman chat's message (transport TransportMac): the Mac took it → its
+// turn started, and that start → the first text of the reply.
 const (
 	StepReadApplied  = "read_applied"
 	StepAppliedSaved = "applied_saved"
 	StepReadSaved    = "read_saved"
 	StepEventRead    = "event_read"
 	StepNudgeSaved   = "nudge_saved"
+	StepTakenStarted = "taken_started"
+	StepStartedText  = "started_text"
+
+	// TransportMac is the transport of the steps in which nothing travels.
+	TransportMac = "mac"
 )
 
 // LatencySample is one content-free timing: when it was taken, the active
-// transport ("cloudkit" or "relay"), the step, its duration in ms and the
+// transport ("cloudkit", "relay" or TransportMac), the step, its duration in ms and the
 // action kind it timed ("" for event_read, which precedes any action).
 type LatencySample struct {
 	At        time.Time

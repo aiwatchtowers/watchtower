@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -23,6 +24,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
+	"watchtower/internal/logredact"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
@@ -126,6 +128,9 @@ type watchmanArmJSON struct {
 	// Goal is the goal of the session's target or of the target; null when
 	// it has none, and with --all-running.
 	Goal *watchmangoal.Goal `json:"goal"`
+	// Restored are the sessions the --undo-take-back's session had replaced
+	// that are with Watchman again too; absent when there is none.
+	Restored []int64 `json:"restored,omitempty"`
 	// ArmedUnknown: the arming rows could not be read back (armed is null).
 	ArmedUnknown bool `json:"-"`
 }
@@ -148,9 +153,14 @@ type watchmanDisarmJSON struct {
 	SidecarError string                `json:"sidecar_error"` // as on arm
 	// TakenAt names the Take back of --session for `arm --undo-take-back --taken-at`.
 	TakenAt string `json:"taken_at,omitempty"`
+	// Released are the sessions this one (or the target's sessions) had
+	// replaced, taken back with it; absent when there is none.
+	Released []int64 `json:"released,omitempty"`
 	// For the text form only: as on arm.
 	ArmedUnknown bool   `json:"-"`
 	HooksWarning string `json:"-"`
+	// StillWith is the session that still covers the one taken back (0 = none).
+	StillWith int64 `json:"-"`
 }
 
 // synced adds what the arming effects reported.
@@ -415,7 +425,7 @@ func runWatchmanArm(cmd *cobra.Command, _ []string) error {
 	err := watchmanArm(cmd, &out)
 	out.OK = err == nil
 	if err != nil {
-		out.Error = err.Error()
+		out.Error = logredact.Full(err)
 	}
 	if watchmanArmFlagJSON {
 		if werr := writeJSON(cmd.OutOrStdout(), out); werr != nil && err == nil {
@@ -448,6 +458,9 @@ func runWatchmanArm(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintln(w, "Handed to Watchman. The list of what it has could not be read.")
 	} else {
 		fmt.Fprintf(w, "Handed to Watchman: %s.\n", armedText(out.Armed))
+	}
+	if line := watchmangoal.RestoredLine(out.Restored); line != "" {
+		fmt.Fprintln(w, line)
 	}
 	if out.LearningStarted {
 		fmt.Fprintln(w, "Watchman is learning this workbench; the daemon learns it in one go.")
@@ -567,25 +580,7 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	}
 
 	if watchmanArmFlagCheck {
-		if out.FirstTime {
-			est := &watchman.EstimateStatus{}
-			for _, wb := range first {
-				e, err := watchman.Estimate(cmd.Context(), database, watchmanGit, wb)
-				if err != nil {
-					return err
-				}
-				est.Decisions += e.Decisions
-				est.NeedLabels += e.NeedLabels
-				est.Tokens += e.Tokens
-			}
-			out.Estimate = est
-		}
-		arming, err := database.ListWatchmanArming()
-		if err != nil {
-			return err
-		}
-		out.Armed = watchman.ArmedEntries(arming)
-		return nil
+		return watchmanArmCheck(cmd.Context(), database, first, out)
 	}
 
 	if handOver != nil {
@@ -673,9 +668,49 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	if changed || turned.Watchman {
 		nudge = func() { watchmanArmingNudge(cmd, cfg) }
 	}
+	watchmanHoldOnPlans(cmd.Context(), database, rows) // before the sync wakes the daemon
 	out.synced(watchmanact.SyncArming(cmd.Context(), cfg.WorkspaceDir(), database, armedBefore, nudge))
 	watchmanTurnedOn(cmd, cfg, database, turned, out)
 	return nil
+}
+
+// watchmanArmCheck is what `watchman arm --check` reports last: what learning
+// the workbenches first would take, and what is armed now.
+func watchmanArmCheck(ctx context.Context, database *db.DB, first []int64, out *watchmanArmJSON) error {
+	if out.FirstTime {
+		est := &watchman.EstimateStatus{}
+		for _, wb := range first {
+			e, err := watchman.Estimate(ctx, database, watchmanGit, wb)
+			if err != nil {
+				return err
+			}
+			est.Decisions += e.Decisions
+			est.NeedLabels += e.NeedLabels
+			est.Tokens += e.Tokens
+		}
+		out.Estimate = est
+	}
+	arming, err := database.ListWatchmanArming()
+	if err != nil {
+		return err
+	}
+	out.Armed = watchman.ArmedEntries(arming)
+	return nil
+}
+
+// watchmanHoldOnPlans holds the tasks under each armed target of rows on their
+// plan, as a hand-over card does. The arm stands without the holds: the
+// daemon's pass sets them, for a target that is a task itself too, and its
+// drive starts no task that pass did not check.
+func watchmanHoldOnPlans(ctx context.Context, database *db.DB, rows []db.WatchmanArming) {
+	for _, r := range rows {
+		if r.Scope != "target" {
+			continue
+		}
+		if _, err := watchmanact.SetPlanHolds(context.WithoutCancel(ctx), database, r.RefID); err != nil {
+			log.Printf("watchman: holding the tasks under target #%d on their plan: %v", r.RefID, err)
+		}
+	}
 }
 
 // watchmanArmBeforeWrite runs between the arm's preparation and its write
@@ -904,7 +939,7 @@ func watchmanTurnedOn(cmd *cobra.Command, cfg *config.Config, database *db.DB, t
 			al.Close()
 		}
 		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; the daemon tries again at its next cycle\n", err)
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s; the daemon tries again at its next cycle\n", logredact.Full(err))
 		}
 	}
 	if turned.Watchman {
@@ -917,7 +952,7 @@ func runWatchmanDisarm(cmd *cobra.Command, _ []string) error {
 	err := watchmanDisarm(cmd, &out)
 	out.OK = err == nil
 	if err != nil {
-		out.Error = err.Error()
+		out.Error = logredact.Full(err)
 	}
 	if watchmanDisarmFlagJSON {
 		if werr := writeJSON(cmd.OutOrStdout(), out); werr != nil && err == nil {
@@ -937,6 +972,12 @@ func runWatchmanDisarm(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintln(w, "Taken back: Watchman has nothing now.")
 	default:
 		fmt.Fprintf(w, "Taken back. Watchman still has: %s.\n", armedText(out.Armed))
+	}
+	if line := watchmangoal.ReleasedLine(out.Released); line != "" {
+		fmt.Fprintln(w, line)
+	}
+	if out.StillWith != 0 {
+		fmt.Fprintf(w, "Watchman still decides in session %d: session %d covers it.\n", watchmanDisarmFlagSession, out.StillWith)
 	}
 	if out.HooksWarning != "" {
 		fmt.Fprintln(w, out.HooksWarning)
@@ -969,6 +1010,7 @@ func watchmanDisarm(cmd *cobra.Command, out *watchmanDisarmJSON) error {
 			return err
 		}
 		out.TakenAt = res.TakenAt.UTC().Format(time.RFC3339Nano)
+		out.Released, out.StillWith = res.Released, res.CoveredBySession
 		out.synced(res.Sync)
 		return nil
 	}
@@ -986,10 +1028,11 @@ func watchmanDisarm(cmd *cobra.Command, out *watchmanDisarmJSON) error {
 			nudge = nil
 		}
 	} else {
-		ok, err := database.DeleteWatchmanArming("target", watchmanDisarmFlagTarget)
+		ok, released, err := database.DisarmWatchmanTarget(watchmanDisarmFlagTarget)
 		if err != nil {
 			return err
 		}
+		out.Released = released
 		if !ok {
 			return fmt.Errorf("target %d was not handed to Watchman", watchmanDisarmFlagTarget)
 		}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -20,7 +21,7 @@ import (
 // chat and the owner is told. Nothing is merged and no session is finished
 // (WATCHMAN-08).
 
-// The values of the auto_merge setting.
+// Who merges, the values of the auto_merge setting.
 const (
 	mergeModeOff      = "off"
 	mergeModeUmbrella = "umbrella"
@@ -31,7 +32,9 @@ const (
 type planState struct {
 	target    db.Target
 	workbench int64
-	mode      string // auto_merge: off | umbrella | all
+	mode      string // who merges for the goal: off | umbrella | all
+	goalRule  bool   // mode comes from a goal's merge rule, not the project's
+	ruleAbove bool   // that rule is only another goal's over this work
 	tasks     []db.Target
 	sessions  []db.WatchmanGoalWorker // the newest judgeSessionsMax
 	workers   []db.WatchmanGoalWorker // all of them
@@ -43,10 +46,10 @@ type planState struct {
 	// the judge saw it (zero when none): the report's start when the goal had
 	// no arming of its own.
 	armedAbove time.Time
-	// finished: every task is finished, by mode.
+	// finished: every task is finished, by the merge rule over it.
 	finished bool
 	// converged are the in_review tasks with an open PR whose review
-	// converged (mode off), each with the PR's head; prs are those PRs'
+	// converged and whose merge rule is off, each with the PR's head; prs are those PRs'
 	// numbers.
 	converged map[int64]string
 	prs       []int
@@ -78,12 +81,26 @@ func (r *judgeRun) readPlan(ctx context.Context) (planState, error) {
 		return p, err
 	}
 	if p.workbench != 0 {
-		if p.mode, err = mergeModeFor(r.DB, p.workbench); err != nil {
+		rule, err := r.DB.WatchmanMergeRuleFor(ctx, p.workbench, 0, r.goal.TargetID)
+		if err != nil {
 			return p, err
 		}
+		p.mode, p.goalRule, p.ruleAbove = rule.Mode, rule.ByGoal(), rule.Above
 	}
 	for _, t := range p.tasks {
-		if t.Status != "done" && (t.Status != "in_review" || t.Held || p.mode != mergeModeOff) {
+		if t.Status == "done" {
+			continue
+		}
+		if t.Status != "in_review" || t.Held || p.workbench == 0 {
+			return p, nil
+		}
+		// The rule over the task itself, the one the merge step asks: a goal
+		// between this one and the task may narrow it further.
+		rule, err := r.DB.WatchmanMergeRuleFor(ctx, p.workbench, 0, int64(t.ID))
+		if err != nil {
+			return p, err
+		}
+		if rule.Mode != mergeModeOff {
 			return p, nil
 		}
 	}
@@ -237,7 +254,10 @@ func (r *judgeRun) prepareEnd(ctx context.Context, marks map[int64]judgeMark, pl
 // arming rows that are still the goal's and the ones read, and the report in
 // the goal's chat. What can have changed during the model call is read again
 // first: a task reopened or blocked, a review round opened, another
-// auto_merge or work the owner took back leaves the goal open and due (false).
+// merge rule or work the owner took back leaves the goal open and due (false).
+// So does a change the verdicts do not cover: a trigger that fired during the
+// run (settle cleared the run's own claim, so a due time still set is the
+// trigger's) or a task list other than the one judged (spec 5.5).
 func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 	ctx := context.Background() // a few local reads; the commit is not cut short
 	tasks, err := db.WatchmanGoalTasks(ctx, tx, r.goal.TargetID)
@@ -248,6 +268,12 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	var triggered bool
+	if err := tx.QueryRow(`SELECT judge_due_at IS NOT NULL FROM watchman_goals WHERE target_id = ?`, r.goal.TargetID).Scan(&triggered); err != nil {
+		return false, fmt.Errorf("reading the goal's due time: %w", err)
+	}
+	// Both lists are in the order of their ids.
+	same = same && !triggered && slices.EqualFunc(tasks, end.plan.tasks, func(a, b db.Target) bool { return a.ID == b.ID })
 	for _, t := range tasks {
 		if t.Status == "done" {
 			continue
@@ -261,14 +287,18 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		same = same && ok
-	}
-	if end.plan.workbench != 0 {
-		settings, err := db.WatchmanEffectiveSettings(tx, end.plan.workbench)
+		rule, err := db.WatchmanMergeRuleOn(ctx, tx, end.plan.workbench, 0, int64(t.ID))
 		if err != nil {
 			return false, err
 		}
-		same = same && settings.Values["auto_merge"].Value == end.plan.mode
+		same = same && ok && rule.Mode == mergeModeOff
+	}
+	if end.plan.workbench != 0 {
+		rule, err := db.WatchmanMergeRuleOn(ctx, tx, end.plan.workbench, 0, r.goal.TargetID)
+		if err != nil {
+			return false, err
+		}
+		same = same && rule.Mode == end.plan.mode
 	}
 	if !same {
 		return false, watchmangoal.MarkJudgeDue(tx, r.goal.TargetID, r.Clock())
@@ -282,6 +312,7 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 		return false, err
 	}
 	end.disarmed = 0
+	var released []int64
 	for _, a := range end.plan.arming {
 		if !slices.ContainsFunc(arming, func(b db.WatchmanArming) bool { return a.Scope == b.Scope && a.RefID == b.RefID }) {
 			continue // its session moved to another target
@@ -290,9 +321,23 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if ok {
-			end.disarmed++
+		if !ok {
+			continue
 		}
+		end.disarmed++
+		if a.Scope == "session" {
+			released = append(released, a.RefID)
+			continue
+		}
+		under, err := db.WatchmanSessionsUnderTargetTx(tx, a.RefID)
+		if err != nil {
+			return false, err
+		}
+		released = append(released, under...)
+	}
+	// The sessions these replaced go with them, as in a Take back.
+	if _, err := db.ReleaseReplacedSessionsTx(tx, released); err != nil {
+		return false, err
 	}
 	still, err := db.WatchmanGoalArmed(ctx, tx, r.goal.TargetID)
 	if err != nil {
@@ -341,7 +386,8 @@ func (r *judgeRun) afterReached(ctx context.Context, end *goalEnd) {
 	log.Printf("watchman judge: the goal of target %d is reached; %d arming row(s) handed back", r.goal.TargetID, end.disarmed)
 	if r.Sync != nil && end.disarmed > 0 {
 		if res := r.Sync(ctx, end.armedBefore); res.SidecarError != "" {
-			log.Printf("watchman judge: the sidecar after the goal of target %d: %s", r.goal.TargetID, res.SidecarError)
+			log.Printf("watchman judge: the sidecar after the goal of target %d was not refreshed (%s)",
+				r.goal.TargetID, logredact.Body([]byte(res.SidecarError)))
 		}
 	}
 	if r.Notify != nil {
@@ -395,9 +441,17 @@ func leftForOwner(p planState) string {
 		for _, n := range p.prs {
 			prs = append(prs, "#"+strconv.Itoa(n))
 		}
-		return "Left for you: merge the reviewed pull requests " + strings.Join(prs, ", ") + "."
+		left := "Left for you: merge the reviewed pull requests " + strings.Join(prs, ", ") + "."
+		if p.mode == mergeModeUmbrella && p.umbrella != "" {
+			left += " `" + p.umbrella + "` holds the rest of the work; merge its pull request if it is still open."
+		}
+		return left
 	case p.mode == mergeModeUmbrella && p.umbrella != "":
 		return "Left for you: `" + p.umbrella + "` holds the work; merge its pull request if it is still open."
+	case p.mode == mergeModeOff && p.ruleAbove:
+		return "I merged nothing: by your rule for another goal over this work you merge everything. Merge what is still open."
+	case p.mode == mergeModeOff && p.goalRule:
+		return "I merged nothing: by your rule for this goal you merge everything. Merge what is still open."
 	case p.mode == mergeModeOff:
 		return "I merged nothing: auto-merge is off. Merge what is still open."
 	}

@@ -145,7 +145,7 @@ func optionLabel(q asks.Question, text string) (string, bool) {
 // reply, refused rather than stored as "Other". On a multi-choice question
 // a comma-separated list is refused when every part names an option and one
 // of them is ambiguous; a part that names no option makes the reply free
-// text, as before. textAnswer never asks: its park or hand-back text is never
+// text, as before. TextAnswer never asks: its park or hand-back text is never
 // a short option label.
 func foldAmbiguous(q asks.Question, text string) bool {
 	if _, ok := optionLabel(q, text); ok {
@@ -241,13 +241,13 @@ func splitPerQuestion(qs []asks.Question, choice string) (map[string]string, err
 	return out, nil
 }
 
-// textAnswer answers an ask of kind with one text — a park, a hand-back, the
+// TextAnswer answers an ask of kind with one text — a park, a hand-back, the
 // check answer or a handover choice: every question takes it (its option
 // when one has that label, else as "Other"), a check marks every item
 // skipped and carries it as the note. A review cannot be answered with a
 // text (its verdict is the owner's, or Task 12's), nor a folder suggestion
 // (its answer acts on the Mac, the owner's alone): false.
-func textAnswer(kind string, p asks.Payload, text string) (asks.Answer, bool) {
+func TextAnswer(kind string, p asks.Payload, text string) (asks.Answer, bool) {
 	ans := emptyAnswer()
 	switch kind {
 	case asks.KindReview, db.AskKindFolder:

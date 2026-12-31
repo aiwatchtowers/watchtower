@@ -59,15 +59,24 @@ type DigestAsk struct {
 // CheckinDigest is what a check-in turn reads about its goal: facts since
 // Since, at most limit entries per kind, the rest only counted.
 type CheckinDigest struct {
-	Since     time.Time
-	Targets   []DigestTarget
-	Sessions  []DigestSession
-	PRs       []DigestPR
-	Asks      []DigestAsk
-	Decisions []string
+	Since    time.Time
+	Targets  []DigestTarget
+	Sessions []DigestSession
+	PRs      []DigestPR
+	// EarlierPRs merged before Since, but not before the goal's hand-over (none
+	// when that is not known). The PR cache may see a merge only after the
+	// report that followed it, and nothing stamps when it was seen; the slot's
+	// hash counts such a merge, so the turn is shown it with its time.
+	EarlierPRs []DigestPR
+	Asks       []DigestAsk
+	Decisions  []string
 
-	MoreTargets, MoreSessions, MorePRs, MoreAsks, MoreDecisions int
+	MoreTargets, MoreSessions, MorePRs, MoreEarlierPRs, MoreAsks, MoreDecisions int
 }
+
+// earlierMergesLimit is how many merges before Since a digest names, newest
+// first; the rest are counted.
+const earlierMergesLimit = 50
 
 // sessCTE is the sessions of the goal's targets; a row that names no target of
 // its own belongs to the goal through its session.
@@ -95,7 +104,7 @@ func ReadCheckinDigest(ctx context.Context, d *db.DB, goalID int64, since time.T
 	if out.Sessions, out.MoreSessions, err = digestSessions(ctx, tx, goalID, s, limit); err != nil {
 		return out, err
 	}
-	if out.PRs, out.MorePRs, err = digestPRs(ctx, tx, goalID, s, limit); err != nil {
+	if err = digestPRs(ctx, tx, goalID, limit, &out); err != nil {
 		return out, err
 	}
 	if out.Asks, out.MoreAsks, err = digestAsks(ctx, tx, goalID, s, limit); err != nil {
@@ -187,24 +196,60 @@ func digestSessions(ctx context.Context, tx *sql.Tx, goalID int64, since string,
 	return out, more, err
 }
 
-// digestPRs lists the pull requests of the goal's targets that merged since.
+// digestPRs puts the merges of the goal's targets into out: PRs has those
+// since out.Since (to the second, as every kind here), EarlierPRs the older
+// ones since the hand-over (db.WatchmanCheckinHandover), none when that is not
+// known. A merge from before a known hand-over is in neither.
 // The target's pr value keys the workbench_pr_states row (db.PRCacheRef) of
 // the target's own folder (the home folder when it has none): two folders may
 // both have a PR of one number. The cache is the only place a PR's own change
 // is stamped, so an edit of the target alone does not make its PR news.
-func digestPRs(ctx context.Context, tx *sql.Tx, goalID int64, since string, limit int) (out []DigestPR, more int, err error) {
+func digestPRs(ctx context.Context, tx *sql.Tx, goalID int64, limit int, out *CheckinDigest) error {
+	merged, err := goalMergedPRs(ctx, tx, goalID)
+	if err != nil {
+		return err
+	}
+	handover, err := db.WatchmanCheckinHandover(ctx, tx, goalID)
+	if err != nil {
+		return err
+	}
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].MergedAt.After(merged[j].MergedAt) })
+	// from is how many of merged, newest first, are not before at.
+	from := func(at time.Time) int {
+		at = at.UTC().Truncate(time.Second)
+		return sort.Search(len(merged), func(i int) bool { return merged[i].MergedAt.Before(at) })
+	}
+	fresh, handed := from(out.Since), 0
+	if !handover.IsZero() {
+		// Since may be before the hand-over of a goal armed only through its
+		// sessions: an interval back, or a report of an earlier hand-over.
+		handed = from(handover)
+		fresh = min(fresh, handed)
+	}
+	out.PRs, out.MorePRs = firstPRs(merged[:fresh], limit)
+	out.EarlierPRs, out.MoreEarlierPRs = firstPRs(merged[fresh:max(fresh, handed)], earlierMergesLimit)
+	return nil
+}
+
+func firstPRs(prs []DigestPR, limit int) ([]DigestPR, int) {
+	n := min(len(prs), limit)
+	return prs[:n], len(prs) - n
+}
+
+// goalMergedPRs is every merged PR of the goal's targets, by target id.
+func goalMergedPRs(ctx context.Context, tx *sql.Tx, goalID int64) (out []DigestPR, err error) {
 	targets, err := goalPRTargets(ctx, tx, goalID)
 	if err != nil || len(targets) == 0 {
-		return nil, 0, err
+		return nil, err
 	}
 	workbench := targets[0].project
 	home, err := db.HomeFolderIDOn(ctx, tx, workbench)
 	if err != nil {
-		return nil, 0, fmt.Errorf("reading the digest's PRs: %w", err)
+		return nil, fmt.Errorf("reading the digest's PRs: %w", err)
 	}
-	merged, err := mergedSince(ctx, tx, workbench, since)
+	merged, err := mergedPRs(ctx, tx, workbench)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	for _, t := range targets {
 		folder := t.folder
@@ -217,11 +262,7 @@ func digestPRs(ctx context.Context, tx *sql.Tx, goalID int64, since string, limi
 			out = append(out, t.pr)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].MergedAt.After(out[j].MergedAt) })
-	if len(out) > limit {
-		more, out = len(out)-limit, out[:limit]
-	}
-	return out, more, nil
+	return out, nil
 }
 
 type mergeKey struct {
@@ -234,11 +275,10 @@ type prMerge struct {
 	at    time.Time
 }
 
-// mergedSince is the PR cache rows of workbench that merged at or after
-// since, by folder and ref.
-func mergedSince(ctx context.Context, tx *sql.Tx, workbench int64, since string) (map[mergeKey]prMerge, error) {
+// mergedPRs is the PR cache rows of workbench that merged, by folder and ref.
+func mergedPRs(ctx context.Context, tx *sql.Tx, workbench int64) (map[mergeKey]prMerge, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT workbench_folder_id, ref, state, substr(merged_at, 1, 19) FROM workbench_pr_states
-		WHERE project_id = ? AND merged_at != '' AND substr(merged_at, 1, 19) >= ?`, workbench, since)
+		WHERE project_id = ? AND merged_at != ''`, workbench)
 	if err != nil {
 		return nil, fmt.Errorf("reading the digest's PRs: %w", err)
 	}
@@ -316,18 +356,28 @@ func digestAsks(ctx context.Context, tx *sql.Tx, goalID int64, since string, lim
 	return out, more, err
 }
 
+// watchmanChoiceLineSQL is a watchman_items row's line in a check-in's
+// Decisions section, and watchmanChoiceShownSQL picks the rows that have one:
+// the choices Watchman made on the items of the goal's targets (own,
+// db.WatchmanGoalOwnCTE) and sessions (sess, sessCTE).
+const (
+	watchmanChoiceLineSQL  = `'watchman: ' || COALESCE(NULLIF(question, ''), kind) || ' → ' || choice`
+	watchmanChoiceShownSQL = `(target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (SELECT id FROM sess))) AND ` +
+		db.WatchmanTwinDecisionSQL + ` AND choice != ''`
+)
+
 // digestDecisions lists the decision lines written since: the session
 // decisions on the goal's targets and sessions, and the choices Watchman made
-// on the items of those sessions.
+// on their items.
 func digestDecisions(ctx context.Context, tx *sql.Tx, goalID int64, since string, limit int) (out []string, more int, err error) {
 	more, err = digestRows(ctx, tx, "decisions", ` , `+sessCTE+` SELECT line FROM (
 			SELECT decided_by || ': ' || decision AS line, created_at AS at, id
 			FROM session_decisions
 			WHERE (target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (SELECT id FROM sess))) AND substr(created_at, 1, 19) >= ?2
 			UNION ALL
-			SELECT 'watchman: ' || COALESCE(NULLIF(question, ''), kind) || ' → ' || choice, decided_at, 1000000000 + id
+			SELECT `+watchmanChoiceLineSQL+`, decided_at, 1000000000 + id
 			FROM watchman_items
-			WHERE (target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (SELECT id FROM sess))) AND `+db.WatchmanTwinDecisionSQL+` AND choice != ''
+			WHERE `+watchmanChoiceShownSQL+`
 				AND substr(decided_at, 1, 19) >= ?2
 		) ORDER BY at DESC, id DESC`, goalID, since, limit, func(r *sql.Rows) error {
 		var line string
@@ -384,6 +434,17 @@ func (c CheckinDigest) Render() string {
 		lines = append(lines, fmt.Sprintf("%s %s: target #%d %s (%s)", oneLine(p.PR), orDash(p.State), p.TargetID, oneLine(p.Text), p.Status))
 	}
 	section("PRs:", lines, c.MorePRs)
+	if len(c.EarlierPRs) > 0 {
+		earlier := make([]string, len(c.EarlierPRs))
+		for i, p := range c.EarlierPRs {
+			earlier[i] = fmt.Sprintf("%s (target #%d, merged %s)", oneLine(p.PR), p.TargetID, p.MergedAt.UTC().Format(time.RFC3339))
+		}
+		b.WriteString("PRs merged earlier: " + strings.Join(earlier, ", "))
+		if c.MoreEarlierPRs > 0 {
+			fmt.Fprintf(&b, " … and %d more", c.MoreEarlierPRs)
+		}
+		b.WriteString("\n")
+	}
 	lines = nil
 	for _, a := range c.Asks {
 		where := fmt.Sprintf("target #%d", a.TargetID)

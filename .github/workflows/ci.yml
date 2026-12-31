@@ -184,6 +184,8 @@ jobs:
               - 'internal/watchman/{extralimit,hardlimit}.go'
               - 'internal/watchmanblock/block.go'
               - 'cmd/workbench_watchman_guard.go'
+              # the merge words of the goal (WatchmanGoalMergeTests)
+              - 'cmd/watchman_goal.go'
               - 'internal/features/registry.go'
               - 'internal/inboxfolders/icons.json'
               - 'internal/slackmanifest/slack-app-manifest.json'
@@ -209,7 +211,7 @@ jobs:
               # The interop helper GoInteropHelper builds for the Swift
               # interop tests (internal/sqlcipher/cmd/interop) and the
               # packages it links.
-              - 'internal/{agentkind,asks,db,dbfile,dbkey,fsutil,gitdir,inboxrules,llmusage,netsec,oauthclient,pricing,providers/caps,secretstore,slack}/**'
+              - 'internal/{agentkind,asks,db,dbfile,dbkey,fsutil,gitdir,inboxrules,llmusage,netsec,oauthclient,plantask,pricing,providers/caps,secretstore,slack,textutil}/**'
 
       # Only the gate scripts: the job stays a few seconds long.
       - uses: actions/checkout@v4

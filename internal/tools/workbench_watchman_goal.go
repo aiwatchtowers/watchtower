@@ -33,7 +33,9 @@ func sessionGoal(ctx context.Context, q db.Querier, sessionID int64) (bound, goa
 	if err != nil {
 		return 0, 0, err
 	}
-	if _, ok := armed[sessionID]; !ok {
+	// A sub-session covered only through its parent works on no goal: its tasks
+	// and its target stay as they are for a session nobody handed over.
+	if a, ok := armed[sessionID]; !ok || a.SessionID != 0 {
 		return 0, 0, nil
 	}
 	goal, err = db.WatchmanGoalFor(ctx, q, target.Int64)

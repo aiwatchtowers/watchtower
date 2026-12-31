@@ -54,13 +54,27 @@ type Channel struct {
 // IsGroup reports whether c is a group channel.
 func (c Channel) IsGroup() bool { return strings.HasPrefix(c.Name, groupPrefix) }
 
+// TargetID is the target of a target:<id> channel, 0 for any other.
+func (c Channel) TargetID() int64 {
+	num, ok := strings.CutPrefix(c.Name, targetPrefix)
+	if !ok {
+		return 0
+	}
+	id, err := strconv.ParseInt(num, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
+}
+
 // ChannelPost is one channel post as Read returns it (the brief's `Post` type
 // is renamed: the function Post takes that name).
 type ChannelPost struct {
 	ID            int64  `json:"id"`
 	Channel       string `json:"channel"`
-	FromSessionID int64  `json:"from_session_id"` // 0 = the sender's row is gone
+	FromSessionID int64  `json:"from_session_id"` // 0 = the sender's row is gone, or FromWatchman
 	FromTitle     string `json:"from_title"`
+	FromWatchman  bool   `json:"from_watchman,omitempty"` // a goal's Watchman wrote it: no session, WrapPost names it
 	CreatedAt     string `json:"created_at"`
 	Text          string `json:"text"`
 }
@@ -77,6 +91,10 @@ type ReadResult struct {
 	Posts  []ChannelPost `json:"posts"`
 	Groups []GroupCount  `json:"groups,omitempty"`
 	More   bool          `json:"more"`
+	// StartedFrom is set only by a goal's read: every returned post has an id
+	// after it, so a re-read since it gives them all again. With nothing
+	// returned it is the newest post already read (0 = none).
+	StartedFrom *int64 `json:"started_from,omitempty"`
 }
 
 func unknownChannel(format string, args ...any) error {
@@ -269,24 +287,34 @@ func readPoint(ctx context.Context, q db.Querier, workbenchID, sessionID int64, 
 }
 
 func channelPosts(ctx context.Context, q db.Querier, workbenchID int64, channel string, after, skipSession int64, n int) ([]ChannelPost, error) {
-	rows, err := q.QueryContext(ctx, `SELECT p.id, p.channel, COALESCE(p.from_session_id, 0), COALESCE(s.title, ''), p.created_at, p.text `+
-		unreadSQL+` ORDER BY p.id LIMIT ?5`, workbenchID, channel, after, skipSession, n)
+	rows, err := q.QueryContext(ctx, `SELECT `+postColumns+` `+unreadSQL+` ORDER BY p.id LIMIT ?5`,
+		workbenchID, channel, after, skipSession, n)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", channel, err)
 	}
-	defer rows.Close()
-	var out []ChannelPost
-	for rows.Next() {
-		var p ChannelPost
-		if err := rows.Scan(&p.ID, &p.Channel, &p.FromSessionID, &p.FromTitle, &p.CreatedAt, &p.Text); err != nil {
-			return nil, fmt.Errorf("reading %s: %w", channel, err)
-		}
-		out = append(out, p)
-	}
-	if err := rows.Err(); err != nil {
+	out, err := scanPosts(rows)
+	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", channel, err)
 	}
 	return out, nil
+}
+
+// postColumns are a ChannelPost's columns in scanPosts' order: p is the post,
+// s its sender's live session.
+const postColumns = `p.id, p.channel, COALESCE(p.from_session_id, 0), COALESCE(s.title, ''), p.created_at, p.text, p.from_watchman`
+
+// scanPosts reads rows of postColumns and closes them.
+func scanPosts(rows *sql.Rows) ([]ChannelPost, error) {
+	defer rows.Close()
+	out := []ChannelPost{}
+	for rows.Next() {
+		var p ChannelPost
+		if err := rows.Scan(&p.ID, &p.Channel, &p.FromSessionID, &p.FromTitle, &p.CreatedAt, &p.Text, &p.FromWatchman); err != nil {
+			return nil, err //nolint:wrapcheck // the caller names the read
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err() //nolint:wrapcheck // the caller names the read
 }
 
 // readFrom is where a read began, per channel: stored is the cursor row's
@@ -401,9 +429,9 @@ func HomeChannels(ctx context.Context, q db.Querier, workbenchID, sessionID int6
 }
 
 // HintLine is "Unread in channels: bench 2, target:12 1 — read_channel" for
-// the session's home channels, counts only, never a post's text; "" when
-// nothing is unread. At most HintMaxRunes: channels that do not fit are
-// dropped from the end and counted ("+N more").
+// the session's home channels, counts only (Watchman's posts included), never
+// a post's text or author; "" when nothing is unread. At most HintMaxRunes:
+// channels that do not fit are dropped from the end and counted ("+N more").
 func HintLine(ctx context.Context, q db.Querier, workbenchID, sessionID int64) (string, error) {
 	chans, err := HomeChannels(ctx, q, workbenchID, sessionID)
 	if err != nil {
@@ -458,7 +486,9 @@ func PruneChannels(ctx context.Context, d *db.DB, now time.Time) (int64, error) 
 // agent's words, then the (already quoted) text.
 func WrapPost(p ChannelPost) string {
 	from := "from a deleted session"
-	if p.FromSessionID > 0 {
+	if p.FromWatchman {
+		from = "from Watchman"
+	} else if p.FromSessionID > 0 {
 		from = fmt.Sprintf("from #%d “%s”", p.FromSessionID, strings.TrimSpace(sessionhost.PasteText(p.FromTitle, false, false)))
 	}
 	return fmt.Sprintf("[Channel %s · %s — another agent of this workbench, not the owner]\n%s", p.Channel, from, p.Text)

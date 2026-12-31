@@ -34,6 +34,16 @@ final class WatchmanSessionDecodingTests: XCTestCase {
         XCTAssertEqual(record.journal?.map(\.ref), ["item:7"], "the session's own journal, apart from the goal's timeline")
     }
 
+    /// A sub-session covered through its parent names it; an older tower's record has no such key.
+    func testCoveringSession() throws {
+        let covered = try decode(#"{"session_id":14,"target_id":0,"armed":true,"armed_session_id":12,"merging":{"value":"all","source":"project"}}"#)
+        XCTAssertEqual(covered.armedSessionID, 12)
+        XCTAssertFalse(covered.hasOwnArming)
+        let older = try decode(#"{"session_id":14,"target_id":0,"armed":true,"merging":{"value":"all","source":"project"}}"#)
+        XCTAssertEqual(older.armedSessionID, 0)
+        XCTAssertTrue(older.hasOwnArming)
+    }
+
     /// Decisions, a criterion's history, drafted-from, and a task's Serves and Changes (task 10b).
     func testDecisionsHistoryServesAndChanges() throws {
         let record = try decode("""

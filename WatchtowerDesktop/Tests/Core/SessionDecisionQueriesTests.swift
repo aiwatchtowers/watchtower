@@ -77,6 +77,21 @@ final class SessionDecisionQueriesTests: XCTestCase {
         }
     }
 
+    /// A quote of several lines (a whole message from the Watchman chat) shows
+    /// on the row's one line with its line breaks as spaces; the text is kept.
+    func testOwnerQuoteLineFoldsLineBreaks() {
+        func line(_ quote: String) -> String {
+            SessionDecision(
+                id: 1, workbenchID: 1, sessionID: nil, targetID: 1, askID: nil, decidedBy: .owner,
+                decision: "Keep task 8", why: "", ifWrong: "", ownerQuote: quote,
+                createdAt: "2026-12-30T10:00:00Z", sessionTitle: nil, targetTitle: nil
+            ).ownerQuoteLine
+        }
+        XCTAssertEqual(line("Keep task 8.\r\n\r\n  Drop task 9.\nNot before Friday."), "Keep task 8. Drop task 9. Not before Friday.")
+        XCTAssertEqual(line("keep  task 8 for now"), "keep  task 8 for now")
+        XCTAssertEqual(line(""), "")
+    }
+
     func testFetchSessionScopeNewestFirst() throws {
         let queue = try TestDatabase.create()
         let fixture = try seed(queue)

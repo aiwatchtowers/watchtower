@@ -78,10 +78,10 @@ func TestSettleAndRequeueSessionMessage(t *testing.T) {
 	held := newTestMessage(t, d, wb, a, b)
 	_, err := d.ClaimSessionMessage(ctx, held)
 	require.NoError(t, err)
-	require.NoError(t, d.RequeueSessionMessage(ctx, held))
+	require.NoError(t, d.RequeueSessionMessage(ctx, held, ""))
 	state, _ := messageState(t, d, held)
 	assert.Equal(t, "queued", state, "a held delivery goes back to the queue")
-	assert.ErrorIs(t, d.RequeueSessionMessage(ctx, held), ErrSessionMessageNotPending, "only a delivering row requeues")
+	assert.ErrorIs(t, d.RequeueSessionMessage(ctx, held, ""), ErrSessionMessageNotPending, "only a delivering row requeues")
 
 	typed := newTestMessage(t, d, wb, a, b)
 	_, err = d.ClaimSessionMessage(ctx, typed)

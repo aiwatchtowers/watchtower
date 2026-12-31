@@ -24,8 +24,10 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/providers"
+	"watchtower/internal/sessionstart"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 )
@@ -50,6 +52,15 @@ type checkinHost struct {
 	withTools func() bool
 	now       func() time.Time
 	logf      func(format string, args ...any)
+	// For checkinDigest: the PR reader, and the sessions the session host
+	// runs (checkinRuns).
+	pr   checkinPRReader
+	live func(context.Context) (map[int64]bool, error)
+	// starts is when each of those runs started (checkinRunStarts); nil = no
+	// session's log is read, and a parked stall is one by its row.
+	starts func(context.Context) (map[int64]time.Time, error)
+	// replies reads what the sessions answered; nil = no reply is read.
+	replies func(*db.DB) watchmangoal.RepliesFunc
 }
 
 // checkinOwnerAskFence opens the reply's owner-ask block (§5).
@@ -74,7 +85,14 @@ type checkinSlotRows struct {
 	replyAt              time.Time
 }
 
-// runCheckin runs claim c's check-in (§3). Before the spawn one write
+// runCheckin runs claim c's check-in (§3). A slot whose digest is the one the
+// last report was made on is CheckinQuiet: no turn, no chat, message or digest
+// written (spec 2026-12-29-watchman-manager-design.md §2.3, D12; reading the
+// digest may store a PR line in checkin_pr_seen); the goal's start turn is
+// never quiet, nor are the first ones after the judge found a criterion that
+// nothing can settle, while no new text for it was proposed
+// (watchmangoal.RewriteCardMissing). Before that every slot moves on a goal
+// whose start turn found no tasks (watchmangoal.NoTasksStep). Before the spawn one write
 // transaction checks that c still holds its slot, under the hand-over it
 // was claimed for, and that the goal is not reached
 // (db.CheckWatchmanCheckinHoldTx: else CheckinGone, or the lost lease as the
@@ -85,19 +103,42 @@ type checkinSlotRows struct {
 // The child's busy refusal is CheckinBusy; checkin_stale (the owner chatted
 // past a failed run) is CheckinStale; a done reply files its owner ask
 // (fileCheckinAsk) and is CheckinDone, at the time the turn's reply was
-// read, with the host's time before the spawn as its digest time; anything else is an error (CheckinFailed).
+// read, with the host's time before the spawn as its digest time; anything
+// else is an error (CheckinFailed).
 func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim) (daemon.CheckinResult, error) {
-	s, gone, err := openCheckinSlot(ctx, d, c)
+	if err := watchmangoal.NoTasksStep(ctx, d, c.TargetID, h.now()); err != nil {
+		h.logf("watchman check-in of goal %d: following up on its tasks: %v", c.TargetID, err)
+	}
+	digest, same := readCheckinDigest(ctx, d, h, c)
+	if err := ctx.Err(); err != nil {
+		return daemon.CheckinResult{}, fmt.Errorf("the check-in of goal %d: %w", c.TargetID, err)
+	}
+	if same {
+		starting, err := d.WatchmanStartPending(ctx, c.TargetID)
+		if err != nil {
+			h.logf("watchman check-in of goal %d: %v; it runs", c.TargetID, err)
+		}
+		same = err == nil && !starting
+	}
+	if same {
+		missing, err := watchmangoal.RewriteCardMissing(ctx, d, c.TargetID)
+		if err != nil {
+			h.logf("watchman check-in of goal %d: whether a criterion waits for a new text is not known, so it runs: %v", c.TargetID, err)
+		}
+		same = err == nil && !missing
+	}
+	s, end, err := openCheckinSlot(ctx, d, c, same)
 	if err != nil {
 		return daemon.CheckinResult{}, err
 	}
-	if gone {
-		return daemon.CheckinResult{Outcome: daemon.CheckinGone}, nil
+	if end != 0 {
+		return daemon.CheckinResult{Outcome: end}, nil
 	}
 	if s.reply != 0 {
 		// Landed under an earlier run: its row's time is the closest known;
-		// that run read its digest at some time at or after the slot.
-		return finishCheckin(ctx, d, h, c, s, s.replyAt, c.Slot)
+		// that run read its digest at some time at or after the slot. What it
+		// read is not known, so the stored digest goes: the next slot runs.
+		return finishCheckin(ctx, d, h, c, s, s.replyAt, c.Slot, "")
 	}
 	turn := s.turn
 	if turn == "" {
@@ -126,7 +167,7 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 	}
 	if after.reply != 0 {
 		// The reply row is written when the turn starts; it is done now.
-		return finishCheckin(ctx, d, h, c, after, h.now(), digestAt)
+		return finishCheckin(ctx, d, h, c, after, h.now(), digestAt, digest)
 	}
 	switch {
 	case spawnErr != nil:
@@ -141,17 +182,60 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 	return daemon.CheckinResult{}, fmt.Errorf("the check-in of goal %d (exit %d): %w", c.TargetID, code, errCheckinNoReply)
 }
 
+// readCheckinDigest is the digest of what claim c's turn would read now, and
+// whether it is the one stored with the last report. It runs before the turn
+// lock and in no write transaction: only c's holder stores a digest, and
+// openCheckinSlot checks that c still is. A failure is logged and is never
+// "nothing new": same is false, and an unread digest is "", which equals no
+// later one. It has a third of what is left of the lease, so a git or gh that
+// hangs leaves the turn its time.
+func readCheckinDigest(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim) (digest string, same bool) {
+	ctx, cancel := context.WithTimeout(ctx, c.Lease.Sub(h.now())/3)
+	defer cancel()
+	digest, err := checkinDigest(ctx, d, h, c.TargetID, h.now())
+	if err != nil {
+		h.logf("watchman check-in of goal %d: what it would read is not known, so it runs: %v", c.TargetID, err)
+		return "", false
+	}
+	stored, err := d.WatchmanCheckinDigest(ctx, c.TargetID)
+	if err != nil {
+		h.logf("watchman check-in of goal %d: the last digest is not known, so it runs: %v", c.TargetID, err)
+		return digest, false
+	}
+	return digest, digest != "" && digest == stored
+}
+
 // finishCheckin ends a slot whose done reply landed: its owner ask is filed
-// (a failure is logged; the report stands and is never doubled), and the
-// result is CheckinDone with the reply. A lost lease is the error: the run
-// that took the slot over files the ask.
+// (a failure is logged; the report stands and is never doubled), the digest
+// its turn was run on is stored, and the result is CheckinDone with the reply.
+// The stored digest is always the newest report's: "" (not known) goes over an
+// older report's one too, and when the write fails DigestLost has the write
+// that ends the claim clear it. The digest comes after the reply and before
+// that write: after a death in between the claim is still held, so no slot is
+// compared with the older digest before the rerun stores "". Each costs one
+// extra turn, never a lost one. A lost lease is the error: the run that took
+// the slot over files the ask.
+//
+// The reply of the goal's start turn ends it (start_done_at), in the ask's
+// transaction when there is one. A death before that leaves the slot claimed
+// and the goal in its start turn: the rerun finds the reply and ends it here,
+// with no second turn. A failure to end it is the error, for the same reason.
+// The follow-ups come after the commit: a goal with no tasks (NoTasksStep,
+// picked up by the next slot when the process dies here) and the "Under
+// control" line, written again by a rerun of this slot, lost when the slot
+// ended.
 func finishCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim, s checkinSlotRows,
-	replyAt, digestAt time.Time) (daemon.CheckinResult, error) {
+	replyAt, digestAt time.Time, digest string) (daemon.CheckinResult, error) {
 	done := daemon.CheckinResult{Outcome: daemon.CheckinDone, ReplyAt: replyAt, DigestAt: digestAt, ReplyID: s.reply}
+	starting, err := d.WatchmanStartPending(ctx, c.TargetID)
+	if err != nil {
+		return done, err
+	}
+	ended := false
 	ask, rest, ok := parseOwnerAsk(s.replyText)
 	switch {
 	case ok:
-		err := fileCheckinAsk(ctx, d, h, c, s.reply, ask, rest)
+		ended, err = fileCheckinAsk(ctx, d, h, c, s.reply, ask, rest, starting)
 		if errors.Is(err, db.ErrWatchmanCheckinLeaseLost) {
 			return done, err
 		}
@@ -161,37 +245,75 @@ func finishCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCh
 	case strings.Contains(s.replyText, checkinOwnerAskFence):
 		h.logf("watchman check-in of goal %d: reply %d has a malformed owner-ask block, left as is", c.TargetID, s.reply)
 	}
+	if starting && !ended {
+		if ended, err = watchmangoal.EndStartTurn(ctx, d, c, h.now()); err != nil {
+			return done, err
+		}
+	}
+	if err := d.SetWatchmanCheckinDigest(ctx, c, digest); err != nil {
+		h.logf("watchman check-in of goal %d: the digest was not stored, so the next slot runs: %v", c.TargetID, err)
+		done.DigestLost = true
+	}
+	afterStartTurn(ctx, d, h, c, ended)
 	return done, nil
 }
 
-// openCheckinSlot is runCheckin's write transaction before the spawn: gone
-// when the goal has no row, is reached, or is not handed over as it was at
-// the claim; db.ErrWatchmanCheckinLeaseLost when another claim took the
-// slot (nothing written either way); else the goal chat, opened when
-// missing, and the slot's rows in it.
-func openCheckinSlot(ctx context.Context, d *db.DB, c db.WatchmanCheckinClaim) (s checkinSlotRows, gone bool, err error) {
+// afterStartTurn is what follows a start turn that ended: now (ended), or in
+// an earlier run of claim c's slot that may have died before the "Under
+// control" line; that line's key keeps a second one out.
+func afterStartTurn(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim, ended bool) {
+	if ended {
+		if err := watchmangoal.NoTasksStep(ctx, d, c.TargetID, h.now()); err != nil {
+			h.logf("watchman check-in of goal %d: following up on its tasks: %v", c.TargetID, err)
+		}
+	} else {
+		inSlot, err := d.WatchmanStartEndedSince(ctx, c.TargetID, c.Slot)
+		if err != nil {
+			h.logf("watchman check-in of goal %d: %v", c.TargetID, err)
+		}
+		if err != nil || !inSlot {
+			return
+		}
+	}
+	if err := watchmangoal.WriteUnderControl(ctx, d, c.TargetID); err != nil {
+		h.logf("watchman check-in of goal %d: %v", c.TargetID, err)
+	}
+}
+
+// openCheckinSlot is runCheckin's write transaction before the spawn. end is
+// the outcome of a slot that takes no turn: daemon.CheckinGone when the goal
+// has no row, is reached, or is not handed over as it was at the claim, and
+// daemon.CheckinQuiet when same says that the turn would read nothing new (not
+// for a slot tried before: its trigger waits for a reply).
+// db.ErrWatchmanCheckinLeaseLost when another claim took the slot. Nothing is
+// written in any of these; else (end 0) the goal chat, opened when missing,
+// and the slot's rows in it.
+func openCheckinSlot(ctx context.Context, d *db.DB, c db.WatchmanCheckinClaim, same bool) (s checkinSlotRows, end daemon.CheckinOutcome, err error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
-		return s, false, fmt.Errorf("opening the check-in of goal %d: %w", c.TargetID, err)
+		return s, 0, fmt.Errorf("opening the check-in of goal %d: %w", c.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	switch err := db.CheckWatchmanCheckinHoldTx(ctx, tx, c); {
 	case errors.Is(err, db.ErrWatchmanCheckinGone):
-		return s, true, nil
+		return s, daemon.CheckinGone, nil
 	case err != nil:
-		return s, false, err
+		return s, 0, err
 	}
 	conv, err := watchmangoal.ConversationFor(tx, c.TargetID)
 	if err != nil {
-		return s, false, err
+		return s, 0, err
 	}
 	if s, err = readCheckinSlot(ctx, tx, conv, c); err != nil {
-		return s, false, err
+		return s, 0, err
+	}
+	if same && s.trigger == 0 && s.reply == 0 {
+		return s, daemon.CheckinQuiet, nil // rolled back: a chat just made goes too
 	}
 	if err := tx.Commit(); err != nil {
-		return s, false, fmt.Errorf("opening the check-in of goal %d: %w", c.TargetID, err)
+		return s, 0, fmt.Errorf("opening the check-in of goal %d: %w", c.TargetID, err)
 	}
-	return s, false, nil
+	return s, 0, nil
 }
 
 // readCheckinSlot reads claim c's rows in goal chat conv: the trigger (by
@@ -329,11 +451,13 @@ func parseOwnerAsk(text string) (ask ownerAskBlock, rest string, ok bool) {
 // at the workbench's open-ask cap, no ask is filed and the block becomes its
 // readable fallback line. A goal reached, taken back or handed over again
 // since the claim gets no question: the block just leaves the reply.
-// ErrWatchmanCheckinLeaseLost when c lost its slot: nothing is written.
-func fileCheckinAsk(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim, replyID int64, ask ownerAskBlock, rest string) error {
+// starting: the reply ends the goal's start turn too (ended), except for such
+// a goal. ErrWatchmanCheckinLeaseLost when c lost its slot: nothing is written.
+func fileCheckinAsk(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim, replyID int64, ask ownerAskBlock, rest string,
+	starting bool) (ended bool, err error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("filing the check-in ask: %w", err)
+		return false, fmt.Errorf("filing the check-in ask: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	gone := false
@@ -342,14 +466,14 @@ func fileCheckinAsk(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanC
 		h.logf("watchman check-in of goal %d: the goal was reached or handed over again; its question is dropped", c.TargetID)
 		gone = true
 	case err != nil:
-		return err
+		return false, err
 	}
 	var lastOpen bool
 	var workbench sql.NullInt64
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_goals g JOIN owner_asks a ON a.id = g.checkin_ask_id
 		WHERE g.target_id = ? AND a.status = 'open'), (SELECT project_id FROM targets WHERE id = ?)`, c.TargetID, c.TargetID).
 		Scan(&lastOpen, &workbench); err != nil {
-		return fmt.Errorf("reading the last check-in ask: %w", err)
+		return false, fmt.Errorf("reading the last check-in ask: %w", err)
 	}
 	text := rest
 	switch {
@@ -364,19 +488,24 @@ func fileCheckinAsk(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanC
 			break
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err := db.SetWatchmanCheckinAskTx(tx, c, id); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_messages SET text = ? WHERE id = ?`, text, replyID); err != nil {
-		return fmt.Errorf("rewriting the check-in reply: %w", err)
+		return false, fmt.Errorf("rewriting the check-in reply: %w", err)
+	}
+	if ended = starting && !gone; ended {
+		if err := db.MarkWatchmanStartDoneTx(tx, c, h.now()); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("filing the check-in ask: %w", err)
+		return false, fmt.Errorf("filing the check-in ask: %w", err)
 	}
-	return nil
+	return ended, nil
 }
 
 // insertCheckinAsk inserts ask as the goal's open question (the
@@ -522,6 +651,51 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 	}
 }
 
+// checkinRuns is the sessions the session host runs, for a digest. Unlike
+// hostRuns it takes a host that is there but does not answer as an error
+// (liveSessions): "nothing runs" at two slots in a row would be two equal
+// digests.
+func checkinRuns(ctx context.Context, cfg *config.Config) (map[int64]bool, error) {
+	p := sessionstart.NewPort(sessionStartDeps(cfg, nil), nil)
+	defer func() { _ = p.Close() }()
+	return boundedRuns(ctx, liveSessions(p))
+}
+
+// checkinRunStarts is checkinRuns with when each run started, for
+// liveActivity.
+func checkinRunStarts(ctx context.Context, cfg *config.Config) (map[int64]time.Time, error) {
+	p := sessionstart.NewPort(sessionStartDeps(cfg, nil), nil)
+	defer func() { _ = p.Close() }()
+	return boundedRuns(ctx, liveRunStarts(p))
+}
+
+// boundedRuns is read under HostRunsTimeout: a silent host is given up on. Its
+// error may name the host's socket, so a log line shows only its class and a
+// fingerprint (FILES-01).
+func boundedRuns[T any](ctx context.Context, read func(context.Context) (map[int64]T, error)) (map[int64]T, error) {
+	ctx, cancel := context.WithTimeout(ctx, sessionstart.HostRunsTimeout)
+	defer cancel()
+	runs, err := read(ctx)
+	if err != nil {
+		return nil, logredact.Errorf("asking the session host (%s): %s", logredact.Class(err), logredact.Text(err.Error()))
+	}
+	return runs, nil
+}
+
+// watchmanCheckinHost is the daemon's checkinHost, with exe as the child.
+func watchmanCheckinHost(cfg *config.Config, exe string, provider func() string) checkinHost {
+	return checkinHost{
+		spawn:     execCheckinSpawner(exe, cfg.ActiveWorkspace, flagConfig, cfg.DBPath(), checkinKillGrace),
+		withTools: func() bool { return providers.RunsChild(provider()) },
+		now:       time.Now,
+		logf:      log.Printf,
+		pr:        readCheckinPR,
+		live:      func(ctx context.Context) (map[int64]bool, error) { return checkinRuns(ctx, cfg) },
+		starts:    func(ctx context.Context) (map[int64]time.Time, error) { return checkinRunStarts(ctx, cfg) },
+		replies:   sessionReplyList,
+	}
+}
+
 // watchmanCheckinDeps is the daemon's check-in runner (#3048): the daemon's
 // own binary as the child, on its workspace, --config and database, with
 // the goal chat's tools when the configured provider runs an MCP child (as
@@ -532,13 +706,7 @@ func watchmanCheckinDeps(cfg *config.Config, database *db.DB) daemon.CheckinDeps
 		log.Printf("watchman check-in: off, the watchtower binary was not found: %v", err)
 		return daemon.CheckinDeps{}
 	}
-	provider := daemonProvider(cfg, log.Default())
-	h := checkinHost{
-		spawn:     execCheckinSpawner(exe, cfg.ActiveWorkspace, flagConfig, cfg.DBPath(), checkinKillGrace),
-		withTools: func() bool { return providers.RunsChild(provider()) },
-		now:       time.Now,
-		logf:      log.Printf,
-	}
+	h := watchmanCheckinHost(cfg, exe, daemonProvider(cfg, log.Default()))
 	return daemon.CheckinDeps{
 		Run: func(ctx context.Context, c db.WatchmanCheckinClaim) (daemon.CheckinResult, error) {
 			return runCheckin(ctx, database, h, c)

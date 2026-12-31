@@ -159,11 +159,25 @@ func TestChatMode_NarrowSurfaceMountsOnlyItsRow(t *testing.T) {
 		})
 	}
 	// The Watchman goal chat's row past its own tools (spec
-	// 2026-12-13-watchman-chat-session-control §3.1): of the shared tools it
-	// mounts get_agent_session alone; get_action is not in its row.
+	// 2026-12-29-watchman-manager §1.1): of the shared tools it mounts
+	// get_agent_session, the workbench reads and the two board writes;
+	// get_action is not in its row.
 	database := seedDB(t)
-	got := toolNames(t, newChatSession(t, database, goalChatRegistry(t, database), tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 1}))
-	if want := map[string]bool{"get_agent_session": true}; !maps.Equal(got, want) {
+	wb, err := database.CreateWorkbench("acme-web", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := toolNames(t, newChatSession(t, database, goalChatRegistry(t, database), tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 1, WorkbenchID: wb}))
+	want := map[string]bool{}
+	for _, name := range []string{
+		"get_agent_session",
+		"workbench_info", "workbench_board", "list_targets", "get_target", "list_comments", "list_asks", "get_ask",
+		"get_review", "get_spec_review", "list_sessions", "search_knowledge", "get_knowledge_document",
+		"create_targets", "update_target",
+	} {
+		want[name] = true
+	}
+	if !maps.Equal(got, want) {
 		t.Fatalf("the Watchman surface mounts %v of the shared tools, want %v", got, want)
 	}
 }

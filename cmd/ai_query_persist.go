@@ -100,6 +100,9 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	if aiFlagCheckin != "" {
 		opts = append(opts, chatstore.WithCheckin(checkinKey()))
 	}
+	if aiFlagTaken {
+		opts = append(opts, chatstore.WithTakenTurn())
+	}
 	store := chatstore.New(database, db.ChatLeaseDesktop, "", opts...)
 	var et *chatstore.EmbeddedTurn
 	if ownerTurnCompose(aiFlagCompose) {

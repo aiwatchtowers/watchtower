@@ -134,8 +134,8 @@ func TestHeldTask_EveryReader(t *testing.T) {
 		e.drive()
 		e.wantStarts()
 		assert.Empty(t, e.finishedEntries(), "a held task keeps the target open")
-		e.leaf("b", "todo")
+		free := e.leaf("b", "todo")
 		e.drive()
-		e.wantStarts(e.group())
+		e.wantLeafStarts(free)
 	})
 }

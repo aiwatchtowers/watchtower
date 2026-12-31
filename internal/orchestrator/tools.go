@@ -20,7 +20,6 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/tools"
-	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 )
@@ -51,7 +50,13 @@ type ToolDeps struct {
 	Workspace string
 	// Run reads a session's run off the session host: ok false when the host
 	// lists none. Stop and restart stop the launch it read (F2).
-	Run     func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error)
+	Run func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error)
+	// Activity reads the tool call a session has open and its start: a
+	// check-in restarts no session that works, and a long call's card only its
+	// own call. nil = not known.
+	Activity watchmangoal.ActivityFunc
+	// Replies is what session_replies reads. nil: nothing can be read.
+	Replies watchmangoal.RepliesFunc
 	Start   func(ctx context.Context, r StartRequest) (StartResult, error)
 	StartIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error)
 	// Stop stops launch of the session; a run that changed since is
@@ -68,6 +73,23 @@ type ToolDeps struct {
 	// started. restart_session asks it before its stop, as CheckFolder. nil
 	// = no pre-check; the start still checks.
 	CheckAgent func(ctx context.Context, agent string) error
+	// StartTarget starts the next session on a target for a check-in, by the
+	// drive's own path (watchmanact.StartForCheckin): parallel_sessions, the
+	// day's cap and the retry rule hold. The session's id, or why nothing
+	// started. runs is why the check-in may start nothing any more (its turn
+	// ended, the target left its goal), asked again after the start's host
+	// reads, right before its claim. nil = a check-in starts nothing.
+	StartTarget func(ctx context.Context, wb, target int64, runs func() error) (sessionID int64, err error)
+	// AskParked is whether the twin would leave the ask, or this answer to
+	// it, to the owner (watchmanact.AskParkedForCheckin). Asked in a check-in
+	// only; nil = a check-in answers nothing.
+	AskParked func(ctx context.Context, askID int64, answer string) (reason string, parked bool, err error)
+	// CloseReady is why a check-in may not close the session yet, nil when it
+	// may: its work is merged and its cleanup would keep nothing (cmd:
+	// orchestratorCloseReady). Asked before the stop, since an unattended
+	// close stops nothing it could not finish, and again before the cleanup;
+	// nil = a check-in closes nothing. The owner's close never asks it.
+	CloseReady func(ctx context.Context, workbenchID, sessionID int64) error
 	// Close is close_session's cleanup (spec 2026-12-13 §3.6 step 3): the
 	// phone close's own (cmd: daemonSessionClose under closeCleanupLock) on
 	// a stopped session this close has marked. The tool takes the mark and
@@ -92,6 +114,17 @@ type ToolDeps struct {
 	// to the next Watchman turn's orphan sweep. Filled in cmd, since this
 	// package cannot import chatstore (#3014 F1).
 	ChatsGone func(ids []int64)
+	// RunGh runs gh for session_work's pull request (cmd:
+	// watchmanact.GroupRun, killed with its children); nil = only the PR
+	// stored on the session's target.
+	RunGh watchmanact.RunFunc
+	// GitLimit is how long one git command of session_work or session_file
+	// may run; 0 = 10 s.
+	GitLimit time.Duration
+	// limit and git are, in tests, in place of context.WithTimeout and of
+	// gitbin.Locate.
+	limit func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	git   func() (string, bool)
 }
 
 // liveFunc is Run as sessionmsg reads it: running = listed and not exited.
@@ -119,12 +152,16 @@ func (d ToolDeps) liveFunc() sessionmsg.LiveFunc {
 func (d ToolDeps) GoalChatDeps() watchmangoal.ChatDeps {
 	return watchmangoal.ChatDeps{
 		SendLine: func(ctx context.Context, database *db.DB, wb, session, goal int64, text string) (int64, error) {
-			return queueWith(ctx, database, d, wb, session, text, sessionmsg.Goal{TargetID: goal, Armed: true}, sessionmsg.SendOwnerLine)
+			return queueWith(ctx, database, d, wb, session, text, sessionmsg.Goal{TargetID: goal, Armed: true}, nil, sessionmsg.SendOwnerLine)
+		},
+		SendCheckinLine: func(ctx context.Context, database *db.DB, wb, session, goal int64, text string, runs func() error) (int64, error) {
+			return queueWith(ctx, database, d, wb, session, text, sessionmsg.Goal{TargetID: goal, Armed: true}, runs, sessionmsg.SendFromOwnerChat)
 		},
 		CheckText: checkHardLimit,
 		ApplyLock: func(ctx context.Context, database *db.DB, row *db.AgentAction) (func(), error) {
 			return lockApply(ctx, database, row.ConversationID)
 		},
+		Replies: d.Replies,
 	}
 }
 
@@ -196,17 +233,60 @@ func lockApply(ctx context.Context, d *db.DB, conv int64) (func(), error) {
 	return unlock, nil
 }
 
-// GoalTools are the Watchman goal chat's own write tools (spec
-// 2026-12-13-watchman-chat-session-control §3.1): the watchman surface only,
-// their phone grants in GoalToolGrants. Its session tools are WriteTools.
-func GoalTools(deps ToolDeps) []*tools.Tool {
-	return []*tools.Tool{closeSessionTool(deps)}
+// BoardTools is list with the two board writes (create_targets,
+// update_target) under the apply lock of the goal chat that calls them, as its
+// other writes: a settle then never closes one that is still running. A call
+// from another surface takes no lock.
+func BoardTools(list []*tools.Tool) []*tools.Tool {
+	for _, t := range list {
+		if t.Name != createTargetsTool && t.Name != updateTargetTool {
+			continue
+		}
+		t.ApplyLock = func(ctx context.Context, d *db.DB, row *db.AgentAction) (func(), error) {
+			if row.Surface != tools.SurfaceWatchman {
+				return func() {}, nil
+			}
+			return lockApply(ctx, d, row.ConversationID)
+		}
+	}
+	return list
 }
 
-// goalScope is a session tool's scope on a Watchman goal chat (spec
+// GoalTools are the Watchman goal chat's own tools, on the watchman surface
+// only: close_session (spec 2026-12-13-watchman-chat-session-control §3.1;
+// the writes' phone grants in GoalToolGrants), the two reads of a session's
+// work (spec 2026-12-29-watchman-manager §1.3), the two channel tools (§1.4)
+// and the read of a session's replies (§5.3, watchmangoal.ReadTools). Its other
+// session tools are WriteTools. A goal in no workbench is not offered the
+// channel tools: bench is a workbench's.
+func GoalTools(deps ToolDeps) []*tools.Tool {
+	return append([]*tools.Tool{closeSessionTool(deps), sessionWorkTool(deps), sessionFileTool(deps),
+		tools.NeedsWorkbench(readGoalChannelTool()), tools.NeedsWorkbench(channelPostTool(deps))},
+		watchmangoal.ReadTools(deps.GoalChatDeps())...)
+}
+
+// goalScope is the scope of a tool that acts on a session's life (stop,
+// close, restart) on a Watchman goal chat (spec
 // 2026-12-13-watchman-chat-session-control §3.3): the session must be in the
-// goal's session tree.
+// goal's session tree, and on a check-in's turn handed to Watchman in its own
+// right too (spec 2026-12-29-watchman-manager §4.3a).
 func goalScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
+	if err := inGoalTree(tx, b, sessionID); err != nil {
+		return err
+	}
+	return armedScope(tx, b, sessionID)
+}
+
+// goalSpeakScope is goalScope for a tool that reads the session or speaks to
+// it: on a check-in's turn the hand-over of its parent is enough.
+func goalSpeakScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
+	if err := inGoalTree(tx, b, sessionID); err != nil {
+		return err
+	}
+	return speakScope(tx, b, sessionID)
+}
+
+func inGoalTree(tx *sql.Tx, b tools.Binding, sessionID int64) error {
 	in, err := db.InGoalSessionTreeTx(tx, b.GoalTargetID, sessionID)
 	if err != nil {
 		return err //nolint:wrapcheck // InGoalSessionTreeTx names the session and the goal
@@ -219,12 +299,26 @@ func goalScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
 
 // goalSessionIn is goalScope in its own read-only transaction.
 func goalSessionIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
+	return readGoalScope(ctx, d, b, sessionID, goalScope)
+}
+
+// speakSessionIn is goalSpeakScope in its own read-only transaction.
+func speakSessionIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
+	return readGoalScope(ctx, d, b, sessionID, goalSpeakScope)
+}
+
+// goalScopeFunc is a session tool's scope on a goal chat, read in tx: goalScope,
+// goalSpeakScope or closeScope.
+type goalScopeFunc func(tx *sql.Tx, b tools.Binding, sessionID int64) error
+
+// readGoalScope is scope in its own read-only transaction.
+func readGoalScope(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64, scope goalScopeFunc) error {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return fmt.Errorf("reading the goal's sessions: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	return goalScope(tx, b, sessionID)
+	return scope(tx, b, sessionID)
 }
 
 // goalWriteTool builds one write of the Watchman goal chat (spec
@@ -334,26 +428,19 @@ func goalWriteTool[T any](name, description string, deps ToolDeps, check func(*T
 // notFound is a session, target or ask the chat's project does not have;
 // another project's is not found either.
 func notFound(what string, id int64) error {
-	return &tools.ValidationError{Msg: fmt.Sprintf("there is no %s #%d in this project", what, id)}
+	return refusedf("there is no %s #%d in this project", what, id)
 }
 
-// limitReasons are the hard limits a text the chat sends into a session is
-// checked against (spec §6.2 Hard limits), with the reason the owner reads.
-var limitReasons = map[watchman.HardLimit]string{
-	watchman.LimitMainRef: "a push or rebase onto main",
-	watchman.LimitOutward: "a message outside the workbench",
+// refusedf is a refusal in the tool's own words, never a failed read or act: a
+// check-in's row ends dismissed for it (tools.refusalOf), the owner's own call
+// reads the same words as before.
+func refusedf(format string, args ...any) error {
+	return &tools.ValidationError{Msg: fmt.Sprintf(format, args...)}
 }
 
-// checkHardLimit refuses text that asks a session for a hard limit's act.
+// checkHardLimit is the hard-limit check every Watchman chat tool shares.
 func checkHardLimit(text string) error {
-	// Every row the text hits, not the first: "cut a release and post in
-	// the channel" hits the release row before the outward one.
-	for _, l := range watchman.AskLimitsHit(text) {
-		if reason, ours := limitReasons[l]; ours {
-			return &tools.ValidationError{Msg: "refused, a hard limit: " + reason + " is the owner's own step"}
-		}
-	}
-	return nil
+	return tools.CheckHardLimit(text) //nolint:wrapcheck // the refusal as the model reads it
 }
 
 // needReason trims the reason and refuses an empty one.

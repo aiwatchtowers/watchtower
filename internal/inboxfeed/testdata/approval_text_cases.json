@@ -1233,6 +1233,42 @@
     }
   },
   {
+    "name": "watchman_instruction_with_merge_rule",
+    "tool": "watchman_instruction_set",
+    "args": "{\"scope\": \"target\", \"ref_id\": 4, \"text\": \"Keep the old format.\", \"merge_cap\": \"umbrella\", \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Change the instruction",
+      "summary": [
+        "Instruction for target #4:",
+        "Keep the old format.",
+        "Merges for target #4: at most Watchman merges tasks and you merge into main; the project's setting still applies"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "watchman_merge_rule_alone",
+    "tool": "watchman_instruction_set",
+    "args": "{\"scope\": \"target\", \"ref_id\": 4, \"text\": \"\", \"merge_cap\": \"off\", \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Change the instruction",
+      "summary": [
+        "Merges for target #4: you merge everything"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
     "name": "watchman_agent_line",
     "tool": "watchman_agent_line",
     "args": "{\"session_id\": 73, \"text\": \"Run the tests\", \"reason\": \"r\"}",
@@ -1243,6 +1279,76 @@
       "summary": [
         "To the agent of session #73:",
         "Run the tests"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "watchman_channel_post",
+    "tool": "watchman_channel_post",
+    "args": "{\"channel\": \"target:12\", \"text\": \"Use the shared helper\", \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Post in a channel",
+      "summary": [
+        "In channel target:12:",
+        "Use the shared helper"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "watchman_criterion_tasks",
+    "tool": "watchman_criterion_tasks",
+    "args": "{\"criterion\": 2, \"revision\": 3, \"target_ids\": [14, 15], \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Set a criterion's tasks",
+      "summary": [
+        "Criterion 2 waits for:",
+        "#14, #15"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "watchman_criterion_tasks_none",
+    "tool": "watchman_criterion_tasks",
+    "args": "{\"criterion\": 2, \"revision\": 3, \"target_ids\": [], \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Set a criterion's tasks",
+      "summary": [
+        "Criterion 2 waits for no task"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "watchman_decision_record",
+    "tool": "watchman_decision_record",
+    "args": "{\"decision\": \"Do every task, keep task 8\", \"owner_quote\": \"do all tasks, keep T8\", \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Record your decision",
+      "summary": [
+        "Do every task, keep task 8"
       ],
       "edit_on_mac": false,
       "disclosure": "",

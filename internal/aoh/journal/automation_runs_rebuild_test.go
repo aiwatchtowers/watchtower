@@ -19,19 +19,27 @@ import (
 // Down of migrations 00262-00265 and of 00268 (permission_requests' terminal_*
 // columns), 00271 (terminal_sessions' hook_plugin_at and held_prompt), 00275
 // (automation_pushes), 00276 (terminal_sessions' agent_open_tools), 00277
-// (workbench_folders' protection_accepted_at) and 00278 (the quiet start tables
-// and columns) above them.
+// (workbench_folders' protection_accepted_at), 00278 (Watchman's channel
+// cursors), 00279 (the board writes' trust), 00280 (the check-in's digest
+// columns), 00281 (the start turn's columns), 00282 (targets'
+// blocked_by_plan), 00284 (the criteria's tasks), 00285 (the trust of the
+// owner's decision from the chat), 00286 (watchman_goals' merge_cap), 00287
+// (terminal_sessions' target_inherited), 00288 (the link and the Undo copy of
+// replaced sessions), 00289 (the taken messages of a Watchman chat) and 00290
+// (the quiet start tables and columns) above them.
 func downHarnessRebuilds(t *testing.T, d *sql.DB) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "db", "migrations")
 	files, err := filepath.Glob(filepath.Join(dir, "0026[2-5]_*.sql"))
 	require.NoError(t, err)
-	for _, name := range []string{"00268_*.sql", "00271_*.sql", "00275_*.sql", "00276_*.sql", "00277_*.sql", "00278_*.sql"} {
+	for _, name := range []string{"00268_*.sql", "00271_*.sql", "00275_*.sql", "00276_*.sql", "00277_*.sql", "00278_*.sql",
+		"00279_*.sql", "00280_*.sql", "00281_*.sql", "00282_*.sql", "00284_*.sql", "00285_*.sql", "00286_*.sql", "00287_*.sql", "00288_*.sql", "00289_*.sql",
+		"00290_*.sql"} {
 		above, err := filepath.Glob(filepath.Join(dir, name))
 		require.NoError(t, err)
 		files = append(files, above...)
 	}
-	require.Len(t, files, 10)
+	require.Len(t, files, 21)
 	only := fstest.MapFS{}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -61,17 +69,19 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			// and blocks (00259): goose refuses to apply versions below
 			// the file's current one. ai_local_state (00272), the marks of
 			// merged ideas (00273), ai_local_outage with ai_local_sent
-			// (00274), the sign-ins (00270) and the
+			// (00274), the state of a line to an agent (00283), the sign-ins (00270) and the
 			// transcripts' prefix index (00269) go first, by hand; then the
-			// harness rebuilds (00262-00265), 00268, 00271, 00275, 00276,
-			// 00277 and the quiet start (00278) go back by their own Down, so the
-			// reopen runs them over the installed triggers too.
+			// harness rebuilds (00262-00265), 00268, 00271, 00275-00282 and 00284-00290 go
+			// back by their own Down, so the reopen runs them over the
+			// installed triggers too.
 			for _, stmt := range []string{
 				`DROP TABLE ai_local_state`, `DROP TABLE ai_local_outage`, `DROP TABLE ai_local_sent`,
 				`DROP TABLE account_secrets`,
 				`DROP TRIGGER meeting_transcripts_prefix_ai`, `DROP TRIGGER meeting_transcripts_prefix_ad`,
 				`DROP TRIGGER meeting_transcripts_prefix_au`, `DROP TABLE transcripts_prefix_fts`,
-				`DELETE FROM goose_db_version WHERE version_id IN (269, 270, 272, 273, 274)`,
+				`DROP TABLE watchman_long_calls`, `ALTER TABLE session_messages DROP COLUMN hold_reason`,
+				`ALTER TABLE session_messages DROP COLUMN failed_at`,
+				`DELETE FROM goose_db_version WHERE version_id IN (269, 270, 272, 273, 274, 283)`,
 			} {
 				_, err = d.Exec(stmt)
 				require.NoError(t, err, stmt)

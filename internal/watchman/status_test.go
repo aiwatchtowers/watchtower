@@ -195,7 +195,10 @@ func TestStatus_SleepWindow(t *testing.T) {
 // while anything is armed, off otherwise.
 func TestStatus_ModeFollowsArming(t *testing.T) {
 	d := openWatchmanDB(t)
-	addWorkbench(t, d, "/tmp/acme-app")
+	wb := addWorkbench(t, d, "/tmp/acme-app")
+	_, err := d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id)
+		VALUES (9, ?, 'claude', 'acme', '/tmp/acme-app', 'sid-9')`, wb)
+	require.NoError(t, err)
 	rep, err := Status(context.Background(), d, 0, StatusOptions{Git: noGit})
 	require.NoError(t, err)
 	assert.Equal(t, ModeOff, rep.Mode)
@@ -264,6 +267,16 @@ func TestStatus_Fixture(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	// Sub-sessions of both, on no target: covered through their parent.
+	helper := func(name string, parent int64) int64 {
+		id, err := d.CreateTerminalSession(context.Background(), db.NewTerminalSession{
+			WorkbenchID: on, Kind: "claude", Title: "s", FolderPath: t.TempDir(), AgentSessionID: name, ParentSessionID: parent,
+		})
+		require.NoError(t, err)
+		return id
+	}
+	ofArmed, ofCovered := helper("agent-helper-1", armed), helper("agent-helper-2", covered)
+
 	// The armed session has its own instruction; the covered one only its
 	// target's, which armed_sessions does not carry.
 	require.NoError(t, d.SetWatchmanInstruction("session", armed, "ship task 3 only"))
@@ -278,6 +291,8 @@ func TestStatus_Fixture(t *testing.T) {
 	require.Equal(t, []ArmedSession{
 		{ID: armed, Target: 0, ArmedAt: learnT0.Add(3 * time.Hour).UTC().Format(time.RFC3339), Instructions: "ship task 3 only"},
 		{ID: covered, Target: 4, ArmedAt: learnT0.Add(4 * time.Hour).UTC().Format(time.RFC3339)},
+		{ID: ofArmed, Session: armed, ArmedAt: learnT0.Add(3 * time.Hour).UTC().Format(time.RFC3339)},
+		{ID: ofCovered, Target: 4, Session: covered, ArmedAt: learnT0.Add(4 * time.Hour).UTC().Format(time.RFC3339)},
 	}, rep.ArmedSessions)
 	got, err := json.MarshalIndent(rep, "", "  ")
 	require.NoError(t, err)

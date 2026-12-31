@@ -17,7 +17,7 @@ extension SessionActionsModel {
     }
 }
 
-/// Close Session… on a session's own screen (the workchat, the Watchman chat): the confirmation the menu opens by
+/// Close Session… on a session's own screen (the workchat, Watchman's and its chat): the confirmation the menu opens by
 /// setting `shown`, the send, and the way back once the tower closed the session (the app's toast says so).
 private struct SessionCloseFlow: ViewModifier {
     @Environment(AppEnvironment.self) private var env
@@ -139,7 +139,8 @@ private struct CloseConfirmationDialog: ViewModifier {
     }
 }
 
-/// The close's feed rows and kept card where the screen has no feed of its own to put them in (the Watchman chat).
+/// The close's feed rows and kept card where the screen has no feed of its own to put them in (the screen of a
+/// session Watchman has).
 /// The rows are read without the session too: after `outcome_unknown` its record is gone and the refusal stays.
 struct SessionCloseStatusView: View {
     @Environment(AppEnvironment.self) private var env

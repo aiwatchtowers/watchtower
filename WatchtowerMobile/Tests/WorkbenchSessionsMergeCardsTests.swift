@@ -172,6 +172,22 @@ final class WorkbenchSessionsMergeCardsTests: XCTestCase {
         XCTAssertEqual(refused.failure, "Item 3 is settled already")
     }
 
+    /// A "Settle anyway" git holds up says why, as on the Mac, with nothing to press; a check on the same card reads
+    /// Checking….
+    func testHeldSettleSaysWhy() {
+        let at = "2026-12-12T13:00:00Z"
+        let cards = WatchmanMergeRow.rows(Fixture.record([
+            Fixture.merge(1, at: at, pr: 0, notLanded: at, ask: "settle", settleHeld: true),
+            Fixture.merge(2, at: at, pr: 0, notLanded: at, ask: "check", settleHeld: true),
+            Fixture.merge(3, at: at, pr: 0, notLanded: at, settleHeld: true)
+        ]), taps: [])
+        XCTAssertEqual(cards.map(\.waiting), [
+            "Not settled yet: Watchman could not read the umbrella task's repository. It keeps trying.",
+            WatchmanMergeText.checking, nil
+        ])
+        XCTAssertEqual(cards.map(\.buttons), [[], [], [.settleAnyway, .checkAgain]])
+    }
+
     /// Open PR needs the PR's page: a card without one (an older tower, a link gh did not give) hides it.
     func testOpenPRNeedsTheURL() {
         let feed = Fixture.record([

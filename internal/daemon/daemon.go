@@ -136,6 +136,7 @@ type Daemon struct {
 	automationWakeCh    <-chan struct{}                                // AutomationWakeSignal watcher (WatchAutomationWake)
 	watchmanWakeCh      chan struct{}                                  // the twin's wake, ticked by every AutomationWakeSignal (forwardWakes)
 	watchmanTwin        WatchmanTwin                                   // nil = the twin worker is not wired (SetWatchmanTwin)
+	watchmanClose       sessionCloser                                  // the close after a merge (SetWatchmanClose); nil = none
 	watchmanTwinCycle   chan struct{}                                  // each cycle's nudge to the twin worker (nudgeWatchmanTwin)
 	watchmanJudge       func(ctx context.Context, now time.Time) error // nil = the goal judge is not wired (SetWatchmanJudge)
 	watchmanCheckin     *CheckinDeps                                   // nil = the goal check-in is not wired (SetWatchmanCheckin)

@@ -289,7 +289,7 @@ final class ChatSendRecoveryTests: XCTestCase {
     }
 
     /// The provisional bubble's stage across a stall (spec 2026-12-13-phone-live-feedback §5): waiting for the host
-    /// while the turn is stalled, then "picked up" once applied, with the feed still behind — never back to Sending.
+    /// while the turn is stalled, then "Received" once applied, with the feed still behind — never back to Sending.
     func testAStalledSendWaitsForTheHostThenIsPickedUpWhileTheFeedIsBehind() async throws {
         withdrawal = .onItsWay
         let center = center()

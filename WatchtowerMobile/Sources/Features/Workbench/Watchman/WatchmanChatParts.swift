@@ -94,47 +94,17 @@ enum WatchmanLatestJournal: Equatable {
     }
 }
 
-/// The Watchman chat before its first message (#3675 screen C): the journal's newest lines and what one can say here.
+/// The Watchman chat before its first message (#3675 screen C): what one can say here. The journal's newest lines are
+/// on the session's screen (`WatchmanLatestJournalCard`).
 struct WatchmanChatIntro: View {
-    let journal: [WatchmanProgress.Event]?
-
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.compact) {
-                Text(WatchmanPhoneText.latestInJournal)
-                    .font(TypeScale.meta.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, Spacing.small)
-                    .accessibilityAddTraits(.isHeader)
-                latest.card()
-                hint.padding(.top, Spacing.hero)
-            }
-            .padding(.horizontal, Spacing.large)
-            .padding(.vertical, Spacing.regular)
+            hint
+                .padding(.top, Spacing.hero)
+                .padding(.horizontal, Spacing.large)
+                .padding(.vertical, Spacing.regular)
         }
         .scrollDismissesKeyboard(.interactively)
-    }
-
-    @ViewBuilder private var latest: some View {
-        switch WatchmanLatestJournal(journal) {
-        case let .line(text):
-            Text(text).font(TypeScale.meta).foregroundStyle(.secondary)
-        case let .events(events):
-            VStack(alignment: .leading, spacing: Spacing.regular) {
-                ForEach(Array(events.enumerated()), id: \.offset) { index, event in
-                    if index > 0 { CardRowDivider() }
-                    HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
-                        Text(event.at.formatted(date: .omitted, time: .shortened))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .fixedSize()
-                        Text(event.text).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .font(TypeScale.meta)
-                    .accessibilityElement(children: .combine)
-                }
-            }
-        }
     }
 
     private var hint: some View {

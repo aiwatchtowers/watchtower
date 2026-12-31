@@ -137,6 +137,11 @@ type Deps struct {
 	// taking out the install of each of stale (ids whose workbench is
 	// gone); nil skips the backstop.
 	Reinstall func(ctx context.Context, workbenchID int64, dir string, agent agentkind.Kind, stale []int64) error
+	// GuardFolder rewrites Watchman's sidecar and puts his git hooks in
+	// folder, the one a session of his is about to start in (guardCovered);
+	// nil leaves both to the daemon's upkeep. The start logs its error, so
+	// Error() names no local path.
+	GuardFolder func(ctx context.Context, folder string) error
 	// SkillKnowsGroups reports whether the folder's agent skill knows the
 	// group work-on prompt (`integrate status`); nil = it does (the shipped
 	// skill does, as the Desktop assumes while the status is unknown).
@@ -248,6 +253,13 @@ func dialHost(ctx context.Context, socket, exe string) (*sessionhost.Client, err
 	return c, nil
 }
 
+// unplacedError is an unattended start that got no worktree. GitWords is its
+// message with git's words: watchmanact stores it as a park's reason.
+type unplacedError struct{ error }
+
+func (e *unplacedError) GitWords() string { return logredact.Full(e.error) }
+func (e *unplacedError) Unwrap() error    { return e.error }
+
 // Start refusals of a folder or a parent (spec 2026-11-18 §6.5, §7), as
 // *workbenchfolders.Refusal ("<code>: <sentence>", D42) beside its own
 // not_found and folder_removed.
@@ -319,9 +331,15 @@ func fallbackHome(ctx context.Context, q *db.DB, wb int64, f db.WorkbenchFolder)
 	return err == nil && home == f.ID
 }
 
-// onDisk refuses a folder that is not on disk any more (folder_missing).
+// onDisk refuses a folder that is not on disk any more, or is no folder
+// (folder_missing). One that could not be read (permissions, I/O) is an
+// ordinary error: it may well be there.
 func (w workbenchRow) onDisk() error {
-	if info, err := os.Stat(w.folder); err != nil || !info.IsDir() {
+	info, err := os.Stat(w.folder)
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		return fmt.Errorf("reading the folder of %s: %w", w.bench.Name, err)
+	}
+	if err != nil || !info.IsDir() {
 		return &workbenchfolders.Refusal{Code: CodeFolderMissing, Folder: &w.bench,
 			Detail: fmt.Sprintf("%s is not at %s any more. Locate it or remove it from the bench.", w.bench.Name, w.folder)}
 	}
@@ -374,7 +392,7 @@ type targetRow struct {
 
 // loadTarget reads a target on workbench wb's board; handlers.ErrStartNotOnBoard
 // when it is gone or on another board (or none).
-func loadTarget(ctx context.Context, q *db.DB, id, wb int64) (targetRow, error) {
+func loadTarget(ctx context.Context, q db.Querier, id, wb int64) (targetRow, error) {
 	t := targetRow{id: id}
 	var project sql.NullInt64
 	err := q.QueryRowContext(ctx, `SELECT text, project_id FROM targets WHERE id = ?`, id).Scan(&t.text, &project)
@@ -567,11 +585,11 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 	if err != nil {
 		return err
 	}
-	var wbID, targetID, runID, folderID sql.NullInt64
+	var wbID, targetID, runID, folderID, parentID sql.NullInt64
 	var kind, claudeID, rowFolder string
 	err = d.DB.QueryRowContext(ctx, `SELECT project_id, kind, target_id, COALESCE(agent_session_id, ''), automation_run_id,
-		workbench_folder_id, folder_path FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, sessionID).
-		Scan(&wbID, &kind, &targetID, &claudeID, &runID, &folderID, &rowFolder)
+		workbench_folder_id, folder_path, parent_session_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, sessionID).
+		Scan(&wbID, &kind, &targetID, &claudeID, &runID, &folderID, &rowFolder, &parentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("terminal session %d: %w", sessionID, db.ErrTerminalSessionNotFound)
 	}
@@ -585,7 +603,8 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 	if err := agent.LaunchError(); err != nil {
 		return fmt.Errorf("terminal session %d: %w", sessionID, err)
 	}
-	st := &newStart{d: d, agent: agent, choice: choice, claudeID: claudeID, id: sessionID, automationRun: runID.Int64}
+	st := &newStart{d: d, agent: agent, choice: choice, claudeID: claudeID, id: sessionID, automationRun: runID.Int64,
+		parent: parentID.Int64}
 	// A row the host already runs is refused before anything below writes
 	// to it: its failure and its folder_path belong to the live run.
 	if err := st.refuseIfRunning(ctx); err != nil {
@@ -602,7 +621,12 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 	// with folder_missing; re-pointed by Locate, the row follows it before
 	// its place is decided (one short autocommit UPDATE).
 	if err := st.wb.onDisk(); err != nil {
-		st.markFailed(ctx, err.Error())
+		reason := "the session's folder could not be read"
+		var refused *workbenchfolders.Refusal
+		if errors.As(err, &refused) {
+			reason = refused.Error()
+		}
+		st.markFailed(ctx, reason)
 		return err
 	}
 	if rowFolder != st.wb.folder {
@@ -783,7 +807,7 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		}
 	}
 	st = &newStart{d: d, wb: wb, target: target, agent: agent, choice: choice, title: strings.TrimSpace(r.Title),
-		automationRun: r.AutomationRunID, parent: r.ParentSessionID, dir: r.Dir}
+		automationRun: r.AutomationRunID, parent: r.ParentSessionID, targetInherited: r.TargetInherited, restart: r.Restart, dir: r.Dir}
 	if st.launch, err = planLaunch(ctx, d, agent, wb.id); err != nil {
 		release()
 		return nil, nil, res, err
@@ -848,6 +872,54 @@ func IsWatchmanStart(ctx context.Context) bool {
 	return v
 }
 
+type handOverKey struct{}
+
+// WithHandOver gives the start under ctx a hand-over of its new session: fn
+// is asked with the session's id once its row has its folder and before its
+// agent is launched (newStart.finish), so a session handed to Watchman there
+// is covered when the launch looks (holdPrompt). fn's error starts no agent:
+// the row is left failed and holds no prompt.
+func WithHandOver(ctx context.Context, fn func(ctx context.Context, sessionID int64) error) context.Context {
+	return context.WithValue(ctx, handOverKey{}, fn)
+}
+
+// HandOverOf is ctx's WithHandOver; nil without one.
+func HandOverOf(ctx context.Context) func(ctx context.Context, sessionID int64) error {
+	fn, _ := ctx.Value(handOverKey{}).(func(ctx context.Context, sessionID int64) error)
+	return fn
+}
+
+type briefTailKey struct{}
+
+// WithBriefTail gives the start under ctx the end of its first message, for a
+// brief that depends on the hand-over: fn is asked once after WithHandOver's
+// let the start go on, and its text is added as it is.
+func WithBriefTail(ctx context.Context, fn func() string) context.Context {
+	return context.WithValue(ctx, briefTailKey{}, fn)
+}
+
+// BriefTailOf is ctx's WithBriefTail; nil without one.
+func BriefTailOf(ctx context.Context) func() string {
+	fn, _ := ctx.Value(briefTailKey{}).(func() string)
+	return fn
+}
+
+type launchCheckKey struct{}
+
+// WithLaunchCheck gives the start under ctx a last look at its new session: fn
+// is asked with the session's id right before the host launches its agent, after
+// WithHandOver's fn and everything slow. fn's error starts no agent: the row is
+// left failed and holds no prompt.
+func WithLaunchCheck(ctx context.Context, fn func(ctx context.Context, sessionID int64) error) context.Context {
+	return context.WithValue(ctx, launchCheckKey{}, fn)
+}
+
+// LaunchCheckOf is ctx's WithLaunchCheck; nil without one.
+func LaunchCheckOf(ctx context.Context) func(ctx context.Context, sessionID int64) error {
+	fn, _ := ctx.Value(launchCheckKey{}).(func(ctx context.Context, sessionID int64) error)
+	return fn
+}
+
 // checkGuarded refuses Watchman's start of an Unguarded agent, the agent
 // named; it never picks another one. The owner's starts are not checked.
 func checkGuarded(ctx context.Context, agent agentkind.Kind) error {
@@ -900,6 +972,9 @@ type newStart struct {
 	title         string
 	automationRun int64
 	parent        int64
+	// targetInherited: target is the parent's (StartRequest.TargetInherited).
+	targetInherited bool
+	restart         bool // StartRequest.Restart
 	// dir, when set, is where the session starts as it is (StartRequest.Dir).
 	dir string
 }
@@ -932,16 +1007,6 @@ var beforeInsert func()
 func (s *newStart) insert(ctx context.Context) error {
 	n := db.NewTerminalSession{WorkbenchID: s.wb.id, Kind: string(s.agent), FolderPath: s.wb.folder,
 		Title: ProvisionalTitle(s.d.now()), WorkbenchFolderID: s.wb.bench.ID, ParentSessionID: s.parent}
-	if s.target != nil {
-		n.TargetID = s.target.id
-		n.Title = strings.TrimSpace(s.target.text)
-		if n.Title == "" {
-			n.Title = "Target #" + strconv.FormatInt(s.target.id, 10)
-		}
-	}
-	if s.title != "" {
-		n.Title = s.title
-	}
 	n.AutomationRunID = s.automationRun
 	if a, ok := sessionagent.For(s.agent); ok && a.Caps().AppSessionID {
 		id := NewSessionID()
@@ -961,15 +1026,76 @@ func (s *newStart) insert(ctx context.Context) error {
 	if err := s.recheck(ctx, tx); err != nil {
 		return err
 	}
+	if err := s.recheckInherited(ctx, tx); err != nil {
+		return err
+	}
+	if s.target != nil {
+		n.TargetID, n.TargetInherited = s.target.id, s.targetInherited
+		n.Title = strings.TrimSpace(s.target.text)
+		if n.Title == "" {
+			n.Title = "Target #" + strconv.FormatInt(s.target.id, 10)
+		}
+	}
+	if s.title != "" {
+		n.Title = s.title
+	}
 	id, err := db.CreateTerminalSessionTx(ctx, tx, n)
 	if err != nil {
 		return err //nolint:wrapcheck // CreateTerminalSession wraps
+	}
+	// A Watchman start's claim names the row from the moment it exists.
+	if err := db.LinkWatchmanStartTx(ctx, tx, id); err != nil {
+		return err //nolint:wrapcheck // LinkWatchmanStartTx wraps
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing the start of a session: %w", err)
 	}
 	s.id = id
 	setStarting(id, &startingRow{workbench: s.wb.id, benchFolder: s.wb.bench.ID, folder: s.wb.folder})
+	return nil
+}
+
+// ErrInheritedTargetMoved refuses a start Watchman claimed for the parent's
+// target when the parent works on another one by the time the row is written:
+// the claim, its daily cap and its armed check are the old target's.
+var ErrInheritedTargetMoved = errors.New("the parent session moved to another target since the start was claimed")
+
+// recheckInherited settles, in insert's transaction, a target the caller says
+// is the parent's: the row takes the one the parent has now. When the parent
+// has none to pass on, the session starts without a target, as it would have
+// had the caller read it later (BindArmedChildren gives it one if the parent
+// gets one again) — but a restart (StartRequest.Restart) goes on with the task
+// of the session it replaces: it keeps the task as its own, for its parent
+// left it. IsWatchmanStart says nothing of this: it also marks the first start
+// of a helper by an armed parent.
+//
+// A parent on another target is followed, except by a start Watchman claimed
+// (ErrInheritedTargetMoved).
+func (s *newStart) recheckInherited(ctx context.Context, tx *sql.Tx) error {
+	if !s.targetInherited || s.target == nil || s.parent == 0 {
+		s.targetInherited = false
+		return nil
+	}
+	now, err := db.InheritedTargetAtStart(ctx, tx, s.parent, s.target.id)
+	switch {
+	case err != nil:
+		return err //nolint:wrapcheck // names the session
+	case now == s.target.id:
+		return nil
+	case now == 0:
+		s.targetInherited = false
+		if !s.restart {
+			s.target = nil
+		}
+		return nil
+	case db.WatchmanStartClaim(ctx) != 0:
+		return ErrInheritedTargetMoved
+	}
+	t, err := loadTarget(ctx, tx, now, s.wb.id)
+	if err != nil {
+		return err
+	}
+	s.target = &t // a new row: begin's release still holds the one it took
 	return nil
 }
 
@@ -1105,6 +1231,18 @@ func (s *newStart) finish(ctx context.Context) error {
 	if beforeLaunch != nil {
 		beforeLaunch(s.id)
 	}
+	// Before the owner's lines are taken and any agent runs: a hand-over that
+	// fails leaves a row that never ran.
+	if handOver := HandOverOf(ctx); handOver != nil {
+		if err := handOver(ctx, s.id); err != nil {
+			s.markFailed(ctx, HandOverFailedReason)
+			return fmt.Errorf("handing over session %d: %w", s.id, err)
+		}
+	}
+	if tail := BriefTailOf(ctx); tail != nil {
+		s.prompt += tail()
+	}
+	s.guardCovered(ctx, dir)
 	_, _ = EnsureInstall(ctx, s.d, s.id, s.wb.id, dir, s.agent) // logged; the launch goes on
 	m := Mode{Agent: string(s.agent), SessionID: s.claudeID, AutomationRunID: s.automationRun,
 		OriginEnv: originEnv(ctx, s.d.DB, s.automationRun)}
@@ -1166,6 +1304,34 @@ func (s *newStart) finish(ctx context.Context) error {
 	started = true
 	s.prepareSpare(placed)
 	return nil
+}
+
+// guardTimeout bounds guardCovered: it runs under the workbench's placement
+// lock, and the daemon's upkeep does the same work again.
+const guardTimeout = 15 * time.Second
+
+// guardCovered puts Watchman's guard (Deps.GuardFolder) in the folder of a
+// session that is Watchman's before its agent's first turn: through its parent,
+// its target, or the arming a hand-over just gave it. The start goes on
+// whatever fails here: the log names it, and the daemon's next upkeep repairs
+// it. Until then the agent's guard hook works all the same, for it reads the
+// database.
+func (s *newStart) guardCovered(ctx context.Context, dir string) {
+	if s.d.GuardFolder == nil {
+		return
+	}
+	covered, err := s.d.DB.WatchmanSessionArmed(s.id)
+	if err == nil && !covered {
+		return
+	}
+	if err == nil {
+		gctx, cancel := context.WithTimeout(ctx, guardTimeout)
+		defer cancel()
+		err = s.d.GuardFolder(gctx, dir)
+	}
+	if err != nil { // GuardFolder's errors name paths only in logredact.Full (FILES-01)
+		log.Printf("sessionstart: session %d: Watchman's guard was not put in its folder (the daemon does it at its next cycle): %v", s.id, err)
+	}
 }
 
 // rowKept: the row is there and nobody asked for its delete. An unreadable one
@@ -1404,7 +1570,7 @@ func (s *newStart) place(ctx context.Context, c *sessionhost.Client) (dir string
 			// (paths, file names): whole on the row (start_notice; agent_error
 			// is clipped) and in logredact.Full for the card, fingerprinted
 			// in Error() for a log line (FILES-01).
-			err = logredact.Errorf("the session's worktree could not be made: %s", logredact.Text(prep.Unplaced))
+			err = &unplacedError{logredact.Errorf("the session's worktree could not be made: %s", logredact.Text(prep.Unplaced))}
 			bg := context.WithoutCancel(ctx)
 			_ = s.d.DB.SetTerminalSessionStartNotice(bg, s.id, logredact.Full(err))
 			s.markFailed(ctx, logredact.Full(err))
@@ -1645,6 +1811,15 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 		d.beforeHost(row)
 	}
 	spec = spec.WithConfigFile(d.ConfigPath)
+	if check := LaunchCheckOf(ctx); check != nil {
+		if err := check(ctx, row); err != nil {
+			if run.held {
+				run.held = d.keepsPrompt(ctx, row, *text, before)
+			}
+			failed(LaunchCheckFailedReason)
+			return run, fmt.Errorf("session %d did not launch: %w", row, err)
+		}
+	}
 	_, err = c.Launch(ctx, sessionhost.LaunchReq{
 		Row: row, Run: run.id, Executable: spec.Executable, Args: spec.Args,
 		Env: slices.Concat(baseEnv(spec.Executable), d.Env, spec.Env), Cwd: spec.Dir, Cols: launchCols, Rows: launchRows,
@@ -1682,13 +1857,13 @@ func HoldsPrompt(d *db.DB, agent string, row int64) (bool, error) {
 
 // holdPrompt takes m's first prompt out of the launch of a session an arming
 // covers and stores it on the row: the session host types it once the agent's
-// plugin has answered (spec 2026-12-26-opencode-watchman-design §3, P7). held:
-// stored, so the launch must leave it out; before is what the row held until
-// then. A prompt that cannot be stored refuses the launch. A launch only a host
-// with the plugin watch can serve (a covered one, Watchman's own, one of a row
-// that still holds a prompt) is refused on an older host. The prompt is stored
-// before that refusal: the next launch of the row sends it. Nothing for an
-// agent with no plugin of ours. db.ErrHeldPromptOtherRun: a run other than the
+// plugin has answered (spec 2026-12-26-opencode-watchman-design §3, P7).
+// held: stored, so the launch must leave it out; before is what the row held
+// until then. A prompt that cannot be stored refuses the launch. A launch only
+// a host with the plugin watch can serve (a covered one, Watchman's own, one of
+// a row that still holds a prompt) is refused on an older host. The prompt is
+// stored before that refusal: the next launch of the row sends it. Nothing for
+// an agent with no plugin of ours. db.ErrHeldPromptOtherRun: a run other than the
 // one that wrote mark has begun on the row; nothing is stored.
 //
 // The writers of held_prompt besides this one are named in db/held_prompt.go.
@@ -1837,7 +2012,8 @@ type existingRow struct {
 // latestTargetSession is the target's most recently active session on the
 // workbench (TerminalSessionPolicy.sessionForTarget), of agent when one is
 // named, never one of hidden (the Desktop's Undo batch, PROJ-17) nor one
-// being deleted (delete_requested_at, #1716). With no
+// being deleted (delete_requested_at, #1716). A helper that inherited the
+// target (target_inherited 1) is picked only when nothing else is on it. With no
 // agent named, a row of a kind this version does not know (a newer
 // version's) counts too, so reopen refuses it rather than a new session
 // starting beside it (A7b).
@@ -1845,7 +2021,7 @@ func latestTargetSession(ctx context.Context, q *db.DB, target, wb int64, agent 
 	rows, err := q.QueryContext(ctx, `SELECT id, kind, folder_path, COALESCE(agent_session_id, '')
 		FROM terminal_sessions WHERE target_id = ? AND project_id = ? AND kind <> 'shell'
 		  AND (? = '' OR kind = ?) AND `+db.NotDeletingSQL+`
-		ORDER BY last_active_at DESC, id DESC`, target, wb, agent, agent)
+		ORDER BY target_inherited = 1, last_active_at DESC, id DESC`, target, wb, agent, agent)
 	if err != nil {
 		return existingRow{}, false, fmt.Errorf("reading target %d's sessions: %w", target, err)
 	}

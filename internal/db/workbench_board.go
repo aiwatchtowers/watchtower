@@ -29,13 +29,13 @@ type BoardNode struct {
 	Column string
 }
 
-// boardSiblingOrder sorts siblings by priority (high, medium, low), then by
+// BoardSiblingOrder sorts siblings by priority (high, medium, low), then by
 // status (in_progress, in_review, blocked, todo, done, then dismissed/snoozed),
 // then id. Twins: the Desktop's WorkbenchBoardOrder (WatchtowerCore,
 // WorkbenchBoardCard.swift) and the phone's BoardModel.boardOrder
 // (WatchtowerMobile/Sources/Features/Workbench/BoardModel.swift); change all
 // three together.
-const boardSiblingOrder = `CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+const BoardSiblingOrder = `CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
 	CASE status WHEN 'in_progress' THEN 0 WHEN 'in_review' THEN 1 WHEN 'blocked' THEN 2
 	WHEN 'todo' THEN 3 WHEN 'done' THEN 4 ELSE 5 END, id`
 
@@ -117,7 +117,7 @@ func WithoutArchived(board []BoardNode) []BoardNode {
 }
 
 func (db *DB) listBoardTargets(ctx context.Context, workbenchID int64) ([]Target, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+targetSelectCols+` FROM targets WHERE project_id = ? ORDER BY `+boardSiblingOrder, workbenchID)
+	rows, err := db.QueryContext(ctx, `SELECT `+targetSelectCols+` FROM targets WHERE project_id = ? ORDER BY `+BoardSiblingOrder, workbenchID)
 	if err != nil {
 		return nil, fmt.Errorf("listing board targets: %w", err)
 	}

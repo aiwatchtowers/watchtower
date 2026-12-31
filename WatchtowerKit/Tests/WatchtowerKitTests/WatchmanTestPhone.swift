@@ -47,6 +47,7 @@ final class WatchmanTestPhone {
         armed: Bool = false,
         reviews: [String?]? = nil,
         checkin: String? = nil,
+        sessions: String? = nil,
         publishes: Bool = true,
         now: Date = WatchmanTestPhone.tapped
     ) {
@@ -56,7 +57,7 @@ final class WatchmanTestPhone {
         if publishes {
             source.publish(Self.payload(
                 value: value, source: kind, goal: goal, preFill: preFill, hint: hint, armed: armed, reviews: reviews,
-                checkin: checkin))
+                checkin: checkin, sessions: sessions))
         }
     }
 
@@ -110,10 +111,13 @@ final class WatchmanTestPhone {
         reviewPreFill: [String] = ["me", "me", "watchman"],
         reviewHint: String = "As last saved",
         checkin: String? = nil,
-        checkinSource: String = "default"
+        checkinSource: String = "default",
+        sessions: String? = nil,
+        sessionsSource: String = "default"
     ) -> Data {
         var settings = #""auto_merge":{"value":"\#(value)","source":"\#(source)"}"#
         if let checkin { settings += #","checkin_every":{"value":"\#(checkin)","source":"\#(checkinSource)"}"# }
+        if let sessions { settings += #","parallel_sessions":{"value":"\#(sessions)","source":"\#(sessionsSource)"}"# }
         var preFills = ""
         if let reviews {
             for (doc, stored) in zip(["design", "spec", "plan"], reviews) {

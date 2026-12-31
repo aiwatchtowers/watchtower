@@ -24,6 +24,9 @@ const (
 	toolWatchmanGoal        = "watchman_goal_set"
 	toolWatchmanInstruction = "watchman_instruction_set"
 	toolWatchmanLine        = "watchman_agent_line"
+	toolWatchmanPost        = "watchman_channel_post"
+	toolWatchmanDecision    = "watchman_decision_record"
+	toolWatchmanTasks       = "watchman_criterion_tasks"
 	toolArtifactEdit        = "artifact_edit"
 	automationRunCtx        = "automation_run"
 	defaultProposalLine     = "Assistant proposal"
@@ -57,6 +60,9 @@ var toolTitles = map[string]string{
 	toolWatchmanInstruction:    "Change the instruction",
 	toolWatchmanLine:           "Send a line to the agent",
 	"close_session":            "Close a session",
+	toolWatchmanPost:           "Post in a channel",
+	toolWatchmanDecision:       "Record your decision",
+	toolWatchmanTasks:          "Set a criterion's tasks",
 	toolArtifactEdit:           "Update artifact",
 	toolCreatePersonalTargets:  "Create targets",
 	toolUpdatePersonalTarget:   "Update a target",
@@ -278,7 +284,8 @@ func artifactEditLines(tool string, args map[string]any, argOr func(string, stri
 
 // watchmanLines are the Watchman chat's proposals (internal/watchmangoal
 // ChatTools) word for word: the goal with every criterion, the instruction
-// with what it is for, the line with its session
+// with what it is for, the line with its session, the post with its channel,
+// the decision with the owner's words, the criterion with its tasks
 // (ActionSummaryLines.watchmanSummaryLines). The reason is the card's own.
 func watchmanLines(tool string, args map[string]any, argOr func(string, string) string) ([]string, bool) {
 	switch tool {
@@ -293,12 +300,43 @@ func watchmanLines(tool string, args map[string]any, argOr func(string, string) 
 		return lines, true
 	case toolWatchmanInstruction:
 		where := argOr("scope", "?") + " #" + argOr("ref_id", "?")
+		rule := argOr("merge_cap", "")
+		var lines []string
 		if text := argOr("text", ""); text != "" {
-			return []string{"Instruction for " + where + ":", text}, true
+			lines = []string{"Instruction for " + where + ":", text}
+		} else if rule == "" { // with a merge rule, an empty text leaves the instruction
+			lines = []string{"Remove the instruction for " + where}
 		}
-		return []string{"Remove the instruction for " + where}, true
+		switch rule {
+		case "":
+		case "umbrella":
+			lines = append(lines, "Merges for "+where+": at most Watchman merges tasks and you merge into main; the project's setting still applies")
+		case "off":
+			lines = append(lines, "Merges for "+where+": you merge everything")
+		default:
+			lines = append(lines, "Merges for "+where+": "+rule)
+		}
+		return lines, true
 	case toolWatchmanLine:
 		return []string{"To the agent of session #" + argOr("session_id", "?") + ":", argOr("text", "")}, true
+	case toolWatchmanPost:
+		return []string{"In channel " + argOr("channel", "?") + ":", argOr("text", "")}, true
+	case toolWatchmanDecision:
+		// The decision only: owner_quote is the model's argument, and the
+		// journal keeps it only when it is the owner's whole message.
+		return []string{argOr("decision", "?")}, true
+	case toolWatchmanTasks:
+		ids, _ := args["target_ids"].([]any)
+		var tasks []string
+		for _, id := range ids {
+			if n, ok := stringValue(id); ok {
+				tasks = append(tasks, "#"+n)
+			}
+		}
+		if len(tasks) == 0 {
+			return []string{"Criterion " + argOr("criterion", "?") + " waits for no task"}, true
+		}
+		return []string{"Criterion " + argOr("criterion", "?") + " waits for:", strings.Join(tasks, ", ")}, true
 	}
 	return nil, false
 }

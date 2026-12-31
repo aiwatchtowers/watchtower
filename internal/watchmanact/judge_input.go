@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmangoal"
 )
@@ -142,7 +143,7 @@ func (r *judgeRun) gatherSessions(ctx context.Context, f *judgeFacts, plan planS
 		if strings.TrimSpace(text) == "" && r.Feed != nil {
 			lines, err := r.Feed(ctx, s.ID, judgeFeedLines)
 			if err != nil {
-				log.Printf("watchman judge: reading session %d: %v", s.ID, err)
+				log.Printf("watchman judge: reading session %d: %v", s.ID, hidePaths(err))
 			}
 			text = strings.Join(lines, "\n")
 		}
@@ -217,7 +218,7 @@ func (r *judgeRun) gatherCommits(ctx context.Context, f *judgeFacts, plan planSt
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			log.Printf("watchman judge: %s is judged without commits: %v", dir, err)
+			log.Printf("watchman judge: target %d: a folder is judged without commits: %v", r.goal.TargetID, err)
 			continue
 		}
 		bs := branches[dir]
@@ -239,7 +240,7 @@ func (r *judgeRun) repoCommits(ctx context.Context, f *judgeFacts, plan planStat
 				continue
 			}
 			if err := r.Fetch(ctx, dir, b); err != nil {
-				log.Printf("watchman judge: fetching %s: %v (the local refs are used)", b, err)
+				log.Printf("watchman judge: target %d: a fetch failed: %v (the local refs are used)", r.goal.TargetID, err)
 			}
 		}
 	}
@@ -354,7 +355,7 @@ func (r *judgeRun) addCommits(ctx context.Context, f *judgeFacts, dir string, ar
 	out, err := r.Read(ctx, dir, "git", append([]string{"log", "--no-color", "--no-ext-diff", "--no-textconv",
 		"--format=%x1e%H%x1f%cI%x1f%s%x1f", "--stat=160", "--diff-merges=first-parent"}, args...)...)
 	if err != nil {
-		return fmt.Errorf("reading the commits in %s: %w", dir, err)
+		return gitErrorf("reading the commits in %s: %w", logredact.Text(dir), err)
 	}
 	for _, rec := range strings.Split(string(out), "\x1e") {
 		parts := strings.SplitN(rec, "\x1f", 4)

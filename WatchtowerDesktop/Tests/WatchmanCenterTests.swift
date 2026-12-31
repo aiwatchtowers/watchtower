@@ -1130,4 +1130,46 @@ final class WatchmanCenterTests: XCTestCase {
         let failed = await center.progress(workbench: 1, session: 42)
         XCTAssertEqual(failed, .failure(.init(line: "database is locked")))
     }
+
+    /// A merged task or a met criterion moves the button's count; who has the session did not change, so the panes and
+    /// the status are left alone. An arming change reads the status again.
+    func testACountChangeIsPublishedWithoutAReload() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (target, task, session) = try await pool.write { db -> (Int64, Int64, Int64) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: target)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"])
+            let session = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                agentSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: session, target: target)
+            try TestDatabase.armWatchman(db, "session", session)
+            return (target, task, session)
+        }
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let time = StepSleep()
+        let center = WatchmanCenter(runner: runner) { try await time.sleep($0) }
+        var changes = 0
+        center.armingChanged = { changes += 1 }
+        let reloads = { runner.invocations.filter { $0.dropFirst().first == "status" }.count }
+        center.observeArming(pool: pool)
+        await untilObserved { center.armedState(sessionID: session).goal?.tasks == 1 }
+        XCTAssertEqual([changes, reloads()], [1, 0], "the first read")
+
+        try await pool.write { try $0.execute(sql: "UPDATE targets SET status = 'done' WHERE id = ?", arguments: [task]) }
+        await untilObserved { center.armedState(sessionID: session).goal?.merged == 1 }
+        try await pool.write { try $0.execute(sql: "UPDATE watchman_criteria SET verdict = 'met'") }
+        await untilObserved { center.armedState(sessionID: session).goal?.met == 1 }
+        XCTAssertEqual(changes, 1, "a count is no arming change")
+
+        try await pool.write { try TestDatabase.armWatchman($0, "target", target) }
+        await untilObserved { center.armedState(sessionID: session).targets == [target] }
+        XCTAssertEqual(changes, 2)
+        // A reload of a count would have been queued, and made, before this one.
+        await runner.untilCalled("status")
+        XCTAssertEqual(reloads(), 1)
+        withExtendedLifetime(center) {}
+    }
 }

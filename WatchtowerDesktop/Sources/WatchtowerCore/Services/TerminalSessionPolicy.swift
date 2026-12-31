@@ -18,9 +18,12 @@ package enum TerminalSessionPolicy {
     }
 
     /// "Work on it": the most recently active session for the target (running
-    /// or not), or nil — the caller creates one.
+    /// or not), or nil — the caller creates one. A helper that inherited the
+    /// target from its parent session is picked only when no other has it
+    /// (Go twin: `sessionstart.latestTargetSession`).
     package static func sessionForTarget(_ targetID: Int64, in sessions: [TerminalSession]) -> TerminalSession? {
-        sessions.filter { $0.targetID == targetID }.max(by: isLessRecent)
+        let onTarget = sessions.filter { $0.targetID == targetID }
+        return onTarget.filter { $0.targetInherited != 1 }.max(by: isLessRecent) ?? onTarget.max(by: isLessRecent)
     }
 
     /// Sessions that still need an AI title attempt. Target-bound sessions are

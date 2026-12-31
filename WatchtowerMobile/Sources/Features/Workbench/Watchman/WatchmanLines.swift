@@ -1,16 +1,20 @@
 import SwiftUI
 import WatchtowerKit
 
-/// Over the session's screen, the Watchman chat and the workchat alike: a change on its way ("Sent — waits for your
-/// Mac"), a refusal whose sheet is closed (with Dismiss), a refused judgement of this session's whose decision no record
+/// Over the session's screen, Watchman's and the workchat alike, not over the Watchman chat pushed on it: a change on
+/// its way ("Sent — waits for your Mac"), a refusal whose sheet is closed (with Dismiss), a refused judgement of this session's whose decision no record
 /// shows (with Dismiss), what the tower added to a change it made, and the goal-reached card.
 struct WatchmanLines: View {
     let model: WatchmanSessionViewModel
     let feedback: WatchmanFeedbackModel
+    /// The Watchman chats' messages that came back (`ChatTakenMessages`); nil without chats.
+    var taken: ChatTakenMessages?
     let onReached: (WatchmanSessionViewModel.ReachedAction) -> Void
 
     /// One line over the screen.
     enum Line: Equatable, Identifiable {
+        /// A message for Watchman could not start while his chat was closed: its text waits there.
+        case returned(String)
         case waiting(String)
         case problem(String)
         /// A judgement refused after its decision left every record (a Take back drops the goal from the record):
@@ -21,6 +25,7 @@ struct WatchmanLines: View {
         /// One line of a kind at most, a refusal per decision.
         var id: String {
             switch self {
+            case .returned: "returned"
             case .waiting: "waiting"
             case .problem: "problem"
             case let .refusal(problem): "refusal-\(problem.itemID)"
@@ -30,8 +35,9 @@ struct WatchmanLines: View {
     }
 
     /// The lines, in the order they are drawn (the goal-reached card follows them).
-    static func lines(model: WatchmanSessionViewModel, feedback: WatchmanFeedbackModel) -> [Line] {
+    static func lines(model: WatchmanSessionViewModel, feedback: WatchmanFeedbackModel, taken: ChatTakenMessages? = nil) -> [Line] {
         var lines: [Line] = []
+        if let returned = taken?.returnedLine(session: model.sessionID) { lines.append(.returned(returned)) }
         if let waiting = model.waitingText { lines.append(.waiting(waiting)) }
         if let problem = model.problem { lines.append(.problem(problem)) }
         lines += feedback.strayProblems(in: model.sessionID).map(Line.refusal)
@@ -40,7 +46,7 @@ struct WatchmanLines: View {
     }
 
     var body: some View {
-        let shown = Self.lines(model: model, feedback: feedback)
+        let shown = Self.lines(model: model, feedback: feedback, taken: taken)
         VStack(alignment: .leading, spacing: Spacing.compact) {
             ForEach(shown) { draw($0) }
             if let goal = model.reachedGoal {
@@ -60,6 +66,8 @@ struct WatchmanLines: View {
     @ViewBuilder
     private func draw(_ line: Line) -> some View {
         switch line {
+        case let .returned(text):
+            dismissible(text, tone: .gray) { taken?.dismissReturnedLine(session: model.sessionID) }
         case let .waiting(text):
             Label(text, systemImage: "clock").font(TypeScale.meta).foregroundStyle(.secondary)
         case let .problem(text):
@@ -84,6 +92,21 @@ struct WatchmanLines: View {
     }
 }
 
+/// Under an owner message in the Watchman chat: that he only read it, or answered it with another model.
+struct WatchmanMessageNotes: View {
+    let notes: [String]
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: Spacing.compact) {
+            ForEach(notes, id: \.self) { note in
+                Text(note).font(TypeScale.meta).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, Spacing.wide)
+    }
+}
+
 /// Watchman gave the session back with its goal met (#3675 screen N): the composer talks to the agent again.
 struct WatchmanReachedCard: View {
     static let tone = PhoneTone.green
@@ -101,7 +124,6 @@ struct WatchmanReachedCard: View {
                     .font(TypeScale.rowEmphasis)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
-                if !goal.criteria.isEmpty { WatchmanCriteriaBar(criteria: goal.criteria, height: PhoneMetrics.segmentBar) }
                 Text(WatchmanPhoneText.reached(goal, progress: progress))
                     .font(TypeScale.meta)
                     .foregroundStyle(.secondary)

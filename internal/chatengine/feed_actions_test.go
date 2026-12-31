@@ -235,6 +235,19 @@ func TestChatengine_FeedActionCarriesWhatWasReplaced(t *testing.T) {
 	assert.Nil(t, a.Result)
 }
 
+// TestChatengine_FeedActionCarriesTheReplacedTasks: the task list a criterion
+// had before is the "Was:" text on the phone and in the strip; no list, none.
+func TestChatengine_FeedActionCarriesTheReplacedTasks(t *testing.T) {
+	const tool = "watchman_criterion_tasks"
+	result := `{"criterion":1,"target_ids":[7],"previous":[4,5]}`
+	assert.Equal(t, map[string]string{"previous": "#4, #5"}, feedActionRow(t, tool, "watchman", 0, "", result, `{}`).Result)
+	assert.Equal(t, "#4, #5", ResultPrevious(tool, "watchman", result))
+	empty := `{"criterion":1,"target_ids":[7],"previous":[]}`
+	assert.Nil(t, feedActionRow(t, tool, "watchman", 0, "", empty, `{}`).Result)
+	assert.Empty(t, ResultPrevious(tool, "watchman", empty))
+	assert.Empty(t, ResultPrevious(tool, "main", result), "the goal chat's own")
+}
+
 // TestChatengine_FeedActionCarriesTheCloseLine: a done close's result line
 // reaches the phone's card (spec 2026-12-13-watchman-chat-session-control §7).
 func TestChatengine_FeedActionCarriesTheCloseLine(t *testing.T) {

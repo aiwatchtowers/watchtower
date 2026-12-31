@@ -56,6 +56,8 @@ final class WatchmanCenter {
     private(set) var lastStatus: WatchmanStatus?
     /// Arming scopes whose `arm`/`disarm` (or its check) this app runs now.
     private(set) var armingHere: Set<WatchmanArmScope> = []
+    /// Targets whose goal's merge rule is being saved. Here, not in the panel's model: a save outlives its view.
+    private(set) var savingMergeCaps: Set<Int64> = []
     /// What the last command of a scope said: a failed arm or take back, a
     /// warning. The control shows `armNotice`.
     private(set) var armNotices: [WatchmanArmScope: String] = [:]
@@ -76,6 +78,9 @@ final class WatchmanCenter {
     /// Live sessions whose goal Watchman reached; their Watchman view stays
     /// on screen with the report (spec D12).
     private(set) var reachedSessions: Set<Int64> = []
+    /// The ones of `reachedSessions` that Watchman had: only their button says "Goal reached". A session never handed
+    /// over can work under a reached goal too.
+    private(set) var reachedByWatchman: Set<Int64> = []
     /// Called after a read changed who Watchman has or whose goal it reached: the workbench layouts save the
     /// Watchman views this gives (`WorkbenchesViewModel.keepWatchmanPanes`).
     @ObservationIgnored var armingChanged: (@MainActor () -> Void)?
@@ -217,20 +222,23 @@ final class WatchmanCenter {
     /// its workbench read for the new round.
     @ObservationIgnored private var profileGeneration = 0
 
-    /// `status`, `armings`: ones already read (a design shot draws the
+    /// `status`, `armings`, `reached`: ones already read (a design shot draws the
     /// controls on them); the app reads its own.
     init(
         runner: any CLIRunnerProtocol,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         clock: @escaping () -> Date = { Date() },
         status: WatchmanStatus? = nil,
-        armings: [Int64: WatchmanArmedState]? = nil
+        armings: [Int64: WatchmanArmedState]? = nil,
+        reached: Set<Int64> = []
     ) {
         self.runner = runner
         self.sleep = sleep
         self.clock = clock
         now = clock()
         self.armings = armings
+        reachedSessions = reached
+        reachedByWatchman = reached
         lastStatus = status
         daemon = status?.daemon ?? .unknown
         if let status { remember(status) }
@@ -992,12 +1000,11 @@ final class WatchmanCenter {
         goal.startDraft { [weak self] in await self?.draft(target: snapshot.goalTarget, scope: snapshot.scope) }
     }
 
-    /// `watchman goal draft` from the target, or from the session when it
-    /// has none (0). It writes nothing; nil when it failed.
+    /// `watchman goal draft` from the session and its target (0: none),
+    /// or from a target alone. It writes nothing; nil when it failed.
     func draft(target: Int64, scope: WatchmanArmScope) async -> WatchmanDraftedGoal? {
-        let source = (target == 0 ? scope : .target(target)).flags()
-        let outcome = await call(["watchman", "goal", "draft"] + source + ["--json"], origin: .owner,
-                                 timeout: Self.draftTimeout)
+        let outcome = await call(["watchman", "goal", "draft"] + scope.draftFlags(goalTarget: target) + ["--json"],
+                                 origin: .owner, timeout: Self.draftTimeout)
         guard outcome.failure == nil else { return nil }
         do {
             return try JSONDecoder().decode(WatchmanDraftedGoal.self, from: outcome.stdout)
@@ -1395,9 +1402,8 @@ final class WatchmanCenter {
         armingHere.remove(scope)
         if let failure = outcome.failure {
             armNotices[scope] = WatchmanArmingCopy.takeBackFailed(failure)
-        } else if let reply = try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout),
-                  !reply.sidecarError.isEmpty {
-            armNotices[scope] = WatchmanArmingCopy.takeBackSidecarNote
+        } else {
+            armNotices[scope] = (try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout))?.notice
         }
         await load()
     }
@@ -1486,10 +1492,11 @@ final class WatchmanCenter {
         let number = armingReads
         let takenBack = Set(takenBackUnder.keys)
         do {
-            let (read, targets, reached) = try await armingPool.read { db in
-                try (WatchmanArmingQueries.armedSessions(db),
+            let (read, targets, reached, had) = try await armingPool.read { db in
+                let reached = try WatchmanGoalQueries.reachedSessions(db)
+                return try (WatchmanArmingQueries.armedSessions(db),
                      WatchmanArmingQueries.armedTargets(db, overFinished: takenBack),
-                     WatchmanGoalQueries.reachedSessions(db))
+                     reached, WatchmanGoalQueries.hadWatchman(db, among: reached))
             }
             guard number > armingApplied else { return }
             armingApplied = number
@@ -1499,14 +1506,13 @@ final class WatchmanCenter {
             }
             let reachedMoved = reached != reachedSessions
             if reachedMoved { reachedSessions = reached }
-            guard read != armings else {
-                if reachedMoved { armingChanged?() }
-                return
-            }
-            let first = armings == nil
-            armings = read
-            armingChanged?()
-            if !first { Task { await load() } }
+            if had != reachedByWatchman { reachedByWatchman = had }
+            let before = armings
+            if read != before { armings = read }
+            // A merged task or a met criterion moves only the button's count: the panes and the status stay as they are.
+            let isMoved = before?.mapValues(\.withoutCounts) != read.mapValues(\.withoutCounts)
+            if isMoved || reachedMoved { armingChanged?() }
+            if isMoved, before != nil { Task { await load() } }
         } catch {
             // Once per outage: the next read is a second away.
             if !armingReadFailed { NSLog("WatchmanCenter: could not read the arming: %@", error.localizedDescription) }
@@ -1545,7 +1551,7 @@ final class WatchmanCenter {
             }
         }
         let reply = outcome.failure == nil ? try? JSONDecoder().decode(WatchmanDisarmReply.self, from: outcome.stdout) : nil
-        if reply?.sidecarError.isEmpty == false { armNotices[scope] = WatchmanArmingCopy.takeBackSidecarNote }
+        if let notice = reply?.notice { armNotices[scope] = notice }
         if outcome.refused { return }
         // Its target still has it, or its merge when it finished meanwhile:
         // it is not the owner's yet.
@@ -1621,6 +1627,19 @@ final class WatchmanCenter {
             // A reply cut off half-way reads as no reply.
             return .failure(EditProblem(line: WatchmanSessionCopy.progressUnreadable))
         }
+    }
+
+    enum MergeSave { case saved, notSaved, busy }
+
+    /// Writes the owner's merge rule of the goal on `target`, one at a time for each goal, so of two choices the later
+    /// is never overwritten by the earlier (`busy`: refused, nothing ran). `notSaved`: not known to be saved, logged.
+    /// The panel reads the rule from the database after it either way.
+    func setMergeCap(target: Int64, _ cap: WatchmanMergeCap) async -> MergeSave {
+        guard savingMergeCaps.insert(target).inserted else { return .busy }
+        defer { savingMergeCaps.remove(target) }
+        let (failure, _, _) = await call(WatchmanGoalMerge.arguments(target: target, cap: cap), timeout: Self.editTimeout)
+        if let failure { NSLog("WatchmanCenter: the merge rule of target %lld was not saved: %@", target, failure) }
+        return failure == nil ? .saved : .notSaved
     }
 
     // MARK: - Blocked tasks (spec 2026-12-25-watchman-fewer-handoffs, part 3)

@@ -358,7 +358,8 @@ package enum WorkbenchQueries {
     /// must not be the target or one of its sub-targets
     /// (`TargetParentCycleError`). An unchanged parent writes nothing. The old
     /// and new parents' progress is recomputed; their status follows from the
-    /// PROJ-05 rollup triggers.
+    /// PROJ-05 rollup triggers, and Watchman's judge becomes due for the goals
+    /// over both.
     ///
     /// Dual path of Go `MoveWorkbenchTargetTx` (internal/db/workbench_board.go)
     /// — change the rules together.
@@ -379,6 +380,7 @@ package enum WorkbenchQueries {
                 """,
             arguments: [parentID, targetID]
         )
+        try TargetQueries.markWatchmanGoalsDue(db, overParents: [oldParentID, parentID])
         for parent in [oldParentID, parentID].compactMap({ $0 }) {
             try TargetQueries.recomputeParentProgress(db, parentID: Int(parent))
         }

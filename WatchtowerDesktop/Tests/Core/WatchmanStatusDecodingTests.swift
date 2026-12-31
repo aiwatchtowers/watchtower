@@ -68,7 +68,10 @@ final class WatchmanStatusDecodingTests: XCTestCase {
             1: WatchmanArmedSession(id: 1, target: 0, armedAt: AutomationDates.parse("2026-11-02T12:00:00Z"),
                                     instructions: "ship task 3 only"),
             // Covered by target 4: its arming time.
-            2: WatchmanArmedSession(id: 2, target: 4, armedAt: AutomationDates.parse("2026-11-02T13:00:00Z"))
+            2: WatchmanArmedSession(id: 2, target: 4, armedAt: AutomationDates.parse("2026-11-02T13:00:00Z")),
+            // Sub-sessions: of session 1, and of session 2 under target 4.
+            3: WatchmanArmedSession(id: 3, session: 1, armedAt: AutomationDates.parse("2026-11-02T12:00:00Z")),
+            4: WatchmanArmedSession(id: 4, target: 4, session: 2, armedAt: AutomationDates.parse("2026-11-02T13:00:00Z"))
         ])
         XCTAssertTrue(status.isArmed(session: 1))
         XCTAssertTrue(status.isArmed(target: 4))

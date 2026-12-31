@@ -86,9 +86,9 @@ func TestProgress_StagesFromStatusHistory(t *testing.T) {
 		{TargetID: merged, Title: "merged", Stage: "merged", SinceChange: 24 * time.Hour,
 			Rounds: []Round{{Start: utc("2026-12-09T08:00:00Z"), End: utc("2026-12-09T09:00:00Z")}}},
 	}, p.Items, "leaves only: a parent's status is derived and never enters review")
-	p.Items, p.Timeline = nil, nil
+	p.Items, p.Timeline, p.Criteria = nil, nil, nil
 	assert.Equal(t, Progress{TargetID: root, Met: 1, Total: 2, Merged: 1, Tasks: 4, Running: 2, RoundsToday: 1,
-		RootSessionID: lead}, p, "the lead on the root is no task")
+		RootSessionID: lead, Elsewhere: []ElsewhereTarget{}}, p, "the lead on the root is no task")
 }
 
 func TestProgress_SentBackRound(t *testing.T) {
@@ -261,14 +261,14 @@ func TestProgress_Empty(t *testing.T) {
 	loose := newSession(t, d, wb, "claude", 0)
 	newItem(t, d, wb, loose, "ask", "answered", "", "sqlite", "2026-12-10T08:00:00Z")
 	p := progress(t, d, wb, loose, testNow)
-	assert.Equal(t, Progress{Running: 1, Decisions: 1, Items: []TaskProgress{}, RootSessionID: loose,
+	assert.Equal(t, Progress{Running: 1, Decisions: 1, Items: []TaskProgress{}, Criteria: []CriterionProgress{}, Elsewhere: []ElsewhereTarget{}, RootSessionID: loose,
 		Timeline: []TimelineEvent{{utc("2026-12-10T08:00:00Z"), "watchman", "Which cache? → sqlite", "item:1"}}}, p, "no target")
 
 	root := newTarget(t, d, wb, 0)
 	lead := newSession(t, d, wb, "claude", root)
 	p = progress(t, d, wb, lead, testNow)
-	assert.Equal(t, Progress{TargetID: root, Running: 1, Items: []TaskProgress{}, Timeline: []TimelineEvent{}, RootSessionID: lead}, p,
-		"no sub-targets, no goal")
+	assert.Equal(t, Progress{TargetID: root, Running: 1, Items: []TaskProgress{}, Timeline: []TimelineEvent{}, RootSessionID: lead,
+		Criteria: []CriterionProgress{}, Elsewhere: []ElsewhereTarget{}}, p, "no sub-targets, no goal")
 	raw, err := json.Marshal(p)
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "null", "empty lists are []")
@@ -354,6 +354,33 @@ func TestProgress_TaskSessionIsTheLastActive(t *testing.T) {
 	assert.Equal(t, last, p.Items[1].SessionID, "a tie goes to the highest id")
 	assert.Equal(t, []int64{last}, read, "the linked session of the first task does not work")
 	assert.Equal(t, 5, p.Running)
+}
+
+// A helper that inherited the target stands for the task, and for the goal,
+// only when no other session is on it.
+func TestProgress_AHelperIsNotTheTasksSession(t *testing.T) {
+	d, wb := board(t)
+	root := newTarget(t, d, wb, 0)
+	task, alone := moves(t, d, wb, root, "task"), moves(t, d, wb, root, "alone")
+	at := func(target int64, active string, inherited int) int64 {
+		s := newSession(t, d, wb, "claude", target)
+		exec(t, d, `UPDATE terminal_sessions SET last_active_at = ?, target_inherited = ? WHERE id = ?`, active, inherited, s)
+		return s
+	}
+	const older, newer = "2026-12-10T08:00:00Z", "2026-12-10T08:50:00Z"
+	rootOwn := at(root, older, 0)
+	at(root, newer, 1)
+	own := at(task, older, 2)
+	at(task, newer, 1)
+	helper := at(alone, newer, 1)
+
+	p, err := LoadProgress(context.Background(), d, wb, rootOwn, testNow,
+		func(context.Context, int64) Activity { return Activity{} })
+	require.NoError(t, err)
+	require.Len(t, p.Items, 2)
+	assert.Equal(t, own, p.Items[0].SessionID)
+	assert.Equal(t, helper, p.Items[1].SessionID)
+	assert.Equal(t, rootOwn, p.RootSessionID)
 }
 
 // An item that names a target belongs to that target, whichever session it

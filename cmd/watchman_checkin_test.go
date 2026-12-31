@@ -43,7 +43,7 @@ type checkinFixture struct {
 	logs  []string
 }
 
-// newCheckinFixture hands a goal over (the project's default 2h interval),
+// newCheckinFixture hands a goal over (the project's default 30m interval),
 // schedules it through the claim and claims its slot checkinRunSlot at
 // checkinRunNow.
 func newCheckinFixture(t *testing.T) *checkinFixture {
@@ -54,7 +54,9 @@ func newCheckinFixture(t *testing.T) *checkinFixture {
 	wb, err := d.CreateWorkbench("acme", t.TempDir())
 	require.NoError(t, err)
 	goal := db.SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "Ship the search")
-	_, err = d.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?, 'Ship the search by Friday', '2026-12-10T09:00:00Z', 'owner_ui')`, goal)
+	// Past its start turn (watchman_start_turn_test.go has that one).
+	_, err = d.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, start_done_at, start_tasks_state)
+		VALUES (?, 'Ship the search by Friday', '2026-12-10T09:00:00Z', 'owner_ui', '2026-12-10T09:00:00Z', 'closed')`, goal)
 	require.NoError(t, err)
 	require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: goal, ArmedAt: checkinRunSlot.Add(-4 * time.Hour), ArmedBy: "cli"}))
 	f := &checkinFixture{d: d, wb: wb, goal: goal, clock: checkinRunNow}
@@ -79,13 +81,19 @@ func (f *checkinFixture) claimAt(t *testing.T, now time.Time) {
 // slot when it is due.
 func (f *checkinFixture) finishAndClaimNext(t *testing.T, res daemon.CheckinResult) {
 	t.Helper()
-	require.NoError(t, f.d.FinishWatchmanCheckin(context.Background(), f.claim, res.ReplyAt, res.DigestAt, res.ReplyID))
-	f.claimAt(t, res.ReplyAt.Add(2*time.Hour))
+	finish := f.d.FinishWatchmanCheckin
+	if res.DigestLost {
+		finish = f.d.FinishWatchmanCheckinDigestLost
+	}
+	require.NoError(t, finish(context.Background(), f.claim, res.ReplyAt, res.DigestAt, res.ReplyID))
+	f.claimAt(t, res.ReplyAt.Add(30*time.Minute))
 }
 
 func (f *checkinFixture) host(spawn checkinSpawner) checkinHost {
 	return checkinHost{spawn: spawn, withTools: func() bool { return true }, now: func() time.Time { return f.clock },
-		logf: func(format string, args ...any) { f.logs = append(f.logs, fmt.Sprintf(format, args...)) }}
+		logf: func(format string, args ...any) { f.logs = append(f.logs, fmt.Sprintf(format, args...)) },
+		pr:   func(context.Context, string, string) (*checkinPR, error) { return nil, nil },
+		live: func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil }}
 }
 
 func (f *checkinFixture) run(t *testing.T, spawn checkinSpawner) (daemon.CheckinResult, error) {
@@ -147,7 +155,7 @@ func (c *fakeCompose) spawn(ctx context.Context, argv, env []string) (int, strin
 		return 1, "", err
 	}
 	if _, err := c.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, parent_id) VALUES (?, 'assistant', ?, ?, ?, ?)`,
-		conv, c.reply, float64(checkinRunNow.Unix()), turn, trigger); err != nil {
+		conv, c.reply, float64(at.Add(time.Minute).Unix()), turn, trigger); err != nil { // the first slot's: checkinRunNow
 		return 1, "", err
 	}
 	return 0, "", nil
@@ -826,7 +834,7 @@ func TestRunCheckin_DigestAtIsBeforeTheTurn(t *testing.T) {
 	assert.Equal(t, checkinRunNow, res.DigestAt)
 	assert.Equal(t, checkinRunNow.Add(7*time.Minute), res.ReplyAt)
 	f.finishAndClaimNext(t, res)
-	assert.Equal(t, checkinRunNow.Add(7*time.Minute+2*time.Hour), f.claim.Slot)
+	assert.Equal(t, checkinRunNow.Add(37*time.Minute), f.claim.Slot)
 	since, err := db.WatchmanCheckinSince(context.Background(), f.d, f.goal, f.claim.Slot)
 	require.NoError(t, err)
 	assert.False(t, since.After(changedAt), "next digest starts at %s, after the change at %s", since, changedAt)

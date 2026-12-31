@@ -113,10 +113,11 @@ type receiverRow struct {
 // receiver may resume it now (spec §4.4): the workbench's switch is on; the
 // receiver is a Claude session (see notWakeableKind); its folder is on
 // disk (agent_cwd and the launch folder, else FolderGone); a finished one
-// only for its parent; not being deleted; its target not closed; no other
-// session of its armed Watchman subtree in live; within the limits and the
-// cooldown after a failed wake; it has run before (ReasonNotStarted). live
-// is the sessions with a run.
+// only for its parent; not being deleted; no other session of its chain of
+// Watchman's restarts runs or is starting (replacedRule);
+// its target not closed; fewer live sessions under its armed Watchman target
+// than parallel_sessions; within the limits and the cooldown after a failed
+// wake; it has run before (ReasonNotStarted). live is the sessions with a run.
 func Wakeable(ctx context.Context, q db.Querier, receiver, sender int64, live map[int64]bool, now time.Time) (WakeDecision, error) {
 	r, ok, err := loadReceiver(ctx, q, receiver)
 	if err != nil {
@@ -150,6 +151,9 @@ func Wakeable(ctx context.Context, q db.Querier, receiver, sender int64, live ma
 	}
 	if r.finished && (!r.parent.Valid || r.parent.Int64 != sender) {
 		return wait("it finished; only its parent may wake it"), nil
+	}
+	if d, err := replacedRule(ctx, q, receiver, live, now); err != nil || !d.OK {
+		return d, err
 	}
 	if d, err := targetRule(ctx, q, r, receiver, live); err != nil || !d.OK {
 		return d, err
@@ -202,9 +206,46 @@ func missingFolder(r receiverRow) string {
 	return ""
 }
 
+// replacedRule: a session waits while another one of its chain of Watchman's
+// restarts runs, finished or not, before it or after it, or while a replacement
+// of it or of another one is being started: they work one worktree. Handed over
+// or not, armed or not.
+func replacedRule(ctx context.Context, q db.Querier, receiver int64, live map[int64]bool, now time.Time) (WakeDecision, error) {
+	ids, err := db.WatchmanReplacementsIn(ctx, q, receiver)
+	if err != nil {
+		return WakeDecision{}, err
+	}
+	for _, id := range ids {
+		if live[id] {
+			return wait("session #" + strconv.FormatInt(id, 10) + " replaced it and runs"), nil
+		}
+	}
+	replaced, starting, err := db.WatchmanChainStartingIn(ctx, q, receiver, 0, now)
+	if err != nil {
+		return WakeDecision{}, err
+	}
+	if starting {
+		if replaced == receiver {
+			return wait("its replacement is starting"), nil
+		}
+		return wait("another session of its chain of restarts is starting"), nil
+	}
+	if ids, err = db.WatchmanRestartChainIn(ctx, q, receiver); err != nil {
+		return WakeDecision{}, err
+	}
+	for _, id := range ids {
+		if live[id] {
+			return wait("session #" + strconv.FormatInt(id, 10) + " of the same chain of restarts runs"), nil
+		}
+	}
+	return WakeDecision{OK: true}, nil
+}
+
 // targetRule: the receiver's target is not closed, and when it sits under
-// an armed Watchman target no other session of that armed subtree runs
-// (Watchman's one-live-session rule).
+// an armed Watchman target fewer than parallel_sessions other sessions of that
+// subtree run: a resumed session takes a place as a started one does
+// (db.WatchmanStartRoom). Finished sessions that run count too. A sub-session
+// takes no place, so it is not counted and is woken at the limit as well.
 func targetRule(ctx context.Context, q db.Querier, r receiverRow, receiver int64, live map[int64]bool) (WakeDecision, error) {
 	if !r.target.Valid {
 		return WakeDecision{OK: true}, nil
@@ -221,15 +262,25 @@ func targetRule(ctx context.Context, q db.Querier, r receiverRow, receiver int64
 	if err != nil || root == 0 {
 		return WakeDecision{OK: err == nil}, err
 	}
-	// Finished sessions count too: a resumed finished child runs again.
-	ids, err := db.WatchmanSubtreeSessionsIn(ctx, q, root)
+	if r.parent.Valid {
+		return WakeDecision{OK: true}, nil
+	}
+	ids, limit, err := db.WatchmanGoalSessionsIn(ctx, q, root)
 	if err != nil {
 		return WakeDecision{}, err
 	}
+	n := 0
 	for _, id := range ids {
 		if id != receiver && live[id] {
-			return wait("another session of its Watchman target runs (#" + strconv.FormatInt(id, 10) + ")"), nil
+			n++
 		}
+	}
+	if n >= limit {
+		noun := " sessions"
+		if n == 1 {
+			noun = " session"
+		}
+		return wait("its Watchman target already runs " + strconv.Itoa(n) + noun), nil
 	}
 	return WakeDecision{OK: true}, nil
 }

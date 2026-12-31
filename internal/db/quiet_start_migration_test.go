@@ -19,7 +19,7 @@ import (
 // quietStartMigration is the version of migrations/<n>_quiet_start.sql.
 // Renumbering the file changes its name and this constant only: the version
 // before it comes from the embedded list.
-const quietStartMigration int64 = 278
+const quietStartMigration int64 = 290
 
 // versionBeforeQuietStart is the highest embedded version below
 // quietStartMigration (the numbers may have gaps).

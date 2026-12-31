@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -248,6 +249,35 @@ func TestChatBinding_ResolveErrorFailsClosed(t *testing.T) {
 	listed, err := reg.ListFor(b)
 	require.ErrorIs(t, err, readErr, "the read error reaches the caller to log")
 	assert.NotEmpty(t, listed, "the tool list is still served; each call fails")
+}
+
+// TestListFor_FailedWorkbenchRead pins the list a chat gets when its
+// workbench cannot be read: a workbench tool with no workbench_id argument is
+// gone from it, one that takes the argument stays.
+func TestListFor_FailedWorkbenchRead(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := New(fx.d)
+	require.NoError(t, reg.Register(NeedsWorkbench(&Tool{Name: "session_work", Description: "d", InputSchema: &jsonschema.Schema{Type: "object"},
+		Access: AccessRead, Surfaces: []string{SurfaceWatchman},
+		Execute: func(context.Context, *db.DB, Call) (any, error) { return nil, nil }})))
+	board := NewWorkbenchBoard()
+	board.Surfaces = []string{SurfaceWatchman}
+	require.NoError(t, reg.Register(board))
+	names := func(b Binding) (out []string, err error) {
+		list, err := reg.ListFor(b)
+		for _, tl := range list {
+			out = append(out, tl.Name)
+		}
+		return out, err
+	}
+
+	got, err := names(Binding{Surface: SurfaceWatchman, WorkbenchID: fx.a})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"session_work", "workbench_board"}, got)
+	readErr := errors.New("database is locked")
+	got, err = names(Binding{Surface: SurfaceWatchman, WorkbenchID: fx.a, WorkbenchIDFunc: func() (int64, error) { return 0, readErr }})
+	require.ErrorIs(t, err, readErr)
+	assert.Equal(t, []string{"workbench_board"}, got)
 }
 
 // The model is told what a chat sees (ask #2118): list_targets and

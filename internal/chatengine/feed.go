@@ -91,13 +91,14 @@ func ReadFeed(ctx context.Context, d *db.DB, conv, before int64, now time.Time, 
 				if out.Messages, err = chatFeedMessagesTx(ctx, tx, path, window); err != nil {
 					return err
 				}
-				pageActions, err := chatFeedActionsTx(ctx, tx, conv, window, now)
+				pageActions, lines, err := chatFeedActionsTx(ctx, tx, conv, window, now)
 				if err != nil {
 					return err
 				}
 				if err := chatFeedHelpersTx(ctx, tx, out.Messages, meta.liveTurn()); err != nil {
 					return err
 				}
+				out.lineWaits = lines
 				fillParts(out.Messages, FeedConversation{LiveSlackSince: meta.LiveSlackSince}, pageActions)
 				out.HasMore = at > PageSize
 			}
@@ -125,7 +126,7 @@ func ReadFeed(ctx context.Context, d *db.DB, conv, before int64, now time.Time, 
 		if err != nil {
 			return err
 		}
-		actions, err := chatFeedActionsTx(ctx, tx, conv, window, now)
+		actions, lines, err := chatFeedActionsTx(ctx, tx, conv, window, now)
 		if err != nil {
 			return err
 		}
@@ -141,7 +142,7 @@ func ReadFeed(ctx context.Context, d *db.DB, conv, before int64, now time.Time, 
 			return err
 		}
 		fillParts(msgs, meta, actions)
-		out = Feed{Conversation: meta, Messages: msgs, HasMore: len(window) < len(path.nodes), Artifacts: artifacts, Actions: actions, openEdits: openEdits, helperWaits: helperWaits, cardWait: cards}
+		out = Feed{Conversation: meta, Messages: msgs, HasMore: len(window) < len(path.nodes), Artifacts: artifacts, Actions: actions, openEdits: openEdits, helperWaits: helperWaits, cardWait: cards, lineWaits: lines}
 		return nil
 	})
 	return out, err
@@ -316,6 +317,11 @@ type FeedMessage struct {
 	// sent to the phone (WithoutHelpers).
 	Helpers     []FeedHelper `json:"helpers,omitempty"`
 	HelpersMore int          `json:"helpers_more,omitempty"`
+	// ReadOnly and PickDropped are of an owner message of a Watchman goal
+	// chat (goalTurnMarksTx): its turn was too old to act, so Watchman only
+	// read it, or its model was not offered and Watchman answered on Auto.
+	ReadOnly    bool `json:"read_only,omitempty"`
+	PickDropped bool `json:"pick_dropped,omitempty"`
 
 	turnID string
 	// liveSince is the conversation's live_slack_since, kept so a refit
@@ -382,6 +388,13 @@ type FeedAction struct {
 	// db.StrandedArtifactEditAge after its decision — its writer is gone.
 	// Absent from an engine one version behind.
 	Interrupted bool `json:"interrupted,omitempty"`
+	// StateText is what became of the line an applied watchman_agent_line
+	// queued ("delivered 12:31", line_state.go), shown in place of Status;
+	// absent for every other tool, for a line whose row is gone and from an
+	// older engine.
+	StateText string `json:"state_text,omitempty"`
+	// StateKind is what StateText says: waiting, done or failed.
+	StateKind string `json:"state_kind,omitempty"`
 }
 
 type Feed struct {
@@ -400,6 +413,9 @@ type Feed struct {
 	// cardWait is the watch for the browser card another process files while
 	// the live turn's browser_request is open (card_waits.go); nil with none.
 	cardWait *cardWait
+	// lineWaits are the lines to agents shown that wait for delivery,
+	// watched the same way (line_state.go).
+	lineWaits map[int64]lineWait
 }
 
 // chatFeedConversationTx is the feed's conversation meta and its leaf; ok
@@ -771,11 +787,12 @@ func chatFeedArtifactsTx(ctx context.Context, tx *sql.Tx, conv int64) ([]FeedArt
 }
 
 // chatFeedActionsTx is the agent_actions of window's turns, oldest first:
-// the pending ones the phone may answer and the decided ones it shows.
-func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []chatNode, now time.Time) ([]FeedAction, error) {
+// the pending ones the phone may answer and the decided ones it shows, and
+// the lines to agents among them that wait.
+func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []chatNode, now time.Time) ([]FeedAction, map[int64]lineWait, error) {
 	out := []FeedAction{}
 	if len(window) == 0 {
-		return out, nil
+		return out, nil, nil
 	}
 	ids := make([]int64, len(window))
 	for i, n := range window {
@@ -790,15 +807,16 @@ func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []cha
 		  AND turn_id IN (SELECT turn_id FROM chat_messages WHERE id IN (`+in+`))
 		ORDER BY id`, append([]any{conv}, args...)...)
 	if err != nil {
-		return nil, fmt.Errorf("reading chat actions: %w", err)
+		return nil, nil, fmt.Errorf("reading chat actions: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+	lines := map[int]int64{}
 	for rows.Next() {
 		var a FeedAction
 		var argsJSON, reason, resultJSON, decidedAt, createdAt string
 		if err := rows.Scan(&a.ID, &a.Tool, &argsJSON, &a.Status, &reason, &a.TurnID,
 			&a.External, &a.Error, &resultJSON, &a.DismissedAt, &a.Surface, &decidedAt, &createdAt); err != nil {
-			return nil, fmt.Errorf("reading chat actions: %w", err)
+			return nil, nil, fmt.Errorf("reading chat actions: %w", err)
 		}
 		a.Interrupted = a.Tool == tools.ArtifactEditTool && newEditRow(conv, a.Status, decidedAt, createdAt).stranded(now)
 		a.Title = actionTitle(a.Tool)
@@ -824,9 +842,17 @@ func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []cha
 		if reason != "" {
 			a.Reason = &reason
 		}
+		if id := lineMessageID(a.Tool, a.Surface, a.Status, resultJSON); id != 0 {
+			lines[len(out)] = id
+		}
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("reading chat actions: %w", err)
+	}
+	_ = rows.Close()
+	waits, err := lineStatesTx(ctx, tx, conv, out, lines, now)
+	return out, waits, err
 }
 
 // actionTitle is a tool's name in words: "create_jira_issue" → "Create jira
@@ -874,20 +900,23 @@ func ResultLine(tool, surface, resultJSON string) string {
 	return ClipBytes(r.Line, maxResultValueBytes)
 }
 
-// ResultPrevious is what a goal chat watchman_goal_set or
-// watchman_instruction_set replaced, as the card's "Was:" row shows it
-// (cardResult's previous); "" for any other surface or tool.
+// previousTools are the goal chat's writes whose result carries previous
+// (ActionSummaryLines.watchmanWrites is the Swift twin).
+var previousTools = map[string]bool{"watchman_goal_set": true, "watchman_instruction_set": true, "watchman_criterion_tasks": true}
+
+// ResultPrevious is what one of previousTools replaced, as the card's "Was:" row
+// shows it (cardResult's previous); "" for any other surface or tool.
 func ResultPrevious(tool, surface, resultJSON string) string {
-	if surface != tools.SurfaceWatchman || (tool != "watchman_goal_set" && tool != "watchman_instruction_set") {
+	if surface != tools.SurfaceWatchman || !previousTools[tool] {
 		return ""
 	}
 	return cardResult(resultJSON)["previous"]
 }
 
 // cardResult is resultJSON cut down to cardResultKeys, each value as text
-// clipped to maxResultValueBytes, a cut previous ending "…" (a longer url is dropped, never cut; a
-// goal's previous object is rendered as text first, previousText); nil when
-// none is present or resultJSON is not an object.
+// clipped to maxResultValueBytes, a cut previous ending "…" (a longer url is
+// dropped, never cut; a goal's previous object and a criterion's previous tasks
+// are rendered as text first, previousText and previousTasks); nil when none is present or resultJSON is not an object.
 func cardResult(resultJSON string) map[string]string {
 	if resultJSON == "" {
 		return nil
@@ -913,6 +942,11 @@ func cardResult(resultJSON string) map[string]string {
 				continue
 			}
 			v = previousText(x) // text, so the clip below never cuts JSON in half
+		case []any:
+			if k != "previous" {
+				continue
+			}
+			v = previousTasks(x)
 		default:
 			continue
 		}
@@ -950,6 +984,18 @@ func previousText(goal map[string]any) string {
 		return text
 	}
 	return text + " — done when: " + strings.Join(criteria, "; ")
+}
+
+// previousTasks is the task list a criterion had, "#1, #2";
+// ActionSummaryLines.previousText renders the Mac's stored list the same way.
+func previousTasks(ids []any) string {
+	var tasks []string
+	for _, id := range ids {
+		if n, ok := id.(json.Number); ok {
+			tasks = append(tasks, "#"+n.String())
+		}
+	}
+	return strings.Join(tasks, ", ")
 }
 
 // clipMarked is s within limit bytes, ending "…" when it was cut, so a cut

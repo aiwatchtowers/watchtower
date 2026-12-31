@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/logredact"
 	"watchtower/internal/reviewai"
 	"watchtower/internal/reviewdiff"
 	"watchtower/internal/specreview"
@@ -340,15 +341,19 @@ func reviewFindings(row *db.SpecReview) (*specreview.Result, []specreview.Ledger
 // none); errDocFolderUnresolved when that folder row is gone, not the
 // workbench's, or its folder is not on disk.
 func (t *Twin) inventoryDir(ctx context.Context, workbenchID int64, docFolder sql.NullInt64) (string, error) {
+	return inventoryDir(ctx, t.d.DB, workbenchID, docFolder)
+}
+
+func inventoryDir(ctx context.Context, d *db.DB, workbenchID int64, docFolder sql.NullInt64) (string, error) {
 	if !docFolder.Valid {
 		// A legacy ask from before multi-folder workbenches: the home folder.
-		wb, err := t.d.DB.GetWorkbench(workbenchID)
+		wb, err := d.GetWorkbench(workbenchID)
 		if err != nil {
 			return "", err
 		}
 		return filepath.Join(wb.FolderPath, filepath.FromSlash(inventoryName)), nil
 	}
-	f, err := t.d.DB.WorkbenchFolderByID(ctx, docFolder.Int64)
+	f, err := d.WorkbenchFolderByID(ctx, docFolder.Int64)
 	if errors.Is(err, db.ErrWorkbenchNotFound) || (err == nil && f.WorkbenchID != workbenchID) {
 		return "", fmt.Errorf("%w: folder %d of workbench %d", errDocFolderUnresolved, docFolder.Int64, workbenchID)
 	}
@@ -359,7 +364,7 @@ func (t *Twin) inventoryDir(ctx context.Context, workbenchID int64, docFolder sq
 	// would read as "no contracts", so a folder not on disk is unresolved too. A
 	// missing inventory inside a present folder is harmless (no contracts).
 	if st, err := os.Stat(f.FolderPath); err != nil || !st.IsDir() {
-		return "", fmt.Errorf("%w: folder %d (%s) is not on disk", errDocFolderUnresolved, f.ID, f.FolderPath)
+		return "", gitErrorf("%w: folder %d (%s) is not on disk", errDocFolderUnresolved, f.ID, logredact.Text(f.FolderPath))
 	}
 	return filepath.Join(f.FolderPath, filepath.FromSlash(inventoryName)), nil
 }
@@ -369,18 +374,23 @@ func (t *Twin) inventoryDir(ctx context.Context, workbenchID int64, docFolder sq
 // item with no session); errDocFolderUnresolved when the session is gone,
 // its folder left the bench or is not on disk.
 func (t *Twin) sessionInventoryDir(ctx context.Context, it db.WatchmanItem) (string, error) {
-	if it.SessionID == 0 {
-		return t.inventoryDir(ctx, it.WorkbenchID, sql.NullInt64{})
+	return sessionInventoryDir(ctx, t.d.DB, it.WorkbenchID, it.SessionID)
+}
+
+// sessionInventoryDir takes session 0 for none.
+func sessionInventoryDir(ctx context.Context, d *db.DB, workbenchID, sessionID int64) (string, error) {
+	if sessionID == 0 {
+		return inventoryDir(ctx, d, workbenchID, sql.NullInt64{})
 	}
-	path, removed, err := t.d.DB.SessionFolderPath(ctx, it.SessionID)
+	path, removed, err := d.SessionFolderPath(ctx, sessionID)
 	if errors.Is(err, db.ErrTerminalSessionNotFound) {
-		return "", fmt.Errorf("%w: session %d", errDocFolderUnresolved, it.SessionID)
+		return "", fmt.Errorf("%w: session %d", errDocFolderUnresolved, sessionID)
 	}
 	if err != nil {
 		return "", err
 	}
 	if st, err := os.Stat(path); removed || err != nil || !st.IsDir() {
-		return "", fmt.Errorf("%w: session %d's folder %s is gone", errDocFolderUnresolved, it.SessionID, path)
+		return "", gitErrorf("%w: session %d's folder %s is gone", errDocFolderUnresolved, sessionID, logredact.Text(path))
 	}
 	return filepath.Join(path, filepath.FromSlash(inventoryName)), nil
 }
@@ -401,7 +411,22 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	ctx, cancel := context.WithTimeout(parent, j.lease.Sub(j.now()))
 	defer cancel()
 	if it.Attempts > MaxAttempts {
-		j.park(ctx, failedReason(it.Error))
+		last := it.Error
+		if _, note := db.ReadHelperMergeWaits(last); note {
+			last = "" // NoteHeldReview's, of an attempt that died
+		}
+		j.park(ctx, failedReason(last))
+		return
+	}
+	if !j.retarget(ctx) {
+		return
+	}
+	it = j.it
+	if covered, err := t.d.DB.NoteHeldReview(ctx, it); err != nil {
+		j.fail(ctx, err)
+		return
+	} else if !covered { // taken back since the lease
+		j.release()
 		return
 	}
 	current, err := j.reviewRefCurrent()
@@ -444,7 +469,7 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	// reads it, the label call and the precedent search never do.
 	fact := watchman.Redact(contractFact(place))
 	dec, err := t.d.Decide(ctx, watchman.Item{
-		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, Category: watchman.CategoryReviewCode,
+		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, TargetID: it.TargetID, Category: watchman.CategoryReviewCode,
 		Options: withOwner(ReviewOptions, fact), Contract: fact != "", Fact: fact,
 		Situation: watchman.Redact(reviewSituation(it.Question, t.goalNotMet(ctx, it.TargetID), place)), DecidedBefore: j.now(),
 	})
@@ -641,7 +666,10 @@ func reviewSituation(summary, notMet string, place ReviewPlace) string {
 // checked again (placeStill): a tree that moved is reviewed again, never
 // parked on what it no longer is. The Approve queues the round's merge item
 // in its own transaction (spec 2026-12-01-watchman-autofinish §1): a crash
-// leaves both or neither.
+// leaves both or neither. A helper working on its parent's branch queues none
+// while that parent works (sharesParentBranch): the branch is the parent's to
+// merge, with what it has not finished yet. A sub-session Watchman has through
+// its parent only queues none on any branch.
 func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place ReviewPlace) {
 	park, why := protectedPlace(place)
 	if park == "" {
@@ -674,9 +702,15 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 	if !j.placeStill(ctx, round, place) {
 		return
 	}
+	parent, err := j.sharesParentBranch(ctx, place)
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
 	o := j.outcome(OutcomeApproved)
 	o.RoundID = round.ID
-	err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
+	waits := false
+	err = j.t.d.DB.WithTx(func(tx *sql.Tx) error {
 		if err := j.checkRoundTx(tx, round); err != nil {
 			return err
 		}
@@ -687,14 +721,170 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		if !ok {
 			return errRoundClosed
 		}
+		if mark, err := j.leftToParentTx(ctx, tx, place.Branch); err != nil {
+			return err
+		} else if mark != nil {
+			// Watchman merges nothing of it. The mark has the pass watch whether
+			// the parent takes the branch (leaveToParent).
+			waits, parent = true, mark.Parent
+			o.Error = mark.String()
+			return j.finishTx(tx, o)
+		}
+		if parent != 0 {
+			// Read again: with the parent finished meanwhile nobody else merges
+			// the branch, so the helper's merge is queued. Otherwise the mark
+			// keeps it owed until the parent lands it or goes
+			// (releaseHelperMerges).
+			now, err := db.HelperLiveParent(ctx, tx, j.it.SessionID)
+			if err != nil {
+				return err
+			}
+			if waits = now == parent; waits {
+				o.Error = db.HelperMergeWaits(parent, place.Branch)
+				return j.finishTx(tx, o)
+			}
+		}
+		// The target the session has now: it may have moved while the twin
+		// decided (retarget).
+		target, err := db.HelperTarget(ctx, tx, j.it.SessionID, j.it.TargetID)
+		if err != nil {
+			return err
+		}
 		if _, _, err := db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: j.it.WorkbenchID, SessionID: j.it.SessionID,
-			TargetID: j.it.TargetID, RefKind: "round", RefID: round.ID, ApprovedHead: round.HeadSHA,
+			TargetID: target, RefKind: "round", RefID: round.ID, ApprovedHead: round.HeadSHA,
 			Question: place.Branch, CreatedAt: j.now()}); err != nil {
 			return err
 		}
 		return j.finishTx(tx, o)
 	})
+	if err == nil && waits {
+		log.Printf("watchman twin: item %d: approved; no merge queued, branch %[3]s is parent session %[2]d's to merge", j.it.ID, parent, place.Branch)
+	}
 	j.roundWritten(ctx, err, round.ID, reviewdiff.ApprovedLine(round.ID))
+}
+
+// leftToParentTx is the mark of the item's approved branch when the parent
+// takes it: Watchman has the session through its parent only, by the target
+// the session has now and not the one the item was queued under, or the cover
+// went while the twin decided. What the review's start noted
+// (db.NoteHeldReview) then tells a deleted parent, whose mark leads to the
+// owner's card, from a Take back, whose mark names no cover and leads to
+// nothing. Past the item's lease (a Mac that slept) the upkeep may have dropped
+// the row the note named, and the two may look the same: errLeaseLost then,
+// so nothing is approved (coverDropped). nil = the merge is
+// Watchman's.
+//
+// Other writers: a Take back deletes the row, the upkeep prunes it, another
+// decider leases the expired item. The first to commit wins: the first two are
+// read here in the Approve's transaction, and the third fails its finish
+// (finishTx, a compare-and-set on the lease) whatever this returns.
+func (j *job) leftToParentTx(ctx context.Context, tx *sql.Tx, branch string) (*db.HelperMergeMark, error) {
+	above, err := db.ParentSessionID(ctx, tx, j.it.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	mark := &db.HelperMergeMark{Parent: above, Branch: branch}
+	if mark.Via, mark.Target, err = db.WatchmanHeldThrough(ctx, tx, j.it.SessionID); err != nil || mark.Via != 0 {
+		return mark, err
+	}
+	note, noted, err := db.HeldReviewNoteTx(ctx, tx, j.it.ID)
+	if err != nil {
+		return nil, err
+	}
+	if noted {
+		own, err := db.WatchmanItemArmedTx(tx, j.it.SessionID, 0)
+		if err != nil || own {
+			return nil, err
+		}
+		if above == 0 {
+			mark.Parent = note.Parent
+		}
+		held, err := db.HelperMergeHeld(ctx, tx, note)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			mark.Via, mark.Target = note.Via, note.Target
+			return mark, nil
+		}
+		dropped, err := j.coverDropped(ctx, tx, note.Via)
+		if err != nil {
+			return nil, err
+		}
+		if dropped {
+			return nil, errLeaseLost
+		}
+		return mark, nil
+	}
+	if above == 0 {
+		return nil, nil
+	}
+	own, err := db.WatchmanItemArmedTx(tx, j.it.SessionID, j.it.TargetID)
+	if err != nil || own {
+		return nil, err
+	}
+	return mark, nil
+}
+
+// coverDropped reports whether the upkeep, and not the owner, may have dropped
+// the row of via, the session a review's note names. The upkeep keeps that row
+// while the review's lease runs, while via is listed and unfinished, and while
+// via is listed and finished with the item's session, its live sub-session,
+// covered through it (coversWorkSQL in db; read here for a direct child only).
+// A row gone in those cases went by a Take back or a reached goal, and the
+// approval stands (WATCHMAN-04). Any other via, one taken back that then went
+// included, cannot be told from a dropped one: dropped.
+//
+// Known limit. coverDropped reads the sessions as they are at the approval,
+// and the upkeep pruned by what they were then. Past the review's lease the
+// upkeep drops the row of a parent that at that moment is finished, deleted or
+// being deleted, when nothing else keeps the row and no listed sub-session
+// covered through it is unfinished or has work left. For example, the parent's
+// or the sub-session's delete was requested, the sub-session was finished with
+// no work left, or it sat under another armed target. If by the late approval
+// the parent is listed and unfinished, or listed and finished with the
+// sub-session its live direct child, the missing row can read as a Take back
+// that did not happen. The round is then approved with no cover named, so this
+// cover queues no merge by Watchman and files no card. The branch can still be
+// merged by the session directly above the sub-session, if that one is listed,
+// unfinished and merges it itself, or by Watchman, if it has the work in its
+// own right: the sub-session, its target now, or a target above that one is
+// handed over (QueueLeftHelperMerge). Otherwise the branch can stay unmerged,
+// and the owner may not be told.
+func (j *job) coverDropped(ctx context.Context, tx *sql.Tx, via int64) (bool, error) {
+	if via == 0 || !j.now().Truncate(time.Second).After(j.lease) {
+		return false, nil
+	}
+	var kept bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM terminal_sessions v
+		WHERE v.id = ? AND v.`+db.NotDeletingSQL+` AND (v.finished_at IS NULL
+		  OR EXISTS (SELECT 1 FROM terminal_sessions c WHERE c.id = ? AND c.parent_session_id = v.id
+			AND c.project_id = v.project_id AND c.finished_at IS NULL AND c.`+db.NotDeletingSQL+`)))`,
+		via, j.it.SessionID).Scan(&kept); err != nil {
+		return false, fmt.Errorf("reading session %d, which covered item %d: %w", via, j.it.ID, err)
+	}
+	return !kept, nil
+}
+
+// sharesParentBranch is the working, covered parent of a helper (a session
+// that inherited its target, db.HelperLiveParent) whose review place is on the
+// branch place is on, in the same repository, whatever tip each has. 0 for a
+// helper on a branch of its own and for any other session. A branch name and
+// tip alone do not tell: two clones may have both.
+func (j *job) sharesParentBranch(ctx context.Context, place ReviewPlace) (int64, error) {
+	parent, err := db.HelperLiveParent(ctx, j.t.d.DB, j.it.SessionID)
+	if err != nil || parent == 0 {
+		return 0, err
+	}
+	above, err := j.t.d.ReviewPlace(ctx, j.it.WorkbenchID, parent)
+	if err != nil {
+		return 0, fmt.Errorf("reading the place of parent session %d: %w", parent, err)
+	}
+	same, err := j.t.sameBranch(ctx, above, place.Branch, place.Round.FolderRoot)
+	if err != nil || !same {
+		return 0, err
+	}
+	return parent, nil
 }
 
 // headIsTree reports whether round's head commit has exactly the tree the
@@ -920,17 +1110,17 @@ func LiveReviewPlace(d *db.DB) func(ctx context.Context, workbenchID, sessionID 
 			return ReviewPlace{Empty: true}, nil
 		}
 		if err != nil || snap.Empty {
-			return ReviewPlace{Empty: snap.Empty}, err
+			return ReviewPlace{Empty: snap.Empty}, reviewError(err)
 		}
 		branch := snap.Branch
 		if branch == "" {
 			if branch, err = snap.Repo.HeadBranch(ctx); err != nil {
-				return ReviewPlace{}, err
+				return ReviewPlace{}, reviewError(err)
 			}
 		}
 		diff, err := snap.Repo.Diff(ctx, snap.Base, snap.Tree)
 		if err != nil {
-			return ReviewPlace{}, err
+			return ReviewPlace{}, reviewError(err)
 		}
 		place := ReviewPlace{
 			Round: db.ReviewRound{Source: snap.Source, Branch: snap.Branch, FolderRoot: snap.Folder,
@@ -940,7 +1130,7 @@ func LiveReviewPlace(d *db.DB) func(ctx context.Context, workbenchID, sessionID 
 		place.Paths, place.Diff, place.Stat, place.Unchecked = renderDiff(diff)
 		read := func(tree, path string) (reviewdiff.Side, error) { return snap.Repo.File(ctx, tree, path) }
 		if place.GuardEdit, err = guardEdits(read, snap.Base, snap.Tree, diff); err != nil {
-			return ReviewPlace{}, err
+			return ReviewPlace{}, reviewError(err)
 		}
 		place.Overview = cachedOverview(ctx, d, p, sessionID, snap.Tree, snap.Base)
 		return place, nil
@@ -1031,7 +1221,7 @@ func guardEdits(read func(tree, path string) (reviewdiff.Side, error), base, tre
 func cachedOverview(ctx context.Context, d *db.DB, p *db.Workbench, sessionID int64, tree, base string) string {
 	in, err := tools.ReviewOverviewInput(ctx, d, p, sessionID)
 	if err != nil {
-		log.Printf("watchman twin: session %d: reading the review intent: %v", sessionID, err)
+		log.Printf("watchman twin: session %d: reading the review intent: %v", sessionID, reviewError(err))
 		return ""
 	}
 	js, ok, err := d.ReviewOverviewJSON(p.ID, tree, base, reviewai.IntentHash(in.Intent, in.Notes))
@@ -1090,7 +1280,11 @@ func GHPRBase(run func(ctx context.Context, dir, name string, args ...string) ([
 func ExecRun(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	c := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed binaries (gh, git), explicit args
 	c.Dir = dir
-	return c.Output()
+	out, err := c.Output()
+	if err != nil {
+		return out, startError(err)
+	}
+	return out, nil
 }
 
 // GitRead is TwinDeps.ReadRun in the daemon: a git read runs the git
@@ -1100,7 +1294,7 @@ func ExecRun(ctx context.Context, dir, name string, args ...string) ([]byte, err
 // ExecRun does. merge-tree reads blobs, which git would fetch from origin in a
 // partial clone: there it fails instead (GIT_NO_LAZY_FETCH, and no allowed
 // protocol for a git older than that variable). A failed git keeps exec's error (its exit code) and adds
-// git's stderr.
+// git's stderr, which only logredact.Full shows (gitlog.go).
 func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	if name != "git" {
 		return ExecRun(ctx, dir, name, args...)
@@ -1111,14 +1305,14 @@ func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, err
 	}
 	var env []string
 	if slices.Contains(args, "merge-tree") {
-		env = []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
+		env = gitbin.NoLazyFetchEnv()
 	}
 	out, stderr, err := gitbin.ExecEnv(ctx, dir, env, nil, bin, gitbin.ReadArgs(args...)...)
 	if err != nil {
 		if msg := strings.TrimSpace(string(stderr)); msg != "" {
-			return out, fmt.Errorf("%w: %s", err, msg)
+			return out, gitErrorf("%w: %s", startError(err), logredact.Text(msg))
 		}
-		return out, err
+		return out, startError(err)
 	}
 	return out, nil
 }

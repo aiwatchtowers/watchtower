@@ -87,6 +87,9 @@ public struct ChatFeedContext {
     /// The composer's own send whose message is not in the feed yet, drawn after the messages as a dimmed owner
     /// bubble with its stage; nil draws none. It is not a message: it never takes the newest message's place.
     public var provisional: ChatFeedProvisional?
+    /// Owner messages the host has taken and not started yet, oldest first, drawn over the provisional bubble and the
+    /// same way (the phone's Watchman chat); empty draws none.
+    public var waiting: [ChatFeedWaiting] = []
     /// What the app draws before the first message (the tuning chat's figures line); nil draws nothing.
     public var header: AnyView?
     /// A message to scroll to once it is loaded (a search hit); nil follows the newest message.
@@ -186,12 +189,44 @@ public struct ChatFeedContext {
 /// A provisional owner bubble as the feed draws it (`ChatFeedContext.provisional`).
 public struct ChatFeedProvisional: Equatable {
     public let turn: ChatProvisionalTurn
-    /// The send's stage: "Sending…", "Tower picked it up", or the shell's waiting line.
+    /// The send's stage: "Sending…", "Received", or the shell's waiting line.
     public let caption: String
 
     public init(turn: ChatProvisionalTurn, caption: String) {
         self.turn = turn
         self.caption = caption
+    }
+}
+
+/// An owner message the host has taken and not started yet, as the feed draws it (`ChatFeedContext.waiting`). It is not a
+/// message: it has no row of its own until its turn starts.
+public struct ChatFeedWaiting: Identifiable {
+    /// The host's name for it (its turn id).
+    public let id: String
+    public let text: String
+    /// Under the bubble ("Received").
+    public let caption: String
+    /// A quiet line under the caption, in the shell's words; nil draws none.
+    public let line: String?
+    /// The button beside the caption; nil shows none.
+    public let action: Action?
+
+    public struct Action {
+        public let title: String
+        public let run: @MainActor () -> Void
+
+        public init(title: String, run: @escaping @MainActor () -> Void) {
+            self.title = title
+            self.run = run
+        }
+    }
+
+    public init(id: String, text: String, caption: String, line: String? = nil, action: Action? = nil) {
+        self.id = id
+        self.text = text
+        self.caption = caption
+        self.line = line
+        self.action = action
     }
 }
 
@@ -427,7 +462,9 @@ public struct ChatFeedRows: View {
             staleItem
             footerItem
             provisionalItem
+            waitingItems(context.waiting.reversed())
         } else {
+            waitingItems(context.waiting)
             provisionalItem
             footerItem
             staleItem
@@ -437,9 +474,16 @@ public struct ChatFeedRows: View {
 
     @ViewBuilder private var provisionalItem: some View {
         if let provisional = context.provisional {
-            item(ChatProvisionalBubble(provisional: provisional,
-                                       context: partContext(Self.provisionalMessage(provisional.turn)))
+            item(ChatProvisionalBubble(text: provisional.turn.text, caption: provisional.caption,
+                                       context: partContext(Self.pendingMessage(provisional.turn.text)))
                 .id(ChatProvisionalBubble.rowID))
+        }
+    }
+
+    private func waitingItems(_ waiting: [ChatFeedWaiting]) -> some View {
+        ForEach(waiting) { message in
+            item(ChatProvisionalBubble(text: message.text, caption: message.caption, line: message.line,
+                                       action: message.action, context: partContext(Self.pendingMessage(message.text))))
         }
     }
 
@@ -551,9 +595,9 @@ public struct ChatFeedRows: View {
 
     private static let placeholder = ChatFeed.Message(id: 0, role: "assistant", text: "", createdAt: .distantPast)
 
-    /// The provisional send as a message, for its text part's context only (never put in `messages`; the context
+    /// A send with no row yet as a message, for its text part's context only (never put in `messages`; the context
     /// reads no date).
-    private static func provisionalMessage(_ turn: ChatProvisionalTurn) -> ChatFeed.Message {
-        ChatFeed.Message(id: 0, role: "user", text: turn.text, createdAt: .distantPast)
+    private static func pendingMessage(_ text: String) -> ChatFeed.Message {
+        ChatFeed.Message(id: 0, role: "user", text: text, createdAt: .distantPast)
     }
 }

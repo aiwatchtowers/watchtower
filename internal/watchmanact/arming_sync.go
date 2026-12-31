@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmangoal"
 )
@@ -44,10 +45,10 @@ func SyncArming(ctx context.Context, workspace string, d *db.DB, armedBefore map
 	var res watchmangoal.SyncResult
 	arming, err := RefreshSidecar(ctx, workspace, d)
 	if err != nil {
-		res.SidecarError = err.Error()
+		res.SidecarError = logredact.Full(err) // the owner reads it
 		if arming == nil {
 			if arming, err = d.ListWatchmanArming(); err != nil {
-				res.SidecarError += "; " + err.Error()
+				res.SidecarError += "; " + logredact.Full(err)
 				res.ArmedUnknown = true
 			}
 		}
@@ -103,6 +104,24 @@ func ensureArmedHooks(ctx context.Context, workspace string, d *db.DB, res *watc
 	res.HooksWarning = strings.Join(warnings, "\n")
 }
 
+// GuardFolder is what a session of Watchman's needs before its agent runs in
+// folder: the sidecar with the session in it, and Watchman's git hooks in
+// folder's worktree. One failing does not stop the other; the
+// daemon's upkeep does both again. A folder outside any git repository has no
+// hooks to install.
+func GuardFolder(ctx context.Context, workspace string, d *db.DB, folder string) error {
+	_, sidecarErr := RefreshSidecar(ctx, workspace, d)
+	hooksErr := EnsureHooks(ctx, folder, workspace)
+	if hooksErr != nil && outsideGit(folder) {
+		hooksErr = nil
+	}
+	var unsupported *GuardUnsupportedError
+	if errors.As(hooksErr, &unsupported) {
+		hooksErr = hidePaths(hooksErr, unsupported.Repo) // the start logs it
+	}
+	return errors.Join(sidecarErr, hooksErr)
+}
+
 // outsideGit reports whether folder exists and neither it nor a parent holds
 // a .git entry. It asks the file system, not git: git calls a checkout it
 // may not read "not a git repository" too. What cannot be read is not
@@ -149,7 +168,7 @@ func restoreHooks(ctx context.Context, workspace string, d *db.DB, armedBefore m
 			continue
 		}
 		if err := restoreHooksLocked(ctx, root, workspace); err != nil {
-			log.Printf("watchman arming: the git hooks of %s were not restored (they pass through while not armed): %v", root, err)
+			log.Printf("watchman arming: the git hooks of a worktree were not restored (they pass through while not armed): %v", err)
 		}
 	}
 }

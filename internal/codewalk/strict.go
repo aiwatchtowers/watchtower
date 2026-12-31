@@ -107,6 +107,49 @@ func strictResolve(ctx context.Context, root *os.Root, rel string, locateGit fun
 	return realRel, nil
 }
 
+// StrictMissing is rel, cleaned, when nothing is there and StrictResolve
+// could list a file that was: no hidden name, no link or nested repository on
+// what is left of its way, and not ignored. It does not tell that there ever
+// was one. Errors are as StrictResolve's, with ErrNotListed for a path that
+// is there. The caller compares the folder with root as for StrictFiles.
+func StrictMissing(ctx context.Context, root *os.Root, rel string) (string, error) {
+	return strictMissing(ctx, root, rel, gitbin.Locate)
+}
+
+func strictMissing(ctx context.Context, root *os.Root, rel string, locateGit func() (string, bool)) (string, error) {
+	if !filepath.IsLocal(filepath.FromSlash(rel)) {
+		return "", ErrOutside
+	}
+	rel = path.Clean(filepath.ToSlash(rel))
+	if rel == "." || hasHiddenName(rel) {
+		return "", ErrNotListed
+	}
+	if err := newStrictSet(root).checkDir(path.Dir(rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if _, err := root.Lstat(filepath.FromSlash(rel)); err == nil {
+		return "", ErrNotListed
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	w, bin, err := strictRepository(root, locateGit)
+	if err != nil {
+		return "", err
+	}
+	if bin == "" {
+		return rel, nil
+	}
+	in, _ := checkIgnoreInput([]string{rel})
+	ignored, err := gitCheckIgnore(ctx, bin, w.realRoot, in)
+	if err != nil {
+		return "", strictGitError(ctx, err)
+	}
+	if len(ignored) > 0 {
+		return "", ErrNotListed
+	}
+	return rel, nil
+}
+
 // OpenText opens rel through root without blocking and checks the open
 // handle: regular, at most MaxSearchBytes, no NUL in the first 8 KB, else
 // ErrSkipped. The handle stands at offset 0. It does not ask whether rel is

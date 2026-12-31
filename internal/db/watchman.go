@@ -456,11 +456,11 @@ func RecordOrchestratorAnswerTx(tx *sql.Tx, askID, actionID int64, at string) er
 }
 
 // wmTwinNoteAnswer is true when ask a's answer is a park or hand-back text
-// where the twin writes one (watchmanact.textAnswer): it starts the note of
+// where the twin writes one (watchmanact.TextAnswer): it starts the note of
 // a check or of another kind's ask without questions, or the first
 // question's free answer or one of its labels (a text equal to an offered
 // option is stored as that label) of an ask that is neither a check nor a
-// review nor a folder suggestion. textAnswer never writes a review or a
+// review nor a folder suggestion. TextAnswer never writes a review or a
 // folder suggestion, so neither counts; the same words elsewhere in an
 // owner's answer do not count either.
 func wmTwinNoteAnswer(a string) string {

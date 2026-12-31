@@ -22,6 +22,11 @@ struct WatchmanProgressView: View {
                     Text(WatchmanSessionCopy.counters(progress))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
+                    if let doneWhen = WatchmanSessionCopy.doneWhenLine(met: progress.met, total: progress.total) {
+                        Text(doneWhen)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                     table(progress)
                     timeline(progress)
                 } else if let error = model.progressError {
