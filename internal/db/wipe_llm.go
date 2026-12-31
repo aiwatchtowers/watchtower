@@ -18,6 +18,10 @@ var wipeLLMStatements = []string{
 	`DELETE FROM people_cards`,
 	`DELETE FROM people_card_summaries`,
 	`DELETE FROM briefings`,
+	// The clearing of the Inbox remembered whose day had its brief: forgotten,
+	// so today's is made again. The rest of what it remembered stays, and the
+	// emptied Inbox does not bring back what was stored before it.
+	`DELETE FROM inbox_fresh_seen WHERE kind = 'brief'`,
 	`DELETE FROM targets
 		WHERE source_type IN ('extract','track','digest','briefing','chat','inbox')
 		  AND project_id IS NULL`,

@@ -106,6 +106,14 @@ func TestFeed_OlderTracksAndIdeas(t *testing.T) {
 		t.Errorf("root count %d, want 1 (the one new idea to judge)", n)
 	}
 
+	// The always-on host can have the clearing before its setup row: the
+	// marker says when.
+	marked := buildFeed(t, append(append([]string{}, seed...), fmt.Sprintf(
+		`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref, version) VALUES ('google', 0, 'cleared', 'inbox', '%d')`, clearedAt.Unix())), Options{})
+	if got, want := itemStates(cardByID(t, marked, TracksCardID)), itemStates(tracks); got != want {
+		t.Errorf("tracks by the marker %q, want %q", got, want)
+	}
+
 	never := buildFeed(t, seed, Options{})
 	if got := itemStates(cardByID(t, never, TracksCardID)) + itemStates(cardByID(t, never, IdeasCardID)); strings.Contains(got, "o") {
 		t.Errorf("older rows without a clearing: %q", got)

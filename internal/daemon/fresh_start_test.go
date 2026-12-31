@@ -479,6 +479,17 @@ func TestDaemon_NoSecondBriefAfterTheClearing(t *testing.T) {
 		f.cycle(mbAt(11, 0))
 		assert.Equal(t, 1, f.briefs(t), "the owner's button makes it")
 	})
+	// Reset AI data promises the brief again; the app deletes the note too.
+	t.Run("made again after Reset AI data", func(t *testing.T) {
+		f := newMBFixture(t, func(cfg *config.Config) { cfg.DayPlan.Enabled = false })
+		f.seedBrief(t, "2026-10-22")
+		f.clearAt(t, mbAt(7, 30))
+		require.NoError(t, f.db.WipeLLMData())
+		f.forgetStamp(t)
+		assert.False(t, f.d.shouldRunBriefingAt(mbAt(8, 59)), "before its hour it waits: the install is not new")
+		assert.True(t, f.d.shouldRunBriefingAt(mbAt(9, 0)))
+		assert.True(t, f.d.shouldRunBriefingAt(mbAt(15, 0)), "after it, at once")
+	})
 	t.Run("what was remembered cannot be read", func(t *testing.T) {
 		f := newMBFixture(t, nil)
 		f.seedBrief(t, "2026-10-21")

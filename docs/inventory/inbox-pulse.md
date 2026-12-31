@@ -283,7 +283,7 @@ deleted with the triage stage, not relaxed.
 - **After a failure** the old Inbox is there as it was and works, and the daemon starts as usual. The step and SQLite's reason are stored (`fresh_start_error`, never the owner's data) and the Inbox shows them. The next start of the daemon tries again, not the same process. When the reason cannot be stored either, it is in the log only and the clearing is still `pending`.
 - **Quitting or a power cut** part-way leaves the old Inbox and `pending` too, with no reason: it is no failure. A lease lost before anything was written is no try: the next hold clears.
 - **Never an approval.** No proposal (`agent_actions`) and no reminder is deleted, decided or changed, and the Needs approval folder stays. The cards the Needs approval automation drew are Inbox cards and go; the feed then draws each open approval natively (APPROVAL-01), so none leaves the screen. An open approval that names a deleted message can still be approved, edited and dismissed.
-- What was stored before does not come back as new, and what was not is not lost: `inbox_fresh_seen` is a second condition beside the watermark, which the clearing does not write (INBOX-09).
+- What was stored before does not come back as new, and what was not is not lost: `inbox_fresh_seen` is a second condition beside the watermark, which the clearing does not write (INBOX-09). Its first row is a marker with the moment of the clearing: the always-on host gets the setup row in another record than the deletions, so the moment travels with them too. Only the owner's "Reset AI data" forgets anything of it but an account's removal: the dates of the briefs, so that the brief is made again.
 
 **Why locked:** There is no archive and no undo. A clearing that ran twice would delete what came since; one that stopped half-way would leave cards without their folders, or old mail coming back as new; one that took an approval would leave an agent waiting for an answer nobody sees.
 
@@ -294,6 +294,9 @@ deleted with the triage stage, not relaxed.
 - `internal/freshstart/run_test.go::TestInbox11_DeletesOnlyTheList`
 - `internal/inboxfeed/older_test.go::TestInbox11_ApprovalsStayOnScreen`
 - `internal/daemon/fresh_start_test.go::TestInbox11_OnlyTheLeaseHolderClears`
+- `internal/freshstart/run_test.go::TestFreshStart_ErrorCannotBeWritten`
+- What was stored before does not come back as new, and what was not is not lost, `internal/inbox/fresh_start_detect_test.go`: `::TestFreshStart_OldThingsStayGone`, `::TestFreshStart_SlackNewInAnOldThread`, `::TestFreshStart_SlackNewReaction`, `::TestSlack_TheSecondOfTStillArrives`, `::TestFreshStart_TrackerChanges`, `::TestFreshStart_CalendarChanges`, `::TestFreshStart_ICSExportWithoutLastModified`, `::TestFreshStart_KeptEventStaysSeen`, `::TestSeen_ReadErrorKeepsTheWatermark`, `::TestBackfill_SkipsAndSaysHowMany`, `::TestBackfill_LoadedHistoryIsNotSkipped`, `::TestBackfill_LeavesAccountsOut`
+- The same on the always-on host: `internal/freshstart/run_test.go::TestFreshStart_SeenBeforeDeletesInEveryBatch`, `internal/daemon/aoh_fresh_start_test.go::TestAOH_HandoverAfterFreshStart`, `::TestAOH_ClearedBetweenSettingsAndJournal`
 
 **Locked since:** 2026-12-31
 
