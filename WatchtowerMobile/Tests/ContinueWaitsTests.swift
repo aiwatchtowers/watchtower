@@ -87,7 +87,7 @@ final class ContinueWaitsTests: XCTestCase {
             let session = try XCTUnwrap(snapshot.session(16))
             let input = SessionInputModel(
                 session: session, snapshot: snapshot, grant: Self.grant(typing: true), typingRequested: typing, delivered: nil, now: now)
-            let card = try XCTUnwrap(WorkchatStateCard(session: session, input: input, permission: nil, macOnline: true))
+            let card = try XCTUnwrap(WorkchatStateCard(session: session, input: input, permission: nil, macOnline: true, now: now))
             let phoneTyping = PhoneTyping(grant: Self.grant(typing: true), requested: typing)
             XCTAssertEqual(card.actions.contains(.continueSession), try waits(snapshot, typing: phoneTyping))
             XCTAssertEqual(input.continues, try waits(snapshot, typing: phoneTyping))

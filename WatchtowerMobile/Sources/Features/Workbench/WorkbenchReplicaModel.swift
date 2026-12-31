@@ -235,6 +235,8 @@ final class WorkbenchReplicaModel {
     private var typingDevice: String?
     private var typingRequested = false
     @ObservationIgnored private var typingSource: TypingSource = { (nil, false) }
+    /// Called with every published change of `snapshot`.
+    @ObservationIgnored var onSnapshot: ((WorkbenchReplicaSnapshot) -> Void)?
 
     /// The phone's typing to this hub: the grant comes from the snapshot.
     var typing: PhoneTyping {
@@ -308,7 +310,10 @@ final class WorkbenchReplicaModel {
             next = replica.applying(overlays.reconcile(with: replica, now: now), matched: overlays.matched)
             scheduleDeadline(overlays.nextDeadline)
         }
-        if next != snapshot { snapshot = next }
+        if next != snapshot {
+            snapshot = next
+            onSnapshot?(next)
+        }
         recount()
     }
 
