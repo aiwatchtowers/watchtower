@@ -71,6 +71,7 @@ A module is a part of the app the owner sets up, removes and brings back. `Modul
 ### Limits
 
 - `ConnectedSources` does not tell Gmail from IMAP or Google Calendar from CalDAV. While the policy allows one of the two, a connected account of the other still counts as a source.
+- The two losses of a new Slack message around the clearing (D148, the limits in [attention-detection.md](attention-detection.md)) need an always-on host that syncs Slack itself. The ordinary setup cannot make one: Slack has no sign-in for the host ([always-on-hub.md](always-on-hub.md)). So the guide does not describe them.
 - "Getting ready" may name Slack as what Ideas waits for, although Idea finder needs no source (#1493).
 
 ### Tests
