@@ -49,11 +49,58 @@ public class PastingUITextView: UITextView {
     override public func layoutSubviews() {
         super.layoutSubviews()
         placeholderLabel.frame = CGRect(x: 0, y: 0, width: bounds.width, height: font?.lineHeight ?? 0)
+        fitScrolling()
+    }
+
+    /// The text or the size changed since the last `fitScrolling`.
+    private var scrollingIsStale = true
+    private var fittedSize: CGSize = .zero
+
+    /// Scrolls only a text taller than the view, and brings the caret into view after an edit or a resize. It reads the
+    /// size the view has, not a size SwiftUI proposed. A layout pass of a scroll changes neither text nor size, so the
+    /// owner's own scroll stays where it is.
+    private func fitScrolling() {
+        guard scrollingIsStale || bounds.size != fittedSize, bounds.width > 0, bounds.height > 0 else { return }
+        scrollingIsStale = false
+        fittedSize = bounds.size
+        let needed = sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
+        let scrolls = needed > bounds.height + 0.5
+        if isScrollEnabled != scrolls { isScrollEnabled = scrolls }
+        guard scrolls else {
+            if contentOffset != .zero { contentOffset = .zero }
+            return
+        }
+        guard let caret = selectedTextRange?.end else { return }
+        let rect = caretRect(for: caret)
+        guard !rect.isNull, !rect.isInfinite else { return }
+        let lowest = max(0, needed - bounds.height)
+        var top = contentOffset.y
+        if rect.maxY > top + bounds.height { top = rect.maxY - bounds.height }
+        if rect.minY < top { top = rect.minY }
+        top = min(max(top, 0), lowest)
+        if abs(top - contentOffset.y) > 0.5 { setContentOffset(CGPoint(x: 0, y: top), animated: false) }
     }
 
     @objc private func textChanged() {
         placeholderChanged()
+        scrollingIsStale = true
+        setNeedsLayout()
     }
+
+    /// One line as this view lays it out: taller than `font.lineHeight`, which cut the last allowed line.
+    var laidOutLineHeight: CGFloat {
+        let font = font ?? .preferredFont(forTextStyle: .body)
+        if let measuredLine, measuredLine.font == font { return measuredLine.height }
+        let probe = UITextView()
+        probe.font = font
+        probe.textContainerInset = .zero
+        probe.text = "x"
+        let height = probe.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)).height
+        measuredLine = (font, height)
+        return height
+    }
+
+    private var measuredLine: (font: UIFont, height: CGFloat)?
 
     /// Shows the placeholder only over an empty text (a text storage edit posts no change notification).
     func placeholderChanged() {
@@ -168,15 +215,15 @@ public struct PastingTextField: UIViewRepresentable {
         Self.fittingSize(proposal, view: view, lines: lineLimit, minHeight: minHeight)
     }
 
-    /// The height for `view`'s text between `lines` lines (and at least `minHeight`); past the top it scrolls.
-    static func fittingSize(_ proposal: ProposedViewSize, view: UITextView, lines: ClosedRange<Int>, minHeight: CGFloat)
-        -> CGSize? {
+    /// The height for `view`'s text between `lines` lines (and at least `minHeight`); past the top the view scrolls
+    /// (`PastingUITextView.fitScrolling`). Only measures: SwiftUI also asks about widths it never gives.
+    static func fittingSize(_ proposal: ProposedViewSize, view: PastingUITextView, lines: ClosedRange<Int>,
+                            minHeight: CGFloat) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
-        let line = view.font?.lineHeight ?? UIFont.preferredFont(forTextStyle: .body).lineHeight
+        let line = view.laidOutLineHeight
         let low = max(minHeight, (line * CGFloat(lines.lowerBound)).rounded(.up))
         let high = max(low, (line * CGFloat(lines.upperBound)).rounded(.up))
         let fitted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        view.isScrollEnabled = fitted > high
         return CGSize(width: width, height: min(max(fitted, low), high))
     }
 

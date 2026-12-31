@@ -41,6 +41,8 @@ struct SessionChatView: View {
     /// The last batch hit its cap with earlier pages left (`EarlierBatch.stalled`).
     @State private var pagingStalled = false
     @State private var isInSight = true
+    /// The composer's height limit follows it (`WorkchatComposer.maxHeight`).
+    @State private var paneHeight: CGFloat = 0
     /// An artifact card opened from the feed.
     @State private var artifact: ChatArtifactContent?
     /// The agent's highlighted spans: their paths' lookups and what a click does.
@@ -287,10 +289,12 @@ struct SessionChatView: View {
                         .padding(.horizontal, Spacing.large)
                         .padding(.top, Spacing.compact)
                 }
-                WorkchatComposer(model: workchat, working: workingForInput, autoFocus: composerAutoFocus,
+                WorkchatComposer(model: workchat, working: workingForInput, paneHeight: paneHeight,
+                                 autoFocus: composerAutoFocus,
                                  focusRequest: composerFocus, onToggleSteps: toggleSteps)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { paneHeight = $0 }
         .onChange(of: startup == .inWorkchat ? terminalRun : nil, initial: true) { _, _ in
             guard hostPane == .sessionChat(sessionID), let terminalRun else { return }
             appState.terminalCenter.setWorkchatStartupTerminal(startupInput == .inWorkchat, sessionID: sessionID, run: terminalRun)

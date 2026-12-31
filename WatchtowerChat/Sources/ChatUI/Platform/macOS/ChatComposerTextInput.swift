@@ -249,6 +249,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
             guard let textView, let window = textView.window, textView.acceptsFirstResponder else { return }
             window.makeFirstResponder(textView)
             textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+            textView.scrollRangeToVisible(textView.selectedRange())
         }
     }
 
@@ -271,9 +272,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
             textView.leaveDraft()
             if textView.string != text { textView.string = text }
             textView.clearUndoStack()
-            DispatchQueue.main.async {
-                context.coordinator.recalculateHeight(textView)
-            }
+            context.coordinator.fitAndShowCaret(textView)
         } else if textView.string != text {
             if let outside, outside.id != context.coordinator.outsideEdit {
                 // The field already holds this text: the delegate's write back is skipped.
@@ -284,9 +283,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
             } else if replaces {
                 textView.string = text
             }
-            DispatchQueue.main.async {
-                context.coordinator.recalculateHeight(textView)
-            }
+            context.coordinator.fitAndShowCaret(textView)
         }
         if focusRequest != context.coordinator.focusRequest {
             context.coordinator.focusRequest = focusRequest
@@ -445,6 +442,19 @@ public struct ExpandingTextInput: NSViewRepresentable {
                 return ComposerLists.outdent(text: text, selection: selection)
             default:
                 return nil
+            }
+        }
+
+        /// After a text that was not typed (a kept draft, an added tail): AppKit scrolls to the caret only for typing.
+        /// The height goes first, on the next run-loop turn; the caret on the one after, when the field has that height.
+        func fitAndShowCaret(_ textView: NSTextView) {
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                self.recalculateHeight(textView)
+                DispatchQueue.main.async { [weak textView] in
+                    guard let textView else { return }
+                    textView.scrollRangeToVisible(textView.selectedRange())
+                }
             }
         }
 

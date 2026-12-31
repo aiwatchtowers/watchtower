@@ -1,0 +1,89 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+import XCTest
+@testable import ChatUI
+
+/// A text the owner did not type (a kept draft, an added tail) shows its caret, as typing does (#1508).
+@MainActor
+final class ComposerCaretInViewTests: XCTestCase {
+    private final class Draft: ObservableObject {
+        @Published var text = ""
+    }
+
+    private struct Host: View {
+        @ObservedObject var draft: Draft
+
+        var body: some View {
+            VStack(spacing: 0) {
+                Color.clear
+                ChatComposerField(text: $draft.text, isStreaming: false,
+                                  config: ChatComposerFieldConfig(placeholder: "Message")) {}
+            }
+            .frame(width: 500, height: 500)
+        }
+    }
+
+    private static let long = (1...12).map { "line \($0)" }.joined(separator: "\n")
+
+    private func host(_ draft: Draft) throws -> (window: NSWindow, view: PastingTextView) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 500), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: Host(draft: draft))
+        window.contentView = hosting
+        settle(hosting)
+        return (window, try XCTUnwrap(Self.textView(in: hosting)))
+    }
+
+    private static func textView(in view: NSView) -> PastingTextView? {
+        (view as? PastingTextView) ?? view.subviews.lazy.compactMap(textView(in:)).first
+    }
+
+    private func settle(_ view: NSView) {
+        for _ in 0..<5 {
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+    }
+
+    /// The last line's bottom is inside what the field shows.
+    private func endIsVisible(_ view: PastingTextView) throws -> Bool {
+        let clip = try XCTUnwrap(view.enclosingScrollView?.contentView)
+        let layout = try XCTUnwrap(view.layoutManager)
+        let last = layout.lineFragmentRect(forGlyphAt: layout.numberOfGlyphs - 1, effectiveRange: nil)
+        let shown = view.convert(clip.bounds, from: clip)
+        return last.maxY + view.textContainerOrigin.y <= shown.maxY + 1
+    }
+
+    func testADraftPutBackShowsItsCaret() throws {
+        let draft = Draft()
+        let (window, view) = try host(draft)
+        defer { window.close() }
+        draft.text = Self.long
+        settle(try XCTUnwrap(window.contentView))
+        XCTAssertEqual(view.enclosingScrollView?.frame.height, 120, "the field stops at its limit")
+        XCTAssertTrue(try endIsVisible(view))
+    }
+
+    func testAFieldMadeOverALongDraftShowsItsCaret() throws {
+        let draft = Draft()
+        draft.text = Self.long
+        let (window, view) = try host(draft)
+        defer { window.close() }
+        XCTAssertTrue(try endIsVisible(view))
+    }
+
+    func testARedrawLeavesTheOwnersScroll() throws {
+        let draft = Draft()
+        let (window, view) = try host(draft)
+        defer { window.close() }
+        draft.text = Self.long
+        settle(try XCTUnwrap(window.contentView))
+        view.scrollToBeginningOfDocument(nil)
+        draft.objectWillChange.send()
+        settle(try XCTUnwrap(window.contentView))
+        XCTAssertFalse(try endIsVisible(view), "a redraw does not pull the reader back to the caret")
+    }
+}
+#endif
