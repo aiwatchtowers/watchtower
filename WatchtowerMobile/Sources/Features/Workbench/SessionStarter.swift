@@ -173,12 +173,14 @@ struct StartAttempt: Equatable {
     /// reads not live; only a newer Mac state than this ends the start.
     var baseline: [Int64: TerminalSessionState] = [:]
     /// The sheet that sent the start opened its session by itself, maybe before the launch was over (#4097). The attempt
-    /// stays only to show a launch that fails, and never opens the session again. When that was (the starter's clock);
-    /// nil: not opened by itself.
-    var openedEarlyAt: Date?
+    /// stays only to show a launch that fails, and never opens the session again.
+    var openedEarly = false
+    /// When this phone first saw the session of an `openedEarly` start running (the starter's clock). The open itself is
+    /// no measure: it comes before the tower places the session, which may take a minute.
+    var firstRunningAt: Date?
 
-    /// How long after that a session that runs but has reported no state may still turn out a failed launch: the tower
-    /// watches a launch for 3 s, the rest is for the record to reach the phone.
+    /// How long after `firstRunningAt` a session that has reported no state may still turn out a failed launch: the
+    /// tower watches a launch for 3 s, the rest is for the record to reach the phone.
     static let launchWatch: TimeInterval = 30
 }
 
@@ -621,7 +623,7 @@ final class SessionStarter {
         let opened = attempt(subject)
         defer {
             if var opened {
-                opened.openedEarlyAt = now()
+                opened.openedEarly = true
                 setAttempt(opened, on: subject)
                 receive(snapshot: snapshot)
             }
@@ -629,20 +631,20 @@ final class SessionStarter {
         try clear(subject)
     }
 
-    /// The replica changed: a start whose session was opened by itself is over once its agent reported a state, once it
-    /// ran past `StartAttempt.launchWatch`, or once the session's record, there when it was opened, is gone.
+    /// The replica changed: a start whose session was opened by itself is over once its agent reported a state, once
+    /// `StartAttempt.launchWatch` passed since it was first seen running, or once the session's record,
+    /// there when it was opened, is gone.
     func receive(snapshot: WorkbenchReplicaSnapshot) {
         let opened = attempts.map { (StartSubject.target($0.key), $0.value) }
             + untargetedAttempts.map { (StartSubject.untargeted(workbenchID: $0.key), $0.value) }
-        for (subject, attempt) in opened {
-            guard let openedAt = attempt.openedEarlyAt else { continue }
+        for (subject, attempt) in opened where attempt.openedEarly {
             guard let session = attempt.sessionID.flatMap(snapshot.session) else {
                 setAttempt(nil, on: subject)
                 continue
             }
             let isOver: Bool = switch StartStage.of(subject, attempt: attempt, snapshot: snapshot, now: now()) {
             // `running`: the process runs and its agent has said nothing yet, so the launch may still fail.
-            case .open: session.stateKind != .running || now().timeIntervalSince(openedAt) >= StartAttempt.launchWatch
+            case .open: session.stateKind != .running || isPastLaunchWatch(attempt, on: subject)
             // It ran and stopped while the phone was not looking. A failed launch stays, and so does a session that
             // never ran.
             case .ended: session.stateKind != .failed && session.stateKind != .notStarted
@@ -652,10 +654,19 @@ final class SessionStarter {
         }
     }
 
+    /// The session of an opened start runs: its watch starts with the first such record.
+    private func isPastLaunchWatch(_ attempt: StartAttempt, on subject: StartSubject) -> Bool {
+        if let since = attempt.firstRunningAt { return now().timeIntervalSince(since) >= StartAttempt.launchWatch }
+        var attempt = attempt
+        attempt.firstRunningAt = now()
+        setAttempt(attempt, on: subject)
+        return false
+    }
+
     /// The tower closed the session: a start that was kept after opening it is over.
     private func dropOpened(sessionID: Int64) {
-        attempts = attempts.filter { $0.value.openedEarlyAt == nil || $0.value.sessionID != sessionID }
-        untargetedAttempts = untargetedAttempts.filter { $0.value.openedEarlyAt == nil || $0.value.sessionID != sessionID }
+        attempts = attempts.filter { !$0.value.openedEarly || $0.value.sessionID != sessionID }
+        untargetedAttempts = untargetedAttempts.filter { !$0.value.openedEarly || $0.value.sessionID != sessionID }
     }
 
     private func setAttempt(_ attempt: StartAttempt?, on subject: StartSubject) {

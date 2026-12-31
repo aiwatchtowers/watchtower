@@ -1350,17 +1350,34 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertNil(fixture.starter.attempts[400])
     }
 
-    /// A session that runs without a word is a launch that worked once the tower's watch is over.
+    /// The sheet opens the session before it is placed, and placement may take a minute: the watch starts with the first
+    /// running record, not with the open.
+    func testAFailedLaunchStillShowsAfterASlowPlacement() async throws {
+        let reason = "Claude Code was not found on the tower"
+        var clock = now
+        let (fixture, _) = try await openedStart(.new, over: try launching(["starting": true])) { clock }
+        clock = now.addingTimeInterval(60)
+        fixture.starter.receive(snapshot: try launching(["live": true, "state_kind": "running"]))
+        XCTAssertNotNil(fixture.starter.attempts[400], "the launch may still fail")
+
+        let failed = try launching(["state_kind": "failed", "agent_error": reason])
+        fixture.starter.receive(snapshot: failed)
+        let progress = try XCTUnwrap(form(400, failed, fixture.starter).progress)
+        XCTAssertEqual(progress.caption, reason)
+        XCTAssertTrue(progress.isEnded, "Start a new one")
+    }
+
+    /// A session that runs without a word is a launch that worked once the watch is over. Later records do not restart it.
     func testAnOpenedStartIsOverOnceItsSessionRanPastTheLaunchWatch() async throws {
         var clock = now
+        let (fixture, _) = try await openedStart(.new, over: try launching(["starting": true])) { clock }
+        let firstRunning = now.addingTimeInterval(60)
         let running = try launching(["live": true, "state_kind": "running"])
-        let (fixture, _) = try await openedStart(.new, over: running) { clock }
-        clock = now.addingTimeInterval(StartAttempt.launchWatch - 1)
-        fixture.starter.receive(snapshot: running)
-        XCTAssertNotNil(fixture.starter.attempts[400])
-        clock = now.addingTimeInterval(StartAttempt.launchWatch)
-        fixture.starter.receive(snapshot: running)
-        XCTAssertNil(fixture.starter.attempts[400])
+        for (age, stays) in [(0, true), (StartAttempt.launchWatch - 1, true), (StartAttempt.launchWatch, false)] {
+            clock = firstRunning.addingTimeInterval(age)
+            fixture.starter.receive(snapshot: running)
+            XCTAssertEqual(fixture.starter.attempts[400] != nil, stays, "\(age) s after the first running record")
+        }
     }
 
     /// The owner closed the session of a failed launch: its start goes with it, by the tower's answer or by the record.

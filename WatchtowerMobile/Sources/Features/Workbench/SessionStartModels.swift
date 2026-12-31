@@ -227,7 +227,7 @@ struct SheetStarts: Equatable {
         guard let attempt else { return nil }
         let id = attempt.sessionID
         let opens = StartStage.shouldOpen(
-            sentHere: actionIDs[subject] == attempt.actionID, alreadyOpened: attempt.openedEarlyAt != nil, attempt: attempt,
+            sentHere: actionIDs[subject] == attempt.actionID, alreadyOpened: attempt.openedEarly, attempt: attempt,
             hasRecord: id.flatMap(snapshot.session) != nil)
         return opens ? id : nil
     }
@@ -312,7 +312,7 @@ struct StartProgressModel: Equatable {
     static func of(_ subject: StartSubject, attempt: StartAttempt?, snapshot: WorkbenchReplicaSnapshot, now: Date) -> Self? {
         let stage = StartStage.of(subject, attempt: attempt, snapshot: snapshot, now: now)
         // Its session was opened already and runs: the attempt waits only for a launch that fails.
-        if case .open? = stage, attempt?.openedEarlyAt != nil { return nil }
+        if case .open? = stage, attempt?.openedEarly == true { return nil }
         let workbenchID = switch subject {
         case let .target(id): snapshot.targets.first { $0.id == id }?.workbenchID
         case let .untargeted(workbenchID): Optional(workbenchID)
