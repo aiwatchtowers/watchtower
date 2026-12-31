@@ -249,11 +249,13 @@ and no new round starts until it does.
 **Read order (hub).** A pass takes four groups: a held full payload (stored with no read), a feed no pass took yet, a
 feed whose first read failed, the rest; inside a group by session, then agent. After every turn the storable held full
 payloads and the feeds requested since go ahead of what is left of the queue, so a later batch of joiners goes before
-the unread ones of an earlier batch. A queued read whose watch ended or was replaced is dropped. One turn per feed per
-pass: a watch that expired and was opened again inside one pass waits for the next. A watch that ends between the queue
+the unread ones of an earlier batch. A queued read whose watch ended or was replaced is dropped. One read per feed per
+pass (storing a held full payload is not a read, so a feed whose tail was read in this pass can have its turn again to
+store the full one): a watch that expired and was opened again after its feed had its turn waits for the next pass; one
+replaced while still queued is read next. A watch that ends between the queue
 check and its read is read once for nothing. Reads stay serial, so a new request waits for the turn in flight.
 
-**Hooks.** `ChatOptions.OnRead(id, readAt, changed)` is called once per read whose payload was stored, after `OnChange`
+**Hooks.** `SessionChatOptions.OnRead(id, readAt, changed)` is called once per read whose payload was stored, after `OnChange`
 (a cold open with a tail: after the full payload). `hubslices.Item.ReadAt` carries when the read behind a payload
 began; it is in neither the payload nor its hash.
 
@@ -275,11 +277,15 @@ pull runs beside them, never two at once, and an attempt that falls inside one a
 
 - **One series per open of a screen** with no record: the first request sent starts it, the 60 s repeats start none,
   a newer chat's request replaces the running one. The request counts as sent once its row is `sent`, `settled` or
-  gone, seen at the end of the outbox flush pass, so an expired request can use up the series.
-- **Stops:** a full record different from the first one read for this screen (the first read is the baseline, compared
-  by content); the screen closed; the app left the foreground (a request that leaves after the return still gets its
-  series); the session stopped; a rate limit, traffic limit or attestation refusal; the eighth attempt. A partial tail
-  does not stop it, and an answer with the same content as the baseline runs the whole series.
+  gone, seen at the end of the outbox flush pass, so an expired request can use up the series. Only a row with a
+  delivery state (the ordered outbox) starts it.
+- **Stops:** a full record that differs from what the screen's observation read just before
+  (`SessionChatViewModel.noteArrival`, compared by content; every read is remembered, a partial tail or no record too);
+  the screen closed; the app left the foreground (a request that leaves after the return still gets its series); the
+  session stopped; a rate limit, traffic limit or attestation refusal; the eighth attempt. A partial tail does not stop
+  it. The screen's first read is never an arrival, so a record the replica already held does not stop the series, nor
+  does the same content read again straight after it: such an answer runs the whole series. The same full chat read
+  again after a tail or after no record does stop it.
 - **Limits:** a screen that shows only a partial tail counts as having a record, so a return to it starts no series;
   the request's own save on a socket already dead at send time waits the socket timeout (30 s) before the HTTPS resend,
   and the series starts only after it; a page the socket already delivered may still wait for a login the HTTPS branch

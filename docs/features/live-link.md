@@ -201,7 +201,7 @@ These are loopback numbers: they show the hub's own share, not the Cloudflare ho
 
 A chat request leaves the phone over HTTPS or the socket, but its answer reaches the phone by a socket event, a
 reconnect catch-up or the safety poll. After the request is sent the iPhone therefore pulls the data zone over HTTPS up
-to eight times in 3.8 s (`ChatAnswerChase`, `pull(only: [.data], overHTTPS: true)`), one series per open of a chat
+to eight times, the last attempt scheduled at 3.8 s (`ChatAnswerChase`, `pull(only: [.data], overHTTPS: true)`), one series per open of a chat
 screen. It is not a fetch: the `applyBuffered` gate stays open, and its pages apply like any other pull's. Its
 schedule, stop rules and limits: [session-chat-feed.md](session-chat-feed.md), "Session open speed".
 

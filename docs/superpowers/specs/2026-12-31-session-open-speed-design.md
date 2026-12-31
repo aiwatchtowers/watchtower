@@ -71,7 +71,7 @@ Per session it holds: the parsed entries, and per conversation file its `os.File
 A read:
 1. Loads the session and its conversations, as `ReadSession` does.
 2. Decides **read on** or **read whole**. Read on only when all hold: an entry exists; the list of conversations has the cached ones as its prefix, in order; every earlier cached file is the same file with the same mode, size and mtime; the last one is the same file, not shorter than the offset, and has grown if it changed at all. Anything else is read whole. A feed with a pulled conversation (OpenCode), a compressed rollout, a harness without a parser or a transcript that cannot be probed is never held.
-3. Read on: parses the appended bytes, with the earlier calls they name put in front of them for the parser; new entries are appended, a grown agent message (Claude) grows in place. A new conversation is read from its start. Read whole: `BuildContext(ctx, convs, nil, lookup)`.
+3. Read on: parses the appended bytes, with the earlier calls they name put in front of them for the parser; new entries are appended, a grown agent message (Claude) grows in place. A new conversation is read from its start. Read whole: a feed the cache can hold is parsed conversation by conversation (`FeedCache.readWhole` → `add`, with the parser `parserOf` picks); `BuildContext` runs only through `readFeed`, for a feed this read does not hold.
 4. Late data that changes without new transcript bytes is applied to a copy of the whole list on every read (`sessionfeed.LateFiller`): ask answers, task results, subagent markers.
 5. Stores the new state and returns a copy of the entries (the caller may cut them).
 
@@ -99,7 +99,7 @@ Nothing is written to disk or the database (FEED-01 keeps "built on demand"; its
 ### H2. A new feed is read next (`SessionChatSource.RunDue`)
 
 - The due list has four groups: held full payloads (stored with no read), feeds no pass took yet, feeds whose first read failed, the rest; inside each group the order is session, then agent.
-- After each turn the storable held full payloads and the feeds requested mid-pass go ahead of what is left of the queue; one turn per feed per pass.
+- After each turn the storable held full payloads and the feeds requested mid-pass go ahead of what is left of the queue; one read per feed per pass (storing a held full payload is not a read).
 - Still one read at a time, the same generation guard, `store` remains the only arbiter.
 
 A new request therefore waits for the read in flight and no more. That read is short when warm. It is long only when it is itself a cold read of another feed (the first open of that session in this hub run, at worst `ChatTiming.Timeout`): two first-opens of large sessions within seconds of each other, which the design accepts. No number is promised for it; the parent's measurement shows whether it matters.
@@ -119,14 +119,14 @@ A minute after the last round ended, the session-chat loop starts a round beside
 
 This is the "preload only if simple" of the brief, cut down to what the owner already opened: an open after hours of agent work then reads at most a minute of new bytes.
 
-**Failure.** A keep-warm read fails: the entry stays as it was (H1's rule) and the next minute tries again; nothing is logged per failure beyond the existing read-error line. The hub restarts: the cache is empty and nothing is kept warm until a feed is opened. The loop stops with the source.
+**Failure.** A keep-warm read fails: the entry stays as it was (H1's rule) and the next minute tries again; a failed keep-warm read is not logged (by design: up to 8 feeds a minute would repeat one line); if it fails again on the next open of that session, the watch read logs it (`session chat of session %d failed`). The hub restarts: the cache is empty and nothing is kept warm until a feed is opened. The loop stops with the source.
 
 **Writers.** `KeepWarm` and `Read` are the same writer path under the same per-session lock; whichever runs second reads on from the first one's offset.
 
 ### H3. Hooks for package D (agreed with session #653)
 
 - `hubslices.Item.ReadAt`: when the read behind an item's payload began; zero means read in this `Items` call. It is not part of the payload or its hash.
-- `ChatOptions.OnRead func(id string, readAt time.Time, changed bool)`: called for each read whose payload was stored, outside the mutex, once per read (after the full payload on a cold open), after `OnChange`. A failed read does not call it.
+- `SessionChatOptions.OnRead func(id string, readAt time.Time, changed bool)`: called for each read whose payload was stored, outside the mutex, once per read (after the full payload on a cold open), after `OnChange`. A failed read does not call it.
 
 ### P1. The phone shows the tail at once (`SessionChatViewModel.show`)
 
@@ -165,10 +165,10 @@ A wipe while a joined view is shown removes the borrowed history: the view falls
 New small type `ChatAnswerChase` (phone, `App/Hubs`), owned by `HubSession`.
 
 - **Start:** when a `session_chat_request` of a chat screen that appeared without a record leaves the outbox as sent (its row `sent`, `settled` or gone, seen at the end of a flush pass). The requester repeats its request every 60 s while the screen is open; the first one took the chat out of the waiting set, so the repeats start nothing. So: one series per open of a chat screen.
-- **Pulls:** `HostedRelayTransport.pull(only: [.data], overHTTPS: true)` every 0.5 s from 0.3 s to 3.8 s after the start: eight attempts at most, 3.8 s in all, no gap longer than 0.5 s. Then the normal paths.
+- **Pulls:** `HostedRelayTransport.pull(only: [.data], overHTTPS: true)` every 0.5 s from 0.3 s to 3.8 s after the start: eight pulls at most, the last attempt scheduled at 3.8 s (a pull owed to an attempt that fell inside another may start later), no gap between attempts longer than 0.5 s. Then the normal paths.
 - **Skipped with a live socket, at first.** An attempt before 1.8 s is skipped (and still counted) while the connection has a socket with the data zone subscribed: the record then comes inside the event, and a pull in flight would only turn that inline delivery into a read. From 1.8 s on the series reads whatever the socket's state: a record that did not come by then over a "live" socket means the socket only looks alive (a link cut mid-work is noticed by the ping only after tens of seconds), or the hub is slow, and five reads cost little.
 - **One at a time per hub.** A second tap or another chat opened while a series runs restarts its schedule for the newest chat; it never runs two. Attempts keep their times and never pull twice at once: one that falls inside a pull in flight adds one more pull after it.
-- **Stop:** a full (not partial) record different from the first one read arrived (`recordArrived`); the chat was closed; the app left the foreground; the session stopped; a refusal; the eighth attempt ran.
+- **Stop:** a full (not partial) record arrived that differs from what the screen read just before (`noteArrival` → `recordArrived`); the chat was closed; the app left the foreground; the session stopped; a refusal; the eighth attempt ran.
 
 **Is it a fetch?** No. It does not touch `fetchesAwaitingRemote`, so it never closes the `applyBuffered` gate. Its pages apply through `applyPulledPage` (the per-page path, not gated by a running fetch). While a pull is in flight a socket event's inline records are refused (`pullInFlight`) and read by the same pull: nothing is lost. The gate itself stays as it is.
 
@@ -176,7 +176,7 @@ New small type `ChatAnswerChase` (phone, `App/Hubs`), owned by `HubSession`.
 
 **CloudKit.** Not there. On CloudKit the hub sends a push and `CKSyncEngine` fetches; there is no `pull(only:)` and no dead-socket gap.
 
-**Relay load.** At most eight extra `changes` reads per open of a chat screen, none while the socket is live, none for the 60 s repeats; each reads from the cursor (empty when nothing changed). The relay's per-device bucket is far above that (documented defaults: 50 ops/s, burst 100). A refusal (`rateLimited`, held transport) ends the series; it never retries on its own.
+**Relay load.** At most eight extra pulls per open of a chat screen, none for the 60 s repeats; one pull sends several `changes` requests when the relay pages. Each reads from the cursor (empty when nothing changed). While a socket is live the attempts before 1.8 s are skipped; the later ones still pull. The relay's per-device bucket is far above that (documented defaults: 50 ops/s, burst 100). A refusal (`rateLimited`, held transport) ends the series; it never retries on its own.
 
 **Failure.** A pull fails for another reason (network) or is cancelled: the pages stored so far stay, the series goes on to its next attempt unless stopped. The app is killed: nothing persists; the next open sends a new request.
 
@@ -189,9 +189,9 @@ The text above is corrected to the code where the two differed. The rest of what
 - **Byte bound.** It counts the entries' text. The structures around it and the subagents' handback texts that the late filler keeps are not counted.
 - **`DropAll`** runs when no phone is linked or the hub stops, not when a session closes.
 - **Keep-warm** also drops a feed that only a whole read could tell about, and a failed read sends its feed to the back of the order. A round is bounded by `ChatTiming.Timeout`; one that does not return is logged and no new round starts until it does.
-- **Pass order.** A later batch of joiners goes before the unread ones of an earlier batch. A queued read whose watch ended or was replaced is dropped; a watch that expired and reopened in one pass waits for the next; a watch ending between the queue check and its read is read once for nothing. A held full payload can be stored inside the pass that read its tail, under the same release rule (the tail's save acknowledged, or one `Wake` since it was stored).
+- **Pass order.** A later batch of joiners goes before the unread ones of an earlier batch. A queued read whose watch ended or was replaced is dropped; a watch that expired and reopened after its feed had its turn waits for the next pass, one replaced while still queued is read next; a watch ending between the queue check and its read is read once for nothing. A held full payload can be stored inside the pass that read its tail, under the same release rule (the tail's save acknowledged, or one `Wake` since it was stored).
 - **Join.** A kept end that the chat repeats exactly further on is taken for the join; an entry whose time changed, or a subagent's report that stays last behind later writes, makes the tail show alone.
-- **Series.** The first record read for the screen is the baseline and records are compared by content, so an answer equal to it runs the whole series; a partial tail does not stop it. An expired request counts as sent and can use the series up. A screen that shows only a partial tail counts as having a record, so a return to it starts no series.
+- **Series.** Each read of the screen is compared by content with the one just before it (a tail or no record included), and the first read is never an arrival. So an answer equal to what was read just before runs the whole series, while the same full chat read again after a tail or after no record stops it; a partial tail does not stop it. An expired request counts as sent and can use the series up. A screen that shows only a partial tail counts as having a record, so a return to it starts no series.
 - **Waits left.** The request's save on a socket already dead at send time waits the socket timeout before its HTTPS resend. A page the socket delivered may still wait for a login the HTTPS branch shares. A socket read that its HTTPS answer overtook keeps its 30 s deadline, is not resent over HTTPS and is not retried on a late `UNAVAILABLE`.
 - **Not built.** A signal of its own for an answer equal to what the phone holds.
 
@@ -243,7 +243,7 @@ Approving the spec approves these; a comment on one changes it.
 6. **"Next", not "out of the queue"** (H2). A new feed waits for the one read in flight. Reading it beside that read needs a second reader and changes six runner guard tests outside ask #3509.
 7. **A joined view carries no "as of" caption** (P1), though its top comes from the kept copy.
 8. **The hub keeps opened feeds in memory and warm** (H1, H4). Up to 8 sessions and 64 MiB of parsed feeds stay in the hub's memory for as long as it runs, with no idle limit, and once a minute the hub looks at each (one `stat` per file, plus the appended bytes). This is standing background work on the Mac, not only while a chat is open. It is the brief's "preload only if simple", cut down to feeds the owner opened. Without it an open after a long pause reads everything appended since the last one.
-9. **The series' numbers** (P2): eight pulls, 0.5 s apart, 3.8 s in all; the first three are skipped while the socket is live.
+9. **The series' numbers** (P2): eight pulls, 0.5 s apart, the last scheduled at 3.8 s; the first three are skipped while the socket is live.
 
 ## Promises → tasks → tests
 
@@ -268,7 +268,7 @@ Weights: H = hard (opus), M = mechanical (sonnet).
 | 12 | a wipe removes the borrowed history | T6 | decision 1's test |
 | 14 | series: schedule, bound, one per hub, none for a repeat request, skipped with a live socket before 1.8 s and not after | T8 (H) | `ChatAnswerChaseTests` with a fake clock: `testEightPullsThenStops`, `testASecondRequestRestartsNotDoubles`, `testARepeatRequestStartsNothing`, `testAnEarlyAttemptIsSkippedWithALiveSocket`, `testLateAttemptsPullOverALiveSocket` |
 | 15 | series stops: record, close, background, stop | T8 | `testStopsWhenTheRecordArrives`, `…WhenTheChatCloses`, `…WhenTheAppLeaves`, `…WhenTheSessionStops` |
-| 16 | series is not a fetch; a refusal ends it; another failure does not | T8 | `testTheGateStaysOpenDuringTheSeries`, `testARefusedPullEndsTheSeries`, `testAFailedPullGoesOnToTheNextAttempt` |
+| 16 | series is not a fetch; a refusal ends it; another failure does not | T8, T9 | `testTheGateStaysOpenDuringTheSeries` (`ChatAnswerChaseWiringTests`, T9), `testARefusedPullEndsTheSeries`, `testAFailedPullGoesOnToTheNextAttempt` |
 | 17 | wiring in `HubSession`; relay only | T9 (M) | `ChatAnswerChaseWiringTests`: relay starts it, CloudKit does not |
 | 18 | docs and inventory | T10 (M) | `go test ./docs/...` |
 
