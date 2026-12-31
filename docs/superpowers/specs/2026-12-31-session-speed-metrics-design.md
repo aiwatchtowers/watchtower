@@ -173,8 +173,8 @@ same window closes the wait too. The exact "the line is in the feed" timing is t
 When the session's feed is not watched (no phone has the chat open), nothing handles that record and the apply is
 dropped after 60 s with no `applied_saved`, `read_saved` or `nudge_saved`. Its `read_applied` sample is written.
 
-A params value with no usable session id gives an empty item: the apply then matches nothing for `session_chat`
-(no action-level sample), which is safe.
+A params value with no usable session id gives an empty item: `Applied` is then not called for the action (no
+action-level sample), so it never matches the whole `session_chat` kind.
 
 ### 4.5 Writers and races
 
