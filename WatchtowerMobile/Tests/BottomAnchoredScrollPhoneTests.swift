@@ -53,6 +53,22 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         }
     }
 
+    /// Moves the feeds' time on by `seconds`, a little at a time. The feeds of these tests are scroll views alone: no
+    /// SwiftUI animates in them, so an animated jump is over at its time too. What the main queue already holds runs
+    /// before the first wait that comes due, as it would in real time.
+    private func pass(_ seconds: TimeInterval) {
+        endPass()
+        #if DEBUG
+        let end = FeedClock.now.addingTimeInterval(seconds)
+        while FeedClock.now < end {
+            FeedClock.skip(0.05, overAnimations: true)
+            turn(3)
+        }
+        #else
+        XCTFail("only a debug build of ChatUI has its time moved on")
+        #endif
+    }
+
     /// Runs the main queue up to here: a pass the last turn opened is over, and the next step is not taken for a move
     /// of the lazy stack's in it.
     private func endPass() {
@@ -363,7 +379,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         turn()
         XCTAssertEqual(scroll.contentOffset.y, 480, "held, jumps: \(jumps)")
         scroll.isHeld = false
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        pass(0.3)
         XCTAssertEqual(scroll.contentOffset.y, 600, "jumps: \(jumps)")
     }
 
@@ -425,7 +441,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.isHeld = true
         scroll.contentOffset.y = 120
         scroll.isHeld = false
-        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        pass(1)
         XCTAssertEqual(scroll.contentOffset.y, 120)
     }
 
@@ -451,7 +467,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 480
         place.willJump(toEnd: true, lasting: 0.2)
         scroll.contentOffset.y = 300
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        pass(0.5)
         XCTAssertEqual(scroll.contentOffset.y, 0)
         scroll.contentOffset.y = 40
         scroll.coasts = false
@@ -486,7 +502,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 0
         place.landing = 5
         place.willJump(toEnd: false)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        pass(0.5)
         let laidOut = scroll.observe(\.contentOffset) { scroll, _ in
             MainActor.assumeIsolated {
                 guard scroll.contentOffset.y == 0 else { return }
@@ -525,7 +541,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 0
         place.landing = 5
         place.willJump(toEnd: false)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        pass(0.5)
         scroll.contentOffset.y = 649
         turn()
         XCTAssertEqual(scroll.contentOffset.y, 649)
@@ -538,8 +554,16 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 480
         place.willJump(toEnd: true)
         scroll.contentOffset.y = 649
-        Thread.sleep(forTimeInterval: place.landing + 0.2)
+        let landedBy = FeedClock.now.addingTimeInterval(place.landing)
+        // The jump's end tells of itself.
+        var ended: Date?
+        place.onChange = { ended = ended ?? FeedClock.now }
+        #if DEBUG
+        // Over other tests' feeds too: an animation one of them left behind must not keep the time where it is.
+        FeedClock.skip(place.landing + 0.2, overAnimations: true)
+        #endif
         turn()
+        XCTAssertGreaterThan(try XCTUnwrap(ended, "the bench: the jump is over"), landedBy, "the bench: it ended late")
         XCTAssertEqual(scroll.contentOffset.y, 0)
     }
 
@@ -561,9 +585,9 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 60
         scroll.contentOffset.y = 0
         place.itemAppeared(newer, frame: frame(-120), name: "newer")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        pass(0.3)
         scroll.isHeld = false
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        pass(0.5)
         XCTAssertEqual(scroll.contentOffset.y, 0)
         let laidOut = scroll.observe(\.contentOffset) { scroll, _ in
             MainActor.assumeIsolated {
@@ -779,30 +803,58 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
 // MARK: - The reading place's cost
 
 /// The Mac's limits for the reading place (`ChatFeedScrollCostTests`, spec §5.10) on the simulator: it runs on the Mac's
-/// processor, so it catches extra work of the phone's scroll path, not a slow phone. Counted in retired instructions,
-/// as the median of 3 runs after a warm-up, the cases taking turns.
+/// processor, so it catches extra work of the phone's scroll path, not a slow phone. Counted in the main thread's retired
+/// instructions, as the median of 3 runs after a warm-up, the cases taking turns. The Mac's cases count the whole process:
+/// work a feed moved to another thread shows there, not here.
 extension BottomAnchoredScrollPhoneTests {
+    private typealias ThreadSelfCounts = @convention(c) (UInt32, UnsafeMutableRawPointer, Int) -> Int32
+
     private typealias ProcPidRusage = @convention(c) (Int32, Int32, UnsafeMutablePointer<rusage_info_v4>) -> Int32
 
-    /// The iOS SDK does not declare it; the simulator's system library has it. `RTLD_DEFAULT` is -2.
+    /// The iOS SDK declares neither; the simulator's system library has both. `RTLD_DEFAULT` is -2.
     private static let procPidRusage: ProcPidRusage? =
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), "proc_pid_rusage").map { unsafeBitCast($0, to: ProcPidRusage.self) }
+    private static let threadSelfCounts: ThreadSelfCounts? =
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "thread_selfcounts").map { unsafeBitCast($0, to: ThreadSelfCounts.self) }
 
-    /// 0 where they are not counted: the case is skipped.
+    /// What the calling thread, the main one, has retired. Not the process: other threads still finishing the work of
+    /// earlier tests can count more than the feed does. 0 where instructions are not counted (`medians`).
     private static func instructions() -> UInt64 {
+        dispatchPrecondition(condition: .onQueue(.main))
+        var counts: (instructions: UInt64, cycles: UInt64) = (0, 0)
+        // Kind 1 is instructions and cycles (`THSC_CPI`).
+        guard let threadSelfCounts, threadSelfCounts(1, &counts, MemoryLayout.size(ofValue: counts)) == 0 else { return 0 }
+        return counts.instructions
+    }
+
+    private struct CounterFailure: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// The process's count: 0 on a machine that counts none, like CI's virtual ones.
+    private static func processInstructions() throws -> UInt64 {
         var info = rusage_info_v4()
-        guard let procPidRusage, procPidRusage(getpid(), RUSAGE_INFO_V4, &info) == 0 else { return 0 }
+        guard let procPidRusage, procPidRusage(getpid(), RUSAGE_INFO_V4, &info) == 0 else {
+            throw CounterFailure(description: "proc_pid_rusage does not answer: a machine that counts nothing cannot be told")
+        }
         return info.ri_instructions
     }
 
+    /// Skips only on a machine that says it counted no instructions at all; a counter that is gone fails the case.
     private func medians(_ cases: [() throws -> UInt64]) throws -> [Double] {
+        _ = try XCTUnwrap(Self.threadSelfCounts, "thread_selfcounts is gone: count the main thread another way")
         try cases.forEach { _ = try $0() }
         var costs = cases.map { _ in [UInt64]() }
         for _ in 0..<3 {
             for (index, run) in cases.enumerated() { costs[index].append(try run()) }
         }
         let medians = costs.map { Double($0.sorted()[1]) }
-        guard medians.allSatisfy({ $0 > 0 }) else { throw XCTSkip("this machine does not count retired instructions") }
+        guard medians.allSatisfy({ $0 > 0 }) else {
+            guard try Self.processInstructions() == 0 else {
+                throw CounterFailure(description: "the machine counts instructions, and the main thread's count reads 0")
+            }
+            throw XCTSkip("this machine does not count retired instructions")
+        }
         return medians
     }
 
@@ -913,11 +965,13 @@ extension BottomAnchoredScrollPhoneTests {
 
     /// A feed with a store opens with a jump to its end, and for `BottomUpPlace.landing` a scroll with no finger on it is
     /// taken back there; one without a store makes no jump. Past that time, and once the feed rests (`FeedRest`: a busy
-    /// runner lands the jump later), both scroll alike.
+    /// runner lands the jump later), both scroll alike. All of it takes its real time, nothing is skipped (`FeedClock.skip`):
+    /// the costs count the whole process's instructions, and what the opening still has going on would run in the
+    /// measured part. So both feeds, with a store and without, also end with the same idle time.
     private func letTheOpeningLand() {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
-        var rest = FeedRest(floor: 0)
-        repeat { turn(1) } while !rest.isOver()
+        var rest = FeedRest(floor: 0.6)
+        repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } while !rest.isOver()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     }
 
     private func costOfOpening(_ source: CostSource, at place: ChatReadingPlace?, isAtEnd: Bool = true) throws -> UInt64 {

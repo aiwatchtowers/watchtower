@@ -96,8 +96,9 @@ final class PhoneComposerUITextView: PastingUITextView {
     var routePaste: ((String) -> String)?
     /// The range one Backspace at the caret removes: a live chip's whole label ending there; nil: one character.
     var chipDeletion: ((Int) -> NSRange?)?
-    /// Return on a list line: the list's edit (`ComposerLists.newline`), applied as one undoable step.
-    var onListEdit: ((ComposerTextEdit) -> Void)?
+    /// An edit the field makes itself, applied as one undoable step: Return on a list line (`ComposerLists.newline`),
+    /// a chip that goes. The new text and selection.
+    var onEdit: ((String, NSRange) -> Void)?
     /// A selection with each whole live chip as its payload; nil when it holds none (UIKit's own copy then).
     var expandedSelection: ((NSRange) -> String?)?
 
@@ -107,11 +108,11 @@ final class PhoneComposerUITextView: PastingUITextView {
         pasteboard.string = expanded
     }
 
-    /// Cut: the expanded copy, then the selection goes as one Backspace (one undo step).
+    /// Cut: the expanded copy, then exactly the selection goes (one undo step).
     override func cut(_ sender: Any?) {
         guard isEditable, let expanded = expandedSelection?(selectedRange) else { return super.cut(sender) }
         pasteboard.string = expanded
-        deleteBackward()
+        deleteExactly(selectedRange)
     }
 
     override func insertPastedText(_ text: String) {
@@ -119,18 +120,25 @@ final class PhoneComposerUITextView: PastingUITextView {
     }
 
     override func insertText(_ text: String) {
-        guard text == "\n", markedTextRange == nil, let onListEdit,
+        guard text == "\n", markedTextRange == nil, let onEdit,
               let edit = ComposerLists.newline(text: self.text ?? "", selection: selectedRange) else {
             return super.insertText(text)
         }
-        onListEdit(edit)
+        onEdit(edit.text, edit.selection)
     }
 
     override func deleteBackward() {
         if selectedRange.length == 0, markedTextRange == nil, let range = chipDeletion?(selectedRange.location) {
-            selectedRange = range
+            return deleteExactly(range)
         }
         super.deleteBackward()
+    }
+
+    /// Takes out `range` and nothing else. UIKit's Backspace over a selection also takes the space before it (its
+    /// smart delete) once the keyboard has shown.
+    private func deleteExactly(_ range: NSRange) {
+        let rest = ((text ?? "") as NSString).replacingCharacters(in: range, with: "")
+        onEdit?(rest, NSRange(location: range.location, length: 0))
     }
 }
 
@@ -176,8 +184,8 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
             guard let self, let view = self.view, let state, state.display == view.text else { return nil }
             return state.expandedText(of: range)
         }
-        view.onListEdit = { [weak self] edit in
-            self?.replace(with: edit.text, selection: edit.selection, report: true)
+        view.onEdit = { [weak self] text, selection in
+            self?.replace(with: text, selection: selection, report: true)
         }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.cancelsTouchesInView = false
@@ -193,7 +201,7 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
         view?.textDropDelegate = nil
         view?.pasteDelegate = nil
         view?.chipDeletion = nil
-        view?.onListEdit = nil
+        view?.onEdit = nil
         view?.expandedSelection = nil
         view = nil
         text = nil
