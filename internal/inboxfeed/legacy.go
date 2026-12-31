@@ -87,8 +87,9 @@ type track struct {
 	Unread         bool
 	NewEvents      int
 	LastEventAt    time.Time
-	// Older: nothing new since the fresh start. NewsAt is its last news:
-	// LastEventAt, but for a custom watch without the scans that found none.
+	// Older: nothing new since the fresh start. NewsAt is its last news, the
+	// row's time: LastEventAt, but after a fresh start a custom watch's
+	// leaves out the scans that found none.
 	Older  bool
 	NewsAt time.Time
 	// BallOn is the user whose move is next; LinkedTargetID the target it
@@ -416,27 +417,28 @@ func readTracks(ctx context.Context, tx *sql.Tx, stopped bool, cleared int64) ([
 	err := eachRow(ctx, tx, `SELECT t.id, t.text, t.priority, t.read_at IS NOT NULL AND t.has_updates = 0, t.updated_at,
 			COALESCE((SELECT MAX(e.created_at) FROM track_events e WHERE e.track_id = t.id), ''),
 			(SELECT COUNT(*) FROM track_events e WHERE e.track_id = t.id AND (e.read_at IS NULL OR e.read_at = '')),
-			t.ball_on, COALESCE(t.linked_target_id, 0), t.origin = 'custom', t.created_at
-		FROM tracks t WHERE `+filter+` ORDER BY `+order, nil, func(rows *sql.Rows) error {
+			t.ball_on, COALESCE(t.linked_target_id, 0), t.origin = 'custom', t.created_at,
+			CASE WHEN ? != 0 AND t.origin = 'custom' THEN COALESCE((SELECT MAX(d.created_at)
+				FROM digests d, json_each(CASE WHEN json_valid(t.related_digest_ids) THEN t.related_digest_ids ELSE '[]' END) j
+				WHERE d.id = j.value), '') ELSE '' END
+		FROM tracks t WHERE `+filter+` ORDER BY `+order, []any{cleared}, func(rows *sql.Rows) error {
 		var t track
 		var read, custom bool
-		var updated, event, created string
+		var updated, event, created, digest string
 		if err := rows.Scan(&t.ID, &t.Text, &t.Priority, &read, &updated, &event, &t.NewEvents,
-			&t.BallOn, &t.LinkedTargetID, &custom, &created); err != nil {
+			&t.BallOn, &t.LinkedTargetID, &custom, &created, &digest); err != nil {
 			return err
 		}
 		t.Unread = !read || t.NewEvents > 0
 		t.LastEventAt = laterOf(parseStamp(updated), parseStamp(event))
-		news := t.LastEventAt
-		if custom {
-			// Every scan moves a watch's updated_at, news or not.
-			news = laterOf(parseStamp(created), parseStamp(event))
-		}
-		t.Older = !stopped && olderThanClearing(news, cleared)
 		t.NewsAt = t.LastEventAt
-		if t.Older {
-			t.NewsAt = news
+		if custom && cleared != 0 {
+			// Every scan moves a watch's updated_at, news or not. What was
+			// found and folded into it (FoldSourceRefsIntoTrack) writes no
+			// event: its digest's time stands for it.
+			t.NewsAt = laterOf(laterOf(parseStamp(created), parseStamp(event)), parseStamp(digest))
 		}
+		t.Older = !stopped && olderThanClearing(t.NewsAt, cleared)
 		// The epoch stands for a time that cannot be read.
 		for _, at := range []*time.Time{&t.LastEventAt, &t.NewsAt} {
 			if at.Before(time.Unix(0, 0)) {

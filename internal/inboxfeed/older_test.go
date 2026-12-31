@@ -82,7 +82,7 @@ func TestFeed_OlderTracksAndIdeas(t *testing.T) {
 
 	feed := buildFeed(t, cleared, Options{})
 	tracks, ideas := cardByID(t, feed, TracksCardID), cardByID(t, feed, IdeasCardID)
-	if got, want := itemStates(tracks), "6+ 7+ 3+ 2+ 4+s 1o 5o"; got != want {
+	if got, want := itemStates(tracks), "7+ 3+ 2+ 6+ 4+s 1o 5o"; got != want {
 		t.Errorf("tracks %q, want %q", got, want)
 	}
 	if tracks.Preview != "4 unread" || !tracks.Unread {
@@ -117,11 +117,54 @@ func TestFeed_OlderTracksAndIdeas(t *testing.T) {
 	back := buildFeed(t, append(cleared, event(5, "2026-11-16T11:45:00Z"),
 		`UPDATE tracks SET updated_at = '2026-11-16T11:40:00Z' WHERE id = 1`,
 		`UPDATE ideas SET status = 'active', updated_at = '2026-11-16T11:40:00Z' WHERE id = 1`), Options{})
-	if got, want := itemStates(cardByID(t, back, TracksCardID)), "5+ 1+ 6+ 7+ 3+ 2+ 4+s"; got != want {
+	if got, want := itemStates(cardByID(t, back, TracksCardID)), "5+ 1+ 7+ 3+ 2+ 6+ 4+s"; got != want {
 		t.Errorf("tracks after news %q, want %q", got, want)
 	}
 	if got, want := itemStates(cardByID(t, back, IdeasCardID)), "2+ 1 4 3o 5o"; got != want {
 		t.Errorf("ideas after a verdict %q, want %q", got, want)
+	}
+}
+
+// What was found and folded into a watch writes no event: a digest of the
+// watch created at T or later is its news. A missing digest or a list that
+// does not read adds none, and a found track's digests are not asked.
+func TestFeed_FoldedDigestIsNews(t *testing.T) {
+	const before, at, after = "2026-11-16T08:59:59Z", "2026-11-16T09:00:00Z", "2026-11-16T09:30:00Z"
+	digest := func(id int, created string) string {
+		return fmt.Sprintf(`INSERT INTO digests (id, channel_id, period_from, period_to, type, summary, created_at)
+			VALUES (%d, 'C1', %d, %d, 'channel', 's', '%s')`, id, id, id+1, created)
+	}
+	watch := func(id int, origin, digests, updated string) string {
+		return fmt.Sprintf(`INSERT INTO tracks (id, text, origin, related_digest_ids, has_updates, read_at, created_at, updated_at)
+			VALUES (%d, 'T', '%s', '%s', 1, '2026-11-02T08:00:00Z', '2026-11-01T08:00:00Z', '%s')`, id, origin, digests, updated)
+	}
+	const scanned = "2026-11-16T11:00:00Z"
+	seed := []string{
+		digest(1, before), digest(2, at), digest(3, after),
+		watch(1, "custom", "[1,3]", scanned),
+		watch(2, "custom", "[2]", scanned),
+		watch(3, "custom", "[1]", scanned), // folded before T, scanned after it
+		watch(4, "custom", "[99]", scanned),
+		watch(5, "custom", "not json", scanned),
+		watch(6, "auto", "[3]", before),
+	}
+	c := cardByID(t, buildFeed(t, append(append([]string{}, seed...), clearedSeed()), Options{}), TracksCardID)
+	if got, want := itemStates(c), "1+ 2+ 3o 6o 4o 5o"; got != want {
+		t.Errorf("tracks %q, want %q", got, want)
+	}
+	if c.Preview != "2 unread" || !c.Unread || c.Stamp != after {
+		t.Errorf("card %q unread %v stamp %s", c.Preview, c.Unread, c.Stamp)
+	}
+	stamps := map[int64]string{1: after, 2: at, 3: before, 4: "2026-11-01T08:00:00Z"}
+	for _, it := range c.Legacy.Items {
+		if want, ok := stamps[it.ID]; ok && it.Stamp != want {
+			t.Errorf("watch %d at %s, want its last news %s", it.ID, it.Stamp, want)
+		}
+	}
+	for _, it := range cardByID(t, buildFeed(t, seed, Options{}), TracksCardID).Legacy.Items {
+		if it.Older || (it.ID <= 5 && it.Stamp != scanned) {
+			t.Errorf("without a clearing: %+v", it)
+		}
 	}
 }
 
