@@ -33,6 +33,7 @@ Ours, for the owner to check here:
 | C145 | Until tomorrow's brief Home says "Next brief tomorrow at 8:00 AM", not "Brief at 8:00 AM", on any day whose brief was already made and is not there. The brief's own page says "No brief for today yet." also when there is no plan, in place of "No briefings yet" | Both texts would promise the wrong thing on the day of the clearing |
 | C146 | The clearing remembers which briefs of yesterday, today and tomorrow were made, beside the other things already seen, and the daemon of either host makes no second one for those dates. The button still does. An install that was cleared is never taken for a new one, so tomorrow's brief waits for its hour, on both hosts and in the Mac's texts | A new install makes its first brief at once, at any hour, and it is known by having no brief and no note. The note "made today" is a local file. When the always-on host made the brief and the Mac cleared it, or the host took over after, the other machine would have made it again, with AI |
 | C147 | The clearing may hold the database for 4 seconds at most. Past that it is undone and fails as in the table below | The app and the command line wait 5 seconds for the database, then show an error. The short hooks of Workbench sessions wait only 0.5 to 2 seconds: during a longer clearing one of them may fail, as with any long write today. The commit comes after the last check of the time and is short. The whole step with 200,000 remembered rows took 0.7 seconds in a test, 1.9 with an always-on host linked |
+| D148 | Two rare losses of a new Slack message for the Inbox, only with an always-on host, are a known limit | ask #1729 |
 
 ## Older tracks and ideas
 
@@ -84,6 +85,9 @@ The error text stored after a failure names the step and SQLite's reason, never 
 
 - The Mac's clock is set back right after the clearing: messages stored until it catches up may be missed by the Inbox. They stay in search and digests.
 - The Mac falls asleep right after the clearing, before its changes reached the always-on host, and the host takes over: it works with the old cards for that time, and a few that changed there may come back. They are ordinary cards: nothing says why they are back, and Done or Dismiss closes them for good. It takes the lid closed within a minute or so of the first start after the update.
+- With an always-on host, a new Slack message may be missing from the Inbox in two rare cases around the clearing (accepted by the owner, ask #1729). It stays in the database and in search.
+  - The Mac cleared and slept before the host learned of it, and the host added the message to an old open card of the same conversation. The card is gone on the Mac. The message is missed if it was stored more than half an hour before the host's last Inbox pass.
+  - The host stored the message just before `T`, made no card of it yet and lost its lease by expiry. The Mac cleared before the message reached it and takes it for old.
 - A `watchtower inbox` run by hand at the same moment may add one old card (decision 70).
 
 **Proved by a test:** a card the host wrote into a folder that the Mac deleted did hold up the hand-back. A card that is new on the Mac now goes by its route or to the main Inbox; one the Mac already holds stays in its folder.
