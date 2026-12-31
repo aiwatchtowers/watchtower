@@ -31,6 +31,7 @@ struct StartSessionSheet: View {
     @State private var runner: SessionRunner
     /// The starts this sheet sent: their session opens by itself.
     @State private var sent = SheetStarts()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var watchman: WatchmanStartModel?
     /// The Watchman start sent from this sheet: how it ended shows on the whole sheet, not on a panel.
     @State private var followed: String?
@@ -150,6 +151,9 @@ struct StartSessionSheet: View {
         .onChange(of: subject) { starter.sheet(sheetID, shows: subject, actionID: retried) }
         .onChange(of: retried) { starter.sheet(sheetID, shows: subject, actionID: retried) }
         .onChange(of: sessionToOpen) { _, id in if let id { openStarted(id) } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { sent.enteredBackground() }
+        }
         .onChange(of: draft.targetID) { retarget() }
         .onChange(of: draft.brief) { _, text in watchman?.textChanged(text) }
         // Cancelled, swiped away or done: the images go with the draft.
@@ -529,7 +533,7 @@ struct StartSessionSheet: View {
     private func openStarted(_ sessionID: Int64) {
         if let subject {
             do {
-                try starter.openedEarly(subject, snapshot: env.workbenchReplica.snapshot)
+                try starter.openedEarly(subject, snapshot: env.workbenchReplica.snapshot, timed: sent.timesOpen)
             } catch {
                 sendError = BoardWriteText.sendError(error)
             }

@@ -1484,7 +1484,7 @@ final class StartSheetWiringTests: XCTestCase {
         echo.status = .applied
         echo.result = ["session_id": .integer(7)]
         starter.receiveApplied(echo)
-        try starter.openedEarly(.target(400), snapshot: try launching(["starting": true]))
+        try starter.openedEarly(.target(400), snapshot: try launching(["starting": true]), timed: true)
         XCTAssertNotNil(starter.attempts[400])
         let live = try launching(["live": true, "state_kind": "working"])
         try XCTUnwrap(hub.workbenchReplica.onSnapshot)(live)
@@ -1572,7 +1572,7 @@ final class StartSheetWiringTests: XCTestCase {
         try await echo(fixture, .applied, result: ["session_id": .integer(7)])
         try await poll({ fixture.starter.attempts[400]?.applied == true }, "the applied observer reached the starter")
         XCTAssertEqual(sheet.sessionToOpen(on: subject, attempt: fixture.starter.attempt(subject), snapshot: replica), 7)
-        try fixture.starter.openedEarly(subject, snapshot: replica)
+        try fixture.starter.openedEarly(subject, snapshot: replica, timed: true)
         XCTAssertNil(sheet.sessionToOpen(on: subject, attempt: fixture.starter.attempt(subject), snapshot: replica), "once")
         return (fixture, sheet)
     }

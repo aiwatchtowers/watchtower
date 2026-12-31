@@ -212,6 +212,13 @@ struct SheetStarts: Equatable {
     /// By subject: a send that finishes late never takes the place of one on another subject.
     private var actionIDs: [StartSubject: String] = [:]
     private var left = false
+    /// The app was in the background since the last send: the tap → open time is not a wait (#4099).
+    private var backgrounded = false
+
+    /// Whether the sheet's open is timed.
+    var timesOpen: Bool { !backgrounded }
+
+    mutating func enteredBackground() { backgrounded = true }
 
     /// The sheet is on the screen.
     mutating func appear() { left = false }
@@ -225,6 +232,7 @@ struct SheetStarts: Equatable {
     /// A start on `subject` was queued as `actionID`.
     mutating func sent(_ actionID: String?, on subject: StartSubject) {
         guard !left else { return }
+        backgrounded = false
         actionIDs[subject] = actionID
     }
 

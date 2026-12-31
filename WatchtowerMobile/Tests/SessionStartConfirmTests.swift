@@ -82,29 +82,80 @@ final class SessionStartConfirmTests: XCTestCase {
             DemoSeed.JSON.session(sessionID, workbench: DemoSeed.acmeID, ["live": false, "state_kind": "not_started", "starting": true]))]
 
         time = tappedAt.addingTimeInterval(4.2)
-        try fixture.starter.openedEarly(subject, snapshot: starting)
+        try fixture.starter.openedEarly(subject, snapshot: starting, timed: true)
         XCTAssertNotNil(fixture.starter.attempt(subject))
         time = tappedAt.addingTimeInterval(5)
-        try fixture.starter.openedEarly(subject, snapshot: starting)
+        try fixture.starter.openedEarly(subject, snapshot: starting, timed: true)
 
         XCTAssertEqual(fixture.samples.kinds, [.sessionStart])
         XCTAssertEqual(fixture.samples.ms, [4200])
     }
 
-    func testRetryKeepsTheFirstTap() async throws {
+    /// The resend is a new action the sheet did not send, so it never opens it by itself.
+    func testStartResentFromNotDeliveredRecordsNothing() async throws {
         let fixture = try await makeFixture()
-        _ = try await send(fixture)
+        let sheet = try await send(fixture)
         let first = try XCTUnwrap(fixture.starter.attempt(subject)).actionID
 
         time = tappedAt.addingTimeInterval(3)
         try await fixture.outbox.applyEcho(try answered(fixture, .failed))
         try await fixture.starter.retryUndelivered(first) { [outbox = fixture.outbox] in try await outbox.retry(id: first) }
-        XCTAssertNotEqual(fixture.starter.attempt(subject)?.actionID, first)
-
         time = tappedAt.addingTimeInterval(6)
-        try fixture.starter.openedEarly(subject, snapshot: try snapshot())
+        fixture.starter.receiveApplied(try answered(fixture, .applied))
+        let resent = try XCTUnwrap(fixture.starter.attempt(subject))
 
-        XCTAssertEqual(fixture.samples.ms, [6000])
+        XCTAssertNotEqual(resent.actionID, first)
+        XCTAssertNil(try toOpen(sheet, fixture.starter), "no auto-open")
+        var followed = SheetStarts()
+        followed.sent(resent.actionID, on: subject)
+        XCTAssertEqual(try toOpen(followed, fixture.starter), sessionID, "nothing else holds it back")
+        XCTAssertEqual(fixture.samples.ms, [])
+    }
+
+    func testBackgroundBeforeOpenRecordsNothing() async throws {
+        let fixture = try await makeFixture()
+        var sheet = try await send(fixture)
+        sheet.enteredBackground()
+        time = tappedAt.addingTimeInterval(1_200)
+        fixture.starter.receiveApplied(try answered(fixture, .applied))
+        XCTAssertEqual(try toOpen(sheet, fixture.starter), sessionID, "it still opens")
+
+        try fixture.starter.openedEarly(subject, snapshot: try snapshot(), timed: sheet.timesOpen)
+
+        XCTAssertEqual(fixture.samples.ms, [])
+    }
+
+    func testStartSentAfterBackgroundIsTimed() async throws {
+        let fixture = try await makeFixture()
+        var sheet = SheetStarts()
+        sheet.enteredBackground()
+        try await fixture.starter.start(targetID: targetID, params: try params())
+        sheet.sent(fixture.starter.attempt(subject)?.actionID, on: subject)
+        fixture.starter.receiveApplied(try answered(fixture, .applied))
+        XCTAssertTrue(sheet.timesOpen)
+
+        time = tappedAt.addingTimeInterval(2)
+        try fixture.starter.openedEarly(subject, snapshot: try snapshot(), timed: sheet.timesOpen)
+
+        XCTAssertEqual(fixture.samples.ms, [2000])
+    }
+
+    func testStartWhoseSessionAlreadyFailedRecordsNothing() async throws {
+        let fixture = try await makeFixture()
+        let sheet = try await send(fixture)
+        fixture.starter.receiveApplied(try answered(fixture, .applied))
+        var failed = try snapshot()
+        failed.sessions = [try mirror(
+            TerminalSessionState.self,
+            DemoSeed.JSON.session(sessionID, workbench: DemoSeed.acmeID, ["live": false, "state_kind": "failed"]))]
+        XCTAssertEqual(
+            sheet.sessionToOpen(on: subject, attempt: fixture.starter.attempt(subject), snapshot: failed), sessionID,
+            "it still opens")
+
+        time = tappedAt.addingTimeInterval(2)
+        try fixture.starter.openedEarly(subject, snapshot: failed, timed: sheet.timesOpen)
+
+        XCTAssertEqual(fixture.samples.ms, [])
     }
 
     func testFailedStartRecordsNothing() async throws {
@@ -126,7 +177,7 @@ final class SessionStartConfirmTests: XCTestCase {
             try await unsent.start(targetID: targetID, params: try params())
             XCTFail("the enqueue failed")
         } catch is Offline {}
-        try unsent.openedEarly(subject, snapshot: try snapshot())
+        try unsent.openedEarly(subject, snapshot: try snapshot(), timed: true)
         XCTAssertEqual(fixture.samples.ms, [])
     }
 
@@ -168,7 +219,7 @@ final class SessionStartConfirmTests: XCTestCase {
         fixture.starter.receiveApplied(try answered(fixture, .applied))
 
         time = tappedAt.addingTimeInterval(-1)
-        try fixture.starter.openedEarly(subject, snapshot: try snapshot())
+        try fixture.starter.openedEarly(subject, snapshot: try snapshot(), timed: true)
 
         XCTAssertEqual(fixture.samples.ms, [])
     }
@@ -192,7 +243,7 @@ final class SessionStartConfirmTests: XCTestCase {
 
         try await session.sessionStarts.start(targetID: targetID, params: try params())
         clock.advance(4.2)
-        try session.sessionStarts.openedEarly(subject, snapshot: try snapshot())
+        try session.sessionStarts.openedEarly(subject, snapshot: try snapshot(), timed: true)
 
         let written = try session.store.confirmSamples(since: .distantPast)
         XCTAssertEqual(written.map(\.kind), [ActionKind.sessionStart.rawValue])

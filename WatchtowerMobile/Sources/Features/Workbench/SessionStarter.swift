@@ -628,10 +628,12 @@ final class SessionStarter {
     /// The sheet opened the session of its start by itself: as `clear`, but the attempt stays until the launch is over,
     /// so a launch that fails still shows on the target and in a reopened sheet.
     /// The caller gates this on a start this run sent (`SheetStarts.sessionToOpen`): the first such open of an attempt
-    /// records its `session_start` timing, tap → now.
-    func openedEarly(_ subject: StartSubject, snapshot: WorkbenchReplicaSnapshot) throws {
+    /// records its `session_start` timing, tap → now. None when `timed` is false (`SheetStarts.timesOpen`: the app was
+    /// in the background since) or `snapshot` already shows the session failed; a failure after the open still counts.
+    func openedEarly(_ subject: StartSubject, snapshot: WorkbenchReplicaSnapshot, timed: Bool) throws {
         let opened = attempt(subject)
-        if let opened, !opened.openedEarly, let ms = Self.startConfirmMs(tappedAt: opened.tappedAt, openedAt: now()) {
+        if timed, let opened, !opened.openedEarly, opened.sessionID.flatMap(snapshot.session)?.stateKind != .failed,
+           let ms = Self.startConfirmMs(tappedAt: opened.tappedAt, openedAt: now()) {
             recordConfirm(.sessionStart, ms)
         }
         defer {
