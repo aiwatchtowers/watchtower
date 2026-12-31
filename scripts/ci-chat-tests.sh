@@ -9,9 +9,10 @@
 # take a minute at most in one process and would take longer in a thousand. The
 # Kit's 2400 tests take 25 s in all, so CI runs them serially.
 #
-# ChatFeedScrollCostTests is slow too but stays in the serial pass: it compares
-# instruction counts within 10%, and one parallel run in 20 missed that for a
-# reason not found.
+# ChatFeedScrollCostTests is slow too but stays in the serial pass, as a
+# precaution: it compares instruction counts within 10%, and missed that once in
+# 40 runs of this script while it was on the list. The cause is unknown; nothing
+# shows that running in parallel is it.
 #
 # The passes split on one regex (--filter / --skip), so a new class lands in
 # the serial pass. The run fails when a test `swift test list` names ran in
@@ -25,7 +26,7 @@ set -euo pipefail
 
 SLOW='ChatFeedReadingPlaceTests|ChatReadingPlaceLoadTests|ChatFeedOnePathTests|ChatFeedReaderPlaceTests|ShortChatLayoutTests|ChatFeedNewestRowTests|ChatFeedGestureTests'
 # The cores of the hosted arm64 runner. Explicit, so a larger machine keeps
-# the same load.
+# the same load. The Intel runner a rerun may get uses 3 too, on purpose.
 WORKERS=3
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
