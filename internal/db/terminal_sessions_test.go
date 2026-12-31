@@ -2390,8 +2390,8 @@ func TestSetSessionLaunchErrorIsItsOwnLaunchsOnly(t *testing.T) {
 }
 
 // The reason of a start that never reached its launch goes only on a row still
-// as the insert left it: a recorded reason, a hook's state and a gone row are
-// not touched.
+// as the insert left it: a recorded reason, a hook's state, a row launched
+// again since and a gone row are not touched.
 func TestSetSessionStartFailureIsForARowWithoutAState(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
@@ -2408,7 +2408,7 @@ func TestSetSessionStartFailureIsForARowWithoutAState(t *testing.T) {
 	}
 	set := func(id int64, reason string) bool {
 		t.Helper()
-		wrote, err := d.SetSessionStartFailure(t.Context(), id, reason, at)
+		wrote, err := d.SetSessionStartFailure(t.Context(), id, 0, reason, at)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2440,6 +2440,21 @@ func TestSetSessionStartFailureIsForARowWithoutAState(t *testing.T) {
 	}
 	if set(working+100, "x") {
 		t.Fatal("a missing row: wrote")
+	}
+
+	// Launched again since (a reopen's touch), its agent silent so far: the
+	// row is the newer launch's, finished_at included.
+	again := newAgentStateRow(t, d, wb, "claude", "uuid-a")
+	if _, err := d.Exec(`UPDATE terminal_sessions SET launch_gen = launch_gen + 1, finished_at = '2026-12-31T11:00:00Z' WHERE id = ?`,
+		again); err != nil {
+		t.Fatal(err)
+	}
+	before = read(again)
+	if set(again, "x") || read(again) != before || before.finished == "" {
+		t.Fatalf("a row launched again: %+v, want %+v", read(again), before)
+	}
+	if wrote, err := d.SetSessionStartFailure(t.Context(), again, 1, "x", at); err != nil || !wrote {
+		t.Fatalf("the launch the row holds: wrote=%v err=%v", wrote, err)
 	}
 }
 
