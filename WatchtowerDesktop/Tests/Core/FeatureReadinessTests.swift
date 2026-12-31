@@ -315,12 +315,12 @@ final class FeatureReadinessTests: XCTestCase {
             (today(7, 59), .at(hour: 8, tomorrow: false)),
             (today(8), .nextCycle(minutes: 15))
         ]
-        let remembered: [String?] = [dayString(yesterday(12)), nil]
+        let remembered: [Set<String>] = [[dayString(yesterday(12))], []]
         for (now, eta) in moments {
-            for briefDay in remembered {
+            for briefDays in remembered {
                 var input = inputs(now: now)
-                input.cleared = ClearedInbox(briefDay: briefDay)
-                XCTAssertEqual(evaluate(.briefing, input), .scheduled(eta), "\(now) \(briefDay ?? "none")")
+                input.cleared = ClearedInbox(briefDays: briefDays)
+                XCTAssertEqual(evaluate(.briefing, input), .scheduled(eta), "\(now) \(briefDays)")
                 XCTAssertFalse(FeatureReadiness.briefMadeToday(input))
                 input.cleared = nil
                 XCTAssertEqual(evaluate(.briefing, input), .scheduled(.nextCycle(minutes: 15)), "a new install")
@@ -333,9 +333,13 @@ final class FeatureReadinessTests: XCTestCase {
     func testRememberedBriefSaysTomorrow() {
         for now in [today(6), today(10)] {
             var input = inputs(now: now)
-            input.cleared = ClearedInbox(briefDay: dayString(now))
-            XCTAssertTrue(FeatureReadiness.briefMadeToday(input))
-            XCTAssertEqual(evaluate(.briefing, input), .scheduled(.at(hour: 8, tomorrow: true)))
+            let tomorrow = now.addingTimeInterval(86400)
+            // Tomorrow's too: a host in an eastern time zone dated one ahead.
+            for days in [[dayString(now)], [dayString(now), dayString(tomorrow)]] {
+                input.cleared = ClearedInbox(briefDays: Set(days))
+                XCTAssertTrue(FeatureReadiness.briefMadeToday(input), "\(days)")
+                XCTAssertEqual(evaluate(.briefing, input), .scheduled(.at(hour: 8, tomorrow: true)))
+            }
             // None was made before the clearing: today's still comes.
             input.cleared = ClearedInbox()
             XCTAssertFalse(FeatureReadiness.briefMadeToday(input))

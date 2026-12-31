@@ -132,16 +132,22 @@ package enum ReadinessQueries {
     }
 
     /// What the clearing of the Inbox left (Go's `internal/freshstart`): nil
-    /// until it ran, else the newest day whose brief it remembered. A
-    /// database without the tables (one migration makes both) reads as never
-    /// cleared.
+    /// until it ran, else the days whose briefs it remembered. Whether it ran
+    /// is dual path with Go's `db.FreshStartMoment`: the setup row's moment,
+    /// or the marker row's while the setup row does not know it. A database
+    /// without the tables (one migration makes both) reads as never cleared.
     package static func clearedInbox(_ db: Database) throws -> ClearedInbox? {
         guard try existingTables(db, among: ["inbox_fresh_seen"]).contains("inbox_fresh_seen"),
-              try Bool.fetchOne(db, sql: "SELECT fresh_start_at > 0 FROM inbox_setup WHERE id = 1") == true
+              try Bool.fetchOne(db, sql: """
+                SELECT COALESCE(
+                    (SELECT NULLIF(fresh_start_at, 0) FROM inbox_setup WHERE id = 1),
+                    (SELECT CAST(version AS INTEGER) FROM inbox_fresh_seen
+                     WHERE source = 'google' AND account_id = 0 AND kind = 'cleared' AND ref = 'inbox'), 0) > 0
+                """) == true
         else { return nil }
-        return ClearedInbox(briefDay: try String.fetchOne(db, sql: """
-            SELECT MAX(ref) FROM inbox_fresh_seen WHERE source = 'google' AND account_id = 0 AND kind = 'brief'
-            """))
+        return ClearedInbox(briefDays: Set(try String.fetchAll(db, sql: """
+            SELECT ref FROM inbox_fresh_seen WHERE source = 'google' AND account_id = 0 AND kind = 'brief'
+            """)))
     }
 
     private static func existingTables(_ db: Database, among names: [String]) throws -> Set<String> {

@@ -226,12 +226,13 @@ package struct ReadinessStamps: Equatable, Sendable {
 /// What the one-time clearing of the Inbox (the fresh start) left behind for
 /// the brief's gate.
 package struct ClearedInbox: Equatable, Sendable {
-    /// The day ("YYYY-MM-DD") whose brief was made before the clearing took
-    /// it away, on this Mac or on the always-on host; nil when none was.
-    package var briefDay: String?
+    /// The days ("YYYY-MM-DD") whose briefs were made before the clearing
+    /// took them away, on this Mac or on the always-on host: of yesterday,
+    /// today and tomorrow, as another time zone may date them.
+    package var briefDays: Set<String>
 
-    package init(briefDay: String? = nil) {
-        self.briefDay = briefDay
+    package init(briefDays: Set<String> = []) {
+        self.briefDays = briefDays
     }
 }
 

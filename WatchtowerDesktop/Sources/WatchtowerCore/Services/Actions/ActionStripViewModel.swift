@@ -1243,12 +1243,15 @@ package final class ActionStripViewModel {
     /// dismissed): the next row of the old list still listed, else the one
     /// above it, else none. Outside a legacy list the card stays open while
     /// the read still holds it (a folder's entries follow `keepEntryListed`).
+    /// Moved into the closed Older fold (restored, or the Inbox was cleared),
+    /// it stays open and the fold opens for it.
     private func keepSelectionListed(was before: [InboxSection]) {
         guard let current = selection else { return }
         guard legacyList != nil else {
             if !feedHolds(current) { selection = nil }
             return
         }
+        openOlder(for: current)
         let listed = sections.flatMap(\.items).map(\.id)
         guard !listed.contains(current) else { return }
         let old = before.flatMap(\.items).map(\.id)

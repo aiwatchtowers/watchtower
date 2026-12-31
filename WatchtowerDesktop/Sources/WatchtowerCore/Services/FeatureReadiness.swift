@@ -154,15 +154,15 @@ package enum FeatureReadiness {
     }
 
     /// Today's brief was made, so the next one comes tomorrow, whether or not
-    /// it is still there: by this Mac's stamp, or by the day the clearing of
-    /// the Inbox remembered (the brief may have been made on the always-on
+    /// it is still there: by this Mac's stamp, or among the days the clearing
+    /// of the Inbox remembered (the brief may have been made on the always-on
     /// host, which leaves no stamp here). Dual path with Go's
     /// `shouldRunBriefingAt`.
     package static func briefMadeToday(_ inputs: ReadinessInputs) -> Bool {
         let calendar = Calendar.current
         if let last = inputs.stamps.lastBriefing, calendar.isDate(last, inSameDayAs: inputs.now) { return true }
-        guard let briefDay = inputs.cleared?.briefDay else { return false }
-        return briefDay == HomeFeedBuilder.dayString(inputs.now, calendar: calendar)
+        guard let days = inputs.cleared?.briefDays, !days.isEmpty else { return false }
+        return days.contains(HomeFeedBuilder.dayString(inputs.now, calendar: calendar))
     }
 
     /// A once-a-day pipeline's gate, as Go's `shouldRunBriefing`: already ran

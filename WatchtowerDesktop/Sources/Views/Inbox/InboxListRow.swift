@@ -13,9 +13,11 @@ struct InboxListRow: View {
     /// A row of the Older fold: no unread dot and no "N new", whatever its
     /// record says.
     var isOld = false
+    /// An old row's last news as Go tells it (`InboxSection.newsAt`).
+    var newsAt: Date?
 
     var body: some View {
-        let content = Self.content(item, proposalLabel: proposalLabel, now: now, isOld: isOld)
+        let content = Self.content(item, proposalLabel: proposalLabel, now: now, isOld: isOld, newsAt: newsAt)
         HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
             Circle()
                 .fill(content.unread ? Color.accentColor : .clear)
@@ -59,20 +61,29 @@ struct InboxListRow: View {
         var unread: Bool
         let title: String
         let high: Bool
-        let source: String
+        var source: String
         var preview: String
         /// A day card whose plan has conflicts (`day_plans.has_conflicts`).
         var conflicts = false
     }
 
     /// The row's words. A proposal is "unread" while it waits on the owner.
-    static func content(_ item: InboxListItem, proposalLabel: String?, now: Date, isOld: Bool = false) -> Content {
+    static func content(
+        _ item: InboxListItem, proposalLabel: String?, now: Date, isOld: Bool = false, newsAt: Date? = nil
+    ) -> Content {
         var content = Self.content(of: item, proposalLabel: proposalLabel, now: now)
         guard isOld else { return content }
         content.unread = false
         // A track's preview is only its "N new"; an idea's is its essence.
-        if case .track = item { content.preview = "" }
+        if case .track = item {
+            content.preview = ""
+            if let newsAt { content.source = trackSource(newsAt, now: now) }
+        }
         return content
+    }
+
+    private static func trackSource(_ at: Date, now: Date) -> String {
+        InboxCardTexts.stamped("Track", at: at, now: now)
     }
 
     private static func content(of item: InboxListItem, proposalLabel: String?, now: Date) -> Content {
@@ -98,7 +109,7 @@ struct InboxListRow: View {
                            preview: dayPreview(card), conflicts: card.plan?.hasConflicts == true)
         case .track(let card):
             return Content(unread: card.isUnread, title: card.track.text, high: card.track.priority == "high",
-                           source: InboxCardTexts.stamped("Track", at: card.lastEventAt, now: now),
+                           source: trackSource(card.lastEventAt, now: now),
                            preview: card.newEventCount > 0 ? "\(card.newEventCount) new" : "")
         case .idea(let idea):
             return Content(unread: idea.awaitsVerdict, title: idea.title, high: false, source: ideaSource(idea),

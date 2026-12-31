@@ -288,7 +288,8 @@ enum OneInboxShotFixtures {
     }
 
     /// `feed` as Go sends it after a clearing: every track and idea without
-    /// news is `older` and unmarked, and its card counts the others only.
+    /// news is `older`, unmarked, dated before the clearing and after the
+    /// rest, and its card counts the others only.
     private static func cleared(_ feed: Feed, news: FreshStart) -> Feed {
         var feed = feed
         feed.cards = feed.cards.map { card in
@@ -299,8 +300,10 @@ enum OneInboxShotFixtures {
                 var old = item
                 old.older = true
                 old.unread = false
+                old.stamp = String(format: "2026-10-%02dT09:00:00Z", 13 - Int(item.id))
                 return old
             }
+            legacy.items = legacy.items.filter { !$0.older } + legacy.items.filter(\.older)
             let count = legacy.items.filter { $0.unread && !$0.stopped }.count
             var card = card
             card.legacy = legacy

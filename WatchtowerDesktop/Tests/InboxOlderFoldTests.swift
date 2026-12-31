@@ -117,6 +117,8 @@ final class InboxOlderFoldTests: XCTestCase {
         XCTAssertEqual(vm.sections.last?.items.map(\.id), [.track(tracks[1]), .track(tracks[2])])
         let rows = try pane(vm).inspect().findAll(InboxListRow.self).map { try $0.actualView() }
         XCTAssertEqual(rows.map(\.isOld), [false, true, true])
+        XCTAssertNoThrow(try pane(vm).inspect().find(viewWithAccessibilityLabel: "Show Stopped"))
+        XCTAssertNoThrow(try pane(vm).inspect().find(viewWithAccessibilityLabel: "Hide Older"))
 
         await vm.select(.track(tracks[1]))
         let opened = try pane(vm).inspect()
@@ -153,6 +155,74 @@ final class InboxOlderFoldTests: XCTestCase {
         let oldIdea = InboxListRow.content(idea, proposalLabel: nil, now: Self.now, isOld: true)
         XCTAssertFalse(oldIdea.unread)
         XCTAssertEqual(oldIdea.preview, "Essence of Merge the two trackers")
+    }
+
+    /// A custom watch scanned today with nothing found: the scan moved its
+    /// `updated_at`, its last news is Go's stamp, and the row says that.
+    func testOldRowTellsItsLastNewsNotItsLastScan() async throws {
+        let watch = tracks[1]
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE track_events SET created_at = '2026-11-02T10:00:00Z' WHERE track_id = ?", arguments: [watch])
+            try db.execute(sql: "UPDATE tracks SET updated_at = '2026-11-16T11:40:00Z' WHERE id = ?", arguments: [watch])
+        }
+        let vm = try await afterClearing()
+        vm.openLegacy(.tracks)
+        vm.showsOlder = true
+        let row = try XCTUnwrap(try pane(vm).inspect().findAll(InboxListRow.self).map { try $0.actualView() }
+            .first { $0.item.id == .track(watch) })
+        XCTAssertNoThrow(try row.inspect().find(text: "Track · Nov 2"))
+    }
+
+    /// A feed read leaves the group as the owner has it, open or closed.
+    func testAFeedReadKeepsTheGroupAsItIs() async throws {
+        let vm = try await afterClearing()
+        let feed = try XCTUnwrap(vm.towerFeed)
+        vm.openLegacy(.tracks)
+        for isOpen in [false, true] {
+            vm.showsOlder = isOpen
+            await vm.showFeed(feed)
+            XCTAssertEqual(vm.showsOlder, isOpen)
+            XCTAssertEqual(vm.sections.last?.items.count, isOpen ? 2 : 0)
+        }
+    }
+
+    /// Restore on a stopped track with nothing new: Go moves it to Older,
+    /// and the track stays on screen, not its neighbour.
+    func testARestoredOldTrackStaysOpen() async throws {
+        let stopped = [tracks[2], tracks[3]].map(Int64.init)
+        let vm = try await strip([.tracks([Int64(tracks[0])], stopped: stopped, older: [Int64(tracks[1])])])
+        vm.openLegacy(.tracks)
+        vm.showsStopped = true
+        await vm.select(.track(tracks[2]))
+
+        await vm.showFeed(try TestInboxFeeds.feed(pool, root: [
+            .tracks([Int64(tracks[0])], stopped: [stopped[1]], older: [Int64(tracks[1]), stopped[0]])
+        ]))
+        XCTAssertEqual(vm.selection, .track(tracks[2]))
+        XCTAssertTrue(vm.showsOlder, "its group opens for it")
+        XCTAssertNoThrow(try pane(vm).inspect().find(button: "‹ Track my threads"), "the track, not the list")
+    }
+
+    /// The Inbox is cleared under an open track or idea: it stays open. A
+    /// clearing with nothing old on screen opens no group.
+    func testAnOpenItemStaysOpenThroughTheClearing() async throws {
+        let before: [TestInboxFeeds.Entry] = [.tracks(tracks.prefix(3).map(Int64.init)), .ideas([], awaiting: ideas.map(Int64.init))]
+        let after = try await afterClearing().towerFeed
+        let cleared = try XCTUnwrap(after)
+        for (list, item) in [(InboxLegacyList.tracks, InboxSelection.track(tracks[1])), (.ideas, .idea(ideas[1]))] {
+            let vm = try await strip(before)
+            vm.openLegacy(list)
+            await vm.select(item)
+            await vm.showFeed(cleared)
+            XCTAssertEqual(vm.selection, item)
+            XCTAssertTrue(vm.showsOlder)
+        }
+        let vm = try await strip(before)
+        vm.openLegacy(.tracks)
+        await vm.select(.track(tracks[0]))
+        await vm.showFeed(cleared)
+        XCTAssertEqual(vm.selection, .track(tracks[0]))
+        XCTAssertFalse(vm.showsOlder)
     }
 
     /// A link to an old track or idea opens the group and selects it; one

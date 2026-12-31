@@ -32,8 +32,8 @@ extension ActionStripViewModel {
     }
 
     /// A row is selected that no filter lists any more: its card (or its
-    /// ref row) left the feed, handled on another device or closed by its
-    /// automation. A row only filtered away is shown under another filter
+    /// ref row) left the feed, handled on another device, closed by its
+    /// automation or removed when the Inbox was cleared. A row only filtered away is shown under another filter
     /// instead (`keepsOwnersSelection`).
     package var selectedCardGone: Bool {
         guard let id = selectedEntryID, towerFeed != nil, !isListed(entryID: id) else { return false }

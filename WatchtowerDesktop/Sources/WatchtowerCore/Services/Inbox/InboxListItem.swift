@@ -33,6 +33,9 @@ package struct InboxSection: Equatable, Sendable {
     /// The fold this block is, opened by the owner on demand: its title
     /// shows even while `items` is empty (folded). Nil for a plain block.
     package let fold: Fold?
+    /// When each row of the Older fold last had news (Go's `stamp`): the
+    /// local record's time also moves with a scan that found nothing.
+    package let newsAt: [InboxSelection: Date]
 
     /// The blocks closed at first, last in their list, in this order.
     package enum Fold: Equatable, Sendable {
@@ -43,19 +46,20 @@ package struct InboxSection: Equatable, Sendable {
         case older
     }
 
-    package init(title: String, items: [InboxListItem], fold: Fold? = nil) {
+    package init(title: String, items: [InboxListItem], fold: Fold? = nil, newsAt: [InboxSelection: Date] = [:]) {
         self.title = title
         self.items = items
         self.fold = fold
+        self.newsAt = newsAt
     }
 
     /// A fold's block: its title counts `items`, which it lists while open.
-    package init(_ fold: Fold, of items: [InboxListItem], isOpen: Bool) {
+    package init(_ fold: Fold, of items: [InboxListItem], newsAt: [InboxSelection: Date] = [:], isOpen: Bool) {
         let title = switch fold {
         case .stopped: TowerText.stopped(items.count)
         case .older: TowerText.older(items.count)
         }
-        self.init(title: title, items: isOpen ? items : [], fold: fold)
+        self.init(title: title, items: isOpen ? items : [], fold: fold, newsAt: newsAt)
     }
 }
 

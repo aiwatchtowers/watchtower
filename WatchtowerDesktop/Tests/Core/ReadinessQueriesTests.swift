@@ -106,10 +106,25 @@ final class ReadinessQueriesTests: XCTestCase {
         try queue.write {
             try $0.execute(sql: """
                 INSERT INTO inbox_fresh_seen (source, account_id, kind, ref) VALUES
-                    ('google', 0, 'brief', '2026-12-31'), ('google', 0, 'event', 'e9'), ('google', 1, 'mail', 'm9')
+                    ('google', 0, 'brief', '2026-12-31'), ('google', 0, 'brief', '2027-01-01'),
+                    ('google', 0, 'event', 'e9'), ('google', 1, 'mail', 'm9')
                 """)
         }
-        XCTAssertEqual(try queue.read(ReadinessQueries.clearedInbox), ClearedInbox(briefDay: "2026-12-31"))
+        XCTAssertEqual(try queue.read(ReadinessQueries.clearedInbox), ClearedInbox(briefDays: ["2026-12-31", "2027-01-01"]))
+    }
+
+    /// The setup row does not know the moment yet: the marker row the
+    /// clearing writes first does (Go's `db.FreshStartMoment`).
+    func testClearedInboxByTheMarker() throws {
+        let queue = try TestDatabase.create()
+        try queue.write {
+            try $0.execute(sql: "INSERT OR IGNORE INTO inbox_setup (id) VALUES (1)")
+            try $0.execute(sql: """
+                INSERT INTO inbox_fresh_seen (source, account_id, kind, ref, version)
+                VALUES ('google', 0, 'cleared', 'inbox', '1767200000')
+                """)
+        }
+        XCTAssertEqual(try queue.read(ReadinessQueries.clearedInbox), ClearedInbox())
     }
 
     func testMissingTableReadsAbsent() throws {

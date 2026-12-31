@@ -133,7 +133,7 @@ struct InboxLegacyListPane<EmptyList: View>: View {
                         .selectionDisabled()
                         .listRowSeparator(.hidden)
                     ForEach(section.items) { item in
-                        InboxListRow(item: item, now: now, isOld: section.fold == .older)
+                        InboxListRow(item: item, now: now, isOld: section.fold == .older, newsAt: section.newsAt[item.id])
                             .tag(item.id)
                             .listRowSeparator(.hidden)
                     }
@@ -148,12 +148,13 @@ struct InboxLegacyListPane<EmptyList: View>: View {
     private func sectionTitle(_ section: InboxSection) -> some View {
         switch section.fold {
         case .stopped:
-            foldTitle(section, icon: "pause.circle", what: "the tracks you stopped watching", isOpen: vm.showsStopped) {
+            foldTitle(section, name: "Stopped", icon: "pause.circle", what: "the tracks you stopped watching",
+                      isOpen: vm.showsStopped) {
                 vm.showsStopped.toggle()
             }
         case .older:
-            foldTitle(section, icon: "clock.arrow.circlepath", what: "what has nothing new since the Inbox was cleared",
-                      isOpen: vm.showsOlder) {
+            foldTitle(section, name: "Older", icon: "clock.arrow.circlepath",
+                      what: "what has nothing new since the Inbox was cleared", isOpen: vm.showsOlder) {
                 vm.showsOlder.toggle()
             }
         case nil:
@@ -161,16 +162,19 @@ struct InboxLegacyListPane<EmptyList: View>: View {
         }
     }
 
+    /// `name` tells the two folds' buttons apart for VoiceOver.
     private func foldTitle(
-        _ section: InboxSection, icon: String, what: String, isOpen: Bool, onToggle: @escaping () -> Void
+        _ section: InboxSection, name: String, icon: String, what: String, isOpen: Bool, onToggle: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: Spacing.regular) {
+        let press = isOpen ? "Hide" : "Show"
+        return HStack(spacing: Spacing.regular) {
             SectionHeader(title: section.title, systemImage: icon)
             Spacer()
-            Button(isOpen ? "Hide" : "Show", action: onToggle)
+            Button(press, action: onToggle)
                 .buttonStyle(.kitQuiet)
                 .controlSize(.small)
-                .help("\(isOpen ? "Hide" : "Show") \(what)")
+                .help("\(press) \(what)")
+                .accessibilityLabel("\(press) \(name)")
         }
     }
 
