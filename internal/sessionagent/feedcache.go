@@ -1,8 +1,10 @@
 package sessionagent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -31,7 +33,7 @@ import (
 // no agent writes its transcript so.
 type FeedCache struct {
 	now    func() time.Time
-	parsed func(n int) // told of each piece of transcript read, for tests
+	parsed func(n int) // told of each piece of text given to a parser, for tests
 
 	mu    sync.Mutex
 	held  map[int64]*heldFeed
@@ -99,6 +101,9 @@ func (c *FeedCache) Read(ctx context.Context, d *db.DB, sessionID int64, e harne
 	if !ok {
 		entries, err := readFeed(ctx, convs, lookup)
 		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil { // the files' parser does not look at it
 			return nil, err
 		}
 		c.drop(sessionID)
@@ -190,7 +195,11 @@ func (c *FeedCache) readOn(ctx context.Context, held *heldFeed, convs []sessionf
 			return nil, false, nil //nolint:nilerr // the whole read reports it
 		}
 	}
-	next := &heldFeed{convs: convs, files: slices.Clone(held.files), raw: held.raw, last: held.last, fill: held.fill}
+	if !allHoldable(convs[last+1:]) {
+		return nil, false, nil
+	}
+	// Clipped: the first append copies, so held keeps its entries.
+	next := &heldFeed{convs: convs, files: slices.Clone(held.files), raw: slices.Clip(held.raw), last: held.last, fill: held.fill}
 	if ok, err := c.extend(ctx, next, last); !ok || err != nil {
 		return nil, false, err
 	}
@@ -206,7 +215,7 @@ func (c *FeedCache) readOn(ctx context.Context, held *heldFeed, convs []sessionf
 // not one the cache holds: no conversation, one its harness reads itself, a
 // compressed rollout, or a transcript that is not there or cannot be opened.
 func (c *FeedCache) readWhole(ctx context.Context, convs []sessionfeed.Conversation) (_ *heldFeed, ok bool, _ error) {
-	if len(convs) == 0 || slices.ContainsFunc(convs, sessionfeed.Conversation.Pulled) {
+	if len(convs) == 0 || !allHoldable(convs) {
 		return nil, false, nil
 	}
 	next := &heldFeed{convs: convs, fill: sessionfeed.LateFiller()}
@@ -216,6 +225,26 @@ func (c *FeedCache) readWhole(ctx context.Context, convs []sessionfeed.Conversat
 		}
 	}
 	return next, true, nil
+}
+
+// allHoldable reports whether the cache can hold every one of convs. It is
+// asked before any of them is parsed: a feed that is not held is then parsed
+// once, by BuildContext.
+func allHoldable(convs []sessionfeed.Conversation) bool {
+	for _, conv := range convs {
+		if conv.Pulled() {
+			return false
+		}
+		if _, ok := parserOf(conv); !ok {
+			return false
+		}
+		f, _, ok := openFeedFile(conv)
+		if !ok {
+			return false
+		}
+		_ = f.Close()
+	}
+	return true
 }
 
 // add appends conversation conv, read from its start, to next.
@@ -229,7 +258,7 @@ func (c *FeedCache) add(ctx context.Context, next *heldFeed, conv sessionfeed.Co
 		return false, nil
 	}
 	defer func() { _ = f.Close() }()
-	res, err := parse(c.section(ctx, f, 0, info.Size()), 0, conv.AgentSessionID)
+	res, err := parse(c.counted(section(ctx, f, 0, info.Size())), 0, conv.AgentSessionID)
 	if err != nil {
 		return false, err
 	}
@@ -239,9 +268,9 @@ func (c *FeedCache) add(ctx context.Context, next *heldFeed, conv sessionfeed.Co
 		if len(res.Entries) > 0 {
 			sep.At = res.Entries[0].At
 		}
-		next.raw = append(slices.Clip(next.raw), sep)
+		next.raw = append(next.raw, sep)
 	}
-	next.raw = append(slices.Clip(next.raw), res.Entries...)
+	next.raw = append(next.raw, res.Entries...)
 	next.files = append(next.files, heldFile{info: info, offset: res.Offset})
 	return true, nil
 }
@@ -267,17 +296,21 @@ func (c *FeedCache) extend(ctx context.Context, next *heldFeed, i int) (ok bool,
 	}
 	raw := slices.Clone(next.raw)
 	chat := raw[next.last:]
-	calls := openCalls(chat)
-	pre, err := prelude(conv, chat, calls)
+	calls, err := namedCalls(chat, section(ctx, f, was.offset, info.Size()))
 	if err != nil {
 		return false, err
 	}
-	res, err := parse(io.MultiReader(bytes.NewReader(pre), c.section(ctx, f, was.offset, info.Size())),
+	unchanged := rand.Text()
+	pre, err := prelude(conv, chat, calls, unchanged)
+	if err != nil {
+		return false, err
+	}
+	res, err := parse(c.counted(io.MultiReader(bytes.NewReader(pre), section(ctx, f, was.offset, info.Size()))),
 		was.offset-int64(len(pre)), conv.AgentSessionID)
 	if err != nil {
 		return false, err
 	}
-	if !takeOutcomes(chat, calls, res.Entries) {
+	if !takeOutcomes(chat, calls, res.Entries, unchanged) {
 		return false, nil
 	}
 	fresh := res.Entries[len(calls):]
@@ -292,8 +325,10 @@ func (c *FeedCache) extend(ctx context.Context, next *heldFeed, i int) (ok bool,
 	return true, nil
 }
 
+// same reports that the file is as it was read. The mode counts: a file that
+// can no longer be read fails a whole read.
 func (f heldFile) same(info os.FileInfo) bool {
-	return os.SameFile(f.info, info) && f.info.Size() == info.Size() && f.info.ModTime().Equal(info.ModTime())
+	return os.SameFile(f.info, info) && f.info.Mode() == info.Mode() && f.info.Size() == info.Size() && f.info.ModTime().Equal(info.ModTime())
 }
 
 // parserOf is how conv's transcript is parsed; not ok for a harness with no
@@ -344,92 +379,189 @@ func openFeedFile(conv sessionfeed.Conversation) (*os.File, os.FileInfo, bool) {
 }
 
 // section reads f's bytes [from, to) and stops when ctx ends.
-func (c *FeedCache) section(ctx context.Context, f *os.File, from, to int64) io.Reader {
-	return sectionReader{ctx: ctx, r: io.NewSectionReader(f, from, to-from), parsed: c.parsed}
+func section(ctx context.Context, f *os.File, from, to int64) io.Reader {
+	return readerFunc(func(p []byte) (int, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		n, err := f.ReadAt(p[:min(int64(len(p)), to-from)], from)
+		if from += int64(n); from >= to {
+			return n, io.EOF
+		}
+		return n, err //nolint:wrapcheck // io.EOF stays io.EOF
+	})
 }
 
-type sectionReader struct {
-	ctx    context.Context //nolint:containedctx // one read's, not kept
-	r      io.Reader
-	parsed func(int)
-}
-
-func (s sectionReader) Read(p []byte) (int, error) {
-	if err := s.ctx.Err(); err != nil {
-		return 0, err
+// counted is r with every piece read from it told to c.parsed.
+func (c *FeedCache) counted(r io.Reader) io.Reader {
+	if c.parsed == nil {
+		return r
 	}
-	n, err := s.r.Read(p)
-	if n > 0 && s.parsed != nil {
-		s.parsed(n)
-	}
-	return n, err //nolint:wrapcheck // io.EOF stays io.EOF
+	return readerFunc(func(p []byte) (int, error) {
+		n, err := r.Read(p)
+		if n > 0 {
+			c.parsed(n)
+		}
+		return n, err //nolint:wrapcheck // io.EOF stays io.EOF
+	})
 }
 
-// openCalls are the indices in chat of the entries a later record can still
-// change by its call's id: subagent calls and messages to other sessions.
-func openCalls(chat []sessionfeed.Entry) []int {
-	var out []int
+type readerFunc func(p []byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// namedCalls are the indices in chat of the calls the appended records can
+// touch: subagent calls first, then messages to other sessions. A record
+// touches a call only by its id, but it can do so after the call's answer
+// too (a second result replaces the first, a repeated call must not show
+// twice), so what counts is not whether a call is answered but whether
+// appended names it.
+func namedCalls(chat []sessionfeed.Entry, appended io.Reader) ([]int, error) {
+	ids := map[string]bool{} // id -> named
 	for i := range chat {
-		e := &chat[i]
-		if e.ID != "" && (e.Subagent != nil || e.Peer != nil && e.Peer.Direction == sessionfeed.PeerOut) {
-			out = append(out, i)
+		if isAgentCall(&chat[i]) || isPeerCall(&chat[i]) {
+			ids[chat[i].ID] = false
 		}
 	}
-	return out
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	all, err := markNamed(ids, appended)
+	if err != nil {
+		return nil, err
+	}
+	var out []int
+	for _, is := range []func(*sessionfeed.Entry) bool{isAgentCall, isPeerCall} {
+		for i := range chat {
+			if is(&chat[i]) && (all || ids[chat[i].ID] || !plainID(chat[i].ID)) {
+				out = append(out, i)
+			}
+		}
+	}
+	return out, nil
 }
 
-// reportKept stands for a subagent's report the new records do not touch.
-// Parsing returns it as it is, and no tool result is this text.
-const reportKept = "\x00"
+func isAgentCall(e *sessionfeed.Entry) bool { return e.ID != "" && e.Subagent != nil }
+
+func isPeerCall(e *sessionfeed.Entry) bool {
+	return e.ID != "" && e.Peer != nil && e.Peer.Direction == sessionfeed.PeerOut
+}
+
+// markNamed sets ids[id] for each plain id that r holds as a whole JSON
+// string. It looks at bytes, not records: a match inside a text only costs a
+// prelude line. all is true when r writes a plain character as a \u escape:
+// then any id may be there unseen.
+func markNamed(ids map[string]bool, r io.Reader) (all bool, _ error) {
+	longest := 0
+	for id := range ids {
+		longest = max(longest, len(id))
+	}
+	const escape = `\u00` // of an ASCII character; 2 to 7 follow for a printable one
+	br := bufio.NewReaderSize(r, 64<<10)
+	word, inWord, matched := make([]byte, 0, longest), false, 0
+	for {
+		b, err := br.ReadByte()
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err //nolint:wrapcheck // the file's read or ctx, as the parse gives it
+		}
+		switch {
+		case matched == len(escape) && b >= '2' && b <= '7':
+			return true, nil
+		case matched < len(escape) && b == escape[matched]:
+			matched++
+		case b == '\\':
+			matched = 1
+		default:
+			matched = 0
+		}
+		switch {
+		case b == '"':
+			if inWord {
+				if _, ok := ids[string(word)]; ok {
+					ids[string(word)] = true
+				}
+			}
+			word, inWord = word[:0], true
+		case inWord && plainIDByte(b) && len(word) < longest:
+			word = append(word, b)
+		default:
+			inWord = false
+		}
+	}
+}
+
+// plainID reports that JSON writes id as it is, but for \u escapes.
+func plainID(id string) bool {
+	for i := range len(id) {
+		if !plainIDByte(id[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func plainIDByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-'
+}
 
 // prelude is the transcript lines that tell a parser of the calls it would
 // have met before the place it starts at, one entry for each in order, so it
 // matches their later results as it does on a whole read. The calls carry
 // only their ids and kinds: takeOutcomes takes from them what a new result
 // said, nothing else.
-func prelude(conv sessionfeed.Conversation, chat []sessionfeed.Entry, calls []int) ([]byte, error) {
+//
+// unchanged, random for each read, is given as every subagent call's report:
+// one still there after the parse had no new result (an empty report is a
+// result too). calls has the subagents first, so the parser meets those
+// results before any peer call, which could have the same id.
+func prelude(conv sessionfeed.Conversation, chat []sessionfeed.Entry, calls []int, unchanged string) ([]byte, error) {
 	type m = map[string]any
-	var lines, reports []any
+	call := func(e *sessionfeed.Entry, name string, input m) (any, error) {
+		if conv.Rollout() {
+			args, err := json.Marshal(input)
+			return m{"type": "response_item", "payload": m{
+				"type": "function_call", "name": name, "arguments": string(args), "call_id": e.ID}}, err
+		}
+		return m{"type": "assistant", "message": m{"content": []any{
+			m{"type": "tool_use", "id": e.ID, "name": name, "input": input}}}}, nil
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b) // a line each
 	for _, i := range calls {
 		e := &chat[i]
 		name, input := "Agent", m{}
 		switch {
 		case e.Subagent != nil:
-			reports = append(reports, m{"type": "tool_result", "tool_use_id": e.ID, "content": reportKept})
 		case e.Peer.Kind == sessionfeed.PeerStarted:
 			name = "start_session"
 		default:
 			name, input = "send_to_session", m{"session_id": e.Peer.SessionID}
 		}
-		if conv.Rollout() {
-			args, err := json.Marshal(input)
-			if err != nil {
-				return nil, err
-			}
-			lines = append(lines, m{"type": "response_item", "payload": m{
-				"type": "function_call", "name": name, "arguments": string(args), "call_id": e.ID}})
+		line, err := call(e, name, input)
+		if err != nil {
+			return nil, err
+		}
+		if err := enc.Encode(line); err != nil {
+			return nil, err
+		}
+		if e.Subagent == nil {
 			continue
 		}
-		lines = append(lines, m{"type": "assistant", "message": m{"content": []any{
-			m{"type": "tool_use", "id": e.ID, "name": name, "input": input}}}})
-	}
-	if len(reports) > 0 {
-		lines = append(lines, m{"type": "user", "message": m{"content": reports}})
-	}
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b) // a line each
-	for _, l := range lines {
-		if err := enc.Encode(l); err != nil {
+		if err := enc.Encode(m{"type": "user", "message": m{"content": []any{
+			m{"type": "tool_result", "tool_use_id": e.ID, "content": unchanged}}}}); err != nil {
 			return nil, err
 		}
 	}
 	return b.Bytes(), nil
 }
 
-// takeOutcomes writes into chat what the new records said of its open calls;
+// takeOutcomes writes into chat what the new records said of its calls;
 // parsed starts with the prelude's entry for each. False when it does not:
 // then the parser did not take the prelude, and only a whole read is right.
-func takeOutcomes(chat []sessionfeed.Entry, calls []int, parsed []sessionfeed.Entry) bool {
+func takeOutcomes(chat []sessionfeed.Entry, calls []int, parsed []sessionfeed.Entry, unchanged string) bool {
 	if len(parsed) < len(calls) {
 		return false
 	}
@@ -442,7 +574,7 @@ func takeOutcomes(chat []sessionfeed.Entry, calls []int, parsed []sessionfeed.En
 			if now.Subagent == nil {
 				return false
 			}
-			if now.Subagent.ParentReport != reportKept {
+			if now.Subagent.ParentReport != unchanged {
 				ref := *e.Subagent
 				ref.ParentReport = now.Subagent.ParentReport
 				e.Subagent = &ref

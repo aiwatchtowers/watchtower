@@ -293,7 +293,9 @@ func TestFeedCacheReadOnEqualsReadWholeForARollout(t *testing.T) {
 	for i, l := range lines {
 		r.write(codexOne, l)
 		_, n := r.read("line %d", i)
-		assert.Equal(t, len(l), n, "line %d", i)
+		if !strings.Contains(l, "function_call_output") { // it names a call: the parser is told of that one
+			assert.Equal(t, len(l), n, "line %d", i)
+		}
 	}
 	r.write(codexTwo, line("event_msg", obj{"type": "user_message", "message": "a new chat"}))
 	r.use(codexTwo)
@@ -311,14 +313,13 @@ func TestFeedCacheWarmReadParsesOnlyTheAppendedBytes(t *testing.T) {
 		for i := range records {
 			b.WriteString(r.userRecord(fmt.Sprintf("u%d", i), "line"))
 		}
-		b.WriteString(r.agentRecord("m", callBlock("agent1", "Agent", obj{"description": "look"})))
 		r.write("conv-a", b.String())
 		_, n := r.read()
 		assert.Equal(t, b.Len(), n, "the first read is whole")
 		_, n = r.read()
 		assert.Zero(t, n, "nothing was written")
 
-		more := r.userRecord("late", []obj{resultBlock("agent1", "report", false)}) + r.agentRecord("m9", textBlock("done"))
+		more := r.userRecord("late", "go on") + r.agentRecord("m9", textBlock("done"))
 		r.write("conv-a", more)
 		_, n = r.read()
 		assert.Equal(t, len(more), n, "%d records", records)
@@ -485,11 +486,7 @@ func TestFeedCacheStoresNothingForAFeedReadWhole(t *testing.T) {
 		require.Equal(t, 1, r.cache.Len())
 
 		// Codex packs an old rollout under the same name.
-		enc, err := zstd.NewWriter(nil)
-		require.NoError(t, err)
-		packed := enc.EncodeAll([]byte(line+line), nil)
-		require.NoError(t, enc.Close())
-		r.file("packed", string(packed))
+		r.file("packed", packed(t, line+line))
 		require.NoError(t, os.Rename(filepath.Join(r.dir, "packed"), r.path(codexOne)))
 		es, _ := r.read()
 		assert.Len(t, es, 2)
@@ -551,4 +548,203 @@ func TestFeedCacheReadFailsAsReadSession(t *testing.T) {
 	_, err = r.cache.Read(context.Background(), r.d, r.id, r.env)
 	require.ErrorIs(t, err, db.ErrTerminalSessionNotFound)
 	assert.Zero(t, r.cache.Len(), "a deleted session is not held")
+}
+
+// The calls of a long history cost a warm read nothing, answered or not; a
+// record that names one costs that one.
+func TestFeedCacheWarmReadDoesNotParseTheCallsBefore(t *testing.T) {
+	var plain, naming []int
+	for _, calls := range []int{100, 1000} { // ids of one length
+		r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+		var b strings.Builder
+		for i := 1000; i < 1000+calls; i++ {
+			agent, send, open := fmt.Sprintf("agent%d", i), fmt.Sprintf("send%d", i), fmt.Sprintf("open%d", i)
+			b.WriteString(r.agentRecord(fmt.Sprintf("m%d", i), callBlock(agent, "Agent", obj{"description": "look"}),
+				callBlock(send, "send_to_session", obj{"session_id": 7, "text": "hi"}), callBlock(open, "Agent", obj{})))
+			b.WriteString(r.userRecord(fmt.Sprintf("r%d", i), []obj{resultBlock(agent, "report", false), resultBlock(send, `{"queued":true}`, false)}))
+		}
+		r.write("conv-a", b.String())
+		r.read()
+
+		more := r.userRecord("late", "go on")
+		r.write("conv-a", more)
+		_, n := r.read()
+		assert.Equal(t, len(more), n)
+		plain = append(plain, n)
+
+		// A second answer to an answered call, and a call told again.
+		more = r.userRecord("again", []obj{resultBlock("agent1001", "the second report", false)}) +
+			r.agentRecord("told", callBlock("send1002", "send_to_session", obj{"session_id": 7, "text": "hi"}))
+		r.write("conv-a", more)
+		es, n := r.read()
+		assert.Equal(t, "the second report", entryByID(es, "agent1001").Subagent.ParentReport)
+		assert.Greater(t, n, len(more), "the hook counts what the parser is told of the call")
+		naming = append(naming, n)
+	}
+	assert.Equal(t, plain[0], plain[1])
+	assert.Equal(t, naming[0], naming[1])
+}
+
+// Subagent calls and peer calls are matched apart, so one id can be both.
+func TestFeedCacheOneIDForTwoCalls(t *testing.T) {
+	started := `{"session_id":12,"place":"worktree","worktree":"w"}`
+	for name, lines := range map[string]func(r *cacheRig) []string{
+		"an agent's result that looks like a started session": func(r *cacheRig) []string {
+			return []string{r.agentRecord("m1", callBlock("toolu_1", "Agent", obj{})),
+				r.userRecord("u1", []obj{resultBlock("toolu_1", started, false)})}
+		},
+		"both calls in one record": func(r *cacheRig) []string {
+			return []string{r.agentRecord("m1", callBlock("toolu_1", "Agent", obj{}),
+				callBlock("toolu_1", "send_to_session", obj{"session_id": 7, "text": "hi"}))}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+			for _, l := range lines(r) {
+				r.write("conv-a", l)
+				r.read()
+			}
+			for _, l := range []string{
+				r.userRecord("u2", "go on"),
+				r.userRecord("u3", `about "toolu_1"`),
+				r.agentRecord("m2", callBlock("toolu_1", "Agent", obj{}), callBlock("toolu_1", "start_session", obj{})),
+				r.userRecord("u4", "last"),
+				r.userRecord("u5", []obj{resultBlock("toolu_1", "\x00", false)}),
+				r.userRecord("u6", []obj{resultBlock("toolu_1", "", false)}),
+			} {
+				r.write("conv-a", l)
+				r.read(l)
+			}
+		})
+	}
+}
+
+// An id the appended bytes do not hold as plain text is found all the same.
+func TestFeedCacheFindsAnEscapedCallID(t *testing.T) {
+	for _, id := range []string{"toolu_1", "tool/1", "tööl<1>", `tool"1\`} {
+		r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+		r.write("conv-a", r.agentRecord("m1", callBlock(id, "Agent", obj{})))
+		r.read()
+		line := r.userRecord("u1", []obj{resultBlock(id, "report", false)})
+		line = strings.Replace(strings.Replace(line, `"toolu`, `"\u0074oolu`, 1), `tool/`, `tool\/`, 1)
+		r.write("conv-a", line)
+		es, _ := r.read(id)
+		assert.Equal(t, "report", entryByID(es, id).Subagent.ParentReport, id)
+	}
+}
+
+func TestFeedCacheCancelledReadOfAFeedNotHeldKeepsTheEntry(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Codex), codexOne)
+	line := jsonOf(obj{"timestamp": r.at(), "type": "event_msg", "payload": obj{"type": "user_message", "message": "hello"}}) + "\n"
+	r.write(codexOne, line)
+	r.read()
+	r.file("packed", packed(t, line))
+	require.NoError(t, os.Rename(filepath.Join(r.dir, "packed"), r.path(codexOne)))
+
+	ctx := &endsAfterLock{Context: context.Background()}
+	_, err := r.cache.Read(ctx, r.d, r.id, r.env)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, r.cache.Len())
+	r.read()
+	assert.Zero(t, r.cache.Len())
+}
+
+// endsAfterLock is a context that ends once the read has begun.
+type endsAfterLock struct {
+	context.Context //nolint:containedctx // a test double
+	asked           int
+}
+
+func (c *endsAfterLock) Err() error {
+	if c.asked++; c.asked > 1 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func packed(t *testing.T, text string) string {
+	t.Helper()
+	enc, err := zstd.NewWriter(nil)
+	require.NoError(t, err)
+	out := enc.EncodeAll([]byte(text), nil)
+	require.NoError(t, enc.Close())
+	return string(out)
+}
+
+// A plain rollout beside a compressed one is not parsed only to be read
+// again by BuildContext, on a first read or on a read on.
+func TestFeedCacheParsesNothingOfAFeedItCannotHold(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Codex), codexOne)
+	line := jsonOf(obj{"timestamp": r.at(), "type": "event_msg", "payload": obj{"type": "user_message", "message": "hello"}}) + "\n"
+	r.write(codexOne, line)
+	r.read()
+	r.write(codexOne, line)
+	r.use(codexTwo)
+	r.write(codexTwo, packed(t, line))
+	for _, msg := range []string{"held before", "not held"} {
+		es, n := r.read(msg)
+		assert.Len(t, es, 4)
+		assert.Zero(t, n, msg)
+		assert.Zero(t, r.cache.Len())
+	}
+}
+
+func TestFeedCacheAnEarlierFileThatCannotBeReadFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+	r.write("conv-a", r.userRecord("u1", "one"))
+	r.use("conv-b")
+	r.write("conv-b", r.userRecord("v1", "two"))
+	r.read()
+	require.NoError(t, os.Chmod(r.path("conv-a"), 0))
+	_, want := ReadSession(context.Background(), r.d, r.id, "", r.env)
+	require.ErrorIs(t, want, os.ErrPermission)
+	_, err := r.cache.Read(context.Background(), r.d, r.id, r.env)
+	require.EqualError(t, err, want.Error())
+	require.NoError(t, os.Chmod(r.path("conv-a"), 0o600))
+	r.read()
+}
+
+func TestFeedCacheAnEarlierFileRewrittenAtTheSameSizeReadsWhole(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+	r.write("conv-a", r.userRecord("u1", "one"))
+	r.use("conv-b")
+	r.write("conv-b", r.userRecord("v1", "two"))
+	r.read()
+	st, err := os.Stat(r.path("conv-a"))
+	require.NoError(t, err)
+	text, err := os.ReadFile(r.path("conv-a"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(r.path("conv-a"), []byte(strings.Replace(string(text), `"one"`, `"six"`, 1)), 0o600))
+	require.NoError(t, os.Chtimes(r.path("conv-a"), st.ModTime(), st.ModTime().Add(1)))
+	es, n := r.read()
+	assert.Equal(t, "six", es[0].Text)
+	assert.Equal(t, r.size("conv-a")+r.size("conv-b"), n)
+}
+
+// The same conversation id on another file, or read by another harness, is
+// not what was read. The identity checks alone would catch a moved copy, so
+// here the path leads to the very same file.
+func TestFeedCacheAConversationThatMovedReadsWhole(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+	r.write("conv-a", r.userRecord("u1", "one"))
+	r.read()
+	held := r.cache.get(r.id)
+	link := filepath.Join(r.dir, "linked.jsonl")
+	require.NoError(t, os.Link(r.path("conv-a"), link))
+	for name, change := range map[string]func(*sessionfeed.Conversation){
+		"path":    func(c *sessionfeed.Conversation) { c.Path = link },
+		"harness": func(c *sessionfeed.Conversation) { c.Harness = harness.ID(agentkind.Codex) },
+	} {
+		convs := append([]sessionfeed.Conversation(nil), held.convs...)
+		_, ok, err := r.cache.readOn(context.Background(), held, convs)
+		require.NoError(t, err)
+		require.True(t, ok)
+		change(&convs[0])
+		_, ok, err = r.cache.readOn(context.Background(), held, convs)
+		require.NoError(t, err)
+		assert.False(t, ok, name)
+	}
 }

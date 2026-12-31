@@ -3,6 +3,7 @@ package sessionfeed
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,4 +52,24 @@ func TestLateFillerReadsAnUnchangedSidecarOnce(t *testing.T) {
 	assert.Equal(t, 2, opens)
 	require.NoError(t, os.Remove(sidecar))
 	assert.Empty(t, result(), "a sidecar that is gone has no result, as on a whole read")
+}
+
+// What the filler keeps of a handback gives the same task result as all of
+// it, wherever the cut falls.
+func TestResultHeadGivesTheSameTaskResult(t *testing.T) {
+	const limit = maxTaskResultRunes
+	for name, text := range map[string]string{
+		"short":            "Found one.\n\nDetails.",
+		"empty":            "",
+		"exact":            strings.Repeat("я", limit),
+		"long":             strings.Repeat("я", 3*limit) + "\n\nDetails.",
+		"space at the cut": strings.Repeat("a", limit-1) + " " + strings.Repeat("b", limit),
+		"spaces after it":  strings.Repeat("a", limit-2) + "    " + strings.Repeat("b", limit),
+		"line end at it":   strings.Repeat("a", limit-1) + "\r\n" + strings.Repeat("b", limit),
+	} {
+		shown := func(s string) string { return clipRunes(firstParagraph(s), limit) }
+		head := resultHead(text)
+		assert.Equal(t, shown(text), shown(head), name)
+		assert.LessOrEqual(t, len([]rune(head)), limit+4, name)
+	}
 }

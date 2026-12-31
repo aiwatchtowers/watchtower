@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // LateFiller returns a function that writes into entries what BuildContext
@@ -81,12 +83,26 @@ func handbacksOf(sessionDir string, entries []Entry, known, used map[string]side
 			if err != nil {
 				continue
 			}
-			for k := range list { // only the paragraph fillTaskResults shows, not the whole report
-				list[k].text = strings.Clone(firstParagraph(list[k].text))
+			for k := range list { // only what fillTaskResults shows, not the whole report
+				list[k].text = strings.Clone(resultHead(list[k].text))
 			}
 			h = sidecarHandbacks{info: info, list: list}
 		}
 		used[path], out[path] = h, h.list
 	}
 	return out
+}
+
+// resultHead is the start of a handback that gives the same task result as
+// all of it. It ends in a character that is no space: fillTaskResults trims
+// the paragraph before it cuts it.
+func resultHead(text string) string {
+	p := firstParagraph(text)
+	n := 0
+	for i, r := range p {
+		if n++; n > maxTaskResultRunes && !unicode.IsSpace(r) {
+			return p[:i+utf8.RuneLen(r)]
+		}
+	}
+	return p
 }
