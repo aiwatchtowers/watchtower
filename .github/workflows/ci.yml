@@ -1,8 +1,13 @@
 name: CI
 
 on:
+  # A push to a plan task's branch, feature/<name>-tNN, starts nothing: tasks
+  # are gated and merged into their umbrella branch locally, and their runs only
+  # filled the macOS queue. A pull request from one still runs. The negative
+  # pattern has to follow the positive ones. A branch that wants CI on push must
+  # not end in -t<digits>. scripts/tests/test-ci-push-branches.sh.
   push:
-    branches: [main, feature/*]
+    branches: [main, feature/*, '!feature/*-t[0-9]+']
   pull_request:
   # Manual escape hatch: lets a maintainer force a real run (bypassing the
   # `gate` job's push-vs-pull_request dedupe below, since its event_name
