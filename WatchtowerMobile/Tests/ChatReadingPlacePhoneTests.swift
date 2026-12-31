@@ -1437,11 +1437,16 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
             try await chat.publish(6...9, isPartial: true, agent: agent, newestText: "The tail is here.")
             try await turnUntil("the tail shows") { isShown("The tail is here.") }
             XCTAssertFalse(isShown("as of "), "joined: the end is fresh")
+            // The kept copy listed it too: the button is read at rest, so a count that comes late is seen.
+            await settle()
             XCTAssertEqual(Set(values()), [WorkchatAgentsText.badgeValue(.listed)], agent ?? "the session's chat")
 
             try await chat.publish(1...9, agent: agent, hasAgent: true, newestText: "The whole chat is here.")
             try await turnUntil("the whole chat shows") { isShown("The whole chat is here.") }
-            XCTAssertEqual(Set(values()), [WorkchatAgentsText.badgeValue(.working(1))], agent ?? "the session's chat")
+            // The button can still carry its earlier value when the text is already shown.
+            try await turnUntil("\(agent ?? "the session's chat"): counted, not \(values())") {
+                Set(values()) == [WorkchatAgentsText.badgeValue(.working(1))]
+            }
         }
     }
 
