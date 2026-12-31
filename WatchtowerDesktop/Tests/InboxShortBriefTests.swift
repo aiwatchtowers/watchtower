@@ -627,6 +627,33 @@ final class InboxShortBriefTests: XCTestCase {
         XCTAssertEqual(state.actionStripViewModel?.lastError, AppState.briefMessageNotOpened)
     }
 
+    /// The message names no account: only the one live ticket under its key
+    /// opens, never a guess between two sites and never a deleted one.
+    func testATrackerMessageOpensOnlyTheOneLiveTicket() async throws {
+        try await manager.dbPool.write { db in
+            let first = try TestDatabase.insertJiraAccount(db, cloudID: "c1", siteURL: "https://acme.example.com")
+            let second = try TestDatabase.insertJiraAccount(db, cloudID: "c2", siteURL: "https://other.example.com")
+            for account in [first, second] { try TestDatabase.insertJiraIssue(db, account: account, key: "DEMO-1") }
+            try TestDatabase.insertJiraIssue(db, account: first, key: "DEMO-2") { $0.deleted = true }
+            try TestDatabase.insertJiraIssue(db, account: second, key: "DEMO-2")
+            try TestDatabase.insertJiraIssue(db, account: first, key: "DEMO-3") { $0.deleted = true }
+            for id in 1...3 {
+                try db.execute(sql: """
+                    INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, status)
+                    VALUES (?, ?, ?, '', 'jira_assigned', 'Look at this', 'pending')
+                    """, arguments: [id, "DEMO-\(id)", "\(id).0"])
+            }
+        }
+        let state = try await unlisted()
+        for (id, page) in [("1", nil), ("2", "https://other.example.com/browse/DEMO-2"), ("3", nil)] as [(String, String?)] {
+            state.actionStripViewModel?.lastError = nil
+            var opened: [String] = []
+            await state.openBriefLine(line("inbox_item", id)) { opened.append($0.absoluteString) }?.value
+            XCTAssertEqual(opened, page.map { [$0] } ?? [], id)
+            XCTAssertEqual(state.actionStripViewModel?.lastError, page == nil ? AppState.briefMessageNotOpened : nil, id)
+        }
+    }
+
     /// A failed read says nothing about the message: it is not called gone.
     func testAMessageThatCannotBeReadIsNotCalledGone() async throws {
         let state = try await unlisted()
