@@ -15,6 +15,8 @@ final class InboxSetupButtonTests: XCTestCase {
         var actions: [String: () -> Void] = [:]
         var text = ""
         var height: CGFloat = 0
+        /// The passages "Ask about this" can quote from.
+        var quotable = 0
     }
 
     private struct RecordingStyle: ChatUIStyle {
@@ -47,6 +49,7 @@ final class InboxSetupButtonTests: XCTestCase {
         opened: @escaping (URL) -> Void = { _ in }
     ) -> Drawn {
         let drawn = Drawn()
+        let tracker = ChatSelectionQuoteTracker()
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300), styleMask: [.titled],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
@@ -54,6 +57,7 @@ final class InboxSetupButtonTests: XCTestCase {
             .environment(\.chatUIStyle, RecordingStyle(drawn: drawn))
             .environment(\.markdownNavScreens, screens)
             .environment(\.markdownCodeLinks, codeLinks)
+            .environment(\.chatAnswerRegions, tracker)
             .environment(\.openURL, OpenURLAction { opened($0); return .handled }))
         hosting.frame = window.contentLayoutRect
         window.contentView = hosting
@@ -65,6 +69,7 @@ final class InboxSetupButtonTests: XCTestCase {
             view.subviews.forEach(read)
         }
         read(hosting)
+        drawn.quotable = tracker.regionCount
         window.close()
         return drawn
     }
@@ -93,6 +98,14 @@ final class InboxSetupButtonTests: XCTestCase {
         // A streaming answer has no native runs to read: two lines more than the button alone.
         let alone = draw(part(Self.button, isFinal: false)).height
         XCTAssertGreaterThan(draw(part(Self.text, isFinal: false)).height, alone + 20)
+    }
+
+    /// As without the button: a finished answer can be quoted, a streaming one hosts no text view.
+    func testOnlyAFinishedAnswerIsQuotable() {
+        XCTAssertEqual(draw(part(Self.text)).quotable, 1)
+        let streaming = draw(part(Self.text, isFinal: false))
+        XCTAssertEqual(streaming.quotable, 0)
+        XCTAssertEqual(streaming.text, "", "no native text")
     }
 
     func testNoButtonWhereAPressCouldNotOpenTheInbox() {
