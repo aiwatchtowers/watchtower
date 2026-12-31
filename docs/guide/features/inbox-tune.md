@@ -1,6 +1,6 @@
 # Tune the Inbox
 
-**Tune** is a chat beside your Inbox that changes what lands there. Tell it which cards you don't want, when they should come, or where they should go; it reads your Inbox and proposes the change. A folder move or a recipe edit never happens until you accept.
+Two things shape your Inbox: **What matters to you**, where you say in your own words what comes on top and what is folded away, and the **Tune** chat, which proposes when automation cards come and where they go. No rule, folder move or recipe edit takes effect until you accept it.
 
 ## Why use it
 <!-- learn
@@ -26,12 +26,37 @@ Tune reads the cards your Inbox holds, the last 14 days of what you pressed on t
 
 Tune also has every tool of the [AI chat](ai-chat-actions.md): it can propose a task, a Jira issue or a Slack message. Those follow your [Assistant tools](ai-chat-actions.md) settings, as in the AI chat: a tool you let run without approval in **Inbox Tune** runs at once, and anything that writes outside your Mac always waits for **Approve**.
 
-Every proposal also waits in [Needs approval](inbox.md#needs-approval), so it is never hidden in the chat. Turns run on your Mac with your provider; the tools need Claude, Codex, OpenCode, Antigravity or GitHub Copilot. A line that starts with `remember:` adds it to your instructions, as in [AI chat](ai-chat.md).
+Every proposal also waits in [Needs approval](inbox.md#needs-approval), so it is never hidden in the chat. Turns run on your Mac with your provider. A line that starts with `remember:` adds it to your instructions, as in [AI chat](ai-chat.md).
 
 Tune chats are not listed in **Chats**. The newest one opens each time, whichever folder it started in; your iPhone opens the same chat. A new chat starts in the folder you are looking at.
 
 ## Using it
 <!-- learn: none -->
+
+### Say what matters to you
+<!-- learn
+id: inbox-tune-setup
+title: Tell the Inbox what matters to you
+text: Open **Inbox**, say what matters at work and press **Set Up Inbox**; check the rules, then **Looks Right**.
+area: communication
+level: basics
+kind: feature
+since: next
+action: nav:inbox
+-->
+
+Until the Inbox is set up, opening it from the sidebar asks **What matters to you at work?** Opened another way, it shows the usual list with a **Set Up** line on top. Or ask in **Chats** or a target's chat: the answer can end with **Set Up Inbox**, which adds your words to the setup and saves nothing (iPhone: "Set up the Inbox on your Mac").
+
+1. Type or dictate, in any language: "Mail from Anna first. Hide reactions in #random." Under the field may stand up to three guesses from your last 14 days (a person, a channel, a project): **Important** or **Not really**.
+2. Press **Set Up Inbox**. Your AI provider gets your words and a list of the people (with mail addresses), channels and projects you deal with. It takes up to 90 seconds; you can leave the tab meanwhile.
+3. **This is how I understood you** lists the rules. **On top** comes first; **Folded** goes under one closed line, without notifications. A line below names what didn't become a rule, and why. **Remove** drops a rule, **Edit My Words** goes back.
+4. **Looks Right** saves, up to 20 rules. Nothing is saved before it.
+
+**Just show what waits for me** skips the setup and makes no rules. Your words are kept while you type, also through a restart.
+
+To change it later, press the Tune icon, then **Edit** (**Set Up** if you skipped) beside **What matters to you**. To drop one rule, use its trash button in **Inbox ⌄** → **Learned Rules** → **Inbox**. The setup is only on the Mac; your iPhone shows its result.
+
+A direct message is folded only by a rule that names its sender, and a row with several people's messages only when one rule fits them all. A channel row whose older messages Watchtower no longer has isn't folded by a rule that names people or kinds, such as reactions.
 
 ### On the Mac
 <!-- learn: none -->
@@ -41,7 +66,7 @@ Tune chats are not listed in **Chats**. The newest one opens each time, whicheve
 3. A proposal shows as a card under the reply that made it:
    - A folder move reads like "Move “Release notes” here, with its 6 past cards". **Accept** moves it; **Decline** closes it.
    - A recipe edit shows the lines that change. **Open Draft** opens the recipe in the automation editor, where you can change it; your save marks the proposal done. **Decline** closes it.
-   - Any other pending proposal (a task, a Slack message, a Confluence edit) shows the same card as in the AI chat, with **Approve** and **Reject**. A tool you let run without approval in **Inbox Tune** runs at once, and its card shows what it did.
+   - Any other pending proposal (a task, a Slack message, a Confluence edit) shows the same card as in the AI chat, with **Approve** and **Reject**; one that ran without approval shows what it did.
 4. **New** starts another Tune chat; the picker in the title row reopens an earlier one.
 
 ### On the iPhone
@@ -62,6 +87,10 @@ In the Inbox, **Tune** (top left) opens the **Tune Inbox** sheet on your newest 
 ## When it's empty or wrong
 <!-- learn: none -->
 
+- **"No answer from the AI in 90 seconds. Your words are kept, and nothing is saved yet."** Press **Try Again**, or **Save My Guesses** to use only the guesses you marked **Important**.
+- **"The rules changed meanwhile. Look again."** They were changed elsewhere, and the list now shows those, not yours. To make yours again: **Edit My Words**, then **Set Up Inbox**.
+- **"Not saved yet: …"** Your words couldn't be written to disk. Keep the app open; it tries again.
+- **"Your unsaved words are damaged and can't be shown."** **Start Over** empties them; saved rules stay.
 - **No Tune on the iPhone.** Tune needs what the phone's chat needs: Relay, an up-to-date Watchtower on your Mac, and **Chat** allowed for this phone (Settings → Mobile on the Mac). See [iPhone: AI chat](iphone-chat.md#availability).
 - **"Tuning tools need Claude, Codex, OpenCode, Antigravity or GitHub Copilot — pick one in Settings → System → AI".** With another provider the chat can talk but can't read the Inbox or propose. **Open Settings**.
 - **"A reply is already running in this chat. Wait for it or stop it."** The Mac or a phone is answering in this chat. Your text stays; send again when it ends.

@@ -78,6 +78,12 @@ Watchtower on the Pi does not update itself.
 4. Run `watchtower service install`. It restarts the running service, so the new binary runs.
 5. Run `watchtower version` to check the version.
 
+### The update that clears the Inbox
+
+One update [clears the old Inbox once](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once). Only the Mac does it, while it holds the work, and then tells the Pi. **Leave the Mac open and online for the first few minutes after you update it.**
+
+If the Mac sleeps before the Pi knows, the Pi goes on with the old Inbox, and a few old cards can come back later. They are ordinary cards: **Done**, or **Dismiss** (**Hide** on a message), closes them for good.
+
 ### Remove it
 
 1. In Settings → Mobile → **Always-on host**, click **Remove Always-on Host…**, then **Remove**; or run `watchtower aoh unlink` on the Mac. Watchtower first takes the work back from the Pi, then tells the relay the Pi is removed and changes the workspace key, so the Pi cannot read anything new. It shows each step; if the Pi is off, it waits until the Pi's lease runs out (at most 10 minutes). You can close the window or the terminal: Watchtower finishes in the background.

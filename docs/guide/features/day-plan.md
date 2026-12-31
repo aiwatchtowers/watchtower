@@ -100,6 +100,7 @@ Before today's brief and plan exist, today's card shows each one's status line.
 - **Off — Turn on.** Click **Turn on**, or **Turn On** on the **Morning brief** card.
 - **Preparing now / Within ~15 min / Today at 08:00.** It is on its way.
 - **Didn't work yet — retries automatically.** The last attempt failed. After three failures it waits until tomorrow.
+- **A plan but no brief.** An update [cleared the Inbox once](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once) and took the briefs with it. Your plans stay, today's on its card and past ones under **History**. Press **Make today's brief**, or wait for tomorrow's.
 - **Plan missing though the hour passed.** The daemon may not have run (Mac off or asleep), or no connected account identifies you. Press **Make today's plan** on today's card, or **Make today's brief and plan** when it has neither.
 
 No plan today? See [No briefing or day plan today](../troubleshooting/no-briefing-or-day-plan.md).

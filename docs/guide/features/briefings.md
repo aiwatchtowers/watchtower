@@ -1,10 +1,10 @@
 # Briefings
 
-A briefing is one morning read written for you: what needs your attention, what your day holds, what happened in your channels and how your people are doing. It opens on the **Morning brief** card in the [Inbox](inbox.md) with at most three things that are yours; the rest and today's plan are one press away. It rolls up the work the other pipelines have already done, so it is quick and cheap to produce.
+A briefing is one morning read written for you: what needs your attention, what your day holds, what happened in your channels and how your people are doing. It opens on the **Morning brief** card in the [Inbox](inbox.md) with at most three things that are yours; the rest and today's plan are one press away.
 
 ## Why use it
 
-You sit down at 09:00 with coffee. Instead of opening Slack, mail and Jira in turn, you open **Morning brief**: a colleague waits for your answer, a ticket is due tomorrow, and you run a meeting at 11:00. Each has one button. **What else happened** holds yesterday's decision in a channel you don't follow and the rest of the day.
+You sit down at 09:00. Instead of opening Slack, mail and Jira in turn, you open **Morning brief**: a colleague waits for your answer, a ticket is due tomorrow, and you run a meeting at 11:00. Each has one button. **What else happened** holds yesterday's decision in a channel you don't follow and the rest of the day.
 
 ## How it works
 
@@ -24,7 +24,7 @@ A briefing has up to five sections, plus today's calendar:
 - **Needs you**: unanswered mentions, DMs and mail to you, updated tracks, overdue or blocked targets. Workbench activity (a blocked target, open asks, unread agent comments on targets still open) can appear here, labelled *Workbench*.
 - **Your day**: your targets and tracks for today.
 - **What happened**: notable events from recent channel digests. Notes your automations left for the briefing are folded in here, labelled with a gear and the automation's name.
-- **Team pulse**: work signals from people cards, such as highlights and disagreements about the work. It never judges a person.
+- **Team pulse**: work signals from people cards, such as highlights and disagreements about the work.
 - **Coaching**: communication and process tips.
 
 Your Jira and Linear issues feed these sections when that tracker is switched on: issues assigned to you, open issues you reported, blocked, stale (in progress for more than 7 days) and overdue ones, and sprint or cycle progress. The **Jira Features** switches decide which of these the briefing reads, for both trackers.
@@ -45,7 +45,7 @@ A message, its ticket and the target made from it share one line.
 
 With no lines it says "Nothing of yours is urgent today", or "Nothing is due today." and how many in your Inbox wait for you. It says neither when it cannot be sure, for example when Watchtower does not know who you are on a connected account.
 
-**What else happened** opens and closes the full brief and plan. It opens by itself when something important is only there. The Mac remembers what you opened or closed until you quit the app.
+**What else happened** opens and closes the full brief and plan. It opens by itself when something important is only there.
 
 The iPhone shows the same lines. There **Open** on a target shows its details in place; you change the target on the Mac. A line whose message or thread isn't on the phone says **Open on the Mac**, and a meeting's line can stay a little past its start, until the Mac sends the next update.
 
@@ -96,15 +96,16 @@ action: nav:automations
 
 ## When it's empty or wrong
 
-Before today's brief exists, today's card says "No briefings yet" and "Generated once a day at or after 08:00" (your hour), then a status line; once briefings have run before it says "Today's brief at or after 08:00".
+Before today's brief and plan exist, the card says "No brief for today yet." and "Generated once a day at or after 08:00" (your hour), then a status line; while an older brief exists, "Today's brief at or after 08:00".
 
 - **Connect Slack, Google, Jira, Linear or an email account so Watchtower knows who you are.** There is no owner yet. Click **Open Connections** and connect one. A freshly connected Jira site or Linear workspace can show this for a moment while your identity is read; Home then says "Waiting for your Jira identity…" (or Linear).
 - **Off — Turn on.** Click **Turn on**.
 - **Connect a source to get this.** Connect any one source.
-- **Preparing now.** The briefing is being written; wait a minute.
+- **Preparing now.** The briefing is being written.
 - **Starts after the first sync / Within ~15 min / After this sync / Today at 08:00 / Tomorrow at 08:00.** It is on its way; the line says when.
 - **Didn't work yet — retries automatically.** The last attempt failed, with the reason in the line. After three failures it waits until tomorrow.
 - **No briefing today though the hour passed.** The sync may not have run (the Mac was off or the daemon isn't running), or there was nothing to summarise. See [Day Plan](day-plan.md) for the same gate.
+- **An update took today's brief away.** [It cleared the Inbox once](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once), old briefs included. The next one comes tomorrow, or press **Make today's brief**.
 - **Make it now.** Press **Make today's brief and plan** on today's card, or **Make today's brief** when the card has only a plan or Day Plan is off. A refusal shows in red on the card.
 - **A meeting you run has no line.** Only your next one gets a line, and only if you invited somebody. A shared calendar's meeting has the calendar as organizer, not you.
 - **A ticket's line has no button.** The ticket has no web page to open.
