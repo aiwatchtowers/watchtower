@@ -73,6 +73,7 @@ func chat(t *testing.T, f *fakeAgy) *Client {
 func TestAgyChatUsesOurTools(t *testing.T) {
 	f := newFakeAgy(t)
 	c := chat(t, f)
+	c.SetMCPArgs([]string{"--chat", "--surface", "target", "--conversation", "12", "--turn", "t1"})
 	a := ask(t, c, capturedTurn(t), "")
 	require.NoError(t, a.err, logredact.Full(a.err))
 	assert.Equal(t, "pong-7731", strings.TrimSpace(a.text))
@@ -85,7 +86,10 @@ func TestAgyChatUsesOurTools(t *testing.T) {
 	require.Len(t, a.usages, 1)
 	assert.Contains(t, normal(f.requests(t, "session/set_config_option")), `"configId":"mode","value":"accept-edits"`)
 	assert.Contains(t, f.requests(t, "session/new")[0], `"name":"watchtower"`)
-	assert.Contains(t, f.requests(t, "session/new")[0], `"mcp","--db-path","x.db"`)
+	// The conversation's number is how the server finds the chat's brainstorm
+	// (TGT-BRIEF-03).
+	assert.Contains(t, f.requests(t, "session/new")[0],
+		`"mcp","--db-path","x.db","--chat","--surface","target","--conversation","12","--turn","t1"`)
 	assert.Contains(t, strings.Join(f.lines(t, "got"), "\n"), `"optionId":"allow"`)
 }
 
