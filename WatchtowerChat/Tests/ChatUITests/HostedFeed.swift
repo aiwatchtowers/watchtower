@@ -214,9 +214,8 @@ class HostedFeedTestCase: XCTestCase {
     /// due on time alone (`FeedWorkDue`). Such a wait is not sat out: once nothing moves, the feeds' time is moved on
     /// (`FeedClock.skip`), a little a turn, so each thing that comes due is laid out before the next. An animated jump
     /// takes real time, and so does `settleFloor`, which starts again at each skip, as the still turns do: what is not on
-    /// the feeds' time (SwiftUI's own updates, the blank check) gets it whole. After `settleLimit` turns it gives up and
-    /// fails the test: the step after it would start on a feed still moving. The limit is in turns, not seconds: a
-    /// stalled machine takes fewer.
+    /// the feeds' time (SwiftUI's own updates, the blank check) gets it whole. After `settleWall` and `settleLimit` turns,
+    /// both, it gives up and fails the test: the step after it would start on a feed still moving.
     func settle(file: StaticString = #filePath, line: UInt = #line) {
         var settling = Settling(look: stillLook())
         while !settleTurn(&settling, file: file, line: line) {}
@@ -231,6 +230,7 @@ class HostedFeedTestCase: XCTestCase {
     }
 
     private struct Settling {
+        let start = ContinuousClock.now
         var turns = 0
         var look: [[String: CGRect]]
         var still = 0
@@ -252,7 +252,8 @@ class HostedFeedTestCase: XCTestCase {
         let isDue = Self.feedHasWorkDue
         let isPastFloor = Date().timeIntervalSince(settling.floorStart) >= Self.settleFloor
         if settling.still >= Self.stillTurns, !isDue, isPastFloor { return true }
-        guard settling.turns >= Self.settleLimit else {
+        let elapsed = ContinuousClock.now - settling.start
+        guard elapsed >= .seconds(Self.settleWall), settling.turns >= Self.settleLimit else {
             #if DEBUG
             if isDue, settling.still >= 3, FeedClock.skip(0.05) {
                 settling.still = 0
@@ -279,8 +280,11 @@ class HostedFeedTestCase: XCTestCase {
     static let stillTurns = 10
     /// Seconds of real time.
     static let settleFloor: TimeInterval = 0.1
-    /// Far past the feed's own longest wait, over a second of held back relayouts: a settle never hangs on a feed that
-    /// keeps scheduling work or moving.
+    /// Past the longest animated jump, which takes real time however fast the turns go.
+    static let settleWall: TimeInterval = 2
+    /// The turns a feed gets whatever the clock says: a stalled process spends `settleWall` in a few. The longest settle
+    /// seen takes 141, so a settle never hangs on a feed that keeps scheduling work or moving, and no healthy one is
+    /// cut short. On a CI runner, which makes under 100 turns in 2 s, this is what ends it.
     static let settleLimit = 1_000
 
     /// What `settle` watches: every marked row and every scroll view's offset and content.
