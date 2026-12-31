@@ -1,8 +1,15 @@
 name: CI
 
 on:
+  # A push to a plan task's branch starts nothing: tasks are gated and merged
+  # into their umbrella branch locally, and their runs only filled the macOS
+  # queue. A task's branch is feature/<name>-tNN, with an optional lower-case
+  # letter (-t4a) and an optional -<suffix> (-t3-engine, -t7b-resolvers). A
+  # pull request from one still runs. The negative patterns have to follow the
+  # positive ones. A branch that wants CI on push must not have -t<digits> as a
+  # word of its name. scripts/tests/test-ci-push-branches.sh.
   push:
-    branches: [main, feature/*]
+    branches: [main, feature/*, '!feature/*-t[0-9]+', '!feature/*-t[0-9]+[a-z]', '!feature/*-t[0-9]+-*', '!feature/*-t[0-9]+[a-z]-*']
   pull_request:
   # Manual escape hatch: lets a maintainer force a real run (bypassing the
   # `gate` job's push-vs-pull_request dedupe below, since its event_name
@@ -37,7 +44,8 @@ jobs:
   # sometimes never fires, so a push run with an open PR waits up to ~2 min
   # for that run and goes ahead without it; any gh/API error also lets the
   # run go ahead (fail-open). See scripts/ci-dedupe-gate.sh.
-  # On a pull request it also says which jobs the change can affect:
+  # On a pull request, and on a push to a branch other than main, it also says
+  # which jobs the change can affect:
   #   go     — Go Test, Go Lint, the Go builds and the code index: anything
   #            but docs and the three Swift trees, plus the Swift files Go
   #            and shell tests read (the Desktop's Sources, which several
@@ -61,9 +69,17 @@ jobs:
   #            simulator lookup it runs) or this file.
   #   deck   — the Stream Deck plugin, the mac_load.get golden its tests
   #            read, the Makefile or this file.
-  # A push (main included) and workflow_dispatch always run everything; the
-  # nightly schedule runs only the race pass and Swift UI Tests (go, swift,
-  # mobile, guide and deck false).
+  # A push to main and workflow_dispatch always run everything; the nightly
+  # schedule runs only the race pass and Swift UI Tests (go, swift, mobile,
+  # guide and deck false).
+  # A pushed branch is compared with its merge base with main, not with the
+  # commit before the push: a first push, a force push and a push after a red
+  # or cancelled run all see everything the branch changes. What a merge of
+  # main brings in is left out, as on a pull request: main ran it.
+  # Fail-open: a job is left out only when its filter answered `false`. A
+  # filter that was skipped or gave no answer has the output '', which counts
+  # as "run", and on a push a failing filter step does not fail the gate
+  # (continue-on-error). scripts/tests/test-ci-gate-push-filter.sh.
   # It also picks where Swift Test runs (scripts/ci-pick-runner.sh): the
   # owner's Mac when its self-hosted runner is online (set up by
   # scripts/ci-runner/setup-mac-runner.sh), else macos-26 — always for a fork
@@ -82,19 +98,48 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.check.outputs.run }}
-      go: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.go == 'true' || steps.scope.outputs.go_input == 'true') }}
-      swift: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.scope.outputs.swift == 'true') }}
-      mobile: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.mobile == 'true') }}
-      guide: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.guide == 'true') }}
-      deck: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.deck == 'true') }}
+      go: ${{ github.event_name != 'schedule' && (steps.filter.outputs.go != 'false' || steps.scope.outputs.go_input != 'false') }}
+      swift: ${{ github.event_name != 'schedule' && steps.scope.outputs.swift != 'false' }}
+      mobile: ${{ github.event_name != 'schedule' && steps.filter.outputs.mobile != 'false' }}
+      guide: ${{ github.event_name != 'schedule' && steps.filter.outputs.guide != 'false' }}
+      deck: ${{ github.event_name != 'schedule' && steps.filter.outputs.deck != 'false' }}
       swifttest: ${{ steps.pick.outputs.swifttest || '"macos-26"' }}
     steps:
+      # Only the gate scripts, one commit deep. Before the filters: on a push
+      # they compare with git, not through the API, and fetch what they need of
+      # main and the branch themselves, deepening until the merge base (commits
+      # and trees only: sparse-checkout fetches with blob:none). That fetch,
+      # seconds for a branch near main, longer for one thousands of commits
+      # behind, is theirs to fail: on a push a failed filter step runs every
+      # job, a failed checkout fails the gate.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/ci-dedupe-gate.sh
+            scripts/ci-pick-runner.sh
+          sparse-checkout-cone-mode: false
+
+      # scripts/ci-dedupe-gate.sh, tested by scripts/tests/test-ci-dedupe-gate.sh.
+      # First: when it says run=false every other job is skipped whatever the
+      # filters say, so they and the pick are skipped too.
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: bash scripts/ci-dedupe-gate.sh
+
       # every: a file counts for a filter only when it matches all of its
-      # patterns, which is what the `!` exclusions need.
+      # patterns, which is what the `!` exclusions need. ref: on a push the
+      # default is the branch's tip, which a re-run of an older commit is not;
+      # the jobs test this run's commit, so that is what is compared. On a pull
+      # request it is empty, the same as not given. One line for every
+      # paths-filter step of this file; its main part is for codeindex-changes.
       - id: filter
-        if: github.event_name == 'pull_request'
+        if: steps.check.outputs.run != 'false' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main'))
+        continue-on-error: ${{ github.event_name == 'push' }}
         uses: dorny/paths-filter@v3
         with:
+          ref: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && github.sha || '' }}
           predicate-quantifier: every
           filters: |
             go:
@@ -106,29 +151,37 @@ jobs:
               - '!WatchtowerMobile/**'
               - '!WatchtowerChat/**'
               - '!WatchtowerChatText/**'
+            # One line: with `every` a second one would have to match too. The
+            # testdata: goldens the phone's tests read.
             mobile:
-              - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,Makefile,scripts/mobile-sim-udid.py,.github/workflows/ci.yml}'
+              - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,internal/chatengine/testdata/**,internal/hub/slices/sources/testdata/**,Makefile,scripts/mobile-sim-udid.py,.github/workflows/ci.yml}'
+            # The guide's tests also resolve its links to the developer docs.
             guide:
-              - 'docs/guide/**'
+              - '{docs/guide/**,docs/features/**,docs/mcp-server.md,scripts/tests/test-ci-path-filters.sh}'
             deck:
-              - '{streamdeck/**,internal/tower/api/testdata/MacLoadState.json,Makefile,.github/workflows/ci.yml}'
+              - '{streamdeck/**,internal/tower/api/testdata/MacLoadState.json,internal/db/schema.sql,WatchtowerKit/Tests/Fixtures/permissions/allow_block_cases.json,Makefile,.github/workflows/ci.yml}'
 
       # The cross-read lists (outputs: go = filter.go or scope.go_input,
       # swift = scope.swift), matched with `some`, the default: a file
       # counts when it matches any line. scripts/tests/test-ci-path-filters.sh
       # checks them against what the tests read across the Go/Swift line.
       - id: scope
-        if: github.event_name == 'pull_request'
+        if: steps.check.outputs.run != 'false' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main'))
+        continue-on-error: ${{ github.event_name == 'push' }}
         uses: dorny/paths-filter@v3
         with:
+          ref: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && github.sha || '' }}
           filters: |
             go_input:
               - 'WatchtowerDesktop/Sources/**'
               - 'WatchtowerDesktop/Tests/Core/Fixtures/**'
               - 'WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift'
-              # make gen-agents' output in a tree the go filter skips: a hand
-              # edit must run the stale check.
-              - 'WatchtowerChatText/Sources/WatchtowerChatText/SignInCommands.generated.swift'
+              # internal/planusage's credential scan reads every */Sources
+              # tree. In the chat text one, make gen-agents' output
+              # (SignInCommands.generated.swift): a hand edit must run the
+              # stale check.
+              - 'WatchtowerChat/Sources/**'
+              - 'WatchtowerChatText/Sources/**'
               - 'WatchtowerKit/Sources/WatchtowerKit/Resources/agent_capabilities.json'
               - 'WatchtowerKit/Sources/WatchtowerSync/Link/LinkPayload.swift'
               - 'WatchtowerKit/Sources/WatchtowerSync/Relay/RelayRecordKind.swift'
@@ -137,10 +190,11 @@ jobs:
               # source of the Kit and the phone (spec 2026-11-27 D18).
               - 'WatchtowerKit/Sources/**'
               - 'WatchtowerMobile/**/*.swift'
-              # scripts/tests (Go Test's make test-scripts): the GRDB pin
-              # in the licence notices, the bridge's signing files, the
+              # scripts/tests (Go Test's make test-scripts): the licence
+              # notices and the GRDB pin in them, the bridge's signing files, the
               # relay proto pin.
               - 'WatchtowerDesktop/Package.swift'
+              - 'THIRD_PARTY_NOTICES.md'
               - 'WatchtowerDesktop/Resources/WatchtowerCloudBridge/**'
               - 'WatchtowerKit/Sources/WatchtowerRelayProto/**'
               - 'WatchtowerMobile/*'
@@ -170,7 +224,7 @@ jobs:
               - 'internal/harness/codex/testdata/**'
               - 'internal/harness/agentsjson/agentsjson.go'
               - 'internal/{agentbrowser,browserwire}/testdata/**'
-              - 'internal/tower/api/testdata/**'
+              - 'internal/tower/{api,gen}/testdata/**'
               - 'internal/tower/api/envelope.go'
               - 'internal/aoh/{lease,peer}/testdata/**'
               - 'streamdeck/testdata/**'
@@ -212,20 +266,13 @@ jobs:
               # packages it links.
               - 'internal/{agentkind,asks,db,dbfile,dbkey,fsutil,gitdir,llmusage,netsec,oauthclient,plantask,pricing,providers/caps,secretstore,slack,textutil}/**'
 
-      # Only the gate scripts: the job stays a few seconds long.
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: |
-            scripts/ci-dedupe-gate.sh
-            scripts/ci-pick-runner.sh
-          sparse-checkout-cone-mode: false
-
       # scripts/ci-pick-runner.sh, tested by scripts/tests/test-ci-pick-runner.sh.
       # Never fails the gate: anything unexpected — the script's own error
       # included (continue-on-error, then the outputs' cloud defaults above) —
-      # keeps Swift Test in the cloud. Skipped when a PR runs no Swift Test.
+      # keeps Swift Test in the cloud. Skipped when the change needs no
+      # Swift Test or the run is a duplicate.
       - id: pick
-        if: github.event_name != 'pull_request' || steps.scope.outputs.swift == 'true'
+        if: steps.check.outputs.run != 'false' && steps.scope.outputs.swift != 'false'
         continue-on-error: true
         env:
           EVENT: ${{ github.event_name }}
@@ -233,13 +280,6 @@ jobs:
           RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
           REPO_VISIBILITY: ${{ github.event.repository.visibility }}
         run: bash scripts/ci-pick-runner.sh
-
-      # scripts/ci-dedupe-gate.sh, tested by scripts/tests/test-ci-dedupe-gate.sh.
-      - id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-        run: bash scripts/ci-dedupe-gate.sh
 
   # The user guide is a Go package (docs/guide): its links, anchors and page
   # sizes are checked by its tests. Runs on its own, so a guide-only PR gets
@@ -270,6 +310,11 @@ jobs:
         # import only guide.Version). scripts/tests/test-ci-path-filters.sh
         # keeps this list in step with the guide's importers.
         run: go test ./docs/guide/ ./internal/kb/ ./internal/chat/ ./internal/learn/ ./internal/connectplay/
+
+      # A guide-only change skips Go Test and Swift Lint, which run this guard
+      # otherwise: a page's new link must still be in the `guide` filter.
+      - name: Path filter guard
+        run: bash scripts/tests/test-ci-path-filters.sh
 
   # The Stream Deck plugin: plain Node, no dependencies to install.
   deck-plugin:
@@ -624,6 +669,7 @@ jobs:
   # Whether this change touches the code index or its grammar modules — the
   # only reason to pay for the full grammar set (codeindex-full below). A
   # workflow_dispatch run always says yes: it is the "prove it" escape hatch.
+  # Fail-open like the gate: on a push a filter that failed runs the full set.
   codeindex-changes:
     name: Code index changes
     needs: gate
@@ -633,14 +679,19 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      codeindex: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.codeindex == 'true' }}
+      codeindex: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.codeindex != 'false' }}
     steps:
       - uses: actions/checkout@v4
 
+      # ref: see the gate's filter step. Empty on main, which this step does
+      # filter: a push there is compared with the commit before it, and a ref
+      # other than main's name would be compared with main, that is with itself.
       - id: filter
         if: github.event_name != 'workflow_dispatch'
+        continue-on-error: ${{ github.event_name == 'push' }}
         uses: dorny/paths-filter@v3
         with:
+          ref: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && github.sha || '' }}
           filters: |
             codeindex:
               - 'internal/codeindex/**'
