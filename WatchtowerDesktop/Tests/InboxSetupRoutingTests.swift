@@ -378,6 +378,80 @@ final class InboxSetupRoutingTests: XCTestCase {
         XCTAssertEqual(app.inboxSetup.tuneRequests, 1)
     }
 
+    // MARK: - A chat's Set Up Inbox button
+
+    private static let link = "watchtower-nav://inbox-setup?words=less%20of%20%23release"
+
+    private func opened(_ daemon: SetupDaemon, draft: HeldDraft = HeldDraft()) async -> (AppState, InboxSetupViewModel) {
+        let app = AppState.isolated()
+        let model = model(daemon, draft: draft)
+        app.inboxSetup.attach(model)
+        await model.load()
+        app.selectedDestination = .targets
+        app.isHelpChatShown = true
+        return (app, model)
+    }
+
+    /// The words join the owner's own and the setup opens. No save, no AI.
+    func testOpeningTheLinkSavesNothing() async throws {
+        let (daemon, draft) = (SetupDaemon(), HeldDraft())
+        let (app, model) = await opened(daemon, draft: draft)
+        model.words = "Mail from finance"
+        app.openNavLink(try XCTUnwrap(URL(string: Self.link)))
+        XCTAssertEqual(model.words, "Mail from finance\nless of #release")
+        XCTAssertTrue(app.inboxSetup.showsSetup(Self.feed("new")))
+        XCTAssertFalse(app.isHelpChatShown)
+        await turns() // what the press started runs before the quit stops it
+        await app.inboxSetup.finishForQuit()
+        XCTAssertFalse(daemon.commands.isEmpty)
+        XCTAssertFalse(daemon.commands.contains(TowerCommand.inboxSetupSave.rawValue))
+        XCTAssertEqual(draft.calls, 0)
+    }
+
+    func testWhenSetUpItOpensTune() async throws {
+        for (link, words) in [(Self.link, "less of #release"), ("watchtower-nav://inbox-setup", "")] {
+            let daemon = SetupDaemon(state: "rules")
+            let (app, model) = await opened(daemon)
+            app.openNavLink(try XCTUnwrap(URL(string: link)))
+            XCTAssertEqual(app.selectedDestination, .inbox, link)
+            XCTAssertFalse(app.inboxSetup.openedByItself, link)
+            XCTAssertEqual(app.inboxSetup.tuneRequests, 1, link)
+            XCTAssertEqual(model.words, words)
+            await turns() // what the press started runs before the quit stops it
+            await app.inboxSetup.finishForQuit()
+            XCTAssertFalse(daemon.commands.contains(TowerCommand.inboxSetupSave.rawValue), link)
+        }
+    }
+
+    func testALinkWithoutWordsKeepsTheField() async {
+        let daemon = SetupDaemon()
+        let (app, model) = await opened(daemon)
+        model.words = "Mail from finance"
+        app.openNavLink(NavLink.url("inbox-setup"))
+        XCTAssertEqual(model.words, "Mail from finance")
+        XCTAssertTrue(app.inboxSetup.showsSetup(Self.feed("new")))
+        await turns() // what the press started runs before the quit stops it
+        await app.inboxSetup.finishForQuit()
+        XCTAssertFalse(daemon.commands.contains(TowerCommand.inboxSetupSave.rawValue))
+    }
+
+    /// As every screen link: no words land in the field behind the tour.
+    func testTheLinkWaitsWhileTheTourIsShown() async throws {
+        let (app, model) = await opened(SetupDaemon())
+        app.openWelcomeTour()
+        app.openNavLink(try XCTUnwrap(URL(string: Self.link)))
+        XCTAssertEqual(app.selectedDestination, .targets)
+        XCTAssertTrue(model.words.isEmpty)
+    }
+
+    func testALinkThatCannotBeReadDoesNothing() async throws {
+        let (app, model) = await opened(SetupDaemon())
+        app.openNavLink(try XCTUnwrap(URL(string: Self.link + "&save=1")))
+        XCTAssertEqual(app.selectedDestination, .targets)
+        XCTAssertTrue(app.isHelpChatShown)
+        XCTAssertTrue(model.words.isEmpty)
+    }
+
     // MARK: - Helpers
 
     private static func feed(_ state: String?) -> Feed {
@@ -424,6 +498,7 @@ final class InboxSetupRoutingTests: XCTestCase {
 /// it is asked to keep.
 private final class SetupDaemon: TowerTransport, @unchecked Sendable {
     private struct State {
+        var commands: [String] = []
         var kept: [String] = []
         var isSilent = false
         var isHolding = false
@@ -437,6 +512,8 @@ private final class SetupDaemon: TowerTransport, @unchecked Sendable {
         setup = state
     }
 
+    /// Every command it was sent, answered or not.
+    var commands: [String] { state.withLock { $0.commands } }
     var keptWords: [String] { state.withLock { $0.kept } }
     var isHoldingAWrite: Bool { state.withLock { $0.isHolding } }
     var onWrite: (@MainActor @Sendable () -> Void)? {
@@ -449,6 +526,7 @@ private final class SetupDaemon: TowerTransport, @unchecked Sendable {
     }
 
     func call(_ request: Request) async throws -> Response {
+        state.withLock { $0.commands.append(request.command) }
         switch TowerCommand(rawValue: request.command) {
         case .towerHello:
             return try ok(request, HelloResponse(
@@ -485,12 +563,14 @@ private final class SetupDaemon: TowerTransport, @unchecked Sendable {
 @MainActor
 private final class HeldDraft: InboxSetupDrafting {
     let gate = HeldGate()
+    private(set) var calls = 0
     private(set) var ended = false
     private(set) var wasCancelled = false
 
     nonisolated init() {}
 
     func draft(words: String, important: [InboxSetupMark]) async throws -> InboxSetupDraft {
+        calls += 1
         await gate.pass()
         ended = true
         wasCancelled = Task.isCancelled

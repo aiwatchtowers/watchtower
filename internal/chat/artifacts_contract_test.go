@@ -42,7 +42,7 @@ func TestArtifactsContract_EmbedsTheSharedExamples(t *testing.T) {
 }
 
 func TestArtifactsContract_StaysSmall(t *testing.T) {
-	assert.Less(t, len(ArtifactsContract(false)), 4500, "the contract is one block of a 40k-char prompt budget")
+	assert.Less(t, len(ArtifactsContract(false)), 4500, "the contract is one block of a 41k-char prompt budget")
 }
 
 // TestArtifactsContract_CommentsAreAnsweredWithANewVersion: the owner's

@@ -340,8 +340,15 @@ extension AppState {
     /// does nothing), and so is every link while the welcome tour is up
     /// (`openModuleFromTour` closes it first). The tab of a removed module is
     /// taken too: `leaveHiddenTab` then opens Home (quiet start C126).
+    /// A chat's Set Up Inbox button comes here too: its words go into the
+    /// setup's field, and no rule is saved.
     func openNavLink(_ url: URL) {
         guard mainCommandsEnabled else { return }
+        if let words = NavLink.inboxSetupWords(from: url) {
+            receiveInboxSetup(words: words)
+            chatPanel = nil
+            return
+        }
         guard let raw = NavLink.destination(from: url, allowed: visibleHelpScreenIDs.union(moduleTabs.hidden.map(\.rawValue)))
         else { return }
         if let route = InboxRoute.fromNavHost(raw, today: Self.inboxToday()) {
