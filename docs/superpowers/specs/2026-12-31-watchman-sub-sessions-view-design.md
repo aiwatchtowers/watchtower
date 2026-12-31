@@ -32,7 +32,8 @@ The owner hands one session to Watchman. Its sub-sessions are covered with it (`
 | D6 | When Watchman cannot read the owner's lines, it retries, then leaves the question to the owner. At night such a question waits until morning. A command or a permission the agent waits on is refused instead, and may be tried again at once | the review ask of this spec. If refused: it decides without the lines, as today, and says so in the journal |
 | D7 | When the session with the Watchman view ends, the next one of the goal takes the view. While it holds it, its own work is behind it, as in any handed session today | the review ask of this spec. If refused: the view goes to the target's panel on the board, a larger change with its own mockup |
 | D8 | When the owner writes while Watchman is deciding, Watchman waits until the owner has been quiet for 60 s and decides again. The question does not go to the owner for this. A command or a permission the agent waits on is decided again at once | the review ask of this spec. If refused: the decision made before the line stands |
-| D9 | A line the owner writes after the review stops Watchman's merge, and its request to the agent to merge, and leaves the merge to the owner, whatever the line says | ask #1743, the owner's comment: merges need a rule, with this one as the example; the exact rule is approved by the review ask of this spec. If refused: the merge goes on as today, and that becomes a v1 limit |
+| D9 | A line the owner writes after the review stops Watchman's merge, and its request to the agent to merge, and leaves the merge to the owner, whatever the line says. An agent's own `gh pr merge` gets no pass from Watchman after such a line either | ask #1743, the owner's comment: merges need a rule, with this one as the example; the exact rule is approved by the review ask of this spec. If refused: the merge goes on as today, and that becomes a v1 limit |
+| D10 | A line written in a sub-session does not stop its parent agent from merging the sub-session's branch: that agent works by itself, and the owner writes to it. A merge into the default branch by Watchman, or with its pass, sees the line | the review ask of this spec. If refused: Watchman passes such a line on to the parent agent, a new kind of message with rules of its own |
 
 ## Approaches
 
@@ -56,6 +57,7 @@ Mockup: [`docs/design/mockups/watchman-sub-sessions/`](../../design/mockups/watc
 | iPhone: umbrella row folded and open, the count is 1 | 3a, 3b | With Watchman block, one row per covered session |
 | iPhone: a sub-session's Workchat | 3c | the Watchman overview of the parent's goal |
 | Both: a question left because the owner's lines could not be read | 3d | the journal's Waiting for you card, a new reason text |
+| Both: a merge the owner stopped with a line (a PR, a task) | 4a, 4b | the merge card, which says the merge is the owner's on this project |
 
 ## Part 1: which session shows the Watchman view
 
@@ -94,7 +96,7 @@ Every other one keeps its terminal, Workchat and mode button, and knows its umbr
 ## Part 2: the lists
 
 - The goal's other sessions fold under their umbrella, sub-sessions or not. Folded by default; the choice is remembered per goal on each device.
-- The fold line reads `N sessions` (`1 session`) and, when any waits for the owner, `· M waiting for you`. **Waiting for the owner** means Watchman left something for the owner (a `parked` or `handed` item without feedback), or an open ask or permission prompt that has no Watchman item queued or being decided. An ask Watchman is about to answer does not count.
+- The fold line reads `N sessions` (`1 session`) and, when any waits for the owner, `· M waiting for you`. **Waiting for the owner** means Watchman left something for the owner (a `parked` or `handed` item without feedback), a merge left to the owner that has not landed (a `queued` `merge` item with `owner_merge_since`, whatever left it to the owner), or an open ask or permission prompt that has no Watchman item queued or being decided. An ask Watchman is about to answer does not count.
 - The session on screen stays visible under a folded line, as the finished group's pinned row does.
 - ⌘1…⌘9 follow the finished group's rule in `docs/inventory/workbench.md` (PROJ-11, numbers): the folded rows are numbered only while the fold is open, and the one row shown under a closed fold gets no number. The switcher and ⌘K list every session.
 - iPhone: a session with an umbrella has no row of its own in With Watchman and is not repeated in the plain sessions list. Any count of sessions with Watchman counts umbrellas.
@@ -104,7 +106,7 @@ Every other one keeps its terminal, Workchat and mode button, and knows its umbr
 |---|---|
 | Folded by default, remembered per goal | panel sections: first show, after a toggle, after a restart, after the umbrella moved, a second goal unaffected |
 | `N sessions`, singular | presentation: 0 (no line), 1, 2 |
-| `M waiting for you` | one row per kind: parked item, handed item, open ask without an item, permission prompt without an item count; an ask queued or being decided, a parked item with feedback do not |
+| `M waiting for you` | one row per kind: parked item, handed item, open ask without an item, permission prompt without an item, a merge left to the owner by the setting and by a line count; a merge item Watchman still works on, one that has landed, an ask queued or being decided, a parked item with feedback do not |
 | The session on screen stays visible | folded with it on screen, then with another on screen |
 | ⌘1…⌘9 | closed fold: neither the folded rows nor the shown one has a number; open fold: all have; ⌘K lists all |
 | iPhone block and count | list model: one umbrella with two others gives count 1 and no repeat in the sections |
@@ -139,7 +141,7 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 - **When the agent stands and waits for the answer** (a command check, kind `guard`, and a permission prompt, kind `permission`), neither a failed read nor a new owner's line pauses, holds or parks the item:
   - A failed read is tried again at once. After the third the call is refused with `could not read what the owner wrote in this session; try again in a minute`.
   - A new owner's line starts the decision again at once, with the line. After the third start the call is refused with `the owner is writing in this session; try again in a minute`.
-  - **These two refusals are not remembered.** Today a refusal of a command check stands for 30 minutes for the same call (`GuardPassFor`); these do not, so the same command run again is checked anew. They never take away a pass the owner or Watchman already gave.
+  - **These two refusals are not remembered.** Today a refusal of a command check stands for 30 minutes for the same call (`GuardPassFor`); these do not, so the same command run again is checked anew. They never take away a pass the owner or Watchman already gave; the one exception is Watchman's pass for a merge ("The merge" below).
   - A prompt refused this way is journalled as sent back to the agent, not as left to the owner. A request the owner answers first stays his, as today.
   - A command check that fails on the read counts in today's rule of five failed checks in a row (one card to the owner). One refused because the owner is writing does not. The limits on checks per session and hour stay.
   - What is parked for another reason (a hard limit, learning) is parked as today.
@@ -150,7 +152,7 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 **The merge.** Watchman merges without asking the model, so Go applies the owner's lines itself.
 
 - The review that comes before a merge is a model decision and reads `owner_lines`. Its prompt adds: when the owner's words say to wait or not to merge, do not approve, leave it to the owner.
-- After it, any owner's line newer than the approval makes the merge the owner's. Go does not judge what the line says. It takes the path of today's merge left to the owner (`stopForOwner`): the item waits with its card, nothing is parked, and a merge the owner makes is found by the next pass. It stays the owner's for this approval, whatever the project's merge setting says. The reason on the card is `you wrote in this session after the review`.
+- After it, any owner's line newer than the approval makes the merge the owner's. Go does not judge what the line says. It takes the path of today's merge left to the owner (`stopForOwner`): the item waits with its card, nothing is parked, and a merge the owner makes is found by the next pass. It stays the owner's for this approval, whatever the project's merge setting says. The card says why ("The card" below).
 - The lines are read at every place where Watchman lands a branch or has it landed:
 
 | How the branch lands | Where the lines are read |
@@ -158,10 +160,19 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 | Watchman merges the PR (a task with no umbrella, or the umbrella into the default branch) | right before the merge call, where the arming is read again |
 | Watchman asks the agent to merge a task branch into the umbrella (`notInUmbrellaLine`) | before the request, and again right before it is typed, also when it was held for the session (`fixStillOurs`) |
 | Watchman starts a session to make that merge, or tries a failed start again | right before the start (`mergeStillOurs`) |
+| The agent runs a merge of a PR into the default branch itself and asks for a pass (`guardMergeCheck`; under `auto_merge: all` Go gives it on green CI, with no model and maybe no review) | before the pass is given, and again when the command takes it (`TakeMergeGuardPass`) |
 | The request is already typed or the session started, and the branch has not landed | on each pass that waits for it: a new line makes the merge the owner's, as when the setting changes today |
 
 - The sessions told not to merge are today's: the item's own and the one started for the merge. The line is `Watchman: The owner wrote after the review: do not merge <branch> into <umbrella> unless the owner tells you to.`
 - Which sessions are looked at: for a task, the session of its review round, the one started to make its merge, and each helper whose approved work waits for this merge (`HelperMergeWaits`; its lines are compared with its own approval). For the umbrella into the default branch, every session of the goal, finished ones included.
+- **The agent's own merge** may have no approval to count from. A line counts there when it is newer than the latest of: the hand-over, the last approved review round, the last merge that landed, the owner's last yes to a merge, all of the session the line is in. The sessions are those of "Which sessions are looked at" for the same branch, and the one that runs the command.
+  - Such a line makes the check the owner's stop, as a project setting that does not cover the merge does today (`guardMergeToOwner`), with `the owner wrote in this session after the last review`. The owner allows it with today's button.
+  - A pass Watchman gave before the line is not taken: it is withdrawn, and the command becomes the same stop. A pass the owner gave holds: it is his own yes to this merge.
+  - A failed read gives no pass. During the check it follows today's failed read of the pull request (three attempts, a minute apart, then refused, not remembered). When the pass is taken, within the hook's own time limit, the command is refused with `could not read what the owner wrote in this session; try again in a minute` and the pass stays.
+- **The card.** `OwnerMergeCard` gets an optional `reason`; its one value is `owner_wrote`. It is stored with the card and stays for this approval. It is set only when the setting alone would leave the merge to Watchman. The Mac (`OrchestratorMergeCardText`) and the iPhone (`WatchmanMergeText`) then write, with today's buttons:
+  - a PR: `PR #12 is approved and green. You wrote after the review, so merging into main is yours.`
+  - a task: `Task Inbox cleanup is approved. You wrote after the review, so merging it into feature/quiet-start is yours:`
+  - The "Not in … yet" and "Checking…" forms do not change. With no reason, an unknown one, or an app older than the field, the card shows today's text. Mockup: 4a, 4b.
 - A request to fix a conflict or failed CI is not stopped: it merges nothing into the umbrella or the default branch, and its push goes through a new review, which reads the lines.
 - A later review round of the same session approves anew, with the line read, and today's rules give it a merge of its own.
 - A failed read is a failed attempt of the merge with today's pause (`mergeRetry`); at the third the merge is parked with the read's reason. Right before typing a request a failed read drops the line, and the next pass starts over. Watchman never merges, and never asks for a merge, on an unread session.
@@ -191,8 +202,13 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 | The owner writes after a task was approved, before the agent is asked to merge it into the umbrella | no request, no session started; the owner's card | task merge: a line before the request, one while the request is held for typing, one before the start and before a retried start; no line (asked as today); a helper's line after the helper's own approval |
 | The owner writes after that request was typed | the merge becomes the owner's; both sessions are told not to merge | task merge: a line while waiting, in the item's session and in the started one; the branch landed first (recorded as merged) |
 | The owner merges after such a stop | found by the next pass, settled as the owner's merge | the gate: a PR and a task landed after the stop; the setting "Watchman merges" does not take it back |
+| The agent runs `gh pr merge` itself after the owner wrote | no pass; the owner's stop | merge check: a line after and before each of the four moments, no review at all, a line in another session of the goal for the umbrella's PR; the owner's yes, then the merge goes through |
+| The owner writes after Watchman gave that pass, before it is used | the pass is withdrawn; the owner's stop | taking the pass: a line after Watchman's pass, a line after the owner's own pass (holds), no line |
+| The lines cannot be read for that merge | no pass is given or taken; the agent is told to try again | merge check: one and three failures; taking the pass: a failure and a timeout, then a read (the pass still works) |
+| A folded session has a merge left to the owner | the fold line counts it | the `M waiting for you` test above, on the Mac and the iPhone |
+| The card is read by an older app, or has an unknown reason | today's text | Mac and iPhone card text: `owner_wrote` for a PR and a task, no reason, an unknown one; Go: the reason is stored, kept on the next pass, absent when the setting leaves the merge to the owner |
 | A session cannot be read before the merge | retried, then parked; no merge call and no request to merge | PR merge and task merge: one failure then a read, three failures, a missing transcript; a failure right before typing |
-| The same command runs again after such a refusal | checked anew, also within 30 minutes; a pass given before still holds | guard: a repeat after each of the two refusals, a repeat after an ordinary refusal (still stands), a repeat with a pass |
+| The same command runs again after such a refusal | checked anew, also within 30 minutes; a pass given before still holds (Watchman's pass for a merge does not after an owner's line, "The merge") | guard: a repeat after each of the two refusals, a repeat after an ordinary refusal (still stands), a repeat with a pass |
 | The owner writes during a command check or a permission prompt | decided again at once; refused after the third start, not counted as a failed check | guard and permission: one and three new lines, the failure count unchanged; the owner answers the prompt first |
 | The umbrella moves while it is live | the open Watchman view follows the goal; the new umbrella's own pane becomes the view | `WorkspaceLayout` and the phone's session screen: by a hand-over and by a bind; single pane and split |
 | A check-in meets an unreadable session, or the owner writes during it | every act on that session is refused, others go on | check-in gate: both refusals for each of the six tools, a second session unaffected |
@@ -207,7 +223,7 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 
 | Contract | Change |
 |---|---|
-| WATCHMAN-01 | additive: one more condition before a merge or a request to merge (it can only stop one; the gate and its other checks do not change), and a test that an owner's line asking for a hard-limit action does not lift the limit |
+| WATCHMAN-01 | additive: one more condition before a merge, a request to merge or a pass for one (it can only stop one; the pass is still given without a model; the gate and its other checks do not change), and a test that an owner's line asking for a hard-limit action does not lift the limit |
 | WATCHMAN-02, PROJ-12 | unchanged; their tests pass as they are |
 | PROJ-11 (sessions panel: fold, pinned row, numbers) | additive: a second fold under the umbrella by the same rules; the finished group does not change |
 | WATCHMAN-04 | additive: `owner_lines` are read only for a covered session. Coverage does not change |
@@ -222,7 +238,8 @@ Docs in the same change: `docs/features/watchman.md`, `workbench.md`, `mobile-co
 - D7: when no session holds the goal itself, the oldest session at work shows the Watchman view and its own conversation is behind it. Take back is the way in.
 - Starting the next task and closing a task already done on the default branch follow the board, not the conversations: a line in a session does not stop them. Taking the goal back, or changing the task on the board, does. A closed task has Undo, as today.
 - Any line after the review stops the merge, a "thanks" too. The owner then merges himself from the card (**Open PR**, **I merged it**), or tells the agent to merge.
-- An agent that merges the branch of its own sub-session does it by itself, without Watchman. A line in the sub-session does not reach that agent; the owner writes to the agent that merges.
+- D10: an agent that merges a sub-session's branch into its own does it by itself, without Watchman. A line in the sub-session does not reach that agent; the owner writes to the agent that merges.
+- Under `auto_merge: all` one line to an agent makes its next own `gh pr merge` ask the owner, even when the line was "merge it".
 - The owner and Watchman can both write to an agent within seconds of each other. Both lines arrive; the agent sees both.
 - The fold is remembered per device, not synced.
 
