@@ -55,10 +55,15 @@ extension HubSession {
         }
         chatRequests.chase = ChatAnswerChase(
             // Over HTTPS: a socket that is open and answers nothing would hold the read for longer than the series. In
-            // a task of its own: a stopped series ends its wait, never the transport's pull, which others may have
-            // joined.
-            pull: { [weak relay] in
-                try await Task { [weak relay] in try await relay?.pull(only: [.data], overHTTPS: true) }.value
+            // a task of its own: stopping the series does not cancel the transport's pull, which others may have
+            // joined, and the series' wait lasts until that pull has ended. Only `dropChase()` cancels it.
+            pull: { [weak relay, weak requests = chatRequests] in
+                // Stopped before it began: no pull that `dropChase()` could no longer reach.
+                try Task.checkCancellation()
+                let pull: Task<Void, any Error> = Task { [weak relay] in try await relay?.pull(only: [.data], overHTTPS: true) }
+                requests?.chasePull = pull
+                defer { requests?.chasePull = nil }
+                try await pull.value
             },
             socketLive: { [weak relay] in relay?.dataSocketLive ?? false },
             isRefusal: Self.endsChatChase,

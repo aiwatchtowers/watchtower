@@ -137,7 +137,7 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
         try await pollBounded({ gate.isHolding }, "the read at 1.8 s goes whatever the socket's state")
     }
 
-    /// The series ends its wait for a pull, not the pull: another caller joined it.
+    /// Leaving the foreground ends the series and leaves the transport's pull running: another caller joined it.
     func testStoppingTheSeriesLeavesThePullToItsOtherCallers() async throws {
         let gate = DataPageGate()
         let relay = try await relay(relayHTTP: gate.wrap)
@@ -210,6 +210,28 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
 
         XCTAssertFalse(chase.isRunning)
         XCTAssertNil(relay.session.chatRequests.chase)
+    }
+
+    /// A stopped session leaves no read of its series behind.
+    func testStoppingTheSessionCancelsTheSeriesPull() async throws {
+        let gate = DataPageGate()
+        let relay = try await relay(relayHTTP: gate.wrap)
+        addTeardownBlock { gate.release() }
+        _ = await relay.session.refresh(.pull)
+        let screen = relay.screen()
+        screen.appeared()
+        defer { screen.disappeared() }
+        try await pollBounded({ relay.sleeper.waitingCount == 1 }, "the series sleeps")
+        gate.holdNextPage()
+        relay.sleeper.tick()
+        try await pollBounded({ gate.isHolding }, "the series pull did not read the data zone")
+        let pull = try XCTUnwrap(relay.session.chatRequests.chasePull)
+
+        relay.session.stop()
+
+        XCTAssertTrue(pull.isCancelled)
+        gate.release()
+        try await pollBounded({ relay.session.chatRequests.chasePull == nil }, "the ended pull is still held")
     }
 
     func testTheSeriesKeepsNoSessionAlive() async throws {
@@ -334,9 +356,11 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
     }
 
     /// The Mac's record of session 10's chat reaches the replica. `live` false: a later one, the session having ended.
-    private func publishChat(_ phone: Phone, live: Bool = true) async throws {
+    /// `partial`: only the chat's tail, which a cold open gets first.
+    private func publishChat(_ phone: Phone, live: Bool = true, partial: Bool = false) async throws {
         var json = DemoSeed.workingChatPayload(now: now)
         json["live"] = live
+        if partial { json["partial"] = true }
         try await TestPhone.hub(over: phone.cloud).save([DemoSeed.record(
             kind: .sessionChat, id: 10, json: json, modifiedAt: now)])
         try await hydrate(phone)
@@ -377,6 +401,23 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
         try await publishChat(phone)
         try await pollBounded({ screen.keptAt == nil }, "the record never showed")
 
+        await assertSeriesEnded(phone)
+    }
+
+    /// The full chat still has to come after a tail, and its socket event can be lost as well.
+    func testATailLeavesTheSeriesToTheFullChat() async throws {
+        let phone = try await phone()
+        let screen = phone.screen()
+        screen.appeared()
+        defer { screen.disappeared() }
+        try await pollBounded({ phone.sleeper.waitingCount == 1 }, "no series")
+
+        try await publishChat(phone, partial: true)
+        try await pollBounded({ screen.chat?.partial == true }, "the tail never showed")
+        XCTAssertTrue(phone.chase.isRunning)
+
+        try await publishChat(phone)
+        try await pollBounded({ screen.chat?.partial == false }, "the full chat never showed")
         await assertSeriesEnded(phone)
     }
 

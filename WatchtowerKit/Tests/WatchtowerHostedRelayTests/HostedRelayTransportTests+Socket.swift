@@ -118,6 +118,41 @@ extension HostedRelayTransportTests {
         XCTAssertEqual(reads(), 3, "the hung read, then those two")
     }
 
+    /// The page came over HTTPS at once; the read left on the silent socket still retires it at its request timeout, so
+    /// the ops after it do not each wait there.
+    func testASilentSocketIsRetiredAfterThePullItNoLongerHolds() async throws {
+        let (transport, store, _, reads) = try await silentSocket()
+        let live = await transport.session.connection
+        let connection = try XCTUnwrap(live)
+        let silent = try XCTUnwrap(connection.liveGeneration)
+        let first = Task { try await transport.pull(only: [.data]) }
+        defer { first.cancel() }
+        await settle("the first pull asked the socket") { reads() == 1 }
+        let second = Task { try await transport.pull(only: [.data], overHTTPS: true) }
+        defer { second.cancel() }
+        await settle("the shared pull stored the page") { (try? self.names(store, .data)) == ["d1"] }
+        guard try names(store, .data) == ["d1"] else { return }
+        try await second.value
+        XCTAssertEqual(connection.liveGeneration, silent, "the pull ended before the socket's deadline")
+
+        try XCTUnwrap(manualClock).advance(by: HostedRelayConnection.requestTimeout)
+
+        await settle("the silent socket is retired and another one live") { (connection.liveGeneration ?? silent) != silent }
+    }
+
+    /// HTTPS is for the pull it was asked for: the next one reads over the open socket again.
+    func testThePullAfterOneOverHTTPSReadsOverTheSocket() async throws {
+        let (transport, _, http, _) = try await liveTransport()
+        try await transport.pull(only: [.data])
+        let before = count("changes", http)
+        try await transport.pull(only: [.data], overHTTPS: true)
+        XCTAssertEqual(count("changes", http), before + 1)
+
+        try await transport.pull(only: [.data])
+
+        XCTAssertEqual(count("changes", http), before + 1)
+    }
+
     private func count(_ op: String, _ http: InterceptingRelayHTTP) -> Int {
         http.ops.filter { $0 == op }.count
     }

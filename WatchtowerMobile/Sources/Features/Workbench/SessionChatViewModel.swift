@@ -289,6 +289,8 @@ final class SessionChatRequester {
     /// The pulls after a request's answer (session open speed spec, P2): set by the session on the hosted relay only,
     /// nil on CloudKit and in previews. The screen's model tells it of its chat, this requester of a request sent.
     var chase: ChatAnswerChase?
+    /// The transport's pull the series waits on, nil once it ended. A stopped series does not cancel it.
+    var chasePull: Task<Void, any Error>?
     /// The series' wait between its attempts, in seconds (tests).
     var chaseSleep: @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     /// Whether a request that left the outbox now may start a series: the session says no while it is not in the
@@ -393,9 +395,10 @@ final class SessionChatRequester {
         chase?.stop()
     }
 
-    /// The session stops for good: the series ends and is let go.
+    /// The session stops for good: the series ends and is let go, and its pull does not outlive the session.
     func dropChase() {
         chase?.stop()
+        chasePull?.cancel()
         chase = nil
     }
 
@@ -995,10 +998,11 @@ final class SessionChatViewModel {
     }
 
     /// Tells the pull series of a record that arrived under this screen. The one the replica held at the first read did
-    /// not, nor does the same record read again (the observation restarted, or a kept copy aged out).
+    /// not, nor does the same record read again (the observation restarted, or a kept copy aged out). Nor does a partial
+    /// tail: the full chat follows it, and its socket event can be lost as well.
     private func noteArrival(_ record: SessionChat?) {
         defer { lastRead = .some(record) }
-        guard let lastRead, let record, record != lastRead else { return }
+        guard let lastRead, let record, !record.partial, record != lastRead else { return }
         requester.chase?.recordArrived(chatRoute)
     }
 
