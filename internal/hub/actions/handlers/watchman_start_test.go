@@ -172,6 +172,15 @@ func (e *watchmanStartEnv) storeUpload() string {
 	return e.h.d.UploadsDir + "/" + wbUploadID + ".jpg"
 }
 
+// Its phone waits for the hand-over, which needs the run: the start is never
+// early, whatever the params say.
+func TestWatchmanStartNeverAsksForAnEarlyStart(t *testing.T) {
+	e := newWatchmanStartEnv(t)
+	_, out := e.start(nil, early(e.startOf("Fix the login", 0)))
+	wantOutcome(t, out, wire.StatusApplied, "")
+	wantEarly(t, e.port.startCalls(), false)
+}
+
 func TestWatchmanStart_HandsOverTheNewSession(t *testing.T) {
 	for _, name := range []string{"without a target", "with a target", "with a stored goal", "with images only"} {
 		t.Run(name, func(t *testing.T) {

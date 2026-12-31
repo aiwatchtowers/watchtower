@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/rivo/uniseg"
 
@@ -63,7 +64,7 @@ var startStopKinds = []string{"session_start", "session_stop"}
 // §5.2, §6.5) over the session port.
 //
 // session_start (entity the target id; params {workbench_id, mode,
-// plan_first, bring_forward, brief?}) needs the owner's start grant, typing
+// plan_first, bring_forward, brief?, upload_ids?, early?}) needs the owner's start grant, typing
 // and the phone's own toggle (#565), then re-checks the board scope (§5.2
 // rule 3). The brief is the phone's own text only from a device allowed to
 // type (PROJ-16), else the work-on prompt (an empty Brief); plan_first is
@@ -76,7 +77,10 @@ var startStopKinds = []string{"session_start", "session_stop"}
 // bring_forward true, once the start is applied, tells Deps.BringForward the
 // workbench and the session (Desktop brings them forward; a headless host
 // has no window and ignores it); false moves nothing on the Mac's screen.
-// applied carries {session_id, stage: starting}.
+// applied carries {session_id, stage: starting}. early true (#4097) asks for
+// that answer as soon as the session's row exists, its launch finished in the
+// background (earlyStart); anything else, an older phone build included,
+// answers with the launch settled.
 //
 // session_stop (entity the session id), under the typing grant (as
 // session_interrupt), is a host Stop request on a live board session; see
@@ -98,8 +102,17 @@ func (h *Handlers) startSession(ctx context.Context, r actions.Request) actions.
 	if !okWB || !okMode || !okPlan || !okForward {
 		return failed(reasonInvalidParams, "session_start needs a workbench_id, mode, plan_first and bring_forward")
 	}
-	out := h.startOne(ctx, r, workbenchID, mode, planFirst)
-	if bringForward && h.d.BringForward != nil && out.Status == wire.StatusApplied {
+	var early *EarlyStart
+	var ahead atomic.Bool
+	if asked, _ := boolParam(r, "early"); asked {
+		var forward *earlyForward
+		if bringForward {
+			forward = &earlyForward{workbench: workbenchID}
+		}
+		early = h.earlyStart(func(id int64) error { return h.earlyStarted(r, id) }, forward, &ahead)
+	}
+	out := h.startOne(ctx, r, workbenchID, mode, planFirst, early)
+	if bringForward && !ahead.Load() && h.d.BringForward != nil && out.Status == wire.StatusApplied {
 		if id, ok := out.Result["session_id"].(int64); ok {
 			h.d.BringForward(workbenchID, id)
 		}
@@ -107,11 +120,42 @@ func (h *Handlers) startSession(ctx context.Context, r actions.Request) actions.
 	return out
 }
 
+// earlyStart is an early start's callbacks. accept is asked at Started; once it
+// answers nil, ahead is set: the answer comes before the launch, so forward
+// (nil = not asked for) waits for Finished. Finished may come long after the
+// hub that took the request stopped, so it goes through Running and never
+// through h.
+func (h *Handlers) earlyStart(accept func(sessionID int64) error, forward *earlyForward, ahead *atomic.Bool) *EarlyStart {
+	running := h.d.Running
+	return &EarlyStart{
+		Started: func(sessionID int64) error {
+			if err := accept(sessionID); err != nil {
+				return err
+			}
+			ahead.Store(true)
+			return nil
+		},
+		Finished: func(sessionID int64, err error) {
+			if !ahead.Load() {
+				// A reopened session: brought forward at the answer.
+				running.earlyFinished(sessionID, nil, err)
+				return
+			}
+			running.earlyFinished(sessionID, forward, err)
+		},
+	}
+}
+
+// earlyStarted is told that r's session exists and its start is about to be
+// answered before the launch; an error makes the port finish it first.
+func (h *Handlers) earlyStarted(_ actions.Request, _ int64) error { return nil }
+
 // startOne is startSession past the common parameters: a target's start, or
 // New Session without one.
-func (h *Handlers) startOne(ctx context.Context, r actions.Request, workbenchID int64, mode string, planFirst bool) actions.Outcome {
+func (h *Handlers) startOne(ctx context.Context, r actions.Request, workbenchID int64, mode string, planFirst bool,
+	early *EarlyStart) actions.Outcome {
 	if r.Action.EntityID == nil {
-		return h.startUntargeted(ctx, r, workbenchID, mode, planFirst)
+		return h.startUntargeted(ctx, r, workbenchID, mode, planFirst, early)
 	}
 	targetID, err := strconv.ParseInt(*r.Action.EntityID, 10, 64)
 	if err != nil {
@@ -156,7 +200,7 @@ func (h *Handlers) startOne(ctx context.Context, r actions.Request, workbenchID 
 	target := targetID
 	o, _ := h.launch(ctx, StartRequest{
 		Workbench: workbenchID, Target: &target, Brief: brief, PlanFirst: planFirst, OpenExisting: mode == "open_existing",
-		Images: images,
+		Images: images, Early: early,
 	})
 	return o
 }
@@ -165,7 +209,8 @@ func (h *Handlers) startOne(ctx context.Context, r actions.Request, workbenchID 
 // phone's brief as the first message. It is the phone's own text, so it needs
 // the typing grant too (the start grant already does); the mode can only be
 // new.
-func (h *Handlers) startUntargeted(ctx context.Context, r actions.Request, workbenchID int64, mode string, planFirst bool) actions.Outcome {
+func (h *Handlers) startUntargeted(ctx context.Context, r actions.Request, workbenchID int64, mode string, planFirst bool,
+	early *EarlyStart) actions.Outcome {
 	if mode != "new" {
 		return failed(reasonInvalidParams, "a start without a target is always mode new")
 	}
@@ -202,7 +247,7 @@ func (h *Handlers) startUntargeted(ctx context.Context, r actions.Request, workb
 	if err != nil {
 		return uploadRefusal(err)
 	}
-	o, id := h.launch(ctx, StartRequest{Workbench: workbenchID, Brief: brief, PlanFirst: planFirst, Images: images})
+	o, id := h.launch(ctx, StartRequest{Workbench: workbenchID, Brief: brief, PlanFirst: planFirst, Images: images, Early: early})
 	// Only the Mac's title poll names a session, and only one its window
 	// runs: a run the hub started stays "New session · HH:MM" until opened
 	// there (#2720). The brief is the owner's first message, so it names the

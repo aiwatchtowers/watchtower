@@ -69,9 +69,50 @@ type Running struct {
 	// takeBacks is here and not in Handlers: a hand-over past its deadline
 	// outlives the hub that accepted it.
 	takeBacks takeBacks
+	// early is the attached hub's, a hub without late echoes included.
+	early earlyHooks
 	// afterWork (tests) runs when work past its deadline ended, before its
 	// late echo.
 	afterWork func()
+}
+
+// earlyHooks are what the attached hub does when an early start's background
+// part ends (#4097). A nil one is not there.
+type earlyHooks struct {
+	nudge        func()
+	bringForward func(workbenchID, sessionID int64)
+}
+
+// earlyForward is a session to bring forward once its launch is confirmed.
+type earlyForward struct{ workbench int64 }
+
+// setEarly attaches h's hooks for the early starts that end from now on.
+func (s *Running) setEarly(h *Handlers) {
+	hooks := earlyHooks{bringForward: h.d.BringForward}
+	if nudge := h.d.NudgeSlices; nudge != nil {
+		hooks.nudge = func() { nudge([]string{"terminal_session"}) }
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.early = hooks
+}
+
+// earlyFinished is the end of an early start's background part: err as in
+// EarlyStart.Finished. The attached hub, not the one that took the request,
+// publishes the session's row and brings it forward when forward is set and
+// the launch was confirmed; with none attached nothing is touched. The hooks
+// run without the lock, so a hub detached meanwhile may still hear them: both
+// only signal and are safe on a stopping hub.
+func (s *Running) earlyFinished(sessionID int64, forward *earlyForward, err error) {
+	s.mu.Lock()
+	hooks := s.early
+	s.mu.Unlock()
+	if hooks.nudge != nil {
+		hooks.nudge()
+	}
+	if forward != nil && err == nil && hooks.bringForward != nil {
+		hooks.bringForward(forward.workbench, sessionID)
+	}
 }
 
 // NewRunning is an empty set with no hub attached.
@@ -379,6 +420,7 @@ func (s *Running) lateEcho(r actions.Request, o actions.Outcome) {
 func (h *Handlers) StartRunning() {
 	// The held phone lines' owed late echoes start here too (#2573).
 	h.startEchoes()
+	h.d.Running.setEarly(h)
 	if h.d.Store == nil || h.d.LateEcho == nil {
 		return
 	}
@@ -459,6 +501,7 @@ func (h *Handlers) StopRunning() {
 	s := h.d.Running
 	s.mu.Lock()
 	s.echo = nil
+	s.early = earlyHooks{}
 	running := s.drainedLocked()
 	s.mu.Unlock()
 	t := time.NewTimer(stopRunningWait)
