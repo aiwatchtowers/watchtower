@@ -3,7 +3,7 @@
 
 Usage: scripts/mobile-test-count.py [<folder of .xcresult bundles>]
 
-CI's phone tests run on several simulator clones (Makefile, MOBILE_TEST_WORKERS).
+The phone tests can run on several simulator clones (Makefile, MOBILE_TEST_WORKERS).
 A clone that dies hands its classes to the others; should xcodebuild ever drop
 them instead and still end green, only the number of tests shows it. A run
 with no readable bundle fails too: nobody knows then what it ran.

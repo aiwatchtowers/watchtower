@@ -1,8 +1,9 @@
 #!/bin/bash
 # CI's Mobile App job compiles the phone app once: its Build step is
 # build-for-testing and its Test step runs that build without compiling. That
-# holds only while both take the same xcodebuild settings. The Test step runs
-# the test classes on simulator clones in parallel; the local mobile-test does not.
+# holds only while both take the same xcodebuild settings. The Test step can
+# run the test classes on simulator clones in parallel (MOBILE_TEST_WORKERS);
+# CI passes 1, since on its 3-core runner only one of three clones ran tests.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -17,7 +18,7 @@ note_fail() { echo "FAIL: $1"; FAILURES=$((FAILURES + 1)); }
 job="$(awk '/^  mobile-app:$/ { on = 1; next } on && /^  [a-zA-Z0-9_-]+:$/ { exit } on && !/^ *#/' .github/workflows/ci.yml)"
 got="$(grep -w make <<<"$job" || true)"
 want='        run: make mobile-build-for-testing SIM="$SIM"
-        run: make mobile-test-without-building SIM="$SIM" MOBILE_TEST_WORKERS=3'
+        run: make mobile-test-without-building SIM="$SIM" MOBILE_TEST_WORKERS=1'
 [ "$got" = "$want" ] || note_fail "the mobile-app job must call make exactly as
 $want
 and it has

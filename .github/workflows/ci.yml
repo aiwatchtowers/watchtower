@@ -1205,12 +1205,14 @@ jobs:
         timeout-minutes: 20
         run: make mobile-build-for-testing SIM="$SIM"
 
-      # The test classes run on this many clones of the simulator at once (the
-      # Makefile's default is one stream).
+      # One stream, the Makefile's default. With 3 clones on this 3-core runner
+      # only the first clone ran tests (PR #1397: 1292 of 3836 tests in 25 min,
+      # none on clones 2 and 3) and the job ran out of time. A higher number
+      # needs a runner where every clone gets tests.
       - name: Test
         id: test
         timeout-minutes: 30
-        run: make mobile-test-without-building SIM="$SIM" MOBILE_TEST_WORKERS=3
+        run: make mobile-test-without-building SIM="$SIM" MOBILE_TEST_WORKERS=1
 
       # A StoreKit purchase sometimes answers after minutes (seen on four runs),
       # and the job's log does not say who waited for what. The result bundle
