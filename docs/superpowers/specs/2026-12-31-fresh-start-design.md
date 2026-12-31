@@ -2,7 +2,7 @@
 
 Completes §1.7 of the [quiet start spec](2026-12-27-quiet-start-design.md) and Task 10 of its [plan](../plans/2026-12-27-quiet-start.md). What is deleted and what is kept does not change (D5, D8). This page says what the code showed to be wrong or missing there. On approval both documents are corrected with it.
 
-The new states are in [the mockup](../../design/mockups/quiet-start-fresh-start/index.html), screens 1–6.
+The new states are in [the mockup](../../design/mockups/quiet-start-fresh-start/index.html), screens 1–7.
 
 ## What happens
 
@@ -28,9 +28,11 @@ Ours, for the owner to check here:
 | C140 | **Changes an approved rule (P13).** A run that started before the second of the clearing loses its Inbox card; one that started in that same second keeps it. The spec said the same second counts as before | The daemon starts automations right after the clearing, often within that second. The old rule would lose a new card without a word. It is now the rule Slack messages already follow (C70) |
 | C141 | Cards that Watchtower itself writes about a run stay, whenever the run started: "the outcome of this action is unknown", "a connection is unavailable" | They tell of something the owner must check, and they are written after the clearing |
 | C142 | **Changes the Slack sync.** A search page gets its storing time inside its write transaction, after the write lock is taken, as a history page already does. The spec said `internal/sync` is not changed | A page stamped before the clearing and written after it would pass for an old one, and a new message would be lost. `/sync` in the REPL takes no lock, so "do not clear during a sync" could not be promised. With the stamp under the lock the order is right for every process |
-| C143 | Day plans are not hidden. Today's stays on its card, past ones stay in History | They have no other screen. The spec was wrong about that |
-| C144 | A card open at that moment says "This card is no longer in the Inbox". Pressing a button on it answers with the same words | Today's text, "It was handled on another device or closed by its automation", would be untrue |
+| C143 | Day plans are not hidden. Today's stays on its card, past ones stay in History | They have no other screen. The spec was wrong about that. The owner was told so in ask #1724 |
+| C144 | The page of a card that left the Inbox says "This card is no longer in the Inbox", always, not only after the clearing. It replaces both lines of today ("This card is gone", "It was handled on another device or closed by its automation."). Pressing a button on such a card answers "it's no longer in the Inbox" | The Mac does not know why a card left. The new words are true in every case |
 | C145 | Until tomorrow's brief Home says "Next brief tomorrow at 8:00 AM", not "Brief at 8:00 AM", on any day whose brief was already made and is not there. The brief's own page says "No brief for today yet." also when there is no plan, in place of "No briefings yet" | Both texts would promise the wrong thing on the day of the clearing |
+| C146 | The clearing remembers that today's brief was made, beside the other things already seen, and the daemon of either host makes no second one for that date. The button still does | The note "made today" is a local file. When the always-on host made the brief and the Mac cleared it, or the host took over after, the other machine would have made it again, with AI |
+| C147 | The clearing may hold the database for 4 seconds at most. Past that it is undone and fails as in the table below | The app and the command line wait 5 seconds for the database, then show an error. 200,000 remembered rows, written in key order, took 0.3 seconds in a trial, and 20,000 deleted items 0.15, so the limit is far away |
 
 ## Older tracks and ideas
 
@@ -59,7 +61,7 @@ The step runs when this process begins to hold the writer lease, before any gate
 1. Nothing is done unless `fresh_start` is `pending`, this Mac is not the always-on host (a link that cannot be read counts as the host), and this process has not tried yet.
 2. `BEGIN IMMEDIATE`. `pending` is read again, then the lease is asked again, with its epoch. Lease lost: nothing is written, it does not count as a try, and the next hold tries.
 3. `T` = now, whole seconds.
-4. What is stored is written to `inbox_fresh_seen`, in key order, through `internal/freshstart`. This goes before every deletion: the always-on host receives rows in the order they were written, and must know what is old before the old cards go.
+4. What is stored is written to `inbox_fresh_seen`, in key order, through `internal/freshstart`. This goes before every deletion: the always-on host receives rows in the order they were written, and must know what is old before the old cards go. Today's brief, if there is one, is remembered by its date (C146).
 5. Links are copied into `track_events`; then items, cards, briefs, routes and folders (children first) are deleted; the folder revision goes up; `fresh_start = 'done'`.
 6. Commit.
 
@@ -74,16 +76,26 @@ The error text stored after a failure names the step and SQLite's reason, never 
 | Two daemons at once | the second one waits for the lock, reads `done` and does nothing |
 | Slack is syncing in this or another process | a page written before the clearing is old, one written after it is new, whatever moment it was fetched |
 | Another process writes for a long time | the clearing waits 5 seconds for the lock, then fails as above |
-| The clearing is long | other writers wait. Writing 200,000 remembered rows alone took 2.8 seconds in a trial; the whole step is measured in this task and again on the copy (Task 20) |
+| The clearing holds the database for more than 4 seconds | undone, the old Inbox stays, the reason is shown, the next start tries again. No button press or sync page fails because of it: they wait 5 seconds. The time is measured in this task, also with an always-on host linked, and again on the copy (Task 20) |
 | The always-on host holds the lease | nothing happens until it is handed back; the Inbox says the clearing will come |
 
 **Known limits.**
 
 - The Mac's clock is set back right after the clearing: messages stored until it catches up may be missed by the Inbox. They stay in search and digests.
-- The Mac falls asleep right after the clearing, before its changes reached the always-on host, and the host takes over: it works with the old cards for that time, and a few that changed there may come back.
+- The Mac falls asleep right after the clearing, before its changes reached the always-on host, and the host takes over: it works with the old cards for that time, and a few that changed there may come back. They are ordinary cards: nothing says why they are back, and Done or Dismiss closes them for good. It takes the lid closed within a minute or so of the first start after the update.
 - A `watchtower inbox` run by hand at the same moment may add one old card (decision 70).
 
 **To be proved by a test first:** a card the host wrote into a folder that the Mac deleted. The code suggests the hand-back then waits about 70 minutes. If so, such a card goes to the main Inbox instead.
+
+## Contracts
+
+- `INBOX-11`, new: the clearing runs once, whole or not at all, and never touches an approval.
+- `FOLDER-01`: a one-time exception, already approved (ask #3265). Its guards do not change.
+- Checked and not changed: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09`, `INBOX-10`, `AOH-01`, `BGAI-01`, `PURGE-02`.
+
+## The guide
+
+Handed to Task 20a, which owns those pages: `inbox.md` (the clearing, a card no longer there), `tracks.md` and `ideas-and-decisions.md` (Older), `briefings.md`, `day-plan.md`, `home.md` and `no-briefing-or-day-plan.md` (tomorrow's brief).
 
 ## Tests
 
@@ -101,5 +113,6 @@ The list of Task 10 stays, with these changes and additions:
 | `TestFeed_DayPlansStayAfterT` | today's plan and past plans are listed |
 | `TestFeed_OlderTracksAndIdeas` | replaces `TestFeed_NothingOldIsDrawnAfterT`: last news one second before `T`, at `T`, no clearing; a custom watch scanned after `T` with no news is old; the counts and the card's time; a new event brings a track back |
 | Mac `testOlderGroupIsLastAndClosed`, phone `testOlderGroupOnTheCard` | the Mac's group opens and an old row opens; the iPhone's section is last |
-| `TestDaemon_NoSecondBriefAfterTheClearing`, Mac `testNextBriefTomorrowLine`, `testNoBriefForTodayYet` | no AI run that day; the two texts |
-| Mac `testOpenCardGoneAfterFreshStart`, `TestAct_GoneCard` | the pane's and the button's words |
+| `TestDaemon_NoSecondBriefAfterTheClearing`, Mac `testNextBriefTomorrowLine`, `testNoBriefForTodayYet` | no AI run that day, also when the brief was made on the other host and there is no local note, on the Mac and on the host after a handover; a day with no brief yet gets one; the button works; the two texts |
+| `TestFreshStart_TooLongIsUndone`, `TestFreshStart_TimeOf200k` | the limit of 4 seconds; the measured time, linked and not |
+| Mac `testOpenCardGoneAfterFreshStart`, `TestAct_GoneCard` | the pane's and the button's words, also for a card closed on another device |
