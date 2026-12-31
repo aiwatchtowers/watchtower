@@ -32,7 +32,7 @@ The owner hands one session to Watchman. Its sub-sessions are covered with it (`
 | D6 | When Watchman cannot read the owner's lines, it retries, then leaves the question to the owner. At night such a question waits until morning. A command or a permission the agent waits on is refused instead, and may be tried again at once | the review ask of this spec. If refused: it decides without the lines, as today, and says so in the journal |
 | D7 | When the session with the Watchman view ends, the next one of the goal takes the view. While it holds it, its own work is behind it, as in any handed session today | the review ask of this spec. If refused: the view goes to the target's panel on the board, a larger change with its own mockup |
 | D8 | When the owner writes while Watchman is deciding, Watchman waits until the owner has been quiet for 60 s and decides again. The question does not go to the owner for this. A command or a permission the agent waits on is decided again at once | the review ask of this spec. If refused: the decision made before the line stands |
-| D9 | A line the owner writes after the review stops Watchman's merge and leaves it to the owner, whatever the line says | the review ask of this spec. If refused: the merge goes on as today, and that becomes a v1 limit |
+| D9 | A line the owner writes after the review stops Watchman's merge and leaves it to the owner, whatever the line says | ask #1743, the owner's comment: merges need a rule, with this one as the example; the exact rule is approved by the review ask of this spec. If refused: the merge goes on as today, and that becomes a v1 limit |
 
 ## Approaches
 
@@ -134,7 +134,7 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 
 **The twin.**
 
-- Before each model decision for a covered session it puts the lines into a field of their own, `owner_lines`. The prompt says: these are the owner's words in this session; where they conflict with the profile, precedents or instructions, they win; the newest wins among them.
+- Before each model decision for a covered session it puts the lines into a field of their own, `owner_lines`. The prompt says: these are the owner's words in this session; where they conflict with the profile, precedents or instructions, they win; the newest wins among them. A merge has no model decision, so it has a rule of its own: any new owner's line stops it ("The merge" below, D9).
 - They never lift a hard limit: those checks run in Go before and after the model and do not read this field (WATCHMAN-01).
 - **When the agent stands and waits for the answer** (a command check, kind `guard`, and a permission prompt, kind `permission`), neither a failed read nor a new owner's line pauses, holds or parks the item:
   - A failed read is tried again at once. After the third the call is refused with `could not read what the owner wrote in this session; try again in a minute`.
