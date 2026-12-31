@@ -212,7 +212,8 @@ class HostedFeedTestCase: XCTestCase {
 
     /// Lays the windows out without showing them, until nothing has moved for three turns, no feed has work due on time
     /// alone (`FeedWorkDue`) and at least `settleFloor` has gone by; a relayout held back by its limit keeps it up to a
-    /// second. At `settleWall` it gives up and fails the test: the step after it would start on a feed still moving.
+    /// second. At `settleWall`, once it had `settleTurns` turns, it gives up and fails the test: the step after it would
+    /// start on a feed still moving.
     /// Forty fixed turns cost over a second on a CI runner, where a turn is slower, and settling is most of these
     /// tests' time.
     func settle(file: StaticString = #filePath, line: UInt = #line) {
@@ -232,6 +233,7 @@ class HostedFeedTestCase: XCTestCase {
         let start = ContinuousClock.now
         var look: [[String: CGRect]]
         var still = 0
+        var turns = 0
     }
 
     /// One turn of `settle`; true once it is done.
@@ -244,12 +246,13 @@ class HostedFeedTestCase: XCTestCase {
         let now = stillLook()
         settling.still = now == settling.look ? settling.still + 1 : 0
         settling.look = now
+        settling.turns += 1
         let elapsed = ContinuousClock.now - settling.start
         let isDue = Self.feedHasWorkDue
         if settling.still >= 3, !isDue, elapsed >= .seconds(Self.settleFloor) { return true }
-        guard elapsed >= .seconds(Self.settleWall) else { return false }
+        guard elapsed >= .seconds(Self.settleWall), settling.turns >= Self.settleTurns else { return false }
         let why = isDue ? "a feed still has work due" : "the feed still moves"
-        XCTFail("settle gave up after \(Self.settleWall) s: \(why)", file: file, line: line)
+        XCTFail("settle gave up after \(Self.settleWall) s and \(settling.turns) turns: \(why)", file: file, line: line)
         return true
     }
 
@@ -266,6 +269,10 @@ class HostedFeedTestCase: XCTestCase {
     static let settleFloor: TimeInterval = 0.1
     /// Past the longest wait of the feed's own: a settle never hangs on a feed that keeps scheduling work or moving.
     static let settleWall: TimeInterval = 2
+    /// The turns a feed gets before `settle` gives up, whatever the clock says: a process that gets no CPU spends
+    /// `settleWall` in one to three turns, and being still takes three. The longest settle seen takes 72; a machine
+    /// that is not starved makes more than this within `settleWall`.
+    static let settleTurns = 100
 
     /// What `settle` watches: every marked row and every scroll view's offset and content.
     private func stillLook() -> [[String: CGRect]] {
