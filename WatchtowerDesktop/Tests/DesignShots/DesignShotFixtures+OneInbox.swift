@@ -3,6 +3,7 @@ import SwiftUI
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
+import WatchtowerInterface
 import WatchtowerTestSupport
 @testable import ChatUI
 
@@ -37,6 +38,8 @@ enum OneInboxShotFixtures {
         var route: (Seeded) -> InboxRoute.Entry? = { _ in nil }
         var withToday = true
         var showsStopped = false
+        /// The Inbox was cleared (the fresh start).
+        var fresh: FreshStart?
         var dayRow: InboxDayPlanRow?
         var ideasRow: InboxIdeasRow?
         var aux: InboxAuxPane?
@@ -49,6 +52,14 @@ enum OneInboxShotFixtures {
         /// The card the route opens is marked read by the opening: the
         /// case whose step lists it read once that write landed.
         var opens: Opens?
+    }
+
+    /// What has news since the clearing (every other track and idea not
+    /// stopped is Older), and whether the Older fold is open.
+    struct FreshStart {
+        var tracks: Set<Int64> = []
+        var ideas: Set<Int64> = []
+        var showsOlder = false
     }
 
     /// A route that marks its card read.
@@ -94,6 +105,17 @@ enum OneInboxShotFixtures {
     static func tracksStopped() async -> AnyView {
         await inbox(Scene(route: { .card(.track($0.stoppedTrack)) }, showsStopped: true))
     }
+    /// Right after the clearing: Stopped and Older, both closed.
+    static func freshTracks() async -> AnyView {
+        await inbox(Scene(route: { _ in .legacy(.tracks) }, fresh: FreshStart()))
+    }
+    /// Later one track has news; Older is open, its rows unmarked.
+    static func freshTracksOpen() async -> AnyView {
+        await inbox(Scene(route: { _ in .legacy(.tracks) }, fresh: FreshStart(tracks: [2], showsOlder: true)))
+    }
+    static func freshIdeas() async -> AnyView {
+        await inbox(Scene(route: { _ in .legacy(.ideas) }, fresh: FreshStart(ideas: [1])))
+    }
     static func ideaCard() async -> AnyView { await inbox(Scene { .card(.idea($0.proposedIdea)) }) }
     static func decisionCard() async -> AnyView { await inbox(Scene { .card(.idea($0.decision)) }) }
     static func chatDecisionCard() async -> AnyView { await inbox(Scene(chatDecision: true)) }
@@ -125,6 +147,43 @@ enum OneInboxShotFixtures {
             return failure(error)
         }
     }
+
+    /// Today's page on the day of the clearing: the brief went with it, the
+    /// plan stayed (`withPlan`) or the day had none.
+    static func freshDay(withPlan: Bool) -> AnyView {
+        do {
+            let manager = try freshDatabase()
+            _ = try InboxShotFeed.seeded("desktop_shot_one_inbox_default", manager.dbPool)
+            try manager.dbPool.write { db in
+                try db.execute(sql: "UPDATE day_plans SET briefing_id = NULL")
+                try db.execute(sql: "DELETE FROM briefings")
+                if !withPlan { try db.execute(sql: "DELETE FROM day_plans") }
+            }
+            let seeded = try manager.dbPool.read { db in try BriefingQueries.fetchDayCards(db, limit: 1).first }
+            let empty = InboxDayCard(date: today, briefing: nil, plan: nil, planDone: 0, planTotal: 0, stamp: now)
+            let plan = DayPlanViewModel(databasePool: manager.dbPool, cliRunner: FakeCLIRunner(), tower: manager.fakeTower)
+            var pane = dayPane(withPlan ? try XCTUnwrap(seeded) : empty, manager: manager, plan: plan, row: nil)
+            pane.emptyState = EmptyStateContext(
+                readiness: { $0 == .briefing ? .scheduled(.at(hour: 8, tomorrow: true)) : .ready }, briefingHour: 8)
+            return AnyView(InboxCardColumn { pane }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .environment(AppState())
+                .detailBackground())
+        } catch {
+            return failure(error)
+        }
+    }
+
+    /// The fresh start's screens (`docs/design/mockups/quiet-start-fresh-start`
+    /// 1–4; 5 is `inbox-card-gone`, 7 `home-day-next-brief`).
+    private static let freshStartShots: [DesignShot] = [
+        DesignShot(name: "inbox-fresh-tracks", prepare: { await freshTracks() }, size: NSSize(width: 1180, height: 720)),
+        DesignShot(name: "inbox-fresh-tracks-older-open", prepare: { await freshTracksOpen() },
+                   size: NSSize(width: 1180, height: 720)),
+        DesignShot(name: "inbox-fresh-ideas", prepare: { await freshIdeas() }, size: NSSize(width: 1180, height: 720)),
+        DesignShot(name: "inbox-fresh-day-plan-only", size: NSSize(width: 640, height: 560)) { freshDay(withPlan: true) },
+        DesignShot(name: "inbox-fresh-day-empty", size: NSSize(width: 640, height: 420)) { freshDay(withPlan: false) }
+    ]
 
     /// The Morning brief card alone with the short brief of Go's shared case
     /// `name` (`short_brief_cases.json`), over the shot database's own day.
@@ -165,12 +224,17 @@ enum OneInboxShotFixtures {
         }
     ]
 
+    static let paneShots: [DesignShot] = shortBriefShots + freshStartShots
+
     // MARK: - The Inbox
 
     private static func inbox(_ scene: Scene) async -> AnyView {
         do {
             let manager = try freshDatabase()
-            let tower = try InboxShotFeed.seeded(caseName(scene), manager.dbPool)
+            var tower = try InboxShotFeed.seeded(caseName(scene), manager.dbPool)
+            if let fresh = scene.fresh {
+                tower = FeedCaseTransport(serving: cleared(tower.fixture.expect, news: fresh), pool: manager.dbPool)
+            }
             let seeded = Seeded()
             let defaults = UserDefaults(suiteName: defaultsSuite) ?? .standard
             defaults.removePersistentDomain(forName: defaultsSuite)
@@ -184,6 +248,8 @@ enum OneInboxShotFixtures {
             await InboxShotFeed.listed(vm, tower) {
                 await vm.open(folder: nil, select: scene.chatDecision ? .card(.idea(seeded.chatDecision)) : scene.route(seeded))
             }
+            // After the route: opening another list closes the fold.
+            vm.showsOlder = scene.fresh?.showsOlder == true
             let plan = DayPlanViewModel(databasePool: manager.dbPool, cliRunner: FakeCLIRunner(), tower: manager.fakeTower)
             let ideas = IdeasViewModel(dbManager: manager, cliRunner: FakeCLIRunner())
             let appState = AppState()
@@ -219,6 +285,31 @@ enum OneInboxShotFixtures {
         } catch {
             return failure(error)
         }
+    }
+
+    /// `feed` as Go sends it after a clearing: every track and idea without
+    /// news is `older` and unmarked, and its card counts the others only.
+    private static func cleared(_ feed: Feed, news: FreshStart) -> Feed {
+        var feed = feed
+        feed.cards = feed.cards.map { card in
+            guard var legacy = card.legacy, legacy.kind == .tracks || legacy.kind == .ideas else { return card }
+            let kept = legacy.kind == .tracks ? news.tracks : news.ideas
+            legacy.items = legacy.items.map { item in
+                guard !item.stopped, !kept.contains(item.id) else { return item }
+                var old = item
+                old.older = true
+                old.unread = false
+                return old
+            }
+            let count = legacy.items.filter { $0.unread && !$0.stopped }.count
+            var card = card
+            card.legacy = legacy
+            card.unread = count > 0
+            card.preview = count == 0 ? "" : legacy.kind == .tracks ? "\(count) unread" : "\(count) to judge"
+            if count == 0 { card.group = .earlier }
+            return card
+        }
+        return feed
     }
 
     /// The Go desktop case holding `scene`'s database: the owner, today's
