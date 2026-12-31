@@ -25,15 +25,18 @@
 #   4. a Stream Deck test's '../…' literal that leaves streamdeck/ must match
 #      the `deck` glob, and a guide page's link that leaves docs/guide (its
 #      tests check the file exists) the `guide` glob. The deck scan reads one
-#      literal that starts with ../ and names the file; any other way out of
-#      streamdeck/ fails here. Guide Check runs this script too: a guide-only
-#      change skips the jobs above.
+#      literal that starts with ../ and names the file; a bare parent chain
+#      or a literal that starts with a top-level source directory fails here.
+#      Guide Check runs this script too: a guide-only change skips the jobs
+#      above.
 # Not seen: a path put together at run time (a variable, a list a test reads
 # from a file). Other directory literals in Swift tests are labels or fake
 # folders; a bare top-level Swift directory on the Go side is a skip list, not
 # a read. On the Swift side also: a literal with a space in it, and the calls of
 # a helper that prepends a folder (only the folder in the helper is checked, not
-# the name each call passes).
+# the name each call passes). In a Stream Deck test also: a literal that starts
+# with ./ or /.., a path joined from single segments, and a top-level file or
+# a top-level directory the rule does not list.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
