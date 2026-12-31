@@ -84,12 +84,32 @@ final class ReadinessQueriesTests: XCTestCase {
 
     func testEachTableFlipsItsFeature() throws {
         XCTAssertEqual(Set(tables.map(\.0)), Set(ReadinessFeature.allCases))
-        XCTAssertEqual(Set(ReadinessQueries.observedTables), Set(tables.map(\.1) + ["pipeline_runs", "jira_boards", "slack_live_status"]))
+        XCTAssertEqual(Set(ReadinessQueries.observedTables),
+                       Set(tables.map(\.1) + ["pipeline_runs", "jira_boards", "slack_live_status", "inbox_fresh_seen"]))
         for (feature, table) in tables {
             let queue = try TestDatabase.create()
             try insertMinimalRow(queue, into: table)
             XCTAssertEqual(try queue.read(ReadinessQueries.contentPresent), [feature], table)
         }
+    }
+
+    /// The clearing of the Inbox: never run, run with no brief of the day,
+    /// and run after the day's brief was made (the rows Go writes).
+    func testClearedInbox() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { try $0.execute(sql: "INSERT OR IGNORE INTO inbox_setup (id) VALUES (1)") }
+        XCTAssertNil(try queue.read(ReadinessQueries.clearedInbox))
+        try queue.write {
+            try $0.execute(sql: "UPDATE inbox_setup SET fresh_start = 'done', fresh_start_at = 1767200000 WHERE id = 1")
+        }
+        XCTAssertEqual(try queue.read(ReadinessQueries.clearedInbox), ClearedInbox())
+        try queue.write {
+            try $0.execute(sql: """
+                INSERT INTO inbox_fresh_seen (source, account_id, kind, ref) VALUES
+                    ('google', 0, 'brief', '2026-12-31'), ('google', 0, 'event', 'e9'), ('google', 1, 'mail', 'm9')
+                """)
+        }
+        XCTAssertEqual(try queue.read(ReadinessQueries.clearedInbox), ClearedInbox(briefDay: "2026-12-31"))
     }
 
     func testMissingTableReadsAbsent() throws {

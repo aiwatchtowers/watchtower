@@ -37,7 +37,8 @@ struct HomeView: View {
                     brief: appState.homeInbox.brief(now: context.date, calendar: calendar),
                     briefFailed: appState.homeInbox.readFailed,
                     readiness: HomeDayZoneView.readinessLine(
-                        appState.readinessCenter.readiness[.briefing], briefingHour: appState.readinessCenter.briefingHour)),
+                        appState.readinessCenter.readiness[.briefing], briefingHour: appState.readinessCenter.briefingHour,
+                        madeToday: appState.readinessCenter.briefMadeToday)),
                 onRetryBrief: { parts in appState.retryHomeBrief(parts) },
                 onReconnect: { appState.openAccountConnection(source: $0) },
                 purges: appState.accountPurgeCenter?.openRows ?? [],

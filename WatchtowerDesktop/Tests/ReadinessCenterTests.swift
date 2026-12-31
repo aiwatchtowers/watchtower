@@ -185,6 +185,32 @@ final class ReadinessCenterTests: XCTestCase {
         XCTAssertEqual(center.readiness(for: .briefing), .scheduled(.nextCycle(minutes: 15)))
     }
 
+    /// The clearing's memory of today's brief reaches Home's line, with no
+    /// `last_briefing.txt` on this Mac.
+    func testClearedInboxWiring() async throws {
+        let environment = FakeReadinessEnvironment()
+        environment.now = today(10)
+        let center = ReadinessCenter(environment: environment)
+        let pool = try makePool()
+        let day = HomeFeedBuilder.dayString(environment.now, calendar: .current)
+        center.start(pool: pool)
+        defer { center.stop() }
+        await waitUntil(center) { !$0.isEmpty }
+        XCTAssertEqual(center.readiness(for: .briefing), .scheduled(.nextCycle(minutes: 15)))
+        XCTAssertFalse(center.briefMadeToday)
+
+        try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO inbox_fresh_seen (source, account_id, kind, ref) VALUES ('google', 0, 'brief', ?)
+                """, arguments: [day])
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO inbox_setup (id, fresh_start, fresh_start_at) VALUES (1, 'done', 1767200000)
+                """)
+        }
+        await waitUntil(center) { $0[.briefing] == .scheduled(.at(hour: 8, tomorrow: true)) }
+        XCTAssertTrue(center.briefMadeToday)
+    }
+
     /// #1886: the consent state reaches the AI features' readiness.
     func testBackgroundAIConsentWiring() async throws {
         let environment = FakeReadinessEnvironment()

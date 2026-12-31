@@ -33,10 +33,10 @@ package enum ReadinessQueries {
         feature == .knowledgeIndex ? " WHERE source != 'guide'" : ""
     }
 
-    /// Tables `contentPresent`, `latestRuns` and `slackLiveVerdicts` read,
-    /// for the ReadinessCenter's ValueObservation region.
+    /// Tables `contentPresent`, `latestRuns`, `slackLiveVerdicts` and
+    /// `clearedInbox` read, for the ReadinessCenter's ValueObservation region.
     package static let observedTables: [String] =
-        ReadinessFeature.allCases.map(contentTable) + ["pipeline_runs", "jira_boards", "slack_live_status"]
+        ReadinessFeature.allCases.map(contentTable) + ["pipeline_runs", "jira_boards", "slack_live_status", "inbox_fresh_seen"]
 
     /// The Live input of `SlackMode.derive`: each provider's newest probe
     /// batch (SLACKMODE-01).
@@ -129,6 +129,19 @@ package enum ReadinessQueries {
                 WHERE b.is_selected = 1 AND a.status != 'removed' AND a.enabled = 1
             )
             """) ?? false
+    }
+
+    /// What the clearing of the Inbox left (Go's `internal/freshstart`): nil
+    /// until it ran, else the newest day whose brief it remembered. A
+    /// database without the tables (one migration makes both) reads as never
+    /// cleared.
+    package static func clearedInbox(_ db: Database) throws -> ClearedInbox? {
+        guard try existingTables(db, among: ["inbox_fresh_seen"]).contains("inbox_fresh_seen"),
+              try Bool.fetchOne(db, sql: "SELECT fresh_start_at > 0 FROM inbox_setup WHERE id = 1") == true
+        else { return nil }
+        return ClearedInbox(briefDay: try String.fetchOne(db, sql: """
+            SELECT MAX(ref) FROM inbox_fresh_seen WHERE source = 'google' AND account_id = 0 AND kind = 'brief'
+            """))
     }
 
     private static func existingTables(_ db: Database, among names: [String]) throws -> Set<String> {

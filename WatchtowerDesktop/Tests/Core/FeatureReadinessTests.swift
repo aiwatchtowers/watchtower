@@ -301,6 +301,47 @@ final class FeatureReadinessTests: XCTestCase {
         XCTAssertEqual(evaluate(.briefing, input), .scheduled(.nextCycle(minutes: 15)))
     }
 
+    /// A brief's date as Go writes it ("YYYY-MM-DD").
+    private func dayString(_ date: Date) -> String {
+        HomeFeedBuilder.dayString(date, calendar: .current)
+    }
+
+    /// C146: the Inbox was cleared yesterday, its briefs with it, and this
+    /// Mac has no note of one (the always-on host made it). Tomorrow's brief
+    /// waits for its hour; a real new install still gets its first at once.
+    func testClearedIsNotANewInstall() {
+        let moments: [(Date, Eta)] = [
+            (today(0, 10), .at(hour: 8, tomorrow: false)),
+            (today(7, 59), .at(hour: 8, tomorrow: false)),
+            (today(8), .nextCycle(minutes: 15))
+        ]
+        let remembered: [String?] = [dayString(yesterday(12)), nil]
+        for (now, eta) in moments {
+            for briefDay in remembered {
+                var input = inputs(now: now)
+                input.cleared = ClearedInbox(briefDay: briefDay)
+                XCTAssertEqual(evaluate(.briefing, input), .scheduled(eta), "\(now) \(briefDay ?? "none")")
+                XCTAssertFalse(FeatureReadiness.briefMadeToday(input))
+                input.cleared = nil
+                XCTAssertEqual(evaluate(.briefing, input), .scheduled(.nextCycle(minutes: 15)), "a new install")
+            }
+        }
+    }
+
+    /// On the day of the clearing the brief it remembered was made: the next
+    /// comes tomorrow, before its hour and after it, with no note here.
+    func testRememberedBriefSaysTomorrow() {
+        for now in [today(6), today(10)] {
+            var input = inputs(now: now)
+            input.cleared = ClearedInbox(briefDay: dayString(now))
+            XCTAssertTrue(FeatureReadiness.briefMadeToday(input))
+            XCTAssertEqual(evaluate(.briefing, input), .scheduled(.at(hour: 8, tomorrow: true)))
+            // None was made before the clearing: today's still comes.
+            input.cleared = ClearedInbox()
+            XCTAssertFalse(FeatureReadiness.briefMadeToday(input))
+        }
+    }
+
     func testBriefingStampMissingButContentPresentIsReady() {
         var input = inputs(now: today(6))
         input.contentPresent = [.briefing]
