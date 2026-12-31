@@ -193,6 +193,12 @@ final class WorkchatStateCardTests: XCTestCase {
         XCTAssertNil(WorkchatStateCard.flipsAt(try startingSession(["starting": false])))
     }
 
+    func testTheHeaderOfAStartInFlightSaysStarting() throws {
+        let starting = try startingSession(["state_caption": "Not running"])
+
+        XCTAssertEqual(WorkchatModel.stateLine(starting, asOf: nil, now: now).caption, "Starting")
+    }
+
     func testNotStartedWithoutTheFlagIsTodaysCard() throws {
         let card = try XCTUnwrap(card(try startingSession(["starting": false]), try snapshot()))
 

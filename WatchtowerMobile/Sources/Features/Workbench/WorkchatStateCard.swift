@@ -56,7 +56,7 @@ struct WorkchatStateCard: Equatable {
 
     /// When the card of a start in flight changes with no new record (the hub may be gone); nil for any other session.
     static func flipsAt(_ session: TerminalSessionState) -> Date? {
-        guard !session.live, session.stateKind == .notStarted, session.starting else { return nil }
+        guard session.isStartInFlight else { return nil }
         return session.createdAt.addingTimeInterval(StartStage.recordWait)
     }
 
@@ -83,7 +83,7 @@ struct WorkchatStateCard: Equatable {
                 actions = [newSession]
             }
         // No New session: the start may still be alive, and a second one without a target makes a second session.
-        case .notStarted where !session.live && session.starting:
+        case .notStarted where session.isStartInFlight:
             title = "Starting"
             summary = nil
             details = session.startingIsFresh(now: now, within: StartStage.recordWait)
