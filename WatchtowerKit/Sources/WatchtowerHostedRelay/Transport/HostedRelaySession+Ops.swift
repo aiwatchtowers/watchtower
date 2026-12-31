@@ -64,8 +64,9 @@ extension HostedRelaySession {
     /// HTTPS is the read's, and so is an app too old or an attestation that failed; any other HTTPS failure leaves the
     /// read to the socket. Never fired: exactly `send`. Only for a read: it may run twice.
     ///
-    /// The read makes one HTTPS request at most: the socket request's own fallback (`send`) and the one `overHTTPS`
-    /// asked for are the same request, whichever comes first, and its answer or failure is the read's once.
+    /// The read has one HTTPS request at a time: the socket request's own fallback (`send`) and the one `overHTTPS`
+    /// asked for are the same request, whichever comes first. Its answer or the relay's refusal is the read's once;
+    /// after a failure that leaves the read to the socket, the fallback of a socket lost later asks again.
     ///
     /// The socket's request outlives a read that HTTPS ended: its deadline still retires a socket that stays silent
     /// (`HostedRelayConnection.requestTimeout`), which would otherwise hold the ops after this one. Its late answer is
@@ -114,12 +115,19 @@ extension HostedRelaySession {
         do {
             return try await overHTTPS(op, https)
         } catch let refusal as HostedRelayError {
-            switch refusal {
-            case .server, .unsupportedVersion, .attestation: throw refusal
-            case .undecodable, .unreachable: return nil
-            }
+            if Self.endsRead(refusal) { throw refusal }
+            return nil
         } catch {
             return nil
+        }
+    }
+
+    /// Whether an HTTPS failure is the read's own: a refusal the relay gave, an app too old, an attestation that
+    /// failed. Any other one says nothing about the read.
+    fileprivate static func endsRead(_ failure: any Error) -> Bool {
+        switch failure as? HostedRelayError {
+        case .server, .unsupportedVersion, .attestation: true
+        case .undecodable, .unreachable, nil: false
         }
     }
 
@@ -257,7 +265,8 @@ extension HostedRelaySession {
 }
 
 /// One op's HTTPS request, shared by the callers that may each ask for it: the first starts it, the rest wait for
-/// the same answer. A waiter that is cancelled cancels the request: `read` cancels its waiters only once nobody
+/// the same answer. A request that failed without ending the read (`endsRead`) is forgotten, so a later caller
+/// starts a new one. A waiter that is cancelled cancels the request: `read` cancels its waiters only once nobody
 /// waits for its answer any more.
 private final class SharedHTTPSRequest: Sendable {
     private let request = OSAllocatedUnfairLock<Task<Relay_V1_Response, any Error>?>(initialState: nil)
@@ -269,10 +278,19 @@ private final class SharedHTTPSRequest: Sendable {
             request = started
             return started
         }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
+        do {
+            return try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        } catch {
+            if !HostedRelaySession.endsRead(error) {
+                request.withLock { request in
+                    if request == task { request = nil }
+                }
+            }
+            throw error
         }
     }
 }

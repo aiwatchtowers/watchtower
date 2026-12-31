@@ -344,6 +344,26 @@ final class HostedRelayRequestDeadlineTests: XCTestCase {
         XCTAssertEqual(harness.http.requests("getDownload").count, 1)
     }
 
+    /// The HTTPS request the read asked for failed with no answer of the relay, and the socket drops later: the
+    /// socket request's fallback asks HTTPS again, and that answer is the read's.
+    func testASocketLostAfterTheHTTPSRequestFailedAsksHTTPSAgain() async throws {
+        let harness = try RelayClientHarness()
+        let socket = ScriptedRelaySocket(requests: ["getDownload": .silent])
+        let (read, overHTTPS, _) = try await waitingRead(
+            harness, socket, over: [.failure(URLError(.timedOut)), .ok(Self.download)]
+        )
+        overHTTPS.fire()
+        await spin { harness.http.requests("getDownload").count == 1 }
+        let failedEarly = await finishes(read)
+        XCTAssertFalse(failedEarly)
+
+        socket.closeFromServer(1006)
+
+        let result = await finish(read)
+        XCTAssertNotNil(result?.value)
+        XCTAssertEqual(harness.http.requests("getDownload").count, 2)
+    }
+
     // MARK: - Helpers
 
     /// Drops `socket` under its unanswered request and gives the request's fallback the time to ask HTTPS again.
