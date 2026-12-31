@@ -390,6 +390,27 @@ final class SessionChatConfirmTests: XCTestCase {
         XCTAssertEqual(try demo.store.confirmSamples(since: .distantPast), [])
     }
 
+    /// The workchat shows "Session not found" instead of the feed: a line is not seen then, nor timed later.
+    func testMissingSessionDropsSentLines() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let model = openScreen(demo)
+        clock.advance(10)
+        // One line still in the outbox when the session goes, one past it.
+        model.noteOutgoing([line("a", "First."), line("b", "Second.")])
+        model.noteOutgoing([line("b", "Second.")])
+        clock.advance(1)
+        model.noteSession(isMissing: true)
+        try await feed(demo, ["First."])
+        try await waitForFeed(model, ["First."])
+        XCTAssertEqual(recorder.inputs, [])
+        model.noteSession(isMissing: false)
+        clock.advance(1)
+        try await feed(demo, ["First.", "Second."])
+        try await waitForFeed(model, ["First.", "Second."])
+        XCTAssertEqual(recorder.inputs, [])
+        model.disappeared()
+    }
+
     // MARK: - The screen
 
     /// The workchat hands its outbox to the model: a line sent on it is timed, one queued before it opened is not.

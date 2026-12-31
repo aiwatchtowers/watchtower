@@ -754,11 +754,11 @@ final class SessionChatViewModel {
     }
 
     /// Whether the screen has a session to show the chat of; nil: the replica was not read yet, and the open waits,
-    /// whatever arrives. A missing one ("Session not found") is never confirmed; with a session, an open whose chat
-    /// came before it is confirmed now.
+    /// whatever arrives. While it is missing ("Session not found") nothing is confirmed, neither the open nor a line that
+    /// waits, also not later; with a session, an open whose chat came before it is confirmed now.
     func noteSession(isMissing: Bool?) { // swiftlint:disable:this discouraged_optional_boolean
         awaitsSession = isMissing == nil
-        if isMissing == true { open.confirmSettled = true }
+        if isMissing == true { dropConfirmTimes() }
         confirmOpen()
     }
 
@@ -1053,7 +1053,8 @@ final class SessionChatViewModel {
         recordConfirm(kind, ms)
     }
 
-    /// The screen closed or the app left: what shows from here on, also after a return, is not timed from a tap made before.
+    /// The screen closed, the app left or the session went missing: what shows from here on, also after a return, is not
+    /// timed from a tap made before.
     private func dropConfirmTimes() {
         open.confirmSettled = true
         for id in tracked.keys { tracked[id]?.tappedAt = nil }

@@ -30,7 +30,7 @@
 1. **An action whose params hold no session id.** Expected: no action-level sample, never a match against the whole `session_chat` kind. Its `read_applied` sample stays. Test in Task 2 (`TestAppliedWithEmptyItemKeepsNoWait`).
 2. **`session_input` while only a subagent's chat (`<session>-<agent>`) is open.** Expected: the input matches the session's own record `<session>` only; the subagent record's write closes nothing. Test in Task 2 (`TestSessionInputItemIsTheSessionRecord`) and Task 1 (`TestRecorder_OtherRecordDoesNotClose` has a `7-a1` case).
 3. **Two lines sent quickly, both found in one feed record.** Expected: two samples, each from its own send time. Test in Task 4.
-4. **A retry of the same start (`actionID`) after a slow first try.** Expected: the sample runs from the first tap. Test in Task 5.
+4. **A retry of the same start (`actionID`) after a slow first try.** Expected: the sample runs from the first tap. Test in Task 5. (The code differs, see the note under Task 5: a start resent from Not delivered gives no sample. The spec is the authority.)
 5. **Wake samples exist but no action has a sample.** Expected: the page stays in its empty state, as the mockup says; no lone wake card. Test in Task 6.
 
 ## File Structure
@@ -278,6 +278,8 @@ Points (spec §5.1), all on the model's injected `clock`:
 Weight: mechanical
 Depends on: Task 6, Task 4 (`HubSession.confirmWriter`); **external:** package A merged into `feature/session-speed` (`StartAttempt.tappedAt: Date?`, the auto-open point `openStarted(_:)` in `StartSessionSheet.swift`; before the first edit take the claim `file:WatchtowerMobile/Sources/Features/Workbench/StartSessionSheet.swift` and message #651; ask it for the final names).
 Promises: P7
+
+Note: the code differs from this task, and the spec (§5.1) is the authority. The open point is `SessionStarter.openedEarly`, which writes through the writer the starter is built with (the sheet takes no `recordConfirm`); a start resent from Not delivered gives no sample; the tests are those in `SessionStartConfirmTests`.
 
 **Files:**
 - Modify: `WatchtowerMobile/Sources/Features/Workbench/StartSessionSheet.swift` (`openStarted(_:)`, an init parameter `recordConfirm: @escaping (ActionKind, Int) -> Void` with no default)

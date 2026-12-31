@@ -1,3 +1,4 @@
+import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -53,6 +54,7 @@ final class SessionStartConfirmTests: XCTestCase {
     /// The start is sent from a sheet, which follows it.
     private func send(_ fixture: Fixture) async throws -> SheetStarts {
         var sheet = SheetStarts()
+        sheet.tapped(on: subject)
         try await fixture.starter.start(targetID: targetID, params: try params())
         sheet.sent(fixture.starter.attempt(subject)?.actionID, on: subject)
         return sheet
@@ -120,24 +122,111 @@ final class SessionStartConfirmTests: XCTestCase {
         fixture.starter.receiveApplied(try answered(fixture, .applied))
         XCTAssertEqual(try toOpen(sheet, fixture.starter), sessionID, "it still opens")
 
-        try fixture.starter.openedEarly(subject, snapshot: try snapshot(), timed: sheet.timesOpen)
+        try fixture.starter.openedEarly(subject, snapshot: try snapshot(), timed: sheet.timesOpen(on: subject))
 
         XCTAssertEqual(fixture.samples.ms, [])
     }
 
-    func testStartSentAfterBackgroundIsTimed() async throws {
+    func testStartTappedAfterTheReturnIsTimed() async throws {
         let fixture = try await makeFixture()
         var sheet = SheetStarts()
         sheet.enteredBackground()
+        sheet.tapped(on: subject)
         try await fixture.starter.start(targetID: targetID, params: try params())
         sheet.sent(fixture.starter.attempt(subject)?.actionID, on: subject)
         fixture.starter.receiveApplied(try answered(fixture, .applied))
-        XCTAssertTrue(sheet.timesOpen)
+        XCTAssertTrue(sheet.timesOpen(on: subject))
 
         time = tappedAt.addingTimeInterval(2)
-        try fixture.starter.openedEarly(subject, snapshot: try snapshot(), timed: sheet.timesOpen)
+        try fixture.starter.openedEarly(subject, snapshot: try snapshot(), timed: sheet.timesOpen(on: subject))
 
         XCTAssertEqual(fixture.samples.ms, [2000])
+    }
+
+    /// The save ends after the app left: the tap is what the background is measured from.
+    func testBackgroundWhileTheStartIsBeingQueuedRecordsNothing() async throws {
+        let fixture = try await makeFixture()
+        var sheet = SheetStarts()
+        sheet.tapped(on: subject)
+        try await fixture.starter.start(targetID: targetID, params: try params())
+        sheet.enteredBackground()
+        sheet.sent(fixture.starter.attempt(subject)?.actionID, on: subject)
+        time = tappedAt.addingTimeInterval(600)
+        fixture.starter.receiveApplied(try answered(fixture, .applied))
+        XCTAssertEqual(try toOpen(sheet, fixture.starter), sessionID, "it still opens")
+
+        try fixture.starter.openedEarly(subject, snapshot: try snapshot(), timed: sheet.timesOpen(on: subject))
+
+        XCTAssertEqual(fixture.samples.ms, [])
+    }
+
+    func testAStartOnAnotherSubjectDoesNotTimeTheOneBeforeTheBackground() {
+        let other = StartSubject.untargeted(workbenchID: DemoSeed.acmeID)
+        var sheet = SheetStarts()
+        sheet.tapped(on: subject)
+        sheet.sent("a", on: subject)
+        sheet.enteredBackground()
+        sheet.tapped(on: other)
+        sheet.sent("b", on: other)
+
+        XCTAssertFalse(sheet.timesOpen(on: subject))
+        XCTAssertTrue(sheet.timesOpen(on: other))
+    }
+
+    // MARK: - The sheet
+
+    func testHostedStartIsTimed() async throws {
+        let samples = try await samplesOfHostedStart(backgrounded: false)
+        XCTAssertEqual(samples, [ActionKind.sessionStart.rawValue])
+    }
+
+    func testHostedStartAcrossABackgroundRecordsNothing() async throws {
+        let samples = try await samplesOfHostedStart(backgrounded: true)
+        XCTAssertEqual(samples, [])
+    }
+
+    @Observable fileprivate final class Scene {
+        var phase = ScenePhase.active
+    }
+
+    private struct InScene<Screen: View>: View {
+        let scene: Scene
+        let screen: Screen
+
+        var body: some View { screen.environment(\.scenePhase, scene.phase) }
+    }
+
+    /// A start tapped on the hosted sheet, answered by the tower, followed until the sheet opens its session: the kinds
+    /// of the confirm samples written.
+    private func samplesOfHostedStart(backgrounded: Bool) async throws -> [String] {
+        let root = try await WorkbenchHostedDemo.root(self)
+        let env = root.env
+        let target = try XCTUnwrap(env.workbenchReplica.snapshot.targets.first { $0.id == targetID })
+        HostedStack.setAccessibilityAutomation(true)
+        addTeardownBlock { @MainActor in HostedStack.setAccessibilityAutomation(false) }
+        var opened: Int64?
+        let scene = Scene()
+        let screen = StartSessionSheet(workbenchID: DemoSeed.acmeID, target: target, fixed: true) { opened = $0 }
+        let host = HostedStack(InScene(scene: scene, screen: screen), env: env, linking: root.linking)
+        defer { host.close() }
+        try await host.settle { WorkbenchHostedDemo.labels().contains("Start session") }
+        XCTAssertTrue(WorkbenchHostedDemo.activate("Start session"))
+        if backgrounded {
+            scene.phase = .background
+            _ = host.pump { false }
+            scene.phase = .active
+            _ = host.pump { false }
+        }
+        let store = env.activeSession.store
+        func start() -> PendingAction? { (try? store.pendingActions())?.last { $0.action.kind == .sessionStart } }
+        // The starter keeps the attempt when the send is over; an answer before that would be written over.
+        try await pollBounded({ env.sessionStarts.attempt(self.subject) != nil }, "the start was never queued")
+        var echo = try XCTUnwrap(start()).action
+        echo.status = .applied
+        echo.result = ["session_id": .integer(sessionID)]
+        env.sessionStarts.receiveApplied(echo)
+        try await host.settle { opened == self.sessionID }
+        return try store.confirmSamples(since: .distantPast).map(\.kind)
     }
 
     func testStartWhoseSessionAlreadyFailedRecordsNothing() async throws {
@@ -153,7 +242,7 @@ final class SessionStartConfirmTests: XCTestCase {
             "it still opens")
 
         time = tappedAt.addingTimeInterval(2)
-        try fixture.starter.openedEarly(subject, snapshot: failed, timed: sheet.timesOpen)
+        try fixture.starter.openedEarly(subject, snapshot: failed, timed: sheet.timesOpen(on: subject))
 
         XCTAssertEqual(fixture.samples.ms, [])
     }

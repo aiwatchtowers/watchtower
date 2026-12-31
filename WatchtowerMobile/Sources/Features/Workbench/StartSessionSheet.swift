@@ -533,7 +533,7 @@ struct StartSessionSheet: View {
     private func openStarted(_ sessionID: Int64) {
         if let subject {
             do {
-                try starter.openedEarly(subject, snapshot: env.workbenchReplica.snapshot, timed: sent.timesOpen)
+                try starter.openedEarly(subject, snapshot: env.workbenchReplica.snapshot, timed: sent.timesOpen(on: subject))
             } catch {
                 sendError = BoardWriteText.sendError(error)
             }
@@ -554,6 +554,8 @@ struct StartSessionSheet: View {
 
     /// Sends a start on `subject`; the sheet follows it to its session.
     private func run(_ subject: StartSubject?, _ work: @escaping @MainActor () async throws -> Bool) {
+        // Now, not after the send: the app may leave while it is being queued.
+        if let subject { sent.tapped(on: subject) }
         Task {
             do {
                 if try await work(), let subject { sent.sent(starter.attempt(subject)?.actionID, on: subject) }
