@@ -155,6 +155,57 @@ func TestTerminalSessionCarriesStarting(t *testing.T) {
 	want("ended", false)
 }
 
+// A start that never ran (#4097) goes out as failed with its reason, while the
+// row's state is still the failure's own write. state_at stays null, as for any
+// session that does not run, so the push alerts skip it.
+func TestTerminalSessionCarriesALaunchFailure(t *testing.T) {
+	const reason = "claude was not found"
+	r := newSessionRig(t)
+	project := insertWorkbench(t, r.d, "acme", "/tmp/acme")
+	fail := func(at time.Duration) int64 {
+		t.Helper()
+		id := insertSession(t, r.d, project, sessionSeed{})
+		if err := r.d.SetTerminalSessionLaunchError(context.Background(), id, reason, r.started.Add(at)); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	failed, reported, finished, rerun, live := fail(time.Second), fail(time.Second), fail(time.Second), fail(time.Second), fail(time.Second)
+	exec(t, r.d, `UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, r.stamp(2*time.Second), reported)
+	exec(t, r.d, `UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, r.stamp(2*time.Second), finished)
+	exec(t, r.d, `UPDATE terminal_sessions SET agent_state = NULL, agent_state_at = NULL, agent_failed_at = NULL, agent_error = '' WHERE id = ?`, rerun)
+	never := insertSession(t, r.d, project, sessionSeed{})
+
+	src := r.source([]int64{live}, time.Time{}, nil)
+	all := payloads(t, src)
+	for _, c := range []struct {
+		name  string
+		id    int64
+		kind  string
+		error string
+		live  bool
+	}{
+		{"failed to launch", failed, "failed", reason, false},
+		{"a later state", reported, "not_started", "", false},
+		{"finished since", finished, "finished", "", false},
+		{"launched again since", rerun, "not_started", "", false},
+		{"live, its last turn failed", live, "failed", reason, true},
+		{"never ran", never, "not_started", "", false},
+	} {
+		p := all[c.id]
+		if p["state_kind"] != c.kind || p["agent_error"] != c.error || p["live"] != c.live || p["starting"] != false {
+			t.Errorf("%s: state_kind %v, agent_error %q, live %v, starting %v; want %s, %q, %v, false",
+				c.name, p["state_kind"], p["agent_error"], p["live"], p["starting"], c.kind, c.error, c.live)
+		}
+		if at := p["state_at"]; c.id == failed && at != nil {
+			t.Errorf("%s: state_at %v, want null", c.name, at)
+		}
+	}
+	if c := countsOf(t, r.d, src)[project]; c.Failed != 2 || c.NotRunning != 3 {
+		t.Errorf("counts = %+v, want 2 failed and 3 not running", c)
+	}
+}
+
 // Board #1008: report_merged is present with the summary (0 when none) and
 // report_merged_stale only when true, as the Desktop slice writes them; no
 // summary, no keys.

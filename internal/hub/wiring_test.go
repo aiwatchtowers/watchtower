@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,6 +32,7 @@ import (
 	"watchtower/internal/policy"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/sessionreport"
+	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -670,6 +672,86 @@ VALUES (?, ?, 'Bash', ?, 'pending', ?)`, session, project, summary, time.Now().U
 			t.Fatal("a port that cannot list runs gave the sources a liveness")
 		}
 	})
+}
+
+// TestTheWiringPublishesAStartingSession: the built terminal_session source
+// reads the port's own starts in flight, and after a failed one the reason.
+func TestTheWiringPublishesAStartingSession(t *testing.T) {
+	d, _ := fileDB(t)
+	project, err := d.CreateWorkbench("starts", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, w := wiringRig(t, Options{DB: d})
+	var source hubslices.Source
+	for _, s := range w.set.Sources {
+		if s.Kind() == "terminal_session" {
+			source = s
+		}
+	}
+	published := func() (p struct {
+		StateKind  string `json:"state_kind"`
+		AgentError string `json:"agent_error"`
+		Starting   bool   `json:"starting"`
+	}) {
+		t.Helper()
+		items, err := source.Items(context.Background())
+		if err != nil || len(items) != 1 {
+			t.Fatalf("%d sessions, %v; want one", len(items), err)
+		}
+		if err := json.Unmarshal(items[0].Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	path, err := mainFile(context.Background(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := sessionstart.NewPort(sessionstart.Deps{DB: d, DBPath: path, Socket: droppingHost(t), CLIPath: "/usr/bin/false"}, nil)
+	defer func() { _ = port.Close() }()
+	finished := make(chan error, 1)
+	_, err = port.Start(context.Background(), handlers.StartRequest{Workbench: project, Brief: "go", Place: "folder", Early: &handlers.EarlyStart{
+		Started: func(int64) error { // the row is written, its launch not begun
+			if p := published(); !p.Starting || p.StateKind != "not_started" {
+				t.Errorf("while it starts: %+v", p)
+			}
+			return nil
+		},
+		Finished: func(_ int64, err error) { finished <- err },
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-finished; err == nil {
+		t.Fatal("the start reached a host that hangs up")
+	}
+	if p := published(); p.Starting || p.StateKind != "failed" || p.AgentError != "the session host is not running" {
+		t.Errorf("after its launch failed: %+v", p)
+	}
+}
+
+// droppingHost is a session host that hangs up on every connection, so no
+// host is started in its place.
+func droppingHost(t *testing.T) string {
+	t.Helper()
+	path := shortDir(t) + ".sock"
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	return path
 }
 
 // A changed session state (the lane's changedSessions) and an applied phone

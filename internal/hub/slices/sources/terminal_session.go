@@ -577,8 +577,19 @@ func watchHelp(issue string) string {
 // notWatched: a working session the Mac cannot watch (§3.5, U6).
 func (st sessionState) notWatched() bool { return st.kind == kindWorking && st.watchIssue != "" }
 
+// failureIsLast: the row's state is still the write of its failure (a launch
+// error, or a run's StopFailure); a later hook moves agent_state_at on, and a
+// new run clears the failure.
+func failureIsLast(r sessionstate.Row) bool {
+	return r.AgentState != nil && *r.AgentState == "waiting" &&
+		r.AgentFailedAt != nil && r.AgentStateAt != nil && *r.AgentFailedAt == *r.AgentStateAt
+}
+
 // resolveState maps sessionstate.Resolve's state onto the presentation
-// state, the way SessionAgentStatus.effective builds it.
+// state, the way SessionAgentStatus.effective builds it, with one state the
+// Mac does not have (#4097): a session that is not running because it failed
+// reads failed with its reason, where the Mac says "Not running". Its hook
+// states stay run-scoped in Resolve (PROJ-11); an open ask still wins.
 func resolveState(r sessionstate.Row, now time.Time, agentError string, oldest *int64) sessionState {
 	st := sessionState{
 		live: r.RunStartedAt != "", openAsks: r.OpenAsks,
@@ -590,6 +601,9 @@ func resolveState(r sessionstate.Row, now time.Time, agentError string, oldest *
 	switch sessionstate.Resolve(r, now) {
 	case sessionstate.StateNotStarted:
 		st.kind = kindNotStarted
+		if agentError != "" && failureIsLast(r) {
+			st.kind, st.err = kindFailed, agentError
+		}
 	case sessionstate.StateRunning, sessionstate.StateMarkedIdle:
 		st.kind = kindRunning
 	case sessionstate.StateWorking:
