@@ -883,16 +883,11 @@ func (a *applier) upsert(ctx context.Context, spec TableSpec, r Row, key string,
 		if slices.Contains(cols, c) {
 			continue
 		}
-		switch {
-		case f == "NULL":
-			set(c, nil)
-		case f == "''":
-			set(c, "")
-		case f == "@recipe_path":
-			set(c, recipePath)
-		default:
-			return 0, fmt.Errorf("unknown Fill %q for %s", f, c)
+		v, err := fillValue(f, recipePath)
+		if err != nil {
+			return 0, fmt.Errorf("%w for %s", err, c)
 		}
+		set(c, v)
 	}
 	quoted := make([]string, len(cols))
 	for i, c := range cols {
@@ -903,6 +898,19 @@ func (a *applier) upsert(ctx context.Context, spec TableSpec, r Row, key string,
 		return 0, fmt.Errorf("inserting: %w", err)
 	}
 	return rowApplied, nil
+}
+
+// fillValue is the value a Fill rule f gives a column of an inserted row.
+func fillValue(f, recipePath string) (any, error) {
+	switch f {
+	case "NULL":
+		return nil, nil
+	case "''":
+		return "", nil
+	case "@recipe_path":
+		return recipePath, nil
+	}
+	return nil, fmt.Errorf("unknown Fill %q", f)
 }
 
 // outputFolderGone reports whether id, the shipped value of column c, is the
