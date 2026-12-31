@@ -25,6 +25,18 @@ extension HostedRelayTransportTests {
         return (transport, store, http, mac)
     }
 
+    func testTheDataSocketIsLiveOnlyWhileItsZoneIsSubscribed() async throws {
+        let relay = try relay
+        let (mac, phone) = try await hub()
+        let (transport, _) = try await makeTransport(phone, mac: mac, store: try TransportStore.inMemory())
+        XCTAssertFalse(transport.dataSocketLive, "no socket before start")
+
+        await transport.start()
+        await settle("the data zone is subscribed") { transport.dataSocketLive }
+        relay.crash()
+        await settle("the cut socket is not live") { !transport.dataSocketLive }
+    }
+
     private func count(_ op: String, _ http: InterceptingRelayHTTP) -> Int {
         http.ops.filter { $0 == op }.count
     }

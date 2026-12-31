@@ -286,6 +286,15 @@ final class SessionChatRequester {
 
     /// Where the screens leave their open's numbers for the next request.
     let timings: SessionChatOpenTimings
+    /// The pulls after a request's answer (session open speed spec, P2): set by the session on the hosted relay only,
+    /// nil on CloudKit and in previews. The screen's model tells it of its chat, this requester of a request sent.
+    var chase: ChatAnswerChase?
+    /// The series' wait between its attempts, in seconds (tests).
+    var chaseSleep: @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+    /// Whether a request that left the outbox now may start a series: the session says no while it is not in the
+    /// foreground.
+    var mayChase: () -> Bool = { true }
+    private var departures: SessionChatDepartures?
     private let send: (SessionChatRoute) async throws -> Void
     private let ticks: () -> AsyncStream<Void>
     private var loop: Task<Void, Never>?
@@ -327,7 +336,8 @@ final class SessionChatRequester {
     ) -> SessionChatRequester {
         let timings = timings ?? SessionChatOpenTimings()
         let queuedHere = QueuedRequests()
-        return SessionChatRequester(ticks: ticks, timings: timings) { route in
+        let departures = SessionChatDepartures(store: store)
+        let requester = SessionChatRequester(ticks: ticks, timings: timings) { route in
             let entity = SliceKind.terminalSession.recordName(id: String(route.sessionID))
             let base = SessionChatRequestParams(sessionID: route.sessionID, subagentID: route.agentID, toolUseID: route.toolUseID)
             let params = try base.wireParams()
@@ -361,11 +371,37 @@ final class SessionChatRequester {
                 let id = try await outbox.enqueue(
                     kind: SessionChatRequestParams.actionKind, entityRecordName: entity, params: sent, alongside: forget)
                 queuedHere.note(id, at: queuedAt)
+                departures.note(id, route)
             } catch {
                 if let taken { timings.putBack(taken) }
                 throw error
             }
         }
+        requester.departures = departures
+        departures.sent = { [weak requester] route in requester?.requestSent(route) }
+        return requester
+    }
+
+    /// The outbox ran a flush pass: a request that waited in it may have left.
+    func outboxFlushed() {
+        departures?.check()
+    }
+
+    /// The session left the foreground: the series ends, and the open timings note it.
+    func leftForeground() {
+        timings.noteLeft()
+        chase?.stop()
+    }
+
+    /// The session stops for good: the series ends and is let go.
+    func dropChase() {
+        chase?.stop()
+        chase = nil
+    }
+
+    private func requestSent(_ route: SessionChatRoute) {
+        guard mayChase() else { return }
+        chase?.requestSent(route)
     }
 
     /// Whether two request params ask for the same chat: `last_open` rides on
@@ -423,6 +459,39 @@ final class SessionChatRequester {
             try await send(route)
         } catch {
             logger.warning("session chat request failed: \(String(describing: error), privacy: .public)")
+        }
+    }
+}
+
+/// The `session_chat_request` rows of one requester that have not left the
+/// outbox yet, oldest first.
+@MainActor
+private final class SessionChatDepartures {
+    /// A row left the outbox as sent.
+    var sent: (SessionChatRoute) -> Void = { _ in }
+    private let store: ReplicaStore
+    private var waiting: [(id: String, route: SessionChatRoute)] = []
+
+    init(store: ReplicaStore) {
+        self.store = store
+    }
+
+    func note(_ id: String, _ route: SessionChatRoute) {
+        waiting.append((id, route))
+        check()
+    }
+
+    /// Reports each row that is no longer `queued` and forgets it. A row with no delivery state went out as it was
+    /// queued (the path without `action_seq`), one that is gone was answered; `undelivered` never left. A store that
+    /// cannot be read leaves the rows for the next check.
+    func check() {
+        waiting.removeAll { row in
+            let entity = SliceKind.terminalSession.recordName(id: String(row.route.sessionID))
+            guard let rows = try? store.pendingActions(forEntity: entity) else { return false }
+            let delivery = rows.first { $0.id == row.id }?.delivery
+            guard delivery != .queued else { return false }
+            if delivery != .undelivered { sent(row.route) }
+            return true
         }
     }
 }
@@ -593,14 +662,21 @@ final class SessionChatViewModel {
         return "\(more) earlier \(more == 1 ? "message" : "messages") — open on the tower"
     }
 
+    private var chatRoute: SessionChatRoute {
+        SessionChatRoute(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID)
+    }
+
     /// The screen appeared: observe and ask the Mac for the chat.
     func appeared() {
         shown = true
         // One measurement per screen: a return from a pushed subagent is not an open.
         if open.start == nil {
             open.start = clock()
-            open.tap = requester.timings.tapped(SessionChatRoute(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID))
+            open.tap = requester.timings.tapped(chatRoute)
         }
+        // Before the observation and the request, so that a record read or a request sent from here on counts. With
+        // the record on screen already (a return from a pushed subagent) there is nothing to chase.
+        if !hasRecord { requester.chase?.screenAppeared(chatRoute) }
         observe()
         requester.start(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID)
         patience?.cancel()
@@ -629,6 +705,7 @@ final class SessionChatViewModel {
             finishOpen(firstFrameMs: open.keptFrameMs, abandonedMs: elapsedMs())
         }
         requester.stop(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID)
+        requester.chase?.screenClosed(chatRoute)
         patience?.cancel()
         patience = nil
         cancelKeptExpiry()
@@ -769,6 +846,7 @@ final class SessionChatViewModel {
 
     /// The record arrived (internal, not private, so the timing tests can drive it).
     func recordArrived(_ record: SessionChat) {
+        requester.chase?.recordArrived(chatRoute)
         guard open.start != nil, !open.finished, open.tapToRecordMs == nil else { return }
         open.tapToRecordMs = elapsedMs()
         open.decodeMs = open.decoded.withLock { $0 }

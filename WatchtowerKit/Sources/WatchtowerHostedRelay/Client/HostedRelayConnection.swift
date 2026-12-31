@@ -189,6 +189,11 @@ public final class HostedRelayConnection: Sendable {
         state.withLock { $0.live != nil }
     }
 
+    /// Whether the socket connected now has `zone` subscribed: the zone's events reach it.
+    func isSubscribed(_ zone: String) -> Bool {
+        state.withLock { $0.live?.subscriptions[zone] == .subscribed }
+    }
+
     func start() {
         let runner = Task { await self.run() }
         state.withLock { $0.runner = runner }

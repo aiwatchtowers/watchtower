@@ -402,6 +402,11 @@ extension HostedRelayTransport {
         try await pullZones(zones)
     }
 
+    /// Whether a socket is open now with the data zone subscribed: a new data record then comes inside its event.
+    nonisolated public var dataSocketLive: Bool {
+        session.isSubscribed(dataZone)
+    }
+
     /// Holds the stalled resync of `zone` for `resyncStallHold`; returns the deadline.
     @discardableResult
     private func holdResync(_ zone: CloudZoneID) -> Date {
