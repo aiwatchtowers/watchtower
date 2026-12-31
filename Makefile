@@ -287,7 +287,8 @@ MOBILE_TEST_LIMIT := 120
 # test-without-building pair below all take them from here.
 MOBILE_TEST_SETTINGS = CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
 	CODE_SIGN_ENTITLEMENTS="$(CURDIR)/WatchtowerMobile/StoreKitTesting.entitlements"
-MOBILE_TEST_XCB = -project $(MOBILE_PROJ) -scheme WatchtowerMobile -destination '$(MOBILE_DEST)' \
+MOBILE_XCB_DEST = '$(MOBILE_DEST)'
+MOBILE_TEST_XCB = -project $(MOBILE_PROJ) -scheme WatchtowerMobile -destination $(MOBILE_XCB_DEST) \
 	$(MOBILE_TEST_SETTINGS) $(MOBILE_XCB)
 MOBILE_TEST_RUN = -test-timeouts-enabled YES -default-test-execution-time-allowance $(MOBILE_TEST_LIMIT) \
 	-maximum-test-execution-time-allowance $(MOBILE_TEST_LIMIT) $(MOBILE_ONLY)
@@ -302,16 +303,20 @@ mobile-test: mobile-dd-check
 # an error if there is nothing). The first half starts the simulator so that it
 # warms up during the compile; the second waits for the boot to finish, or its
 # first tests would spend their time limit on a simulator still starting. Both
-# take the device from MOBILE_DEST, as xcodebuild does, not from SIM.
-MOBILE_SIM_UDID = udid="$$(python3 scripts/mobile-sim-udid.py '$(MOBILE_DEST)')" || exit 1
+# look the device up from MOBILE_DEST and hand simctl and xcodebuild the one
+# UDID; a destination that names no simulator goes to xcodebuild as it is.
+MOBILE_SIM_UDID = udid="$$(python3 scripts/mobile-sim-udid.py '$(MOBILE_DEST)')" || exit 1; dest='$(MOBILE_DEST)'
+mobile-build-for-testing mobile-test-without-building: MOBILE_XCB_DEST = "$$dest"
 mobile-build-for-testing: mobile-dd-check
-	$(MOBILE_SIM_UDID); [ -z "$$udid" ] || xcrun simctl boot "$$udid" 2>/dev/null || true
-	$(LOW_PRIO) xcodebuild build-for-testing $(MOBILE_TEST_XCB)
+	$(MOBILE_SIM_UDID); [ -z "$$udid" ] || { dest="platform=iOS Simulator,id=$$udid"; \
+		xcrun simctl boot "$$udid" 2>/dev/null || true; }; \
+		$(LOW_PRIO) xcodebuild build-for-testing $(MOBILE_TEST_XCB)
 
 mobile-test-without-building: mobile-dd-check
-	$(MOBILE_SIM_UDID); [ -z "$$udid" ] || { xcrun simctl bootstatus "$$udid" -b && \
-		{ xcrun simctl uninstall "$$udid" $(MOBILE_BUNDLE_ID) 2>/dev/null || true; }; }
-	$(LOW_PRIO) xcodebuild test-without-building $(MOBILE_TEST_XCB) $(MOBILE_TEST_RUN)
+	$(MOBILE_SIM_UDID); [ -z "$$udid" ] || { dest="platform=iOS Simulator,id=$$udid"; \
+		xcrun simctl bootstatus "$$udid" -b || exit 1; \
+		xcrun simctl uninstall "$$udid" $(MOBILE_BUNDLE_ID) 2>/dev/null || true; }; \
+		$(LOW_PRIO) xcodebuild test-without-building $(MOBILE_TEST_XCB) $(MOBILE_TEST_RUN)
 
 # Build, boot the simulator, install and launch: the mobile app-dev.
 mobile-run: mobile-dd-check mobile-build

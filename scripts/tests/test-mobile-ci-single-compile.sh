@@ -10,25 +10,18 @@ cd "$ROOT"
 FAILURES=0
 note_fail() { echo "FAIL: $1"; FAILURES=$((FAILURES + 1)); }
 
-# The make and xcodebuild commands of the mobile-app job, comments left out.
+# Every line of the mobile-app job that says make, comments left out, is one of
+# the two steps, whole. A second target, another make call or an argument one
+# step has and the other lacks changes a line.
 job="$(awk '/^  mobile-app:$/ { on = 1; next } on && /^  [a-zA-Z0-9_-]+:$/ { exit } on && !/^ *#/' .github/workflows/ci.yml)"
-got="$(grep -oE '(make +mobile-[a-z-]+|xcodebuild)' <<<"$job" | tr '\n' ' ' || true)"
-[ "$got" = "make mobile-build-for-testing make mobile-test-without-building " ] \
-  || note_fail "the mobile-app job must run mobile-build-for-testing then mobile-test-without-building and no other build, got: $got"
-
-# Each step names its one target; anything else on the line is an assignment. A
-# second target added to both steps would build again.
-assignments='^args:( [A-Za-z_][A-Za-z0-9_]*=("[^"]*"|[^ "]*))*$'
-# Both steps must pass make the same arguments (SIM, MOBILE_DD, …), or the
-# second looks for the build somewhere else or with other settings.
-step_args() { sed -n "s/^ *run: make $1\([ ].*\)\{0,1\}$/args:\1/p" <<<"$job"; }
-build_step="$(step_args mobile-build-for-testing)"
-test_step="$(step_args mobile-test-without-building)"
-{ [ -n "$build_step" ] && [ "$build_step" = "$test_step" ]; } \
-  || note_fail "the Build and Test steps pass different make arguments: build=[$build_step] test=[$test_step]"
-for step in "$build_step" "$test_step"; do
-  grep -qE "$assignments" <<<"$step" || note_fail "a step gives make more than one target and its variables: [$step]"
-done
+got="$(grep -w make <<<"$job" || true)"
+want='        run: make mobile-build-for-testing SIM="$SIM"
+        run: make mobile-test-without-building SIM="$SIM"'
+[ "$got" = "$want" ] || note_fail "the mobile-app job must call make exactly as
+$want
+and it has
+$got"
+if grep -qw xcodebuild <<<"$job"; then note_fail "the mobile-app job calls xcodebuild itself"; fi
 
 # recipe <target> [make args…]: the dry run, continuation lines joined and
 # spaces squeezed.
@@ -45,19 +38,20 @@ for pair in mobile-build-for-testing:build-for-testing mobile-test-without-build
     || note_fail "${pair%:*} must run xcodebuild ${pair#*:} once and no other xcodebuild, got: $calls"
 done
 
-# The simulator starts before the compile and the tests wait for its boot, both
-# on the device the destination names.
-lookup="mobile-sim-udid.py 'WT_DEST'"
-[[ "$(recipe mobile-build-for-testing MOBILE_DEST=WT_DEST)" == *"$lookup"*'simctl boot "$udid"'*'xcodebuild build-for-testing'* ]] \
-  || note_fail "mobile-build-for-testing does not boot the destination's simulator before the compile"
-[[ "$(recipe mobile-test-without-building MOBILE_DEST=WT_DEST)" == *"$lookup"*'simctl bootstatus "$udid" -b'*'simctl uninstall "$udid"'*'xcodebuild test-without-building'* ]] \
-  || note_fail "mobile-test-without-building does not wait for the destination's simulator before it uses it"
+# The simulator starts before the compile and the tests wait for its boot, and
+# the one looked up from the destination is what simctl and xcodebuild both use.
+lookup="mobile-sim-udid.py 'WT_DEST'"*"dest='WT_DEST'"*'dest="platform=iOS Simulator,id=$udid"'
+[[ "$(recipe mobile-build-for-testing MOBILE_DEST=WT_DEST)" == *$lookup*'simctl boot "$udid"'*'xcodebuild build-for-testing'*'-destination "$dest"'* ]] \
+  || note_fail "mobile-build-for-testing does not boot and build for the destination's simulator"
+[[ "$(recipe mobile-test-without-building MOBILE_DEST=WT_DEST)" == *$lookup*'simctl bootstatus "$udid" -b'*'simctl uninstall "$udid"'*'xcodebuild test-without-building'*'-destination "$dest"'* ]] \
+  || note_fail "mobile-test-without-building does not wait for and test on the destination's simulator"
 
 # xcodebuild_args <target> <action> [make args…]: what follows the action.
 xcodebuild_args() {
   local target="$1" action="$2"
   shift 2
-  recipe "$target" "$@" | sed -n "s/.*xcodebuild $action //p" | sed 's/ *$//'
+  recipe "$target" MOBILE_DEST=WT_DEST "$@" | sed -n "s/.*xcodebuild $action //p" \
+    | sed -e 's/ *$//' -e "s/-destination \"\$dest\"/-destination 'WT_DEST'/"
 }
 
 # The pair and mobile-test expand the one settings variable.
