@@ -136,8 +136,8 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
 
     /// The window once the feed has come to rest at `place`.
     private func settled(_ window: UIWindow, at place: String, _ label: String) async throws -> Shot {
-        var shot = try await atRest(window, label)
-        guard place != "newest" else { return shot }
+        guard place != "newest" else { return try await atRest(window, label) }
+        await feedAtRest()
         let scroll = try XCTUnwrap(ScreenshotHost.tallScrollView(in: window), label)
         XCTAssertGreaterThan(scroll.contentSize.height - scroll.bounds.height, 900, label)
         if place == "back" {
@@ -145,21 +145,24 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
             return try await atRest(window, label)
         }
         // Rows measured on the way to the end move it, so it is set again after the first settle.
-        for _ in 0..<2 {
-            scroll.contentOffset.y = scroll.contentSize.height - scroll.bounds.height
-            shot = try await atRest(window, label)
-        }
+        scroll.contentOffset.y = scroll.contentSize.height - scroll.bounds.height
+        await feedAtRest()
+        scroll.contentOffset.y = scroll.contentSize.height - scroll.bounds.height
+        let shot = try await atRest(window, label)
         XCTAssertEqual(scroll.contentOffset.y, scroll.contentSize.height - scroll.bounds.height, accuracy: 1, label)
         return shot
     }
 
-    /// Draws the window until its feed's size, its offset and the picture stay the same for five draws running. The limit
-    /// is a number of draws, not a time: a stalled machine draws fewer of them and says nothing about the feed.
+    /// Waits for the feed's own landing first (`FeedRest`), which no draw has to be made for, then draws the window until its
+    /// feed's size, its offset and the picture stay the same for five draws running, each at least one frame of the
+    /// screen after the last. The limit is a number of draws, not a time: a stalled machine draws fewer of them and says
+    /// nothing about the feed.
     private func atRest(_ window: UIWindow, _ label: String) async throws -> Shot {
+        await feedAtRest()
         var last: (size: CGSize, offset: CGFloat, shot: Shot)?
         var same = 0
         for _ in 0..<100 {
-            try await Task.sleep(for: .milliseconds(40))
+            try await Task.sleep(for: .milliseconds(17))
             guard let scroll = ScreenshotHost.tallScrollView(in: window) else { continue }
             let now = (size: scroll.contentSize, offset: scroll.contentOffset.y, shot: try Shot(window))
             same = last.map { $0 == now } == true ? same + 1 : 0
@@ -168,6 +171,15 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
         }
         XCTFail("\(label): the feed did not come to rest")
         return try XCTUnwrap(last, label).shot
+    }
+
+    /// Past the feed's landings and moves, with no picture of it taken.
+    private func feedAtRest() async {
+        var rest = FeedRest(floor: 0)
+        repeat {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            await Task.yield()
+        } while !rest.isOver()
     }
 
     private func view<Found: UIView>(_ type: Found.Type, in root: UIView) -> Found? {
@@ -185,32 +197,48 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
 
         @MainActor
         init(_ window: UIWindow) throws {
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
-            let drawn = try XCTUnwrap(image.cgImage)
-            let (width, height) = (drawn.width, drawn.height)
+            let scale = window.screen.scale
+            let (width, height) = (Int(window.bounds.width * scale), Int(window.bounds.height * scale))
             var pixels = [UInt8](repeating: 0, count: width * height)
             try pixels.withUnsafeMutableBytes { bytes in
                 let context = try XCTUnwrap(CGContext(
                     data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
                     space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
                 ))
-                context.draw(drawn, in: CGRect(x: 0, y: 0, width: width, height: height))
+                // Straight into grey: through an image the colours of every pixel were converted twice, most of a draw's time.
+                context.translateBy(x: 0, y: CGFloat(height))
+                context.scaleBy(x: scale, y: -scale)
+                UIGraphicsPushContext(context)
+                defer { UIGraphicsPopContext() }
+                XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true), "the window is drawn")
             }
             self.width = width
             self.height = height
-            scale = image.scale
+            self.scale = scale
             self.pixels = pixels
+        }
+
+        /// As the made one compares, at memory speed: a debug build compares the pixels of an array one by one.
+        static func == (one: Self, other: Self) -> Bool {
+            guard (one.width, one.height, one.scale) == (other.width, other.height, other.scale) else { return false }
+            return one.pixels.withUnsafeBytes { ones in
+                other.pixels.withUnsafeBytes { others in
+                    guard ones.count == others.count, let mine = ones.baseAddress, let theirs = others.baseAddress else { return false }
+                    return memcmp(mine, theirs, ones.count) == 0
+                }
+            }
         }
 
         /// The lightest pixel of an area less its darkest, 0...1.
         func contrast(x: Range<CGFloat>, y: Range<CGFloat>) -> Double {
             var (low, high) = (UInt8.max, UInt8.min)
-            for row in Int(y.lowerBound * scale)..<min(height, Int(y.upperBound * scale)) {
-                for pixel in pixels[(row * width + Int(x.lowerBound * scale))..<(row * width + Int(x.upperBound * scale))] {
-                    low = min(low, pixel)
-                    high = max(high, pixel)
+            pixels.withUnsafeBufferPointer { pixels in
+                for row in Int(y.lowerBound * scale)..<min(height, Int(y.upperBound * scale)) {
+                    for index in (row * width + Int(x.lowerBound * scale))..<(row * width + Int(x.upperBound * scale)) {
+                        let pixel = pixels[index]
+                        if pixel < low { low = pixel }
+                        if pixel > high { high = pixel }
+                    }
                 }
             }
             return Double(Int(high) - Int(low)) / 255

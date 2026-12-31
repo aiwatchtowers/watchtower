@@ -53,6 +53,16 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         }
     }
 
+    /// Moves the feeds' time on by `seconds`, a little at a time. The feeds of these tests are scroll views alone: no
+    /// SwiftUI animates in them, so an animated jump is over at its time too.
+    private func pass(_ seconds: TimeInterval) {
+        let end = FeedTime.now.addingTimeInterval(seconds)
+        while FeedTime.now < end {
+            FeedTime.skip(0.05, overAnimations: true)
+            turn(3)
+        }
+    }
+
     /// Runs the main queue up to here: a pass the last turn opened is over, and the next step is not taken for a move
     /// of the lazy stack's in it.
     private func endPass() {
@@ -363,7 +373,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         turn()
         XCTAssertEqual(scroll.contentOffset.y, 480, "held, jumps: \(jumps)")
         scroll.isHeld = false
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        pass(0.3)
         XCTAssertEqual(scroll.contentOffset.y, 600, "jumps: \(jumps)")
     }
 
@@ -425,7 +435,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.isHeld = true
         scroll.contentOffset.y = 120
         scroll.isHeld = false
-        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        pass(1)
         XCTAssertEqual(scroll.contentOffset.y, 120)
     }
 
@@ -451,7 +461,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 480
         place.willJump(toEnd: true, lasting: 0.2)
         scroll.contentOffset.y = 300
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        pass(0.5)
         XCTAssertEqual(scroll.contentOffset.y, 0)
         scroll.contentOffset.y = 40
         scroll.coasts = false
@@ -486,7 +496,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 0
         place.landing = 5
         place.willJump(toEnd: false)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        pass(0.5)
         let laidOut = scroll.observe(\.contentOffset) { scroll, _ in
             MainActor.assumeIsolated {
                 guard scroll.contentOffset.y == 0 else { return }
@@ -525,7 +535,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 0
         place.landing = 5
         place.willJump(toEnd: false)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        pass(0.5)
         scroll.contentOffset.y = 649
         turn()
         XCTAssertEqual(scroll.contentOffset.y, 649)
@@ -538,7 +548,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 480
         place.willJump(toEnd: true)
         scroll.contentOffset.y = 649
-        Thread.sleep(forTimeInterval: place.landing + 0.2)
+        FeedTime.skip(place.landing + 0.2)
         turn()
         XCTAssertEqual(scroll.contentOffset.y, 0)
     }
@@ -561,9 +571,9 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 60
         scroll.contentOffset.y = 0
         place.itemAppeared(newer, frame: frame(-120), name: "newer")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        pass(0.3)
         scroll.isHeld = false
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        pass(0.5)
         XCTAssertEqual(scroll.contentOffset.y, 0)
         let laidOut = scroll.observe(\.contentOffset) { scroll, _ in
             MainActor.assumeIsolated {
@@ -913,7 +923,8 @@ extension BottomAnchoredScrollPhoneTests {
 
     /// A feed with a store opens with a jump to its end, and for `BottomUpPlace.landing` a scroll with no finger on it is
     /// taken back there; one without a store makes no jump. Past that time, and once the feed rests (`FeedRest`: a busy
-    /// runner lands the jump later), both scroll alike.
+    /// runner lands the jump later), both scroll alike. This wait is sat out for real, not skipped (`FeedTime`): the costs
+    /// count the whole process's instructions, and what the opening still has going on would run in the measured part.
     private func letTheOpeningLand() {
         RunLoop.main.run(until: Date().addingTimeInterval(0.6))
         var rest = FeedRest(floor: 0)

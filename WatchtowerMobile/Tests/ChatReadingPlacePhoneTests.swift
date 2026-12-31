@@ -190,13 +190,13 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         let first = try XCTUnwrap(source.frames[102], "the row is laid out in the first frame").minY
         XCTAssertEqual(scroll.convert(CGPoint(x: 0, y: scroll.contentOffset.y + scroll.bounds.height), to: nil).y - first, 120,
                        accuracy: 8, "120 pt of the row are above the view")
-        let began = Date()
+        let began = FeedTime.now
         try land {
             // A capture, if any were allowed, would run at once.
             clock.advance(1)
             let kept = try XCTUnwrap(store.record(for: "a"))
             // SwiftUI may land its jump again for 0.3 s.
-            if Date().timeIntervalSince(began) < 0.25 { XCTAssertEqual(kept, record, "nothing is kept on the way") }
+            if FeedTime.now.timeIntervalSince(began) < 0.25 { XCTAssertEqual(kept, record, "nothing is kept on the way") }
             XCTAssertEqual(kept.item, record.item, "kept at \(scroll.contentOffset.y)")
             XCTAssertEqual(kept.hidden, record.hidden, accuracy: 2)
         }

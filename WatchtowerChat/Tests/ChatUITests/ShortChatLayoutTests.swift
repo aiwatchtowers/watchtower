@@ -170,23 +170,16 @@ final class ShortChatLayoutTests: XCTestCase {
         }
     }
 
-    private func pump(_ view: NSView, for seconds: TimeInterval = 0.15) {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            view.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
-        }
-    }
-
-    /// Lays the feed out until it is quiet: no new pass and no scroll for `quietTurns` turns, so a slow machine gets the
-    /// time it needs. A loop that never ends stops at the cap, with its passes counted.
+    /// Lays the feed out until it is quiet: no new pass and no scroll for `quietTurns` turns, none of which waits, so
+    /// a slow machine gets the time it needs and a quick one sits nothing out. A loop that never ends stops at the cap,
+    /// with its passes counted.
     private func pumpUntilQuiet(_ feed: Hosted, quietTurns: Int = 15, cap: TimeInterval = 5) {
         let deadline = Date().addingTimeInterval(cap)
         var last = (passes: feed.log.passes, offset: feed.offset, bottom: feed.bottomOffset)
         var quiet = 0
         while quiet < quietTurns, Date() < deadline {
             feed.view.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+            RunLoop.main.run(until: Date())
             let now = (passes: feed.log.passes, offset: feed.offset, bottom: feed.bottomOffset)
             quiet = now == last ? quiet + 1 : 0
             last = now
@@ -208,8 +201,10 @@ final class ShortChatLayoutTests: XCTestCase {
         view.frame = window.contentLayoutRect
         window.contentView = view
         windows.append(window)
-        pump(view)
-        return Hosted(view: view, scroll: try XCTUnwrap(scrollView(in: view)), log: log, bottomUp: kind != .bare)
+        view.layoutSubtreeIfNeeded()
+        let feed = Hosted(view: view, scroll: try XCTUnwrap(scrollView(in: view)), log: log, bottomUp: kind != .bare)
+        pumpUntilQuiet(feed)
+        return feed
     }
 
     /// Changes a feed and fails when its layout does not settle: the passes are counted, not the time.
@@ -382,7 +377,7 @@ final class ShortChatLayoutTests: XCTestCase {
             let feed = try open(kind, source)
             for count in 3...20 {
                 source.messages = Self.messages(count)
-                pump(feed.view, for: 0.05)
+                pumpUntilQuiet(feed)
             }
             func assertAtBottom(_ name: String, line: UInt = #line) {
                 XCTAssertGreaterThan(feed.bottomOffset, 0, "\(kind) \(name) overflows", line: line)
@@ -390,7 +385,7 @@ final class ShortChatLayoutTests: XCTestCase {
             }
             assertAtBottom("row by row")
             source.messages = Self.messages(80)
-            pump(feed.view)
+            pumpUntilQuiet(feed)
             assertAtBottom("many at once")
         }
     }
