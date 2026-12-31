@@ -107,10 +107,10 @@ jobs:
       # Only the gate scripts, one commit deep. Before the filters: on a push
       # they compare with git, not through the API, and fetch what they need of
       # main and the branch themselves, deepening until the merge base (commits
-      # and trees only: sparse-checkout fetches with blob:none). That fetch, a
-      # few seconds even for a branch far behind main, is theirs to fail: on a
-      # push a failed filter step runs every job, a failed checkout fails the
-      # gate.
+      # and trees only: sparse-checkout fetches with blob:none). That fetch,
+      # seconds for a branch near main, longer for one thousands of commits
+      # behind, is theirs to fail: on a push a failed filter step runs every
+      # job, a failed checkout fails the gate.
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
@@ -128,12 +128,16 @@ jobs:
         run: bash scripts/ci-dedupe-gate.sh
 
       # every: a file counts for a filter only when it matches all of its
-      # patterns, which is what the `!` exclusions need.
+      # patterns, which is what the `!` exclusions need. ref: on a push the
+      # default is the branch's tip, which a re-run of an older commit is not;
+      # the jobs test this run's commit, so that is what is compared. On a pull
+      # request it is empty, the same as not given.
       - id: filter
         if: steps.check.outputs.run != 'false' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main'))
         continue-on-error: ${{ github.event_name == 'push' }}
         uses: dorny/paths-filter@v3
         with:
+          ref: ${{ github.event_name == 'push' && github.sha || '' }}
           predicate-quantifier: every
           filters: |
             go:
@@ -163,6 +167,7 @@ jobs:
         continue-on-error: ${{ github.event_name == 'push' }}
         uses: dorny/paths-filter@v3
         with:
+          ref: ${{ github.event_name == 'push' && github.sha || '' }}
           filters: |
             go_input:
               - 'WatchtowerDesktop/Sources/**'

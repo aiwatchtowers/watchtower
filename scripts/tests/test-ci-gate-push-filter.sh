@@ -13,6 +13,8 @@
 #   - a duplicate run (the dedupe says run=false) → no filter, no pick
 #   - the checkout and the dedupe come before the filters, which compare with
 #     the default branch (no `base` input) and fetch its history themselves
+#   - what a push compares is the run's commit, not the branch's tip: a re-run
+#     of an older commit must not take a later one's answer
 #   - the jobs ask `== 'true'` of these outputs, and each output has a job
 # What the filters answer for a given diff is dorny/paths-filter's work, not
 # checked here; test-ci-path-filters.sh checks their globs.
@@ -123,10 +125,17 @@ for id in filter scope; do
     expect "$id step may fail on a push" yes "$(field continue-on-error <<< "$body")"
     EVENT=pull_request REF=$MERGE
     expect "$id step may fail on a pull request" no "$(field continue-on-error <<< "$body")"
-    if grep -qE '^ +(base|ref):' <<< "$body"; then
-        note_fail "$id step sets base or ref: a push must be compared with main's merge base"
+    if grep -qE '^ +base:' <<< "$body"; then
+        note_fail "$id step sets base: a push must be compared with main's merge base"
     else
         echo "ok: $id step compares with the default branch"
+    fi
+    # '' on a pull request: paths-filter takes it as no input.
+    ref="$(field ref <<< "$body")"
+    if [ "$ref" = "github.event_name == 'push' && github.sha || ''" ]; then
+        echo "ok: $id step compares the pushed commit"
+    else
+        note_fail "$id step has ref '$ref', want \${{ github.event_name == 'push' && github.sha || '' }}: without it a push is compared by the branch's tip"
     fi
 done
 
@@ -150,6 +159,7 @@ fi
 # the job asks something else of it, so each use is one exact line, and each
 # output has one at least.
 # consumers <workflow-file>: prints what is wrong, nothing when all is right.
+# It reads the file once per output, so it needs a file, not /dev/stdin.
 consumers() {
     local name uses
     for name in go swift mobile guide deck; do
@@ -165,17 +175,26 @@ else
     note_fail "a job's if: is not \`needs.gate.outputs.run == 'true' && needs.gate.outputs.<answer> == 'true'\`:"
     printf '%s\n' "$wrong"
 fi
-# The check can fail.
-consumer_mutant() { # consumer_mutant <label> <sed script>
-    local changed
-    changed="$(sed "$2" "$CI")"
-    if [ "$changed" = "$(cat "$CI")" ]; then note_fail "$1: the mutation changed nothing"; return; fi
-    if [ -n "$(consumers /dev/stdin <<< "$changed")" ]; then echo "ok: $1 is caught"; else note_fail "$1 went unnoticed"; fi
+# The check can fail, and says exactly what is wrong: a copy of ci.yml with one
+# defect gives that defect's lines and no other, an unchanged copy none.
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+consumer_copy() { # consumer_copy <label> <sed script> <want: consumers' output, repeats dropped>
+    local got
+    sed "$2" "$CI" > "$WORK_DIR/copy.yml"
+    got="$(consumers "$WORK_DIR/copy.yml" | sort -u)"
+    if [ "$got" = "$3" ]; then echo "ok: $1"; else note_fail "$1: consumers said '$got', want '$3'"; fi
 }
-consumer_mutant "a job that never runs" "s/outputs\.mobile == 'true'/outputs.mobile != 'false' \&\& false/"
-consumer_mutant "a job that asks != 'false'" "s/outputs\.deck == 'true'/outputs.deck != 'false'/"
-consumer_mutant "a job without the dedupe" "s/needs\.gate\.outputs\.run == 'true' && needs\.gate\.outputs\.go /needs.gate.outputs.go /"
-consumer_mutant "an answer no job uses" "/^    if:.*outputs\.guide == /d"
+RUNS="needs.gate.outputs.run == 'true'"
+consumer_copy "an unchanged copy is right" "" ""
+consumer_copy "a job that never runs is caught" "s/outputs\.mobile == 'true'/outputs.mobile != 'false' \&\& false/" \
+    "    if: $RUNS && needs.gate.outputs.mobile != 'false' && false"
+consumer_copy "a job that asks != 'false' is caught" "s/outputs\.deck == 'true'/outputs.deck != 'false'/" \
+    "    if: $RUNS && needs.gate.outputs.deck != 'false'"
+consumer_copy "a job without the dedupe is caught" "s/needs\.gate\.outputs\.run == 'true' && needs\.gate\.outputs\.go /needs.gate.outputs.go /" \
+    "    if: needs.gate.outputs.go == 'true'"
+consumer_copy "an answer no job uses is caught" "/^    if:.*outputs\.guide == /d" \
+    "no job uses the gate's guide output"
 
 # The evaluation can fail: an output that asks for `true` skips the job when
 # its filter failed, and one that asks for the event does not filter a push.
