@@ -19,7 +19,7 @@ final class SavedStateScopeTests: XCTestCase {
 
     func testTheSameDatabaseKeepsItsScope() async throws {
         let before = scope
-        XCTAssertEqual(before, "\(path!)@2026-01-01 00:00:00")
+        XCTAssertEqual(before, try XCTUnwrap(path) + "@2026-01-01 00:00:00")
         try await pool.write {
             try $0.execute(sql: "INSERT INTO goose_db_version (version_id, is_applied) VALUES (1, 1)")
         }
