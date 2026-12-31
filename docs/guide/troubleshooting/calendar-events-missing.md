@@ -12,7 +12,7 @@ The **Meetings** tab shows no meetings, it says "No meetings yet", or one meetin
 
 ## Why
 
-The tab is always there, but it shows meetings only once a calendar is connected. Events come from the sync, which fetches the last 30 days and the next 7 by default and only from the calendars that are selected. A calendar you hid in Google starts unselected, and a hidden one is not synced until you select it.
+The tab is there unless you removed it, but it shows meetings only once a calendar is connected. Events come from the sync, which fetches the last 30 days and the next 7 by default and only from the calendars that are selected. A calendar you hid in Google starts unselected, and a hidden one is not synced until you select it.
 
 ## Fix
 

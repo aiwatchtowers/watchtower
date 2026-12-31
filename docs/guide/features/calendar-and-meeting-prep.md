@@ -33,7 +33,7 @@ Google Calendar fetches `calendar.sync_days_ahead` days ahead (7 by default). Ch
 
 ### Without a calendar
 
-The **Meetings** tab is in the menu with or without a calendar, and **Record** is in its header. With recordings but no calendar, it lists every recording, newest first. Above them it says **Connect a calendar to see your meetings here.** and has a **Connect** button.
+The **Meetings** tab is in the menu with or without a calendar unless you removed it, and **Record** is in its header. With recordings but no calendar, it lists every recording, newest first. Above them it says **Connect a calendar to see your meetings here.** and has a **Connect** button.
 
 When a Google account can't sync, a banner with **Reconnect** stands there instead of that line. With no calendar and no recordings, the tab offers **Connect Google Calendar** and **Connect iCloud / CalDAV / ICS calendar**; if a Google account can't sync, that screen says **Google Calendar can't sync** and has **Reconnect** first. Without a calendar, the meeting named in a recording's **Linked to:** line doesn't open.
 
@@ -144,7 +144,7 @@ No recording? In the same pane, **Recap from text** under **Meeting Notes** writ
 - **"Connect a calendar to see your meetings here.":** no calendar is connected. Click **Connect**; if a Google account can't sync, a **Reconnect** banner shows instead.
 - **Only recordings, and no such line:** see [Calendar events are missing](../troubleshooting/calendar-events-missing.md).
 - **"Couldn't check your calendars":** click **Try again**.
-- **"No meetings yet":** nothing has synced, or no calendar is connected. A banner or the connect buttons say which.
+- **"No meetings yet":** nothing has synced. Without a calendar, a tab you never used shows **Try** and the connect buttons instead.
 - **"Calendar sync is off":** Google Calendar is connected but sync is switched off. Click **Turn On Calendar Sync**.
 - **"Watchtower isn't running"** (the banner at the top of the window): click **Start**.
 - **"Google Calendar for … can't sync":** the reason follows. Click **Reconnect** if it keeps failing.
