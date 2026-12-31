@@ -101,4 +101,24 @@ Tests: `testOlderGroupIsLastAndClosed`, `testOldRowOpens`, `testOpenCardGoneAfte
 - Corrections: spec §1.7 (day plans, tracks and ideas; runs of the same second; Slack), P13; plan decisions 71 and 72, Task 10 ("what commits later stays"). `docs/features/*` that T7 holds: after its merge.
 - Independent review of the whole branch, fixes, review again. Then T7 and T8 are merged in, the full gate runs once under the claim `quiet-start:full-gate`, with race and test-cover, and the branch is merged into the umbrella.
 
-**Handed on:** to T20a, the words for the guide (what is cleared, Older, tomorrow's brief). To T20b, what to check on the copy: counts of every table before and after, the time the lock was held, `inbox_fresh_seen` against its sources, one full daemon cycle with nothing old coming back, the setup draft.
+## Handed on
+
+**To T20a, the guide:**
+
+| Page of `docs/guide` | What changes |
+|---|---|
+| `features/inbox.md` | the one-time clearing and what stays; line 224 still quotes "This card is gone": now "This card is no longer in the Inbox", for any reason; the two hand-over limits in plain words |
+| the pages on tracks and ideas | "Older · N": last, closed, not counted; on the iPhone always open |
+| `features/briefings.md` | line 97 quotes "No briefings yet" for today: now "No brief for today yet."; no brief is made again on the day of the clearing, **Make today's brief** makes one |
+| `features/day-plan.md`, `features/home.md` | today's plan stays; "Next brief tomorrow at 8:00 AM" |
+| `troubleshooting/no-briefing-or-day-plan.md` | the day of the clearing; after Reset AI data the brief comes at its hour or, past it, at once |
+
+**To T20b, the rehearsal on the copy**, beside Step 2 of Task 20 in [the quiet start plan](2026-12-27-quiet-start.md):
+
+1. Before: the row count of every table, the open approvals, the `chat_queued_drafts` row `inbox_setup.draft`, `inbox_setup.fresh_start` = `pending`.
+2. **The time under the lock.** Open the copy for the first time after a restart of the Mac, so the disk cache is cold. The daemon writes "fresh start: the old Inbox was cleared" to its log. The time is `hold_ms` of the clearing's transaction in `<copy's workspace>/dblock.jsonl` (`watchtower db lockstats` sums it up; a transaction under 200 ms leaves no line). It contains the commit. Under 3000: good. From 3000 up: stop and make the work under the lock smaller before the release; the limit of 4 seconds is the owner's (C147). When the log says "the old Inbox stays", the clearing was undone, and the reason is in `inbox_setup.fresh_start_error`.
+3. Repeat on a fresh copy with an always-on host's journal on: in tests that took about 2.5 times as long.
+4. After: only the tables of `TestInbox11_DeletesOnlyTheList` differ; approvals and the draft are the same; `inbox_fresh_seen` has one row per stored mail, event, issue and comment, one for each brief of yesterday, today and tomorrow, and the marker with `T`.
+5. A second start clears nothing, and `T` is the same.
+6. One detector pass without syncing: no item for anything stored before. No brief is due today; tomorrow's is due at its hour.
+7. On the screen: tracks and ideas under "Older · N", none of them unread; today's day plan; an open approval that names a deleted message can be approved.
