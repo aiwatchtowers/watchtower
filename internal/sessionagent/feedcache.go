@@ -166,9 +166,10 @@ func (c *FeedCache) Read(ctx context.Context, d *db.DB, sessionID int64, e harne
 
 // KeepWarm reads on every held session, least recently warmed first, and
 // stops when ctx ends or stop() is true; stop is asked before each session
-// and again once its lock is held, and nil means never stop. It returns how
-// many reads it did, stored or not: DropAll may have overtaken one, or the
-// bound removed it.
+// and again once its lock is held, and nil means never stop. A session that
+// another read holds or waits for is skipped for this round, so KeepWarm never
+// waits for one: that read warms it. It returns how many reads it did, stored
+// or not: DropAll may have overtaken one, or the bound removed it.
 //
 // A conversation added to the list is read from its start. An entry is dropped
 // when only a whole read could tell the feed: the list lost or reordered a
@@ -207,8 +208,13 @@ func (c *FeedCache) KeepWarm(ctx context.Context, d *db.DB, e harness.Env, stop 
 // when stop() said so once the session's lock was held: nothing was read.
 func (c *FeedCache) warm(ctx context.Context, d *db.DB, sessionID int64, e harness.Env, stop func() bool) (read, stopped bool) {
 	began := c.dropCount()
-	unlock, err := c.lock(ctx, sessionID)
-	if err != nil {
+	if ctx.Err() != nil {
+		return false, false
+	}
+	// A Read that comes now waits for this lock until the read below ends, at
+	// worst until its own ctx does.
+	unlock, ok := c.tryLock(sessionID)
+	if !ok {
 		return false, false
 	}
 	defer unlock()
@@ -216,7 +222,7 @@ func (c *FeedCache) warm(ctx context.Context, d *db.DB, sessionID int64, e harne
 	if held == nil {
 		return false, false
 	}
-	if stop() { // the wait for the lock may have been long
+	if stop() {
 		return false, true
 	}
 	convs, _, err := feedOf(ctx, d, sessionID, e)
@@ -225,7 +231,7 @@ func (c *FeedCache) warm(ctx context.Context, d *db.DB, sessionID int64, e harne
 		return false, false
 	}
 	var next *heldFeed
-	ok := false
+	ok = false
 	if err == nil {
 		next, ok, err = c.readOn(ctx, held, convs)
 	}
@@ -371,19 +377,40 @@ func (c *FeedCache) lock(ctx context.Context, sessionID int64) (unlock func(), e
 	}
 	l.users++
 	c.mu.Unlock()
-	leave := func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if l.users--; l.users == 0 {
-			delete(c.locks, sessionID)
-		}
-	}
 	select {
 	case l.busy <- struct{}{}:
-		return func() { <-l.busy; leave() }, nil
+		return func() { c.unlock(sessionID, l) }, nil
 	case <-ctx.Done():
-		leave()
+		c.leave(sessionID, l)
 		return nil, ctx.Err()
+	}
+}
+
+// tryLock is lock without the wait; not ok when another read holds or waits
+// for the session's lock.
+func (c *FeedCache) tryLock(sessionID int64) (unlock func(), ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.locks[sessionID] != nil {
+		return nil, false
+	}
+	l := &feedLock{busy: make(chan struct{}, 1), users: 1}
+	l.busy <- struct{}{}
+	c.locks[sessionID] = l
+	return func() { c.unlock(sessionID, l) }, true
+}
+
+func (c *FeedCache) unlock(sessionID int64, l *feedLock) {
+	<-l.busy
+	c.leave(sessionID, l)
+}
+
+// leave takes one user off l, which goes with its last.
+func (c *FeedCache) leave(sessionID int64, l *feedLock) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if l.users--; l.users == 0 {
+		delete(c.locks, sessionID)
 	}
 }
 
