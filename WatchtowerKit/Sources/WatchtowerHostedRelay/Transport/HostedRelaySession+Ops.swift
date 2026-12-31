@@ -19,10 +19,18 @@ extension HostedRelaySession {
     /// The public ops (`register`, `challenge`, `login`) always go over HTTPS: the socket's `Hello`
     /// needs the session they produce.
     public func send(_ op: Relay_V1_Request.OneOf_Op) async throws -> Relay_V1_Response {
+        try await send(op, abandoned: nil)
+    }
+
+    /// `send`; once `abandoned` fires, nobody waits for the op any more: no HTTPS fallback
+    /// and no retry on the socket.
+    private func send(_ op: Relay_V1_Request.OneOf_Op, abandoned: Latch?) async throws -> Relay_V1_Response {
         guard let connection, Self.rides(op) else { return try await client.perform(op) }
         let name = HostedRelayClient.name(op)
         do {
-            return try await connection.request(op)
+            return try await connection.request(op, abandoned: abandoned)
+        } catch where abandoned?.fired == true {
+            throw error
         } catch HostedRelayConnection.SocketLoss.notSent {
             Self.logger.info("relay \(name, privacy: .public): not sent on the socket, over HTTPS")
             return try await client.perform(op)
@@ -36,6 +44,64 @@ extension HostedRelaySession {
             }
             Self.logger.info("relay \(name, privacy: .public): no answer on the socket after the request, resent over HTTPS")
             return Self.ownWrites(in: try await client.perform(op), of: op)
+        }
+    }
+
+    /// A read that stops depending on the socket's answer once `overHTTPS` fires. Fired already: HTTPS only. Fired
+    /// while the socket is waited on: asked over HTTPS too, and the first answer wins. A refusal the relay gives over
+    /// HTTPS is the read's, and so is an app too old or an attestation that failed; any other HTTPS failure leaves the
+    /// read to the socket. Never fired: exactly `send`. Only for a read: it may run twice.
+    ///
+    /// The socket's request outlives a read that HTTPS ended: its deadline still retires a socket that stays silent
+    /// (`HostedRelayConnection.requestTimeout`), which would otherwise hold the ops after this one. Its late answer is
+    /// dropped, an `UNAVAILABLE` not retried. A cancelled read cancels it.
+    private func read(_ op: Relay_V1_Request.OneOf_Op, overHTTPS: Latch) async throws -> Relay_V1_Response {
+        if overHTTPS.fired { return try await client.perform(op) }
+        // Without a socket `send` is on HTTPS already.
+        guard connection != nil else { return try await send(op) }
+        let abandoned = Latch()
+        let socketDone = Latch()
+        let socket = Task {
+            defer { socketDone.fire() }
+            return try await self.send(op, abandoned: abandoned)
+        }
+        return try await withTaskCancellationHandler {
+            defer { abandoned.fire() }
+            return try await withThrowingTaskGroup(of: Relay_V1_Response?.self) { group in
+                defer { group.cancelAll() }
+                group.addTask {
+                    // Not `socket.value` at once: that wait does not end with this group's cancellation.
+                    await socketDone.wait()
+                    guard socketDone.fired else { return nil }
+                    return try await socket.value
+                }
+                group.addTask {
+                    await overHTTPS.wait()
+                    guard !Task.isCancelled else { return nil }
+                    return try await self.askedOverHTTPS(op)
+                }
+                while let answer = try await group.next() {
+                    if let answer { return answer }
+                }
+                try Task.checkCancellation()
+                throw HostedRelayError.unreachable
+            }
+        } onCancel: {
+            socket.cancel()
+        }
+    }
+
+    /// `op` over HTTPS beside the socket's request; nil when its failure says nothing about the read.
+    private func askedOverHTTPS(_ op: Relay_V1_Request.OneOf_Op) async throws -> Relay_V1_Response? {
+        do {
+            return try await client.perform(op)
+        } catch let refusal as HostedRelayError {
+            switch refusal {
+            case .server, .unsupportedVersion, .attestation: throw refusal
+            case .undecodable, .unreachable: return nil
+            }
+        } catch {
+            return nil
         }
     }
 
@@ -55,6 +121,12 @@ extension HostedRelaySession {
         return result
     }
 
+    /// `changes` for a pull a caller may have asked over HTTPS (`read`).
+    func changes(_ request: Relay_V1_Changes, overHTTPS: Latch) async throws -> Relay_V1_ChangesResult {
+        guard case .changes(let result) = try await read(.changes(request), overHTTPS: overHTTPS).result else { throw Self.wrongAnswer }
+        return result
+    }
+
     public func createUpload(_ request: Relay_V1_CreateUpload) async throws -> Relay_V1_Upload {
         guard case .upload(let result) = try await send(.createUpload(request)).result else { throw Self.wrongAnswer }
         return result
@@ -62,6 +134,14 @@ extension HostedRelaySession {
 
     public func getDownload(_ request: Relay_V1_GetDownload) async throws -> Relay_V1_Download {
         guard case .download(let result) = try await send(.getDownload(request)).result else { throw Self.wrongAnswer }
+        return result
+    }
+
+    /// `getDownload` for a pull a caller may have asked over HTTPS (`read`).
+    func getDownload(_ request: Relay_V1_GetDownload, overHTTPS: Latch) async throws -> Relay_V1_Download {
+        guard case .download(let result) = try await read(.getDownload(request), overHTTPS: overHTTPS).result else {
+            throw Self.wrongAnswer
+        }
         return result
     }
 

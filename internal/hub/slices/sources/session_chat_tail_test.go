@@ -183,6 +183,31 @@ func TestSessionChatTailThenFullParsesOnce(t *testing.T) {
 	if _, last, _ := entryIDs(t, stored(t, s2, "7")); last != "e101" {
 		t.Fatalf("the held full payload overwrote a newer read: last %s", last)
 	}
+
+	// Behind the default Fetch the transcript is parsed once across the tail
+	// pass and the full pass: a later read still has the first line as it was
+	// before it was rewritten in place.
+	c := newCacheChat(t)
+	c.s = c.newSource(nil)
+	for range ChatTailEntries {
+		c.add(t, c.id, "filler")
+	}
+	c.watch(c.id, "", "")
+	c.s.RunDue(ctx)
+	id := itoa(int(c.id))
+	if _, ok := stored(t, c.s, id)["partial"]; !ok {
+		t.Fatal("the first pass stored no tail")
+	}
+	c.rewrite(t, c.id, "hello", "HELLO")
+	c.add(t, c.id, "last")
+	c.clock.advance(StandardChatTiming.Wake)
+	c.s.RunDue(ctx)
+	if _, ok := stored(t, c.s, id)["partial"]; ok {
+		t.Fatal("the second pass stored no full payload")
+	}
+	if got := c.fetched(t, c.id); got[0] != "hello" || got[len(got)-1] != "last" {
+		t.Fatalf("the next read: first %q, last %q; want the parsed line kept and the new one", got[0], got[len(got)-1])
+	}
 }
 
 // The tail is out and the full payload not yet stored when everything goes

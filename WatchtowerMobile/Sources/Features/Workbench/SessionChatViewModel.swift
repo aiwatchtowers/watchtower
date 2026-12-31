@@ -286,6 +286,17 @@ final class SessionChatRequester {
 
     /// Where the screens leave their open's numbers for the next request.
     let timings: SessionChatOpenTimings
+    /// The pulls after a request's answer (session open speed spec, P2): set by the session on the hosted relay only,
+    /// nil on CloudKit and in previews. The screen's model tells it of its chat, this requester of a request sent.
+    var chase: ChatAnswerChase?
+    /// The transport's pull the series waits on, nil once it ended. A stopped series does not cancel it.
+    var chasePull: Task<Void, any Error>?
+    /// The series' wait between its attempts, in seconds (tests).
+    var chaseSleep: @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+    /// Whether a request that left the outbox now may start a series: the session says no while it is not in the
+    /// foreground.
+    var mayChase: () -> Bool = { true }
+    private var departures: SessionChatDepartures?
     private let send: (SessionChatRoute) async throws -> Void
     private let ticks: () -> AsyncStream<Void>
     private var loop: Task<Void, Never>?
@@ -327,7 +338,8 @@ final class SessionChatRequester {
     ) -> SessionChatRequester {
         let timings = timings ?? SessionChatOpenTimings()
         let queuedHere = QueuedRequests()
-        return SessionChatRequester(ticks: ticks, timings: timings) { route in
+        let departures = SessionChatDepartures(store: store)
+        let requester = SessionChatRequester(ticks: ticks, timings: timings) { route in
             let entity = SliceKind.terminalSession.recordName(id: String(route.sessionID))
             let base = SessionChatRequestParams(sessionID: route.sessionID, subagentID: route.agentID, toolUseID: route.toolUseID)
             let params = try base.wireParams()
@@ -361,11 +373,38 @@ final class SessionChatRequester {
                 let id = try await outbox.enqueue(
                     kind: SessionChatRequestParams.actionKind, entityRecordName: entity, params: sent, alongside: forget)
                 queuedHere.note(id, at: queuedAt)
+                departures.note(id, route)
             } catch {
                 if let taken { timings.putBack(taken) }
                 throw error
             }
         }
+        requester.departures = departures
+        departures.sent = { [weak requester] route in requester?.requestSent(route) }
+        return requester
+    }
+
+    /// The outbox ran a flush pass: a request that waited in it may have left.
+    func outboxFlushed() {
+        departures?.check()
+    }
+
+    /// The session left the foreground: the series ends, and the open timings note it.
+    func leftForeground() {
+        timings.noteLeft()
+        chase?.stop()
+    }
+
+    /// The session stops for good: the series ends and is let go, and its pull does not outlive the session.
+    func dropChase() {
+        chase?.stop()
+        chasePull?.cancel()
+        chase = nil
+    }
+
+    private func requestSent(_ route: SessionChatRoute) {
+        guard mayChase() else { return }
+        chase?.requestSent(route)
     }
 
     /// Whether two request params ask for the same chat: `last_open` rides on
@@ -427,8 +466,51 @@ final class SessionChatRequester {
     }
 }
 
+/// The `session_chat_request` rows of one requester that have not left the
+/// outbox yet, oldest first. Apart from `QueuedRequests`: a row goes from here
+/// when it leaves the outbox, from there by its age alone.
+@MainActor
+private final class SessionChatDepartures {
+    /// A row left the outbox as sent.
+    var sent: (SessionChatRoute) -> Void = { _ in }
+    private let store: ReplicaStore
+    private var waiting: [(id: String, route: SessionChatRoute)] = []
+
+    init(store: ReplicaStore) {
+        self.store = store
+    }
+
+    func note(_ id: String, _ route: SessionChatRoute) {
+        waiting.append((id, route))
+        check()
+    }
+
+    /// Forgets each row that is no longer `queued` and reports the ones that left: `sent` or `settled`, or gone from
+    /// the outbox, which is answered. `undelivered` never left. A row with no delivery state (the path without
+    /// `action_seq`) is not reported: nothing in it tells a request the transport sent from one it only queued. A
+    /// store that cannot be read leaves the rows for the next check.
+    func check() {
+        waiting.removeAll { row in
+            let entity = SliceKind.terminalSession.recordName(id: String(row.route.sessionID))
+            guard let rows = try? store.pendingActions(forEntity: entity) else { return false }
+            guard let stored = rows.first(where: { $0.id == row.id }) else {
+                sent(row.route)
+                return true
+            }
+            switch stored.delivery {
+            case .queued: return false
+            case .sent, .settled: sent(row.route)
+            case .undelivered, nil: break
+            }
+            return true
+        }
+    }
+}
+
 /// The `session_chat_request` rows one requester queued, by action id, with
-/// when it queued each on its monotonic clock.
+/// when it queued each on its monotonic clock. Apart from
+/// `SessionChatDepartures`: a row covers a repeat by its age, also with no
+/// delivery state to follow.
 @MainActor
 private final class QueuedRequests {
     private var queued: [String: TimeInterval] = [:]
@@ -451,9 +533,10 @@ struct DecodeProbe: Sendable {
 /// asked while the screen is up. An undecodable record reads as absent.
 /// Without a record it shows the phone's kept copy of the last one received
 /// (`keptAt` set, board #2713 Part 3) until the record arrives and replaces it;
-/// a record that is a cold open's partial tail leaves a kept copy with more
-/// dialog on screen until the full chat follows. A kept copy goes from the
-/// screen when it passes `KeptChats.maxAge`.
+/// a record that is a cold open's partial tail shows at once, under the kept
+/// copy's older entries when the two overlap, until the full chat follows.
+/// What came from a kept copy goes from the screen when that copy passes
+/// `KeptChats.maxAge`.
 @MainActor
 @Observable
 final class SessionChatViewModel {
@@ -477,6 +560,8 @@ final class SessionChatViewModel {
     @ObservationIgnored private var cancellable: ResilientObservation?
     @ObservationIgnored private var patience: Task<Void, Never>?
     @ObservationIgnored private var shown = false
+    /// The replica's record at the observation's last read, as it was read; the outer nil is before the first read.
+    @ObservationIgnored private var lastRead: SessionChat??
     @ObservationIgnored private var tracked: [String: SentLine] = [:]
     @ObservationIgnored private var expiries: [String: Task<Void, Never>] = [:]
     @ObservationIgnored let decodeCache = ReplicaDecodeCache()
@@ -488,9 +573,9 @@ final class SessionChatViewModel {
     @ObservationIgnored private(set) var timingSource = SessionChatOpenTiming.Source.replica
     @ObservationIgnored private var open = OpenMeasurement()
     @ObservationIgnored private var feedEntriesEmpty = false
-    /// The record arrived as a partial tail while a kept copy with more dialog was on screen: the copy stays.
-    @ObservationIgnored private var holdsKept = false
-    /// The one recheck of the shown kept copy at `keptAt + KeptChats.maxAge`, and the `keptAt` it is for.
+    /// The `keptAt` of the kept copy whose older entries stand above a partial record; nil when none do.
+    private var borrowedAt: Date?
+    /// The one recheck of what is shown from a kept copy, at its `keptAt + KeptChats.maxAge`, and that `keptAt`.
     @ObservationIgnored private var keptExpiry: Task<Void, Never>?
     @ObservationIgnored private var keptExpiryAt: Date?
     @ObservationIgnored private var newestLocalRow: LocalRow?
@@ -592,25 +677,40 @@ final class SessionChatViewModel {
         return "\(more) earlier \(more == 1 ? "message" : "messages") — open on the tower"
     }
 
+    private var chatRoute: SessionChatRoute {
+        SessionChatRoute(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID)
+    }
+
     /// The screen appeared: observe and ask the Mac for the chat.
     func appeared() {
         shown = true
         // One measurement per screen: a return from a pushed subagent is not an open.
         if open.start == nil {
             open.start = clock()
-            open.tap = requester.timings.tapped(SessionChatRoute(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID))
+            open.tap = requester.timings.tapped(chatRoute)
         }
+        // Before the observation and the request, so that a record that arrives or a request sent from here on counts.
+        // A new screen has no record yet, whatever the replica holds. With the record on screen already (a return
+        // from a pushed subagent) this is no open.
+        if !hasRecord { requester.chase?.screenAppeared(chatRoute) }
         observe()
         requester.start(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID)
         patience?.cancel()
         patience = nil
         waitingTooLong = false
         if !hasRecord { startPatience() }
-        if let keptAt { scheduleKeptExpiry(keptAt) }
+        if let shownKeptAt { scheduleKeptExpiry(shownKeptAt) }
     }
 
-    /// The tower's record arrived: on screen, or held behind a kept copy with more dialog while it is a partial tail.
-    private var hasRecord: Bool { chat != nil && (keptAt == nil || holdsKept) }
+    /// Entries of a kept copy are on screen: the whole copy, or its older entries above a partial record. What they
+    /// say is running was so then.
+    var showsKeptEntries: Bool { shownKeptAt != nil }
+
+    /// The `keptAt` of the kept copy whose entries are on screen.
+    private var shownKeptAt: Date? { keptAt ?? borrowedAt }
+
+    /// The tower's record arrived: it is on screen, alone or under a kept copy's older entries.
+    private var hasRecord: Bool { chat != nil && keptAt == nil }
 
     /// The screen went away: stop asking.
     func disappeared() {
@@ -621,13 +721,14 @@ final class SessionChatViewModel {
             finishOpen(firstFrameMs: open.keptFrameMs, abandonedMs: elapsedMs())
         }
         requester.stop(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID)
+        requester.chase?.screenClosed(chatRoute)
         patience?.cancel()
         patience = nil
         cancelKeptExpiry()
     }
 
-    /// Rechecks the shown kept copy once, when it passes `KeptChats.maxAge` (its read then serves none): a
-    /// copy on screen goes as one opened later would not show. Scheduled once per `keptAt`.
+    /// Rechecks what is shown from a kept copy once, when the copy passes `KeptChats.maxAge` (its read then
+    /// serves none): it goes from the screen as a copy opened later would not show. Scheduled once per `keptAt`.
     private func scheduleKeptExpiry(_ keptAt: Date) {
         guard shown, keptExpiryAt != keptAt else { return }
         keptExpiry?.cancel()
@@ -659,12 +760,7 @@ final class SessionChatViewModel {
             let read = try store.reader.read { db in
                 try Self.readShown(recordName: recordName, from: db, store: store, cache: cache)
             }
-            // An aged copy is not held behind a partial record any more, nor held again.
-            let aged = keptAt.map { store.keptChatIsExpired(keptAt: $0) } ?? true
-            if aged { holdsKept = false }
-            show(read, recordName: recordName, mayHold: !aged)
-            // Still on screen (the clock moved back, so it is not aged yet): one more recheck for what it has left.
-            if let keptAt { scheduleKeptExpiry(keptAt) }
+            show(read, recordName: recordName)
         } catch {
             Self.logger.warning("kept chat recheck failed: \(String(describing: error), privacy: .public)")
         }
@@ -690,11 +786,11 @@ final class SessionChatViewModel {
         guard !open.awaitsPlace else {
             if open.endFrameMs == nil {
                 open.endFrameMs = elapsedMs()
-                open.endFrameKept = keptAt != nil
+                open.endFrameKept = showsKeptEntries
             }
             return
         }
-        frameDrawn(at: nil, kept: keptAt != nil)
+        frameDrawn(at: nil, kept: showsKeptEntries)
     }
 
     /// The feed is on its way to a reading place, or stopped short of it: then the chat opened at its end, when that
@@ -901,29 +997,42 @@ final class SessionChatViewModel {
         )
     }
 
-    /// Puts one read on screen: the record, else the kept copy. A record that is a partial tail leaves a kept
-    /// copy with more dialog on screen (with its "as of" line) until the full chat arrives; the open still
-    /// counts the record's arrival.
-    /// `mayHold` false (the kept copy on screen aged out) shows the record even when it is partial.
-    private func show(_ read: ShownChat, recordName: String, mayHold: Bool = true) {
+    /// Tells the pull series of a record that arrived under this screen. The one the replica held at the first read did
+    /// not, nor does the same record read again (the observation restarted, or a kept copy aged out). Nor does a partial
+    /// tail: the full chat follows it, and its socket event can be lost as well.
+    private func noteArrival(_ record: SessionChat?) {
+        defer { lastRead = .some(record) }
+        guard let lastRead, let record, !record.partial, record != lastRead else { return }
+        requester.chase?.recordArrived(chatRoute)
+    }
+
+    /// Puts one read on screen: the record, else the kept copy. A record that is a partial tail takes the older
+    /// entries of the kept copy on screen above it (`joined`), until the full chat arrives, that copy ages out or
+    /// its row is wiped. Without one on screen before it the tail shows alone.
+    private func show(_ read: ShownChat, recordName: String) {
         if let stamp = read.unopenable { dropKept(recordName: recordName, stamp) }
+        noteArrival(read.keptAt == nil ? read.chat : nil)
         if let record = read.chat, read.keptAt == nil {
             recordArrived(record)
             waitingTooLong = false
             patience?.cancel()
             patience = nil
-            // The kept row must still exist: a wipe (the hub frozen) or a drop releases the copy on screen.
-            if mayHold, record.partial, read.keptStamp != nil, keptAt != nil, let kept = chat,
-               Self.dialogCount(kept) > Self.dialogCount(record) {
-                holdsKept = true
+            // The kept row must still exist (a wipe or a drop takes the borrowed entries too), and the join is with
+            // what is on screen, so a second read of the same tail, or the next tail, keeps them.
+            if record.partial, read.keptStamp != nil, let shownKeptAt,
+               !store.keptChatIsExpired(keptAt: shownKeptAt),
+               let joined = chat.flatMap({ Self.joined(kept: $0, tail: record) }) {
+                chat = joined
+                borrowedAt = shownKeptAt
+                scheduleKeptExpiry(shownKeptAt)
             } else {
-                holdsKept = false
                 chat = record
-                keptAt = nil
+                borrowedAt = nil
                 cancelKeptExpiry()
             }
+            keptAt = nil
         } else {
-            holdsKept = false
+            borrowedAt = nil
             chat = read.chat
             keptAt = read.keptAt
             if let kept = read.chat, let keptAt = read.keptAt {
@@ -940,8 +1049,42 @@ final class SessionChatViewModel {
         waitingForKeys = false
     }
 
-    nonisolated static func dialogCount(_ chat: SessionChat) -> Int {
-        chat.entries.lazy.filter(WorkchatAgents.isDialog).count
+    /// The kept entries older than the tail, then the tail; the rest of the record is the tail's. The tail takes the
+    /// place of the kept copy's end: the join is where every kept entry from there on is equal in id, kind and time,
+    /// none of which its growth changes, to the tail's entry at the same place; where several places are, the first.
+    /// Nil when there is no such place (a gap, the agent having written more than a tail since; or a kept end that
+    /// the tail does not repeat entry for entry), when no older entry remains above it, or when the tail or the kept
+    /// copy is empty. The tail's first entry found higher up in the kept copy is not proof of the place: an id
+    /// repeats across a session's files under an older Codex (`L<offset>`). A kept end that the chat repeats exactly
+    /// further on is taken for the join. A time can change between reads (an OpenCode entry may take it from another source; the
+    /// separator of a conversation with no entry yet has none until its first), and a subagent's report stays last
+    /// behind what it writes later: with such an entry in the kept end the tail shows alone. The tail's version of an
+    /// entry wins. An older entry is left out only as a repeat of one that stays (in the tail, or above it), two equal
+    /// in id, kind and time counting as one; where it is another entry under the same id, the join is refused rather
+    /// than leave a hole.
+    nonisolated static func joined(kept: SessionChat, tail: SessionChat) -> SessionChat? {
+        func isSame(_ a: SessionChat.Entry, _ b: SessionChat.Entry) -> Bool {
+            a.id == b.id && a.kind == b.kind && a.at == b.at
+        }
+        // Only the last `tail.entries.count` places can hold a kept end no longer than the tail.
+        let places = max(0, kept.entries.count - tail.entries.count)..<kept.entries.count
+        guard let index = places.first(where: { place in
+            kept.entries[place...].elementsEqual(tail.entries.prefix(kept.entries.count - place), by: isSame)
+        }) else { return nil }
+        var staying = Dictionary(tail.entries.map { ($0.id, $0) }) { first, _ in first }
+        var older: [SessionChat.Entry] = []
+        for entry in kept.entries[..<index] {
+            if let other = staying[entry.id] {
+                guard isSame(other, entry) else { return nil }
+            } else {
+                staying[entry.id] = entry
+                older.append(entry)
+            }
+        }
+        guard !older.isEmpty else { return nil }
+        return SessionChat(
+            sessionID: tail.sessionID, agentID: tail.agentID, live: tail.live, entriesMore: tail.entriesMore,
+            partial: tail.partial, entries: older + tail.entries, activity: tail.activity)
     }
 
     /// Drops a kept copy that no longer opens, outside the observation (its
@@ -965,7 +1108,7 @@ final class SessionChatViewModel {
         /// A kept copy that no longer opens (keys rotated): the screen drops it.
         var unopenable: KeptChatStamp?
         /// Beside a partial record: the kept row's stamp (nil when there is none), so the observation sees the
-        /// kept row go and a copy held on screen is released.
+        /// kept row go and the entries borrowed from it leave the screen.
         var keptStamp: KeptChatStamp?
     }
 

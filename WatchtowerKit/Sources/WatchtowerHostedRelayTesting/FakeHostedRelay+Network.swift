@@ -408,6 +408,8 @@ final class FakeRelaySocket: RelaySocket, @unchecked Sendable {
     let connectionID = UUID().uuidString
     var hello = false
     var subscriptions: Set<String> = []
+    /// `silenceSockets`: no frame goes to the client any more (relay lock held).
+    var silent = false
 
     private let relay: FakeHostedRelay
     private let pipe = OSAllocatedUnfairLock(initialState: Pipe())
@@ -421,6 +423,7 @@ final class FakeRelaySocket: RelaySocket, @unchecked Sendable {
     // MARK: - Server side
 
     func deliver(_ frame: Relay_V1_Frame) {
+        guard !silent else { return }
         guard let data = try? frame.serializedData() else { return }
         push(.binary(data))
     }

@@ -1395,6 +1395,56 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         try assertTop(Self.entryNames, is: before.item, before.hidden)
     }
 
+    /// The kept copy opens at the place; the tail joined under it, then the whole chat, leave the reader there.
+    func testTheJoinedCopyThenTheFullChatKeepThePlace() async throws {
+        let chat = try await workchat()
+        try await chat.publish(1...95)
+        try await chat.demo.deleteChat("session_chat-10")
+        keep("e42", hidden: 40, newest: "e95", for: "session:10")
+        _ = try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
+        try assertTop(Self.entryNames, is: "e42", 40, "the kept copy")
+        let content = try XCTUnwrap(feed.scroll).contentSize.height
+
+        try await chat.publish(61...100, isPartial: true)
+        await settle()
+        // The end is too far from the place to be laid out; its five new rows add to the height.
+        XCTAssertGreaterThan(try XCTUnwrap(feed.scroll).contentSize.height, content + 100, "the tail shows at once")
+        try assertTop(Self.entryNames, is: "e42", 40, "the tail is joined under the kept entries")
+
+        try await chat.publish(1...100)
+        await settle()
+        try assertTop(Self.entryNames, is: "e42", 40, "the whole chat")
+    }
+
+    /// Both chat screens over a joined view: a borrowed running subagent is listed, not counted, until the whole chat.
+    func testTheAgentsButtonCountsNoBorrowedMarker() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        for agent in [nil, "demo-2"] {
+            let chat = try await workchat()
+            let env = chat.root.env
+            try await chat.publish(1...8, agent: agent, hasAgent: true)
+            try await chat.demo.deleteChat("session_chat-10" + (agent.map { "-\($0)" } ?? ""))
+            let screen = agent.map { id in
+                AnyView(SessionChatView(
+                    replica: env.workbenchReplica, route: SessionChatRoute(sessionID: 10, agentID: id, toolUseID: "toolu_demo2"),
+                    store: chat.demo.store, requester: env.chatRequests))
+            } ?? AnyView(chat.view(store))
+            let (window, _) = try await openScreen(screen, env: env, rows: Self.entryNames)
+            func values() -> [String] { HostedStack.accessibilityValues(in: window, labelled: WorkchatAgentsText.title) }
+            func isShown(_ text: String) -> Bool { HostedStack.accessibilityLabels(in: window).contains { $0.contains(text) } }
+
+            try await chat.publish(6...9, isPartial: true, agent: agent, newestText: "The tail is here.")
+            try await turnUntil("the tail shows") { isShown("The tail is here.") }
+            XCTAssertFalse(isShown("as of "), "joined: the end is fresh")
+            XCTAssertEqual(Set(values()), [WorkchatAgentsText.badgeValue(.listed)], agent ?? "the session's chat")
+
+            try await chat.publish(1...9, agent: agent, hasAgent: true, newestText: "The whole chat is here.")
+            try await turnUntil("the whole chat shows") { isShown("The whole chat is here.") }
+            XCTAssertEqual(Set(values()), [WorkchatAgentsText.badgeValue(.working(1))], agent ?? "the session's chat")
+        }
+    }
+
     /// A cold open's tail comes first, then the whole chat, which holds the place.
     func testAPlaceBeforeAWorkchatsTailWaitsForTheWholeChatUnlessTheReaderTypes() async throws {
         for isTyping in [false, true] {
