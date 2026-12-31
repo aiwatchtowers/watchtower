@@ -16,6 +16,9 @@ got="$(grep -oE '(make +mobile-[a-z-]+|xcodebuild)' <<<"$job" | tr '\n' ' ' || t
 [ "$got" = "make mobile-build-for-testing make mobile-test-without-building " ] \
   || note_fail "the mobile-app job must run mobile-build-for-testing then mobile-test-without-building and no other build, got: $got"
 
+# Each step names its one target; anything else on the line is an assignment. A
+# second target added to both steps would build again.
+assignments='^args:( [A-Za-z_][A-Za-z0-9_]*=("[^"]*"|[^ "]*))*$'
 # Both steps must pass make the same arguments (SIM, MOBILE_DD, …), or the
 # second looks for the build somewhere else or with other settings.
 step_args() { sed -n "s/^ *run: make $1\([ ].*\)\{0,1\}$/args:\1/p" <<<"$job"; }
@@ -23,6 +26,9 @@ build_step="$(step_args mobile-build-for-testing)"
 test_step="$(step_args mobile-test-without-building)"
 { [ -n "$build_step" ] && [ "$build_step" = "$test_step" ]; } \
   || note_fail "the Build and Test steps pass different make arguments: build=[$build_step] test=[$test_step]"
+for step in "$build_step" "$test_step"; do
+  grep -qE "$assignments" <<<"$step" || note_fail "a step gives make more than one target and its variables: [$step]"
+done
 
 # recipe <target> [make args…]: the dry run, continuation lines joined and
 # spaces squeezed.
@@ -39,11 +45,13 @@ for pair in mobile-build-for-testing:build-for-testing mobile-test-without-build
     || note_fail "${pair%:*} must run xcodebuild ${pair#*:} once and no other xcodebuild, got: $calls"
 done
 
-# The simulator starts before the compile and the tests wait for its boot.
-[[ "$(recipe mobile-build-for-testing)" == *'simctl boot "'*'xcodebuild build-for-testing'* ]] \
-  || note_fail "mobile-build-for-testing does not boot the simulator before the compile"
-[[ "$(recipe mobile-test-without-building)" == *'simctl bootstatus "'*'" -b'*'simctl uninstall'*'xcodebuild test-without-building'* ]] \
-  || note_fail "mobile-test-without-building does not wait for the boot before it uses the simulator"
+# The simulator starts before the compile and the tests wait for its boot, both
+# on the device the destination names.
+lookup="mobile-sim-udid.py 'WT_DEST'"
+[[ "$(recipe mobile-build-for-testing MOBILE_DEST=WT_DEST)" == *"$lookup"*'simctl boot "$udid"'*'xcodebuild build-for-testing'* ]] \
+  || note_fail "mobile-build-for-testing does not boot the destination's simulator before the compile"
+[[ "$(recipe mobile-test-without-building MOBILE_DEST=WT_DEST)" == *"$lookup"*'simctl bootstatus "$udid" -b'*'simctl uninstall "$udid"'*'xcodebuild test-without-building'* ]] \
+  || note_fail "mobile-test-without-building does not wait for the destination's simulator before it uses it"
 
 # xcodebuild_args <target> <action> [make args…]: what follows the action.
 xcodebuild_args() {

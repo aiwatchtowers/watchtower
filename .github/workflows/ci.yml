@@ -57,7 +57,8 @@ jobs:
   #            job as the backstop.
   #            scripts/tests/test-ci-path-filters.sh fails when a test starts
   #            reading a path across the line that its filter misses.
-  #   mobile — the iPhone app, the Kit it builds on, the Makefile or this file.
+  #   mobile — the iPhone app, the Kit it builds on, the Makefile (with the
+  #            simulator lookup it runs) or this file.
   #   deck   — the Stream Deck plugin, the mac_load.get golden its tests
   #            read, the Makefile or this file.
   # A push (main included) and workflow_dispatch always run everything; the
@@ -106,7 +107,7 @@ jobs:
               - '!WatchtowerChat/**'
               - '!WatchtowerChatText/**'
             mobile:
-              - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,Makefile,.github/workflows/ci.yml}'
+              - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,Makefile,scripts/mobile-sim-udid.py,.github/workflows/ci.yml}'
             guide:
               - 'docs/guide/**'
             deck:
@@ -1067,7 +1068,10 @@ jobs:
       # extensions, test bundle) that Test runs without compiling. Signed to run
       # locally with StoreKitTesting.entitlements, which needs no team or
       # keychain on the runner. A separate `make mobile-build` here would compile
-      # everything twice (its signing settings differ).
+      # everything twice (its signing settings differ). Build also starts the
+      # simulator; a new device's first boot can outlast the compile (6m52s
+      # beside one, 37s idle, measured locally), so Test may begin by waiting
+      # for it, within its own timeout.
       - name: Build
         timeout-minutes: 20
         run: make mobile-build-for-testing SIM="$SIM"
@@ -1090,8 +1094,8 @@ jobs:
           ls -l mobile-diagnostics
 
       # Its own step after the bundle: a simulator that hangs here must not cost the bundle.
-      # continue-on-error: after a failed Build the simulator may not be
-      # running, and this step must not add a second failure.
+      # continue-on-error: diagnostics must not add a failure of their own (this
+      # step's timeout, or a simulator that never booted).
       - name: Keep storekitd's log
         if: failure()
         continue-on-error: true

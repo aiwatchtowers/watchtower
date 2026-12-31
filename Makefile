@@ -291,12 +291,9 @@ MOBILE_TEST_XCB = -project $(MOBILE_PROJ) -scheme WatchtowerMobile -destination 
 	$(MOBILE_TEST_SETTINGS) $(MOBILE_XCB)
 MOBILE_TEST_RUN = -test-timeouts-enabled YES -default-test-execution-time-allowance $(MOBILE_TEST_LIMIT) \
 	-maximum-test-execution-time-allowance $(MOBILE_TEST_LIMIT) $(MOBILE_ONLY)
-define mobile_fresh_sim
-xcrun simctl boot "$(SIM)" 2>/dev/null || true
-xcrun simctl uninstall "$(SIM)" $(MOBILE_BUNDLE_ID) 2>/dev/null || true
-endef
 mobile-test: mobile-dd-check
-	$(mobile_fresh_sim)
+	xcrun simctl boot "$(SIM)" 2>/dev/null || true
+	xcrun simctl uninstall "$(SIM)" $(MOBILE_BUNDLE_ID) 2>/dev/null || true
 	$(LOW_PRIO) xcodebuild test $(MOBILE_TEST_XCB) $(MOBILE_TEST_RUN)
 
 # mobile-test in two halves, so CI compiles once and still reports a compile
@@ -304,14 +301,16 @@ mobile-test: mobile-dd-check
 # it runs what the first left in MOBILE_DD (stale if the sources changed since,
 # an error if there is nothing). The first half starts the simulator so that it
 # warms up during the compile; the second waits for the boot to finish, or its
-# first tests would spend their time limit on a simulator still starting.
+# first tests would spend their time limit on a simulator still starting. Both
+# take the device from MOBILE_DEST, as xcodebuild does, not from SIM.
+MOBILE_SIM_UDID = udid="$$(python3 scripts/mobile-sim-udid.py '$(MOBILE_DEST)')" || exit 1
 mobile-build-for-testing: mobile-dd-check
-	xcrun simctl boot "$(SIM)" 2>/dev/null || true
+	$(MOBILE_SIM_UDID); [ -z "$$udid" ] || xcrun simctl boot "$$udid" 2>/dev/null || true
 	$(LOW_PRIO) xcodebuild build-for-testing $(MOBILE_TEST_XCB)
 
 mobile-test-without-building: mobile-dd-check
-	xcrun simctl bootstatus "$(SIM)" -b
-	$(mobile_fresh_sim)
+	$(MOBILE_SIM_UDID); [ -z "$$udid" ] || { xcrun simctl bootstatus "$$udid" -b && \
+		{ xcrun simctl uninstall "$$udid" $(MOBILE_BUNDLE_ID) 2>/dev/null || true; }; }
 	$(LOW_PRIO) xcodebuild test-without-building $(MOBILE_TEST_XCB) $(MOBILE_TEST_RUN)
 
 # Build, boot the simulator, install and launch: the mobile app-dev.
