@@ -467,7 +467,7 @@ func laterOf(a, b time.Time) time.Time {
 func readIdeas(ctx context.Context, tx *sql.Tx, cleared int64) ([]idea, error) {
 	var out []idea
 	err := eachRow(ctx, tx, `SELECT id, kind, status, title, essence, chat_born, updated_at,
-			(status = 'proposed' OR needs_review = 1) AND (kind != 'decision' OR chat_born = 1)
+			`+ideaAwaitsVerdict+`
 		FROM ideas WHERE kind IN ('idea', 'note', 'decision') AND status != 'merged'
 		ORDER BY updated_at DESC, id DESC`, nil, func(rows *sql.Rows) error {
 		var i idea

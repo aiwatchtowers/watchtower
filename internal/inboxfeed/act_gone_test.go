@@ -1,6 +1,8 @@
 package inboxfeed
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 
 	"watchtower/internal/tower"
@@ -22,18 +24,25 @@ func TestAct_GoneCard(t *testing.T) {
 	}{
 		{"item read", "messages", api.ActRead, api.ActParams{RefKind: api.RefInboxItem, RefID: 42}, "Couldn't mark it read: " + gone},
 		{"item done", "messages", api.ActRef, item(api.RefResolve, ""), "Couldn't resolve it: " + gone},
+		{"item dismiss", "messages", api.ActRef, item(api.RefDismiss, ""), "Couldn't dismiss it: " + gone},
 		{"item snooze", "messages", api.ActRef, item(api.RefSnooze, "2026-11-17T09:00:00Z"), "Couldn't snooze: " + gone},
 		{"item reply", "messages", api.ActReplyPropose, api.ActParams{RefKind: api.RefInboxItem, RefID: 42, Text: "On it"}, "Couldn't send the reply: " + gone},
 		{"card read", "o42", api.ActRead, api.ActParams{ContentHash: "h"}, "Couldn't mark it read: " + gone},
 		{"card done", "o42", api.ActDone, api.ActParams{ContentHash: "h"}, "Couldn't mark it done: " + gone},
 		{"card dismiss", "o42", api.ActDismiss, api.ActParams{ContentHash: "h"}, "Couldn't dismiss it: " + gone},
 		{"card press", "o42", api.ActPress, api.ActParams{Index: new(int), ContentHash: "h"}, "Couldn't do that: " + gone},
+		{"card run now", "o42", api.ActRunNow, api.ActParams{}, "Couldn't run it now: " + gone},
 		{"track", "tracks", api.ActRef, api.ActParams{RefKind: api.RefTrack, RefID: 42, RefVerb: api.RefDone}, "Couldn't mark it done: " + mac},
 		{"idea", "ideas", api.ActRef, api.ActParams{RefKind: api.RefIdea, RefID: 42, RefVerb: api.RefApprove}, "Couldn't approve it: " + mac},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := seeded(t, nil)
-			tw := actTower(d, actNow, fixtureDeps(t, d))
+			deps := fixtureDeps(t, d)
+			deps.RunNow = func(context.Context, int64, json.RawMessage) (int64, error) {
+				t.Error("a run was queued for a card that is gone")
+				return 0, nil
+			}
+			tw := actTower(d, actNow, deps)
 			origins := []tower.Origin{socket}
 			if c.verb != api.ActPress && c.verb != api.ActReplyPropose {
 				origins = append(origins, hub)

@@ -117,6 +117,11 @@ func waitingRows(refs []ref, waits map[ref]bool) int {
 	return n
 }
 
+// ideaAwaitsVerdict is an idea (a chat-born decision too) that waits for the
+// owner's verdict. The root's count subtracts the older ones readIdeas finds,
+// so both must ask the same.
+const ideaAwaitsVerdict = `(status = 'proposed' OR needs_review = 1) AND (kind != 'decision' OR chat_born = 1)`
+
 // legacyCounts are the badge's terms from before the folders, by the folder
 // that shows them now (ActionStripViewModel.legacyCounts): Needs approval
 // (the root on a tree without it) counts the actions that wait on the
@@ -138,8 +143,7 @@ func legacyCounts(ctx context.Context, tx *sql.Tx, t tree, now time.Time, today 
 	}{
 		{"actions", `SELECT COUNT(*) FROM agent_actions WHERE ` + db.AwaitingOwnerClause(), nil, false},
 		{"reminders", `SELECT COUNT(*) FROM reminders WHERE status = 'pending' AND remind_at <= ?`, []any{nowUTC}, false},
-		{"ideas", `SELECT COUNT(*) FROM ideas WHERE (status = 'proposed' OR needs_review = 1)
-			AND (kind != 'decision' OR chat_born = 1)`, nil, true},
+		{"ideas", `SELECT COUNT(*) FROM ideas WHERE ` + ideaAwaitsVerdict, nil, true},
 		{"briefing", `SELECT COUNT(*) FROM (SELECT date, read_at FROM briefings ORDER BY created_at DESC, id DESC LIMIT 1)
 			WHERE date = ? AND (read_at IS NULL OR read_at = '')`, []any{today}, true},
 	}
