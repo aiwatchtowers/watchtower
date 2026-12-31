@@ -279,6 +279,19 @@ final class ChatPressZonesPhoneTests: XCTestCase {
         }
     }
 
+    // MARK: - The Mac's Set Up Inbox button
+
+    /// The setup is on the Mac: here its button is a line, without the model's label and with nothing to press.
+    func testSetUpButtonIsALineOnThePhone() throws {
+        let link = "watchtower-nav://inbox-setup?words=finance"
+        let elements = try host(part("text", ##"{"text":"Check your words.\n\n[Open it](\##(link))"}"##), Record())
+        let labels = elements.map(\.label)
+        XCTAssertTrue(labels.contains("Check your words."), "\(labels)")
+        XCTAssertTrue(labels.contains("Set up the Inbox on your Mac"), "\(labels)")
+        XCTAssertFalse(labels.contains { $0.contains("Open it") }, "\(labels)")
+        XCTAssertFalse(elements.contains(where: \.isControl))
+    }
+
     // MARK: - Selection
 
     /// The phone's own Markdown; the cards that both apps share: `ChatPressTargetTests`.

@@ -12,10 +12,18 @@ struct ChatAnswerText: View {
     let isOwner: Bool
     /// The phone keeps the agent's text plain (spec 2026-11-24-workchat-polish C2).
     var highlighting: MessageHighlighting?
+    /// The Mac's Set Up Inbox button is a line here: the setup is on the Mac.
+    var offersInboxSetup = false
 
     var body: some View {
         if isOwner {
             Text(text).font(.callout).chatSelectableText()
+        } else if offersInboxSetup, let offer = InboxSetupOffer(answer: text) {
+            VStack(alignment: .leading, spacing: MarkdownRunBuilder.blockSpacing) {
+                if !offer.before.isEmpty { MarkdownRuns(blocks: offer.before) }
+                Text(InboxSetupOffer.phoneLine).font(.callout).foregroundStyle(.secondary)
+                if !offer.after.isEmpty { MarkdownRuns(blocks: offer.after) }
+            }
         } else {
             MarkdownRuns(text: text)
         }
@@ -24,14 +32,18 @@ struct ChatAnswerText: View {
 
 /// An answer's Markdown as SwiftUI runs.
 public struct MarkdownRuns: View {
-    let text: String
+    private let blocks: [MarkdownBlock]
 
     public init(text: String) {
-        self.text = text
+        self.init(blocks: MarkdownDocument.parse(text))
+    }
+
+    init(blocks: [MarkdownBlock]) {
+        self.blocks = blocks
     }
 
     public var body: some View {
-        let segments = MarkdownRunBuilder.segments(MarkdownDocument.parse(text))
+        let segments = MarkdownRunBuilder.segments(blocks)
         VStack(alignment: .leading, spacing: MarkdownRunBuilder.blockSpacing) {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 switch segment {
