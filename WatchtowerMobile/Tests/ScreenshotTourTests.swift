@@ -1303,33 +1303,6 @@ final class ScreenshotTourTests: XCTestCase {
         return rows
     }
 
-    /// S37–S40, S37b, S48: Settings → Diagnostics, each state through a fixed reader, light, dark and narrow.
-    private func captureDiagnostics(host: ScreenshotHost) async throws -> [ScreenshotHost.IndexRow] {
-        var rows: [ScreenshotHost.IndexRow] = []
-        let settings = SettingsViewModel()
-        settings.refreshBattery()
-        let diagnostics: [(String, String, LatencyDiagnosticsModel.State)] = [
-            ("S37", "diagnostics-rows", .rows([
-                .init(title: "Relay", count: "214 actions", result: "p50 0.31 s · p90 0.7 s", answer: "Tower's answer: p50 0.12 s · p90 0.3 s")
-            ])),
-            ("S37b", "diagnostics-rows-icloud", .rows([
-                .init(title: "iCloud", count: "214 actions", result: "p50 0.31 s · p90 0.7 s", answer: "Tower's answer: p50 0.12 s · p90 0.3 s")
-            ])),
-            ("S38", "diagnostics-empty", .empty),
-            ("S48", "diagnostics-needs-mac-update", .needsMacUpdate),
-            ("S39", "diagnostics-loading", .loading),
-            ("S40", "diagnostics-error", .failed)
-        ]
-        for (number, slug, state) in diagnostics {
-            let view = NavigationStack { DiagnosticsView(settings: settings, reader: LatencyDiagnosticsReader(fixed: state)) }
-            try await host.captureThree("\(number)-\(slug)", view)
-            rows.append(ScreenshotHost.IndexRow(
-                number: number, view: "DiagnosticsView", source: "Features/Settings/DiagnosticsView.swift",
-                reached: "bare stack, a fixed reader, light/dark/narrow"))
-        }
-        return rows
-    }
-
     /// A narrow scroll past any list's end: `captureThree` stops at the end.
     static let toTheEnd: CGFloat = 100_000
 

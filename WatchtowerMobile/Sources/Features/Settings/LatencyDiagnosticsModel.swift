@@ -3,10 +3,14 @@ import Observation
 import WatchtowerSync
 
 /// Settings → Diagnostics' action timings (relay client Phase 4 Task 15, mockup S37–S40, S48): the percentiles of
-/// the samples the replica stores (Task 14), per transport. Every text lives here and is asserted in
-/// `LatencyDiagnosticsModelTests`.
+/// the samples the replica stores (Task 14), per transport, then the tap → shown and return → data read timings
+/// (session speed metrics, #4099, mockup S37c). Every text lives here and is asserted in `LatencyDiagnosticsModelTests`.
 struct LatencyDiagnosticsModel: Equatable {
-    enum State: Equatable { case loading, empty, needsMacUpdate, failed, rows([Row]) }
+    enum State: Equatable {
+        case loading, empty, needsMacUpdate, failed
+        /// The answer rows are never empty here; the other two cards may have no row and are then not drawn.
+        case rows([Row], confirm: [ConfirmRow], wake: [WakeRow])
+    }
 
     struct Row: Equatable {
         let title: String
@@ -15,7 +19,26 @@ struct LatencyDiagnosticsModel: Equatable {
         let answer: String
     }
 
+    /// One action of the tap → shown card, with a line per transport.
+    struct ConfirmRow: Equatable {
+        let title: String
+        let count: String
+        let lines: [String]
+    }
+
+    /// One transport of the return → data read card.
+    struct WakeRow: Equatable {
+        let title: String
+        let count: String
+        let line: String
+    }
+
+    /// The timing card the footer sits under.
+    enum FooterPlace: Equatable { case answers, confirm, wake }
+
     static let header = "Action → result on screen · 7 days"
+    static let confirmHeader = "Tap → shown on this iPhone · 7 days"
+    static let wakeHeader = "Return to the app → data read · 7 days"
     static let footer = "Measured on this iPhone only. Nothing is sent anywhere."
     static let emptyText = "No timings yet. They appear after your first action."
     /// No sample and no hub on the ordered path: legacy actions are not timed.
@@ -26,20 +49,69 @@ struct LatencyDiagnosticsModel: Equatable {
 
     let state: State
 
+    /// Relay first, on every card.
+    private static let transports: [(kind: TransportKind, title: String)] = [(.relay, "Relay"), (.cloudKit, "iCloud")]
+
+    private static let boardKinds: Set<ActionKind> = [
+        .boardTargetStatus, .boardTargetPriority, .boardCommentAdd, .boardCommentReply, .boardTargetCreate
+    ]
+
+    /// The tap → shown rows in the mockup's order. A kind in none of them is not shown.
+    private static let confirmGroups: [(title: String, kinds: Set<ActionKind>)] = [
+        ("Start a session", [.sessionStart]),
+        ("Send to a session", [.sessionInput]),
+        ("Open a session chat", [.sessionChatRequest]),
+        ("Board change", boardKinds),
+        ("Answer an ask", [.askAnswer]),
+        ("Run an automation", [.automationRun])
+    ]
+
     /// Relay first; a transport with no sample has no row.
     static func rows(_ samples: [LatencySample]) -> [Row] {
-        [(TransportKind.relay, "Relay"), (.cloudKit, "iCloud")].compactMap { kind, title in
+        transports.compactMap { kind, title in
             let own = samples.filter { $0.transport == kind }
             guard !own.isEmpty else { return nil }
             let result = own.map(\.resultMs).sorted()
             let answer = own.map(\.answerMs).sorted()
             return Row(
                 title: title,
-                count: own.count == 1 ? "1 action" : "\(own.count) actions",
+                count: count(own.count, "action"),
                 result: line(result),
                 answer: "Tower's answer: " + line(answer)
             )
         }
+    }
+
+    /// One row per action with samples; its count covers both transports, each transport with samples has a line.
+    static func confirmRows(_ samples: [ConfirmSample]) -> [ConfirmRow] {
+        confirmGroups.compactMap { title, kinds in
+            let own = samples.filter { ActionKind(rawValue: $0.kind).map(kinds.contains) ?? false }
+            guard !own.isEmpty else { return nil }
+            let lines = transports.compactMap { transport, name -> String? in
+                let times = own.filter { $0.transport == transport }.map(\.confirmMs).sorted()
+                return times.isEmpty ? nil : "\(name): " + line(times)
+            }
+            return ConfirmRow(title: title, count: count(own.count, "action"), lines: lines)
+        }
+    }
+
+    /// Relay first; a transport with no return has no row.
+    static func wakeRows(_ samples: [WakeSample]) -> [WakeRow] {
+        transports.compactMap { transport, title in
+            let times = samples.filter { $0.transport == transport }.map(\.wakeMs).sorted()
+            guard !times.isEmpty else { return nil }
+            return WakeRow(title: title, count: count(times.count, "return"), line: line(times))
+        }
+    }
+
+    /// The last card that has rows.
+    static func footerPlace(confirm: [ConfirmRow], wake: [WakeRow]) -> FooterPlace {
+        if !wake.isEmpty { return .wake }
+        return confirm.isEmpty ? .answers : .confirm
+    }
+
+    private static func count(_ number: Int, _ noun: String) -> String {
+        number == 1 ? "1 \(noun)" : "\(number) \(noun)s"
     }
 
     private static func line(_ sorted: [Int]) -> String {
@@ -82,6 +154,10 @@ struct LatencyDiagnosticsModel: Equatable {
 struct LatencyHubSource: Sendable {
     /// The samples that ended at or after the date.
     let samples: @Sendable (Date) throws -> [LatencySample]
+    /// The tap → shown timings that ended at or after the date.
+    let confirm: @Sendable (Date) throws -> [ConfirmSample]
+    /// The returns to the app that ended at or after the date.
+    let wake: @Sendable (Date) throws -> [WakeSample]
     /// Whether the hub's actions run on the ordered path (the only path that is timed).
     let ordered: @Sendable () async throws -> Bool
 }
@@ -119,12 +195,20 @@ final class LatencyDiagnosticsReader {
         let result = await Task.detached { () -> LatencyDiagnosticsModel.State in
             do {
                 var samples: [LatencySample] = []
+                var confirm: [ConfirmSample] = []
+                var wake: [WakeSample] = []
                 var anyOrdered = false
                 for hub in hubs {
                     samples += try hub.samples(since)
+                    confirm += try hub.confirm(since)
+                    wake += try hub.wake(since)
                     if try await hub.ordered() { anyOrdered = true }
                 }
-                if !samples.isEmpty { return .rows(LatencyDiagnosticsModel.rows(samples)) }
+                if !samples.isEmpty {
+                    return .rows(
+                        LatencyDiagnosticsModel.rows(samples), confirm: LatencyDiagnosticsModel.confirmRows(confirm),
+                        wake: LatencyDiagnosticsModel.wakeRows(wake))
+                }
                 return !hubs.isEmpty && !anyOrdered ? .needsMacUpdate : .empty
             } catch {
                 return .failed

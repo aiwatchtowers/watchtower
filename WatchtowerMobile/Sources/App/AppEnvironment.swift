@@ -437,6 +437,8 @@ final class AppEnvironment {
             let outbox = session.outbox
             return LatencyHubSource(
                 samples: { try store.latencySamples(since: $0) },
+                confirm: { try store.confirmSamples(since: $0) },
+                wake: { try store.wakeSamples(since: $0) },
                 ordered: { try await outbox.orderedActions() }
             )
         }
