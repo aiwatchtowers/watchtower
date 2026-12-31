@@ -9,21 +9,21 @@ Extends Step 2 of Task 20 in [the quiet start plan](2026-12-27-quiet-start.md) a
 - **An ordinary repo build cannot open the copy.** The key is bound to the signed app's access group; a binary without the entitlement gets "locked to the signed app". A small signed tool is needed.
 - **The full daemon and the app must not run on the copy.** The copy holds working sign-ins: a refreshed token would sign the owner's live accounts out. The daemon also delivers agent messages, wakes stopped sessions and cleans up worktrees by the paths in the database, and those paths are real. `--no-sync` stops the sync cycle only.
 - **Counting rows warms the disk cache.** Everything that reads the copy, the "before" counts included, is done before the restart.
+- **The daemon runs in the background band.** Its LaunchAgent has `ProcessType` `Background` (`internal/service/launchd.go`), so macOS may slow its disk and CPU: a clearing measured in a terminal can be faster than the live one. One cold run is made at that priority.
 - **The copy is not laid out as the live file.** `VACUUM INTO` writes it without gaps; the live file is compacted at launch only when a rule says so. So the live clearing can be slower than the measured one. The stop at 3000 ms against the limit of 4000 is the margin for that.
 
 ## The tool
 
-`internal/freshstart/cmd/rehearse`, kept out of the PR. It takes a folder and does one step per call: `probe`, `migrate`, `count`, `journal-on`, `clear`, `detect`, `owner-view`.
+`internal/freshstart/cmd/rehearse`, on a branch of its own (`feature/quiet-start-t20b-rehearsal`), never in the PR. Its README holds every command: build, sign, run, remove. One step per call: `probe`, `migrate`, `count`, `journal-on`, `clear`, `detect`, `owner-view`.
 
-- It refuses a folder inside the live data root (symlinks resolved), and any database with no `rehearsal.marker` file beside it.
-- `clear` runs what `cmd/sync.go` runs, in its order: `SetDB`, `SetOnLeaseHeld(d.FreshStart)`, `RunLeaseHeldStep`. It calls those functions themselves, no copy of their code. It never calls `Daemon.Run`, so there is no sync, no hub, no agents, no cleanup.
-- `detect` is one pass of the detectors with a generator that always refuses.
-- `journal-on` is `journal.InstallTriggers(RolePrimary)`, as the host runner does it.
-- Output is table names, counts, durations and hashes. `owner-view` writes the short brief and the Older lists to a file in the copy's folder, for the owner only; the agent does not read it.
-- Built from the umbrella's final tree, put in the CLI helper's bundle, signed with the app's Developer ID and profile as `scripts/build-app.sh` signs the helper. Not installed anywhere, not notarized. Built only from a tree that holds the merge of #1507.
-- **The owner signs it**, with one prepared command in Terminal.app, after an independent review of its code: first of all the refusal of the live database and the sandbox profile. The signature means it could technically open the live database with this Mac's key, so it is deleted after the rehearsal.
-- If the sandbox keeps it from the key, the profile is not widened: stop and tell #276.
-- Always started through `sandbox-exec` with a profile that denies the network, starting other programs, reading or writing the live data root and `~/.config/watchtower`, and writing outside the rehearsal folder. `HOME` and `TMPDIR` point into that folder.
+- It refuses to run outside a sandbox, on the live data under any name (compared by file identity), on a folder with a symlink or a hard-linked file, and without a `rehearsal.marker` file beside the database.
+- `clear` runs what `cmd/sync.go` runs, by the same functions, and never `Daemon.Run`: no sync, no hub, no agents, no cleanup. Its `RESULT` line is the clearing's own transaction; the re-match is timed apart.
+- `detect` is one pass of the detectors with a model that always refuses. `--back 7` first moves the watermark of a cleared copy back a week: without it a pass sees only the last half hour before the copy's last sync, and a zero proves nothing. A source with nothing in the window says so.
+- `owner-view` writes the short brief and the Older lists to a file in the copy's folder, for the owner only; the agent does not read it. It runs before `clear` (the clearing deletes the briefs) and after it (Older appears only then).
+- Everything else it prints is table names, counts, durations and hashes.
+- Built from a clean checkout of one reviewed commit that holds the merge of #1507 and the fixes of the final review. **The owner signs it** in Terminal.app; the signing script stops unless the binary names that commit. The signature means that it could technically open the live database with this Mac's key, so it is deleted after the rehearsal. A changed commit is reviewed again before it is signed.
+- It is started only through its `run.sh`, which puts it in a sandbox: no network, no other programs, nothing of the live data root or `~/.config/watchtower`, writes only in the rehearsal folder. If the sandbox keeps it from the key, the profile is not widened: stop and tell #276.
+- `run.sh` lists the names in the live data root to compare them with the copy. If the session's guard refuses that to the agent, the agent does not go around it: the owner runs the same commands in Terminal.app.
 
 ## Steps
 
@@ -31,7 +31,7 @@ Extends Step 2 of Task 20 in [the quiet start plan](2026-12-27-quiet-start.md) a
 
 ### 0. Before anything is copied
 
-1. The tool passes its own test on a synthetic database: all steps, and both refusals.
+1. The tool passes its own test on a synthetic database: all steps and every refusal, no `TestSandbox_*` skipped.
 2. Free disk: at least 3 × the database's size + 10 GB. The owner's copy command gets this check in front of it and stops when there is less; the agent does not look into the data folder.
 3. One line to the owner: what is copied (the whole Watchtower database, messages and sign-ins included, encrypted), from where, to `R`, and that it is deleted after their yes.
 
@@ -45,18 +45,21 @@ cp "$HOME/.local/share/watchtower/<workspace>/dbkey.json" ~/watchtower-rehearsal
 
 It writes nothing to the live database. The installed version must be a release that never ran an umbrella build.
 
-### 2. Three working copies, warm (the agent)
+### 2. The working copies, warm (the agent)
 
 ```bash
-cp -c -R R/pristine R/warm; cp -c -R R/pristine R/cold; cp -c -R R/pristine R/cold-journal
+cp -c -R R/pristine R/warm
+cp -c -R R/pristine R/cold
+cp -c -R R/pristine R/cold-journal
+cp -c -R R/pristine R/cold-background
 ```
 
-`pristine` is never opened, so a run can be repeated.
+Each clone gets a `rehearsal.marker`; `pristine` never does and is never opened, so a run can be repeated.
 
 1. `probe` on `warm`. A key error: stop, nothing else is tried.
-2. On `warm`: `migrate`, `count`, `clear`, `count`, `clear` again, `count`, `detect`, `count`, `owner-view`.
+2. On `warm`: `migrate`, `owner-view`, `count`, `clear`, `count`, `clear` again, `count`, `owner-view`. Then a clone of it, `detect`: `detect --back 7`, `count`.
 3. All checks below pass on `warm`, and its `hold_ms` is under 3000. If not: stop here, before the owner is asked to restart.
-4. On `cold`: `migrate`, `count`. On `cold-journal`: `migrate`, `journal-on`, `count`. Neither is cleared.
+4. On `cold` and `cold-background`: `migrate`, `count`. On `cold-journal`: `migrate`, `journal-on`, `count`. None is cleared.
 
 ### 3. An empty disk cache (the owner; the way is theirs to choose, ask #1739)
 
@@ -67,8 +70,8 @@ cp -c -R R/pristine R/warm; cp -c -R R/pristine R/cold; cp -c -R R/pristine R/co
 
 Right after the purge or the login, before anything else reads the copies:
 
-1. `clear` on `cold`, then `clear` on `cold-journal`. Each file is cold on its own, so one purge or restart serves both.
-2. Then `count` on both, a second `clear`, `count`.
+1. `clear` on `cold`, on `cold-journal`, and with `-b` (the daemon's priority) on `cold-background`. The cache is kept per file, so each clone is cold on its own and one purge or restart serves all three.
+2. Then `count` on all, a second `clear`, `count`.
 
 ### 5. After
 
@@ -78,16 +81,16 @@ Results to the board and to #276. Ask the owner before deleting `R` and the sign
 
 | Check | Failure |
 |---|---|
-| `hold_ms` of the clearing in the copy's `dblock.jsonl` (`WATCHTOWER_DBLOCK_THRESHOLD_MS=0`), for `warm`, `cold`, `cold-journal` | 3000 or more in any: stop, tell #276 and the owner, make the work under the lock smaller |
-| The same, from 2000 to 2999 | no failure, but the margin is discussed before the PR: the live file is laid out worse than the copy. `warm` and `cold` are both written down |
+| `hold_ms` of the clearing in the copy's `dblock.jsonl` (`WATCHTOWER_DBLOCK_THRESHOLD_MS=0`), for `warm`, `cold`, `cold-journal`, `cold-background` | 3000 or more in any: stop, tell #276 and the owner, make the work under the lock smaller |
+| The same, from 2000 to 2999 | no failure, but the margin is discussed before the PR: the live file is laid out worse than the copy. All four are written down, each with its priority |
 | The log line | anything but "fresh start: the old Inbox was cleared" |
 | `migrate` | any error, or longer than the 30 s after which the app stops it |
 | Rows per table, before and after | a table outside the list of `TestInbox11_DeletesOnlyTheList` differs (`cold-journal`: the journal's own tables too) |
 | Emptied: items, situation signals, briefs, routes, owner folders, cards of kind `inbox` | not 0 |
-| Kept: open approvals, targets, chats, automations, messages, tracks, ideas, day plans, reports, the `inbox_setup.draft` row | a count or a hash differs (day plans lose only `briefing_id`, tracks gain only `source_permalink`) |
+| Kept: open approvals, targets, chats, automations, messages, tracks, ideas, day plans, reports, the `inbox_setup.draft` row | a count or a hash differs (day plans lose only `briefing_id`, track events gain only `source_permalink`) |
 | `inbox_fresh_seen` | not one row per stored mail, event, issue and comment, one per brief of yesterday, today and tomorrow, and the marker with `T` |
 | A second `clear` | any count or `T` changes |
-| `detect` with no sync | any new item for something stored before |
+| `detect --back 7` with no sync | any new item for something stored before, except from Slack reactions: a reaction has no storing time, so the product does not hold it back; they are counted apart. A source with nothing in the window is written down as not checked |
 | `module_state` | a module with output is not set up |
 
 ## The way back
