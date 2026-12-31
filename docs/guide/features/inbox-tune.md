@@ -45,18 +45,18 @@ since: next
 action: nav:inbox
 -->
 
-Until the Inbox is set up, opening it from the menu asks **What matters to you at work?** Opened another way, it shows the usual list with a **Set Up** line on top.
+Until the Inbox is set up, opening it from the sidebar asks **What matters to you at work?** Opened another way, it shows the usual list with a **Set Up** line on top.
 
 1. Type or dictate, in any language: "Mail from Anna first. Hide reactions in #random." Under the field may stand up to three guesses from your last 14 days (a person, a channel, a project): **Important** or **Not really**.
-2. Press **Set Up Inbox**. Your AI provider gets your words and a list of the people, channels and projects you deal with. It takes up to 90 seconds; you can leave the tab meanwhile.
+2. Press **Set Up Inbox**. Your AI provider gets your words and a list of the people (with mail addresses), channels and projects you deal with. It takes up to 90 seconds; you can leave the tab meanwhile.
 3. **This is how I understood you** lists the rules. **On top** comes first; **Folded** goes under one closed line, without notifications. A line below names what didn't become a rule, and why. **Remove** drops a rule, **Edit My Words** goes back.
 4. **Looks Right** saves, up to 20 rules. Nothing is saved before it.
 
 **Just show what waits for me** skips the setup and makes no rules. Your words are kept while you type, also through a restart.
 
-To change it later, press the Tune icon, then **Edit** beside **What matters to you**. To drop one rule, use its trash button in **Inbox ⌄** → **Learned Rules** → **Inbox**. The setup is only on the Mac; your iPhone shows its result.
+To change it later, press the Tune icon, then **Edit** (**Set Up** if you skipped) beside **What matters to you**. To drop one rule, use its trash button in **Inbox ⌄** → **Learned Rules** → **Inbox**. The setup is only on the Mac; your iPhone shows its result.
 
-A direct message is folded only by a rule that names its sender, and a row with several people's messages only when the rules fit all of them. A channel row whose older messages Watchtower no longer has isn't folded by a rule that names people.
+A direct message is folded only by a rule that names its sender, and a row with several people's messages only when one rule fits them all. A channel row whose older messages Watchtower no longer has isn't folded by a rule that names people or kinds, such as reactions.
 
 ### On the Mac
 <!-- learn: none -->
@@ -88,7 +88,7 @@ In the Inbox, **Tune** (top left) opens the **Tune Inbox** sheet on your newest 
 <!-- learn: none -->
 
 - **"No answer from the AI in 90 seconds. Your words are kept, and nothing is saved yet."** Press **Try Again**, or **Save My Guesses** to use only the guesses you marked **Important**.
-- **"The rules changed meanwhile. Look again."** They were changed elsewhere, so yours weren't saved. Check the list and press **Looks Right** again.
+- **"The rules changed meanwhile. Look again."** They were changed elsewhere, and the list now shows those, not yours. To make yours again: **Edit My Words**, then **Set Up Inbox**.
 - **"Not saved yet: …"** Your words couldn't be written to disk. Keep the app open; it tries again.
 - **"Your unsaved words are damaged and can't be shown."** **Start Over** empties them; saved rules stay.
 - **No Tune on the iPhone.** Tune needs what the phone's chat needs: Relay, an up-to-date Watchtower on your Mac, and **Chat** allowed for this phone (Settings → Mobile on the Mac). See [iPhone: AI chat](iphone-chat.md#availability).

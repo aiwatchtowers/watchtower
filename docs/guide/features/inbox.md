@@ -199,7 +199,7 @@ Its **⋯** has **Run Now**, **Schedule…**, **Turn Off** and more.
 ### Tune what lands here
 <!-- learn: none -->
 
-The first time, the Inbox asks **What matters to you at work?** and makes rules of your answer. The Tune icon in the card's header changes them, and opens a chat that proposes folder moves and recipe edits: [Tune the Inbox](inbox-tune.md).
+The first time, the Inbox asks **What matters to you at work?** and makes rules of your answer. The card header's Tune icon changes them and opens a chat that proposes folder moves and recipe edits: [Tune the Inbox](inbox-tune.md).
 
 ### Teach it your preferences
 <!-- learn
@@ -227,7 +227,6 @@ changed: Learned Rules moved to the Inbox menu.
 - **A message you answered is still listed.** A Slack, Jira or Linear row leaves at the next sync after your answer; mail needs **Done**.
 - **"Connect Slack, Google, Jira, Linear or an email account so Watchtower knows who you are".** Detection and the brief need one: **Open Connections**.
 - **A reaction did nothing.** Check the emoji is in the dictionary and on, and Slack connected; then **Sync Now**.
-
 - **The Inbox shows a question, not a list.** It isn't set up: [answer or skip it](inbox-tune.md#say-what-matters-to-you).
 
 Still empty? See [A tab is empty](../troubleshooting/tab-is-empty.md).
