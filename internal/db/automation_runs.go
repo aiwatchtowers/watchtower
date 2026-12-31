@@ -876,7 +876,8 @@ type RunCommit struct {
 // FinishAutomationRun ends a running or waiting run with f (else
 // ErrRunNotActive) and, in the same transaction, closes its open steps,
 // writes f.Card and commits c (f.Fence first refuses or lets it). A non-nil c is accepted only with Status == RunSucceeded (else
-// ErrCommitOnFailure, nothing written). Outputs take the run's automation and
+// ErrCommitOnFailure, nothing written). A run that started before the fresh
+// start commits without its Inbox cards (dropClearedCardsTx). Outputs take the run's automation and
 // run ids; a non-zero id that differs is refused, and any failed write rolls
 // the whole finish back (the run stays active, state and outputs unchanged).
 func (db *DB) FinishAutomationRun(runID int64, f RunFinish, c *RunCommit) error {
@@ -914,6 +915,8 @@ func (db *DB) FinishAutomationRun(runID int64, f RunFinish, c *RunCommit) error 
 	}
 	if f.Card != nil {
 		c = &RunCommit{Outputs: []AutomationOutput{*f.Card}} // validateRunFinish: never with a commit
+	} else if c, err = dropClearedCardsTx(tx, runID, startedAt, stamp, c); err != nil {
+		return err
 	}
 	if c != nil {
 		if err := commitRunTx(tx, automationID, runID, stamp, c); err != nil {
@@ -929,6 +932,49 @@ func (db *DB) FinishAutomationRun(runID int64, f RunFinish, c *RunCommit) error 
 		return fmt.Errorf("finishing automation run %d: %w", runID, err)
 	}
 	return nil
+}
+
+// clearedCardLine is the journal line of a run whose Inbox card the fresh
+// start took.
+const clearedCardLine = "The Inbox was cleared while this ran, so its card was not added"
+
+// dropClearedCardsTx is c without its Inbox cards when the run started
+// before the second the Inbox was cleared in (the fresh start,
+// inbox_setup.fresh_start_at): such a card tells of the time before it. The
+// journal gets one line. State, removals, reports and briefs stay, and c
+// itself is not changed (the executor retries a refused finish with it). A
+// run that started in that same second keeps its cards: the daemon starts
+// automations right after the clearing (C140). It is read here, under the
+// finish's write lock, so a clearing is wholly before it (the card is
+// dropped) or wholly after it (the clearing deletes the card). The cards
+// Watchtower itself writes about a run never pass here (C141).
+func dropClearedCardsTx(tx *sql.Tx, runID int64, startedAt sql.NullString, stamp string, c *RunCommit) (*RunCommit, error) {
+	isCard := func(o AutomationOutput) bool { return o.Kind == "inbox" }
+	if c == nil || !slices.ContainsFunc(c.Outputs, isCard) {
+		return c, nil
+	}
+	var before bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM inbox_setup WHERE id = 1 AND unixepoch(?) < fresh_start_at)`,
+		startedAt).Scan(&before); err != nil {
+		return nil, fmt.Errorf("finishing automation run %d: reading the moment of the fresh start: %w", runID, err)
+	}
+	if !before {
+		return c, nil
+	}
+	if err := logRunLineTx(tx, runID, stamp, clearedCardLine); err != nil {
+		return nil, fmt.Errorf("finishing automation run %d: journaling the cards not added: %w", runID, err)
+	}
+	kept := *c
+	kept.Outputs = slices.DeleteFunc(slices.Clone(c.Outputs), isCard)
+	return &kept, nil
+}
+
+// logRunLineTx appends a finished log step with line to run runID's journal.
+func logRunLineTx(tx *sql.Tx, runID int64, stamp, line string) error {
+	_, err := tx.Exec(`INSERT INTO automation_run_steps (run_id, seq, kind, name, args_json, status, started_at, finished_at)
+		VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM automation_run_steps WHERE run_id = ?), 'log', 'log', ?, 'ok', ?, ?)`,
+		runID, runID, clipStepText(line), stamp, stamp)
+	return err
 }
 
 // reopenSystemCardTx reopens the system living card key (RunFinish.Card,

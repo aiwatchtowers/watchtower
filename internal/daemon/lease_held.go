@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // The step of a new hold of the writer lease, and the Inbox rules while the
@@ -13,6 +14,7 @@ import (
 // Each time this process begins to hold the writer lease, one step runs
 // before any gated work: an unlinked daemon holds the lease from its start,
 // a linked one from the moment the lease says so, again after every loss. It
+// clears the old Inbox if that still waits (FreshStart, once per install), and
 // matches every open Inbox item against the owner's rules again, which
 // repairs a stale result and covers the items the other host wrote under
 // older rules.
@@ -62,6 +64,15 @@ type leaseHeld struct {
 	// db.InboxRulesFingerprint; tests set them.
 	rematch  func(context.Context) (changed int, fingerprint string, err error)
 	rulesNow func(context.Context) (string, error)
+
+	// The one-time clearing of the Inbox (fresh_start.go); both are guarded
+	// by mu, under which the step runs. freshTried: this process has tried.
+	// freshLost: the lease was found lost inside the clearing, so the hold is
+	// not done and nothing gated runs before the next try, even if the lease
+	// is seen held right after.
+	freshTried, freshLost bool
+	// freshNow is the clock of the clearing; nil: time.Now (tests set it).
+	freshNow func() time.Time
 }
 
 // SetOnLeaseHeld sets the step that runs before any gated work each time
@@ -91,7 +102,7 @@ func (d *Daemon) setLeaseHeldContext(ctx context.Context) {
 
 // RematchInbox matches every open Inbox item against the owner's rules again
 // and remembers which rules it used, so the daemon sees when other rules
-// arrive. It is the step cmd/sync.go sets (SetOnLeaseHeld).
+// arrive. It ends the step cmd/sync.go sets (FreshStart).
 func (d *Daemon) RematchInbox(ctx context.Context) error {
 	rematch := d.held.rematch
 	if rematch == nil {
@@ -136,10 +147,12 @@ func (d *Daemon) holdNow() (gated bool, epoch uint64, held bool) {
 // caller's answer may be old: the step or a re-match was started, which may
 // have taken a while, the call waited for the step of another goroutine, or
 // the lease was found lost. The caller then asks the
-// lease again.
-func (d *Daemon) leaseHeldStep() (ran bool) {
+// lease again. owed says that the step is still to run, because the lease was
+// found lost before it or inside the clearing of the Inbox: the caller
+// answers "not held", whatever the lease says now, and the next check runs it.
+func (d *Daemon) leaseHeldStep() (ran, owed bool) {
 	if !d.held.armed.Load() {
-		return false
+		return false, false
 	}
 	waited := !d.held.mu.TryLock()
 	if waited {
@@ -150,27 +163,27 @@ func (d *Daemon) leaseHeldStep() (ran bool) {
 	if !held {
 		// Lost since the caller asked: it asks again and skips its work.
 		d.held.done = false
-		return true
+		return true, true
 	}
 	ctx := context.Background()
 	if d.held.runCtx != nil {
 		ctx = d.held.runCtx()
 	}
 	if d.held.done && gated == d.held.gated && epoch == d.held.epoch {
-		return d.followInboxRules(ctx) || waited
+		return d.followInboxRules(ctx) || waited, false
 	}
 	if d.held.step != nil {
 		if err := d.held.step(ctx); err != nil {
 			d.held.done = false
 			d.logger.Printf("writer lease: the step of a new hold failed, it runs again at the next gated phase: %v", err)
-			return true
+			return true, d.held.freshLost
 		}
 	}
 	// A hold lost while its step ran is not the one the step was for: when
 	// the lease is back, that is a new hold.
 	g, e, still := d.holdNow()
-	d.held.done, d.held.gated, d.held.epoch = still && g == gated && e == epoch, gated, epoch
-	return true
+	d.held.done, d.held.gated, d.held.epoch = still && g == gated && e == epoch && !d.held.freshLost, gated, epoch
+	return true, d.held.freshLost
 }
 
 // leaseNotHeld notes that the lease was seen not held: the next hold is a

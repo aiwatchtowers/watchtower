@@ -29,10 +29,11 @@ Ours, for the owner to check here:
 | C141 | Cards that Watchtower itself writes about a run stay, whenever the run started: "the outcome of this action is unknown", "a connection is unavailable" | They tell of something the owner must check, and they are written after the clearing |
 | C142 | **Changes the Slack sync.** A search page gets its storing time inside its write transaction, after the write lock is taken, as a history page already does. The spec said `internal/sync` is not changed | A page stamped before the clearing and written after it would pass for an old one, and a new message would be lost. `/sync` in the REPL takes no lock, so "do not clear during a sync" could not be promised. With the stamp under the lock the order is right for every process |
 | C143 | Day plans are not hidden. Today's stays on its card, past ones stay in History | They have no other screen. The spec was wrong about that. The owner was told so in ask #1724 |
-| C144 | The page of a card that left the Inbox says "This card is no longer in the Inbox", always, not only after the clearing. It replaces both lines of today ("This card is gone", "It was handled on another device or closed by its automation."). Pressing a button on such a card answers "it's no longer in the Inbox" | The Mac does not know why a card left. The new words are true in every case. The price: on an ordinary day the hint about another device or an automation is gone; it was a guess |
+| C144 | The page of a card that left the Inbox says "This card is no longer in the Inbox", always, not only after the clearing. It replaces both lines of today ("This card is gone", "It was handled on another device or closed by its automation."). Pressing a button on such a message or automation card answers "it's no longer in the Inbox"; opening a brief that is gone stays silent, since the apps mark it read by themselves. Tracks, ideas, reminders, plan items and approvals are never cleared and keep their words | The Mac does not know why a card left. The new words are true in every case. The price: on an ordinary day the hint about another device or an automation is gone; it was a guess |
 | C145 | Until tomorrow's brief Home says "Next brief tomorrow at 8:00 AM", not "Brief at 8:00 AM", on any day whose brief was already made and is not there. The brief's own page says "No brief for today yet." also when there is no plan, in place of "No briefings yet" | Both texts would promise the wrong thing on the day of the clearing |
-| C146 | The clearing remembers that today's brief was made, beside the other things already seen, and the daemon of either host makes no second one for that date. The button still does. An install that was cleared is never taken for a new one, so tomorrow's brief waits for its hour, on both hosts and in the Mac's texts | A new install makes its first brief at once, at any hour, and it is known by having no brief and no note. The note "made today" is a local file. When the always-on host made the brief and the Mac cleared it, or the host took over after, the other machine would have made it again, with AI |
-| C147 | The clearing may hold the database for 4 seconds at most. Past that it is undone and fails as in the table below | The app and the command line wait 5 seconds for the database, then show an error. The short hooks of Workbench sessions wait only 0.5 to 2 seconds: during a longer clearing one of them may fail, as with any long write today. 200,000 remembered rows, written in key order, took 0.3 seconds in a trial, and 20,000 deleted items 0.15, so the limit is far away |
+| C146 | The clearing remembers which briefs of yesterday, today and tomorrow were made, beside the other things already seen, and the daemon of either host makes no second one for those dates. The button still does. An install that was cleared is never taken for a new one, so tomorrow's brief waits for its hour, on both hosts and in the Mac's texts | A new install makes its first brief at once, at any hour, and it is known by having no brief and no note. The note "made today" is a local file. When the always-on host made the brief and the Mac cleared it, or the host took over after, the other machine would have made it again, with AI |
+| C147 | The clearing may hold the database for 4 seconds at most. Past that it is undone and fails as in the table below | The app and the command line wait 5 seconds for the database, then show an error. The short hooks of Workbench sessions wait only 0.5 to 2 seconds: during a longer clearing one of them may fail, as with any long write today. The commit comes after the last check of the time and is short. The whole step with 200,000 remembered rows took 0.7 seconds in a test, 1.9 with an always-on host linked |
+| D148 | Two rare losses of a new Slack message for the Inbox, only with an always-on host, are a known limit | ask #1729 |
 
 ## Older tracks and ideas
 
@@ -48,7 +49,7 @@ EARLIER                                            EARLIER
 
 - A group like today's "Stopped": last, closed, opened with a click; it closes again when the card is left. No group when it would be empty.
 - **Old** means nothing new since `T`: for a track found by Watchtower, its last update; for a custom watch, its creation, its newest event and its newest related digest (content folded into a watch writes no event; its `updated_at` moves on every scan, news or not); for an idea or decision, its last update. In the second of `T` or later is new.
-- An old row has no unread mark, and the card's "N unread" and "N to judge", the Inbox badge and Home leave it out. Opening it, judging it, and a track's buttons work as before. Judging an idea is a change, so it leaves the group.
+- An old row has no unread mark, and the card's "N unread" and "N to judge", the count of the Inbox root and Home leave it out (the badge never counted tracks or ideas). Opening it, judging it, and a track's buttons work as before. Judging an idea is a change, so it leaves the group.
 - A stopped track stays in "Stopped", old or not.
 - A card with only old rows stays in the list, among the earlier ones, with no count.
 - Go decides: `LegacyItem` gets an optional `older`. The Mac draws the group. The iPhone's cards have no groups that open and close, so there "Older · N" is the last section of the card, always open, as "Stopped · N" is today. An iPhone app from before draws these rows among the others, unmarked and uncounted.
@@ -60,9 +61,9 @@ EARLIER                                            EARLIER
 The step runs when this process begins to hold the writer lease, before any gated work, and then calls `RematchInbox` whatever its result.
 
 1. Nothing is done unless `fresh_start` is `pending`, this Mac is not the always-on host (a link that cannot be read counts as the host), and this process has not tried yet.
-2. `BEGIN IMMEDIATE`. `pending` is read again, then the lease is asked again, with its epoch. Lease lost: nothing is written, it does not count as a try, and the next hold tries.
+2. `BEGIN IMMEDIATE`. `pending` is read again, then the lease is asked again, with its epoch. Lease lost: nothing is written, it does not count as a try, nothing gated runs until the step was tried again, and the next hold tries.
 3. `T` = now, whole seconds.
-4. What is stored is written to `inbox_fresh_seen`, in key order, through `internal/freshstart`. This goes before every deletion: the always-on host receives rows in the order they were written, and must know what is old before the old cards go. Today's brief, if there is one, is remembered by its date (C146).
+4. What is stored is written to `inbox_fresh_seen`, in key order, through `internal/freshstart`. This goes before every deletion: the always-on host receives rows in the order they were written, and must know what is old before the old cards go. The briefs dated yesterday, today and tomorrow, if there are any, are remembered by their dates (C146): the two hosts may be in different time zones.
 5. Links are copied into `track_events`; then items, cards, briefs, routes and folders (children first) are deleted; the folder revision goes up; `fresh_start = 'done'`.
 6. Commit.
 
@@ -73,7 +74,7 @@ The error text stored after a failure names the step and SQLite's reason, never 
 | Case | Result |
 |---|---|
 | A statement fails, the disk is full | rolled back, the old Inbox stays, the reason is shown; the next daemon start tries again |
-| The Mac loses power midway | the same, without the reason |
+| The Mac loses power, or Watchtower is quit, midway | the same, without a reason: quitting is no failure |
 | Two daemons at once | the second one waits for the lock, reads `done` and does nothing |
 | Slack is syncing in this or another process | a page written before the clearing is old, one written after it is new, whatever moment it was fetched |
 | Another process writes for a long time | the clearing waits 5 seconds for the lock, then fails as above |
@@ -84,9 +85,12 @@ The error text stored after a failure names the step and SQLite's reason, never 
 
 - The Mac's clock is set back right after the clearing: messages stored until it catches up may be missed by the Inbox. They stay in search and digests.
 - The Mac falls asleep right after the clearing, before its changes reached the always-on host, and the host takes over: it works with the old cards for that time, and a few that changed there may come back. They are ordinary cards: nothing says why they are back, and Done or Dismiss closes them for good. It takes the lid closed within a minute or so of the first start after the update.
+- With an always-on host, a new Slack message may be missing from the Inbox in two rare cases around the clearing (accepted by the owner, ask #1729). It stays in the database and in search.
+  - The Mac cleared and slept before the host learned of it, and the host added the message to an old open card of the same conversation. The card is gone on the Mac. The message is missed if it was stored more than half an hour before the host's last Inbox pass.
+  - The host stored the message just before `T`, made no card of it yet and lost its lease by expiry. The Mac cleared before the message reached it and takes it for old.
 - A `watchtower inbox` run by hand at the same moment may add one old card (decision 70).
 
-**To be proved by a test first:** a card the host wrote into a folder that the Mac deleted. The code suggests the hand-back then waits about 70 minutes. If so, such a card goes to the main Inbox instead.
+**Proved by a test:** a card the host wrote into a folder that the Mac deleted did hold up the hand-back. A card that is new on the Mac now goes by its route or to the main Inbox; one the Mac already holds stays in its folder.
 
 ## Contracts
 

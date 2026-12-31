@@ -50,10 +50,10 @@ func Run(ctx context.Context, d *db.DB, o Options) (done bool, err error)
 
 - Import direction: check that `internal/db` does not import `freshstart`; the statements that need `db`'s `fault` seam live in `internal/db/fresh_start.go` as functions on `*sql.Tx`, and `Run` orders them.
 - Owner email from `db.ResolveOwner().Email`, read before the transaction (one connection: a read inside would block). Empty = unknown.
-- Order: fence, `pending` again, `T`, remembered rows (`INSERT … SELECT … ORDER BY` the key: 5 times faster than unordered; events and IMAP refs read into memory, sorted, then written; today's brief as `('google', 0, 'brief', <date>)`, kind `KindBrief`), track links, items, cards of kind `inbox`, briefs, routes, folders by depth, revision, `done`.
+- Order: `pending` again, fence, `T`, remembered rows (`INSERT … SELECT … ORDER BY` the key: 5 times faster than unordered; events and IMAP refs read into memory, sorted, then written; today's brief as `('google', 0, 'brief', <date>)`, kind `KindBrief`), track links, items, cards of kind `inbox`, briefs, routes, folders by depth, revision, `done`.
 - A calendar event whose attendees cannot be read is remembered with owner unknown, never a failure.
 - A deadline of 4 s from the moment the lock is held (C147).
-- On an error: a second transaction stores the step's name and SQLite's reason, cut to 200 characters, only while `pending`. If that fails too, both errors are returned.
+- On an error: a second transaction stores the step's name and SQLite's reason, cut to 200 characters, only while `pending`. If that fails too, both errors are returned. A cancelled context (the app quits) stores nothing.
 
 Tests: `DeletesExactlyTheList` (a row in every table; a new table without one fails it; `chat_queued_drafts` with `inbox_setup.draft` unchanged), `SetupDraftStays`, `SetupDoneWhilePending`, `FaultAtEachStatement`, `ErrorCannotBeWritten`, `KilledBeforeCommit`, `OnlyOnce` (two handles at once), `NotOnANewInstall`, `LeaseLostInside`, `UsedModulesStaySetUp`, `AccountlessCalendar`, `UnreadableAttendees`, `NestedFolders`, `LinksCopied`, `WrittenRefsAreSeen` (the real `Run` in place of `clear()` in `fresh_start_detect_test.go`, so T9's whole table runs on it), `TooLongIsUndone`, `TimeOf200k` (logs the time, with the always-on triggers and without; skipped with `-short`).
 
@@ -71,7 +71,7 @@ Tests: `FreshStartWaitsForTheLease` (before the first detector and any built-in;
 ## Task 4: Cards of old runs, and the host's card into a deleted folder
 
 - `FinishAutomationRun`: with a commit and `started_at < T`, outputs of kind `inbox` are dropped before `commitRunTx`, with one journal step, "The Inbox was cleared while this ran, so its card was not added". State, removals, reports and briefs stay. `RunFinish.Card` and `SettleStrandedEffectUnknown` are not touched (C141).
-- `TestApply_CardIntoADeletedFolder` first, on today's code. If the batch waits, `internal/aoh/journal/apply.go` writes `folder_id` as NULL when that folder is not here; the card then follows its route or goes to the main Inbox. If the test passes as is, only the test stays.
+- `TestApply_CardIntoADeletedFolder` first, on today's code. If the batch waits, `internal/aoh/journal/apply.go` writes `folder_id` as NULL when that folder is not here, on the primary only and only for a card that is new there; the card then follows its route or goes to the main Inbox. If the test passes as is, only the test stays.
 
 Tests: `RunStartedBefore` (both sides of the second, a run with no commit, system cards, a living card), the one above.
 

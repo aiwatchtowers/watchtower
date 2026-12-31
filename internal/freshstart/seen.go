@@ -33,6 +33,12 @@ const (
 	KindEvent   Kind = "event"
 	KindIssue   Kind = "issue"
 	KindComment Kind = "comment"
+	// KindBrief says that the brief of a day was made: Ref is the date
+	// (YYYY-MM-DD), under SourceGoogle and account 0, for it belongs to no
+	// account. Kept are the briefs of the day before the fresh start to the
+	// day after, by the date of the Mac that cleared: the other machine may be
+	// in another time zone.
+	KindBrief Kind = "brief"
 )
 
 // Record is one stored record. Ref is the record's own id: a Gmail message
@@ -128,7 +134,7 @@ func sameVersion(kind Kind, stored, now string) bool {
 			i := strings.LastIndexByte(now, '|')
 			return i >= 0 && now[:i] == fields
 		}
-	case KindIssue:
+	case KindIssue, KindBrief:
 	}
 	return stored == now
 }

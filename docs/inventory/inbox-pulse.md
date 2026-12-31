@@ -272,6 +272,31 @@ deleted with the triage stage, not relaxed.
 - `WatchtowerInterface/Tests/WatchtowerInterfaceTests/Inbox/InboxFoldedGroupTests.swift` — the one group both apps draw: apart from what waits, its full count, a row's own presses.
 - `WatchtowerDesktop/Tests/InboxFoldedPanelTests.swift` and `WatchtowerMobile/Tests/InboxQuietStartTests.swift` — the group on the Mac (last, closed, every row reachable through Show 200 More, a message's buttons act) and on the iPhone.
 
+## INBOX-11 — The fresh start clears the Inbox once, whole or not at all, and never an approval
+
+**Status:** Enforced (2026-12-31, quiet start Task 10, spec `docs/superpowers/specs/2026-12-31-fresh-start-design.md`, approved by the owner in ask #1727; the lists of what goes and what stays in ask #3265)
+
+**Observable:** After the update that brings the Inbox's rules, the Inbox is cleared once. Deleted: the Inbox items, the automations' Inbox cards (closed ones too), the briefs, the owner's folders and the routes. Nothing else the owner has is deleted.
+
+- **Once.** Only while `inbox_setup.fresh_start` is `pending`, which a migration sets on an install that has something to clear; a new install is never cleared. `done` is written in the transaction that deletes, and `pending` is read again under the write lock, so two daemons, a restart or a returned lease never clear twice. Only the Mac that holds the writer lease clears; the always-on host never does, and a link that cannot be read counts as the host.
+- **Whole or not at all.** Remembering what is stored, the deletions and `done` are one transaction. A failed statement, a full disk or more than 4 seconds under the write lock undoes all of it.
+- **After a failure** the old Inbox is there as it was and works, and the daemon starts as usual. The step and SQLite's reason are stored (`fresh_start_error`, never the owner's data) and the Inbox shows them. The next start of the daemon tries again, not the same process. When the reason cannot be stored either, it is in the log only and the clearing is still `pending`.
+- **Quitting or a power cut** part-way leaves the old Inbox and `pending` too, with no reason: it is no failure. A lease lost before anything was written is no try: the next hold clears.
+- **Never an approval.** No proposal (`agent_actions`) and no reminder is deleted, decided or changed, and the Needs approval folder stays. The cards the Needs approval automation drew are Inbox cards and go; the feed then draws each open approval natively (APPROVAL-01), so none leaves the screen. An open approval that names a deleted message can still be approved, edited and dismissed.
+- What was stored before does not come back as new, and what was not is not lost: `inbox_fresh_seen` is a second condition beside the watermark, which the clearing does not write (INBOX-09).
+
+**Why locked:** There is no archive and no undo. A clearing that ran twice would delete what came since; one that stopped half-way would leave cards without their folders, or old mail coming back as new; one that took an approval would leave an agent waiting for an answer nobody sees.
+
+**Test guards:**
+- `internal/freshstart/run_test.go::TestInbox11_ClearsOnce`
+- `internal/freshstart/run_test.go::TestInbox11_WholeOrNotAtAll`
+- `internal/freshstart/run_test.go::TestInbox11_QuitLeavesTheOldInbox`
+- `internal/freshstart/run_test.go::TestInbox11_DeletesOnlyTheList`
+- `internal/inboxfeed/older_test.go::TestInbox11_ApprovalsStayOnScreen`
+- `internal/daemon/fresh_start_test.go::TestInbox11_OnlyTheLeaseHolderClears`
+
+**Locked since:** 2026-12-31
+
 ## Changelog
 
 - 2026-11-30 (Inbox redesign Task 16, #2427, spec `2026-11-28-inbox-redesign-design.md` §5 and C3): one writer removed, no contract changed and no guard changed. Home's Done/Hide on `inbox_items` rows (`LiveHomeFeedPerformer` → `watchtower inbox resolve|dismiss`) is deleted with the old Home feed zone; Home's Waiting for you reads the Inbox feed and presses `inbox.act`. The detectors, INBOX-02's auto-resolve and the watermark are untouched.
@@ -320,3 +345,4 @@ deleted with the triage stage, not relaxed.
 - 2026-12-29 (quiet start Task 2, spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.3): the writers under INBOX-02 and INBOX-09 (`CreateInboxItem`, `UpdateInboxItemSnippet`, `AppendInboxMentions`, `DeduplicateThreadInboxItems`) also decide `rule_action` and `rule_key` in their own transaction. A failed match rolls the item's write back and is returned, so the watermark stays. The detectors also find a message stored late and older than a full list when the pending item knows nobody with its sender and kind; before, it was taken for counted and never shown. No contract changed, no guard changed.
 - 2026-12-29 (quiet start Task 3): INBOX-10 added. The readers of the open items follow the owner's rules; the feed gains the folded card and `setup`/`folded`.
 - 2026-12-29 (quiet start Task 6): INBOX-10 is drawn: the Mac and the iPhone end All with "Folded by your rules · N". No contract text changed; guards added.
+- 2026-12-31 (quiet start Task 10, ask #1727): INBOX-11 added, for the one-time clearing of the Inbox. INBOX-02, INBOX-05, INBOX-09 and INBOX-10 are unchanged: the clearing writes no watermark and no learned rule, and it is no Inbox rule.
