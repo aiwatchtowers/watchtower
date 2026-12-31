@@ -1311,7 +1311,7 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, run launche
 			if listErr != nil && code == nil { // an exit 127 may have gone unseen
 				d.notSettled()
 			}
-			return nil //nolint:nilerr // the launch ran; a failed watch read is no refusal
+			return nil // the launch ran; a failed watch read is no refusal
 		}
 		select {
 		case <-ctx.Done():
@@ -2116,27 +2116,35 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 			return handlers.StartResult{}, ErrWakeReplaced
 		}
 	}
-	watch := func(ctx context.Context) error {
-		err := watchLaunch(ctx, d, c, run, agent)
-		if err == nil {
-			d.sayHowItStarted(ctx, r.id, gen, decided)
-		}
-		return err
-	}
-	if err == nil && d.watchLater != nil {
-		handedOver = d.watchLater(r.id, func(ctx context.Context) (err error) {
-			defer func() { done(err) }()
-			return watch(ctx)
-		})
-	}
-	if err == nil && !handedOver {
-		err = watch(ctx)
+	if err == nil {
+		handedOver, err = watchReopened(ctx, d, c, done, run, agent, r.id, gen, decided)
 	}
 	if err != nil {
 		hostErr = err
 		return handlers.StartResult{SessionID: r.id, State: StateFailed}, err
 	}
 	return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
+}
+
+// watchReopened watches a reopen's launch and says how it started.
+// Deps.watchLater may take the watch over: handedOver is then true, err is nil,
+// and the watch in the background lets the host client go (done).
+func watchReopened(ctx context.Context, d Deps, c *sessionhost.Client, done func(error),
+	run launchedRun, agent agentkind.Kind, row, gen int64, decided resumeDecision) (handedOver bool, err error) {
+	watch := func(ctx context.Context) error {
+		err := watchLaunch(ctx, d, c, run, agent)
+		if err == nil {
+			d.sayHowItStarted(ctx, row, gen, decided)
+		}
+		return err
+	}
+	if d.watchLater != nil && d.watchLater(row, func(ctx context.Context) (err error) {
+		defer func() { done(err) }()
+		return watch(ctx)
+	}) {
+		return true, nil
+	}
+	return false, watch(ctx)
 }
 
 // wakeRollbackWait bounds stopWakeRun as a whole (list, stop, the exit
