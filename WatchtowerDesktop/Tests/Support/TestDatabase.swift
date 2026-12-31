@@ -26,13 +26,34 @@ package enum TestDatabase {
     package static func createPool() throws -> (DatabasePool, String) {
         let dir = try TestTempDirectories.make(prefix: "watchtower_test_")
         let path = dir + "/watchtower.db"
+        return (try createPool(at: path), path)
+    }
+
+    /// A new database at `path`, made at `createdAt` as goose stamps it. Goose's table is not in `schema`; its first
+    /// row is what `SavedStateScope` reads.
+    package static func createPool(at path: String, createdAt: String = "2026-01-01 00:00:00") throws -> DatabasePool {
         let pool = try DatabasePool(path: path)
         try pool.write { db in
             try db.execute(sql: schema)
             try db.execute(sql: "PRAGMA user_version = 5")
+            try db.execute(sql: """
+                CREATE TABLE goose_db_version (id INTEGER PRIMARY KEY AUTOINCREMENT, version_id INTEGER NOT NULL,
+                    is_applied INTEGER NOT NULL, tstamp TIMESTAMP DEFAULT (datetime('now')))
+                """)
+            try db.execute(sql: "INSERT INTO goose_db_version (version_id, is_applied, tstamp) VALUES (0, 1, ?)",
+                           arguments: [createdAt])
         }
         TestDatabasePools.register(pool, path: path)
-        return (pool, path)
+        return pool
+    }
+
+    /// What Start fresh leaves: the database at `path` is gone and a new, empty one, made later, is in its place.
+    package static func startFresh(at path: String) throws -> DatabasePool {
+        try TestDatabasePools.pool(at: path)?.close()
+        for suffix in ["", "-wal", "-shm"] where FileManager.default.fileExists(atPath: path + suffix) {
+            try FileManager.default.removeItem(atPath: path + suffix)
+        }
+        return try createPool(at: path, createdAt: "2026-02-01 00:00:00")
     }
 
     /// Closes the path's pool and removes its files. XCTest keeps every test
