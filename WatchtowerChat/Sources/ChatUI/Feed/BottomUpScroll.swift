@@ -238,7 +238,7 @@ final class BottomUpPlace {
     private var due = 0
     private var readerWaits = 0
     /// Seconds that only go up, and where a report of a feed that keeps moving goes. Tests set both.
-    var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    var clock: () -> TimeInterval = { FeedClock.uptime }
     var report: (String) -> Void = BottomUpMovesLog.write
 
     /// What a view may watch: it changes when the awaited item comes into view, not with every scroll.
@@ -718,7 +718,7 @@ final class BottomUpPlace {
         #if os(macOS)
         isJumping
         #else
-        (isJumping || Date() < landsBy) && scroll?.isDragging != true
+        (isJumping || FeedClock.now < landsBy) && scroll?.isDragging != true
         #endif
     }
 
@@ -952,9 +952,14 @@ final class BottomUpPlace {
 
     /// Runs `work` in `seconds` on the main queue, counted in `hasWorkDue` until then. A wait `forReader` is due only
     /// once the reader's gesture is over.
-    private func after(_ seconds: TimeInterval, forReader: Bool = false, _ work: @escaping () -> Void) {
+    private func after(
+        _ seconds: TimeInterval,
+        forReader: Bool = false,
+        isAnimation: Bool = false,
+        _ work: @escaping () -> Void
+    ) {
         if forReader { readerWaits += 1 } else { due += 1 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+        FeedClock.after(seconds, isAnimation: isAnimation) { [weak self] in
             if forReader { self?.readerWaits -= 1 } else { self?.due -= 1 }
             work()
         }
@@ -963,7 +968,7 @@ final class BottomUpPlace {
     /// The feed will move or change by itself on time alone: a jump is landing, or a check, a relayout, a rest or what
     /// waited for a gesture now over is scheduled. Read only by tests, which take no step until it is false.
     var hasWorkDue: Bool {
-        due > 0 || Date() < landsBy || (readerWaits > 0 && !isScrolledByReader)
+        due > 0 || FeedClock.now < landsBy || (readerWaits > 0 && !isScrolledByReader)
     }
 
     /// SwiftUI lands its own jump to a row once more: the Mac in the next turn, the iPhone maybe some layouts later.
@@ -1167,10 +1172,10 @@ final class BottomUpPlace {
         isJumping = true
         isScrolled = !toEnd
         isLanding = toEnd
-        landsBy = Date().addingTimeInterval(seconds + landing)
+        landsBy = FeedClock.now.addingTimeInterval(seconds + landing)
         jumps += 1
         note(.jump)
-        after(seconds) { [weak self, jumps] in
+        after(seconds, isAnimation: seconds > 0) { [weak self, jumps] in
             guard let self, self.jumps == jumps else { return }
             if wanted != nil { land(jumps) } else { endJump(ifStalled: ifStalled) }
         }
@@ -1182,7 +1187,7 @@ final class BottomUpPlace {
         endWanted()
         yieldToReader()
         // A busy main thread may have come here late.
-        if landsBy > .distantPast { landsBy = max(landsBy, Date().addingTimeInterval(landing)) }
+        if landsBy > .distantPast { landsBy = max(landsBy, FeedClock.now.addingTimeInterval(landing)) }
         landAtEnd()
         if isLanding, !jumpMoved, let offset, offset > 1 { ifStalled?() }
         // Under the reader's scrolling, or with the relayouts of a row spent, only what still needs it waits for later.
@@ -1293,7 +1298,7 @@ final class BottomUpPlace {
     /// newest row is not even laid out. The Mac does not, and cannot tell its reader's scrolling from that.
     private func landAtEnd() {
         #if !os(macOS)
-        guard isLanding, !isJumping, !isMoving, Date() < landsBy, let offset, offset > 1 else { return }
+        guard isLanding, !isJumping, !isMoving, FeedClock.now < landsBy, let offset, offset > 1 else { return }
         if pass == nil { DispatchQueue.main.async { [weak self] in self?.closePass() } }
         pass = Pass(before: placeNow(at: 0), target: 0, lands: true)
         move(to: 0)
@@ -1304,7 +1309,7 @@ final class BottomUpPlace {
     /// rests on the feed, nor momentum: it is left from before the jump, or from a drag that ended it already.
     private func yieldToReader() {
         #if !os(macOS)
-        guard isLanding, !isMoving, isJumping || Date() < landsBy, scroll?.isDragging == true else { return }
+        guard isLanding, !isMoving, isJumping || FeedClock.now < landsBy, scroll?.isDragging == true else { return }
         isLanding = false
         landsBy = .distantPast
         if pass?.lands == true { pass = nil }
@@ -1313,7 +1318,7 @@ final class BottomUpPlace {
     }
 
     private func scrolled(isStep: Bool) {
-        if let offset, offset > 1, Date() > landsBy { isScrolled = true }
+        if let offset, offset > 1, FeedClock.now > landsBy { isScrolled = true }
         rest()
         if isStep, let onReaderScroll, !isJumpLanding { onReaderScroll() } else { onChange?() }
     }
@@ -1322,7 +1327,7 @@ final class BottomUpPlace {
     /// still come before the start, and the text is held then. What is under way at that time calls this when done.
     private func rest() {
         guard isScrolled, let offset, offset <= 1 else { return }
-        after(max(0.1, landsBy.timeIntervalSinceNow)) { [weak self, jumps] in
+        after(max(0.1, landsBy.timeIntervalSince(FeedClock.now))) { [weak self, jumps] in
             // A jump since then rests on its own.
             guard let self, self.jumps == jumps, let offset = self.offset, offset <= 1, !isLayingOutAgain, !isJumping else { return }
             isScrolled = false

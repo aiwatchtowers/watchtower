@@ -564,6 +564,11 @@ test-swift-strict-pool:
 # binaries — no real build, no codesign. The self-hosted runner setup needs
 # sudo, so it gets only a syntax check.
 test-scripts:
+	@# bash 3.2 exits 0 on a syntax error in a script with an EXIT trap.
+	@rc=0; for t in scripts/tests/test-*.sh; do \
+	  bash -n "$$t" || { echo "test-scripts: syntax error in $$t"; rc=1; }; \
+	done; \
+	exit $$rc
 	@rc=0; for t in scripts/tests/test-*.sh; do \
 	  echo "==> $$t"; \
 	  bash "$$t" || rc=1; \
