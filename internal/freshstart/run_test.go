@@ -21,9 +21,9 @@ import (
 	"watchtower/internal/inboxrules"
 )
 
-// TestFreshStart_DeletesExactlyTheList (P10): with a row in every table of
+// TestInbox11_DeletesOnlyTheList (P10): with a row in every table of
 // the schema, only the listed tables change, and only as listed.
-func TestFreshStart_DeletesExactlyTheList(t *testing.T) {
+func TestInbox11_DeletesOnlyTheList(t *testing.T) {
 	d := oldInbox(t)
 	fillEmptyTables(t, d)
 	mustExec(t, d, `UPDATE track_events SET source_type = 'inbox', source_id = '1'`)
@@ -140,10 +140,17 @@ func TestFreshStart_SetupDoneWhilePending(t *testing.T) {
 	assert.Equal(t, "fold", scanOne[string](t, d, `SELECT rule_action FROM inbox_items WHERE id = ?`, id))
 }
 
-// TestFreshStart_FaultAtEachStatement (P11): a failure after any statement
+// TestInbox11_WholeOrNotAtAll: a failure after any statement and a clearing
+// that takes too long are both undone.
+func TestInbox11_WholeOrNotAtAll(t *testing.T) {
+	t.Run("a fault", testFaultAtEachStatement)
+	t.Run("too long", testTooLongIsUndone)
+}
+
+// testFaultAtEachStatement (P11): a failure after any statement
 // leaves every table as it was and a reason that names the step, and the next
 // try works.
-func TestFreshStart_FaultAtEachStatement(t *testing.T) {
+func testFaultAtEachStatement(t *testing.T) {
 	var steps []string
 	db.SetTestFault(t, func(step string) error { steps = append(steps, step); return nil })
 	requireDone(t, oldInbox(t), at(clearedAt))
@@ -226,9 +233,16 @@ func TestFreshStart_ErrorCannotBeWritten(t *testing.T) {
 	assert.Equal(t, before, dump(t, d), "still pending, with the reason of before")
 }
 
+// TestInbox11_QuitLeavesTheOldInbox: neither quitting nor a killed process
+// leaves anything of a clearing.
+func TestInbox11_QuitLeavesTheOldInbox(t *testing.T) {
+	t.Run("stopped", testStopped)
+	t.Run("killed", testKilledBeforeCommit)
+}
+
 // The app quits part-way: the clearing is undone and no reason is stored, as
 // if the process had been killed. The next try works.
-func TestFreshStart_Stopped(t *testing.T) {
+func testStopped(t *testing.T) {
 	d := oldInbox(t)
 	before := dump(t, d)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -249,9 +263,9 @@ func TestFreshStart_Stopped(t *testing.T) {
 
 const killedHelperEnv = "WATCHTOWER_FRESH_START_HELPER_DB"
 
-// TestFreshStart_KilledBeforeCommit: a process killed after the last
+// testKilledBeforeCommit: a process killed after the last
 // statement leaves the old Inbox, still pending.
-func TestFreshStart_KilledBeforeCommit(t *testing.T) {
+func testKilledBeforeCommit(t *testing.T) {
 	d, path := oldInboxFile(t)
 	before := dump(t, d)
 	require.NoError(t, d.Close())
@@ -283,7 +297,7 @@ func TestFreshStart_KilledBeforeCommit(t *testing.T) {
 	requireDone(t, d, at(clearedAt))
 }
 
-// TestFreshStart_KilledHelper is the process that KilledBeforeCommit kills.
+// TestFreshStart_KilledHelper is the process that testKilledBeforeCommit kills.
 func TestFreshStart_KilledHelper(t *testing.T) {
 	path := os.Getenv(killedHelperEnv)
 	if path == "" {
@@ -303,9 +317,16 @@ func TestFreshStart_KilledHelper(t *testing.T) {
 	_, _ = Run(context.Background(), d, at(clearedAt))
 }
 
-// TestFreshStart_OnlyOnce: of two at once one clears; the other waits for the
-// lock, reads that it is done and does nothing. So does a later one.
-func TestFreshStart_OnlyOnce(t *testing.T) {
+// TestInbox11_ClearsOnce: an old install is cleared once, a new one never.
+func TestInbox11_ClearsOnce(t *testing.T) {
+	t.Run("an old install", testOnlyOnce)
+	t.Run("a new install", testNotOnANewInstall)
+}
+
+// testOnlyOnce: of two at once one clears; the other waits for the
+// lock, reads that it is done and does nothing. So does a later
+// one, and what came since stays.
+func testOnlyOnce(t *testing.T) {
 	first, path := oldInboxFile(t)
 	second, err := db.Open(path)
 	require.NoError(t, err)
@@ -339,8 +360,9 @@ func TestFreshStart_OnlyOnce(t *testing.T) {
 	close(goOn)
 	assert.Equal(t, result{true, nil}, <-a)
 	assert.Equal(t, result{false, nil}, <-b)
-	after := dump(t, first)
 	assert.Zero(t, asked.Load())
+	mustExec(t, first, `INSERT INTO inbox_items (channel_id, message_ts, sender_user_id, trigger_type) VALUES ('1:C1', 'came-since', '1:U1', 'mention')`)
+	after := dump(t, first)
 
 	done, err := Run(context.Background(), second, later)
 	require.NoError(t, err)
@@ -348,7 +370,7 @@ func TestFreshStart_OnlyOnce(t *testing.T) {
 	assert.Equal(t, after, dump(t, first))
 }
 
-func TestFreshStart_NotOnANewInstall(t *testing.T) {
+func testNotOnANewInstall(t *testing.T) {
 	d := db.OpenTestDB(t)
 	before := dump(t, d)
 	o := at(clearedAt)
@@ -507,10 +529,10 @@ func setHoldLimit(t *testing.T, limit time.Duration) {
 	t.Cleanup(func() { holdLimit = prev })
 }
 
-// TestFreshStart_TooLongIsUndone (C147): past the limit the clearing is
+// testTooLongIsUndone (C147): past the limit the clearing is
 // undone, also when the time runs out after its last statement, and the wait
 // for the lock does not count.
-func TestFreshStart_TooLongIsUndone(t *testing.T) {
+func testTooLongIsUndone(t *testing.T) {
 	assert.Equal(t, 4*time.Second, holdLimit)
 	for _, slow := range []string{"fresh_start.items", "fresh_start.done"} {
 		t.Run(slow, func(t *testing.T) {
@@ -519,6 +541,7 @@ func TestFreshStart_TooLongIsUndone(t *testing.T) {
 			setHoldLimit(t, 300*time.Millisecond)
 			db.SetTestFault(t, func(step string) error {
 				if step == slow {
+					slow = "" // the next try is not slow
 					time.Sleep(400 * time.Millisecond)
 				}
 				return nil
@@ -529,6 +552,9 @@ func TestFreshStart_TooLongIsUndone(t *testing.T) {
 			requireUntouched(t, before, d)
 			_, _, reason := setup(t, d)
 			assert.Contains(t, reason, ": it took too long")
+
+			setHoldLimit(t, 10*time.Minute)
+			requireDone(t, d, at(clearedAt))
 		})
 	}
 	t.Run("inside one statement", func(t *testing.T) {

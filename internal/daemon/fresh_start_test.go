@@ -74,11 +74,20 @@ func (r *freshRig) reason() string {
 	return s.FreshStartError
 }
 
-// TestDaemon_FreshStartWaitsForTheLease (P14): held by the host, nothing
+// TestInbox11_OnlyTheLeaseHolderClears: only the Mac that holds the lease
+// clears, before its first work, and tries once per process.
+func TestInbox11_OnlyTheLeaseHolderClears(t *testing.T) {
+	t.Run("waits for the lease", testFreshStartWaitsForTheLease)
+	t.Run("never on the host", testHostNeverRunsIt)
+	t.Run("never with an unreadable link", testUnreadableLinkNeverRunsIt)
+	t.Run("a failure is the only try", testFailureLetsTheDaemonStart)
+}
+
+// testFreshStartWaitsForTheLease (P14): held by the host, nothing
 // happens; once the lease is here the Inbox is cleared before the first gated
 // phase and before the automations' first check. A later loss and return
 // matches the rules again and clears nothing.
-func TestDaemon_FreshStartWaitsForTheLease(t *testing.T) {
+func testFreshStartWaitsForTheLease(t *testing.T) {
 	ctx := context.Background()
 	for name, firstCheck := range map[string]func(d *Daemon) bool{
 		"a gated phase":          func(d *Daemon) bool { return d.leaseAllows("slack") },
@@ -130,7 +139,7 @@ func TestDaemon_FreshStartWaitsForTheLease(t *testing.T) {
 }
 
 // The always-on host never clears, whatever its copy of inbox_setup says.
-func TestDaemon_HostNeverRunsIt(t *testing.T) {
+func testHostNeverRunsIt(t *testing.T) {
 	dir := writeLinkFile(t, "", true)
 	setRole(t, dir, link.RoleAOH)
 	r := newFreshRig(t, db.OpenTestDB(t), dir)
@@ -145,7 +154,7 @@ func TestDaemon_HostNeverRunsIt(t *testing.T) {
 	assert.Zero(t, r.items(), "it was no try")
 }
 
-func TestDaemon_UnreadableLinkNeverRunsIt(t *testing.T) {
+func testUnreadableLinkNeverRunsIt(t *testing.T) {
 	dir := writeLinkFile(t, "", true)
 	r := newFreshRig(t, db.OpenTestDB(t), dir)
 	r.lease.held.Store(true)
@@ -157,10 +166,10 @@ func TestDaemon_UnreadableLinkNeverRunsIt(t *testing.T) {
 	assert.Empty(t, r.reason())
 }
 
-// TestDaemon_FailureLetsTheDaemonStart: the old Inbox stays and says why, the
+// testFailureLetsTheDaemonStart: the old Inbox stays and says why, the
 // rules are matched, the phases run and this process does not try again. The
 // log holds the reason, not the error, which can quote the owner's data.
-func TestDaemon_FailureLetsTheDaemonStart(t *testing.T) {
+func testFailureLetsTheDaemonStart(t *testing.T) {
 	r := newFreshRig(t, db.OpenTestDB(t), "")
 	tries := 0
 	db.SetTestFault(t, func(step string) error {
@@ -181,6 +190,9 @@ func TestDaemon_FailureLetsTheDaemonStart(t *testing.T) {
 	assert.Contains(t, r.logs.String(), r.reason())
 	assert.NotContains(t, r.logs.String(), "bob@example.com")
 	assert.NotContains(t, r.logs.String(), "the step of a new hold failed")
+
+	require.NoError(t, r.d.FreshStart(context.Background()))
+	assert.Equal(t, 1, tries, "not again in this process")
 }
 
 // A failed match of the rules still runs again, and the clearing does not.
