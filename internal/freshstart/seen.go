@@ -33,6 +33,10 @@ const (
 	KindEvent   Kind = "event"
 	KindIssue   Kind = "issue"
 	KindComment Kind = "comment"
+	// KindBrief says that the brief of a day was made: Ref is the date
+	// (YYYY-MM-DD), under SourceGoogle and account 0, for it belongs to no
+	// account. The one row is that of the day of the fresh start.
+	KindBrief Kind = "brief"
 )
 
 // Record is one stored record. Ref is the record's own id: a Gmail message
