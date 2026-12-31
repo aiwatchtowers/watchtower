@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/freshstart"
 	"watchtower/internal/tools"
 	"watchtower/internal/tower"
 	"watchtower/internal/tower/api"
@@ -231,16 +232,38 @@ func TestFeed_NoClearingNothingIsOlder(t *testing.T) {
 	}
 }
 
-// An approval outlives the item it was made from: its native card is drawn
-// and it can be approved, edited and dismissed.
-func TestFeed_ApprovalsAndLinksSurvive(t *testing.T) {
+// INBOX-11: an approval outlives the clearing, which deletes its card and the
+// message it was made from: its native card is drawn and counted, and it can
+// be approved, edited and dismissed.
+func TestInbox11_ApprovalsStayOnScreen(t *testing.T) {
 	rig := func(t *testing.T) (*db.DB, *tower.Tower) {
 		t.Helper()
 		d := seeded(t, []string{
 			`INSERT INTO agent_actions (id, tool, args_json, reason, status, context_type, context_id, created_at)
 				VALUES (1, 'send_slack_message', '` + pendingArgs + `', 'r', 'pending', 'inbox_item', '42', '2026-11-16T08:00:00Z')`,
-			clearedSeed(),
+			`INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, created_at)
+				VALUES (42, 'C1', '1.0', 'U2', 'mention', '2026-11-16T07:59:00Z')`,
+			seedApprovalsBuiltin, seedApprovalsRun, approvalCardSeed(100, "action:1", "2026-11-16T08:01:00Z"),
+			`UPDATE inbox_setup SET fresh_start = 'pending' WHERE id = 1`,
 		})
+		left := func() (n int) {
+			t.Helper()
+			if err := d.QueryRow(`SELECT (SELECT COUNT(*) FROM inbox_items) + (SELECT COUNT(*) FROM automation_outputs)`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		before, err := Build(context.Background(), d, Options{Now: actNow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := picks(before); left() != 2 || len(got) != 1 || !got["r"] {
+			t.Fatalf("control: before the clearing the recipe's card stands for it, got %v", got)
+		}
+		done, err := freshstart.Run(context.Background(), d, freshstart.Options{Now: func() time.Time { return clearedAt }})
+		if err != nil || !done || left() != 0 {
+			t.Fatalf("clearing: done %v err %v, %d rows left", done, err, left())
+		}
 		reg := tools.New(d)
 		if err := reg.Register(fakeTool(t, "send_slack_message", nil, nil)); err != nil {
 			t.Fatal(err)
@@ -251,6 +274,14 @@ func TestFeed_ApprovalsAndLinksSurvive(t *testing.T) {
 		}
 		if c := cardByID(t, feed, "a1"); c.CardKind != api.CardApprovalNative || c.Approval == nil {
 			t.Fatalf("no native card: %+v", c)
+		}
+		for _, f := range feed.Folders {
+			if f.Kind == api.FolderApprovals && f.Count != 1 {
+				t.Errorf("the approvals folder counts %d, want 1", f.Count)
+			}
+		}
+		if got := picks(feed); len(got) != 1 {
+			t.Errorf("approvals drawn %v, want the one", got)
 		}
 		return d, actTower(d, actNow, ActDeps{Registry: reg})
 	}
