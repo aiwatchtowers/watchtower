@@ -157,7 +157,10 @@ func run(ctx context.Context, d *db.DB, o Options) (bool, error) {
 }
 
 // clearInbox does the steps in the order the always-on host receives the
-// rows: what is old is known there before the old cards go.
+// rows: first the moment, for without it nothing remembered counts, then what
+// is old, then the deletions. One exception: the deletion of a row with an
+// older change still to ship takes that change's place, and can arrive before
+// all of them.
 func clearInbox(ctx context.Context, tx *sql.Tx, t time.Time, ownerEmail string) error {
 	table := func(from db.FreshSeenTable, source string, kind Kind) func() error {
 		return func() error { return db.RememberTableTx(ctx, tx, from, source, string(kind)) }
@@ -169,8 +172,6 @@ func clearInbox(ctx context.Context, tx *sql.Tx, t time.Time, ownerEmail string)
 		name string
 		do   func() error
 	}{
-		// First: the always-on host gets the rows in this order, and none of
-		// the others tells it anything without the moment.
 		{"remembering the moment", func() error { return db.MarkFreshStartTx(ctx, tx, t) }},
 		{"remembering the latest briefs", func() error {
 			y, m, day := t.Date()

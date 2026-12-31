@@ -76,7 +76,10 @@ type Snapshot struct {
 }
 
 // Load reads T. Call it after the detector's own read: a fresh start
-// committed between the two is then noticed.
+// committed between the two is then noticed. T is inbox_setup.fresh_start_at;
+// while that is 0 it is the moment in the clearing's marker, which reaches the
+// always-on host with the deletions, as the setup row may not
+// (db.FreshStartMoment).
 func Load(ctx context.Context, q Queryer) (*Snapshot, error) {
 	t, err := db.FreshStartMoment(ctx, q)
 	if err != nil {

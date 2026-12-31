@@ -63,7 +63,7 @@ The step runs when this process begins to hold the writer lease, before any gate
 1. Nothing is done unless `fresh_start` is `pending`, this Mac is not the always-on host (a link that cannot be read counts as the host), and this process has not tried yet.
 2. `BEGIN IMMEDIATE`. `pending` is read again, then the lease is asked again, with its epoch. Lease lost: nothing is written, it does not count as a try, nothing gated runs until the step was tried again, and the next hold tries.
 3. `T` = now, whole seconds.
-4. What is stored is written to `inbox_fresh_seen`, in key order, through `internal/freshstart`. This goes before every deletion: the always-on host receives rows in the order they were written, and must know what is old before the old cards go. The briefs dated yesterday, today and tomorrow, if there are any, are remembered by their dates (C146): the two hosts may be in different time zones.
+4. A marker with `T` is written to `inbox_fresh_seen`, then what is stored, in key order, through `internal/freshstart`. `inbox_setup` reaches the always-on host in another record than the deletions, so the marker tells it `T`. This goes before every deletion: the always-on host receives rows in the order they were written, and must know what is old before the old cards go. The briefs dated yesterday, today and tomorrow, if there are any, are remembered by their dates (C146): the two hosts may be in different time zones.
 5. Links are copied into `track_events`; then items, cards, briefs, routes and folders (children first) are deleted; the folder revision goes up; `fresh_start = 'done'`.
 6. Commit.
 

@@ -479,10 +479,12 @@ func journalled(t *testing.T, d *db.DB) {
 	mustExec(t, d, `DELETE FROM handback_log`)
 }
 
-// The same over the real journal and relay: whatever part of it the always-on
-// host has applied, it knows what is old as soon as one old card is gone. Not
-// so for a card whose own change was still to ship when the Inbox was cleared:
-// its deletion takes the place of that change.
+// The same over the real journal and relay, without the settings record, so
+// the host has the moment from the marker alone: with any batch of the
+// clearing it knows when, and once one old card is gone it knows every old
+// record. Everything older has shipped here. A card whose own change was still
+// to ship when the Inbox was cleared is not covered: its deletion takes the
+// place of that change, and can arrive before the marker.
 func TestFreshStart_SeenBeforeDeletesInEveryBatch(t *testing.T) {
 	const mac, pi = "mac", "pi"
 	w := simtest.New(t, mac, pi)
@@ -606,6 +608,8 @@ func TestFreshStart_SeenBeforeDeletes(t *testing.T) {
 	assert.Equal(t, 12, scanOne[int](t, d, `SELECT count(*) FROM handback_log WHERE tbl = 'inbox_fresh_seen'`))
 	assert.Equal(t, `["google",0,"cleared","inbox"]`, scanOne[string](t, d, `SELECT nkey FROM handback_log ORDER BY rowid LIMIT 1`),
 		"the moment of the clearing is its first row")
+	assert.Equal(t, 1, scanOne[int](t, d, `SELECT count(*) FROM handback_log WHERE nkey = '["google",0,"cleared","inbox"]' AND account_id IS NULL`),
+		"it ships with no account")
 	assert.Equal(t, []string{"automation_outputs", "briefings", "inbox_items"},
 		texts(t, d, `SELECT DISTINCT tbl FROM handback_log WHERE op = 'delete' ORDER BY tbl`))
 	assert.Less(t, scanOne[int](t, d, `SELECT max(rowid) FROM handback_log WHERE tbl = 'inbox_fresh_seen'`),

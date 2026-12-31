@@ -50,7 +50,7 @@ func Run(ctx context.Context, d *db.DB, o Options) (done bool, err error)
 
 - Import direction: check that `internal/db` does not import `freshstart`; the statements that need `db`'s `fault` seam live in `internal/db/fresh_start.go` as functions on `*sql.Tx`, and `Run` orders them.
 - Owner email from `db.ResolveOwner().Email`, read before the transaction (one connection: a read inside would block). Empty = unknown.
-- Order: `pending` again, fence, `T`, remembered rows (`INSERT … SELECT … ORDER BY` the key: 5 times faster than unordered; events and IMAP refs read into memory, sorted, then written; today's brief as `('google', 0, 'brief', <date>)`, kind `KindBrief`), track links, items, cards of kind `inbox`, briefs, routes, folders by depth, revision, `done`.
+- Order: `pending` again, fence, `T`, the marker with `T` (`('google', 0, 'cleared', 'inbox')`), remembered rows (`INSERT … SELECT … ORDER BY` the key: 5 times faster than unordered; events and IMAP refs read into memory, sorted, then written; the briefs dated yesterday, today and tomorrow, those that exist, as `('google', 0, 'brief', <date>)`, kind `KindBrief`), track links, items, cards of kind `inbox`, briefs, routes, folders by depth, revision, `done`.
 - A calendar event whose attendees cannot be read is remembered with owner unknown, never a failure.
 - A deadline of 4 s from the moment the lock is held (C147).
 - On an error: a second transaction stores the step's name and SQLite's reason, cut to 200 characters, only while `pending`. If that fails too, both errors are returned. A cancelled context (the app quits) stores nothing.
