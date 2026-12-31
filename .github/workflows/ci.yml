@@ -72,6 +72,10 @@ jobs:
   # GitHub's runners (#3439): on the Mac they shared its cores and disk with
   # the owner's own work and failed far more often. Swift Test skips its
   # window-server classes on the Mac; Swift UI Tests runs them in the cloud.
+  # And it reads the package seconds Go Test's shards are dealt by
+  # (`gotimings`, scripts/coverage-gate.sh's COVER_TIMINGS) once for the whole
+  # run: shards that read the cache each for themselves could see different
+  # entries and split the packages differently.
   gate:
     name: Dedupe gate
     runs-on: ubuntu-24.04
@@ -86,6 +90,7 @@ jobs:
       mobile: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.mobile == 'true') }}
       guide: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.guide == 'true') }}
       deck: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.deck == 'true') }}
+      gotimings: ${{ steps.gotimings.outputs.timings }}
       swifttest: ${{ steps.pick.outputs.swifttest || '"macos-26"' }}
     steps:
       # every: a file counts for a filter only when it matches all of its
@@ -232,6 +237,27 @@ jobs:
           RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
           REPO_VISIBILITY: ${{ github.event.repository.visibility }}
         run: bash scripts/ci-pick-runner.sh
+
+      # The newest timings go-coverage saved on main (a pull request reads the
+      # default branch's entries too). No entry, an unreadable one or an
+      # oversized one leaves the output empty: every shard then deals by the
+      # script's static weights. The key itself never matches; the prefix does.
+      # A re-run of failed shards keeps this job's output, so their split too.
+      - name: Restore Go Test timings
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: go-test-timings.txt
+          key: go-test-timings-none
+          restore-keys: go-test-timings-
+
+      - id: gotimings
+        continue-on-error: true
+        run: |
+          f=go-test-timings.txt
+          if [ -f "$f" ] && [ "$(wc -c < "$f")" -le 65536 ]; then
+            echo "timings=$(tr -s '[:space:]' ' ' < "$f")" >> "$GITHUB_OUTPUT"
+          fi
 
       # scripts/ci-dedupe-gate.sh, tested by scripts/tests/test-ci-dedupe-gate.sh.
       - id: check
@@ -400,7 +426,8 @@ jobs:
         run: go build ./... && go vet ./...
 
   # Three parallel jobs over disjoint package slices (`make test-cover
-  # SHARD=K/3`: packages dealt by measured weight — the split lives in
+  # SHARD=K/3`: packages dealt by the seconds the last green main push
+  # measured, the gate's `gotimings` — the split lives in
   # scripts/coverage-gate.sh). Unsharded the suite took ~14 min on the Mac
   # (2026-11-19), CPU-bound. Every threshold is per package, so each shard
   # checks the packages it ran; internal/db runs a third on each shard and
@@ -462,6 +489,9 @@ jobs:
       # branches and PRs.
       - name: Test + coverage gate
         timeout-minutes: 25
+        env:
+          COVER_TIMINGS: ${{ needs.gate.outputs.gotimings }}
+          COVER_REPORT: "1"
         run: make test-cover SHARD=${{ matrix.shard }}/3
 
       # The headless hub smoke test, live mode (build tag smoke, so the
@@ -471,7 +501,7 @@ jobs:
         timeout-minutes: 10
         run: make hub-smoke
 
-      # This shard's internal/db profile, for go-coverage.
+      # This shard's internal/db profile and package report, for go-coverage.
       - uses: actions/upload-artifact@v4
         with:
           name: go-coverage-${{ matrix.shard }}
@@ -484,7 +514,10 @@ jobs:
           retention-days: 7
 
   # internal/db's coverage threshold over the three shards' profiles
-  # (`coverage-gate.sh --merge`: awk over the files, no Go, no build).
+  # (`coverage-gate.sh --merge`: awk over the files, no Go, no build). Before
+  # it, `--shards` fails the run unless every package ran in exactly one shard,
+  # and writes the timings the next runs are dealt by; it needs every shard
+  # green, so only a green Go Test is ever saved.
   go-coverage:
     name: Go Coverage (merged)
     needs: [gate, go-test]
@@ -499,8 +532,22 @@ jobs:
           path: coverage-in
           merge-multiple: true
 
+      - name: Every package ran in one shard
+        env:
+          COVER_TIMINGS: ${{ needs.gate.outputs.gotimings }}
+        run: ./scripts/coverage-gate.sh --shards coverage-in > go-test-timings.txt
+
       - name: Coverage gate (merged)
         run: ./scripts/coverage-gate.sh --merge coverage-in
+
+      # A cache entry never changes, so each main push writes its own and the
+      # gate takes the newest; GitHub drops entries unread for 7 days.
+      - name: Save Go Test timings
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: go-test-timings.txt
+          key: go-test-timings-${{ github.run_id }}-${{ github.run_attempt }}
 
   # The Go hub on linux/arm64 (a Raspberry Pi; Go hub phase 2, Task 2): the
   # build and the packages a headless host leans on, on a native arm64 runner
