@@ -40,6 +40,9 @@ so a screen replaced at the same depth (another session, another ask) is built a
 - **Screens a screen pushes itself are kept in `AppNavigation.localPushes`**, keyed by `LocalPushKey(tab:slot:scope:)`.
   The scope (`\.localPushScope`) is the depth of the path slot (`d<n>`) or the full slot of the push it sits in, so the
   same screen at two depths keeps two entries. An entry is dropped once the path under it changes (`pruneLocalPushes`).
+  They are pushed with `navigationDestination(item:)`, a push without a value (a session's Report) as `Bool`: with
+  `(isPresented:)` SwiftUI laid the Report out thousands of times inside one commit and held the main thread for seconds
+  to minutes (`DuoLinkGuardTests.testNoScreenIsPushedByAFlag`).
 - **Per-session drafts** (workchat text and staged images, target comments) live on `AppNavigation` until the hub
   changes (`resetStacks`); a pop or a fold keeps them. The automations Run flow (`automationRuns`) is dropped with its
   workbench and when the hub's session is replaced (a route move).

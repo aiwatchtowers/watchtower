@@ -173,6 +173,15 @@ final class DuoLinkGuardTests: XCTestCase {
         }
     }
 
+    /// A session's Report pushed with `navigationDestination(isPresented:)` was laid out thousands of times inside one
+    /// commit and held the main thread for up to minutes (#4134); with `(item:)` it is laid out a few times.
+    func testNoScreenIsPushedByAFlag() throws {
+        for file in Self.listColumnFiles + Self.detailOnlyFiles {
+            let source = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertFalse(source.contains("navigationDestination(isPresented:"), "\(file): push with navigationDestination(item:)")
+        }
+    }
+
     func testEveryFileIsClassified() throws {
         let classified = Set(Self.listColumnFiles + Self.detailOnlyFiles)
         XCTAssertEqual(classified.count, Self.listColumnFiles.count + Self.detailOnlyFiles.count, "a file is in both lists")

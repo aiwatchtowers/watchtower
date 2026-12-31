@@ -562,19 +562,12 @@ extension AppNavigation {
         sheet[tab] = nil
     }
 
-    /// The local push in `key`, as a binding for `navigationDestination(item:)`.
+    /// The local push in `key`, as a binding for `navigationDestination(item:)`. A push without a value is `true`
+    /// as `Bool`, not `navigationDestination(isPresented:)`, which held the main thread (`WorkchatView`'s Report).
     func localPush<Value: Hashable>(_ key: LocalPushKey, as _: Value.Type = Value.self) -> Binding<Value?> {
         Binding(
             get: { self.localPushes[key]?.value.base as? Value },
             set: { self.setLocalPush($0, for: key) }
-        )
-    }
-
-    /// A local push without a value, as a binding for `navigationDestination(isPresented:)`.
-    func localFlag(_ key: LocalPushKey) -> Binding<Bool> {
-        Binding(
-            get: { self.localPushes[key] != nil },
-            set: { $0 ? self.setLocalPush(true, for: key) : self.clearLocalPush(key) }
         )
     }
 
