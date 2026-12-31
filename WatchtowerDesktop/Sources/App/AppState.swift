@@ -19,8 +19,12 @@ final class AppState {
     /// `AppState()` instances.
     static let shared = AppState()
     var selectedDestination: SidebarDestination = .home {
-        didSet { if selectedDestination != oldValue { closeScreenHelp() } }
+        didSet {
+            inboxSetup.destinationSet()
+            if selectedDestination != oldValue { closeScreenHelp() }
+        }
     }
+    let inboxSetup = InboxSetupCenter() // the Inbox's one setup and when its tab shows it (`AppState+InboxSetup`)
     var chatPanel: ChatPanelKind? // the chat panel over the current tab: the ⌘/ chat or help (`AppState+HelpChat`)
     let helpChat = HelpChatState() // the help chat's model and what goes with it
     let screenHelp = ScreenHelpState() // the "?" card over the tab (`AppState+ScreenHelp`)
@@ -578,7 +582,7 @@ final class AppState {
     /// children or ask macOS for permissions; nil runs the real thing
     /// (`daemonManager`, `wireAppDatabase`'s body).
     @ObservationIgnored var daemonControlOverride: (any DaemonControl)?
-    /// The tower client the screens share (`AppState+Tower`); tests set their own. Only the Mac's load has another (`AppState+MacLoad`).
+    /// The tower client the screens share (`AppState+Tower`); tests set their own. The Mac's load and the Inbox setup have their own.
     @ObservationIgnored lazy var towerClient: TowerClient = makeTowerClient()
     @ObservationIgnored lazy var macLoad = makeMacLoadModel() // AppState+MacLoad: Usage → This Mac and the tray line
     @ObservationIgnored lazy var notificationsViewModel = makeNotificationsViewModel() // AppState+Tower
@@ -1323,11 +1327,6 @@ final class AppState {
         emptyStateTurnOnErrors = emptyStateTurnOnErrors.filter { $0.key != featureID && !$0.value.featureWasOn }
     }
 
-    /// A first run of onboarding opens Home, whatever the goals.
-    private func landOnHome() {
-        if !showPendingSlackConnect() { selectedDestination = .home }
-    }
-
     /// Called when onboarding flow completes successfully.
     func completeOnboarding() {
         isOnboardingRerun = false
@@ -1835,6 +1834,7 @@ final class AppState {
         Task { await vm.refresh() }
         actionStripViewModel = vm
         inboxArtifactMenu = makeInboxArtifactMenu(strip: vm)
+        startInboxSetup(dbPool: dbPool)
     }
 
     /// Not `private`: tests build the VM on a test pool (the
