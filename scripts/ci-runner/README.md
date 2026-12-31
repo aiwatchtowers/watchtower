@@ -40,6 +40,10 @@ failed far more often there than in the cloud, so they moved back (#3439).
   - **Go Test (race 1..3/3)** (`ubuntu-24.04`, nightly on main and on
     `workflow_dispatch` only): three race shards beside the owner's own
     work oversubscribed the Mac, and timing-bound tests failed.
+- A push to a plan task's branch starts no CI: `feature/<name>-tNN`, also with
+  a letter or a suffix (`-t4a`, `-t3-engine`, `-t7b-resolvers`). Its pull
+  request and a *Run workflow* by hand do. Name a branch that wants CI on push
+  without `-t<digits>`.
 - The Mac is picked only for a push, a `workflow_dispatch`, or a pull request
   whose branch lives in this repository. A fork PR, a missing secret, an API
   error or a timeout keeps Swift Test in the cloud.

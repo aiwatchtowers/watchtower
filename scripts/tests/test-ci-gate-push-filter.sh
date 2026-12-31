@@ -10,8 +10,10 @@
 #   - push to main and workflow_dispatch → the filters are skipped, all run
 #   - schedule → none run, the runner is still picked
 #   - a failing filter step fails the gate on a pull request, not on a push
-#   - a pushed branch has the whole history, checked out before the filters,
-#     which compare with the default branch (no `base` input)
+#   - a duplicate run (the dedupe says run=false) → no filter, no pick
+#   - the checkout and the dedupe come before the filters, which compare with
+#     the default branch (no `base` input) and fetch its history themselves
+#   - the jobs ask `== 'true'` of these outputs, and each output has a job
 # What the filters answer for a given diff is dorny/paths-filter's work, not
 # checked here; test-ci-path-filters.sh checks their globs.
 set -euo pipefail
@@ -46,6 +48,7 @@ holds() {
     local e=$1
     e=${e//github.event_name/"'$EVENT'"}
     e=${e//github.ref/"'$REF'"}
+    e=${e//steps.check.outputs.run/"'$RUN'"}
     e=${e//steps.filter.outputs.go/"'$FILTER'"}
     e=${e//steps.filter.outputs.mobile/"'$FILTER'"}
     e=${e//steps.filter.outputs.guide/"'$FILTER'"}
@@ -61,7 +64,9 @@ holds() {
     eval "[[ $e ]]"
 }
 
-# expect <label> <yes|no> <expression>, in the current EVENT/REF/FILTER/SCOPE.
+# expect <label> <yes|no> <expression>, in the current
+# EVENT/REF/RUN/FILTER/SCOPE.
+RUN=true
 expect() {
     local rc=0 got
     holds "$3" || rc=$?
@@ -95,6 +100,14 @@ jobs "push, scope failed" push "$BRANCH" false "" yes yes no yes
 jobs "push to main" push "$MAIN" "" "" yes yes yes yes
 jobs "workflow_dispatch" workflow_dispatch "$BRANCH" "" "" yes yes yes yes
 jobs "schedule" schedule "$MAIN" "" "" no no no yes
+# A duplicate: the skipped filters leave the outputs at "run", and every job
+# asks for run == 'true' first (checked below).
+RUN=false
+jobs "duplicate push" push "$BRANCH" "" "" yes yes yes no
+# The dedupe without an answer filters nothing out.
+RUN=""
+jobs "push, no dedupe answer" push "$BRANCH" "" "" yes yes yes yes
+RUN=true
 
 # The steps themselves.
 for id in filter scope; do
@@ -102,6 +115,9 @@ for id in filter scope; do
     for on in "yes push $BRANCH" "yes pull_request $MERGE" "no push $MAIN" "no workflow_dispatch $BRANCH" "no schedule $MAIN"; do
         read -r want EVENT REF <<< "$on"
         expect "$id step runs on $EVENT $REF" "$want" "$(field if <<< "$body")"
+        RUN=false
+        expect "$id step runs on a duplicate $EVENT $REF" no "$(field if <<< "$body")"
+        RUN=true
     done
     EVENT=push REF=$BRANCH
     expect "$id step may fail on a push" yes "$(field continue-on-error <<< "$body")"
@@ -114,22 +130,52 @@ for id in filter scope; do
     fi
 done
 
+# A shallow checkout (no fetch-depth: one commit), then the dedupe, then the
+# filters. They fetch the history they compare with themselves, inside the
+# step a push lets fail; the checkout's own failure would fail the gate.
 depth="$(step checkout | field fetch-depth)"
-case "$depth" in
-*" && '0' || '1'")
-    depth=${depth%" && '0' || '1'"}
-    EVENT=push REF=$BRANCH; expect "whole history on push $REF" yes "$depth"
-    EVENT=push REF=$MAIN; expect "whole history on push $REF" no "$depth"
-    EVENT=pull_request REF=$MERGE; expect "whole history on pull_request" no "$depth"
-    ;;
-*) note_fail "the gate's checkout has fetch-depth '$depth', want <a pushed branch> && '0' || '1'" ;;
-esac
-order="$(printf '%s\n' "$GATE" | grep -nE 'uses: (actions/checkout|dorny/paths-filter)@' | sed 's/.*uses: \([^@]*\)@.*/\1/' | tr '\n' ' ')"
-if [ "$order" = "actions/checkout dorny/paths-filter dorny/paths-filter " ]; then
-    echo "ok: the checkout comes before the filters"
+if [ -z "$depth" ]; then
+    echo "ok: the gate's checkout is one commit deep"
 else
-    note_fail "the gate's steps are '$order': on a push the filters need the checkout before them"
+    note_fail "the gate's checkout has fetch-depth '$depth': the filters fetch the history themselves"
 fi
+order="$(printf '%s\n' "$GATE" | awk '/^      - uses: actions\/checkout@/ { print "checkout" } /^      - id: / { print $3 }' | tr '\n' ' ')"
+if [ "$order" = "checkout check filter scope pick " ]; then
+    echo "ok: the gate's steps are $order"
+else
+    note_fail "the gate's steps are '$order', want 'checkout check filter scope pick '"
+fi
+
+# The jobs that use the answers. An output that is right is worth nothing when
+# the job asks something else of it, so each use is one exact line, and each
+# output has one at least.
+# consumers <workflow-file>: prints what is wrong, nothing when all is right.
+consumers() {
+    local name uses
+    for name in go swift mobile guide deck; do
+        uses="$(grep -vE '^ *#' "$1" | grep -E "needs\.gate\.outputs(\.$name([^a-z_-]|\$)|\[)" || true)"
+        if [ -z "$uses" ]; then echo "no job uses the gate's $name output"; continue; fi
+        grep -vxF "    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.$name == 'true'" <<< "$uses" || true
+    done
+}
+wrong="$(consumers "$CI")"
+if [ -z "$wrong" ]; then
+    echo "ok: every job that uses a filter's answer asks for run == 'true' && <answer> == 'true'"
+else
+    note_fail "a job's if: is not \`needs.gate.outputs.run == 'true' && needs.gate.outputs.<answer> == 'true'\`:"
+    printf '%s\n' "$wrong"
+fi
+# The check can fail.
+consumer_mutant() { # consumer_mutant <label> <sed script>
+    local changed
+    changed="$(sed "$2" "$CI")"
+    if [ "$changed" = "$(cat "$CI")" ]; then note_fail "$1: the mutation changed nothing"; return; fi
+    if [ -n "$(consumers /dev/stdin <<< "$changed")" ]; then echo "ok: $1 is caught"; else note_fail "$1 went unnoticed"; fi
+}
+consumer_mutant "a job that never runs" "s/outputs\.mobile == 'true'/outputs.mobile != 'false' \&\& false/"
+consumer_mutant "a job that asks != 'false'" "s/outputs\.deck == 'true'/outputs.deck != 'false'/"
+consumer_mutant "a job without the dedupe" "s/needs\.gate\.outputs\.run == 'true' && needs\.gate\.outputs\.go /needs.gate.outputs.go /"
+consumer_mutant "an answer no job uses" "/^    if:.*outputs\.guide == /d"
 
 # The evaluation can fail: an output that asks for `true` skips the job when
 # its filter failed, and one that asks for the event does not filter a push.

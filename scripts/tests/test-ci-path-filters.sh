@@ -1,5 +1,5 @@
 #!/bin/bash
-# Checks the gate's `swift` and `go_input` path filters in
+# Checks the gate's `swift`, `mobile` and `go_input` path filters in
 # .github/workflows/ci.yml against what the tests actually read across the
 # Go/Swift line, so a new cross-read cannot silently escape the filter and
 # leave a pull request untested:
@@ -7,11 +7,15 @@
 #      the three Swift trees (an exact file, an interpolated prefix such as
 #      "internal/x/testdata/\(name)", a testdata directory, or — in a test
 #      that walks up to the repo root with #filePath — a directory, whose
-#      files it lists) must match a `swift` glob;
+#      files it lists) must match a `swift` glob, and any tracked repo file a
+#      phone test names that way must match the `mobile` glob;
 #   2. a Go test's Swift-tree or docs/ path (a literal, or filepath.Join's
 #      literal components), or a Swift-tree path a shell test names (`make
 #      test-scripts` runs in Go Test), must match a `go_input` glob — except
-#      docs/guide, whose importers Guide Check must test;
+#      docs/guide, whose importers Guide Check must test. Two inputs no
+#      literal scan of the Go tests can see are checked by themselves: the
+#      */Sources trees a Go test globs, and a top-level *.md a shell test
+#      names;
 #   3. the Swift test files that run a Go toolchain are the two the filter
 #      maps (CodeNavRealCLITests, and GoInteropHelper, which builds the
 #      interop helper for SQLCipherInteropTests and DatabaseManagerKeyedTests),
@@ -67,8 +71,15 @@ uncovered() { # uncovered <regex-file>
 
 filter_regexes "$CI" swift > "$WORK_DIR/swift.re"
 filter_regexes "$CI" go_input > "$WORK_DIR/go_input.re"
+filter_regexes "$CI" mobile > "$WORK_DIR/mobile.re"
+# The `go` filter's exclusions, as what they exclude.
+filter_regexes "$CI" go | sed -n 's/^^!/^/p' > "$WORK_DIR/go_excluded.re"
 [ -s "$WORK_DIR/swift.re" ] && echo "ok: swift filter parsed ($(wc -l < "$WORK_DIR/swift.re" | tr -d ' ') globs)" || note_fail "no swift filter in ci.yml"
 [ -s "$WORK_DIR/go_input.re" ] && echo "ok: go_input filter parsed ($(wc -l < "$WORK_DIR/go_input.re" | tr -d ' ') globs)" || note_fail "no go_input filter in ci.yml"
+# `every` is what the exclusions need, and it makes a second `mobile` line an
+# "and": the filter is one glob.
+[ "$(wc -l < "$WORK_DIR/mobile.re" | tr -d ' ')" = 1 ] && echo "ok: mobile filter parsed (1 glob)" || note_fail "the mobile filter in ci.yml is not one glob"
+[ -s "$WORK_DIR/go_excluded.re" ] && echo "ok: go filter's exclusions parsed ($(wc -l < "$WORK_DIR/go_excluded.re" | tr -d ' ') globs)" || note_fail "no exclusions in ci.yml's go filter"
 grep -qE "^ +- deleted\|renamed: '.*\*\.swift'$" "$CI" \
     && echo "ok: deleted/renamed Swift files reach Go (inventory guard)" \
     || note_fail "go_input lost its deleted|renamed Swift rule (internal/inventory checks Swift guard files exist)"
@@ -90,34 +101,54 @@ expect_match yes 'WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift' Wat
 
 git ls-files > "$WORK_DIR/tracked"
 SWIFT_TREES='^Watchtower(Desktop|Kit|Mobile)/'
+# Prints the paths from stdin that a regex in file $1 matches.
+covered() { # covered <regex-file>
+    awk 'NR == FNR { re[++n] = $0; next }
+         { for (i = 1; i <= n; i++) if ($0 ~ re[i]) { print; next } }' "$1" -
+}
 
 # 1. Swift tests → Go side.
 SWIFT_TESTS=('WatchtowerDesktop/Tests/*.swift' 'WatchtowerKit/Tests/*.swift' 'WatchtowerMobile/Tests/*.swift')
 LIT_RE='"[^"[:space:]]*/[^"[:space:]]*"'
-{ git grep -ohE "$LIT_RE" -- "${SWIFT_TESTS[@]}" || true; } | tr -d '"' | sort -u > "$WORK_DIR/swift.lits"
-# "R <literal>": from a test that walks up to the repo root, where a
-# directory literal is a directory it reads.
-{ git grep -l '#filePath' -- "${SWIFT_TESTS[@]}" || true; } \
-    | while IFS= read -r f; do grep -ohE "$LIT_RE" "$f" || true; done \
-    | tr -d '"' | sed 's#^#R #' | sort -u >> "$WORK_DIR/swift.lits"
-awk 'NR == FNR { tracked[$0] = 1; files[++n] = $0; next }
-     {
-         p = $0; interp = 0; root = 0
-         if (substr(p, 1, 2) == "R ") { p = substr(p, 3); root = 1 }
-         i = index(p, "\\("); if (i > 0) { p = substr(p, 1, i - 1); interp = 1 }
-         sub(/\/$/, "", p)
-         if (p == "" || p ~ /^(\/|\.\.?\/)/) next
-         if (!interp && (p in tracked)) { print p; next }
-         if (interp || root || p ~ /(^|\/)testdata(\/|$)/)
-             for (k = 1; k <= n; k++)
-                 if (index(files[k], p "/") == 1 || (interp && index(files[k], p) == 1)) print files[k]
-     }' "$WORK_DIR/tracked" "$WORK_DIR/swift.lits" | grep -vE "$SWIFT_TREES" | sort -u > "$WORK_DIR/swift.reads" || true
+# named_files <pathspec>...: the tracked files those Swift tests name.
+named_files() {
+    { git grep -ohE "$LIT_RE" -- "$@" || true; } | tr -d '"' | sort -u > "$WORK_DIR/swift.lits"
+    # "R <literal>": from a test that walks up to the repo root, where a
+    # directory literal is a directory it reads.
+    { git grep -l '#filePath' -- "$@" || true; } \
+        | while IFS= read -r f; do grep -ohE "$LIT_RE" "$f" || true; done \
+        | tr -d '"' | sed 's#^#R #' | sort -u >> "$WORK_DIR/swift.lits"
+    awk 'NR == FNR { tracked[$0] = 1; files[++n] = $0; next }
+         {
+             p = $0; interp = 0; root = 0
+             if (substr(p, 1, 2) == "R ") { p = substr(p, 3); root = 1 }
+             i = index(p, "\\("); if (i > 0) { p = substr(p, 1, i - 1); interp = 1 }
+             sub(/\/$/, "", p)
+             if (p == "" || p ~ /^(\/|\.\.?\/)/) next
+             if (!interp && (p in tracked)) { print p; next }
+             if (interp || root || p ~ /(^|\/)testdata(\/|$)/)
+                 for (k = 1; k <= n; k++)
+                     if (index(files[k], p "/") == 1 || (interp && index(files[k], p) == 1)) print files[k]
+         }' "$WORK_DIR/tracked" "$WORK_DIR/swift.lits" | sort -u
+}
+named_files "${SWIFT_TESTS[@]}" | grep -vE "$SWIFT_TREES" > "$WORK_DIR/swift.reads" || true
 [ -s "$WORK_DIR/swift.reads" ] || note_fail "found no Go-side paths read by Swift tests (scanner broke?)"
 missing="$(uncovered "$WORK_DIR/swift.re" < "$WORK_DIR/swift.reads")"
 if [ -z "$missing" ]; then
     echo "ok: $(wc -l < "$WORK_DIR/swift.reads" | tr -d ' ') Go-side paths read by Swift tests are in the swift filter"
 else
     note_fail "Swift tests read paths the swift filter misses — add them to the gate's scope.swift in ci.yml:"
+    printf '  %s\n' $missing
+fi
+
+# The phone's tests → anywhere, against the Mobile App job's filter.
+named_files 'WatchtowerMobile/Tests/*.swift' > "$WORK_DIR/mobile.reads"
+grep -q '^internal/' "$WORK_DIR/mobile.reads" || note_fail "found no Go-side paths read by the phone's tests (scanner broke?)"
+missing="$(uncovered "$WORK_DIR/mobile.re" < "$WORK_DIR/mobile.reads")"
+if [ -z "$missing" ]; then
+    echo "ok: $(wc -l < "$WORK_DIR/mobile.reads" | tr -d ' ') paths read by the phone's tests are in the mobile filter"
+else
+    note_fail "the phone's tests read paths the mobile filter misses — add them to its one glob in ci.yml:"
     printf '  %s\n' $missing
 fi
 
@@ -146,6 +177,17 @@ GO_DATA_ONLY='^(internal/reviewmap/|internal/devpack/workbench_flow_skill_test\.
     }' | sort -u > "$WORK_DIR/go.lits"
 { git grep -ohE 'Watchtower(Desktop|Kit|Mobile)/[A-Za-z0-9_./+-]*' -- 'scripts/tests/*.sh' ':!scripts/tests/test-ci-path-filters.sh' || true; } \
     | sed 's#/$##' | sort -u >> "$WORK_DIR/go.lits"
+# A shell test's top-level *.md ("$ROOT/X.md"): the `go` filter skips those.
+{ git grep -ohE '\$\{?[A-Z_]*ROOT\}?/[A-Za-z0-9_-]+\.md' -- 'scripts/tests/*.sh' ':!scripts/tests/test-ci-path-filters.sh' || true; } \
+    | sed 's#.*/##' | sort -u | grep -xFf "$WORK_DIR/tracked" > "$WORK_DIR/notes.reads" || true
+[ -s "$WORK_DIR/notes.reads" ] || note_fail "found no top-level *.md read by the shell tests (scanner broke?)"
+missing="$(covered "$WORK_DIR/go_excluded.re" < "$WORK_DIR/notes.reads" | uncovered "$WORK_DIR/go_input.re")"
+if [ -z "$missing" ]; then
+    echo "ok: the top-level *.md the shell tests read are in the go_input filter"
+else
+    note_fail "shell tests read top-level files Go Test's filters miss — add them to the gate's scope.go_input in ci.yml:"
+    printf '  %s\n' $missing
+fi
 # A Go package under docs/ (the guide, go:embed) is read by every importer.
 { git grep -ohE '"watchtower/docs/[A-Za-z0-9_/]+"' -- '*.go' ':!docs/**' || true; } \
     | tr -d '"' | sed 's#^watchtower/##' | sort -u >> "$WORK_DIR/go.lits"
@@ -195,6 +237,13 @@ mutant() { # mutant <glob-to-drop> <filter> <reads-file> <label>
 mutant 'docs/mdm/site.json' swift "$WORK_DIR/swift.reads" "Swift reads the MDM site table"
 mutant 'WatchtowerKit/Tests/Fixtures/**' go_input "$WORK_DIR/go.reads" "Go reads the Kit fixtures"
 mutant 'docs/inventory/**' go_input "$WORK_DIR/go.reads" "the inventory guard reads docs/inventory"
+mutant 'THIRD_PARTY_NOTICES.md' go_input "$WORK_DIR/notes.reads" "the notices test reads the licence notices"
+# The mobile filter is one glob: drop a path inside it.
+for path in 'internal/chatengine/testdata/\*\*' 'internal/hub/slices/sources/testdata/\*\*'; do
+    sed "s#$path,##" "$CI" > "$WORK_DIR/mutant.yml"
+    filter_regexes "$WORK_DIR/mutant.yml" mobile > "$WORK_DIR/mutant.re"
+    if [ -n "$(uncovered "$WORK_DIR/mutant.re" < "$WORK_DIR/mobile.reads")" ]; then echo "ok: dropping '$path' from mobile is caught"; else note_fail "dropping '$path' from mobile went unnoticed"; fi
+done
 
 # The database-encryption goldens the Swift decode tests read (Stage 2's
 # recovery answers; Stage 3's db encrypt, plaintext-copies and start-fresh
@@ -231,6 +280,22 @@ fi
 mutant 'WatchtowerKit/Sources/**' go_input "$WORK_DIR/guard.reads" "the payload guard scans the Kit's Swift"
 mutant 'WatchtowerMobile/**/*.swift' go_input "$WORK_DIR/guard.reads" "the payload guard scans the phone's Swift"
 
+# The credential scan (internal/planusage/nocredentials_test.go) globs
+# */Sources, which no literal names: every such tree the `go` filter skips.
+SCAN=internal/planusage/nocredentials_test.go
+grep -qF 'filepath.Glob(filepath.Join(root, "*", "Sources"))' "$SCAN" || note_fail "$SCAN no longer globs */Sources — update this check"
+git ls-files ':(glob)*/Sources/**/*.swift' | covered "$WORK_DIR/go_excluded.re" > "$WORK_DIR/scan.reads"
+[ -s "$WORK_DIR/scan.reads" ] || note_fail "found no */Sources tree outside the go filter (scanner broke?)"
+missing="$(uncovered "$WORK_DIR/go_input.re" < "$WORK_DIR/scan.reads")"
+if [ -z "$missing" ]; then
+    echo "ok: $(wc -l < "$WORK_DIR/scan.reads" | tr -d ' ') Swift sources the credential scan reads are in the go_input filter"
+else
+    note_fail "the credential scan reads Swift sources the go_input filter misses — add their trees to the gate's scope.go_input in ci.yml:"
+    printf '  %s\n' $missing | head -20
+fi
+mutant 'WatchtowerChat/Sources/**' go_input "$WORK_DIR/scan.reads" "the credential scan reads the chat UI's Swift"
+mutant 'WatchtowerChatText/Sources/**' go_input "$WORK_DIR/scan.reads" "the credential scan reads the chat text's Swift"
+
 # make gen-agents writes the chat's sign-in commands outside the trees the
 # `go` filter covers: a hand edit must still reach Go's stale check.
 SIGN_IN=WatchtowerChatText/Sources/WatchtowerChatText/SignInCommands.generated.swift
@@ -238,7 +303,7 @@ git ls-files "$SIGN_IN" > "$WORK_DIR/signin.reads"
 [ -s "$WORK_DIR/signin.reads" ] || note_fail "$SIGN_IN is not tracked — update this check"
 missing="$(uncovered "$WORK_DIR/go_input.re" < "$WORK_DIR/signin.reads")"
 [ -z "$missing" ] && echo "ok: the generated sign-in commands are in the go_input filter" || note_fail "$SIGN_IN misses the go_input filter"
-mutant "$SIGN_IN" go_input "$WORK_DIR/signin.reads" "the stale check covers the generated sign-in commands"
+mutant 'WatchtowerChatText/Sources/**' go_input "$WORK_DIR/signin.reads" "the stale check covers the generated sign-in commands"
 
 # 3. Swift tests that build Go code. Each one's packages are mapped by hand.
 builders="$({ git grep -lE '"/go"|env go|"go", *"(build|run|test|list|vet|generate)"' -- "${SWIFT_TESTS[@]}" || true; } | sed 's#.*/##' | sort | tr '\n' ' ')"
