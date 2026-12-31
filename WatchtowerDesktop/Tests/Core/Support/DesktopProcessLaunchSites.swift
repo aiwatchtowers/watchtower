@@ -61,7 +61,9 @@ enum DesktopProcessLaunchSites {
         "Services/GoogleAuthService.swift": Site(launch: .noModel, reason: "google/calendar login"),
         "Services/GoogleConnectFlow.swift": Site(launch: .noModel, reason: "google login"),
         "Services/CodeSearchRun.swift": Site(launch: .noModel, reason: "code search over the code index (CodeCLIProcess)"),
-        "Services/CodeIndexCenter.swift": Site(launch: .noModel, reason: "code index builds (CodeCLIProcess)")
+        "Services/CodeIndexCenter.swift": Site(launch: .noModel, reason: "code index builds (CodeCLIProcess)"),
+        "Services/InboxSetupServices.swift": Site(
+            launch: .owner, reason: "inbox setup draft: the AI's one call after the owner's press (CodeCLIProcess)")
     ]
 
     /// Scopes (`<path>#<func or var name>`) holding a model-path literal with

@@ -394,7 +394,9 @@ func TestMergeReKeysTheChats(t *testing.T) {
 	explainItemDraft := fmt.Sprintf("owner_ask_explain.%s:9:q2.%d", bs, explainItem)
 	longerDraft := fmt.Sprintf("owner_ask_explain.%s1:9.1", bs)
 	discussDraft := fmt.Sprintf("session_decision_discuss.%s:4.%d", bs, discuss)
-	for _, k := range []string{explainDraft, explainItemDraft, longerDraft, discussDraft} {
+	// The Inbox setup's kept words are no chat's: a merge leaves them.
+	const setupDraft = "inbox_setup.draft"
+	for _, k := range []string{explainDraft, explainItemDraft, longerDraft, discussDraft, setupDraft} {
 		_, err := d.Exec(`INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'and B?', 1)`, k)
 		require.NoError(t, err)
 	}
@@ -434,6 +436,8 @@ func TestMergeReKeysTheChats(t *testing.T) {
 	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`,
 		fmt.Sprintf("session_decision_discuss.%s:4.%d", as, discuss)), "the Discuss chat's draft follows it to A")
 	assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, discussDraft))
+	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ? AND text = 'and B?'`, setupDraft),
+		"the Inbox setup's kept words stay")
 }
 
 // An ask's questions and checklist key its "Not clear?" item chats by

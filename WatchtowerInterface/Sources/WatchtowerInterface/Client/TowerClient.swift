@@ -301,10 +301,20 @@ public actor TowerClient {
         _ command: TowerCommand,
         params: some Encodable & Sendable
     ) async -> Resp? {
-        guard let encoded = Self.encode(params),
-              case .answer(let response) = await exchange(command, params: encoded),
-              case .success(let value) = Self.decode(response) as Result<Resp, TowerFailure> else { return nil }
-        return value
+        try? await readAsideResult(command, params: params).get()
+    }
+
+    /// `readAside` with the reason when there is no answer: the daemon's
+    /// sentence when it is down, Go's when it refused the read.
+    public func readAsideResult<Resp: Decodable & Sendable>(
+        _ command: TowerCommand,
+        params: some Encodable & Sendable
+    ) async -> Result<Resp, TowerFailure> {
+        guard let encoded = Self.encode(params) else { return .failure(Self.unsendable) }
+        switch await exchange(command, params: encoded) {
+        case .failed(let failure): return .failure(failure)
+        case .answer(let response): return Self.decode(response)
+        }
     }
 
     /// The failure's button. After `failed(.down)` it asks `startDaemon`
