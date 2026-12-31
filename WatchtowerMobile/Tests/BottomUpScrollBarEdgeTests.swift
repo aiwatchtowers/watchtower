@@ -154,15 +154,15 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
     }
 
     /// Waits for the feed's own landing first (`FeedRest`), which no draw has to be made for, then draws the window until its
-    /// feed's size, its offset and the picture stay the same for five draws running, each at least one frame of the
-    /// screen after the last. The limit is a number of draws, not a time: a stalled machine draws fewer of them and says
+    /// feed's size, its offset and the picture stay the same for five draws running, 40 ms or more after each
+    /// other, so that a slow change over some frames shows. The limit is a number of draws, not a time: a stalled machine draws fewer of them and says
     /// nothing about the feed.
     private func atRest(_ window: UIWindow, _ label: String) async throws -> Shot {
         await feedAtRest()
         var last: (size: CGSize, offset: CGFloat, shot: Shot)?
         var same = 0
         for _ in 0..<100 {
-            try await Task.sleep(for: .milliseconds(17))
+            try await Task.sleep(for: .milliseconds(40))
             guard let scroll = ScreenshotHost.tallScrollView(in: window) else { continue }
             let now = (size: scroll.contentSize, offset: scroll.contentOffset.y, shot: try Shot(window))
             same = last.map { $0 == now } == true ? same + 1 : 0

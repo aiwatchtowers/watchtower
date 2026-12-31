@@ -210,10 +210,11 @@ class HostedFeedTestCase: XCTestCase {
         return view.subviews.lazy.compactMap(scrollView(in:)).first
     }
 
-    /// Lays the windows out without showing them, until nothing has moved for `settleTurns` turns and no feed has work
+    /// Lays the windows out without showing them, until nothing has moved for `stillTurns` turns and no feed has work
     /// due on time alone (`FeedWorkDue`). Such a wait is not sat out: once nothing moves, the feeds' time is moved on
-    /// (`FeedTime.skip`), a little a turn, so each thing that comes due is laid out before the next. Only an animated
-    /// jump takes real time. After `settleLimit` turns it gives up and fails the test: the step after it would start on
+    /// (`FeedClock.skip`), a little a turn, so each thing that comes due is laid out before the next. An animated jump
+    /// takes real time, and so does `settleFloor`, which starts again at each skip: what is not on the feeds' time
+    /// (SwiftUI's own updates, the blank check) gets it whole. After `settleLimit` turns it gives up and fails the test: the step after it would start on
     /// a feed still moving. The limit is in turns, not seconds: a stalled machine takes fewer.
     func settle(file: StaticString = #filePath, line: UInt = #line) {
         var settling = Settling(look: stillLook())
@@ -232,6 +233,8 @@ class HostedFeedTestCase: XCTestCase {
         var turns = 0
         var look: [[String: CGRect]]
         var still = 0
+        /// The start, or the last time the feeds' time was moved on.
+        var floorStart = Date()
     }
 
     /// One turn of `settle`; true once it is done.
@@ -246,10 +249,11 @@ class HostedFeedTestCase: XCTestCase {
         settling.look = now
         settling.turns += 1
         let isDue = Self.feedHasWorkDue
-        if settling.still >= Self.settleTurns, !isDue { return true }
+        let isPastFloor = Date().timeIntervalSince(settling.floorStart) >= Self.settleFloor
+        if settling.still >= Self.stillTurns, !isDue, isPastFloor { return true }
         guard settling.turns >= Self.settleLimit else {
             #if DEBUG
-            if isDue, settling.still >= 3 { FeedTime.skip(0.05) }
+            if isDue, settling.still >= 3, FeedClock.skip(0.05) { settling.floorStart = Date() }
             #endif
             return false
         }
@@ -268,7 +272,9 @@ class HostedFeedTestCase: XCTestCase {
     }
 
     /// More than the three that tell a feed at rest: a margin for SwiftUI's own updates after a change.
-    static let settleTurns = 10
+    static let stillTurns = 10
+    /// Seconds of real time.
+    static let settleFloor: TimeInterval = 0.1
     /// Far past the feed's own longest wait, over a second of held back relayouts: a settle never hangs on a feed that
     /// keeps scheduling work or moving.
     static let settleLimit = 1_000

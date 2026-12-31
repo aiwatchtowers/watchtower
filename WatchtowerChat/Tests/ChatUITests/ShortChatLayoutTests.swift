@@ -170,21 +170,36 @@ final class ShortChatLayoutTests: XCTestCase {
         }
     }
 
-    /// Lays the feed out until it is quiet: no new pass and no scroll for `quietTurns` turns, none of which waits, so
-    /// a slow machine gets the time it needs and a quick one sits nothing out. A loop that never ends stops at the cap,
-    /// with its passes counted.
-    private func pumpUntilQuiet(_ feed: Hosted, quietTurns: Int = 15, cap: TimeInterval = 5) {
-        let deadline = Date().addingTimeInterval(cap)
+    /// Lays the feed out until it is quiet: no new pass and no scroll for `quietTurns` real turns, so a slow machine gets
+    /// the time it needs, and no feed has work due on time alone (`FeedWorkDue`: a landing, a relayout held back), as in
+    /// `HostedFeedTestCase.settle`. That work is not sat out: a quiet feed's time is moved on (`FeedClock.skip`), and the
+    /// quiet turns start again. `floor`: at least so many real seconds. A loop that never ends stops after `turnLimit`
+    /// turns, with its passes counted, and fails.
+    private func pumpUntilQuiet(
+        _ feed: Hosted, quietTurns: Int = 15, floor: TimeInterval = 0, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let end = Date().addingTimeInterval(floor)
         var last = (passes: feed.log.passes, offset: feed.offset, bottom: feed.bottomOffset)
         var quiet = 0
-        while quiet < quietTurns, Date() < deadline {
+        for _ in 0..<Self.turnLimit {
             feed.view.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date())
+            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
             let now = (passes: feed.log.passes, offset: feed.offset, bottom: feed.bottomOffset)
             quiet = now == last ? quiet + 1 : 0
             last = now
+            #if DEBUG
+            if FeedWorkDue.any {
+                if quiet >= 3, FeedClock.skip(0.05) { quiet = 0 }
+                continue
+            }
+            #endif
+            if quiet >= quietTurns, Date() >= end { return }
         }
+        XCTFail("the feed is not quiet after \(Self.turnLimit) turns", file: file, line: line)
     }
+
+    /// Past the feed's own longest wait by far.
+    private static let turnLimit = 1_000
 
     private func scrollView(in view: NSView) -> NSScrollView? {
         if let scroll = view as? NSScrollView, scroll.documentView != nil { return scroll }
@@ -203,7 +218,7 @@ final class ShortChatLayoutTests: XCTestCase {
         windows.append(window)
         view.layoutSubtreeIfNeeded()
         let feed = Hosted(view: view, scroll: try XCTUnwrap(scrollView(in: view)), log: log, bottomUp: kind != .bare)
-        pumpUntilQuiet(feed)
+        pumpUntilQuiet(feed, floor: 0.15)
         return feed
     }
 
@@ -211,7 +226,7 @@ final class ShortChatLayoutTests: XCTestCase {
     private func assertSettles(_ name: String, _ feed: Hosted, line: UInt = #line, change: () -> Void) {
         let before = feed.log.passes
         change()
-        pumpUntilQuiet(feed)
+        pumpUntilQuiet(feed, line: line)
         let passes = feed.log.passes - before
         XCTAssertLessThan(passes, Self.passLimit, "\(name): the layout loops", line: line)
     }

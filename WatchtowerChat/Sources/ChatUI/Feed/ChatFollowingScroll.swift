@@ -589,7 +589,7 @@ struct ChatFollowingScroll: View {
                 pending: box.blankCheck != nil, canRepair: box.blankBudget.canRepair
             ))
         }
-        box.blankBudget.observe(blank: blank, at: FeedTime.instant)
+        box.blankBudget.observe(blank: blank, at: FeedClock.instant)
         guard blank else {
             box.blankCheck?.cancel()
             box.blankCheck = nil
@@ -598,7 +598,7 @@ struct ChatFollowingScroll: View {
         guard box.blankCheck == nil, box.blankBudget.canRepair else { return }
         let hooks = blankHooks
         box.blankCheck = Task { @MainActor in
-            await FeedTime.sleep(for: hooks?.delay ?? Self.blankRepairDelay)
+            await FeedClock.sleep(for: hooks?.delay ?? Self.blankRepairDelay)
             // A cancelled check may already have a successor in `blankCheck`: leave its handle alone.
             guard !Task.isCancelled else { return }
             box.blankCheck = nil

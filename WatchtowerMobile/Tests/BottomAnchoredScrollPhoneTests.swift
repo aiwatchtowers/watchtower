@@ -54,13 +54,19 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
     }
 
     /// Moves the feeds' time on by `seconds`, a little at a time. The feeds of these tests are scroll views alone: no
-    /// SwiftUI animates in them, so an animated jump is over at its time too.
+    /// SwiftUI animates in them, so an animated jump is over at its time too. What the main queue already holds runs
+    /// before the first wait that comes due, as it would in real time.
     private func pass(_ seconds: TimeInterval) {
-        let end = FeedTime.now.addingTimeInterval(seconds)
-        while FeedTime.now < end {
-            FeedTime.skip(0.05, overAnimations: true)
+        endPass()
+        #if DEBUG
+        let end = FeedClock.now.addingTimeInterval(seconds)
+        while FeedClock.now < end {
+            FeedClock.skip(0.05, overAnimations: true)
             turn(3)
         }
+        #else
+        XCTFail("only a debug build of ChatUI has its time moved on")
+        #endif
     }
 
     /// Runs the main queue up to here: a pass the last turn opened is over, and the next step is not taken for a move
@@ -548,7 +554,12 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 480
         place.willJump(toEnd: true)
         scroll.contentOffset.y = 649
-        FeedTime.skip(place.landing + 0.2)
+        // Over other tests' feeds too: an animation one of them left behind must not keep the time where it is.
+        #if DEBUG
+        XCTAssertTrue(FeedClock.skip(place.landing + 0.2, overAnimations: true), "the bench: the jump ends late")
+        #else
+        XCTFail("only a debug build of ChatUI has its time moved on")
+        #endif
         turn()
         XCTAssertEqual(scroll.contentOffset.y, 0)
     }
@@ -923,12 +934,13 @@ extension BottomAnchoredScrollPhoneTests {
 
     /// A feed with a store opens with a jump to its end, and for `BottomUpPlace.landing` a scroll with no finger on it is
     /// taken back there; one without a store makes no jump. Past that time, and once the feed rests (`FeedRest`: a busy
-    /// runner lands the jump later), both scroll alike. This wait is sat out for real, not skipped (`FeedTime`): the costs
-    /// count the whole process's instructions, and what the opening still has going on would run in the measured part.
+    /// runner lands the jump later), both scroll alike. All of it takes its real time, nothing is skipped (`FeedClock`):
+    /// the costs count the whole process's instructions, and what the opening still has going on would run in the
+    /// measured part. So both feeds, with a store and without, also end with the same idle time.
     private func letTheOpeningLand() {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
-        var rest = FeedRest(floor: 0)
-        repeat { turn(1) } while !rest.isOver()
+        var rest = FeedRest(floor: 0.6, skips: false)
+        repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } while !rest.isOver()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     }
 
     private func costOfOpening(_ source: CostSource, at place: ChatReadingPlace?, isAtEnd: Bool = true) throws -> UInt64 {
