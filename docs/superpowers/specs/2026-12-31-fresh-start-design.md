@@ -53,6 +53,7 @@ EARLIER                                            EARLIER
 - A card with only old rows stays in the list, among the earlier ones, with no count.
 - Go decides: `LegacyItem` gets an optional `older`. The Mac draws the group. The iPhone's cards have no groups that open and close, so there "Older · N" is the last section of the card, always open, as "Stopped · N" is today. An iPhone app from before draws these rows among the others, unmarked and uncounted.
 - Before a clearing, and on a new install, nothing is old and nothing changes.
+- Two known limits. A digest made before `T` and folded into a custom watch after it is not news, so the watch stays in Older. An old digest that is made again gets a new date and lifts its watch out of Older with nothing new in it.
 
 ## The clearing, step by step
 
