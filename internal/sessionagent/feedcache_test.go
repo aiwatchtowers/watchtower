@@ -8,7 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
@@ -628,6 +632,9 @@ func TestMarkNamedEscapes(t *testing.T) {
 		`\\u005f`: false, `\\\\u002D`: false,
 		`\u003c`: false, `\u003e`: false, `\u0026`: false, `\u00e9`: false, `\u2028`: false,
 		`\n u005f`: false,
+		// Control bytes, which a transcript cannot hold in a string, are no
+		// hex digits: 0x13 is not '3'.
+		"\\u00\x13\x10": false, "\\u007\x14": false,
 	} {
 		all, err := markNamed(map[string]bool{"toolu_1": false}, strings.NewReader(`"`+text+`"`))
 		require.NoError(t, err)
@@ -723,12 +730,9 @@ func TestFeedCacheCancelledReadDoesNotStartTheWholeRead(t *testing.T) {
 	require.NoError(t, os.Chmod(r.path("conv-a"), 0))
 	t.Cleanup(func() { _ = os.Chmod(r.path("conv-a"), 0o600) })
 
-	held, parsed, count := r.cache.get(r.id), 0, r.cache.parsed
-	r.cache.parsed = func(n int) { parsed += n }
+	held := r.cache.get(r.id)
 	_, err := r.cache.Read(&endsAfterLock{Context: context.Background()}, r.d, r.id, r.env)
-	r.cache.parsed = count
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Zero(t, parsed)
+	require.ErrorIs(t, err, context.Canceled, "a whole read would give the file's error")
 	assert.Same(t, held, r.cache.get(r.id))
 }
 
@@ -830,4 +834,452 @@ func TestFeedCacheAConversationThatMovedReadsWhole(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, ok, name)
 	}
+}
+
+// tick gives the cache a clock that moves a second at each look.
+func (r *cacheRig) tick() {
+	var seconds atomic.Int64
+	r.cache.now = func() time.Time { return time.Unix(seconds.Add(1), 0) }
+}
+
+// session adds another Claude session beside the rig's, in conversation conv
+// with one owner line of text.
+func (r *cacheRig) session(conv, text string) int64 {
+	r.t.Helper()
+	res, err := r.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
+		SELECT project_id, kind, title, folder_path, ? FROM terminal_sessions WHERE id = ?`, conv, r.id)
+	require.NoError(r.t, err)
+	id, err := res.LastInsertId()
+	require.NoError(r.t, err)
+	r.write(conv, r.userRecord("u-"+conv, text))
+	return id
+}
+
+// sessions is n sessions, the rig's own first; session i is in "conv-i".
+func (r *cacheRig) sessions(n int) []int64 {
+	r.t.Helper()
+	r.use("conv-0")
+	r.write("conv-0", r.userRecord("u-conv-0", "line"))
+	ids := []int64{r.id}
+	for i := 1; i < n; i++ {
+		ids = append(ids, r.session(fmt.Sprintf("conv-%d", i), "line"))
+	}
+	return ids
+}
+
+func (r *cacheRig) readID(id int64) []sessionfeed.Entry {
+	r.t.Helper()
+	got, err := r.cache.Read(context.Background(), r.d, id, r.env)
+	require.NoError(r.t, err)
+	return got
+}
+
+// held is which of ids the cache holds.
+func (r *cacheRig) held(ids []int64) []bool {
+	out := make([]bool, len(ids))
+	for i, id := range ids {
+		out[i] = r.cache.get(id) != nil
+	}
+	return out
+}
+
+func (r *cacheRig) keepWarm(ctx context.Context) int {
+	return r.cache.KeepWarm(ctx, r.d, r.env, func() bool { return false })
+}
+
+// once is a KeepWarm that stops after its first session.
+func (r *cacheRig) once() int {
+	asked := 0
+	return r.cache.KeepWarm(context.Background(), r.d, r.env, func() bool { asked++; return asked > 1 })
+}
+
+// park blocks the next read at the first piece it gives a parser, until the
+// returned release. Call it inside the synctest bubble.
+func (r *cacheRig) park() (release func()) {
+	var armed atomic.Bool
+	armed.Store(true)
+	open, count := make(chan struct{}), r.cache.parsed
+	r.cache.parsed = func(n int) {
+		count(n)
+		if armed.CompareAndSwap(true, false) {
+			<-open
+		}
+	}
+	release = sync.OnceFunc(func() { close(open) })
+	r.t.Cleanup(release) // a failed test must not leave the read parked
+	return release
+}
+
+type cacheResult struct {
+	entries []sessionfeed.Entry
+	err     error
+}
+
+// start is a Read of the rig's session in its own goroutine.
+func (r *cacheRig) start(ctx context.Context) <-chan cacheResult {
+	done := make(chan cacheResult, 1)
+	go func() {
+		es, err := r.cache.Read(ctx, r.d, r.id, r.env)
+		done <- cacheResult{es, err}
+	}()
+	return done
+}
+
+func TestFeedCacheSessionBound(t *testing.T) {
+	require.Equal(t, 8, FeedCacheMaxSessions)
+	t.Run("the first read goes first", func(t *testing.T) {
+		r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+		r.tick()
+		ids := r.sessions(9)
+		for _, id := range ids {
+			r.readID(id)
+		}
+		assert.Equal(t, 8, r.cache.Len())
+		assert.Equal(t, []bool{false, true, true, true, true, true, true, true, true}, r.held(ids))
+	})
+	t.Run("a read again keeps a session", func(t *testing.T) {
+		r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+		r.tick()
+		ids := r.sessions(9)
+		for _, id := range ids[:8] {
+			r.readID(id)
+		}
+		r.readID(ids[0])
+		r.readID(ids[8])
+		assert.Equal(t, []bool{true, false, true, true, true, true, true, true, true}, r.held(ids))
+	})
+	t.Run("a read in flight does not leave the cache over it", func(t *testing.T) {
+		r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+		r.tick()
+		ids := r.sessions(9)
+		r.readID(ids[0])
+		r.write("conv-0", r.userRecord("u2", "more"))
+		synctest.Test(t, func(t *testing.T) {
+			r.t = t
+			release := r.park()
+			done := r.start(context.Background())
+			synctest.Wait()
+			for _, id := range ids[1:] {
+				r.readID(id)
+			}
+			require.Nil(t, r.cache.get(ids[0]), "pushed out while its read is parked")
+			release()
+			res := <-done
+			require.NoError(t, res.err)
+			assert.Len(t, res.entries, 2)
+			assert.Equal(t, 8, r.cache.Len())
+			assert.Equal(t, []bool{true, false, true, true, true, true, true, true, true}, r.held(ids))
+		})
+	})
+}
+
+func TestFeedCacheByteCap(t *testing.T) {
+	require.Equal(t, 64<<20, FeedCacheMaxBytes)
+	r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+	r.tick()
+	ids := r.sessions(3)
+	r.readID(ids[0])
+	one := r.cache.get(ids[0]).size
+	require.Positive(t, one)
+	r.cache.maxBytes = 2 * one
+
+	r.readID(ids[1])
+	r.readID(ids[2])
+	assert.Equal(t, []bool{false, true, true}, r.held(ids))
+	r.readID(ids[1])
+	r.readID(ids[0])
+	assert.Equal(t, []bool{true, true, false}, r.held(ids), "the least recently opened goes first")
+
+	big := r.session("conv-big", strings.Repeat("x", 3*one))
+	es := r.readID(big)
+	require.Len(t, es, 1)
+	assert.Len(t, es[0].Text, 3*one)
+	assert.Nil(t, r.cache.get(big), "larger than the cap alone")
+	assert.Equal(t, []bool{true, true, false}, r.held(ids), "and it pushes nothing out")
+
+	// A held feed that outgrows the cap goes.
+	r.write("conv-1", r.userRecord("u2", strings.Repeat("y", 3*one)))
+	assert.Len(t, r.readID(ids[1]), 2)
+	assert.Equal(t, []bool{true, false, false}, r.held(ids))
+}
+
+// The size is of every text an entry holds, not of its own line alone.
+func TestFeedCacheTextBytes(t *testing.T) {
+	long := strings.Repeat("x", 100)
+	for name, e := range map[string]sessionfeed.Entry{
+		"text":          {Text: long},
+		"title":         {Title: long},
+		"parent report": {Subagent: &sessionfeed.SubagentRef{ParentReport: long}},
+		"description":   {Subagent: &sessionfeed.SubagentRef{Description: long}},
+		"peer error":    {Peer: &sessionfeed.PeerRef{Error: long}},
+		"task result":   {Task: &sessionfeed.TaskRef{Result: long}},
+		"task summary":  {Task: &sessionfeed.TaskRef{Summary: long}},
+	} {
+		assert.Equal(t, 100, textBytes([]sessionfeed.Entry{e}), name)
+	}
+}
+
+func TestFeedCacheDeletedSession(t *testing.T) {
+	for name, read := range map[string]func(r *cacheRig, id int64){
+		"a read": func(r *cacheRig, id int64) {
+			_, err := r.cache.Read(context.Background(), r.d, id, r.env)
+			require.ErrorIs(r.t, err, db.ErrTerminalSessionNotFound)
+		},
+		"keep-warm": func(r *cacheRig, _ int64) { assert.Equal(r.t, 1, r.keepWarm(context.Background())) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+			ids := r.sessions(2)
+			r.readID(ids[0])
+			r.readID(ids[1])
+			_, err := r.d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, ids[1])
+			require.NoError(t, err)
+			read(r, ids[1])
+			assert.Equal(t, []bool{true, false}, r.held(ids))
+		})
+	}
+}
+
+func TestFeedCacheDropAll(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+	ids := r.sessions(2)
+	r.readID(ids[0])
+	r.readID(ids[1])
+	r.cache.DropAll()
+	assert.Zero(t, r.cache.Len())
+	_, n := r.read()
+	assert.Equal(t, r.size("conv-0"), n)
+	assert.Equal(t, 1, r.cache.Len(), "a read after it is held again")
+}
+
+// Review Focus 3: what was read before an unlink is not put back by a read
+// that was under way.
+func TestFeedCacheDropAllDuringARead(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		t.Run(fmt.Sprintf("read, held before %v", held), func(t *testing.T) {
+			r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+			r.write("conv-a", r.userRecord("u1", "one"))
+			if held {
+				r.read()
+				r.write("conv-a", r.userRecord("u2", "two"))
+			}
+			want := r.whole()
+			synctest.Test(t, func(t *testing.T) {
+				r.t = t
+				release := r.park()
+				done := r.start(context.Background())
+				synctest.Wait()
+				queued := r.start(context.Background()) // waits, and began before too
+				synctest.Wait()
+				r.cache.DropAll()
+				release()
+				for _, ch := range []<-chan cacheResult{done, queued} {
+					res := <-ch
+					require.NoError(t, res.err)
+					assert.Equal(t, want, res.entries)
+				}
+				assert.Zero(t, r.cache.Len())
+				_, n := r.read()
+				assert.Equal(t, r.size("conv-a"), n)
+				assert.Equal(t, 1, r.cache.Len())
+			})
+		})
+	}
+	t.Run("keep-warm", func(t *testing.T) {
+		r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+		r.write("conv-a", r.userRecord("u1", "one"))
+		r.read()
+		r.write("conv-a", r.userRecord("u2", "two"))
+		synctest.Test(t, func(t *testing.T) {
+			r.t = t
+			release := r.park()
+			done := make(chan int, 1)
+			go func() { done <- r.keepWarm(context.Background()) }()
+			synctest.Wait()
+			r.cache.DropAll()
+			release()
+			assert.Equal(t, 1, <-done)
+			assert.Zero(t, r.cache.Len())
+			_, n := r.read()
+			assert.Equal(t, r.size("conv-a"), n)
+		})
+	})
+}
+
+func TestFeedCacheSecondReaderWaits(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+	r.write("conv-a", r.userRecord("u1", "one"))
+	r.read()
+	more := r.userRecord("u2", "two")
+	r.write("conv-a", more)
+	want := r.whole()
+	synctest.Test(t, func(t *testing.T) {
+		r.t = t
+		held, before := r.cache.get(r.id), r.parsed
+		release := r.park()
+		first := r.start(context.Background())
+		synctest.Wait()
+
+		second := r.start(context.Background())
+		warm := make(chan int, 1)
+		go func() { warm <- r.keepWarm(context.Background()) }()
+		ctx, cancel := context.WithCancel(context.Background())
+		gone := r.start(ctx)
+		synctest.Wait()
+		assert.Empty(t, second, "waits for the first")
+		assert.Empty(t, warm, "keep-warm too")
+
+		cancel()
+		require.ErrorIs(t, (<-gone).err, context.Canceled)
+		assert.Same(t, held, r.cache.get(r.id))
+
+		release()
+		for _, ch := range []<-chan cacheResult{first, second} {
+			res := <-ch
+			require.NoError(t, res.err)
+			assert.Equal(t, want, res.entries)
+		}
+		assert.Equal(t, 1, <-warm)
+		assert.Equal(t, len(more), r.parsed-before, "only the first parsed")
+	})
+}
+
+func TestFeedCacheKeepWarmReadsOn(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+	r.tick()
+	ids := r.sessions(2)
+	assert.Zero(t, r.keepWarm(context.Background()), "nothing held")
+	r.readID(ids[0])
+	r.readID(ids[1])
+	zero, one := r.userRecord("late0", "go on"), r.userRecord("late1", "and on")
+	r.write("conv-0", zero)
+	r.write("conv-1", one)
+
+	before := r.parsed
+	assert.Equal(t, 2, r.keepWarm(context.Background()))
+	assert.Equal(t, len(zero)+len(one), r.parsed-before)
+	before = r.parsed
+	assert.Len(t, r.readID(ids[0]), 2)
+	assert.Len(t, r.readID(ids[1]), 2)
+	assert.Zero(t, r.parsed-before)
+}
+
+// A keep-warm read is no open: it does not save a feed from the bound.
+func TestFeedCacheKeepWarmIsNoOpen(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+	r.tick()
+	ids := r.sessions(9)
+	for _, id := range ids[:8] {
+		r.readID(id)
+	}
+	require.Equal(t, 1, r.once()) // session 0 alone, opened least recently
+	r.readID(ids[8])
+	assert.Equal(t, []bool{false, true, true, true, true, true, true, true, true}, r.held(ids))
+}
+
+func TestFeedCacheKeepWarmStops(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-0")
+	r.tick()
+	ids := r.sessions(2)
+	r.readID(ids[0])
+	r.readID(ids[1])
+	zero, one := r.userRecord("late0", "go on"), r.userRecord("late1", "a longer line")
+	r.write("conv-0", zero)
+	r.write("conv-1", one)
+
+	before := r.parsed
+	assert.Zero(t, r.cache.KeepWarm(context.Background(), r.d, r.env, func() bool { return true }))
+	assert.Zero(t, r.parsed-before)
+	assert.Equal(t, 1, r.once())
+	assert.Equal(t, len(zero), r.parsed-before, "the least recently warmed first")
+	before = r.parsed
+	assert.Equal(t, 1, r.once())
+	assert.Equal(t, len(one), r.parsed-before, "then the one the last round left")
+}
+
+func TestFeedCacheKeepWarmFailureKeepsTheEntry(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+	r.write("conv-a", r.userRecord("u1", "one"))
+	r.read()
+	more := r.userRecord("u2", "two")
+	r.write("conv-a", more)
+	held := r.cache.get(r.id)
+	kept := func(ctx context.Context, msg string) {
+		t.Helper()
+		assert.Zero(t, r.keepWarm(ctx), msg)
+		assert.Same(t, held, r.cache.get(r.id), msg)
+	}
+
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	kept(ended, "ended before")
+
+	midway, cancel := context.WithCancel(context.Background())
+	count := r.cache.parsed
+	r.cache.parsed = func(int) { cancel() }
+	kept(midway, "ends in the parse")
+	r.cache.parsed = count
+
+	_, err := r.d.Exec(`UPDATE terminal_sessions SET kind = 'shell' WHERE id = ?`, r.id)
+	require.NoError(t, err)
+	kept(context.Background(), "the session cannot be loaded")
+	_, err = r.d.Exec(`UPDATE terminal_sessions SET kind = 'claude' WHERE id = ?`, r.id)
+	require.NoError(t, err)
+
+	// A new conversation is probed before it is read: a context that ends
+	// there does not say the feed needs a whole read.
+	r.use("conv-b")
+	r.write("conv-b", r.userRecord("v1", "new"))
+	kept(&endsAfter{Context: context.Background(), free: 2}, "ends at the probe")
+
+	assert.Equal(t, 1, r.keepWarm(context.Background()))
+	_, n := r.read()
+	assert.Zero(t, n)
+}
+
+// endsAfter is a context that ends after it was asked free times.
+type endsAfter struct {
+	context.Context //nolint:containedctx // a test double
+	free            int
+}
+
+func (c *endsAfter) Err() error {
+	if c.free--; c.free < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestFeedCacheKeepWarmDropsInsteadOfAWholeRead(t *testing.T) {
+	for name, change := range map[string]func(r *cacheRig){
+		"replaced": func(r *cacheRig) {
+			r.file("new", r.userRecord("w1", "another chat")+r.userRecord("w2", "its second line"))
+			require.NoError(r.t, os.Rename(filepath.Join(r.dir, "new"), r.path("conv-a")))
+		},
+		"cut":     func(r *cacheRig) { require.NoError(r.t, os.Truncate(r.path("conv-a"), 0)) },
+		"removed": func(r *cacheRig) { require.NoError(r.t, os.Remove(r.path("conv-a"))) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+			r.write("conv-a", r.userRecord("u1", "one"))
+			r.read()
+			change(r)
+			before := r.parsed
+			assert.Zero(t, r.keepWarm(context.Background()))
+			assert.Zero(t, r.cache.Len())
+			assert.Zero(t, r.parsed-before)
+		})
+	}
+}
+
+func TestAllHoldableStopsWhenTheContextEnds(t *testing.T) {
+	r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+	r.write("conv-a", r.userRecord("u1", "one"))
+	r.use("conv-b")
+	r.write("conv-b", r.userRecord("v1", "two"))
+	r.read()
+	convs := r.cache.get(r.id).convs
+	require.Len(t, convs, 2)
+	assert.True(t, allHoldable(context.Background(), convs))
+	assert.False(t, allHoldable(&endsAfter{Context: context.Background(), free: 1}, convs), "between two probes")
 }

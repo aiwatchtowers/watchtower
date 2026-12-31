@@ -3,11 +3,13 @@ package sessionagent
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -18,6 +20,13 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/rollout"
 	"watchtower/internal/sessionfeed"
+)
+
+// The bound of a FeedCache: past either, the least recently opened feed goes
+// first. Opened is a Read; a KeepWarm read is not.
+const (
+	FeedCacheMaxSessions = 8
+	FeedCacheMaxBytes    = 64 << 20 // of the entries' text
 )
 
 // FeedCache holds the parsed main feeds of sessions, in memory only, so a
@@ -32,13 +41,20 @@ import (
 //
 // A file rewritten in place to a greater size is taken for one that grew:
 // no agent writes its transcript so.
+//
+// Writers: a session's entry is stored only by Read and KeepWarm, both under
+// that session's lock, so the one that runs second reads on from the first
+// one's offsets. The bound (in any store) and DropAll remove entries under mu
+// alone, and DropAll wins over every read that began before it.
 type FeedCache struct {
-	now    func() time.Time
-	parsed func(n int) // told of each piece of text given to a parser, for tests
+	now      func() time.Time
+	parsed   func(n int) // told of each piece of text given to a parser, for tests
+	maxBytes int         // FeedCacheMaxBytes; lowered by tests
 
 	mu    sync.Mutex
 	held  map[int64]*heldFeed
 	locks map[int64]*feedLock
+	drops uint64 // how many times DropAll ran
 }
 
 // heldFeed is one session's feed as of its last read. It is never changed
@@ -50,7 +66,9 @@ type heldFeed struct {
 	last  int // index in raw where the last conversation starts, its separator included
 	// fill adds the late data; used under the session's lock.
 	fill   func([]sessionfeed.Conversation, []sessionfeed.Entry, sessionfeed.AskLookup)
-	opened time.Time
+	opened time.Time // the last Read, what the bound goes by
+	warmed time.Time // the last Read or KeepWarm read, what KeepWarm goes by
+	size   int       // textBytes of raw
 }
 
 // heldFile is a transcript as of its last read: its state before that read,
@@ -72,13 +90,14 @@ func NewFeedCache(now func() time.Time) *FeedCache {
 	if now == nil {
 		now = time.Now
 	}
-	return &FeedCache{now: now, held: map[int64]*heldFeed{}, locks: map[int64]*feedLock{}}
+	return &FeedCache{now: now, maxBytes: FeedCacheMaxBytes, held: map[int64]*heldFeed{}, locks: map[int64]*feedLock{}}
 }
 
 // Read returns what ReadSession(ctx, d, sessionID, "", e) returns; the caller
 // may change it. An error leaves what is held as it was, except that a
 // session that is gone is dropped.
 func (c *FeedCache) Read(ctx context.Context, d *db.DB, sessionID int64, e harness.Env) ([]sessionfeed.Entry, error) {
+	began := c.dropCount() // before the wait for the lock
 	unlock, err := c.lock(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -119,16 +138,120 @@ func (c *FeedCache) Read(ctx context.Context, d *db.DB, sessionID int64, e harne
 		return nil, err
 	}
 	next.opened = c.now()
-	c.mu.Lock()
-	c.held[sessionID] = next
-	c.mu.Unlock()
+	next.warmed = next.opened
+	c.store(sessionID, next, began)
 	return entries, nil
 }
 
-// DropAll forgets every feed.
+// KeepWarm reads on every held session, least recently warmed first, and
+// stops before the next one when stop() is true or ctx ends. It never reads
+// whole: an entry that would need it is dropped. A read that fails leaves its
+// entry as it was. It returns how many it read.
+func (c *FeedCache) KeepWarm(ctx context.Context, d *db.DB, e harness.Env, stop func() bool) int {
+	read := 0
+	for _, id := range c.coldestFirst() {
+		if ctx.Err() != nil || stop() {
+			break
+		}
+		if c.warm(ctx, d, id, e) {
+			read++
+		}
+	}
+	return read
+}
+
+// warm reads on the feed held for sessionID, if one still is.
+func (c *FeedCache) warm(ctx context.Context, d *db.DB, sessionID int64, e harness.Env) bool {
+	began := c.dropCount()
+	unlock, err := c.lock(ctx, sessionID)
+	if err != nil {
+		return false
+	}
+	defer unlock()
+	held := c.get(sessionID)
+	if held == nil {
+		return false
+	}
+	convs, _, err := feedOf(ctx, d, sessionID, e)
+	if err != nil {
+		if errors.Is(err, db.ErrTerminalSessionNotFound) {
+			c.drop(sessionID)
+		}
+		return false
+	}
+	next, ok, err := c.readOn(ctx, held, convs)
+	if err != nil || ctx.Err() != nil { // an ended ctx makes readOn not ok too
+		return false
+	}
+	if !ok {
+		c.drop(sessionID)
+		return false
+	}
+	next.opened, next.warmed = held.opened, c.now()
+	c.store(sessionID, next, began)
+	return true
+}
+
+// coldestFirst is the held sessions, least recently warmed first.
+func (c *FeedCache) coldestFirst() []int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.SortedFunc(maps.Keys(c.held), func(a, b int64) int {
+		return cmp.Or(c.held[a].warmed.Compare(c.held[b].warmed), cmp.Compare(a, b))
+	})
+}
+
+// store holds next as sessionID's feed and applies the bound, unless DropAll
+// ran since began.
+func (c *FeedCache) store(sessionID int64, next *heldFeed, began uint64) {
+	next.size = textBytes(next.raw)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.drops != began {
+		return
+	}
+	if next.size > c.maxBytes { // alone over the bound: nothing else goes for it
+		delete(c.held, sessionID)
+		return
+	}
+	c.held[sessionID] = next
+	total := 0
+	for _, h := range c.held {
+		total += h.size
+	}
+	for len(c.held) > FeedCacheMaxSessions || total > c.maxBytes {
+		oldest := slices.MinFunc(slices.Collect(maps.Keys(c.held)), func(a, b int64) int {
+			return c.held[a].opened.Compare(c.held[b].opened)
+		})
+		total -= c.held[oldest].size
+		delete(c.held, oldest)
+	}
+}
+
+// textBytes is the bytes of the texts entries hold.
+func textBytes(entries []sessionfeed.Entry) int {
+	n := 0
+	for i := range entries {
+		e := &entries[i]
+		n += len(e.ID) + len(e.Text) + len(e.Title) + len(e.Via) + len(e.EventType) + len(e.Conversation)
+		if s := e.Subagent; s != nil {
+			n += len(s.ToolUseID) + len(s.AgentID) + len(s.Type) + len(s.Description) + len(s.Status) + len(s.ParentReport)
+		}
+		if p := e.Peer; p != nil {
+			n += len(p.Direction) + len(p.Kind) + len(p.Title) + len(p.Folder) + len(p.Worktree) + len(p.Error)
+		}
+		if t := e.Task; t != nil {
+			n += len(t.TaskID) + len(t.ToolUseID) + len(t.Status) + len(t.Summary) + len(t.Result) + len(t.OutputFile) + len(t.Kind)
+		}
+	}
+	return n
+}
+
+// DropAll forgets every feed; a read under way stores nothing.
 func (c *FeedCache) DropAll() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.drops++
 	clear(c.held)
 }
 
@@ -137,6 +260,12 @@ func (c *FeedCache) Len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.held)
+}
+
+func (c *FeedCache) dropCount() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.drops
 }
 
 func (c *FeedCache) get(sessionID int64) *heldFeed {
@@ -484,8 +613,7 @@ func markNamed(ids map[string]bool, r io.Reader) (all bool, _ error) {
 		case matched >= 1 && matched < len(escape) && b == escape[matched]:
 			matched++
 		case matched >= len(escape):
-			// b|0x20 lowers a letter and leaves a digit as it is.
-			digit := strings.IndexByte("0123456789abcdef", b|0x20)
+			digit := hexDigit(b)
 			switch {
 			case digit < 0:
 				matched = 0
@@ -514,6 +642,14 @@ func markNamed(ids map[string]bool, r io.Reader) (all bool, _ error) {
 			inWord = false
 		}
 	}
+}
+
+// hexDigit is the value of the hex digit b, -1 when it is none.
+func hexDigit(b byte) int {
+	if b >= 'A' && b <= 'F' {
+		b += 'a' - 'A'
+	}
+	return strings.IndexByte("0123456789abcdef", b)
 }
 
 // plainID reports that JSON writes id as it is, but for \u escapes.
