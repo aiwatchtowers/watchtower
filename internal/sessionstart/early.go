@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/hub/actions/handlers"
@@ -21,10 +23,26 @@ const (
 	TowerRestartedReason = "The tower restarted before this session started"
 )
 
-// earlyWorkBudget bounds the background part of an early start. It equals the
-// budget of the CLI's detached finish (finishBudget in
-// cmd/workbench_session.go).
-const earlyWorkBudget = 3 * time.Minute
+// FinishBudget bounds a start finished after its answer, in the background of
+// a port or in the CLI's detached `workbench session finish`: the worktree,
+// its integration and the launch.
+const FinishBudget = 3 * time.Minute
+
+// errStartPanicked is the error of background work that panicked.
+var errStartPanicked = errors.New("the start hit an internal error")
+
+// contained runs work of session row and turns a panic into errStartPanicked:
+// in a goroutine of its own it would end the hub. The panic's type and stack
+// are logged, never its value (FILES-01).
+func contained(row int64, work func() error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("sessionstart: session %d: its early start panicked (%T)\n%s", row, p, debug.Stack())
+			err = errStartPanicked
+		}
+	}()
+	return work()
+}
 
 // Starting reports whether this process is placing or launching the new
 // session id: from its row's insert until its finish ended.
@@ -91,14 +109,14 @@ func (w *earlyWork) close(bound func() <-chan struct{}) {
 	}
 }
 
-// run runs work, whose room is reserved, in the background within
-// earlyWorkBudget.
-func (w *earlyWork) run(work func(ctx context.Context)) {
+// run runs work of session row, whose room is reserved, in the background
+// within FinishBudget.
+func (w *earlyWork) run(row int64, work func(ctx context.Context)) {
 	go func() {
 		defer w.end()
-		ctx, cancel := context.WithTimeout(w.ctx, earlyWorkBudget)
+		ctx, cancel := context.WithTimeout(w.ctx, FinishBudget)
 		defer cancel()
-		work(ctx)
+		_ = contained(row, func() error { work(ctx); return nil }) // logged; the work contains its own steps
 	}()
 }
 
@@ -114,13 +132,33 @@ func defaultCloseBound() <-chan struct{} {
 // is placed and launched in the background; a reopened one is answered once
 // the host holds its launch, and only the launch watch runs on. Started
 // refusing, or the port closed since the call came in, makes the call finish
-// the start itself, as one that is not early.
+// the start itself, as one that is not early. Finished hears
+// handlers.ErrStartNotSettled of a start that may have left neither a run's
+// result nor a reason on the row.
 func (p *Port) startEarly(ctx context.Context, d Deps, r handlers.StartRequest) (handlers.StartResult, error) {
+	var unsettled atomic.Bool
+	d.unsettled = func() { unsettled.Store(true) }
+	finished := func(row int64, err error) {
+		switch {
+		case !unsettled.Load():
+		case err == nil:
+			err = handlers.ErrStartNotSettled
+		default:
+			err = fmt.Errorf("%w: %w", handlers.ErrStartNotSettled, err)
+		}
+		r.Early.Finished(row, err)
+	}
 	d.watchLater = func(row int64, watch func(ctx context.Context) error) bool {
 		if !p.work.reserve() {
 			return false
 		}
-		p.work.run(func(ctx context.Context) { r.Early.Finished(row, watch(ctx)) })
+		p.work.run(row, func(ctx context.Context) {
+			err := contained(row, func() error { return watch(ctx) })
+			if errors.Is(err, errStartPanicked) {
+				d.unsettled()
+			}
+			finished(row, err)
+		})
 		return true
 	}
 	st, done, res, err := begin(ctx, d, r)
@@ -130,19 +168,23 @@ func (p *Port) startEarly(ctx context.Context, d Deps, r handlers.StartRequest) 
 	if !p.work.reserve() {
 		return st.finishNow(ctx, done)
 	}
-	if err := r.Early.Started(st.id); err != nil {
+	if err := contained(st.id, func() error { return r.Early.Started(st.id) }); err != nil {
 		p.work.end()
 		log.Printf("sessionstart: session %d: its early start was refused, it is started before the answer (%s)", st.id, errClass(err))
 		return st.finishNow(ctx, done)
 	}
-	p.work.run(func(ctx context.Context) {
-		err := st.finish(ctx)
-		if err != nil {
-			tellParentOfFailedStart(ctx, d, st.id, err)
-			st.recordUnfinished(ctx, err)
+	st.early = true
+	p.work.run(st.id, func(ctx context.Context) {
+		err := contained(st.id, func() error { return st.finish(ctx) })
+		if err != nil && contained(st.id, func() error {
+			werr := st.recordUnfinished(ctx, err)
+			tellParentOfFailedStart(ctx, d, st.id, err) // reads the reason off the row
+			return werr
+		}) != nil {
+			d.unsettled()
 		}
 		done()
-		r.Early.Finished(st.id, err)
+		finished(st.id, err)
 	})
 	return handlers.StartResult{SessionID: st.id, State: StateStarting}, nil
 }
@@ -151,15 +193,21 @@ func (p *Port) startEarly(ctx context.Context, d Deps, r handlers.StartRequest) 
 // ended with err: a row it left with neither a run nor a state would stay in
 // Starting… for good. Writers of the state meanwhile: finish's own reasons and
 // the hooks of a run another client launched; both keep what they wrote. A
-// row whose run this finish launched is its watch's and its hooks'.
-func (s *newStart) recordUnfinished(ctx context.Context, err error) {
+// row whose run this finish launched is its watch's and its hooks'. An error:
+// the row may have neither, because the write failed or the watch panicked.
+func (s *newStart) recordUnfinished(ctx context.Context, err error) error {
+	if s.launched && errors.Is(err, errStartPanicked) {
+		return err
+	}
 	if err == nil || s.launched || errors.Is(err, ErrAlreadyLaunched) || errors.Is(err, sessionhost.ErrRowRunning) {
-		return
+		return nil
 	}
 	// The port may be closing: the write does not need its context.
 	if _, werr := s.d.DB.SetSessionStartFailure(context.WithoutCancel(ctx), s.id, StartNotFinishedReason, s.d.now()); werr != nil {
 		log.Printf("sessionstart: session %d: its unfinished start was not recorded (%s)", s.id, errClass(werr))
+		return werr
 	}
+	return nil
 }
 
 // FailInterruptedStart records TowerRestartedReason on a session whose early

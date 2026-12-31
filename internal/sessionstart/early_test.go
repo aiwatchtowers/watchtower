@@ -1,9 +1,11 @@
 package sessionstart
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -288,6 +290,129 @@ func TestAnEarlyStartThatFailsTellsTheParent(t *testing.T) {
 	calls.only(t, p)
 }
 
+// A reason only the fallback wrote reaches the parent too: it is on the row
+// before the parent is told.
+func TestAnEarlyStartCutByCloseTellsTheParent(t *testing.T) {
+	w := newWorld(t)
+	w.installHome()
+	parent := w.begin(handlers.StartRequest{Workbench: w.wb})
+	waiting := make(chan struct{})
+	stubPlacementLock(t, func(ctx context.Context, _ string) (func(), error) {
+		close(waiting)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	p := w.earlyPort(w.deps())
+	calls := newEarlyCalls()
+	res, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, ParentSessionID: parent, Brief: "go", Early: calls.hooks()})
+	require.NoError(t, err)
+	<-waiting
+	require.NoError(t, p.Close())
+	var text string
+	require.NoError(t, w.db.QueryRow(`SELECT text FROM session_messages WHERE from_session_id = ? AND to_session_id = ?`,
+		res.SessionID, parent).Scan(&text))
+	assert.Equal(t, sessionmsg.FailureLine(res.SessionID, sessionmsg.StartFailureReason(StartNotFinishedReason)), text)
+}
+
+// Another start that holds the placement lock too long is still named.
+func TestAnEarlyStartNamesAPlacementLockTimeout(t *testing.T) {
+	w := newWorld(t)
+	stubPlacementLock(t, func(context.Context, string) (func(), error) { return nil, context.DeadlineExceeded })
+	p := w.earlyPort(w.deps())
+	calls := newEarlyCalls()
+	res, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, Brief: "go", Early: calls.hooks()})
+	require.NoError(t, err)
+	require.Error(t, (<-calls.finished).err)
+	assert.Equal(t, LockTimeoutReason, w.row(res.SessionID).agentError)
+	calls.only(t, p)
+}
+
+// A panic in the background is that start's failure, not the hub's end: the
+// row gets a reason, its target is free again and Close does not wait on it.
+func TestAnEarlyStartContainsAPanic(t *testing.T) {
+	t.Run("before the launch", func(t *testing.T) {
+		w := newWorld(t)
+		beforeLaunch = func(int64) { panic("private words") }
+		t.Cleanup(func() { beforeLaunch = nil })
+		logged := captureLog(t)
+		p := w.earlyPort(w.deps())
+		calls := newEarlyCalls()
+		req := handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Early: calls.hooks()}
+		res, err := p.Start(t.Context(), req)
+		require.NoError(t, err)
+		f := <-calls.finished
+		assert.Equal(t, res.SessionID, f.id)
+		require.ErrorIs(t, f.err, errStartPanicked)
+		assert.NotErrorIs(t, f.err, handlers.ErrStartNotSettled)
+		assert.Equal(t, StartNotFinishedReason, w.row(res.SessionID).agentError)
+		assert.False(t, Starting(res.SessionID))
+
+		beforeLaunch = nil
+		again, err := p.Start(t.Context(), req)
+		require.NoError(t, err, "the target is not held")
+		assert.Equal(t, finishedCall{id: again.SessionID}, <-calls.finished)
+		w.launched(again.SessionID)
+		calls.only(t, p)
+		assert.Contains(t, logged.String(), "panicked (string)")
+		assert.NotContains(t, logged.String(), "private words")
+	})
+	t.Run("in the watch", func(t *testing.T) {
+		w := newWorld(t)
+		d := w.deps()
+		d.beforeWatchPoll = func(int64) { panic("private words") }
+		p := w.earlyPort(d)
+		calls := newEarlyCalls()
+		res, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, Brief: "go", Early: calls.hooks()})
+		require.NoError(t, err)
+		require.ErrorIs(t, (<-calls.finished).err, handlers.ErrStartNotSettled)
+		assert.False(t, w.row(res.SessionID).failed, "its run is in the host")
+		assert.False(t, Starting(res.SessionID))
+		calls.only(t, p)
+	})
+	t.Run("in Started", func(t *testing.T) {
+		w := newWorld(t)
+		p := w.earlyPort(w.deps())
+		calls := newEarlyCalls()
+		calls.onStarted = func(int64) { panic("private words") }
+		res, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, Brief: "go", Early: calls.hooks()})
+		require.NoError(t, err)
+		assert.Equal(t, StateRunning, res.State)
+		assert.False(t, Starting(res.SessionID))
+		calls.only(t, p)
+	})
+}
+
+// A start whose reason could not be written is not settled.
+func TestAnEarlyStartWhoseReasonIsNotWrittenIsNotSettled(t *testing.T) {
+	for name, deps := range map[string]func(w *world) Deps{
+		"the fallback's": func(w *world) Deps {
+			d := w.deps()
+			d.Socket = droppingSocket(w.t)
+			return d
+		},
+		"the watch's": func(w *world) Deps {
+			d := w.deps()
+			d.Shell, d.LaunchWatch = w.exit127(), time.Hour // ends with the run
+			return d
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			_, err := w.db.Exec(`CREATE TRIGGER full BEFORE UPDATE OF agent_error ON terminal_sessions BEGIN SELECT RAISE(ABORT, 'disk is full'); END`)
+			require.NoError(t, err)
+			p := w.earlyPort(deps(w))
+			calls := newEarlyCalls()
+			res, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, Brief: "go", Early: calls.hooks()})
+			require.NoError(t, err)
+			f := <-calls.finished
+			assert.Equal(t, res.SessionID, f.id)
+			require.ErrorIs(t, f.err, handlers.ErrStartNotSettled)
+			assert.Empty(t, w.row(res.SessionID).agentError)
+			calls.only(t, p)
+		})
+	}
+}
+
 // The fallback's reason is for a row that has neither a state nor a run.
 func TestTheFallbackReason(t *testing.T) {
 	unfinished := errors.New("nothing recorded")
@@ -315,7 +440,7 @@ func TestTheFallbackReason(t *testing.T) {
 			}
 			st.launched = tc.launched
 			cancel() // the port closed
-			st.recordUnfinished(ctx, tc.err)
+			require.NoError(t, st.recordUnfinished(ctx, tc.err))
 			r := w.row(st.id)
 			assert.Equal(t, tc.want, r.agentError)
 			assert.Equal(t, tc.want != "", r.failed)
@@ -336,7 +461,9 @@ func TestTheFallbackReason(t *testing.T) {
 		require.NoError(t, err)
 		<-watching
 		require.NoError(t, p.Close())
-		assert.Equal(t, finishedCall{id: res.SessionID}, <-calls.finished)
+		f := <-calls.finished
+		assert.Equal(t, res.SessionID, f.id)
+		require.ErrorIs(t, f.err, handlers.ErrStartNotSettled)
 		assert.False(t, w.row(res.SessionID).failed)
 		w.launched(res.SessionID)
 	})
@@ -371,8 +498,10 @@ func TestCloseWaitsForAnEarlyFinish(t *testing.T) {
 		<-waiting
 		require.NoError(t, p.Close())
 		require.Len(t, calls.finished, 1, "the finish ended before Close returned")
-		assert.Error(t, (<-calls.finished).err)
-		assert.Equal(t, LockTimeoutReason, w.row(res.SessionID).agentError)
+		f := <-calls.finished
+		require.Error(t, f.err)
+		assert.NotErrorIs(t, f.err, handlers.ErrStartNotSettled, "its reason is on the row")
+		assert.Equal(t, StartNotFinishedReason, w.row(res.SessionID).agentError)
 		assert.False(t, Starting(res.SessionID))
 	})
 	t.Run("past the bound", func(t *testing.T) {
@@ -598,4 +727,14 @@ func TestFailInterruptedStart(t *testing.T) {
 		require.Error(t, p.FailInterruptedStart(t.Context(), id))
 		assert.False(t, w.row(id).failed)
 	})
+}
+
+// captureLog collects the log's lines until the test ends.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	return &buf
 }

@@ -161,6 +161,10 @@ type Deps struct {
 	// answers before it (Port.startEarly); false = not taken, the reopen
 	// watches itself. nil = every other open.
 	watchLater func(row int64, watch func(ctx context.Context) error) bool
+	// unsettled is told that a launch watch ended without its outcome on the
+	// row: it was cut by its context, or its failure could not be written
+	// (Port.startEarly). nil = every other start.
+	unsettled func()
 	// beforeWatchPoll runs before each look of watchLaunch, for tests.
 	beforeWatchPoll func(row int64)
 	// beforeHost runs right before the host is asked for a launch, for tests.
@@ -914,6 +918,9 @@ type newStart struct {
 	dir string
 	// launched: finish put a run of the row into the session host.
 	launched bool
+	// early: finish runs in the background of a port, whose close cancels it,
+	// and recordUnfinished follows it (Port.startEarly).
+	early bool
 }
 
 // firstPrompt is the brief, else the work-on prompt (the group wording for a
@@ -1064,7 +1071,9 @@ func (s *newStart) finish(ctx context.Context) error {
 	// is in the host: another process's start then sees this one's run.
 	unlock, err := s.lockPlacement(ctx)
 	if err != nil {
-		s.markFailed(ctx, LockTimeoutReason)
+		if !s.early || ctx.Err() == nil { // a cancelled wait is no other start's fault
+			s.markFailed(ctx, LockTimeoutReason)
+		}
 		return fmt.Errorf("session %d: %w", s.id, err)
 	}
 	locked := true
@@ -1293,6 +1302,7 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, run launche
 		}
 		switch {
 		case ctx.Err() != nil:
+			d.notSettled()
 			return nil //nolint:nilerr // the caller gave up; the launch itself ran
 		case awaitsMark && !last: // still going, or the host or the row does not say
 		case code != nil && *code == 127:
@@ -1303,9 +1313,16 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, run launche
 		}
 		select {
 		case <-ctx.Done():
+			d.notSettled()
 			return nil
 		case <-time.After(launchWatchStep):
 		}
+	}
+}
+
+func (d Deps) notSettled() {
+	if d.unsettled != nil {
+		d.unsettled()
 	}
 }
 
@@ -1337,10 +1354,11 @@ func (d Deps) runMark(ctx context.Context, run launchedRun) markState {
 }
 
 // recordFailure is launchError for a run already launched: the caller has its
-// answer, so a write that fails is only logged.
+// answer, so a write that fails is only logged (and told to d.unsettled).
 func (d Deps) recordFailure(ctx context.Context, run launchedRun, reason string) {
 	if err := d.launchError(context.WithoutCancel(ctx), run.row, run.of, reason); err != nil {
 		log.Printf("sessionstart: session %d: the failed launch was not recorded (%s)", run.row, errClass(err))
+		d.notSettled()
 	}
 }
 
@@ -2095,10 +2113,9 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		return err
 	}
 	if err == nil && d.watchLater != nil {
-		handedOver = d.watchLater(r.id, func(ctx context.Context) error {
-			err := watch(ctx)
-			done(err)
-			return err
+		handedOver = d.watchLater(r.id, func(ctx context.Context) (err error) {
+			defer func() { done(err) }()
+			return watch(ctx)
 		})
 	}
 	if err == nil && !handedOver {

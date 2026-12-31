@@ -75,9 +75,14 @@ type EarlyStart struct {
 	// itself, as one that is not early; Finished is not called then.
 	Started func(sessionID int64) error
 	// Finished is called once when the background part ended, with its error;
-	// the reason is on the row by then.
+	// the reason is on the row by then, unless the error is ErrStartNotSettled.
 	Finished func(sessionID int64, err error)
 }
+
+// ErrStartNotSettled is in EarlyStart.Finished's error when the start was
+// interrupted or its reason could not be recorded; the row may carry neither a
+// run result nor a reason — keep it recoverable.
+var ErrStartNotSettled = errors.New("the start ended without a recorded outcome")
 
 // StopWait is how long a session port's Close may wait for its background
 // work: the bound of a hub's stop on its other waits (stopRunningWait).

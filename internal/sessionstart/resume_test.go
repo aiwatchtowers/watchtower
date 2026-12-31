@@ -3,6 +3,7 @@ package sessionstart
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -601,4 +602,41 @@ func TestAnEarlyReopenWritesAnExit127OnTheRow(t *testing.T) {
 	assert.Equal(t, "claude was not found", w.row(row).agentError)
 	assert.Empty(t, calls.startedIDs())
 	calls.only(t, p)
+}
+
+// A reopen whose watch did not see the launch through is not settled, and its
+// run gets no reason: Close cut the watch, or the watch panicked.
+func TestAnEarlyReopenWhoseWatchIsCutIsNotSettled(t *testing.T) {
+	for _, panics := range []bool{false, true} {
+		t.Run(fmt.Sprintf("panics=%v", panics), func(t *testing.T) {
+			w := newWorld(t)
+			tid := w.target("Ship it")
+			row := w.existingSession(tid)
+			d := w.deps()
+			d.LaunchWatch = time.Hour // ends with the cut
+			watching := make(chan struct{})
+			var closing <-chan struct{}
+			d.beforeWatchPoll = func(int64) {
+				if panics {
+					panic("private words")
+				}
+				close(watching)
+				<-closing
+			}
+			p := w.earlyPort(d)
+			closing = p.work.ctx.Done()
+			calls := newEarlyCalls()
+			_, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true, Early: calls.hooks()})
+			require.NoError(t, err)
+			if !panics {
+				<-watching
+				require.NoError(t, p.Close())
+			}
+			f := <-calls.finished
+			assert.Equal(t, row, f.id)
+			require.ErrorIs(t, f.err, handlers.ErrStartNotSettled)
+			assert.False(t, w.row(row).failed)
+			calls.only(t, p)
+		})
+	}
 }
