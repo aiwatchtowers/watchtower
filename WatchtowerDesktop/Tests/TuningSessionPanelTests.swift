@@ -27,6 +27,13 @@ final class TuningSessionPanelTests: XCTestCase {
         try await super.setUp()
         (pool, path) = try TestDatabase.createPool()
         defaults = try XCTUnwrap(UserDefaults(suiteName: "TuningSessionPanelTests-\(UUID().uuidString)"))
+        folder = FileManager.default.temporaryDirectory.path
+        projectID = try await pool.write { [folder] in try TestDatabase.insertWorkbench($0, name: "acme", folder: folder) }
+        try await makeViewModel()
+    }
+
+    /// A launch of the app over `pool`: its own terminal center, session host and runner; `defaults` stay.
+    private func makeViewModel() async throws {
         transports = []
         center = TerminalCenter { FakeTerminalSession() }
         center.shell = { "/bin/zsh" }
@@ -38,8 +45,6 @@ final class TuningSessionPanelTests: XCTestCase {
         let running = await client.ensureRunning()
         XCTAssertTrue(running)
         center.sessionHost = client
-        folder = FileManager.default.temporaryDirectory.path
-        projectID = try await pool.write { [folder] in try TestDatabase.insertWorkbench($0, name: "acme", folder: folder) }
         runner = ScriptedSessionStartRunner(pool: pool)
         vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults, terminalCenter: center)
         vm.now = { Date(timeIntervalSince1970: 1_760_000_000) }
@@ -266,11 +271,15 @@ final class TuningSessionPanelTests: XCTestCase {
             try db.execute(sql: "UPDATE terminal_sessions SET created_at = '2027-01-01T00:00:00Z' WHERE id = ?",
                            arguments: [ordinary.id])
         }
-        let runner = ScriptedSessionStartRunner(pool: pool)
-        vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults)
+        // The app was started again: no process of the old database's sessions.
+        for id in center.liveIDs { (center.process(for: id) as? HostedTerminalSession)?.detachFromHost() }
+        try await makeViewModel()
         await vm.tuneSession(projectID: projectID)
-        XCTAssertEqual(runner.startedIDs.count, 1, "a new tuning session")
-        XCTAssertNotEqual(vm.tuningShownSessionID(projectID: projectID), ordinary.id)
+        let started = try XCTUnwrap(runner.startedIDs.last, "a new tuning session")
+        XCTAssertNotEqual(started, ordinary.id)
+        XCTAssertEqual(vm.tuningState[projectID], .running(started))
+        XCTAssertEqual(storedID, started)
+        XCTAssertFalse(center.liveIDs.contains(ordinary.id), "the ordinary session is not resumed")
     }
 
     /// Earlier versions saved the id alone: nobody knows which session that names.

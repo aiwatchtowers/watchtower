@@ -6,8 +6,8 @@ import WatchtowerCore
 
 final class DatabaseManager: Sendable {
     let dbPool: DatabasePool
-    /// The scope of what `UserDefaults` remembers about this database's rows.
-    let savedStateScope: String
+    /// The scope of what `UserDefaults` remembers about this database's rows; nil: nothing.
+    let savedStateScope: String?
 
     /// Internal init for testing — accepts a pre-configured pool, skips validation.
     init(pool: DatabasePool) {
