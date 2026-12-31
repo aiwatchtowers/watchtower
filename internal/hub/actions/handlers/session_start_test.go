@@ -564,6 +564,7 @@ func newEarlyHubEnv(t *testing.T) *earlyHubEnv {
 	e := &earlyHubEnv{lineEnv: startEnv(t)}
 	e.running = NewRunning()
 	e.hub("first")
+	e.running.Wait() // its marker pass: tests seed markers, owed ends and hooks
 	return e
 }
 

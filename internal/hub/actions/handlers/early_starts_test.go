@@ -327,6 +327,8 @@ func TestARestartNamesTheSessionOfAHeldEarlyStart(t *testing.T) {
 				var started error
 				seq, _ := rw.earlyRelayStart(true, &started)
 				release, stored := make(chan struct{}), make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock() // a Fatal must not leave the port blocked in the bubble
 				if rowFirst {
 					rw.le.lp.startGate = release
 				} else {
@@ -340,7 +342,7 @@ func TestARestartNamesTheSessionOfAHeldEarlyStart(t *testing.T) {
 				if rowFirst {
 					captureLog(t)
 					restore := rw.undecidable() // the late echo is not written
-					close(release)
+					unblock()
 					rw.h.d.Running.Wait()
 					restore()
 				} else {
@@ -362,8 +364,50 @@ func TestARestartNamesTheSessionOfAHeldEarlyStart(t *testing.T) {
 					t.Fatalf("%d running rows, %d starts after the restart", n, starts)
 				}
 				if !rowFirst {
-					close(release)
+					unblock()
 					rw.h.d.Running.Wait()
+				}
+			})
+		})
+	}
+}
+
+// The running row cannot be stored at the deadline: the phone is answered
+// outcome_unknown, with the session to check once Started accepted one.
+func TestAnEarlyStartWhoseRunningRowIsRefusedNamesTheSession(t *testing.T) {
+	for name, c := range map[string]struct {
+		started bool
+		session string
+	}{"after the session": {started: true, session: "42"}, "before the session": {}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rw := newRelayWorld(t)
+				rw.h.d.Timeout = 50 * time.Millisecond
+				rw.le.sidecarExec(`CREATE TRIGGER no_row BEFORE INSERT ON running_actions BEGIN SELECT RAISE(ABORT, 'no row'); END`)
+				captureLog(t)
+				var started error
+				seq, _ := rw.earlyRelayStart(false, &started)
+				release := make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
+				if c.started {
+					store := rw.le.lp.duringStart
+					rw.le.lp.duringStart = func(r StartRequest) { store(r); <-release }
+				} else {
+					rw.le.lp.startGate = release
+				}
+
+				rw.settle()
+
+				e := rw.phone.Echoes[seq]
+				if e.Status != wire.StatusFailed || e.Reason == nil || *e.Reason != reasonOutcomeUnknown ||
+					string(e.Result["session_id"]) != c.session {
+					t.Fatalf("echo %+v, want outcome_unknown with session %q", e, c.session)
+				}
+				unblock()
+				synctest.Wait() // no row kept the work: Running no longer counts it
+				if c.started && started != nil {
+					t.Fatalf("Started: %v", started)
 				}
 			})
 		})
@@ -505,6 +549,37 @@ func TestAnOwedForwardOutlivesALateEndWithoutOne(t *testing.T) {
 			e.hubWith("fourth", &failerPort{linePort: e.lp}, nil)
 			e.wantTold()
 		})
+	}
+}
+
+// The hub stops after its pass removed a marker and before it published: no
+// marker is left to make the next pass nudge, so the nudge is owed to it.
+func TestAStopAfterTheMarkerPassRemovedOneOwesTheNudge(t *testing.T) {
+	e := newEarlyHubEnv(t)
+	logged := captureLog(t)
+	e.mark(42, 43)
+	// e.h is being assigned while the pass runs; any hub's handle detaches the
+	// one attached to the shared Running.
+	first := e.h
+	port := &failerPort{linePort: e.lp, fail: func(ctx context.Context, id int64) error {
+		if id == 42 {
+			return nil
+		}
+		first.StopRunning()
+		return ctx.Err()
+	}}
+	e.hubWith("second", port, nil)
+	e.wantFailed(port, 42, 43)
+	e.wantMarkers(43)
+	e.wantTold()
+
+	// 43 stays unsettled, so only the owed nudge is left to tell.
+	next := &failerPort{linePort: e.lp, fail: func(context.Context, int64) error { return errors.New("not yet") }}
+	e.hubWith("third", next, nil)
+	e.wantFailed(next, 43)
+	e.wantTold("third nudge terminal_session")
+	if n := strings.Count(logged(), "\n"); n != 1 {
+		t.Fatalf("logged %q, want one line", logged())
 	}
 }
 

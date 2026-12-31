@@ -161,7 +161,7 @@ func (h *Handlers) withLateSession(ctx context.Context, r actions.Request, name,
 	if err := h.saveRunningSession(r, session.Load); err != nil {
 		s.wg.Done()
 		log.Printf("hub handlers: a %s past its deadline was not kept: %v", name, err)
-		return failed(reasonOutcomeUnknown, msg)
+		return withSession(failed(reasonOutcomeUnknown, msg), session.Load())
 	}
 	s.mu.Lock()
 	s.live[keyOf(r)] = true
@@ -502,14 +502,10 @@ func (h *Handlers) StopRunning() {
 	}
 }
 
-// saveRunning keeps r as running past its deadline: its identity only.
-func (h *Handlers) saveRunning(r actions.Request) error {
-	return h.saveRunningSession(r, func() int64 { return 0 })
-}
-
-// saveRunningSession is saveRunning with the id of the session r started
-// (0: none known). session is asked under the write lock: an id stored by a
-// transaction before this one is seen, a later one finds the row.
+// saveRunningSession keeps r as running past its deadline: its identity, and
+// the id of the session it started (0: none known). session is asked under the
+// write lock: an id stored by a transaction before this one is seen, a later
+// one finds the row.
 func (h *Handlers) saveRunningSession(r actions.Request, session func() int64) error {
 	if h.d.Store == nil {
 		return errors.New("no sidecar")

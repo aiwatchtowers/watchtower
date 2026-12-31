@@ -534,6 +534,11 @@ func wantUnknownSession(t *testing.T, o actions.Outcome, session int64) {
 	}
 }
 
+// saveRunning keeps r as running past its deadline: its identity only.
+func (h *Handlers) saveRunning(r actions.Request) error {
+	return h.saveRunningSession(r, func() int64 { return 0 })
+}
+
 // restartedEcho restarts the hub as a new process and is its one late echo
 // for r.
 func (le *lineEnv) restartedEcho(r actions.Request) actions.Outcome {

@@ -231,7 +231,7 @@ func (s *Running) recoverEarly(hub *earlyHub) {
 		return
 	}
 	ids, err := earlyMarkers(ctx, hub.st)
-	failures, removed := 0, false
+	failures, removed := 0, int64(0) // removed: a session whose marker went
 	if err != nil {
 		failures++
 	}
@@ -240,7 +240,9 @@ func (s *Running) recoverEarly(hub *earlyHub) {
 			break
 		}
 		gone, ferr := s.settleMarker(ctx, hub, id)
-		removed = removed || gone
+		if gone {
+			removed = id
+		}
 		if ferr != nil {
 			failures++
 			err = ferr
@@ -250,8 +252,8 @@ func (s *Running) recoverEarly(hub *earlyHub) {
 		log.Printf("hub handlers: interrupted session starts were not all settled, the next start tries again (%d failed, %s)",
 			failures, errClass(err))
 	}
-	if removed {
-		hub.nudge()
+	if removed != 0 {
+		s.nudgeSettled(removed) // one nudge publishes every removed marker's row
 	}
 }
 
