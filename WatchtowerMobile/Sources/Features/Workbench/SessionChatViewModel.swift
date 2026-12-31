@@ -464,7 +464,8 @@ final class SessionChatRequester {
 }
 
 /// The `session_chat_request` rows of one requester that have not left the
-/// outbox yet, oldest first.
+/// outbox yet, oldest first. Apart from `QueuedRequests`: a row goes from here
+/// when it leaves the outbox, from there by its age alone.
 @MainActor
 private final class SessionChatDepartures {
     /// A row left the outbox as sent.
@@ -481,23 +482,32 @@ private final class SessionChatDepartures {
         check()
     }
 
-    /// Reports each row that is no longer `queued` and forgets it. A row with no delivery state went out as it was
-    /// queued (the path without `action_seq`), one that is gone was answered; `undelivered` never left. A store that
-    /// cannot be read leaves the rows for the next check.
+    /// Forgets each row that is no longer `queued` and reports the ones that left: `sent` or `settled`, or gone from
+    /// the outbox, which is answered. `undelivered` never left. A row with no delivery state (the path without
+    /// `action_seq`) is not reported: nothing in it tells a request the transport sent from one it only queued. A
+    /// store that cannot be read leaves the rows for the next check.
     func check() {
         waiting.removeAll { row in
             let entity = SliceKind.terminalSession.recordName(id: String(row.route.sessionID))
             guard let rows = try? store.pendingActions(forEntity: entity) else { return false }
-            let delivery = rows.first { $0.id == row.id }?.delivery
-            guard delivery != .queued else { return false }
-            if delivery != .undelivered { sent(row.route) }
+            guard let stored = rows.first(where: { $0.id == row.id }) else {
+                sent(row.route)
+                return true
+            }
+            switch stored.delivery {
+            case .queued: return false
+            case .sent, .settled: sent(row.route)
+            case .undelivered, nil: break
+            }
             return true
         }
     }
 }
 
 /// The `session_chat_request` rows one requester queued, by action id, with
-/// when it queued each on its monotonic clock.
+/// when it queued each on its monotonic clock. Apart from
+/// `SessionChatDepartures`: a row covers a repeat by its age, also with no
+/// delivery state to follow.
 @MainActor
 private final class QueuedRequests {
     private var queued: [String: TimeInterval] = [:]
@@ -547,6 +557,8 @@ final class SessionChatViewModel {
     @ObservationIgnored private var cancellable: ResilientObservation?
     @ObservationIgnored private var patience: Task<Void, Never>?
     @ObservationIgnored private var shown = false
+    /// The replica's record at the observation's last read, as it was read; the outer nil is before the first read.
+    @ObservationIgnored private var lastRead: SessionChat??
     @ObservationIgnored private var tracked: [String: SentLine] = [:]
     @ObservationIgnored private var expiries: [String: Task<Void, Never>] = [:]
     @ObservationIgnored let decodeCache = ReplicaDecodeCache()
@@ -674,8 +686,9 @@ final class SessionChatViewModel {
             open.start = clock()
             open.tap = requester.timings.tapped(chatRoute)
         }
-        // Before the observation and the request, so that a record read or a request sent from here on counts. With
-        // the record on screen already (a return from a pushed subagent) there is nothing to chase.
+        // Before the observation and the request, so that a record that arrives or a request sent from here on counts.
+        // A new screen has no record yet, whatever the replica holds. With the record on screen already (a return
+        // from a pushed subagent) this is no open.
         if !hasRecord { requester.chase?.screenAppeared(chatRoute) }
         observe()
         requester.start(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID)
@@ -846,7 +859,6 @@ final class SessionChatViewModel {
 
     /// The record arrived (internal, not private, so the timing tests can drive it).
     func recordArrived(_ record: SessionChat) {
-        requester.chase?.recordArrived(chatRoute)
         guard open.start != nil, !open.finished, open.tapToRecordMs == nil else { return }
         open.tapToRecordMs = elapsedMs()
         open.decodeMs = open.decoded.withLock { $0 }
@@ -982,11 +994,20 @@ final class SessionChatViewModel {
         )
     }
 
+    /// Tells the pull series of a record that arrived under this screen. The one the replica held at the first read did
+    /// not, nor does the same record read again (the observation restarted, or a kept copy aged out).
+    private func noteArrival(_ record: SessionChat?) {
+        defer { lastRead = .some(record) }
+        guard let lastRead, let record, record != lastRead else { return }
+        requester.chase?.recordArrived(chatRoute)
+    }
+
     /// Puts one read on screen: the record, else the kept copy. A record that is a partial tail takes the older
     /// entries of the kept copy on screen above it (`joined`), until the full chat arrives, that copy ages out or
     /// its row is wiped. Without one on screen before it the tail shows alone.
     private func show(_ read: ShownChat, recordName: String) {
         if let stamp = read.unopenable { dropKept(recordName: recordName, stamp) }
+        noteArrival(read.keptAt == nil ? read.chat : nil)
         if let record = read.chat, read.keptAt == nil {
             recordArrived(record)
             waitingTooLong = false

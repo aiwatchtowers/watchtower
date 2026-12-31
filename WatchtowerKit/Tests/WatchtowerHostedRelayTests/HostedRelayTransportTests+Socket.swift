@@ -31,10 +31,91 @@ extension HostedRelayTransportTests {
         let (transport, _) = try await makeTransport(phone, mac: mac, store: try TransportStore.inMemory())
         XCTAssertFalse(transport.dataSocketLive, "no socket before start")
 
+        let zone = dataZone(mac)
+        relay.silenceSubscribe(zone: zone)
+        await transport.start()
+        await settle("the data zone's subscribe went out on a live socket") {
+            let asked = relay.log.contains { op in
+                guard case .subscribe(let subscribe) = op else { return false }
+                return subscribe.zones == [zone]
+            }
+            return await transport.session.connection?.isLive == true && asked
+        }
+        XCTAssertFalse(transport.dataSocketLive, "connected, the data zone's subscribe not answered")
+        await transport.stop()
+
         await transport.start()
         await settle("the data zone is subscribed") { transport.dataSocketLive }
         relay.crash()
         await settle("the cut socket is not live") { !transport.dataSocketLive }
+    }
+
+    /// A transport on a live socket that went silent once both zones were read, one new record, with an attachment, in the
+    /// data zone.
+    /// `reads` counts the data zone's `changes` the relay got since, over the socket and HTTPS alike.
+    private func silentSocket() async throws -> (
+        transport: HostedRelayTransport, store: TransportStore, http: InterceptingRelayHTTP, reads: () -> Int
+    ) {
+        let box = OSAllocatedUnfairLock<InterceptingRelayHTTP?>(initialState: nil)
+        let (mac, phone) = try await hub { base in
+            let http = InterceptingRelayHTTP(base)
+            box.withLock { $0 = http }
+            return http
+        }
+        let http = try XCTUnwrap(box.withLock { $0 })
+        let store = try TransportStore.inMemory()
+        let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
+        await startPastTheConnectsReads(transport)
+        let relay = try relay
+        let zone = dataZone(mac)
+        let reads = {
+            relay.log.filter { op in
+                guard case .changes(let changes) = op else { return false }
+                return changes.zone == zone
+            }.count
+        }
+        let before = reads()
+        relay.silenceSockets()
+        try await macSave(mac, zone, "d1", attachmentID: try await macUpload(mac, zone, Data("file".utf8)))
+        XCTAssertTrue(transport.dataSocketLive, "silent, still open and subscribed")
+        return (transport, store, http, { reads() - before })
+    }
+
+    /// The pull a caller asks over HTTPS returns the new page, its attachment downloaded, although the open socket
+    /// answers nothing. Nothing here moves the clock to the socket's 30 s request timeout (`settle` skips only shorter waits).
+    func testAPullOverHTTPSDoesNotWaitForASilentSocket() async throws {
+        let (transport, store, http, reads) = try await silentSocket()
+        let overHTTPS = count("changes", http)
+        let pull = Task { try await transport.pull(only: [.data], overHTTPS: true) }
+        defer { pull.cancel() }
+
+        await settle("the pull stored the page") { (try? self.names(store, .data)) == ["d1"] }
+        guard try names(store, .data) == ["d1"] else { return }
+        try await pull.value
+        XCTAssertEqual(reads(), 1, "the socket is not asked at all")
+        XCTAssertEqual(count("changes", http), overHTTPS + 1)
+    }
+
+    /// The same pull joining one that another caller started and that already waits on the silent socket: both get the
+    /// page, from one HTTPS read beside the read that hangs.
+    func testAPullOverHTTPSFreesThePullItJoinsFromASilentSocket() async throws {
+        let (transport, store, http, reads) = try await silentSocket()
+        let overHTTPS = count("changes", http)
+        let first = Task { try await transport.pull(only: [.data]) }
+        defer { first.cancel() }
+        await settle("the first pull asked the socket") { reads() == 1 }
+        XCTAssertEqual(count("changes", http), overHTTPS, "a pull nobody asked over HTTPS stays on the socket")
+
+        let second = Task { try await transport.pull(only: [.data], overHTTPS: true) }
+        defer { second.cancel() }
+        await settle("the shared pull stored the page") { (try? self.names(store, .data)) == ["d1"] }
+        guard try names(store, .data) == ["d1"] else { return }
+        try await second.value
+        try await first.value
+        XCTAssertEqual(try store.relayCursor(zone: .data), 1)
+        // The joined pull owes the data zone again, so it reads it once more after the freed page.
+        XCTAssertEqual(count("changes", http), overHTTPS + 2)
+        XCTAssertEqual(reads(), 3, "the hung read, then those two")
     }
 
     private func count(_ op: String, _ http: InterceptingRelayHTTP) -> Int {

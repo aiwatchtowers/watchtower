@@ -54,15 +54,17 @@ extension HubSession {
             await wait(seconds)
         }
         chatRequests.chase = ChatAnswerChase(
-            pull: { [weak relay] in try await relay?.pull(only: [.data]) },
+            // Over HTTPS: a socket that is open and answers nothing would hold the read for longer than the series. In
+            // a task of its own: a stopped series ends its wait, never the transport's pull, which others may have
+            // joined.
+            pull: { [weak relay] in
+                try await Task { [weak relay] in try await relay?.pull(only: [.data], overHTTPS: true) }.value
+            },
             socketLive: { [weak relay] in relay?.dataSocketLive ?? false },
             isRefusal: Self.endsChatChase,
             sleep: sleep
         )
-        chatRequests.mayChase = { [weak self] in
-            guard let self else { return false }
-            return isActive && !stopped
-        }
+        chatRequests.mayChase = { [weak self] in self?.isActive ?? false }
     }
 
     /// Reports every flush's outcome: whether it stopped on an error to `noteStopped`, and to the chat requester, whose

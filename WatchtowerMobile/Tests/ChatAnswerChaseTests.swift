@@ -189,8 +189,8 @@ final class ChatAnswerChaseTests: XCTestCase {
         bed.chase.stop()
     }
 
-    /// A bed whose first pull is held past the eighth attempt.
-    private func bedWithAPullOutlastingTheSeries() async throws -> Bed {
+    /// A bed whose first pull is held until `finish()`, ended at teardown.
+    private func heldBed() -> Bed {
         let bed = Bed()
         bed.puller.holds = true
         addTeardownBlock { @MainActor in
@@ -198,6 +198,12 @@ final class ChatAnswerChaseTests: XCTestCase {
             bed.puller.finish()
             bed.sleeper.cancelAll()
         }
+        return bed
+    }
+
+    /// A bed whose first pull is held past the eighth attempt.
+    private func bedWithAPullOutlastingTheSeries() async throws -> Bed {
+        let bed = heldBed()
         bed.open(chatA)
         try await advance(bed, 1)
         try await advance(bed, 7, pulls: false)
@@ -221,13 +227,7 @@ final class ChatAnswerChaseTests: XCTestCase {
     }
 
     func testAnOwedPullThatSwallowsAttemptsOwesAnother() async throws {
-        let bed = Bed()
-        bed.puller.holds = true
-        addTeardownBlock { @MainActor in
-            bed.chase.stop()
-            bed.puller.finish()
-            bed.sleeper.cancelAll()
-        }
+        let bed = heldBed()
         bed.open(chatA)
         try await advance(bed, 1)
         try await advance(bed, 1, pulls: false)

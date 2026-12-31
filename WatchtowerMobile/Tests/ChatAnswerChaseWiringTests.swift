@@ -32,13 +32,22 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
             let entity = SliceKind.terminalSession.recordName(id: "10")
             return ((try? session.store.pendingActions(forEntity: entity)) ?? []).map(\.delivery)
         }
+
+        /// The data zone's reads the relay answered.
+        var dataReads: Int {
+            bed.fake.log.filter { op in
+                guard case .changes(let changes) = op else { return false }
+                return changes.zone.hasPrefix("data/")
+            }.count
+        }
     }
 
+    /// `liveSocket`: over the fake relay's own sockets; else none can be dialed.
     private func relay(
-        sessionClock: MutableClock? = nil, relayHTTP: ((any RelayHTTP) -> any RelayHTTP)? = nil
+        sessionClock: MutableClock? = nil, liveSocket: Bool = false, relayHTTP: ((any RelayHTTP) -> any RelayHTTP)? = nil
     ) async throws -> Relay {
         let bed = try await Bed.make(
-            self, on: .relay, sessionClock: sessionClock, relayHTTP: relayHTTP) { _ in NoSocketDialer() }
+            self, on: .relay, sessionClock: sessionClock, relayHTTP: relayHTTP) { liveSocket ? $0 : NoSocketDialer() }
         let session = try bed.session()
         let sleeper = TickSleeper()
         session.chatRequests.chaseSleep = { try? await sleeper.sleep(.seconds($0)) }
@@ -46,6 +55,19 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
         await session.waitForBoot()
         try await session.outbox.enableOrderedActions()
         return Relay(bed: bed, session: session, sleeper: sleeper)
+    }
+
+    /// Runs what the main actor has queued. Only before an assertion that something did not happen.
+    private func settle() async {
+        for _ in 0 ..< 200 { await Task.yield() }
+    }
+
+    /// Releases the series' sleeps, one attempt each, `count` times.
+    private func tick(_ sleeper: TickSleeper, _ count: Int, line: UInt = #line) async throws {
+        for _ in 0 ..< count {
+            try await pollBounded({ sleeper.waitingCount == 1 }, "the series sleeps", line: line)
+            sleeper.tick()
+        }
     }
 
     func testARequestStartsTheSeriesOnlyOnceItLeftTheOutbox() async throws {
@@ -90,6 +112,59 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
 
         XCTAssertEqual(relay.session.lastSyncAt, clock.now, "the buffered apply ran beside the series pull")
         gate.release()
+    }
+
+    /// With the data zone subscribed the attempts before 1.8 s read nothing: the first read is the fourth attempt's.
+    func testALiveSocketSkipsTheSeriesFirstReads() async throws {
+        let gate = DataPageGate()
+        let relay = try await relay(liveSocket: true, relayHTTP: gate.wrap)
+        addTeardownBlock { gate.release() }
+        _ = await relay.session.refresh(.pull)
+        let transport = try XCTUnwrap(relay.session.liveTransport as? HostedRelayTransport)
+        try await pollBounded({ transport.dataSocketLive }, "the data zone is not subscribed")
+        let screen = relay.screen()
+        screen.appeared()
+        defer { screen.disappeared() }
+        try await pollBounded({ relay.sleeper.waitingCount == 1 }, "the series sleeps")
+        gate.holdNextPage()
+
+        try await tick(relay.sleeper, 3)
+        try await pollBounded({ relay.sleeper.waitingCount == 1 }, "the series sleeps")
+        await settle()
+        XCTAssertFalse(gate.isHolding, "a read before 1.8 s with a live socket")
+
+        relay.sleeper.tick()
+        try await pollBounded({ gate.isHolding }, "the read at 1.8 s goes whatever the socket's state")
+    }
+
+    /// The series ends its wait for a pull, not the pull: another caller joined it.
+    func testStoppingTheSeriesLeavesThePullToItsOtherCallers() async throws {
+        let gate = DataPageGate()
+        let relay = try await relay(relayHTTP: gate.wrap)
+        addTeardownBlock { gate.release() }
+        _ = await relay.session.refresh(.pull)
+        let transport = try XCTUnwrap(relay.session.liveTransport as? HostedRelayTransport)
+        let screen = relay.screen()
+        screen.appeared()
+        defer { screen.disappeared() }
+        try await pollBounded({ relay.sleeper.waitingCount == 1 }, "the series sleeps")
+        gate.holdNextPage()
+        relay.sleeper.tick()
+        try await pollBounded({ gate.isHolding }, "the series pull did not read the data zone")
+        let joined = Task { try await transport.pull(only: [.data]) }
+        try await tick(relay.sleeper, 1)
+        await settle()
+
+        relay.session.chatRequests.leftForeground()
+        relay.sleeper.tick()
+        await settle()
+        let reads = relay.dataReads
+        gate.release()
+
+        try await joined.value
+        await settle()
+        XCTAssertFalse(try XCTUnwrap(relay.session.chatRequests.chase).isRunning)
+        XCTAssertEqual(relay.dataReads - reads, 2, "the held read, and the one more the joined caller asked for")
     }
 
     func testLeavingTheForegroundStopsTheSeries() async throws {
@@ -189,12 +264,14 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
 
     // MARK: - The requester and the screen's model
 
-    /// A requester over an outbox that sends as it queues, with a series whose pulls are counted.
+    /// A requester over an outbox that sends as it queues and reports its flushes, with a series whose pulls are
+    /// counted.
     @MainActor
     private final class Phone {
         let store: ReplicaStore
         let cloud = InMemoryCloudTransport()
         let sleeper = TickSleeper()
+        let outbox: ActionOutbox
         let requester: SessionChatRequester
         let chase: ChatAnswerChase
         /// What the requester reads as its monotonic clock.
@@ -204,7 +281,7 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
 
         init(store: ReplicaStore) throws {
             self.store = store
-            let outbox = ActionOutbox(
+            outbox = ActionOutbox(
                 transport: try TestPhone.transport(over: cloud), store: store, deviceID: DemoSeed.device.deviceID)
             let box = Box()
             requester = SessionChatRequester.sending(
@@ -230,17 +307,25 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
             tick?.yield()
         }
 
-        var requests: Int {
-            ((try? store.pendingActions()) ?? []).count
-        }
+        var requests: Int { rows.count }
+
+        /// The requests that left the outbox, by their delivery state.
+        var sent: Int { rows.filter { $0.delivery == .sent }.count }
+
+        private var rows: [PendingAction] { (try? store.pendingActions()) ?? [] }
 
         func screen() -> SessionChatViewModel {
             SessionChatViewModel(sessionID: 10, agentID: nil, store: store, requester: requester)
         }
     }
 
-    private func phone() throws -> Phone {
+    /// `ordered`: the outbox gives its rows a delivery state.
+    private func phone(ordered: Bool = true) async throws -> Phone {
         let phone = try Phone(store: try makePoolStore())
+        await phone.outbox.setFlushReportObserver { [weak requester = phone.requester] _ in
+            Task { @MainActor in requester?.outboxFlushed() }
+        }
+        if ordered { try await phone.outbox.enableOrderedActions() }
         addTeardownBlock { @MainActor in
             phone.chase.stop()
             phone.sleeper.cancelAll()
@@ -248,57 +333,141 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
         return phone
     }
 
-    /// The Mac's record of session 10's chat reaches the replica.
-    private func publishChat(_ phone: Phone) async throws {
+    /// The Mac's record of session 10's chat reaches the replica. `live` false: a later one, the session having ended.
+    private func publishChat(_ phone: Phone, live: Bool = true) async throws {
+        var json = DemoSeed.workingChatPayload(now: now)
+        json["live"] = live
         try await TestPhone.hub(over: phone.cloud).save([DemoSeed.record(
-            kind: .sessionChat, id: 10, json: DemoSeed.workingChatPayload(now: now), modifiedAt: now)])
+            kind: .sessionChat, id: 10, json: json, modifiedAt: now)])
+        try await hydrate(phone)
+    }
+
+    /// The chat's record goes from the replica; its kept copy stays.
+    private func deleteChat(_ phone: Phone) async throws {
+        try await TestPhone.hub(over: phone.cloud).delete(
+            recordNames: [SessionChat.recordName(sessionID: 10, agentID: nil)], in: .data)
+        try await hydrate(phone)
+    }
+
+    private func hydrate(_ phone: Phone) async throws {
         _ = try await ReplicaHydrator(transport: phone.cloud, store: phone.store).hydrateOnce()
     }
 
+    /// No series runs, and none of its attempts comes once its wait is over.
+    private func assertSeriesEnded(_ phone: Phone, line: UInt = #line) async {
+        XCTAssertFalse(phone.chase.isRunning, line: line)
+        for _ in 0 ..< 2 {
+            phone.sleeper.tick()
+            await settle()
+        }
+        XCTAssertEqual(phone.pulls, 0, line: line)
+    }
+
+    /// The kept copy the screen starts with is no record: the first one ends the series.
     func testARecordThroughTheModelStopsTheSeries() async throws {
-        let phone = try phone()
+        let phone = try await phone()
+        try await publishChat(phone)
+        try await deleteChat(phone)
         let screen = phone.screen()
         screen.appeared()
         defer { screen.disappeared() }
-        try await pollBounded({ phone.chase.isRunning && phone.sleeper.waitingCount == 1 }, "no series")
+        try await pollBounded({ screen.keptAt != nil }, "the kept copy never showed")
+        try await pollBounded({ phone.sleeper.waitingCount == 1 }, "no series")
 
         try await publishChat(phone)
-        try await pollBounded({ screen.chat != nil }, "the record never showed")
+        try await pollBounded({ screen.keptAt == nil }, "the record never showed")
 
-        XCTAssertFalse(phone.chase.isRunning)
-        XCTAssertEqual(phone.pulls, 0)
+        await assertSeriesEnded(phone)
+    }
+
+    /// A record the replica held before the screen did not arrive under it: the series runs until a newer one does.
+    func testAStoredRecordStartsTheSeriesAndANewerOneStopsIt() async throws {
+        let phone = try await phone()
+        try await publishChat(phone)
+        let screen = phone.screen()
+        screen.appeared()
+        defer { screen.disappeared() }
+        try await pollBounded({ screen.chat?.live == true }, "the stored record never showed")
+        try await pollBounded({ phone.sleeper.waitingCount == 1 }, "the stored record kept the series from starting")
+
+        try await publishChat(phone, live: false)
+        try await pollBounded({ screen.chat?.live == false }, "the newer record never showed")
+
+        await assertSeriesEnded(phone)
+    }
+
+    /// An observation that starts again reads the stored record again: that is no arrival.
+    func testTheStoredRecordReadAgainDoesNotStopTheSeries() async throws {
+        let phone = try await phone()
+        try await publishChat(phone)
+        let screen = phone.screen()
+        screen.appeared()
+        defer { screen.disappeared() }
+        try await pollBounded({ screen.chat != nil }, "the stored record never showed")
+        try await pollBounded({ phone.sleeper.waitingCount == 1 }, "no series")
+
+        // A value after a noted failure marks it recovered: that is how the test sees the second read.
+        let name = "session chat"
+        ObservationHealth.shared.recordFailure(name, error: CancellationError())
+        addTeardownBlock { @MainActor in ReplicaObservationGate.shared.setSuspended(false) }
+        ReplicaObservationGate.shared.setSuspended(true)
+        ReplicaObservationGate.shared.setSuspended(false)
+        try await pollBounded({ ObservationHealth.shared.failures[name]?.recovered == true }, "no second read")
+
+        XCTAssertTrue(phone.chase.isRunning)
     }
 
     func testClosingTheScreenStopsTheSeries() async throws {
-        let phone = try phone()
+        let phone = try await phone()
         let screen = phone.screen()
         screen.appeared()
-        try await pollBounded({ phone.chase.isRunning }, "no series")
+        try await pollBounded({ phone.sleeper.waitingCount == 1 }, "no series")
 
         screen.disappeared()
 
-        XCTAssertFalse(phone.chase.isRunning)
-        XCTAssertEqual(phone.pulls, 0)
+        await assertSeriesEnded(phone)
     }
 
     func testTheSixtySecondRepeatStartsNoSeries() async throws {
-        let phone = try phone()
+        let phone = try await phone()
+        try await publishChat(phone)
         let screen = phone.screen()
         screen.appeared()
         defer { screen.disappeared() }
-        try await pollBounded({ phone.chase.isRunning }, "no series")
-        try await publishChat(phone)
-        try await pollBounded({ screen.chat != nil }, "the record never showed")
+        try await pollBounded({ screen.chat != nil }, "the stored record never showed")
+        try await pollBounded({ phone.sleeper.waitingCount == 1 }, "no series")
+        try await publishChat(phone, live: false)
+        try await pollBounded({ screen.chat?.live == false }, "the newer record never showed")
 
         phone.repeatRequest()
-        try await pollBounded({ phone.requests == 2 }, "no repeat was sent")
+        try await pollBounded({ phone.sent == 2 }, "no repeat was sent")
+        await settle()
 
-        XCTAssertFalse(phone.chase.isRunning)
-        XCTAssertEqual(phone.pulls, 0)
+        await assertSeriesEnded(phone)
+    }
+
+    /// A row without a delivery state does not say that it left, so it starts no series and leaves the open's one to
+    /// a request that does.
+    func testAnUnorderedRequestLeavesTheSeriesToAnOrderedOne() async throws {
+        let phone = try await phone(ordered: false)
+        let screen = phone.screen()
+        screen.appeared()
+        defer { screen.disappeared() }
+        try await pollBounded({ phone.requests == 1 }, "no request")
+        _ = try await phone.outbox.flush()
+        phone.requester.outboxFlushed()
+        await settle()
+        XCTAssertFalse(phone.chase.isRunning, "nothing says that the request left")
+
+        try await phone.outbox.enableOrderedActions()
+        phone.repeatRequest()
+
+        try await pollBounded({ phone.chase.isRunning }, "the ordered request started no series")
+        XCTAssertEqual(phone.requests, 2)
     }
 
     func testAReturnWithTheRecordOnScreenStartsNoSeries() async throws {
-        let phone = try phone()
+        let phone = try await phone()
         let screen = phone.screen()
         screen.appeared()
         defer { screen.disappeared() }
@@ -308,13 +477,14 @@ final class ChatAnswerChaseWiringTests: XCTestCase {
 
         phone.elapsed += SessionChatRequester.queuedRequestFreshness + 1
         screen.appeared()
-        try await pollBounded({ phone.requests == 2 }, "the return sent no request")
+        try await pollBounded({ phone.sent == 2 }, "the return sent no request")
+        await settle()
 
         XCTAssertFalse(phone.chase.isRunning)
     }
 
     func testAReopenedScreenStartsANewSeries() async throws {
-        let phone = try phone()
+        let phone = try await phone()
         let first = phone.screen()
         first.appeared()
         try await pollBounded({ phone.chase.isRunning }, "no series")

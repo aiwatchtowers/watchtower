@@ -13,8 +13,9 @@ import WatchtowerSync
 /// data zone (the kinds' slices) first. A pull cancelled midway (the app left) keeps every page it stored: the next
 /// pull reads each zone from its stored cursor.
 extension HostedRelayTransport {
-    /// Pulls `zones`, joining the pull in flight (which then pulls them too before it ends).
-    func pullZones(_ zones: Set<CloudZoneID>) async throws {
+    /// Pulls `zones`, joining the pull in flight (which then pulls them too before it ends). `overHTTPS`: the pull,
+    /// a joined one too, stops depending on the socket's answers from now to its end (`pull(only:overHTTPS:)`).
+    func pullZones(_ zones: Set<CloudZoneID>, overHTTPS: Bool = false) async throws {
         // A pull cancelled by its caller ends without reading what it owes, its catch path clearing the owed set:
         // a new caller waits for it to end, then owes its zones to a fresh pull.
         while let ending = pullTask, ending.isCancelled {
@@ -23,14 +24,22 @@ extension HostedRelayTransport {
         zonesToPull.formUnion(zones)
         // A pull in flight starts the zone's lane again at once if its lane is done (`runLanes`).
         if pullTask != nil { wakeLanes() }
-        let task = pullTask ?? Task { try await self.drainPulls() }
-        pullTask = task
+        let task = pullTask ?? startPull()
+        if overHTTPS { pullOverHTTPS.fire() }
         // A caller cancelled (the app left mid-read, `HubSession.setActive(false)`) stops the pull it waits on.
         try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {
             task.cancel()
         }
+    }
+
+    /// The new pull in flight, reading through the session until a caller asks for HTTPS.
+    private func startPull() -> Task<Void, any Error> {
+        pullOverHTTPS = Latch()
+        let task = Task { try await self.drainPulls() }
+        pullTask = task
+        return task
     }
 
     /// A socket event's pull of `lanes`, started or joined without waiting for it (#2771): the zones are owed and the
@@ -59,8 +68,7 @@ extension HostedRelayTransport {
             wakeLanes()
             task = running
         } else {
-            task = Task { try await self.drainPulls() }
-            pullTask = task
+            task = startPull()
         }
         guard eventPullWatchers[task] == nil else { return }
         let kind = Self.kind(lanes[0])
@@ -318,7 +326,7 @@ extension HostedRelayTransport {
             let generation = store.relayResyncGeneration(zone)
             let page: Relay_V1_ChangesResult
             do {
-                page = try await call(zone) { try await self.session.changes(request) }
+                page = try await call(zone) { try await self.session.changes(request, overHTTPS: self.pullOverHTTPS) }
             } catch HostedRelayError.server(code: .tokenExpired, _) where since > 0 {
                 if resync, isLoad, !restarted {
                     // A load, not a resync after TOKEN_EXPIRED: the first pull restarts from 0 at once, as it
@@ -397,9 +405,13 @@ extension HostedRelayTransport {
     /// Pulls only `zones`, without flushing the plain send queue first (`pull()` flushes and pulls both): the drain
     /// of a mailbox the phone left reads that mailbox alone, so a refusal of the data zone never stops it, and sends
     /// nothing the store still has queued (relay client Phase 3 Task 12). Throws as `pull()` does.
-    public func pull(only zones: Set<CloudZoneID>) async throws {
+    /// `overHTTPS`: for a caller that cannot wait out a socket that is open and answers nothing (30 s, then the
+    /// session resends over HTTPS): the pull's reads go over HTTPS. A pull in flight is joined, never doubled: a read
+    /// it already waits for on the socket is asked over HTTPS too and the first answer is its page, so that pull's
+    /// other callers get the same pages, sooner. Cursors, gate and page apply are the same either way.
+    public func pull(only zones: Set<CloudZoneID>, overHTTPS: Bool = false) async throws {
         try gate()
-        try await pullZones(zones)
+        try await pullZones(zones, overHTTPS: overHTTPS)
     }
 
     /// Whether a socket is open now with the data zone subscribed: a new data record then comes inside its event.
