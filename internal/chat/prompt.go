@@ -12,8 +12,9 @@ import (
 	"watchtower/internal/instructions"
 )
 
-// PromptBudgetChars is the prompt target without project files (spec §4.2).
-const PromptBudgetChars = 40000
+// PromptBudgetChars is the prompt target without project files (spec §4.2;
+// raised from 40000 by the owner for the Set Up Inbox rule, ask #1730).
+const PromptBudgetChars = 41000
 
 // ProjectFilesCapChars caps the text project files inlined into the prompt.
 const ProjectFilesCapChars = 120000

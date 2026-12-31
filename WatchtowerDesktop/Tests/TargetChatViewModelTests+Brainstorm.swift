@@ -563,7 +563,8 @@ extension TargetChatViewModelTests {
     }
 
     /// An ordinary chat, and one whose brainstorm is over, get the prompt they
-    /// got before brainstorms were marked: the literals are that version's.
+    /// got before brainstorms were marked: the literals are that version's, plus
+    /// the Set Up Inbox rule every target chat has had since (#1459).
     func testOrdinaryChatPromptIsUnchanged() async throws {
         let rig = try rig()
         let ids = try seedTree(rig)
@@ -593,6 +594,7 @@ extension TargetChatViewModelTests {
             target: try rig.stored(), dbPool: rig.manager.dbPool, memoryChatEnabled: false, skillsDir: nil)
         XCTAssertTrue(bare.hasSuffix("""
             - NEVER link to a channel when the user asked for a specific message — resolve the actual ts first
+            - \(ChatPromptRules.inboxSetupLinkRule)
 
             === RESPONSE STYLE ===
             - Be concise and direct

@@ -279,7 +279,7 @@ The command is the owner's gesture: it runs without background consent (`BGAI-02
 
 ### 1.6 From any chat
 
-The chat rules on every chat surface teach one more link: `watchtower-nav://inbox-setup?words=…`. It is drawn as a button **Set Up Inbox**. It opens screen 1 with the words in the field, or, when the Inbox is set up, "What matters to you" with the current rules and the words. It sends nothing and saves nothing.
+The rules of the main chat and the target chat (C112, 2026-12-31-chat-inbox-setup-button-design.md) teach one more link: `watchtower-nav://inbox-setup?words=…`. It is drawn as a button **Set Up Inbox**. It opens screen 1 with the words in the field, or, when the Inbox is set up, "What matters to you" with the current rules and the words. It sends nothing and saves nothing.
 
 `NavLink` accepts the `words` parameter for this destination only: percent-decoded, control characters removed, at most 1,000 characters. Any other unknown screen or parameter is still rejected. Text from synced messages could make the model offer such a button; the owner sees the words before anything happens, and Looks Right is still needed. On the iPhone the button is drawn as the line "Set up the Inbox on your Mac".
 
