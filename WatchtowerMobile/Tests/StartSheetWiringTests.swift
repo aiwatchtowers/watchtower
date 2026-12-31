@@ -22,10 +22,10 @@ final class StartSheetWiringTests: XCTestCase {
 
     /// The app's wiring: `HubSession.appliedObserver` hands the
     /// outbox's applied echoes to the starter and the ask answerer.
-    private func makeFixture() async throws -> Fixture {
+    private func makeFixture(clock: @escaping () -> Date = { Date() }) async throws -> Fixture {
         let store = try TestPhone.replica()
         let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
-        let starter = SessionStarter.sending(through: outbox, store: store)
+        let starter = SessionStarter.sending(through: outbox, store: store, now: clock)
         let answerer = AskAnswerer.sending(through: outbox, store: store, drafts: AskDraftStore())
         await outbox.setAppliedObserver(HubSession.appliedObserver(askAnswerer: answerer, sessionStarts: starter))
         return Fixture(store: store, outbox: outbox, starter: starter, answerer: answerer)
@@ -454,7 +454,7 @@ final class StartSheetWiringTests: XCTestCase {
         let wire = try XCTUnwrap(fixture.store.pendingActions().first).action.params
         XCTAssertEqual(wire, [
             "workbench_id": .integer(DemoSeed.acmeID), "mode": .string("new"),
-            "plan_first": .bool(true), "bring_forward": .bool(false)
+            "plan_first": .bool(true), "bring_forward": .bool(false), "early": .bool(true)
         ])
     }
 
@@ -733,6 +733,7 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(row.action.kind, .sessionStart)
         XCTAssertNil(row.entityRecordName, "no target")
         XCTAssertNil(row.action.entityID)
+        XCTAssertEqual(row.action.params["early"], .bool(true))
 
         let sent = try XCTUnwrap(try model(draft, try snapshot(fixture.store, grant: grant(typing: true, start: true))).progress)
         XCTAssertEqual(sent.stage, .sent)
@@ -988,6 +989,7 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(images.uploadIDs.count, 2)
         let wire = try params(draft, images).wireParams()
         XCTAssertEqual(wire["upload_ids"], .array(images.uploadIDs.map(JSONValue.string)))
+        XCTAssertEqual(wire["early"], .bool(true))
         XCTAssertNil(wire["brief"], "images do not replace the tower's work-on prompt")
         XCTAssertNil(try params(draft, images, typing: false).wireParams()["upload_ids"])
     }
@@ -1217,6 +1219,404 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(
             StartStage.of(.target(400), attempt: attempt, snapshot: replica, now: now.addingTimeInterval(StartStage.recordWait)),
             .unconfirmed(sessionID: nil))
+    }
+
+    // MARK: - The tower answers before the agent runs (#4097)
+
+    private func appliedAttempt(_ sessionID: Int64? = 7) throws -> StartAttempt {
+        var attempt = StartAttempt(actionID: "s1", targetID: 400, params: try startParams(400))
+        attempt.applied = true
+        attempt.appliedAt = now
+        attempt.sessionID = sessionID
+        return attempt
+    }
+
+    /// The demo replica with session 7 not live, created at `now`.
+    private func launching(_ overrides: [String: Any]) throws -> WorkbenchReplicaSnapshot {
+        var replica = try snapshot(try TestPhone.replica())
+        replica.sessions.append(try session(7, target: 400, record(overrides)))
+        return replica
+    }
+
+    /// Session 7's fields: not live, created at `now`.
+    private func record(_ overrides: [String: Any]) -> [String: Any] {
+        ["live": false, "state_kind": "not_started", "created_at": Int(now.timeIntervalSince1970)]
+            .merging(overrides) { _, new in new }
+    }
+
+    /// The record comes before the agent runs: the start goes on, it did not end.
+    func testAStartingRecordKeepsTheStartGoing() throws {
+        let replica = try launching(["starting": true])
+        let created = try XCTUnwrap(replica.session(7)).createdAt
+        for age in [-60, 0, StartStage.recordWait - 1] {
+            let progress = try XCTUnwrap(StartProgressModel.of(
+                targetID: 400, attempt: try appliedAttempt(), snapshot: replica, now: created.addingTimeInterval(age)))
+            XCTAssertEqual(progress.stage, .starting(sessionID: 7), "\(age) s old")
+            XCTAssertEqual(progress.caption, "Starting Claude Code")
+            XCTAssertFalse(progress.isEnded)
+            XCTAssertNil(progress.failure)
+        }
+    }
+
+    /// The tower died mid-launch, or its last word was lost: the start neither goes on for ever nor ends.
+    func testAStaleStartingRecordAsksToCheckTheTower() throws {
+        let replica = try launching(["starting": true])
+        let due = try XCTUnwrap(replica.session(7)).createdAt.addingTimeInterval(StartStage.recordWait)
+        let progress = try XCTUnwrap(StartProgressModel.of(
+            targetID: 400, attempt: try appliedAttempt(), snapshot: replica, now: due))
+        XCTAssertEqual(progress.stage, .unconfirmed(sessionID: 7))
+        XCTAssertEqual(progress.caption, SessionStartText.checkOnTower)
+        XCTAssertFalse(progress.isEnded)
+    }
+
+    func testANotStartedRecordWithoutTheFlagStillEndsTheStart() throws {
+        for overrides: [String: Any] in [[:], ["starting": false]] {
+            let replica = try launching(overrides)
+            XCTAssertEqual(
+                StartStage.of(.target(400), attempt: try appliedAttempt(), snapshot: replica, now: now), .ended(sessionID: 7))
+        }
+    }
+
+    /// The launch failed after the early answer: the record's reason shows, with a new start to send.
+    func testAFailedRecordEndsTheStartWithItsReason() throws {
+        let reason = "Claude Code was not found on the tower"
+        let failed = try launching(["state_kind": "failed", "agent_error": reason])
+        let progress = try XCTUnwrap(StartProgressModel.of(
+            targetID: 400, attempt: try appliedAttempt(), snapshot: failed, now: now))
+        XCTAssertEqual(progress.stage, .ended(sessionID: 7))
+        XCTAssertTrue(progress.isEnded, "Start a new one")
+        XCTAssertNil(progress.failedRow, "no row to try again")
+        XCTAssertEqual(progress.failure, reason)
+        XCTAssertEqual(progress.caption, reason)
+
+        let silent = try XCTUnwrap(StartProgressModel.of(
+            targetID: 400, attempt: try appliedAttempt(), snapshot: try launching(["state_kind": "failed"]), now: now))
+        XCTAssertNil(silent.failure)
+        XCTAssertEqual(silent.caption, SessionStartText.ended)
+    }
+
+    func testTheSheetOpensItsOwnStartOnce() throws {
+        let applied = try appliedAttempt()
+        XCTAssertTrue(StartStage.shouldOpen(sentHere: true, alreadyOpened: false, attempt: applied, hasRecord: true))
+        XCTAssertFalse(StartStage.shouldOpen(sentHere: true, alreadyOpened: false, attempt: applied, hasRecord: false), "no record")
+        XCTAssertFalse(StartStage.shouldOpen(sentHere: true, alreadyOpened: true, attempt: applied, hasRecord: true), "once")
+        XCTAssertFalse(StartStage.shouldOpen(sentHere: false, alreadyOpened: false, attempt: applied, hasRecord: true), "opened later")
+
+        XCTAssertFalse(StartStage.shouldOpen(sentHere: true, alreadyOpened: false, attempt: nil, hasRecord: true))
+        let noID = try appliedAttempt(nil)
+        XCTAssertFalse(StartStage.shouldOpen(sentHere: true, alreadyOpened: false, attempt: noID, hasRecord: true))
+        let sent = StartAttempt(actionID: "s1", targetID: 400, params: try startParams(400))
+        XCTAssertFalse(StartStage.shouldOpen(sentHere: true, alreadyOpened: false, attempt: sent, hasRecord: true), "not applied")
+    }
+
+    /// The spec's F2 to F4 after the automatic open: the target's caption and a reopened sheet show the reason, for a new
+    /// session and a resumed one (its old record held), also when the phone saw the process run first.
+    func testAFailedLaunchStillShowsAfterTheSheetOpenedTheSession() async throws {
+        let reason = "Claude Code was not found on the tower"
+        let stopped = record(["state_kind": "stopped", "state_at": Int(now.timeIntervalSince1970) - 600])
+        for (mode, first) in [(SessionStartParams.Mode.new, ["starting": true]), (.openExisting, stopped)] {
+            let (fixture, sheet) = try await openedStart(
+                mode, over: try launching(first), held: mode == .openExisting ? stopped : nil)
+            let subject = StartSubject.target(400)
+            let running = try launching(["live": true, "state_kind": "running"])
+            fixture.starter.receive(snapshot: running)
+            XCTAssertNotNil(fixture.starter.attempt(subject), "\(mode): the launch may still fail")
+            XCTAssertNil(try form(400, running, fixture.starter).progress, "\(mode): nothing to show while it runs")
+
+            let failed = try launching(["state_kind": "failed", "agent_error": reason])
+            fixture.starter.receive(snapshot: failed)
+            let attempt = try XCTUnwrap(fixture.starter.attempt(subject), "\(mode)")
+            XCTAssertEqual(attempt.baseline[7] != nil, mode == .openExisting)
+            let progress = try XCTUnwrap(form(400, failed, fixture.starter).progress)
+            XCTAssertEqual(progress.stage, .ended(sessionID: 7))
+            XCTAssertEqual(progress.caption, reason)
+            XCTAssertTrue(progress.isEnded, "Start a new one")
+            XCTAssertNil(sheet.sessionToOpen(on: subject, attempt: attempt, snapshot: failed), "no second open")
+        }
+    }
+
+    /// Once the agent reported a state, or the session ran and stopped unseen, nothing of the start is left.
+    func testAnOpenedStartIsOverOnceItsSessionRan() async throws {
+        let ran: [[String: Any]] = [["live": true, "state_kind": "working"], ["state_kind": "stopped"]]
+        for record in ran {
+            let (fixture, _) = try await openedStart(.new, over: try launching(["starting": true]))
+            let after = try launching(record)
+            fixture.starter.receive(snapshot: after)
+            XCTAssertNil(fixture.starter.attempts[400])
+            XCTAssertNil(try form(400, after, fixture.starter).progress)
+        }
+        // Already working when the sheet opens it: nothing to keep.
+        let (fixture, _) = try await openedStart(.new, over: try launching(["live": true, "state_kind": "working"]))
+        XCTAssertNil(fixture.starter.attempts[400])
+    }
+
+    /// The tower lists its runs less often than it reads the row: the failure of a launch may come while the record is
+    /// still live.
+    func testAFailedLaunchStillShowsAfterARecordThatWasStillLive() async throws {
+        let reason = "Claude Code was not found on the tower"
+        let (fixture, _) = try await openedStart(.new, over: try launching(["starting": true]))
+        let lagging = try launching(["live": true, "state_kind": "failed", "agent_error": reason])
+        fixture.starter.receive(snapshot: lagging)
+        XCTAssertNotNil(fixture.starter.attempts[400], "it may be the launch's failure")
+        XCTAssertNil(try form(400, lagging, fixture.starter).progress, "nothing to show while it runs")
+
+        let failed = try launching(["state_kind": "failed", "agent_error": reason])
+        fixture.starter.receive(snapshot: failed)
+        XCTAssertEqual(try form(400, failed, fixture.starter).progress?.caption, reason)
+
+        // The failure was a turn's: the next state ends the start.
+        let (ran, _) = try await openedStart(.new, over: try launching(["starting": true]))
+        ran.starter.receive(snapshot: lagging)
+        ran.starter.receive(snapshot: try launching(["live": true, "state_kind": "working"]))
+        XCTAssertNil(ran.starter.attempts[400])
+    }
+
+    /// The workbench's next task does not wait on the start whose session the sheet opened: only its end shows.
+    func testAnOpenedStartWithNoTargetLeavesTheFormToTheNextTask() throws {
+        let stages: [(record: [String: Any], age: TimeInterval, stage: StartStage)] = [
+            (["starting": true], 0, .starting(sessionID: 7)),
+            (["starting": true], StartStage.recordWait, .unconfirmed(sessionID: 7)),
+            (["live": true, "state_kind": "running"], 0, .open(sessionID: 7)),
+            (["state_kind": "failed", "agent_error": "Not found"], 0, .ended(sessionID: 7))
+        ]
+        let untargeted = StartSubject.untargeted(workbenchID: DemoSeed.acmeID)
+        var attempt = try appliedAttempt()
+        for (record, age, stage) in stages {
+            let replica = try launching(record)
+            let at = now.addingTimeInterval(age)
+            func shown(_ subject: StartSubject) -> StartProgressModel? {
+                StartProgressModel.of(subject, attempt: attempt, snapshot: replica, now: at)
+            }
+            attempt.openedEarly = false
+            XCTAssertEqual(shown(untargeted)?.stage, stage, "not opened yet")
+            attempt.openedEarly = true
+            let ended = stage == .ended(sessionID: 7)
+            XCTAssertEqual(shown(untargeted)?.stage, ended ? stage : nil, "\(stage)")
+            let runs = stage == .open(sessionID: 7)
+            XCTAssertEqual(shown(.target(400))?.stage, runs ? nil : stage, "a target's start holds the target")
+        }
+    }
+
+    /// The sheet opens the session before it is placed, and placement may take a minute: the watch starts with the first
+    /// running record, not with the open.
+    func testAFailedLaunchStillShowsAfterASlowPlacement() async throws {
+        let reason = "Claude Code was not found on the tower"
+        var clock = now
+        let (fixture, _) = try await openedStart(.new, over: try launching(["starting": true])) { clock }
+        clock = now.addingTimeInterval(60)
+        fixture.starter.receive(snapshot: try launching(["live": true, "state_kind": "running"]))
+        XCTAssertNotNil(fixture.starter.attempts[400], "the launch may still fail")
+
+        let failed = try launching(["state_kind": "failed", "agent_error": reason])
+        fixture.starter.receive(snapshot: failed)
+        let progress = try XCTUnwrap(form(400, failed, fixture.starter).progress)
+        XCTAssertEqual(progress.caption, reason)
+        XCTAssertTrue(progress.isEnded, "Start a new one")
+    }
+
+    /// A session that runs without a word is a launch that worked once the watch is over. Later records do not restart it.
+    func testAnOpenedStartIsOverOnceItsSessionRanPastTheLaunchWatch() async throws {
+        var clock = now
+        let (fixture, _) = try await openedStart(.new, over: try launching(["starting": true])) { clock }
+        let firstRunning = now.addingTimeInterval(60)
+        let running = try launching(["live": true, "state_kind": "running"])
+        for (age, stays) in [(0, true), (StartAttempt.launchWatch - 1, true), (StartAttempt.launchWatch, false)] {
+            clock = firstRunning.addingTimeInterval(age)
+            fixture.starter.receive(snapshot: running)
+            XCTAssertEqual(fixture.starter.attempts[400] != nil, stays, "\(age) s after the first running record")
+        }
+    }
+
+    /// The owner closed the session of a failed launch: its start goes with it, by the tower's answer or by the record.
+    func testAnOpenedStartGoesWithItsClosedSession() async throws {
+        let failed = try launching(["state_kind": "failed", "agent_error": "Not found"])
+        let (byAnswer, _) = try await openedStart(.new, over: failed)
+        for (outcome, session, stays) in [("kept", 7, true), ("closed", 8, true), ("closed", 7, false)] {
+            var close = ActionRequestPayload(
+                id: "c", kind: .sessionClose, entityID: String(session), params: [:], createdAt: now)
+            close.status = .applied
+            close.result = ["outcome": .string(outcome), "summary": .string("")]
+            byAnswer.starter.receiveApplied(close)
+            XCTAssertEqual(byAnswer.starter.attempts[400] != nil, stays, "\(outcome) \(session)")
+        }
+
+        let (byRecord, _) = try await openedStart(.new, over: failed)
+        let without = try snapshot(byRecord.store)
+        XCTAssertNil(without.session(7))
+        byRecord.starter.receive(snapshot: without)
+        XCTAssertNil(byRecord.starter.attempts[400])
+        XCTAssertNil(try form(400, without, byRecord.starter).progress)
+    }
+
+    /// A start nobody opened keeps its Open session button, however often the replica changes.
+    func testALiveRecordKeepsAStartThatWasNotOpened() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.starter.start(targetID: 400, params: try startParams(400))
+        try await echo(fixture, .applied, result: ["session_id": .integer(7)])
+        try await poll({ fixture.starter.attempts[400]?.applied == true }, "the applied observer reached the starter")
+        let live = try launching(["live": true, "state_kind": "working"])
+        fixture.starter.receive(snapshot: live)
+        XCTAssertEqual(try form(400, live, fixture.starter).progress?.openSessionID, 7)
+    }
+
+    /// The replica the app reads tells the starter.
+    func testThePublishedReplicaReachesItsListener() async throws {
+        let store = try TestPhone.replica()
+        let model = WorkbenchReplicaModel()
+        var seen: [Int64] = []
+        model.onSnapshot = { seen = $0.sessions.map(\.id) }
+        model.start(store: store)
+        try await hydrate(store, [try DemoSeed.record(
+            kind: .terminalSession, id: 7, json: sessionJSON(7, target: 400, [:]), modifiedAt: now)])
+        try await poll({ seen == [7] }, "the published snapshot reached the listener")
+    }
+
+    /// The app's session wires its replica to its starter.
+    func testTheAppsReplicaEndsAnOpenedStart() async throws {
+        let hub = try HubSession(
+            transport: InMemoryCloudTransport(), replicaPath: try makeReplicaPath(), backend: .inMemoryDemo,
+            hubID: DemoSeed.primary.hubID, defaults: try makeDefaults(), recordingsDirectory: try makeRecordingsDirectory())
+        addTeardownBlock { @MainActor in hub.stop() }
+        let starter = hub.sessionStarts
+        try await starter.start(targetID: 400, params: try startParams(400))
+        let actionID = try XCTUnwrap(starter.attempts[400]?.actionID)
+        var echo = try XCTUnwrap(hub.store.pendingActions().first { $0.id == actionID }).action
+        echo.status = .applied
+        echo.result = ["session_id": .integer(7)]
+        starter.receiveApplied(echo)
+        try starter.openedEarly(.target(400), snapshot: try launching(["starting": true]))
+        XCTAssertNotNil(starter.attempts[400])
+        let live = try launching(["live": true, "state_kind": "working"])
+        try XCTUnwrap(hub.workbenchReplica.onSnapshot)(live)
+        XCTAssertNil(starter.attempts[400])
+    }
+
+    /// `open_existing` with the old session gone: the tower makes a new one, which is only starting.
+    func testAResumeThatMakesANewSessionKeepsGoing() throws {
+        let replica = try launching(["starting": true])
+        var attempt = StartAttempt(actionID: "s1", targetID: 400, params: try startParams(400, mode: .openExisting))
+        attempt.applied = true
+        attempt.appliedAt = now
+        attempt.sessionID = 7
+        let created = try XCTUnwrap(replica.session(7)).createdAt
+        XCTAssertEqual(StartStage.of(.target(400), attempt: attempt, snapshot: replica, now: created), .starting(sessionID: 7))
+        XCTAssertEqual(
+            StartStage.of(.target(400), attempt: attempt, snapshot: replica, now: created.addingTimeInterval(StartStage.recordWait)),
+            .unconfirmed(sessionID: 7))
+    }
+
+    /// A resumed session whose agent is missing says so; the reason of a run from before the resume does not show.
+    func testAFailedResumeShowsItsOwnReason() throws {
+        func failed(_ reason: String, at: Date) throws -> WorkbenchReplicaSnapshot {
+            try launching(["state_kind": "failed", "agent_error": reason, "state_at": Int(at.timeIntervalSince1970)])
+        }
+        let before = try failed("An older failure", at: now.addingTimeInterval(-600))
+        var attempt = StartAttempt(actionID: "s1", targetID: 400, params: try startParams(400, mode: .openExisting))
+        attempt.applied = true
+        attempt.appliedAt = now
+        attempt.sessionID = 7
+        attempt.baseline = [7: try XCTUnwrap(before.session(7))]
+        let waiting = try XCTUnwrap(StartProgressModel.of(targetID: 400, attempt: attempt, snapshot: before, now: now))
+        XCTAssertEqual(waiting.stage, .starting(sessionID: 7))
+        XCTAssertNil(waiting.failure)
+
+        let reason = "Claude Code was not found on the tower"
+        let ended = try XCTUnwrap(StartProgressModel.of(
+            targetID: 400, attempt: attempt, snapshot: try failed(reason, at: now), now: now))
+        XCTAssertEqual(ended.stage, .ended(sessionID: 7))
+        XCTAssertEqual(ended.failure, reason)
+    }
+
+    /// Cancel while the start is still being queued: its late end does not make the sheet open the session.
+    func testAStartQueuedAfterTheOwnerLeftOpensNothing() throws {
+        let replica = try launching(["starting": true])
+        let attempt = try appliedAttempt()
+        var sheet = SheetStarts()
+        sheet.leave()
+        sheet.sent("s1", on: .target(400))
+        XCTAssertNil(sheet.sessionToOpen(on: .target(400), attempt: attempt, snapshot: replica))
+
+        var stayed = SheetStarts()
+        stayed.sent("s1", on: .target(400))
+        XCTAssertEqual(stayed.sessionToOpen(on: .target(400), attempt: attempt, snapshot: replica), 7)
+        stayed.leave()
+        XCTAssertNil(stayed.sessionToOpen(on: .target(400), attempt: attempt, snapshot: replica))
+    }
+
+    /// The owner picked another target while the first start was being queued: its late end leaves the second one's.
+    func testALateSendKeepsTheNewerStartOnAnotherTarget() throws {
+        let replica = try launching(["starting": true])
+        var sheet = SheetStarts()
+        sheet.sent("s1", on: .target(400))
+        sheet.sent("s0", on: .target(416))
+        XCTAssertEqual(sheet.sessionToOpen(on: .target(400), attempt: try appliedAttempt(), snapshot: replica), 7)
+    }
+
+    /// A start on target 400 sent from a sheet that then opened its session 7 by itself over `replica`.
+    /// `held`: session 7's record in the store when the start is sent (a resume's baseline).
+    private func openedStart(
+        _ mode: SessionStartParams.Mode,
+        over replica: WorkbenchReplicaSnapshot,
+        held: [String: Any]? = nil,
+        clock: @escaping () -> Date = { Date() }
+    ) async throws -> (Fixture, SheetStarts) {
+        let fixture = try await makeFixture(clock: clock)
+        if let held {
+            try await hydrate(fixture.store, [try DemoSeed.record(
+                kind: .terminalSession, id: 7, json: sessionJSON(7, target: 400, held), modifiedAt: now)])
+        }
+        let subject = StartSubject.target(400)
+        var sheet = SheetStarts()
+        try await fixture.starter.start(targetID: 400, params: try startParams(400, mode: mode))
+        sheet.sent(fixture.starter.attempt(subject)?.actionID, on: subject)
+        try await echo(fixture, .applied, result: ["session_id": .integer(7)])
+        try await poll({ fixture.starter.attempts[400]?.applied == true }, "the applied observer reached the starter")
+        XCTAssertEqual(sheet.sessionToOpen(on: subject, attempt: fixture.starter.attempt(subject), snapshot: replica), 7)
+        try fixture.starter.openedEarly(subject, snapshot: replica)
+        XCTAssertNil(sheet.sessionToOpen(on: subject, attempt: fixture.starter.attempt(subject), snapshot: replica), "once")
+        return (fixture, sheet)
+    }
+
+    /// The tap is the start's, not its delivery's: Retry on a Not delivered start and the tower's answer keep it.
+    func testTheTapTimeSurvivesAResend() async throws {
+        let hub = try await WatchmanStartHub()
+        let tapped = hub.clock.now
+        try await hub.starter.start(targetID: WatchmanStartHub.targetID, params: try startParams(WatchmanStartHub.targetID))
+        let first = try XCTUnwrap(hub.starter.attempts[WatchmanStartHub.targetID])
+        XCTAssertEqual(first.tappedAt, tapped)
+
+        try await hub.giveUp(try hub.row(.sessionStart), after: .pending)
+        XCTAssertGreaterThan(hub.clock.now, tapped)
+        try await hub.retry(try hub.row(.sessionStart))
+        let second = try XCTUnwrap(hub.starter.attempts[WatchmanStartHub.targetID])
+        XCTAssertNotEqual(second.actionID, first.actionID)
+        XCTAssertEqual(second.tappedAt, tapped)
+
+        var echo = try hub.row(.sessionStart).action
+        XCTAssertEqual(echo.id, second.actionID)
+        echo.status = .applied
+        echo.result = ["session_id": .integer(7)]
+        hub.starter.receiveApplied(echo)
+        XCTAssertEqual(hub.starter.attempts[WatchmanStartHub.targetID]?.applied, true)
+        XCTAssertEqual(hub.starter.attempts[WatchmanStartHub.targetID]?.tappedAt, tapped)
+    }
+
+    /// Try again on a start an older build sent, without the key: it asks for the early answer too.
+    func testTryAgainAsksForTheEarlyAnswer() async throws {
+        let fixture = try await makeFixture()
+        let old = SessionStartParams(workbenchID: DemoSeed.acmeID, mode: .new, planFirst: true, bringForward: false)
+        try await fixture.starter.start(targetID: 400, params: old)
+        try await echo(fixture, .failed, reason: .conflict)
+        let retried = try await fixture.starter.retry(try XCTUnwrap(fixture.store.pendingActions().first))
+        XCTAssertTrue(retried)
+        XCTAssertEqual(try XCTUnwrap(fixture.store.pendingActions().first).action.params["early"], .bool(true))
+    }
+}
+
+private extension StartAttempt {
+    /// An attempt whose tap time the test does not read.
+    init(actionID: String, targetID: Int64?, params: SessionStartParams) {
+        self.init(actionID: actionID, targetID: targetID, params: params, tappedAt: .distantPast)
     }
 }
 

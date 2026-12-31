@@ -137,7 +137,7 @@ struct WorkchatModel: Equatable {
             }
         })
         self.permission = permission
-        stateCard = WorkchatStateCard(session: session, input: input, permission: permission, macOnline: mac.isOnline)
+        stateCard = WorkchatStateCard(session: session, input: input, permission: permission, macOnline: mac.isOnline, now: now)
         let rows = PermissionAnswerRow.rows(sessionID: session.id, snapshot: snapshot, now: now)
         answerRows = rows
         answerNotice = PermissionAnswerRow.notice(rows: rows, permission: permission, sentRequestID: sentRequestID)

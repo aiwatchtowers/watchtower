@@ -50,6 +50,8 @@ type Config struct {
 	// counts it shows over (TerminalSessionOptions.View).
 	View   func() (hidden map[int64]bool, displayOver map[int64]ShownOver)
 	Active func() bool
+	// Starting (nil = nothing is starting) is TerminalSessionOptions.Starting.
+	Starting func(sessionID int64) bool
 	// Activity (nil = none) reads what a session's agent does at the moment,
 	// for the watchman_session slice's progress.
 	Activity watchmangoal.ActivityFunc
@@ -297,8 +299,9 @@ func All(c Config) (*Set, error) {
 			}
 			return report.Summary(workbenchID, sessionID)
 		},
-		Now:  now,
-		View: c.View,
+		Now:      now,
+		View:     c.View,
+		Starting: c.Starting,
 	})
 	report, err := SessionReport(c.DB, SessionReportOptions{Sessions: sessions, Store: c.Store, Sealer: c.Sealer, Active: c.Active, Now: now, OnChange: c.OnReportChange, Fetch: c.ReportFetch, MinimumGap: c.RunnerGap})
 	if err != nil {

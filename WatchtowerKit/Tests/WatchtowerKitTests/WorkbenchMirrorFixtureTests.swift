@@ -313,6 +313,7 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertEqual(session.lastActiveAt, t0)
         XCTAssertEqual(session.stateAt, t0.addingTimeInterval(-10))
         XCTAssertTrue(session.live)
+        XCTAssertFalse(session.starting)
         XCTAssertEqual(session.stateKind, .waitingOnAsk)
         XCTAssertEqual(session.stateCaption, "Waiting for you · ask #12")
         XCTAssertEqual(session.stateTone, .orange)
@@ -374,6 +375,34 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         let session = try TerminalSessionState.decode(payload: try data(json))
         XCTAssertNil(session.phone)
         XCTAssertEqual(session.id, 31)
+    }
+
+    /// #4097: the tower answers a start before its agent runs; a tower older than the key sends none, so no start is
+    /// in flight.
+    func testTerminalSessionStartingDefaultsToFalse() throws {
+        var json = try object("terminal_session")
+        json["starting"] = true
+        let starting = try TerminalSessionState.decode(payload: try data(json))
+        XCTAssertTrue(starting.starting)
+
+        json.removeValue(forKey: "starting")
+        let old = try TerminalSessionState.decode(payload: try data(json))
+        XCTAssertFalse(old.starting)
+        XCTAssertEqual(old.id, 31)
+    }
+
+    func testAStartInFlightIsFreshUntilTheLimit() throws {
+        var json = try object("terminal_session")
+        json["starting"] = true
+        let session = try TerminalSessionState.decode(payload: try data(json))
+        let created = session.createdAt
+        XCTAssertTrue(session.startingIsFresh(now: created.addingTimeInterval(179), within: 180))
+        XCTAssertFalse(session.startingIsFresh(now: created.addingTimeInterval(180), within: 180))
+        XCTAssertTrue(session.startingIsFresh(now: created.addingTimeInterval(-60), within: 180), "the tower's clock runs ahead")
+
+        json["starting"] = false
+        let started = try TerminalSessionState.decode(payload: try data(json))
+        XCTAssertFalse(started.startingIsFresh(now: created, within: 180))
     }
 
     /// The Kit's phone half of a capability row is the Mac's (U5): each
@@ -1153,6 +1182,19 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
                 "board_target_create",
                 entity: nil,
                 params: #"{"intent":"","priority":"high","text":"Export","upload_ids":["u1","u2"],"workbench_id":7}"#
+            )
+        )
+    }
+
+    /// #4097: a start asks for the early answer with `early`; nil leaves the key out.
+    func testSessionStartEarlyRoundTrips() throws {
+        try assertParams(
+            SessionStartParams(workbenchID: 7, mode: .new, planFirst: true, bringForward: false, early: true),
+            entityID: "415",
+            wire(
+                "session_start",
+                entity: "415",
+                params: #"{"bring_forward":false,"early":true,"mode":"new","plan_first":true,"workbench_id":7}"#
             )
         )
     }

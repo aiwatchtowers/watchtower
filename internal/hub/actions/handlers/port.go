@@ -58,7 +58,35 @@ type StartRequest struct {
 	// The start of an agent Watchman cannot take is refused, a
 	// *workbenchfolders.Refusal with CodeAgentUnguarded, before any row.
 	ForWatchman bool
+	// Early asks for the answer before the start is over (nil = after it, as
+	// every start is answered by default). SessionPort.Start alone reads it.
+	Early *EarlyStart
 }
+
+// EarlyStart is what a caller that is answered early hears of the start's
+// background part. A new session is answered with its row in Starting…: it is
+// placed and launched after the answer. A reopened session is answered once
+// the session host holds its launch, and only the launch watch is left. An
+// answer that leaves nothing to do (a refusal, a session that runs already)
+// calls neither. Both functions are set; they may be called from any goroutine.
+type EarlyStart struct {
+	// Started is called for a new session only, after its row is written and
+	// before anything is placed. An error makes the call finish the start
+	// itself, as one that is not early; Finished is not called then.
+	Started func(sessionID int64) error
+	// Finished is called once when the background part ended, with its error;
+	// the reason is on the row by then, unless the error is ErrStartNotSettled.
+	Finished func(sessionID int64, err error)
+}
+
+// ErrStartNotSettled is in EarlyStart.Finished's error when the start was
+// interrupted or its reason could not be recorded; the row may carry neither a
+// run result nor a reason — keep it recoverable.
+var ErrStartNotSettled = errors.New("the start ended without a recorded outcome")
+
+// StopWait is how long a session port's Close may wait for its background
+// work: the bound of a hub's stop on its other waits (stopRunningWait).
+const StopWait = stopRunningWait
 
 // StartResult is the started row and its state.
 type StartResult struct {
@@ -75,6 +103,7 @@ type SessionPort interface {
 	askanswer.Sessions
 	// Interrupt writes one Esc through InputTo.
 	Interrupt(ctx context.Context, sessionID int64, run uint64) error
+	// Start answers once the launch was checked, or earlier with r.Early.
 	Start(ctx context.Context, r StartRequest) (StartResult, error)
 	// Stop is a host Stop request: its Exit carries requested: true.
 	Stop(ctx context.Context, sessionID int64) error
@@ -104,6 +133,15 @@ type LaunchForgetter interface {
 // session still running keeps its folder.
 type SessionFolderRemover interface {
 	RemoveSessionFolder(ctx context.Context, sessionID int64) error
+}
+
+// InterruptedStartFailer is a SessionPort that writes why a new session's early
+// start ended when the process that was finishing it stopped
+// (sessionstart.Port): the reason goes on the session's row, unless a live run
+// or a state already speaks for it. nil = nothing is left to say; an error =
+// not known or not written, ask again. Only for the first start of a session.
+type InterruptedStartFailer interface {
+	FailInterruptedStart(ctx context.Context, sessionID int64) error
 }
 
 // Hostless marks the SessionPort of a tower with no session host (the hub's

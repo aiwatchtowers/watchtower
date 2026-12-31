@@ -38,7 +38,7 @@ const (
 var ErrRunNotMarked = errors.New("the session did not start: Watchtower could not record its launch; start it again")
 
 // placementLockWait bounds the wait for another process's placement of the
-// same workbench (inside finishBudget); a test seam.
+// same workbench (inside FinishBudget); a test seam.
 var placementLockWait = 60 * time.Second
 
 // beforeLaunch runs between a finish's row check and its launch (a test

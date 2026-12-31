@@ -1,6 +1,11 @@
 import Foundation
 import WatchtowerKit
 
+extension TerminalSessionState {
+    /// The tower answered the start and is still launching it (#4097): the card and the row say "Starting".
+    var isStartInFlight: Bool { !live && stateKind == .notStarted && starting }
+}
+
 /// One SESSIONS row (spec §4.5, design pass S3): the Mac's resolved dot and
 /// caption drawn as given (PROJ-11 stays on the Mac), then one meta line.
 struct SessionRowModel: Equatable, Identifiable {
@@ -9,7 +14,8 @@ struct SessionRowModel: Equatable, Identifiable {
     /// The Mac's caption plus an age: a live session's time in its current
     /// state ("Needs approval · 40m", from `stateAt`; none while unknown), a
     /// session that is not live its last activity ("Stopped · 3h"). The
-    /// phone computes it, so the record need not change every minute.
+    /// phone computes it, so the record need not change every minute. A start
+    /// in flight reads "Starting", with no age.
     let caption: String
     let tone: PhoneTone
     /// An SF Symbol name; nil when the Mac sent none. Kept in the model; the
@@ -49,8 +55,9 @@ struct SessionRowModel: Equatable, Identifiable {
     /// Watchman has it, as in the list's own block.
     init(_ session: TerminalSessionState, now: Date, asOf: Date? = nil, withWatchman: Bool = false) {
         let since = session.live ? session.stateAt : session.lastActiveAt
-        let caption = since.map { "\(session.stateCaption) · \(CompactAge.string(from: $0, now: now))" }
-            ?? session.stateCaption
+        let stateCaption = session.isStartInFlight ? "Starting" : session.stateCaption
+        let caption = (session.isStartInFlight ? nil : since).map { "\(stateCaption) · \(CompactAge.string(from: $0, now: now))" }
+            ?? stateCaption
         let tone = PhoneTone(session.stateTone)
         let isWaiting = [.waitingOnAsk, .needsApproval].contains(session.stateKind) || session.openAsks > 0
         id = session.id
@@ -93,7 +100,7 @@ struct SessionRowModel: Equatable, Identifiable {
             items.append(MetaItem(text: "\(session.closedAsks) closed", tone: .secondary, role: .info))
         }
         metaItems = items
-        var panel = [MetaItem(text: session.stateCaption, tone: tone, role: .session(isWaiting: isWaiting))]
+        var panel = [MetaItem(text: stateCaption, tone: tone, role: .session(isWaiting: isWaiting))]
         // The open-ask count the badge of `SessionRowView` shows, unless the
         // Mac's caption already says it ("Finished · 1 ask open").
         let asksOpen = session.openAsks == 1 ? "1 ask open" : "\(session.openAsks) asks open"
@@ -102,7 +109,7 @@ struct SessionRowModel: Equatable, Identifiable {
         }
         panelMetaItems = panel + items.dropFirst()
         let counts = session.live && [.working, .running].contains(session.stateKind) && session.stateAt != nil
-        time = StateLineModel(
+        time = session.isStartInFlight ? nil : StateLineModel(
             glyph: nil, tone: tone, caption: session.stateCaption, isWaiting: !counts,
             stateAt: counts ? session.stateAt : (since ?? session.lastActiveAt), now: now,
             asOf: session.live ? asOf : nil
@@ -383,6 +390,7 @@ struct WorkbenchMenuModel {
     /// verdict on a check, a failed turn this phone can continue), the
     /// agent's, or ended. A stopped or failed session with nothing open and
     /// no Continue from this phone is Ended (its caption keeps the colour).
+    /// A start in flight is Working: it is not ended (#4097).
     /// `older` is Ended past the window.
     private enum Group: CaseIterable {
         case waiting, working, ended, older
@@ -393,6 +401,10 @@ struct WorkbenchMenuModel {
         init(_ session: TerminalSessionState, continues: Bool) {
             if continues {
                 self = .waiting
+                return
+            }
+            if session.isStartInFlight {
+                self = .working
                 return
             }
             switch session.stateKind {

@@ -68,10 +68,6 @@ const maxBriefBytes = 1 << 20
 // $SHELL); a test seam.
 var workbenchSessionShell = ""
 
-// finishBudget bounds a detached finish: the worktree, its integration and
-// the launch.
-const finishBudget = 3 * time.Minute
-
 // finishLaunchWatch is how long a finish watches its launch for the agent's
 // exit 127 (a test seam).
 var finishLaunchWatch = 3 * time.Second
@@ -358,7 +354,7 @@ func runWorkbenchSessionFinish(cmd *cobra.Command, _ []string) error {
 	if err := checkSessionCaller(database, wb.Int64); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(cmdContext(cmd), finishBudget)
+	ctx, cancel := context.WithTimeout(cmdContext(cmd), sessionstart.FinishBudget)
 	defer cancel()
 	d := sessionStartDeps(cfg, database)
 	// An agent that exits 127 right after the launch records

@@ -169,4 +169,37 @@ final class SessionRowTests: XCTestCase {
         let watched = SessionRowModel(try session(["state_kind": "working", "state_caption": "Working"]), now: Date())
         XCTAssertNil(watched.watchHint)
     }
+
+    /// #4097: a start still in flight reads "Starting" in the row, with no age, however long it takes (the card says
+    /// the rest); the dot stays as the tower sent it.
+    func testAStartInFlightReadsStartingNotNotRunning() throws {
+        let starting = try session([
+            "state_kind": "not_started", "state_caption": "Not running", "state_tone": "secondary", "live": false,
+            "is_ring": true, "starting": true
+        ])
+        for now in [starting.createdAt, starting.createdAt.addingTimeInterval(3_600)] {
+            let row = SessionRowModel(starting, now: now)
+            XCTAssertEqual(row.caption, "Starting")
+            XCTAssertEqual(row.metaItems.first?.text, "Starting")
+            XCTAssertEqual(row.panelMetaItems.first?.text, "Starting")
+            XCTAssertNil(row.time, "no age beside it")
+            XCTAssertEqual(row.tone, PhoneTone(starting.stateTone))
+            XCTAssertTrue(row.isRing)
+        }
+    }
+
+    func testOnlyAStartInFlightReadsStarting() throws {
+        let stamp = DemoSeed.JSON.stamp(Date())
+        let others: [[String: Any]] = [
+            ["state_kind": "not_started", "live": false, "starting": false],
+            ["state_kind": "not_started", "live": true, "starting": true],
+            ["state_kind": "failed", "live": false, "starting": true]
+        ]
+        for overrides in others {
+            let record = try session(overrides.merging(["state_caption": "Not running", "last_active_at": stamp]) { old, _ in old })
+            let row = SessionRowModel(record, now: record.lastActiveAt)
+            XCTAssertTrue(row.caption.hasPrefix("Not running"), "\(overrides)")
+            XCTAssertEqual(row.panelMetaItems.first?.text, "Not running", "\(overrides)")
+        }
+    }
 }

@@ -9,6 +9,7 @@ import (
 	"log"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/hub/actions"
@@ -69,6 +70,13 @@ type Running struct {
 	// takeBacks is here and not in Handlers: a hand-over past its deadline
 	// outlives the hub that accepted it.
 	takeBacks takeBacks
+	// early is the attached hub for the early starts (early_starts.go; nil =
+	// none), a hub without late echoes included.
+	early *earlyHub
+	// owed is the early starts that ended with no hub attached, or whose
+	// marker could not be deleted, by session: the next StartRunning deletes
+	// the marker, publishes the row and brings the session forward (nil = not).
+	owed map[int64]*earlyForward
 	// afterWork (tests) runs when work past its deadline ended, before its
 	// late echo.
 	afterWork func()
@@ -76,7 +84,8 @@ type Running struct {
 
 // NewRunning is an empty set with no hub attached.
 func NewRunning() *Running {
-	return &Running{live: map[runKey]bool{}, done: map[runKey]lateOutcome{}, retries: map[runKey]echoRetry{}}
+	return &Running{live: map[runKey]bool{}, done: map[runKey]lateOutcome{}, retries: map[runKey]echoRetry{},
+		owed: map[int64]*earlyForward{}}
 }
 
 // endWriteLocked ends one write (s.mu held).
@@ -130,6 +139,14 @@ const stopRunningWait = 2 * time.Second
 // outcome_unknown with msg as withTimeout does.
 func (h *Handlers) withLateOutcome(ctx context.Context, r actions.Request, name, msg string,
 	work func(context.Context) actions.Outcome) actions.Outcome {
+	return h.withLateSession(ctx, r, name, msg, new(atomic.Int64), work)
+}
+
+// withLateSession is withLateOutcome for work that may store its new session's
+// id in the row before it ends (earlyStarted). It sets session before that
+// transaction, so a row stored after it carries the id too.
+func (h *Handlers) withLateSession(ctx context.Context, r actions.Request, name, msg string, session *atomic.Int64,
+	work func(context.Context) actions.Outcome) actions.Outcome {
 	s := h.d.Running
 	s.wg.Add(1) // before the work starts, so Wait never misses it
 	o, later := h.await(ctx, name, work)
@@ -139,12 +156,12 @@ func (h *Handlers) withLateOutcome(ctx context.Context, r actions.Request, name,
 	}
 	if h.d.LateEcho == nil {
 		s.wg.Done()
-		return failed(reasonOutcomeUnknown, msg)
+		return withSession(failed(reasonOutcomeUnknown, msg), session.Load())
 	}
-	if err := h.saveRunning(r); err != nil {
+	if err := h.saveRunningSession(r, session.Load); err != nil {
 		s.wg.Done()
 		log.Printf("hub handlers: a %s past its deadline was not kept: %v", name, err)
-		return failed(reasonOutcomeUnknown, msg)
+		return withSession(failed(reasonOutcomeUnknown, msg), session.Load())
 	}
 	s.mu.Lock()
 	s.live[keyOf(r)] = true
@@ -277,7 +294,7 @@ func (h *Handlers) keepRunning(r actions.Request, sessionID int64) error {
 	s.mu.Lock()
 	s.live[k] = true
 	s.mu.Unlock()
-	err := h.saveRunningSession(r, sessionID)
+	err := h.saveRunningSession(r, func() int64 { return sessionID })
 	if err != nil {
 		s.mu.Lock()
 		delete(s.live, k)
@@ -296,14 +313,18 @@ func (h *Handlers) runningSession(r actions.Request, sessionID int64) error {
 	if st == nil {
 		st = h.d.Store
 	}
-	return st.WithTx(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE running_actions SET session_id = ? WHERE record_name = ? AND linked_at = ?`,
-			sessionID, r.RecordName, r.LinkedAt.UnixMilli())
-		if err != nil {
-			return err
-		}
-		return keepInterruptedSession(tx, r, sessionID)
-	})
+	return st.WithTx(context.Background(), func(tx *sql.Tx) error { return keepSessionID(tx, r, sessionID) })
+}
+
+// keepSessionID leaves the session's id in both places a restart answers r
+// from: its running_actions row (no row: nothing) and its begun ledger record.
+func keepSessionID(tx *sql.Tx, r actions.Request, sessionID int64) error {
+	_, err := tx.Exec(`UPDATE running_actions SET session_id = ? WHERE record_name = ? AND linked_at = ?`,
+		sessionID, r.RecordName, r.LinkedAt.UnixMilli())
+	if err != nil {
+		return err
+	}
+	return keepInterruptedSession(tx, r, sessionID)
 }
 
 // lateEcho writes a running action's late outcome through the attached hub
@@ -379,6 +400,9 @@ func (s *Running) lateEcho(r actions.Request, o actions.Outcome) {
 func (h *Handlers) StartRunning() {
 	// The held phone lines' owed late echoes start here too (#2573).
 	h.startEchoes()
+	// The early starts' markers need only the sidecar and the port, so they
+	// are settled whatever the returns below say.
+	h.d.Running.attachEarly(h)
 	if h.d.Store == nil || h.d.LateEcho == nil {
 		return
 	}
@@ -453,12 +477,14 @@ func (s *Running) RetryDone() {
 // the writes through them already under way; the runtime calls it before
 // its processor stops. Work ending later waits for the next StartRunning. A
 // write past the bound blocks nothing: it ends on its own (its own bound,
-// actions.LateEchoWriteTimeout), and the next hub starts meanwhile.
+// actions.LateEchoWriteTimeout), and the next hub starts meanwhile. The marker
+// pass of the early starts is cancelled and not waited for.
 func (h *Handlers) StopRunning() {
 	lines := h.stopEchoes()
 	s := h.d.Running
 	s.mu.Lock()
 	s.echo = nil
+	s.detachEarlyLocked()
 	running := s.drainedLocked()
 	s.mu.Unlock()
 	t := time.NewTimer(stopRunningWait)
@@ -476,12 +502,11 @@ func (h *Handlers) StopRunning() {
 	}
 }
 
-// saveRunning keeps r as running past its deadline: its identity only.
-func (h *Handlers) saveRunning(r actions.Request) error { return h.saveRunningSession(r, 0) }
-
-// saveRunningSession is saveRunning with the id of the session r started
-// (0: none known).
-func (h *Handlers) saveRunningSession(r actions.Request, sessionID int64) error {
+// saveRunningSession keeps r as running past its deadline: its identity, and
+// the id of the session it started (0: none known). session is asked under the
+// write lock: an id stored by a transaction before this one is seen, a later
+// one finds the row.
+func (h *Handlers) saveRunningSession(r actions.Request, session func() int64) error {
 	if h.d.Store == nil {
 		return errors.New("no sidecar")
 	}
@@ -495,6 +520,7 @@ func (h *Handlers) saveRunningSession(r actions.Request, sessionID int64) error 
 	}
 	created := float64(a.CreatedAt.UnixMilli()) / 1000
 	return h.d.Store.WithTx(context.Background(), func(tx *sql.Tx) error {
+		sessionID := session()
 		_, err := tx.Exec(`INSERT INTO running_actions
 			(record_name, linked_at, device_id, action_id, kind, entity_id, action_seq, created_at, session_id)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0))`,
