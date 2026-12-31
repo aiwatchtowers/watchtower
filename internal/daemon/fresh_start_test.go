@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -253,15 +254,18 @@ func TestDaemon_FreshStartLeaseLostInside(t *testing.T) {
 
 // blinkLease is held but for one question, the first from inside the
 // clearing: it answers "not held" and is back at once, or, with rehold,
-// another hold has begun.
-type blinkLease struct{ rehold, blinked bool }
+// another hold has begun. within names another function to answer so in.
+type blinkLease struct {
+	rehold, blinked bool
+	within          string
+}
 
 func (l *blinkLease) HeldNow() (uint64, bool) {
 	pcs := make([]uintptr, 32)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs)])
 	for more := !l.blinked; more; {
 		var f runtime.Frame
-		if f, more = frames.Next(); strings.HasSuffix(f.Function, "freshstart.Run") {
+		if f, more = frames.Next(); strings.HasSuffix(f.Function, cmp.Or(l.within, "freshstart.Run")) {
 			l.blinked = true
 			return l.epoch(), l.rehold
 		}
@@ -280,11 +284,12 @@ func (l *blinkLease) epoch() uint64 {
 // try, though the lease is held again by the time the caller asks: that check
 // says no, and the next one clears first.
 func TestDaemon_NothingGatedBeforeTheNextTry(t *testing.T) {
-	for name, check := range map[string]func(d *Daemon) func() bool{
+	checks := map[string]func(d *Daemon) func() bool{
 		"a gated phase":          func(d *Daemon) func() bool { return func() bool { return d.leaseAllows("inbox") } },
 		"the automations' probe": func(d *Daemon) func() bool { return d.AutomationsWriter() },
 		"the automations' lease": func(d *Daemon) func() bool { return func() bool { return d.AutomationsLease()().Held } },
-	} {
+	}
+	for name, check := range checks {
 		for _, rehold := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, rehold=%v", name, rehold), func(t *testing.T) {
 				r := newFreshRig(t, db.OpenTestDB(t), writeLinkFile(t, "", true))
@@ -302,6 +307,22 @@ func TestDaemon_NothingGatedBeforeTheNextTry(t *testing.T) {
 			})
 		}
 	}
+	t.Run("lost before the first try", func(t *testing.T) {
+		for name, check := range checks {
+			t.Run(name, func(t *testing.T) {
+				r := newFreshRig(t, db.OpenTestDB(t), writeLinkFile(t, "", true))
+				lease := &blinkLease{within: "leaseHeldStep"}
+				r.d.SetWriterLease(lease)
+				allowed := check(r.d)
+				assert.False(t, allowed(), "the old Inbox is still there")
+				require.True(t, lease.blinked)
+				require.Equal(t, 1, r.items())
+				assert.Zero(t, r.rematches)
+				assert.True(t, allowed())
+				assert.Zero(t, r.items())
+			})
+		}
+	})
 	t.Run("the match of the rules fails too", func(t *testing.T) {
 		r := newFreshRig(t, db.OpenTestDB(t), writeLinkFile(t, "", true))
 		r.d.SetWriterLease(&blinkLease{})

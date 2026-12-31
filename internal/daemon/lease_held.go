@@ -147,9 +147,9 @@ func (d *Daemon) holdNow() (gated bool, epoch uint64, held bool) {
 // caller's answer may be old: the step or a re-match was started, which may
 // have taken a while, the call waited for the step of another goroutine, or
 // the lease was found lost. The caller then asks the
-// lease again. owed says that the clearing of the Inbox lost the lease and
-// was not tried since: the caller answers "not held", whatever the lease says
-// now, and the next check tries again.
+// lease again. owed says that the step is still to run, because the lease was
+// found lost before it or inside the clearing of the Inbox: the caller
+// answers "not held", whatever the lease says now, and the next check runs it.
 func (d *Daemon) leaseHeldStep() (ran, owed bool) {
 	if !d.held.armed.Load() {
 		return false, false
@@ -163,7 +163,7 @@ func (d *Daemon) leaseHeldStep() (ran, owed bool) {
 	if !held {
 		// Lost since the caller asked: it asks again and skips its work.
 		d.held.done = false
-		return true, d.held.freshLost
+		return true, true
 	}
 	ctx := context.Background()
 	if d.held.runCtx != nil {
