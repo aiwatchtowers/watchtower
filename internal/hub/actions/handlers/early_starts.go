@@ -28,6 +28,8 @@ type earlyHub struct {
 	// ctx ends when the hub is detached: nothing is written through it then.
 	ctx    context.Context
 	cancel context.CancelFunc
+	// forgetting (tests) runs in forget right before its transaction.
+	forgetting func(ctx context.Context)
 }
 
 // earlyForward is a session to bring forward once its launch is confirmed.
@@ -64,8 +66,10 @@ func (s *Running) detachEarlyLocked() {
 	}
 }
 
-// earlyStarted keeps the marker of r's new session and leaves its id in r's
-// begun ledger record, both or neither. The port answers r once this returned
+// earlyStarted keeps the marker of r's new session and leaves its id where a
+// restart answers r from, all or nothing: r's begun ledger record, and its
+// running_actions row when the deadline already passed (one stored later takes
+// the id itself, withLateSession). The port answers r once this returned
 // nil, so nothing here may fail after the commit; an error makes the port
 // finish the start before it answers, and Finished is not called then.
 func (h *Handlers) earlyStarted(r actions.Request, sessionID int64) error {
@@ -87,7 +91,7 @@ func (h *Handlers) earlyStarted(r actions.Request, sessionID int64) error {
 			sessionID, h.d.Clock().UnixMilli()); err != nil {
 			return err
 		}
-		return keepInterruptedSession(tx, r, sessionID)
+		return keepSessionID(tx, r, sessionID)
 	})
 	if err != nil {
 		return fmt.Errorf("keeping an early start: %w", err)
@@ -112,44 +116,62 @@ func (s *Running) earlyFinished(sessionID int64, forward *earlyForward, err erro
 
 // earlyEnded settles a start whose outcome is known. With no hub attached it is
 // owed, in memory, to the next one: only the process's end drops it, and leaves
-// the marker. A marker that could not be deleted is owed too, so that no pass
-// takes the start for an interrupted one. The hooks run without the lock, so a
-// hub detached meanwhile may still hear them: both only signal and are safe on
-// a stopping hub.
+// the marker.
 func (s *Running) earlyEnded(sessionID int64, forward *earlyForward) {
 	for {
 		s.mu.Lock()
 		hub := s.early
 		if hub == nil {
-			s.owed[sessionID] = forward
+			s.oweLocked(sessionID, forward)
 			s.mu.Unlock()
 			return
 		}
 		s.mu.Unlock()
-
 		ctx, cancel := context.WithTimeout(hub.ctx, actions.LateEchoWriteTimeout)
-		_, err := hub.forget(ctx, sessionID)
+		ended := s.endThrough(ctx, hub, sessionID, forward)
 		cancel()
+		if ended {
+			return
+		}
+	}
+}
 
-		s.mu.Lock()
-		if err != nil && s.early != hub {
-			s.mu.Unlock()
-			continue // detached meanwhile: through the next one
-		}
-		if err != nil {
-			s.owed[sessionID] = nil
-		} else {
-			delete(s.owed, sessionID)
-		}
+// endThrough settles an ended start through hub; false = hub was detached
+// before the marker was deleted, and nothing was told: through the next one. A
+// marker that could not be deleted is owed, so that no pass takes the start for
+// an interrupted one. The hooks run without the lock, so a hub detached
+// meanwhile may still hear them: both only signal and are safe on a stopping
+// hub.
+func (s *Running) endThrough(ctx context.Context, hub *earlyHub, sessionID int64, forward *earlyForward) bool {
+	_, err := hub.forget(ctx, sessionID)
+	s.mu.Lock()
+	switch {
+	case err != nil && s.early != hub:
 		s.mu.Unlock()
-		if err != nil {
-			log.Printf("hub handlers: the marker of session %d's ended start was not deleted (%s)", sessionID, errClass(err))
-		}
-		hub.nudge()
-		if forward != nil && hub.bringForward != nil {
-			hub.bringForward(forward.workbench, sessionID)
-		}
-		return
+		return false
+	case err != nil:
+		s.oweLocked(sessionID, nil)
+	case s.owed[sessionID] == nil:
+		// One that holds a forward was put back by a goroutine that took it
+		// before this one: the next hub's to bring forward.
+		delete(s.owed, sessionID)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		log.Printf("hub handlers: the marker of session %d's ended start was not deleted (%s)", sessionID, errClass(err))
+	}
+	hub.nudge()
+	if forward != nil && hub.bringForward != nil {
+		hub.bringForward(forward.workbench, sessionID)
+	}
+	return true
+}
+
+// oweLocked owes an ended start to the next hub (s.mu held). A forward already
+// owed stays: no other goroutine holds it.
+func (s *Running) oweLocked(sessionID int64, forward *earlyForward) {
+	if s.owed[sessionID] == nil {
+		s.owed[sessionID] = forward
 	}
 }
 
@@ -166,8 +188,12 @@ func (s *Running) earlyUnsettled(sessionID int64) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(hub.ctx, actions.LateEchoWriteTimeout)
-		_, err := s.settleMarker(ctx, hub, sessionID)
+		removed, err := s.settleMarker(ctx, hub, sessionID)
 		cancel()
+		if removed {
+			s.nudgeSettled(sessionID)
+			return
+		}
 		if hub.ctx.Err() != nil {
 			continue // detached meanwhile: through the next one
 		}
@@ -176,6 +202,20 @@ func (s *Running) earlyUnsettled(sessionID int64) {
 		}
 		hub.nudge()
 		return
+	}
+}
+
+// nudgeSettled publishes a session whose marker is gone, so no pass will: with
+// no hub attached any more, the next one is owed the nudge.
+func (s *Running) nudgeSettled(sessionID int64) {
+	s.mu.Lock()
+	hub := s.early
+	if hub == nil {
+		s.oweLocked(sessionID, nil)
+	}
+	s.mu.Unlock()
+	if hub != nil {
+		hub.nudge()
 	}
 }
 
@@ -235,7 +275,7 @@ func (s *Running) payOwed(ctx context.Context, hub *earlyHub) {
 			s.owed[id] = nil
 		}
 		s.mu.Unlock()
-		if ok {
+		if ok && !s.endThrough(ctx, hub, id, forward) {
 			s.earlyEnded(id, forward)
 		}
 	}
@@ -282,6 +322,9 @@ func (e *earlyHub) failStart(ctx context.Context, sessionID int64) (err error) {
 func (e *earlyHub) forget(ctx context.Context, sessionID int64) (removed bool, err error) {
 	if err := ctx.Err(); err != nil || e.st == nil {
 		return false, err
+	}
+	if e.forgetting != nil {
+		e.forgetting(ctx)
 	}
 	err = e.st.WithTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.Exec(`DELETE FROM early_starts WHERE session_id = ?`, sessionID)

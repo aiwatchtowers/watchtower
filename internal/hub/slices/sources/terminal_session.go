@@ -65,8 +65,8 @@ type TerminalSessionOptions struct {
 	ReportSummary func(workbenchID, sessionID int64) (ReportSummary, bool)
 	Now           func() time.Time
 	View          func() (hidden map[int64]bool, displayOver map[int64]ShownOver)
-	// Starting (nil = nothing is starting) reports whether this process
-	// still finishes a session's start answered at its row.
+	// Starting (nil = nothing is starting) reports whether a session
+	// is a new one this process is placing or launching.
 	Starting func(sessionID int64) bool
 }
 
@@ -186,8 +186,8 @@ type sessionPayload struct {
 	// sub-session; absent for a top-level one. The phone lists
 	// sub-sessions flat, as "from #<id>".
 	ParentSessionID *int64 `json:"parent_session_id,omitempty"`
-	// Starting is true while the tower still finishes the session's start,
-	// answered at its row (#4097); absent from a tower older than the key.
+	// Starting is true for any new session the tower's process is placing or
+	// launching, however its start is answered (#4097); absent from a tower older than the key.
 	Starting bool `json:"starting"`
 }
 

@@ -316,6 +316,60 @@ func TestALateStartKeepsItsMarkerUntilFinished(t *testing.T) {
 	}
 }
 
+// The process stops with the late answer still owed: whichever of the session
+// and the running row was stored first, the next one names the session.
+func TestARestartNamesTheSessionOfAHeldEarlyStart(t *testing.T) {
+	for name, rowFirst := range map[string]bool{"held before the session": true, "held after the session": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rw := newRelayWorld(t)
+				rw.h.d.Timeout = 50 * time.Millisecond
+				var started error
+				seq, _ := rw.earlyRelayStart(true, &started)
+				release, stored := make(chan struct{}), make(chan struct{})
+				if rowFirst {
+					rw.le.lp.startGate = release
+				} else {
+					store := rw.le.lp.duringStart
+					rw.le.lp.duringStart = func(r StartRequest) { store(r); close(stored); <-release }
+				}
+				rw.settle()
+				if e := rw.phone.Echoes[seq]; e.Status != wire.StatusHeld {
+					t.Fatalf("echo %+v, want held", e)
+				}
+				if rowFirst {
+					captureLog(t)
+					restore := rw.undecidable() // the late echo is not written
+					close(release)
+					rw.h.d.Running.Wait()
+					restore()
+				} else {
+					<-stored
+				}
+				rw.le.wantMarkers(42)
+				if n := rw.le.runningRows(); started != nil || n != 1 {
+					t.Fatalf("Started: %v, %d running rows before the restart", started, n)
+				}
+
+				rw.restarted()
+				rw.settle()
+
+				e := rw.phone.Echoes[seq]
+				if e.Status != wire.StatusFailed || e.Reason == nil || *e.Reason != reasonOutcomeUnknown || string(e.Result["session_id"]) != "42" {
+					t.Fatalf("echo %+v, want outcome_unknown with session 42", e)
+				}
+				if n, starts := rw.le.runningRows(), len(rw.le.lp.startCalls()); n != 0 || starts != 1 {
+					t.Fatalf("%d running rows, %d starts after the restart", n, starts)
+				}
+				if !rowFirst {
+					close(release)
+					rw.h.d.Running.Wait()
+				}
+			})
+		})
+	}
+}
+
 func TestFinishedAfterTheRecoveryIsNotAnError(t *testing.T) {
 	e := newEarlyHubEnv(t)
 	logged := captureLog(t)
@@ -393,6 +447,83 @@ func TestAFinishWhoseMarkerStaysIsPaidByTheNextHub(t *testing.T) {
 	e.wantFailed(port)
 	e.wantMarkers()
 	e.wantTold("third nudge terminal_session")
+}
+
+// attached is the hub the early starts end through now.
+func (e *earlyHubEnv) attached() *earlyHub {
+	e.t.Helper()
+	s := e.h.d.Running
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.early == nil {
+		e.t.Fatal("no hub is attached")
+	}
+	return s.early
+}
+
+// The hub stops while it deletes the marker: it is told nothing, and the next
+// one deletes the marker, publishes the session and brings it forward.
+func TestAFinishCaughtByAHubsStopEndsThroughTheNextHub(t *testing.T) {
+	e := newEarlyHubEnv(t)
+	got := e.startEarly(true, true)
+	e.attached().forgetting = func(context.Context) { e.h.StopRunning() }
+
+	got.Finished(42, nil)
+	e.wantTold()
+	e.wantMarkers(42)
+
+	port := &failerPort{linePort: e.lp}
+	e.hubWith("second", port, nil)
+	e.wantFailed(port)
+	e.wantMarkers()
+	e.wantTold("second nudge terminal_session", "second forward 0/42")
+}
+
+// A goroutine that took an entry without a forward, caught by a hub change,
+// ends after the one that put the forward back: the forward stays owed.
+func TestAnOwedForwardOutlivesALateEndWithoutOne(t *testing.T) {
+	for name, late := range map[string]func(s *Running, stopped *earlyHub){
+		"with no hub": func(s *Running, _ *earlyHub) { s.earlyEnded(42, nil) },
+		"its delete succeeded": func(s *Running, stopped *earlyHub) {
+			if !s.endThrough(context.Background(), stopped, 42, nil) {
+				panic("the delete failed")
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEarlyHubEnv(t)
+			got := e.startEarly(true, true)
+			stopped := e.attached()
+			e.h.StopRunning()
+			got.Finished(42, nil) // owes the forward
+			late(e.h.d.Running, stopped)
+			e.told = nil
+
+			e.hubWith("third", &failerPort{linePort: e.lp}, nil)
+			e.wantMarkers()
+			e.wantTold("third nudge terminal_session", "third forward 0/42")
+			e.hubWith("fourth", &failerPort{linePort: e.lp}, nil)
+			e.wantTold()
+		})
+	}
+}
+
+// The pass's one bound covers the owed ends too.
+func TestThePassPaysWhatIsOwedUnderItsOwnBound(t *testing.T) {
+	e := newEarlyHubEnv(t)
+	s, hub := e.h.d.Running, e.attached()
+	s.mu.Lock()
+	s.owed[42] = nil
+	s.mu.Unlock()
+	pass, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var ended error
+	hub.forgetting = func(ctx context.Context) { cancel(); ended = ctx.Err() }
+	captureLog(t)
+	s.payOwed(pass, hub)
+	if !errors.Is(ended, context.Canceled) {
+		t.Fatalf("the delete's context outlived the pass's: %v", ended)
+	}
 }
 
 func TestTheMarkerPassDoesNotHoldTheHubsStart(t *testing.T) {
@@ -521,6 +652,41 @@ func TestAnUnsettledFinishKeepsTheMarkerForTheRecovery(t *testing.T) {
 		e.wantFailed(next, 42)
 		e.wantMarkers()
 	})
+	// The hub is detached between the marker's delete and the nudge: no marker
+	// is left to make a pass publish the row, so the nudge itself goes on.
+	for name, nextAttached := range map[string]bool{"settled as the hub stops": false, "settled as the hubs change": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newEarlyHubEnv(t)
+			port := &failerPort{linePort: e.lp}
+			e.hubWith("first", port, nil)
+			s, hub := e.h.d.Running, e.attached()
+			defer hub.cancel()
+			gone, cancel := context.WithCancel(context.Background())
+			cancel()
+			port.fail = func(context.Context, int64) error {
+				// Only the delete's own context still lives.
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				hub.ctx, s.early = gone, nil
+				if nextAttached {
+					s.early = &earlyHub{ctx: context.Background(), cancel: func() {},
+						nudge: func() { e.told = append(e.told, "next nudge") }}
+				}
+				return nil
+			}
+			e.startEarly(true, true).Finished(42, unsettled)
+			e.wantMarkers()
+			if nextAttached {
+				e.wantTold("next nudge")
+				return
+			}
+			e.wantTold()
+			next := &failerPort{linePort: e.lp}
+			e.hubWith("second", next, nil)
+			e.wantFailed(next)
+			e.wantTold("second nudge terminal_session")
+		})
+	}
 	// A reopened session has no marker: its row's reason is not this start's.
 	t.Run("reopened", func(t *testing.T) {
 		e := newEarlyHubEnv(t)

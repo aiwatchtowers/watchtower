@@ -211,7 +211,7 @@ type Deps struct {
 	// then. A host without Desktop has no window and nobody hears it.
 	BringForward func(workbenchID, sessionID int64)
 	// Starting (sessionstart.Starting; nil = nothing is starting) reports
-	// whether this process still finishes the session's early start.
+	// whether the session is a new one this process is placing or launching.
 	Starting func(sessionID int64) bool
 	// Chat is the AI chat from the phone (iPhone chat §4.5); nil = this hub
 	// has no chat (the organization's workbench_only policy): every chat_*

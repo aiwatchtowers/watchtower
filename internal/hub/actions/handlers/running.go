@@ -9,6 +9,7 @@ import (
 	"log"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/hub/actions"
@@ -138,6 +139,14 @@ const stopRunningWait = 2 * time.Second
 // outcome_unknown with msg as withTimeout does.
 func (h *Handlers) withLateOutcome(ctx context.Context, r actions.Request, name, msg string,
 	work func(context.Context) actions.Outcome) actions.Outcome {
+	return h.withLateSession(ctx, r, name, msg, new(atomic.Int64), work)
+}
+
+// withLateSession is withLateOutcome for work that may store its new session's
+// id in the row before it ends (earlyStarted). It sets session before that
+// transaction, so a row stored after it carries the id too.
+func (h *Handlers) withLateSession(ctx context.Context, r actions.Request, name, msg string, session *atomic.Int64,
+	work func(context.Context) actions.Outcome) actions.Outcome {
 	s := h.d.Running
 	s.wg.Add(1) // before the work starts, so Wait never misses it
 	o, later := h.await(ctx, name, work)
@@ -149,7 +158,7 @@ func (h *Handlers) withLateOutcome(ctx context.Context, r actions.Request, name,
 		s.wg.Done()
 		return failed(reasonOutcomeUnknown, msg)
 	}
-	if err := h.saveRunning(r); err != nil {
+	if err := h.saveRunningSession(r, session.Load); err != nil {
 		s.wg.Done()
 		log.Printf("hub handlers: a %s past its deadline was not kept: %v", name, err)
 		return failed(reasonOutcomeUnknown, msg)
@@ -285,7 +294,7 @@ func (h *Handlers) keepRunning(r actions.Request, sessionID int64) error {
 	s.mu.Lock()
 	s.live[k] = true
 	s.mu.Unlock()
-	err := h.saveRunningSession(r, sessionID)
+	err := h.saveRunningSession(r, func() int64 { return sessionID })
 	if err != nil {
 		s.mu.Lock()
 		delete(s.live, k)
@@ -304,14 +313,18 @@ func (h *Handlers) runningSession(r actions.Request, sessionID int64) error {
 	if st == nil {
 		st = h.d.Store
 	}
-	return st.WithTx(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE running_actions SET session_id = ? WHERE record_name = ? AND linked_at = ?`,
-			sessionID, r.RecordName, r.LinkedAt.UnixMilli())
-		if err != nil {
-			return err
-		}
-		return keepInterruptedSession(tx, r, sessionID)
-	})
+	return st.WithTx(context.Background(), func(tx *sql.Tx) error { return keepSessionID(tx, r, sessionID) })
+}
+
+// keepSessionID leaves the session's id in both places a restart answers r
+// from: its running_actions row (no row: nothing) and its begun ledger record.
+func keepSessionID(tx *sql.Tx, r actions.Request, sessionID int64) error {
+	_, err := tx.Exec(`UPDATE running_actions SET session_id = ? WHERE record_name = ? AND linked_at = ?`,
+		sessionID, r.RecordName, r.LinkedAt.UnixMilli())
+	if err != nil {
+		return err
+	}
+	return keepInterruptedSession(tx, r, sessionID)
 }
 
 // lateEcho writes a running action's late outcome through the attached hub
@@ -490,11 +503,14 @@ func (h *Handlers) StopRunning() {
 }
 
 // saveRunning keeps r as running past its deadline: its identity only.
-func (h *Handlers) saveRunning(r actions.Request) error { return h.saveRunningSession(r, 0) }
+func (h *Handlers) saveRunning(r actions.Request) error {
+	return h.saveRunningSession(r, func() int64 { return 0 })
+}
 
 // saveRunningSession is saveRunning with the id of the session r started
-// (0: none known).
-func (h *Handlers) saveRunningSession(r actions.Request, sessionID int64) error {
+// (0: none known). session is asked under the write lock: an id stored by a
+// transaction before this one is seen, a later one finds the row.
+func (h *Handlers) saveRunningSession(r actions.Request, session func() int64) error {
 	if h.d.Store == nil {
 		return errors.New("no sidecar")
 	}
@@ -508,6 +524,7 @@ func (h *Handlers) saveRunningSession(r actions.Request, sessionID int64) error 
 	}
 	created := float64(a.CreatedAt.UnixMilli()) / 1000
 	return h.d.Store.WithTx(context.Background(), func(tx *sql.Tx) error {
+		sessionID := session()
 		_, err := tx.Exec(`INSERT INTO running_actions
 			(record_name, linked_at, device_id, action_id, kind, entity_id, action_seq, created_at, session_id)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0))`,

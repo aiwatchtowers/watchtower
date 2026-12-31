@@ -86,15 +86,16 @@ var startStopKinds = []string{"session_start", "session_stop"}
 // session_interrupt), is a host Stop request on a live board session; see
 // stopSession (#2577).
 func (h *Handlers) sessionStartStop(ctx context.Context, r actions.Request) actions.Outcome {
-	return h.withLateOutcome(ctx, r, "session_start_stop", startTimeoutMessage, func(ctx context.Context) actions.Outcome {
+	var started atomic.Int64 // an early start's new session
+	return h.withLateSession(ctx, r, "session_start_stop", startTimeoutMessage, &started, func(ctx context.Context) actions.Outcome {
 		if r.Action.Kind == "session_stop" {
 			return h.stopSession(ctx, r)
 		}
-		return h.startSession(ctx, r)
+		return h.startSession(ctx, r, &started)
 	})
 }
 
-func (h *Handlers) startSession(ctx context.Context, r actions.Request) actions.Outcome {
+func (h *Handlers) startSession(ctx context.Context, r actions.Request, started *atomic.Int64) actions.Outcome {
 	workbenchID, okWB := intParam(r, "workbench_id")
 	mode, okMode := stringParam(r, "mode")
 	planFirst, okPlan := boolParam(r, "plan_first")
@@ -109,7 +110,14 @@ func (h *Handlers) startSession(ctx context.Context, r actions.Request) actions.
 		if bringForward {
 			forward = &earlyForward{workbench: workbenchID}
 		}
-		early = h.earlyStart(func(id int64) error { return h.earlyStarted(r, id) }, forward, &ahead)
+		early = h.earlyStart(func(id int64) error {
+			started.Store(id) // before the transaction (withLateSession)
+			err := h.earlyStarted(r, id)
+			if err != nil {
+				started.Store(0)
+			}
+			return err
+		}, forward, &ahead)
 	}
 	out := h.startOne(ctx, r, workbenchID, mode, planFirst, early)
 	if bringForward && !ahead.Load() && h.d.BringForward != nil && out.Status == wire.StatusApplied {
