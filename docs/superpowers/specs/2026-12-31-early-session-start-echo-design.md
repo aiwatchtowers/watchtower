@@ -243,8 +243,8 @@ a layout the card already has.
 
 **The sheet after a failed launch.** The target's start caption and the reopened sheet show the record's
 `agentError` (from the `ended` stage above) with today's "Start a new one". The sheet shows that line together with
-"The session ended" (two lines). "Open session" or "Done" clears the start, and the reason is then only on the
-session. A refusal from before the row is
+"The session ended" (two lines). "Dismiss" forgets the start and the sheet goes back to its form. Pressing "Open
+session" or "Done" before the failure arrives clears the start, and the reason is then only on the session. A refusal from before the row is
 unchanged: the `failed` row, its message, "Try again".
 
 **New texts, all of them.** "Starting", "Your tower is setting the session up." and "Your tower has not confirmed

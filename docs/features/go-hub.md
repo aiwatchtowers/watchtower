@@ -102,8 +102,8 @@ place on the row (`terminal_sessions.start_notice`, migration 00184), fails a ro
 with `Could not move the session into its worktree: …` instead of deleting it, and watches the launch 3 s for an
 exit 127 (`<agent> was not found`). The Desktop's reasons are pinned by `internal/sessionstart/testdata/desktop_contract.json`.
 The finish's budget is `sessionstart.FinishBudget` (3 min), shared with the phone's early start
-([Early session start](#early-session-start-4097)), which reports a missing binary the same way: refused before the row,
-while an exit 127 after the answer is only on the row.
+([Early session start](#early-session-start-4097)), which reports a missing binary the same way: refused before the row
+when `launch-args` detects it, while an exit 127 after the answer is only on the row.
 **Migration numbers (merges of main, 2026-11-09 and 2026-11-10).** The branch's `start_notice` and `upload_id`
 migrations were first numbered 00169/00170, then 00179/00180; main took both pairs (`llm_call_attempts`/
 `daily_digest_attempt`, then `review_overview_parts`/`review_reviewer_threads`), so they are now 00184/00185. A dev
@@ -1644,11 +1644,14 @@ before, and the CLI's `Begin`/`Finish` are unchanged.
 - **Reopen (`open_existing`).** Answered once the session host holds the launch; only the launch watch (about 3 s)
   runs behind the answer. No marker. A session that already runs is answered at once.
 - **What `applied` means.** The session exists and its launch is under way, not that the agent runs. A refusal before
-  the row (validation, a start in flight, a missing agent binary) is still a failed echo with no row. A failure after
+  the row (validation, a start in flight, a missing agent binary that `launch-args` can detect: the agents with
+  `harness.Caps.LaunchViaCLI`, which are Codex, Copilot, Antigravity and OpenCode; a missing Claude shows as exit 127
+  after the answer) is still a failed echo with no row. A failure after
   the answer is written on the row: the agent's "was not found" line (exit 127), "Watchtower could not record the
   session's launch" (a run never marked), "another start of this workbench is still placing" (the placement lock; not
   written when the wait was cancelled), a placement's own reason, else, for a finish that ended with an error without
-  having launched, "The start did not finish — start it again" (only while the row has no `agent_state`).
+  having launched (not when another client had already launched the row), "The start did not finish — start it again"
+  (only while the row has no `agent_state`).
 - **`starting` on `terminal_session`.** True while this hub process holds the start in flight
   (`sessionstart.Starting`): every new session it creates, early or synchronous, from the row's insert until the finish
   ends. False for a reopen and for a row another process started.
@@ -1660,12 +1663,14 @@ before, and the CLI's `Begin`/`Finish` are unchanged.
   run in the host the row gets "The tower restarted before this session started". With an exited run it gets the
   run-never-marked line, else the "was not found" line (exit 127), else "The start did not finish — start it again".
   The write only lands on a row with no `agent_state`. An unreadable host or a failed write keeps the marker.
-- **Hub restart before the echo.** The action answers `outcome_unknown` with the session id.
+- **Hub restart before the echo.** Once `Started` has saved the session id, the action answers `outcome_unknown` with it.
 - **Close.** `Port.Close` cancels the background finishes and waits at most 2 s; a finish outliving that records its
   reason without the host.
 - **v1 limits.**
   - A `session_stop` while the session is still being placed is not handled.
   - A reopen has no marker: a hub stopping during its watch settles nothing.
+  - A hub dying between the row's write and `Started` leaves a plain `outcome_unknown` with no id and no marker, and
+    the row stays without a reason.
 
 ## Automation start form (2026-12, #2683)
 
