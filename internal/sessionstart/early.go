@@ -186,7 +186,7 @@ func (p *Port) startEarly(ctx context.Context, d Deps, r handlers.StartRequest) 
 		}) != nil {
 			d.unsettled()
 		}
-		done()
+		done() // before finished: the slice its nudge publishes must read Starting false
 		finished(st.id, err)
 	})
 	return handlers.StartResult{SessionID: st.id, State: StateStarting}, nil

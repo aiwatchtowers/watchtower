@@ -1052,14 +1052,14 @@ func checkParent(ctx context.Context, q db.Querier, parent, wb int64) error {
 func (s *newStart) finish(ctx context.Context) error {
 	c, done, err := s.d.lease(ctx)
 	if err != nil {
-		s.markFailed(ctx, hostDownReason(err))
+		s.markFailedUncut(ctx, hostDownReason(err))
 		return err
 	}
 	var hostErr error
 	defer func() { done(hostErr) }()
 	list, err := c.List(ctx)
 	if err != nil {
-		s.markFailed(ctx, "the session host could not be read")
+		s.markFailedUncut(ctx, "the session host could not be read")
 		return fmt.Errorf("listing the session host: %w", err)
 	}
 	if info, ok := findRun(list, s.d.scope(), s.id); ok && !info.Exited {
@@ -1072,9 +1072,7 @@ func (s *newStart) finish(ctx context.Context) error {
 	// is in the host: another process's start then sees this one's run.
 	unlock, err := s.lockPlacement(ctx)
 	if err != nil {
-		if !s.early || ctx.Err() == nil { // a cancelled wait is no other start's fault
-			s.markFailed(ctx, LockTimeoutReason)
-		}
+		s.markFailedUncut(ctx, LockTimeoutReason)
 		return fmt.Errorf("session %d: %w", s.id, err)
 	}
 	locked := true
@@ -1589,6 +1587,15 @@ func hostDownReason(err error) string {
 
 func (s *newStart) markFailed(ctx context.Context, reason string) {
 	_ = s.d.DB.SetTerminalSessionLaunchError(context.WithoutCancel(ctx), s.id, reason, s.d.now())
+}
+
+// markFailedUncut is markFailed, but not of an early start its own context cut
+// (the port's close, the finish's budget): then neither the host nor another
+// start is at fault, and recordUnfinished writes StartNotFinishedReason.
+func (s *newStart) markFailedUncut(ctx context.Context, reason string) {
+	if !s.early || ctx.Err() == nil {
+		s.markFailed(ctx, reason)
+	}
 }
 
 // launch builds the argv (Launch) and hands it to session-host. A refused

@@ -534,6 +534,33 @@ func TestCloseWaitsForAnEarlyFinish(t *testing.T) {
 		assert.Equal(t, StartNotFinishedReason, w.row(res.SessionID).agentError)
 		assert.False(t, Starting(res.SessionID))
 	})
+	// The host is not at fault when the port's close cut the call to it.
+	for name, answer := range map[string]func(ctx context.Context, socket string) (*sessionhost.Client, error){
+		"reaching the host": func(ctx context.Context, _ string) (*sessionhost.Client, error) { return nil, ctx.Err() },
+		"reading the host": func(ctx context.Context, socket string) (*sessionhost.Client, error) {
+			return sessionhost.Dial(context.WithoutCancel(ctx), socket) // its List then ends with ctx
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			p := w.earlyPort(w.deps())
+			waiting := make(chan struct{})
+			p.control.dial = func(ctx context.Context) (*sessionhost.Client, error) {
+				close(waiting)
+				<-ctx.Done()
+				return answer(ctx, w.socket)
+			}
+			calls := newEarlyCalls()
+			res, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, Brief: "go", Early: calls.hooks()})
+			require.NoError(t, err)
+			<-waiting
+			require.NoError(t, p.Close())
+			f := <-calls.finished
+			require.ErrorIs(t, f.err, context.Canceled)
+			assert.NotErrorIs(t, f.err, handlers.ErrStartNotSettled, "its reason is on the row")
+			assert.Equal(t, StartNotFinishedReason, w.row(res.SessionID).agentError)
+		})
+	}
 	t.Run("past the bound", func(t *testing.T) {
 		w := newWorld(t)
 		launching := newGate(t)
