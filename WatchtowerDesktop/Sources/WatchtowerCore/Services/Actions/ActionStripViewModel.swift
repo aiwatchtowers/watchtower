@@ -50,6 +50,10 @@ package final class ActionStripViewModel {
     package var showsStopped = false {
         didSet { rebuildSections() }
     }
+    /// The open legacy list's Older fold is open; leaving the list closes it.
+    package var showsOlder = false {
+        didSet { if showsOlder != oldValue { rebuildSections() } }
+    }
     /// Days a route opened that the feed does not list (a day read
     /// already): their records are read too, so the pane can show them.
     /// The Morning brief day a route opened that the feed did not list (an
@@ -110,7 +114,7 @@ package final class ActionStripViewModel {
     /// Needs approval's feature (`approval-cards`).
     package static let approvalsFeatureID = "approval-cards"
 
-    private let dbPool: DatabasePool
+    let dbPool: DatabasePool
     /// nil = the installed CLI, found at press time.
     private let cliRunner: CLIRunnerProtocol?
     private let defaults: UserDefaults
@@ -543,7 +547,11 @@ package final class ActionStripViewModel {
     /// The legacy list opened from the root (Track my threads, Idea finder,
     /// Messages): today's list for it, with its own reading pane.
     package internal(set) var legacyList: InboxLegacyList? {
-        didSet { if legacyList != oldValue { rebuildSections() } }
+        didSet {
+            guard legacyList != oldValue else { return }
+            showsOlder = false
+            rebuildSections()
+        }
     }
 
     package var selectedEntry: InboxFolderEntry? {
@@ -1215,8 +1223,8 @@ package final class ActionStripViewModel {
     }
 
     /// The open legacy list as the feed lists it (`InboxTowerEntries.sections`); empty while
-    /// none is open. Rebuilt on each read and when the list or its Stopped
-    /// fold changes.
+    /// none is open. Rebuilt on each read and when the list or one of its
+    /// folds changes.
     package private(set) var sections: [InboxSection] = []
 
     private func rebuildSections() {
@@ -1226,7 +1234,8 @@ package final class ActionStripViewModel {
         }
         sections = towerFeed.map {
             InboxTowerEntries.sections(
-                legacyList, feed: $0, records: feed, now: clock(), calendar: .current, showsStopped: showsStopped)
+                legacyList, feed: $0, records: feed, now: clock(), calendar: .current,
+                showsStopped: showsStopped, showsOlder: showsOlder)
         } ?? []
     }
 
@@ -1256,8 +1265,8 @@ package final class ActionStripViewModel {
     /// folder that no longer exists opens the root) and `entry` in it.
     /// - A track, an idea or a message opens its legacy list (Track my
     ///   threads, Idea finder, Messages) over the root with its card
-    ///   selected when listed: a stopped track opens the Stopped fold, a
-    ///   merged idea the idea it was merged into.
+    ///   selected when listed: a stopped track opens the Stopped fold, an
+    ///   old track or idea the Older one, a merged idea the idea it was merged into.
     /// - A day opens its Morning brief entry in the root; a day the feed
     ///   does not list is asked for (`openDay`), and Go lists it only while
     ///   it has a briefing or a plan: otherwise nothing is selected.
@@ -1316,9 +1325,11 @@ package final class ActionStripViewModel {
             if !isListed(item), feed.stoppedTracks.contains(where: { $0.track.id == id }) {
                 showsStopped = true
             }
+            openOlder(for: item)
             await select(isListed(item) ? item : nil)
         case .idea(let id):
             showLegacy(.ideas)
+            openOlder(for: item)
             let listed = isListed(item) ? id : await mergeTarget(of: id)
             await select(listed.map(InboxSelection.idea))
         case .message:
@@ -1365,27 +1376,6 @@ package final class ActionStripViewModel {
         if entrySelection != nil { selection = .proposal(id) }
     }
 
-    /// The listed idea a merged one ended up in (merges can chain), or nil.
-    private func mergeTarget(of id: Int) async -> Int? {
-        do {
-            let ids = try await dbPool.read { db -> [Int] in
-                var chain: [Int] = []
-                var next = try IdeaQueries.fetchOne(db, id: id)?.mergedIntoID
-                while let current = next, chain.count < Self.mergeHops, !chain.contains(current) {
-                    chain.append(current)
-                    next = try IdeaQueries.fetchOne(db, id: current)?.mergedIntoID
-                }
-                return chain
-            }
-            return ids.first { isListed(.idea($0)) }
-        } catch {
-            lastError = error.localizedDescription
-            return nil
-        }
-    }
-
-    private static let mergeHops = 8
-
     /// The last read still holds `item` as an open card (today's day is
     /// always held: its placeholder stands in for it).
     private func feedHolds(_ item: InboxSelection) -> Bool {
@@ -1402,7 +1392,7 @@ package final class ActionStripViewModel {
         }
     }
 
-    private func isListed(_ item: InboxSelection) -> Bool {
+    func isListed(_ item: InboxSelection) -> Bool {
         sections.contains { $0.items.contains { $0.id == item } }
     }
 

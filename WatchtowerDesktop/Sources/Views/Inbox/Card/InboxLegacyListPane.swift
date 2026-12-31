@@ -133,7 +133,7 @@ struct InboxLegacyListPane<EmptyList: View>: View {
                         .selectionDisabled()
                         .listRowSeparator(.hidden)
                     ForEach(section.items) { item in
-                        InboxListRow(item: item, now: now)
+                        InboxListRow(item: item, now: now, isOld: section.fold == .older)
                             .tag(item.id)
                             .listRowSeparator(.hidden)
                     }
@@ -143,21 +143,34 @@ struct InboxLegacyListPane<EmptyList: View>: View {
         }
     }
 
-    /// A section's title; Track my threads' Stopped fold opens and closes here.
+    /// A section's title; the Stopped and Older folds open and close here.
     @ViewBuilder
     private func sectionTitle(_ section: InboxSection) -> some View {
-        if section.foldable {
-            HStack(spacing: Spacing.regular) {
-                SectionHeader(title: section.title, systemImage: "pause.circle")
-                Spacer()
-                Button(vm.showsStopped ? "Hide" : "Show") { vm.showsStopped.toggle() }
-                    .buttonStyle(.kitQuiet)
-                    .controlSize(.small)
-                    .help(vm.showsStopped ? "Hide the tracks you stopped watching"
-                                          : "Show the tracks you stopped watching")
+        switch section.fold {
+        case .stopped:
+            foldTitle(section, icon: "pause.circle", what: "the tracks you stopped watching", isOpen: vm.showsStopped) {
+                vm.showsStopped.toggle()
             }
-        } else {
+        case .older:
+            foldTitle(section, icon: "clock.arrow.circlepath", what: "what has nothing new since the Inbox was cleared",
+                      isOpen: vm.showsOlder) {
+                vm.showsOlder.toggle()
+            }
+        case nil:
             SectionHeader(title: section.title, systemImage: Self.icon(section.title), count: section.items.count)
+        }
+    }
+
+    private func foldTitle(
+        _ section: InboxSection, icon: String, what: String, isOpen: Bool, onToggle: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: Spacing.regular) {
+            SectionHeader(title: section.title, systemImage: icon)
+            Spacer()
+            Button(isOpen ? "Hide" : "Show", action: onToggle)
+                .buttonStyle(.kitQuiet)
+                .controlSize(.small)
+                .help("\(isOpen ? "Hide" : "Show") \(what)")
         }
     }
 

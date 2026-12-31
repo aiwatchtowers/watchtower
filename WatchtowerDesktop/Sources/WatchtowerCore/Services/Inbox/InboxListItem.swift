@@ -30,18 +30,33 @@ package enum InboxListItem: Identifiable, Equatable, Sendable {
 package struct InboxSection: Equatable, Sendable {
     package let title: String
     package let items: [InboxListItem]
-    /// A fold the owner opens on demand (Track my threads' Stopped): its
-    /// title shows even while `items` is empty (folded).
-    package let foldable: Bool
+    /// The fold this block is, opened by the owner on demand: its title
+    /// shows even while `items` is empty (folded). Nil for a plain block.
+    package let fold: Fold?
 
-    package init(title: String, items: [InboxListItem], foldable: Bool = false) {
-        self.title = title
-        self.items = items
-        self.foldable = foldable
+    /// The blocks closed at first, last in their list, in this order.
+    package enum Fold: Equatable, Sendable {
+        /// Track my threads' stopped (dismissed) tracks.
+        case stopped
+        /// Tracks and ideas with nothing new since the Inbox was cleared
+        /// (`LegacyItem.older`); their rows carry no unread mark.
+        case older
     }
 
-    /// Track my threads' fold of stopped (dismissed) tracks.
-    package static func stoppedTitle(_ count: Int) -> String { TowerText.stopped(count) }
+    package init(title: String, items: [InboxListItem], fold: Fold? = nil) {
+        self.title = title
+        self.items = items
+        self.fold = fold
+    }
+
+    /// A fold's block: its title counts `items`, which it lists while open.
+    package init(_ fold: Fold, of items: [InboxListItem], isOpen: Bool) {
+        let title = switch fold {
+        case .stopped: TowerText.stopped(items.count)
+        case .older: TowerText.older(items.count)
+        }
+        self.init(title: title, items: isOpen ? items : [], fold: fold)
+    }
 }
 
 package extension InboxSection {

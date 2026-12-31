@@ -58,14 +58,17 @@ package enum InboxTowerEntries {
     /// items in the feed's order, grouped as the Mac groups them — ideas
     /// awaiting a verdict under Waiting for you (the list's own word for
     /// what waits on the owner), the rest under Today and Earlier by the
-    /// client's day, and the Stopped fold of stopped tracks.
+    /// client's day, then the Stopped fold of stopped tracks and the Older
+    /// fold of what has nothing new since the Inbox was cleared (Go's
+    /// `older`; a stopped track stays under Stopped).
     package static func sections(
         _ list: InboxLegacyList,
         feed: Feed,
         records: InboxFeedSnapshot,
         now: Date,
         calendar: Calendar,
-        showsStopped: Bool
+        showsStopped: Bool,
+        showsOlder: Bool
     ) -> [InboxSection] {
         let cardID = switch list {
         case .tracks: "tracks"
@@ -78,10 +81,13 @@ package enum InboxTowerEntries {
         var today: [InboxListItem] = []
         var earlier: [InboxListItem] = []
         var stopped: [InboxListItem] = []
+        var older: [InboxListItem] = []
         for item in items {
             guard let listItem = record(item, list: list, records: records) else { continue }
             if item.stopped {
                 stopped.append(listItem)
+            } else if item.older {
+                older.append(listItem)
             } else if list == .ideas, item.unread {
                 decisions.append(listItem)
             } else if (parse(item.stamp) ?? .distantPast) >= startOfToday {
@@ -96,8 +102,10 @@ package enum InboxTowerEntries {
             InboxSection(title: TowerText.earlier, items: earlier)
         ].filter { !$0.items.isEmpty }
         if list == .tracks, !stopped.isEmpty {
-            sections.append(InboxSection(
-                title: InboxSection.stoppedTitle(stopped.count), items: showsStopped ? stopped : [], foldable: true))
+            sections.append(InboxSection(.stopped, of: stopped, isOpen: showsStopped))
+        }
+        if !older.isEmpty {
+            sections.append(InboxSection(.older, of: older, isOpen: showsOlder))
         }
         return sections
     }

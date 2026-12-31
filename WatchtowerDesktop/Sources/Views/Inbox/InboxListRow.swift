@@ -10,9 +10,12 @@ struct InboxListRow: View {
     /// A proposal's "⚙ <automation> · run #<n>" when an automation run made it.
     var proposalLabel: String?
     let now: Date
+    /// A row of the Older fold: no unread dot and no "N new", whatever its
+    /// record says.
+    var isOld = false
 
     var body: some View {
-        let content = Self.content(item, proposalLabel: proposalLabel, now: now)
+        let content = Self.content(item, proposalLabel: proposalLabel, now: now, isOld: isOld)
         HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
             Circle()
                 .fill(content.unread ? Color.accentColor : .clear)
@@ -53,17 +56,26 @@ struct InboxListRow: View {
     private static let dotSize: CGFloat = 7
 
     struct Content: Equatable {
-        let unread: Bool
+        var unread: Bool
         let title: String
         let high: Bool
         let source: String
-        let preview: String
+        var preview: String
         /// A day card whose plan has conflicts (`day_plans.has_conflicts`).
         var conflicts = false
     }
 
     /// The row's words. A proposal is "unread" while it waits on the owner.
-    static func content(_ item: InboxListItem, proposalLabel: String?, now: Date) -> Content {
+    static func content(_ item: InboxListItem, proposalLabel: String?, now: Date, isOld: Bool = false) -> Content {
+        var content = Self.content(of: item, proposalLabel: proposalLabel, now: now)
+        guard isOld else { return content }
+        content.unread = false
+        // A track's preview is only its "N new"; an idea's is its essence.
+        if case .track = item { content.preview = "" }
+        return content
+    }
+
+    private static func content(of item: InboxListItem, proposalLabel: String?, now: Date) -> Content {
         switch item {
         case .output(let card):
             return Content(unread: card.isUnread, title: card.title.isEmpty ? "Automation output" : card.title,
