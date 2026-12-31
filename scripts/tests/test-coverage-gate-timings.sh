@@ -230,7 +230,7 @@ no_report() {
 }
 # A malformed SHARD is no shard: it must not remove shard 1's good report.
 echo good > "$TMP/out/shard.1of3.txt"
-for bad in 1//3 1/3/3; do
+for bad in 1//3 1/3/3 9223372036854775808/1; do
     if COVER_REPORT=1 COVER_OUT="$TMP/out" SHARD=$bad bash "$GATE" "$TMP/thresholds" > /dev/null 2>&1; then note_fail "SHARD=$bad must fail"; fi
     [[ "$(cat "$TMP/out/shard.1of3.txt" 2> /dev/null)" == good ]] || note_fail "SHARD=$bad must leave shard 1/3's report alone"
 done

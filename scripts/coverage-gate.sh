@@ -83,7 +83,7 @@ TEST_STATUS=0
 cd "$ROOT"
 
 if [[ -n "$SHARD" && -z "$MERGE_DIR$SHARDS_DIR" ]]; then
-    if ! [[ "$SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
+    if ! [[ "$SHARD" =~ ^([1-9][0-9]{0,2})/([1-9][0-9]{0,2})$ ]] || ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
         echo "coverage-gate: SHARD must be K/N with 1 <= K <= N, got $SHARD" >&2
         exit 1
     fi
