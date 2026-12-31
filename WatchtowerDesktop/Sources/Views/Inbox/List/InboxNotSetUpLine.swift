@@ -8,7 +8,7 @@ import WatchtowerInterface
 /// place. Drawn by the Mac, not a part of the feed.
 struct InboxNotSetUpLine: View {
     static let moduleIDs: Set<ModuleID> = [.morningBrief, .ideaFinder, .trackMyThreads]
-    /// Narrower, Try and Remove would cut the sentence beside them.
+    /// Narrower, the sentence beside Try and Remove would be a thin column.
     private static let compactRowWidth: CGFloat = 340
 
     let store: ModuleStateStore
@@ -50,7 +50,7 @@ struct InboxNotSetUpLine: View {
                 header(modules)
                 if isUnfolded {
                     ForEach(modules) { row in
-                        ModuleNotSetUpView(row: row, store: store, size: Self.rowSize(panelWidth: panelWidth))
+                        ModuleNotSetUpView(row: row, store: store, size: Self.rowSize(panelWidth: panelWidth), sentenceLines: nil)
                             .accessibilityElement(children: .contain)
                             .accessibilityLabel(row.name)
                     }

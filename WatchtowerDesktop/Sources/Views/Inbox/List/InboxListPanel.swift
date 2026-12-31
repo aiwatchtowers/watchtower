@@ -27,7 +27,9 @@ struct InboxListPanel: View {
     /// Needs approval's ⋯ (Edit the Look…, Turn Off/On, Run History); nil
     /// (tests, shots) draws none.
     var artifactMenu: InboxArtifactMenuModel?
-    /// Its modules, for the last line; without it (tests, shots) there is no line.
+    /// "Not set up" is open from the start (design shots).
+    var showsNotSetUp = false
+    /// Its modules, for the "Not set up" line; nil (tests) draws none.
     @Environment(AppState.self) private var appState: AppState?
 
     var body: some View {
@@ -42,22 +44,22 @@ struct InboxListPanel: View {
                     ScrollView {
                         rows(proxy, viewport: viewport.size)
                     }
-                }
-                // A route's row (Earlier unfolded for it) comes into view,
-                // and the selected row when the list appears.
-                .onChange(of: vm.selectedEntryID) { _, id in
-                    guard let id else { return }
-                    withAnimation(Motion.panel) { proxy.scrollTo(id) }
-                }
-                // The Older fold opened for the selected row (a read aged it
-                // past 7 days): the row comes into view. The owner's own open
-                // of the fold leaves the list where it is.
-                .onChange(of: vm.olderScrollRequests) { _, _ in
-                    guard let id = vm.selectedEntryID else { return }
-                    withAnimation(Motion.panel) { proxy.scrollTo(id) }
-                }
-                .onAppear {
-                    if let id = vm.selectedEntryID { proxy.scrollTo(id) }
+                    // A route's row (Earlier unfolded for it) comes into view,
+                    // and the selected row when the list appears.
+                    .onChange(of: vm.selectedEntryID) { _, id in
+                        guard let id else { return }
+                        withAnimation(Motion.panel) { proxy.scrollTo(id) }
+                    }
+                    // The Older fold opened for the selected row (a read aged it
+                    // past 7 days): the row comes into view. The owner's own open
+                    // of the fold leaves the list where it is.
+                    .onChange(of: vm.olderScrollRequests) { _, _ in
+                        guard let id = vm.selectedEntryID else { return }
+                        withAnimation(Motion.panel) { proxy.scrollTo(id) }
+                    }
+                    .onAppear {
+                        if let id = vm.selectedEntryID { proxy.scrollTo(id) }
+                    }
                 }
             }
         }
@@ -92,7 +94,9 @@ struct InboxListPanel: View {
             }
             if vm.listFilter == .all, let store = appState?.modules {
                 Spacer(minLength: 0)
-                InboxNotSetUpLine(store: store, setupState: vm.towerFeed?.setup, panelWidth: viewport.width) {
+                InboxNotSetUpLine(
+                    store: store, setupState: vm.towerFeed?.setup, panelWidth: viewport.width, isUnfolded: showsNotSetUp
+                ) {
                     withAnimation(Motion.panel) { proxy.scrollTo(Self.notSetUpID, anchor: .bottom) }
                 }
                 .id(Self.notSetUpID)

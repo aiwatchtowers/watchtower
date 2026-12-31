@@ -123,14 +123,14 @@ final class InboxNotSetUpLineTests: XCTestCase {
 
     func testShowUnfoldsCompactRows() async throws {
         let install = try await ready()
-        let folded = line(install)
-        XCTAssertNoThrow(try folded.inspect().find(button: "Show").tap())
-        XCTAssertEqual(try folded.inspect().findAll(ModuleNotSetUpView.self).count, 0)
+        XCTAssertEqual(try line(install).inspect().findAll(ModuleNotSetUpView.self).count, 0)
 
         let open = line(install, isUnfolded: true)
         XCTAssertNoThrow(try open.inspect().find(button: "Show less"))
         XCTAssertFalse(try texts(open).contains(Self.all))
-        let rows = try open.inspect().findAll(ModuleNotSetUpView.self).map { try $0.actualView() }
+        let rows = try open.inspect()
+            .findAll(ModuleNotSetUpView.self)
+            .map { try $0.actualView() }
         XCTAssertEqual(rows.map(\.row.id), [.morningBrief, .ideaFinder, .trackMyThreads])
         XCTAssertEqual(rows.map(\.size), [.compact, .compact, .compact])
         for title in ["Try", "Remove"] {
@@ -143,7 +143,8 @@ final class InboxNotSetUpLineTests: XCTestCase {
     func testRemoveInTheLineRemovesItOnHomeToo() async throws {
         let install = try await ready()
         let modules = install.app.modules
-        let row = try line(install, isUnfolded: true).inspect().findAll(ModuleNotSetUpView.self)
+        let row = try line(install, isUnfolded: true).inspect()
+            .findAll(ModuleNotSetUpView.self)
             .first { try $0.actualView().row.id == .ideaFinder }
         try XCTUnwrap(row).find(button: "Remove").tap()
         await untilObserved { modules.isRemoved(.ideaFinder) }
@@ -177,32 +178,32 @@ final class InboxNotSetUpLineTests: XCTestCase {
         }
     }
 
-    /// C164: the same row without a line limit is not taller.
+    /// C164: the names take a second line where one is too short for them.
+    func testTheNamesWrap() async throws {
+        let install = try await ready()
+        XCTAssertGreaterThan(height(line(install), width: 280), height(line(install), width: 700) + 8)
+    }
+
+    /// C164: a sentence takes the lines it needs; Try and Remove go under it
+    /// in a narrow panel.
     func testNoSentenceIsCutAtAnyPanelWidth() async throws {
         let install = try await ready()
-        let store = install.app.modules
-        for width in stride(from: CGFloat(280), through: 480, by: 10) {
-            let size = InboxNotSetUpLine.rowSize(panelWidth: width)
-            XCTAssertEqual(size, width < 340 ? .stacked : .compact, "\(width)")
-            guard size == .compact else { continue }
-            for id in InboxNotSetUpLine.moduleIDs {
-                let row = ModuleTable.row(id)
-                let buttons = HStack(spacing: Spacing.regular) {
-                    Button("Try") {}.buttonStyle(.kitSecondary)
-                    Button("Remove") {}.buttonStyle(.kitQuiet)
-                }.controlSize(.small)
-                let taken = NSHostingView(rootView: buttons).fittingSize.width + 2 * Spacing.regular + 2 * Spacing.medium
-                let sentence = Text(row.sentence).font(.caption)
-                XCTAssertLessThanOrEqual(
-                    height(sentence.fixedSize(horizontal: false, vertical: true), width: width - taken),
-                    height(Text("a\nb").font(.caption), width: width) + 1, "\(row.name) at \(width)")
-            }
+        for (width, size) in [(280, .stacked), (339, .stacked), (340, .compact), (480, .compact)]
+            as [(CGFloat, ModuleNotSetUpView.Size)] {
+            let rows = try line(install, isUnfolded: true, panelWidth: width).inspect()
+                .findAll(ModuleNotSetUpView.self)
+                .map { try $0.actualView() }
+            XCTAssertEqual(rows.map(\.size), [size, size, size], "\(width)")
+            XCTAssertTrue(rows.allSatisfy { $0.sentenceLines == nil }, "\(width)")
         }
-        // Stacked, a sentence has no limit and the buttons stand under it.
+
         let row = ModuleTable.row(.trackMyThreads)
-        XCTAssertGreaterThan(
-            height(ModuleNotSetUpView(row: row, store: store, size: .stacked), width: 256),
-            height(ModuleNotSetUpView(row: row, store: store, size: .compact), width: 256))
+        func height(_ size: ModuleNotSetUpView.Size, lines: Int?, width: CGFloat) -> CGFloat {
+            self.height(ModuleNotSetUpView(row: row, store: install.app.modules, size: size, sentenceLines: lines), width: width)
+        }
+        XCTAssertGreaterThan(height(.compact, lines: nil, width: 220), height(.compact, lines: 2, width: 220))
+        // Four lines or more at 100 pt, against one.
+        XCTAssertGreaterThan(height(.stacked, lines: nil, width: 100), height(.stacked, lines: nil, width: 480) + 30)
     }
 
     // MARK: - In the list panel
@@ -241,9 +242,10 @@ final class InboxNotSetUpLineTests: XCTestCase {
         elements(view).first { words($0).contains(text) }
     }
 
-    /// From the panel's bottom edge to the element's.
+    /// From the panel's bottom edge to that of the first element whose words
+    /// hold `text`; a button's mark ("▸") may be one of its words.
     private func bottom(_ text: String, in view: NSView) throws -> CGFloat {
-        let element = try XCTUnwrap(first(text, in: view), text)
+        let element = try XCTUnwrap(elements(view).first { words($0).contains { $0.contains(text) } }, text)
         let frame: NSRect = try XCTUnwrap(element.accessibilityFrame?())
         let panel = try XCTUnwrap(view.window).convertToScreen(view.convert(view.bounds, to: nil))
         return frame.minY - panel.minY
@@ -292,7 +294,26 @@ final class InboxNotSetUpLineTests: XCTestCase {
         _ = try XCTUnwrap(first("Show", in: view)).accessibilityPerformPress?()
         try await until("the last row is in view", in: view) {
             guard first("Track my threads", in: view) != nil else { return false }
-            return try bottom("Track my threads", in: view) >= 0
+            return try bottom("keeps a track of each", in: view) >= 0
+        }
+
+        _ = try XCTUnwrap(first("Show less", in: view)).accessibilityPerformPress?()
+        await until("the rows are folded", in: view) { first(Self.all, in: view) != nil }
+        XCTAssertNil(first("Try", in: view))
+    }
+
+    /// The list is laid out in the panel's own height; it still opens on the
+    /// selected row.
+    func testALongListOpensOnItsSelectedRow() async throws {
+        let install = try await ready()
+        let vm = try await viewModel(InboxListFeeds.feed(cards: try (1...30).map {
+            try InboxListFeeds.approval("a\($0)", title: "Create target “Task \($0)”")
+        }))
+        await vm.selectListEntry("a30", byOwner: false)
+        let view = host(vm, install, height: 300)
+        try await until("the selected row is in view", in: view) {
+            guard elements(view).contains(where: { words($0).contains { $0.contains("Task 30") } }) else { return false }
+            return try (0...300).contains(bottom("Task 30", in: view))
         }
     }
 }

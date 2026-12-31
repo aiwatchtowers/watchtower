@@ -17,6 +17,8 @@ struct ModuleNotSetUpView: View {
     /// The reason of a failed press takes the note's place, so the row grows
     /// by one line at most (Home's folded card).
     var hasRoomForOneNote = false
+    /// How many lines the sentence of a compact row may take; nil: all it needs.
+    var sentenceLines: Int? = 2
 
     static let closedLine = SidebarHiddenReason.policy.text
 
@@ -34,7 +36,7 @@ struct ModuleNotSetUpView: View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 Text(row.name).font(.callout.weight(.medium))
-                Text(row.sentence).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(row.sentence).font(.caption).foregroundStyle(.secondary).lineLimit(sentenceLines)
                 notes
             }
             Spacer(minLength: Spacing.regular)
