@@ -109,6 +109,9 @@ type Item struct {
 	// retried, its stuck_since runs, a key rotation waits for it) until the
 	// record is rebuilt or gone. Payload is unused.
 	Keep bool
+	// ReadAt: when the read behind Payload began; zero = read in this Items
+	// call. Not part of the payload or its hash.
+	ReadAt time.Time
 }
 
 // Source computes one kind's whole current slice: a record missing from what
