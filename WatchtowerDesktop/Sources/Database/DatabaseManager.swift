@@ -6,10 +6,13 @@ import WatchtowerCore
 
 final class DatabaseManager: Sendable {
     let dbPool: DatabasePool
+    /// The scope of what `UserDefaults` remembers about this database's rows; nil: nothing.
+    let savedStateScope: String?
 
     /// Internal init for testing — accepts a pre-configured pool, skips validation.
     init(pool: DatabasePool) {
         self.dbPool = pool
+        savedStateScope = SavedStateScope.read(pool, path: pool.path)
     }
 
     /// Opens the database at `path`. An encrypted file is keyed through
@@ -43,6 +46,7 @@ final class DatabaseManager: Sendable {
             throw Self.keyDoesNotOpen(path: path, key: key ?? Data())
                 .duringEncryption(swapped: DatabaseKeyStore.encryptionSwapped(besideDatabaseAt: path))
         }
+        savedStateScope = SavedStateScope.read(dbPool, path: path)
     }
 
     /// Refuses a missing or empty database beside a plaintext

@@ -142,7 +142,7 @@ final class ChatPlaceBench {
     }
 
     func writtenKeys() throws -> [String] {
-        let key = ChatReadingPlaceStore.defaultsKey(scope: try XCTUnwrap(appState.databaseManager).dbPool.path)
+        let key = ChatReadingPlaceStore.defaultsKey(scope: try XCTUnwrap(appState.databaseManager?.savedStateScope))
         guard let data = AppState.isolatedDefaults.data(forKey: key) else { return [] }
         return try JSONDecoder().decode([String: ChatReadingPlaceRecord].self, from: data).keys.sorted()
     }
