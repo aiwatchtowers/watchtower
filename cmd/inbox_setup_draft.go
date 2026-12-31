@@ -21,8 +21,10 @@ import (
 // the app saves with inbox.setup.save after Looks Right.
 
 // errInboxSetupDraftTimeout is what screen 9 shows after
-// inboxSetupDraftTimeout, which bounds the whole command. A variable for the
-// timeout test only.
+// inboxSetupDraftTimeout. A local model's call is not bound by it: it drops the
+// caller's deadline and has its own limits (internal/localonly), so in a
+// terminal it may take minutes; in the app the 100 s watchdog ends it with the
+// same line. A variable for the timeout test only.
 var (
 	errInboxSetupDraftTimeout = errors.New("No answer from the AI in 90 seconds") //nolint:staticcheck // the line the screen shows
 	inboxSetupDraftTimeout    = 90 * time.Second
@@ -59,7 +61,7 @@ func runInboxSetupDraft(cmd *cobra.Command, _ []string) error {
 	}
 	var in inboxsetup.DraftInput
 	if err := json.NewDecoder(cmd.InOrStdin()).Decode(&in); err != nil {
-		return fmt.Errorf("reading the words from standard input: %w", err)
+		return inboxsetup.Reason(inboxsetup.ReasonWords, err)
 	}
 	cfg, err := workspaceConfigFromFlags()
 	if err != nil {
@@ -68,10 +70,12 @@ func runInboxSetupDraft(cmd *cobra.Command, _ []string) error {
 	// It only reads: it never creates or migrates the database.
 	database, err := db.OpenExisting(cfg.DBPath(), watchmanCheckBusy)
 	if err != nil {
-		return fmt.Errorf("opening database: %w", err)
+		return inboxsetup.Reason(inboxsetup.ReasonData, err)
 	}
 	defer database.Close()
-	ctx, cancel := context.WithTimeout(cmd.Context(), inboxSetupDraftTimeout)
+	stopped, stop := notifyShutdownContext(cmd.Context(), silentShutdownLogf)
+	defer stop()
+	ctx, cancel := context.WithTimeout(stopped, inboxSetupDraftTimeout)
 	defer cancel()
 	draft, err := inboxsetup.MakeDraft(ctx, database, inboxSetupGeneratorFactory(cfg), prompts.New(database, nil), in, time.Now())
 	if err != nil {

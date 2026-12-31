@@ -590,67 +590,11 @@ The group is last, closed by default, titled "Folded by your rules · N". Opened
 
 **Depends on:** T4, T5, T6. **Weight:** hard. **Covers:** §1.5 screens 1, 2, 9, 10, 11, 13, P6 (view model), P30 (screen).
 
-**Files:**
-- Create: `WatchtowerDesktop/Sources/ViewModels/InboxSetupViewModel.swift`, `WatchtowerDesktop/Sources/Views/Inbox/Setup/{InboxSetupView,InboxSetupCheckView,InboxGuessRow}.swift`, `WatchtowerDesktop/Tests/InboxSetupViewModelTests.swift`
-- Modify: `Views/Inbox/ActionStripView.swift` (the Inbox root: it holds the list and the reading pane), `Views/Inbox/Tune/InboxTuningPanel.swift`, `Views/Inbox/InboxLearnedRulesView.swift`, `ViewModels/InboxLearnedRulesViewModel.swift`, `AppState+Tower.swift`
+Its own spec and plan, which replace what stood here: [the spec](../specs/2026-12-30-inbox-setup-mac-design.md) (approved, ask #1714) and [the plan](2026-12-30-inbox-setup-mac.md).
 
-**Interfaces — Produces:**
+**Files outside `Views/Inbox` and the setup's own** (agreed with the coordinator): `AppState.swift` (at most 2,100 lines), `AppState+Tower.swift`, `Navigation.swift` (the menu's binding), `TrayAppDelegate.swift` (the words are written at quit, bounded), `TowerClient.swift` (`readAsideResult`; `readAside` behaves as before), `cmd/inbox_setup_draft.go` (SIGTERM cancels the model call), and one line of `openNavLink` in `AppState+HelpChat.swift`, last, after #1478.
 
-```swift
-@MainActor @Observable final class InboxSetupViewModel {
-    enum Screen: Equatable { case words, drafting, check, failed(String) }
-    enum Mode { case firstSetup, edit }              // edit = Tune
-    private(set) var screen: Screen
-    var words: String                                // kept as a draft in UserDefaults
-    var guessAnswers: [InboxGuess.ID: Bool]          // true = Important
-    private(set) var rules: [InboxRule]
-    private(set) var wishes: [String]
-    private(set) var saveError: String?
-    var canSetUp: Bool { get }                       // words or an Important guess
-    var tooManyLine: String? { get }                 // non-nil disables Looks Right
-    init(mode: Mode, tower: InboxSetupTower, draft: InboxSetupDrafting, defaults: UserDefaults)
-    func load() async
-    func setUp() async
-    func saveGuesses()                               // to the check screen, without AI
-    func remove(rule: InboxRule)
-    func looksRight() async
-    func skip() async                                // Just show what waits for me
-    func receive(words: String)                      // T8
-}
-```
-
-`InboxSetupTower` and `InboxSetupDrafting` are the two protocols the tests fake. The drafting process is a child of the app, ended with its process group on quit, on closing the pane and after 90 seconds. "Not really" and Important are kept with the words draft. The kept draft is removed after a successful save. "Save My Guesses" opens the check screen: nothing is saved before Looks Right (§1.5). The skip button carries the number: "Just show what waits for me · N", without it at 0. A trash press in Learned Rules saves the list without that rule and the revision shown.
-
-- [ ] **Step 1: Write the failing tests**
-
-```swift
-func testNothingIsSavedBeforeLooksRight() async   // load, setUp, remove: 0 save calls
-func testSetUpNeedsWordsOrAGuess()
-func testWordsTooLong()                           // 4,001 characters: disabled, with the line; 4,000: enabled
-func testDraftFailureKeepsWordsAndOffersGuesses() async // each of: no provider, network, the provider's limit, timeout, unreadable
-func testSaveMyGuessesOnlyWithAnImportantOne()
-func testLeavingThePaneEndsTheCall() async        // the process is ended; back again: screen .words, same words and marks, 0 saves
-func testQuitDuringTheCallKeepsTheWords() async   // a new view model on the same defaults: screen .words, same words and marks, 0 saves
-func testStaleSaveReloadsAndKeepsWords() async
-func testSaveFailureStaysOnTheCheckScreen() async
-func testTwentyTwoRules()                         // "Up to 20 rules. Remove 2 to go on"; after two removals nil
-func testNoRulesLeftStillSaves() async
-func testSkipSavesSkippedAndNoRules() async
-func testNoDataShowsOnlyTheField() async
-func testNewDraftInTuneReplacesTheShownListOnly() async
-func testLearnedRulesRemoveSavesTheRest() async
-func testSetUpWhilePendingThenCleared() async     // rules saved while pending; done arrives: the line shows, the rules are still there
-func testApprovalsAreAboveTheSetup()              // the setup view's model lists the feed's approvals first
-```
-
-- [ ] **Step 2:** Run `make test-swift FILTER=InboxSetupViewModelTests`. Expected: FAIL.
-- [ ] **Step 3:** Implement from the design kit; read `docs/design/desktop-style-guide.md` first. The line about the clearing is `InboxFreshStartNotice` from Task 6, drawn as on screen 13.
-
-It is drawn above the field while the state is `new` and at the top of the list otherwise. Looks Right and Skip, pressed while it says `done`, close it; in the list it has a close button. `closedAt` is the `fresh_start_at` it was closed for, in UserDefaults. A `pending` line cannot be closed.
-- [ ] **Step 4:** Run `make test-swift FILTER='InboxSetupViewModelTests|InboxLearnedRules|InboxTuningPanel|InboxReadingPane|ComposedTextRedrawTests'` and `make lint-swift`. Expected: PASS.
-- [ ] **Step 5:** Compare shots with screens 1, 2, 9, 10, 11 in light and dark. Commit `feat(inbox): set up from the owner's words`.
-
-**Race:** two windows, or the app and Tune: the revision decides, the second reloads with its words kept. **Tower unreachable:** the present Inbox error is shown, never the setup screen, since the state is not known.
+**For other tasks:** T8 calls `AppState.receiveInboxSetup(words:)`; in `openNavLink` a bare link to the Inbox goes through `openInboxByItself()`, and T8 keeps that. T10 must keep the row `inbox_setup.draft` of `chat_queued_drafts`. T19's line is drawn only when the setup's state is not `new`.
 
 ---
 

@@ -347,8 +347,9 @@ extension AppState {
         if let route = InboxRoute.fromNavHost(raw, today: Self.inboxToday()) {
             openInbox(route)
         } else if let destination = SidebarDestination(rawValue: raw) {
-            // Connections opens on its overview, like a sidebar click.
-            if destination == .connections { openConnections() } else { selectedDestination = destination }
+            // As a sidebar click: Connections opens on its overview, the Inbox
+            // by itself (its setup while there is none yet).
+            if destination == .connections { openConnections() } else { pickedDestination = destination }
         } else {
             return
         }

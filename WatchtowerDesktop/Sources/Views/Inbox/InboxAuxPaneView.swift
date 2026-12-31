@@ -8,6 +8,9 @@ struct InboxAuxPaneView: View {
     let pane: InboxAuxPane
     let cheatSheet: ReactionCheatSheetView?
     let learnedRulesDB: DatabasePool?
+    /// The Inbox rules' tower, and the setup that is read again after a removal.
+    var inboxRulesTower: (any InboxSetupTower)?
+    var setup: InboxSetupViewModel?
     let profile: SecretaryProfileViewModel?
     let onClose: () -> Void
 
@@ -40,7 +43,7 @@ struct InboxAuxPaneView: View {
             }
         case .learnedRules:
             if let learnedRulesDB {
-                InboxLearnedRulesView(db: learnedRulesDB)
+                InboxLearnedRulesView(db: learnedRulesDB, tower: inboxRulesTower) { [setup] in await setup?.load() }
             } else {
                 unavailable
             }

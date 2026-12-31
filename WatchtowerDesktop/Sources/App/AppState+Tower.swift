@@ -5,9 +5,9 @@ import UserNotifications
 import WatchtowerCore
 import WatchtowerInterface
 
-/// The Desktop's side of the tower (mobile Inbox spec §2.3, §3): the one
-/// `TowerClient`, its daemon hooks on the start queue, and the tray's
-/// Pause Sync / Resume Sync.
+/// The Desktop's side of the tower (mobile Inbox spec §2.3, §3): the shared
+/// `TowerClient` (the Inbox setup has its own), its daemon hooks on the start
+/// queue, and the tray's Pause Sync / Resume Sync.
 extension AppState {
     private static let towerLog = Logger(subsystem: "com.watchtower.desktop", category: "tower")
 
