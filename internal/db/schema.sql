@@ -667,7 +667,7 @@ CREATE TABLE IF NOT EXISTS inbox_setup (
 CREATE TABLE IF NOT EXISTS inbox_fresh_seen (
     source     TEXT NOT NULL,              -- the account's kind: google | imap | calendar | jira | linear
     account_id INTEGER NOT NULL,           -- the account of that kind (no foreign key: five account tables). An event of a CalDAV or ICS calendar (calendar_id "caldav:<id>", "ics:<id>") takes source 'calendar' and that id (calendar_accounts.id), never 0. An event of any other calendar takes source 'google' and its calendar's account, or 0 when the calendar names none: account 0 goes with 'google' only
-    kind       TEXT NOT NULL,              -- mail | event | issue | comment | brief (the brief of the day ref was made before the fresh start; always 'google', account 0)
+    kind       TEXT NOT NULL,              -- mail | event | issue | comment | brief (the brief of the day ref was made before the fresh start; always 'google', account 0) | cleared (the one row ('google', 0, 'cleared', 'inbox'): version is the moment of the fresh start, Unix seconds, for a host whose inbox_setup does not have it yet)
     ref        TEXT NOT NULL,              -- the record's own id or key; a CalDAV or ICS event id embeds the calendar account ("caldav:<id>:…", "ics:<id>:…")
     version    TEXT NOT NULL DEFAULT '',   -- '' for mail and comments (seen for good); an issue's updated_at; an event's start, end, status and whether the owner is invited
     PRIMARY KEY (source, account_id, kind, ref)

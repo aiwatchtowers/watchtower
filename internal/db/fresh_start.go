@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -45,6 +46,37 @@ func FreshStartPending(ctx context.Context, q interface {
 		return false, fmt.Errorf("reading the state of the fresh start: %w", err)
 	}
 	return state == "pending", nil
+}
+
+// The marker is the row of inbox_fresh_seen that says when the Inbox was
+// cleared: version is the moment in Unix seconds. It belongs to no account, so
+// no removal of one takes it. The setup row holds the same moment, but it
+// reaches the always-on host in the settings record, apart from the journal
+// that brings the deletions and what is remembered.
+const freshMarkerKey = `source = 'google' AND account_id = 0 AND kind = 'cleared' AND ref = 'inbox'`
+
+// MarkFreshStartTx writes the marker. It is the clearing's first row, and the
+// journal ships rows in the order they were written: a host that has any part
+// of the clearing knows the moment. The one exception is the deletion of a row
+// with an older change still to ship: it takes that change's place.
+func MarkFreshStartTx(ctx context.Context, tx *sql.Tx, at time.Time) error {
+	return freshExec(ctx, tx, "marker", insertFreshSeen+`VALUES ('google', 0, 'cleared', 'inbox', ?)`, strconv.FormatInt(at.Unix(), 10))
+}
+
+// FreshStartMoment is when the Inbox was cleared, in Unix seconds, 0 for
+// never: the setup row's moment, or the marker's while the setup row does not
+// know it. Whatever compares a time with the fresh start asks here
+// (freshstart.Load for the detectors).
+func FreshStartMoment(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}) (int64, error) {
+	var at int64
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(
+		(SELECT NULLIF(fresh_start_at, 0) FROM inbox_setup WHERE id = 1),
+		(SELECT CAST(version AS INTEGER) FROM inbox_fresh_seen WHERE `+freshMarkerKey+`), 0)`).Scan(&at); err != nil {
+		return 0, fmt.Errorf("reading the moment of the fresh start: %w", err)
+	}
+	return at, nil
 }
 
 // FreshSeenTable is a synced table whose rows are remembered by one INSERT …

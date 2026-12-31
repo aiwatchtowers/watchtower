@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -93,6 +94,7 @@ func TestFreshStart_Remembers(t *testing.T) {
 	assert.Equal(t, []string{
 		"calendar 4 event caldav:4:ev 1798797600|1798801200|confirmed|no",
 		"google 0 brief 2026-12-30 ", "google 0 brief 2026-12-31 ", "google 0 brief 2027-01-01 ",
+		fmt.Sprintf("google 0 cleared inbox %d", clearedAt.Unix()),
 		"google 1 event ev1 1798797600|1798801200|confirmed|yes",
 		"google 1 mail m1 ", "google 1 mail m2 ", "google 2 mail m3 ",
 		"imap 1 mail 7:INBOX:41 ", "imap 1 mail 7:INBOX:5 ",
@@ -517,6 +519,28 @@ func TestFreshStart_SeenBeforeDeletesInEveryBatch(t *testing.T) {
 	last := scanOne[int64](t, m.Store, `SELECT shipped_seq FROM handback_ship_state`)
 	require.Greater(t, last-before, int64(1), "the clearing takes more than one batch")
 
+	require.Zero(t, scanOne[int64](t, h.Store, `SELECT fresh_start_at FROM inbox_setup`), "the settings record is not here")
+	var old []Record // as the host names them
+	for _, k := range []struct {
+		source string
+		kind   Kind
+		query  string
+	}{
+		{SourceGoogle, KindMail, `SELECT account_id || ' ' || id FROM gmail_messages`},
+		{SourceImap, KindMail, `SELECT account_id || ' ' || uidvalidity || ':INBOX:' || uid FROM imap_messages`},
+		{SourceJira, KindComment, `SELECT account_id || ' ' || id FROM jira_comments`},
+		{SourceGoogle, KindBrief, `SELECT DISTINCT '0 ' || date FROM briefings`},
+	} {
+		refs := texts(t, h.Store, k.query)
+		require.NotEmpty(t, refs, k.query)
+		for _, r := range refs {
+			account, ref, _ := strings.Cut(r, " ")
+			id, err := strconv.ParseInt(account, 10, 64)
+			require.NoError(t, err)
+			old = append(old, Record{Source: k.source, AccountID: id, Kind: k.kind, Ref: ref})
+		}
+	}
+
 	partial := false
 	for seq := before + 1; seq <= last; seq++ {
 		h.View.SetHide(func(name string) bool {
@@ -529,11 +553,23 @@ func TestFreshStart_SeenBeforeDeletesInEveryBatch(t *testing.T) {
 		})
 		h.Tick()
 		require.Equal(t, seq, scanOne[int64](t, h.Store, `SELECT applied_seq FROM handback_applied WHERE writer_host = 'mac'`))
-		seen := scanOne[int](t, h.Store, `SELECT count(*) FROM inbox_fresh_seen`)
+		count := scanOne[int](t, h.Store, `SELECT count(*) FROM inbox_fresh_seen`)
+		require.Positivef(t, count, "batch %d is of the clearing", seq)
+		s, err := Load(t.Context(), h.Store)
+		require.NoError(t, err)
+		assert.Equalf(t, clearedAt.Unix(), s.T, "after batch %d the host knows when", seq)
+		unseen := 0
+		for _, r := range old {
+			if !seen(t, s, r) {
+				unseen++
+			}
+		}
 		if left := scanOne[string](t, h.Store, olds); left != "2/2/2" {
-			assert.Equalf(t, want, seen, "after batch %d the old Inbox is %s", seq, left)
+			assert.Equalf(t, want, count, "after batch %d the old Inbox is %s", seq, left)
+			assert.Zerof(t, unseen, "of %d old records are new after batch %d", len(old), seq)
 		} else {
-			partial = partial || seen > 0
+			partial = true
+			assert.Lessf(t, unseen, len(old), "after batch %d some are known", seq)
 		}
 	}
 	assert.True(t, partial, "a cut left what is remembered here and the deletions behind")
@@ -567,7 +603,9 @@ func TestFreshStart_SeenBeforeDeletes(t *testing.T) {
 	d := oldInbox(t)
 	journalled(t, d)
 	requireDone(t, d, at(clearedAt))
-	assert.Equal(t, 11, scanOne[int](t, d, `SELECT count(*) FROM handback_log WHERE tbl = 'inbox_fresh_seen'`))
+	assert.Equal(t, 12, scanOne[int](t, d, `SELECT count(*) FROM handback_log WHERE tbl = 'inbox_fresh_seen'`))
+	assert.Equal(t, `["google",0,"cleared","inbox"]`, scanOne[string](t, d, `SELECT nkey FROM handback_log ORDER BY rowid LIMIT 1`),
+		"the moment of the clearing is its first row")
 	assert.Equal(t, []string{"automation_outputs", "briefings", "inbox_items"},
 		texts(t, d, `SELECT DISTINCT tbl FROM handback_log WHERE op = 'delete' ORDER BY tbl`))
 	assert.Less(t, scanOne[int](t, d, `SELECT max(rowid) FROM handback_log WHERE tbl = 'inbox_fresh_seen'`),

@@ -169,6 +169,9 @@ func clearInbox(ctx context.Context, tx *sql.Tx, t time.Time, ownerEmail string)
 		name string
 		do   func() error
 	}{
+		// First: the always-on host gets the rows in this order, and none of
+		// the others tells it anything without the moment.
+		{"remembering the moment", func() error { return db.MarkFreshStartTx(ctx, tx, t) }},
 		{"remembering the latest briefs", func() error {
 			y, m, day := t.Date()
 			date := func(day int) string { return time.Date(y, m, day, 0, 0, 0, 0, time.UTC).Format(time.DateOnly) }

@@ -2915,7 +2915,7 @@ func (d *Daemon) shouldRunBriefingAt(now time.Time) bool {
 
 // briefingFresh reports a fresh install: no briefing ever generated, neither
 // a last_briefing.txt stamp nor a briefings row, and the Inbox, with its
-// briefs, was never cleared (inbox_setup.fresh_start_at). A nil DB or a DB
+// briefs, was never cleared (db.FreshStartMoment). A nil DB or a DB
 // error reads as not fresh, so the hour gate keeps applying.
 //
 // Dual path: the Desktop's readiness model mirrors this rule in
