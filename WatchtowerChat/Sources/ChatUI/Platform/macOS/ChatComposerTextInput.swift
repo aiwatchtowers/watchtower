@@ -399,6 +399,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
             textView.setSelectedRange(NSRange(location: edit.cursor, length: 0))
             parent.text = edit.text
             recalculateHeight(textView)
+            showCaret(textView)
             parent.onCursorChange?(edit.text, edit.cursor)
         }
 

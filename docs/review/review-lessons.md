@@ -4117,3 +4117,14 @@ Entry format:
 - weak-dimension: 7. The dark wake, the state the audio gate exists for, was only simulated through its bits.
 - rule-gap (candidate, dim 7): *an environment skip reads the state from the system before the test starts, never from the failure, is a pure function with a test for each answer, runs the test on an unknown state, and never applies in CI.*
 - outcome: TBD
+
+## 2026-12-31 — wt/session-5-8 (#1508: the session composer on the iPhone and the Mac keeps the caret line in view past its height limit; the Mac Workchat field grows to 40 % of the pane; panel: prosecutor (6) + codex (0, two rounds) + pr-test-analyzer + code-reviewer (2, silent-failure lens folded in); judged after the fix rounds, by reading, no runs) — verdict: approve (three minors left)
+
+- contested: "Modifying state during view update" logged by the new tests. Not put on the diff: main already writes the height synchronously from `updateNSView` through `applyOutside` → `textDidChange`, and every height call the diff adds is deferred. Read, not reproduced on main. [8]
+- false-positive: a width-only narrowing said to lose the caret; its test passed without a fix and was kept. [6]
+- miss: no lane listed every writer of the Mac text view. The picker's accept sets `string` directly, posts no change and skips the new caret scroll; raised by the judge. [6]
+- miss: the guide gave one height limit for "every chat" while the help and embedded chats have their own. [6]
+- weak-dimension: 6. The first fix covered typing only; storage edits (list items, paste tokens, outside tails) came out one path at a time over the rounds.
+- rule-gap (candidate, dim 6): *a fix that hangs on a text view's change notification lists every writer of its text (typing, storage edit, `string =`, undo, picker accept, outside write) and says for each whether the notification fires.*
+- rule-gap (candidate, dim 7): *a test's doc comment names only the cases the test asserts.*
+- outcome: TBD

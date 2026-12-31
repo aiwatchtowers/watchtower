@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import SwiftUI
+import WatchtowerChatText
 import XCTest
 @testable import ChatUI
 
@@ -13,6 +14,8 @@ final class ComposerCaretInViewTests: XCTestCase {
         @Published var placeholder = "Message"
         @Published var focus: UUID?
         @Published var width: CGFloat = 500
+        /// What the picker puts in on Tab; nil: it is closed.
+        var pick: String?
     }
 
     private struct Host: View {
@@ -24,7 +27,13 @@ final class ComposerCaretInViewTests: XCTestCase {
                 ChatComposerField(text: $draft.text, isStreaming: false,
                                   config: ChatComposerFieldConfig(placeholder: draft.placeholder, maxHeight: draft.maxHeight,
                                                                   focusRequest: draft.focus, inlinePastes: true),
-                                  onSend: {}, onInlinePaste: { _ in "[Image #1]" })
+                                  onSend: {},
+                                  onPickerKey: { key, _, _ in
+                                      guard key == .accept, let pick = draft.pick else { return ComposerKeyResult(consumed: false, edit: nil) }
+                                      return ComposerKeyResult(consumed: true,
+                                                               edit: ComposerEdit(text: pick, cursor: pick.utf16.count))
+                                  },
+                                  onInlinePaste: { _ in "[Image #1]" })
             }
             .frame(width: draft.width, height: 500)
         }
@@ -143,6 +152,30 @@ final class ComposerCaretInViewTests: XCTestCase {
         settle(content)
         XCTAssertTrue(view.string.hasSuffix("[Image #1]"), view.string)
         XCTAssertTrue(try endIsVisible(view), "a paste's token")
+
+        view.undoManager?.undo()
+        view.scrollToBeginningOfDocument(nil)
+        XCTAssertFalse(try endIsVisible(view))
+        view.undoManager?.redo()
+        settle(content)
+        XCTAssertTrue(try endIsVisible(view), "a redone edit at the end")
+    }
+
+    /// A name picked from the `@` list by key sets the whole text at once.
+    func testAPickedNameShowsTheCaret() throws {
+        let draft = Draft()
+        draft.pick = Self.long + "\n" + Self.long + "\n@Colleague A "
+        let (window, view) = try host(draft)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        draft.text = Self.long + "\n" + Self.long
+        settle(content)
+        view.scrollToBeginningOfDocument(nil)
+        let coordinator = try XCTUnwrap(view.delegate as? ExpandingTextInput.Coordinator)
+        XCTAssertTrue(coordinator.textView(view, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        settle(content)
+        XCTAssertTrue(view.string.hasSuffix("@Colleague A "), view.string)
+        XCTAssertTrue(try endIsVisible(view))
     }
 
     /// A narrower pane wraps the text into more lines under the same limit.
