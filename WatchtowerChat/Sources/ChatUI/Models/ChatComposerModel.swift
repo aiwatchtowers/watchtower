@@ -444,6 +444,7 @@ public final class ChatComposerModel {
     /// send is on its way, the feed does not show the turn just started, or it is not read yet. One that does not go
     /// (the chat out of reach, refused) joins the field, after the text there, and is never sent later by itself.
     /// `clientKey` names it for `onTurnStarted`. Whether the engine applied it now.
+    /// For the Mac's chats only: it knows neither a host that takes messages while a turn runs nor `hidesSentDraft`.
     @discardableResult
     public func ask(_ text: String, screenContext: String? = nil, clientKey: String = UUID().uuidString) async -> Bool {
         // Sent from the field as it is, it keeps its key: the same question, and never a second turn of one the engine
