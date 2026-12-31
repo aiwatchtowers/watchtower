@@ -87,4 +87,4 @@ The notes of the version that ships the quiet start begin with these lines (plan
 > - There is no undo. Messages you had not answered are not listed again: look through Slack, your mail and your tracker once.
 > - Briefs go too. If today's was already made, the next one comes tomorrow; **Make today's brief** on the Morning brief card makes one now.
 > - Tracks and ideas stay. Those with nothing new wait under **Older · N**.
-> - With an always-on host, leave the Mac open and online for the first few minutes after the update.
+> - Update the always-on host first, then the Mac. Leave the Mac open and online for the first few minutes after the update.

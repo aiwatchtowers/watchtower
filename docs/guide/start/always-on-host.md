@@ -80,7 +80,9 @@ Watchtower on the Pi does not update itself.
 
 ### The update that clears the Inbox
 
-One update [clears the old Inbox once](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once). Only the Mac does it, while it holds the work, and then tells the Pi. **Leave the Mac open and online for the first few minutes after you update it.**
+One update [clears the old Inbox once](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once). Only the Mac does it, while it holds the work, and then tells the Pi. **[Update the Pi](#update-it) first, to the version your Mac is about to get, then the Mac. Leave the Mac open and online for the first few minutes after you update it.**
+
+If the Pi still runs the older version and takes over the work, a second brief for the day and old invites can come back. Nothing is lost.
 
 If the Mac sleeps before the Pi knows, the Pi goes on with the old Inbox, and a few old cards can come back later. They are ordinary cards: **Done**, or **Dismiss** (**Hide** on a message), closes them for good.
 
