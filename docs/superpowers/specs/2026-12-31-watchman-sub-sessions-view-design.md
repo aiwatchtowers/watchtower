@@ -29,9 +29,9 @@ The owner hands one session to Watchman. Its sub-sessions are covered with it (`
 | D3 | The Mac and the iPhone follow one rule | conversation (same) |
 | D4 | The owner's line goes straight to the agent; Watchman keeps the session and puts that line above its own judgement | conversation (same) |
 | D5 | One goal, one Watchman view. The rule covers sub-sessions, sessions Watchman started for tasks of the goal, and sub-sessions whose parent is gone | the review ask of this spec (round 1 proposed sub-sessions only). If refused: only sub-sessions with a live parent change |
-| D6 | When Watchman cannot read the owner's lines, it retries, then leaves the question to the owner. At night such a question waits until morning. A command the agent wants to run is refused instead, as after any failed check today | the review ask of this spec. If refused: it decides without the lines, as today, and says so in the journal |
+| D6 | When Watchman cannot read the owner's lines, it retries, then leaves the question to the owner. At night such a question waits until morning. A command or a permission the agent waits on is refused instead, and may be tried again at once | the review ask of this spec. If refused: it decides without the lines, as today, and says so in the journal |
 | D7 | When the session with the Watchman view ends, the next one of the goal takes the view. While it holds it, its own work is behind it, as in any handed session today | the review ask of this spec. If refused: the view goes to the target's panel on the board, a larger change with its own mockup |
-| D8 | When the owner writes while Watchman is deciding, Watchman waits until the owner has been quiet for 60 s and decides again. The question does not go to the owner for this. A command check does not wait: it runs again with the line | the review ask of this spec. If refused: the decision made before the line stands |
+| D8 | When the owner writes while Watchman is deciding, Watchman waits until the owner has been quiet for 60 s and decides again. The question does not go to the owner for this. A command or a permission the agent waits on is decided again at once | the review ask of this spec. If refused: the decision made before the line stands |
 
 ## Approaches
 
@@ -135,9 +135,15 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 
 - Before each model decision for a covered session it puts the lines into a field of their own, `owner_lines`. The prompt says: these are the owner's words in this session; where they conflict with the profile, precedents or instructions, they win; the newest wins among them.
 - They never lift a hard limit: those checks run in Go before and after the model and do not read this field (WATCHMAN-01).
-- **A command check** (a `guard` item: the agent's call waits for the answer) is never left to the owner, today or after this change. A failed read is a failed check: tried again at once, and after the third the command is refused with `could not read what the owner wrote in this session; try again later`. It counts in today's rule of five failed checks in a row, after which the owner gets one card. A new owner's line during the check starts the check again at once, with the line; after the third start the command is refused with `the owner is writing in this session; try again in a minute`. That refusal is not a failed check.
+- **When the agent stands and waits for the answer** (a command check, kind `guard`, and a permission prompt, kind `permission`), neither a failed read nor a new owner's line pauses, holds or parks the item:
+  - A failed read is tried again at once. After the third the call is refused with `could not read what the owner wrote in this session; try again in a minute`.
+  - A new owner's line starts the decision again at once, with the line. After the third start the call is refused with `the owner is writing in this session; try again in a minute`.
+  - **These two refusals are not remembered.** Today a refusal of a command check stands for 30 minutes for the same call (`GuardPassFor`); these do not, so the same command run again is checked anew. They never take away a pass the owner or Watchman already gave.
+  - A prompt refused this way is journalled as sent back to the agent, not as left to the owner. A request the owner answers first stays his, as today.
+  - A command check that fails on the read counts in today's rule of five failed checks in a row (one card to the owner). One refused because the owner is writing does not. The limits on checks per session and hour stay.
+  - What is parked for another reason (a hard limit, learning) is parked as today.
 - **Every other item:** a failed read is an ordinary failed attempt of the item and counts in today's `MaxAttempts` (3) with every other kind of failure. After a failed read the item waits 30 s, after the second 5 min, so a short fault does not use up the attempts. The attempt that reaches the limit parks the item with the reason of that last failure; for a read it is `could not read what you wrote in this session`.
-- The twin reads the lines again right before it applies the decision. A new line drops the decision; an item other than a command check is held until 60 s after the owner's newest line, then decided anew. This is not a failed attempt and has no limit: it lasts only while the owner is writing.
+- The twin reads the lines again right before it applies the decision. A new line drops the decision; an item of any other kind is held until 60 s after the owner's newest line, then decided anew. This is not a failed attempt and has no limit: it lasts only while the owner is writing.
 - The backtest has no session and sends no `owner_lines`.
 
 **The check-in.**
@@ -158,8 +164,9 @@ Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`wat
 | The feed read fails | queued again; at the third attempt parked with the read's reason | twin: 1, 2 and 3 read failures; a mix of two model failures and one read failure, and the reverse: parked at the third with the last one's reason |
 | The transcript is missing, or was read in part | a failure, never "no lines" | the reader: missing after a run, never ran, partial |
 | The app's start prompt is the only "owner" entry | no lines | the reader: start prompt alone, and with the owner's own text after it |
-| A command check cannot read the lines | refused after three tries, never parked; one card after five failed checks in a row | guard: one failure then a read, three failures, five checks in a row |
-| The owner writes during a command check | checked again at once; refused after the third start, not counted as a failed check | guard: one and three new lines, the failure count unchanged |
+| A command check or a permission prompt cannot read the lines | refused after three tries with no pause, never parked for this; for command checks one card after five in a row | guard and permission: one failure then a read, three failures; guard: five in a row |
+| The same command runs again after such a refusal | checked anew, also within 30 minutes; a pass given before still holds | guard: a repeat after each of the two refusals, a repeat after an ordinary refusal (still stands), a repeat with a pass |
+| The owner writes during a command check or a permission prompt | decided again at once; refused after the third start, not counted as a failed check | guard and permission: one and three new lines, the failure count unchanged; the owner answers the prompt first |
 | The umbrella moves while it is live | the open Watchman view follows the goal; the new umbrella's own pane becomes the view | `WorkspaceLayout` and the phone's session screen: by a hand-over and by a bind; single pane and split |
 | A check-in meets an unreadable session, or the owner writes during it | every act on that session is refused, others go on | check-in gate: both refusals for each of the six tools, a second session unaffected |
 | The feed read hangs | bounded by a 5 s timeout, counts as a failure | twin with a blocked reader |
