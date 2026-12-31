@@ -27,6 +27,9 @@ type clearing struct {
 	orch  *Orchestrator
 	d     *db.DB
 	other *sql.Conn // never waits for the write lock
+	// otherDB is the handle of other, whose one connection other holds.
+	otherDB *db.DB
+	search  http.HandlerFunc // answers the searches when set
 
 	mu       gosync.Mutex
 	now      time.Time
@@ -45,6 +48,10 @@ func newClearing(t *testing.T, onFetch func(c *clearing)) *clearing {
 		if onFetch != nil {
 			onFetch(c)
 		}
+		if c.search != nil {
+			c.search(w, r)
+			return
+		}
 		answer(w, r)
 	}))
 
@@ -59,7 +66,8 @@ func newClearing(t *testing.T, onFetch func(c *clearing)) *clearing {
 	var err error
 	c.acct, err = c.d.CreateSlackAccount(db.SlackAccount{})
 	require.NoError(t, err)
-	c.other, err = open().Conn(context.Background())
+	c.otherDB = open()
+	c.other, err = c.otherDB.Conn(context.Background())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.other.Close() })
 	_, err = c.other.ExecContext(context.Background(), `PRAGMA busy_timeout = 0`)
