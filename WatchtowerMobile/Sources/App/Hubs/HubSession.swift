@@ -872,6 +872,7 @@ final class HubSession {
     /// from here, before a push can end its own work, until it is done.
     private func startBoot(_ startWork: BackgroundWork.Starter?, notifications: NotificationCenter) {
         if case .hostedRelay? = route {
+            installChatChase()
             deviceSettings.sendAfterWrite = { [weak self] in await self?.sendNow() }
         }
         endBootWork = startWork?("app-boot")
@@ -948,9 +949,7 @@ final class HubSession {
         // And the hub's answer to an upgrade's request reaches the upgrade.
         await feed.setRejectionHandler { [transportSignals] control in await transportSignals.rejection(control) }
         // Every flush's outcome, the ones an enqueue or a `resend_from` starts included.
-        await outbox.setFlushReportObserver { [weak self] report in
-            Task { @MainActor in self?.outboxBacklog.lastFlushStopped = report.stoppedOn != nil }
-        }
+        await observeFlushes { [weak self] stopped in self?.outboxBacklog.lastFlushStopped = stopped }
         // Before any fetch, so no applied echo goes unseen: an ask answer's delivery, a start's session id.
         await outbox.setAppliedObserver(
             Self.appliedObserver(
@@ -1370,7 +1369,7 @@ final class HubSession {
             // The return's wake and reads stop with the app (live link R6): the next return reads again from the
             // stored cursors.
             activatedAt = nil
-            chatRequests.timings.noteLeft()
+            chatRequests.leftForeground()
             if let foreground = foregroundFetch, runningFetch?.serial == foreground {
                 runningFetch?.task.cancel()
                 // The return's full fetch did not finish: it stays owed, so the next return reads in full
@@ -1963,6 +1962,7 @@ final class HubSession {
     /// Stops the loop for good (tests' teardown; the app never stops).
     func stop() {
         stopped = true
+        chatRequests.dropChase()
         pendingSwitch.stop()
         stopFirstLoadWatch()
         chats.closeFiles()

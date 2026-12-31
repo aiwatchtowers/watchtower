@@ -17,15 +17,7 @@ import (
 // conversations come from its agent's adapter, under its home in e. A missing session wraps
 // db.ErrTerminalSessionNotFound; a shell session is refused.
 func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID string, e harness.Env) ([]sessionfeed.Entry, error) {
-	sess, err := LoadSession(d, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("session %d: %w", sessionID, err)
-	}
-	a, ok := Of(sess.Kind)
-	if !ok {
-		return nil, fmt.Errorf("session %d is not an agent session", sessionID)
-	}
-	convs, err := a.Conversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, e)
+	convs, lookup, err := feedOf(ctx, d, sessionID, e)
 	if err != nil {
 		return nil, err
 	}
@@ -36,10 +28,33 @@ func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID strin
 		}
 		return res.Entries, nil
 	}
+	return readFeed(ctx, convs, lookup)
+}
+
+// feedOf is the conversations of session sessionID and the lookup of its
+// workbench's asks (nil without a workbench).
+func feedOf(ctx context.Context, d *db.DB, sessionID int64, e harness.Env) ([]sessionfeed.Conversation, sessionfeed.AskLookup, error) {
+	sess, err := LoadSession(d, sessionID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("session %d: %w", sessionID, err)
+	}
+	a, ok := Of(sess.Kind)
+	if !ok {
+		return nil, nil, fmt.Errorf("session %d is not an agent session", sessionID)
+	}
+	convs, err := a.Conversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, e)
+	if err != nil {
+		return nil, nil, err
+	}
 	var lookup sessionfeed.AskLookup
 	if sess.WorkbenchID.Valid {
 		lookup = sessionfeed.AskLookupFor(d, sess.WorkbenchID.Int64)
 	}
+	return convs, lookup, nil
+}
+
+// readFeed is the entries of convs read whole.
+func readFeed(ctx context.Context, convs []sessionfeed.Conversation, lookup sessionfeed.AskLookup) ([]sessionfeed.Entry, error) {
 	feed, err := sessionfeed.BuildContext(ctx, convs, nil, lookup)
 	if err != nil {
 		return nil, err

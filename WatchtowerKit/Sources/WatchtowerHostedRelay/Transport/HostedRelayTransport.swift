@@ -64,6 +64,8 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
 
     /// The pull in flight and the zones it still owes (`HostedRelayTransport+Pull.swift`).
     var pullTask: Task<Void, any Error>?
+    /// Fired once a caller asked the pull in flight to read over HTTPS (`pull(only:overHTTPS:)`); a new one per pull.
+    var pullOverHTTPS = Latch()
     var zonesToPull: Set<CloudZoneID> = []
     /// The pull's waker, waiting for a zone owed mid-pull, and a wake that came before it waited (`runLanes`).
     var laneWake: CheckedContinuation<Void, Never>?
