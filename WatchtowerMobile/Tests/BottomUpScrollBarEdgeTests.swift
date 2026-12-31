@@ -164,16 +164,22 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
     }
 
     /// Waits for the feed's own landing (`FeedRest`), then until its size, its offset and what `look` makes of it stay the
-    /// same for five looks running, 40 ms of real time or more between them. The limit is a number of looks, not a time:
-    /// a stalled machine takes fewer of them and says nothing about the feed.
+    /// same for five looks running, 40 ms of real time or more between them. Both limits are a number of turns or looks,
+    /// not a time: a stalled machine takes fewer of them and says nothing about the feed.
     private func unchanged<Look: Equatable>(
         _ window: UIWindow, _ label: String, _ look: () throws -> Look
     ) async throws -> Look {
         var rest = FeedRest(floor: 0)
-        repeat {
+        var isLanded = false
+        for _ in 0..<Self.landingTurns where !isLanded {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             await Task.yield()
-        } while !rest.isOver()
+            isLanded = rest.isOver()
+        }
+        guard isLanded else {
+            XCTFail("\(label): the feed did not come to rest")
+            return try look()
+        }
         var last: (size: CGSize, offset: CGFloat, look: Look)?
         var same = 0
         for _ in 0..<100 {
@@ -187,6 +193,9 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
         XCTFail("\(label): the feed did not come to rest")
         return try XCTUnwrap(last, label).look
     }
+
+    /// Far past a landing with its second scroll, at 10 ms a turn.
+    private static let landingTurns = 500
 
     private func view<Found: UIView>(_ type: Found.Type, in root: UIView) -> Found? {
         if let found = root as? Found { return found }

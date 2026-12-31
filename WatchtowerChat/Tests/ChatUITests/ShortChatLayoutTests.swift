@@ -201,6 +201,15 @@ final class ShortChatLayoutTests: XCTestCase {
     /// Past the feed's own longest wait by far.
     private static let turnLimit = 1_000
 
+    /// Lays the feed out for so many real seconds, whatever it still has due.
+    private func pump(_ view: NSView, for seconds: TimeInterval) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+        }
+    }
+
     private func scrollView(in view: NSView) -> NSScrollView? {
         if let scroll = view as? NSScrollView, scroll.documentView != nil { return scroll }
         for sub in view.subviews { if let found = scrollView(in: sub) { return found } }
@@ -392,8 +401,10 @@ final class ShortChatLayoutTests: XCTestCase {
             let feed = try open(kind, source)
             for count in 3...20 {
                 source.messages = Self.messages(count)
-                pumpUntilQuiet(feed, floor: 0.05)
+                // Real time only: the next row may come while the feed still has work due for the last one.
+                pump(feed.view, for: 0.05)
             }
+            pumpUntilQuiet(feed)
             func assertAtBottom(_ name: String, line: UInt = #line) {
                 XCTAssertGreaterThan(feed.bottomOffset, 0, "\(kind) \(name) overflows", line: line)
                 XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, "\(kind) \(name)", line: line)

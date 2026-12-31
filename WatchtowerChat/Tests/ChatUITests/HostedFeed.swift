@@ -213,9 +213,10 @@ class HostedFeedTestCase: XCTestCase {
     /// Lays the windows out without showing them, until nothing has moved for `stillTurns` turns and no feed has work
     /// due on time alone (`FeedWorkDue`). Such a wait is not sat out: once nothing moves, the feeds' time is moved on
     /// (`FeedClock.skip`), a little a turn, so each thing that comes due is laid out before the next. An animated jump
-    /// takes real time, and so does `settleFloor`, which starts again at each skip: what is not on the feeds' time
-    /// (SwiftUI's own updates, the blank check) gets it whole. After `settleLimit` turns it gives up and fails the test: the step after it would start on
-    /// a feed still moving. The limit is in turns, not seconds: a stalled machine takes fewer.
+    /// takes real time, and so does `settleFloor`, which starts again at each skip, as the still turns do: what is not on
+    /// the feeds' time (SwiftUI's own updates, the blank check) gets it whole. After `settleLimit` turns it gives up and
+    /// fails the test: the step after it would start on a feed still moving. The limit is in turns, not seconds: a
+    /// stalled machine takes fewer.
     func settle(file: StaticString = #filePath, line: UInt = #line) {
         var settling = Settling(look: stillLook())
         while !settleTurn(&settling, file: file, line: line) {}
@@ -253,7 +254,10 @@ class HostedFeedTestCase: XCTestCase {
         if settling.still >= Self.stillTurns, !isDue, isPastFloor { return true }
         guard settling.turns >= Self.settleLimit else {
             #if DEBUG
-            if isDue, settling.still >= 3, FeedClock.skip(0.05) { settling.floorStart = Date() }
+            if isDue, settling.still >= 3, FeedClock.skip(0.05) {
+                settling.still = 0
+                settling.floorStart = Date()
+            }
             #endif
             return false
         }
