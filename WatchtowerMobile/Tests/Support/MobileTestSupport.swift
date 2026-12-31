@@ -575,13 +575,17 @@ struct DemoReplica {
         try await sync()
     }
 
-    /// The hub writes session 11's chat as a cold open's tail: only `e5`, the rest counted, `partial` set. `text`: what
-    /// `e5` says by now (nil: as the demo has it).
-    func sendPartialChat(now: Date, text: String? = nil) async throws {
-        let entries = DemoSeed.sessionChatPayload(now: now)["entries"] as? [[String: Any]] ?? []
-        var tail = Array(entries.suffix(1))
+    /// The hub writes session 11's chat as a cold open's tail: its `last` entries (`e5`), the rest counted, `partial`
+    /// set. `now`: the one the demo was made with, so an entry keeps its time. `text`: what the first of them says by
+    /// now (nil: as the demo has it). `isLonger`: the chat has `e6` by now. `savedAt`: when the hub writes it (nil: at `now`).
+    func sendPartialChat(
+        now: Date, text: String? = nil, last: Int = 1, isLonger: Bool = false, savedAt: Date? = nil
+    ) async throws {
+        var entries = DemoSeed.sessionChatPayload(now: now)["entries"] as? [[String: Any]] ?? []
+        if isLonger { entries.append(Self.addedEntry(now: now)) }
+        var tail = Array(entries.suffix(last))
         if let text { tail[0]["text"] = text }
-        try await sendTail(tail, more: entries.count - 1, now: now)
+        try await sendTail(tail, more: entries.count - last, now: now, savedAt: savedAt)
     }
 
     /// The hub writes a tail of session 11's chat whose entries (`e8`, `e9`) all came after the kept copy's.
@@ -592,20 +596,32 @@ struct DemoReplica {
         try await sendTail(tail, more: 7, now: now)
     }
 
-    private func sendTail(_ entries: [[String: Any]], more: Int, now: Date) async throws {
+    private func sendTail(_ entries: [[String: Any]], more: Int, now: Date, savedAt: Date? = nil) async throws {
         var json = DemoSeed.sessionChatPayload(now: now)
         json["entries"] = entries
         json["entries_more"] = more
         json["partial"] = true
-        try await hub.save([DemoSeed.record(kind: .sessionChat, id: 11, json: json, modifiedAt: now)])
+        try await hub.save([DemoSeed.record(kind: .sessionChat, id: 11, json: json, modifiedAt: savedAt ?? now)])
         try await sync()
     }
 
-    /// The hub writes session 11's chat again with one more entry (`e6`).
-    func resendChat(now: Date) async throws {
+    private static func addedEntry(now: Date) -> [String: Any] {
+        ["id": "e6", "kind": "agent", "at": DemoSeed.JSON.stamp(now), "text": "Tests pass."]
+    }
+
+    /// The hub writes session 11's chat again with one more entry (`e6`). `agentStatus`: its subagent's (`e4`) by now
+    /// (nil: as the demo has it).
+    func resendChat(now: Date, agentStatus: String? = nil) async throws {
         var json = DemoSeed.sessionChatPayload(now: now)
-        let added: [String: Any] = ["id": "e6", "kind": "agent", "at": DemoSeed.JSON.stamp(now), "text": "Tests pass."]
-        json["entries"] = (json["entries"] as? [[String: Any]] ?? []) + [added]
+        var entries = json["entries"] as? [[String: Any]] ?? []
+        if let agentStatus {
+            for index in entries.indices {
+                guard var agent = entries[index]["subagent"] as? [String: Any] else { continue }
+                agent["status"] = agentStatus
+                entries[index]["subagent"] = agent
+            }
+        }
+        json["entries"] = entries + [Self.addedEntry(now: now)]
         try await hub.save([DemoSeed.record(kind: .sessionChat, id: 11, json: json, modifiedAt: now)])
         try await sync()
     }

@@ -236,7 +236,7 @@ struct WorkchatView: View {
             permission: PermissionCardModel.card(for: session, in: replica.snapshot, access: permissions, now: now),
             mac: env.macReachability(now: now), now: now,
             sentRequestID: permissions.sentRequestID, finishDelivery: env.sessionInputs.finishDeliveries[session.id],
-            chatIsKept: chat.keptAt != nil
+            chatIsKept: chat.showsKeptEntries
         )
     }
 

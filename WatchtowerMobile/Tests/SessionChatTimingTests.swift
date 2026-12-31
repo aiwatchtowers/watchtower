@@ -404,6 +404,29 @@ final class SessionChatTimingTests: XCTestCase {
         sleeps.releaseAll()
     }
 
+    /// The tail joined the kept copy before the place was reached: what the chat opens at is still the kept copy's.
+    func testAPlaceReachedInAJoinedViewIsAKeptOpen() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        // Reads: appeared, tail arrived, place reached.
+        let model = model(demo.store, script: [100, 100.3, 100.6], sleeps: sleeps, timings: timings)
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.restoring(true)
+        try await demo.sendPartialChat(now: now)
+        try await pollBounded({ model.chat?.partial == true && model.keptAt == nil }, "the tail never arrived")
+        XCTAssertEqual(model.chat?.entries.first?.id, "e1", "joined above the tail")
+        XCTAssertNil(timings.last, "still on its way to the place")
+        model.placeReached()
+        let timing = try XCTUnwrap(timings.last)
+        XCTAssertEqual(timing.source, .kept)
+        XCTAssertEqual(timing.tapToRecordMs, 300)
+        XCTAssertEqual(timing.firstFrameMs, 600)
+        sleeps.releaseAll()
+    }
+
     func testARecordBeforeTheKeptFrameIsAReplicaOpen() async throws {
         let demo = try await DemoReplica.make(self, now: now)
         try await demo.deleteChat("session_chat-11")

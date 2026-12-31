@@ -490,7 +490,7 @@ final class SessionChatViewModel {
     @ObservationIgnored private var open = OpenMeasurement()
     @ObservationIgnored private var feedEntriesEmpty = false
     /// The `keptAt` of the kept copy whose older entries stand above a partial record; nil when none do.
-    @ObservationIgnored private var borrowedAt: Date?
+    private var borrowedAt: Date?
     /// The one recheck of what is shown from a kept copy, at its `keptAt + KeptChats.maxAge`, and that `keptAt`.
     @ObservationIgnored private var keptExpiry: Task<Void, Never>?
     @ObservationIgnored private var keptExpiryAt: Date?
@@ -607,8 +607,15 @@ final class SessionChatViewModel {
         patience = nil
         waitingTooLong = false
         if !hasRecord { startPatience() }
-        if let stamp = keptAt ?? borrowedAt { scheduleKeptExpiry(stamp) }
+        if let shownKeptAt { scheduleKeptExpiry(shownKeptAt) }
     }
+
+    /// Entries of a kept copy are on screen: the whole copy, or its older entries above a partial record. What they
+    /// say is running was so then.
+    var showsKeptEntries: Bool { shownKeptAt != nil }
+
+    /// The `keptAt` of the kept copy whose entries are on screen.
+    private var shownKeptAt: Date? { keptAt ?? borrowedAt }
 
     /// The tower's record arrived: it is on screen, alone or under a kept copy's older entries.
     private var hasRecord: Bool { chat != nil && keptAt == nil }
@@ -661,8 +668,6 @@ final class SessionChatViewModel {
                 try Self.readShown(recordName: recordName, from: db, store: store, cache: cache)
             }
             show(read, recordName: recordName)
-            // Still on screen (the clock moved back, so it is not aged yet): one more recheck for what it has left.
-            if let stamp = keptAt ?? borrowedAt { scheduleKeptExpiry(stamp) }
         } catch {
             Self.logger.warning("kept chat recheck failed: \(String(describing: error), privacy: .public)")
         }
@@ -688,11 +693,11 @@ final class SessionChatViewModel {
         guard !open.awaitsPlace else {
             if open.endFrameMs == nil {
                 open.endFrameMs = elapsedMs()
-                open.endFrameKept = keptAt != nil
+                open.endFrameKept = showsKeptEntries
             }
             return
         }
-        frameDrawn(at: nil, kept: keptAt != nil)
+        frameDrawn(at: nil, kept: showsKeptEntries)
     }
 
     /// The feed is on its way to a reading place, or stopped short of it: then the chat opened at its end, when that
@@ -911,12 +916,12 @@ final class SessionChatViewModel {
             patience = nil
             // The kept row must still exist (a wipe or a drop takes the borrowed entries too), and the join is with
             // what is on screen, so a second read of the same tail, or the next tail, keeps them.
-            if record.partial, read.keptStamp != nil, let stamp = keptAt ?? borrowedAt,
-               !store.keptChatIsExpired(keptAt: stamp),
+            if record.partial, read.keptStamp != nil, let shownKeptAt,
+               !store.keptChatIsExpired(keptAt: shownKeptAt),
                let joined = chat.flatMap({ Self.joined(kept: $0, tail: record) }) {
                 chat = joined
-                borrowedAt = stamp
-                scheduleKeptExpiry(stamp)
+                borrowedAt = shownKeptAt
+                scheduleKeptExpiry(shownKeptAt)
             } else {
                 chat = record
                 borrowedAt = nil
@@ -942,10 +947,13 @@ final class SessionChatViewModel {
     }
 
     /// The kept entries before the tail's first one, then the tail; the rest of the record is the tail's. Nil when
-    /// the kept copy does not have that entry (the agent wrote more than a tail since) or the tail is empty. No id
-    /// comes twice, and the tail's version of an entry wins.
+    /// the kept copy does not have that entry (the agent wrote more than a tail since) or the tail is empty. The entry
+    /// is the same one by its id, kind and time, which its growth does not change: an older Codex's ids (`L<offset>`)
+    /// repeat across a session's files. No id comes twice, and the tail's version of an entry wins.
     nonisolated static func joined(kept: SessionChat, tail: SessionChat) -> SessionChat? {
-        guard let first = tail.entries.first?.id, let index = kept.entries.firstIndex(where: { $0.id == first }) else { return nil }
+        guard let first = tail.entries.first,
+              let index = kept.entries.firstIndex(where: { $0.id == first.id }),
+              kept.entries[index].kind == first.kind, kept.entries[index].at == first.at else { return nil }
         var seen = Set(tail.entries.map(\.id))
         let older = kept.entries[..<index].filter { seen.insert($0.id).inserted }
         return SessionChat(
