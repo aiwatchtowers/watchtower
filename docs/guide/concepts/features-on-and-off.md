@@ -1,6 +1,6 @@
 # Turning features on and off
 
-Every background output has its own switch in **Settings → Features**, and a tab stays empty until its feature is on and its source is connected. This page covers the switches, what depends on what, and how to read the status line an empty tab shows.
+Every background output has its own switch in **Settings → Features**, and a tab stays empty until its feature is on and its source is connected. This page covers the switches, what depends on what, and the status line of an empty tab.
 
 ## What the switches do
 <!-- learn
@@ -13,14 +13,14 @@ kind: tip
 since: 0.24.0
 -->
 
-Settings → Features lists each feature with a description, a cost badge (None, Light, Medium, Heavy) and a switch. The badge is a fixed estimate of how much AI the feature spends per cycle, not live usage. Targets and Assistant Chat are marked **Core**: they have no switch. Automations are not in the list: they are always there and spend nothing until you confirm a recipe (see [Automations](../features/automations.md)). Daily Briefing, Day Plan, Tracks, Ideas & Decisions and Reaction Commands are not in it either: their switch is **Turn On** / **Turn Off** on the **Morning brief**, **Track my threads**, **Idea finder** and **Reactions** cards in Automations → **Built in**, and Settings → Features shows "These now live in Automations → Built in" with **Open Automations** (see [Built-in automations](../features/automations-built-in.md)). [This Mac's load](../features/mac-load.md) uses no AI and is off by default; its switch is **Show this Mac's load** in **Settings → General**.
+Settings → Features lists each feature with a description, a cost badge (None, Light, Medium, Heavy) and a switch. The badge estimates the AI it spends per cycle. Targets and Assistant Chat are marked **Core**: they have no switch. Automations are not in the list: they are always there and spend nothing until you confirm a recipe (see [Automations](../features/automations.md)). Daily Briefing, Day Plan, Tracks, Ideas & Decisions and Reaction Commands are not in it either: their switch is **Turn On** / **Turn Off** on the **Morning brief**, **Track my threads**, **Idea finder** and **Reactions** cards in Automations → **Built in**, and Settings → Features shows "These now live in Automations → Built in" with **Open Automations** (see [Built-in automations](../features/automations-built-in.md)). [This Mac's load](../features/mac-load.md) uses no AI and is off by default; its switch is **Show this Mac's load** in **Settings → General**.
 
 - **Off means no work, not no data.** An off feature makes no AI calls and writes nothing new. What it already produced stays and stays readable.
-- **On resumes from now.** Turning a feature back on does not process the time it was off, so there is a gap. It is the same for a feature you never turned on before.
+- **On resumes from now.** Turning a feature on does not process the time it was off, so there is a gap.
 - **Changes apply on Save.** Flip switches, then press **Save** at the bottom. Watchtower applies them and restarts the background sync once.
 - **Turning off asks about dependents.** If other enabled features read from this one, a dialog offers "Disable only …" or "Disable … and N dependents". Nothing else is switched off silently.
 
-Setup picks the starting set from your goals; see [Set up Watchtower](../start/setup.md).
+Setup picks the starting set from your goals; see [Set up Watchtower](../start/setup.md). A module you removed waits under **Removed modules** at the end of the list, with **Bring Back**; see [Modules you haven't set up](../features/menu.md#modules-you-havent-set-up).
 
 ## Paused is not off: background AI
 <!-- learn
@@ -68,7 +68,7 @@ Background AI is one switch above the feature switches: may Watchtower run AI th
 
 The Tracks, Ideas & Decisions, Reaction Commands, Daily Briefing and Day Plan rows are switched on their built-in cards. Turning **Track my threads** off also pauses your custom-track watches.
 
-Tracks and People Cards read what Slack Digests writes, so they run only while Slack Digests is on too. With Slack Digests off, the empty **Track my threads** list, the People tab and their Home lines say **Needs Slack Digests** with a **Turn on Slack Digests** button, and onboarding's **Customize** screen shows **Needs Slack Digests** with a **Turn on Slack Digests** button under them. Memory has an **Advanced** section with switches for each source and each place memory is used.
+Tracks and People Cards read what Slack Digests writes, so they run only while Slack Digests is on too. With Slack Digests off, the empty **Track my threads** list, the People tab, their Home lines and setup's **Customize** screen say **Needs Slack Digests**, with a **Turn on Slack Digests** button. Memory has an **Advanced** section with switches for each source and each place memory is used.
 
 ## Why a tab is empty and what its status line means
 <!-- learn
@@ -85,7 +85,7 @@ An empty tab shows an icon, a title ("No briefings yet"), one sentence on what w
 
 | Status line | Means | What to do |
 |---|---|---|
-| **Off — Turn on** | The feature is off. | **Turn on** switches it on at once and restarts the sync once, without going through **Save**. |
+| **Off — Turn on** | The feature is off. A tab whose module you never used offers [**Try**](../features/menu.md#modules-you-havent-set-up) instead. | **Turn on** switches it on at once and restarts the sync once, without going through **Save**. |
 | **Connect Slack to get this** (or "a calendar", "Jira", "Jira or mail", "a source") | The source it reads is not connected. | Connect it in **Connections**. |
 | **Needs Slack Digests** (Tracks and People only) | The feature is on, but it runs only while Slack Digests is on, and Slack Digests is off. | **Turn on Slack Digests** switches Slack Digests on (heavy AI use). |
 | **Paused — background AI is off** (AI features only) | Background AI is paused; see [Paused is not off](#paused-is-not-off-background-ai). | **Allow background AI…** opens the consent screen. |
@@ -97,7 +97,7 @@ An empty tab shows an icon, a title ("No briefings yet"), one sentence on what w
 
 Once the tab has content, the empty state goes away, even if a newer run is still going.
 
-**Turn on** works one feature at a time. If another is still turning on you see "Another feature is turning on — try again in a moment". If the restart fails the feature stays on, the reason shows under the button, and the button becomes **Try again**.
+**Turn on** works one feature at a time. If the restart fails the feature stays on, the reason shows under the button, and the button becomes **Try again**.
 
 Which source each feature waits for:
 

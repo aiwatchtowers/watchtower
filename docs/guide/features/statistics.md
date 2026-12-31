@@ -86,7 +86,7 @@ action: nav:statistics
 
 ## When it's empty or wrong
 
-- **"No activity yet"** means no Slack messages are synced. Connect Slack and wait for the first sync; see [sources and accounts](../concepts/sources-and-accounts.md).
+- **"No activity yet"** means no Slack messages are synced. Connect Slack (a tab you never used offers **Try** for it) and wait for the first sync; see [sources and accounts](../concepts/sources-and-accounts.md).
 - **A channel I expected is hidden.** It has fewer than 5 messages; the footer counts them.
 - **A muted channel still has old digests.** Muting stops new analysis only. Existing digests and tracks stay until dismissed.
 - **A channel I stopped syncing still gets new messages.** They mention you. Those are always stored, so they reach your Inbox.

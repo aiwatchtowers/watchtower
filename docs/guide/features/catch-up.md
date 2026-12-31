@@ -26,7 +26,7 @@ A recap is built only when you ask for it. The daemon never builds one for you.
 - **Top-up.** When the window ends within five minutes of now, the digests for the part not yet covered are refreshed first. A failed top-up never fails the recap.
 - **One AI call** composes the recap. Every source link in it is checked against what was gathered, and a link that doesn't exist is dropped.
 
-The tab shows when any of Attention detection, Slack Digests or Stream Digests is on and any source (Slack, mail, Jira, Linear or a calendar) is connected. **For you** is only as good as Attention detection, which needs no AI and runs every sync cycle.
+Once you have used it, the tab shows when any of Attention detection, Slack Digests or Stream Digests is on and any source (Slack, mail, Jira, Linear or a calendar) is connected. **For you** is only as good as Attention detection, which needs no AI and runs every sync cycle.
 
 ## Using it
 
@@ -98,7 +98,7 @@ The empty pane says "No recap yet" with a status line. The line reads like this:
 
 - **"This recap failed to build."** Click **Retry**. A correction you sent is applied again. A build stuck for more than 30 minutes is marked failed on its own.
 - **"Quiet — nothing happened in this window."** The window had no activity. Pick a wider one.
-- **The tab isn't in the menu.** Turn on one of the three features above and connect a source.
+- **The tab isn't in the menu.** Look under **HIDDEN · N** at the end of [the menu](menu.md)'s sections. If it isn't there, turn on one of the three features above and connect a source.
 - **A recap misses something.** Digests need a sync first, so build after the last sync, or add a **Correction…**.
 
 Tab still empty? See [A tab is empty](../troubleshooting/tab-is-empty.md).
