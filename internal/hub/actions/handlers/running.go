@@ -156,7 +156,7 @@ func (h *Handlers) withLateSession(ctx context.Context, r actions.Request, name,
 	}
 	if h.d.LateEcho == nil {
 		s.wg.Done()
-		return failed(reasonOutcomeUnknown, msg)
+		return withSession(failed(reasonOutcomeUnknown, msg), session.Load())
 	}
 	if err := h.saveRunningSession(r, session.Load); err != nil {
 		s.wg.Done()

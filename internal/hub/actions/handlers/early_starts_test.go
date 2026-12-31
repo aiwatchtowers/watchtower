@@ -372,19 +372,24 @@ func TestARestartNamesTheSessionOfAHeldEarlyStart(t *testing.T) {
 	}
 }
 
-// The running row cannot be stored at the deadline: the phone is answered
+// The running row cannot be stored at the deadline, or no hub writes late
+// echoes: the phone is answered
 // outcome_unknown, with the session to check once Started accepted one.
 func TestAnEarlyStartWhoseRunningRowIsRefusedNamesTheSession(t *testing.T) {
 	for name, c := range map[string]struct {
-		started bool
-		session string
-	}{"after the session": {started: true, session: "42"}, "before the session": {}} {
+		started, noWriter bool
+		session           string
+	}{"after the session": {started: true, session: "42"}, "before the session": {},
+		"no late-echo writer": {started: true, noWriter: true, session: "42"}} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				rw := newRelayWorld(t)
 				rw.h.d.Timeout = 50 * time.Millisecond
 				rw.le.sidecarExec(`CREATE TRIGGER no_row BEFORE INSERT ON running_actions BEGIN SELECT RAISE(ABORT, 'no row'); END`)
 				captureLog(t)
+				if c.noWriter {
+					rw.h.d.LateEcho = nil
+				}
 				var started error
 				seq, _ := rw.earlyRelayStart(false, &started)
 				release := make(chan struct{})
