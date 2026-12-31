@@ -510,6 +510,8 @@ extension HomeShotFixtures {
         case today
         /// Before today's brief: the readiness line, then the calendar and the targets.
         case before
+        /// Today's brief was made and the Inbox cleared after it.
+        case madeAndGone
         /// Morning brief is off.
         case off
         /// The Inbox and the calendar reads failed.
@@ -531,6 +533,9 @@ extension HomeShotFixtures {
                     feed: InboxListFeeds.feed(cards: [card]), now: now, calendar: calendar))
             case .before:
                 return HomeBriefState(readiness: HomeDayZoneView.readinessLine(.ready, briefingHour: 8))
+            case .madeAndGone:
+                return HomeBriefState(readiness: HomeDayZoneView.readinessLine(
+                    .scheduled(.at(hour: 8, tomorrow: true)), briefingHour: 8, madeToday: true))
             case .off:
                 return HomeBriefState(readiness: HomeDayZoneView.readinessLine(.off, briefingHour: 8))
             case .readFailed:

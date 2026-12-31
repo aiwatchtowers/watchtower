@@ -285,6 +285,10 @@ enum DesignShotCatalog {
             DesignShot(name: "home-day-before-brief", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(inbox: .allClear, brief: .before, dayShot: .beforeBrief)
             },
+            // The day of the fresh start: "Next brief tomorrow at 8:00 AM" in the same place.
+            DesignShot(name: "home-day-next-brief", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .allClear, brief: .madeAndGone, dayShot: .beforeBrief)
+            },
             // A day without meetings: "No meetings", then the next meeting (state-day-no-meetings.png).
             DesignShot(name: "home-day-no-meetings", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(dayShot: .noMeetings)
@@ -456,7 +460,7 @@ enum DesignShotCatalog {
             DesignShot(name: "inbox-builtin-notice", prepare: {
                 await OneInboxShotFixtures.builtinNotice()
             }, size: NSSize(width: 1180, height: 720))
-        ] + OneInboxShotFixtures.shortBriefShots + InboxFeedStateShotFixtures.shots + ChatArtifactsShotFixtures.shots + [
+        ] + OneInboxShotFixtures.paneShots + InboxFeedStateShotFixtures.shots + ChatArtifactsShotFixtures.shots + [
             // Built-in automations (C2): the Built in section and Morning brief's card.
             DesignShot(name: "automation-builtin-list", size: NSSize(width: 1280, height: 760)) {
                 BuiltinShotFixtures.list()

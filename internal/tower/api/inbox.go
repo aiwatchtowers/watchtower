@@ -669,6 +669,10 @@ type LegacyItem struct {
 	// Rule is the label of the rule that folds the item (the folded card's
 	// rows only).
 	Rule string `json:"rule,omitempty"`
+	// Older: a track, an idea or a decision with nothing new since the
+	// one-time clearing of the Inbox (inbox_setup.fresh_start_at). Such rows
+	// come last, are never Unread and are in no count.
+	Older bool `json:"older,omitempty" swift:"zero"`
 }
 
 // WatchRequest opens a watch (inbox.watch): the call answers ok, then the

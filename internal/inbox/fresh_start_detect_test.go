@@ -3,7 +3,6 @@ package inbox
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -75,72 +74,23 @@ func (f *freshInbox) watermark(at time.Time) {
 
 func iso(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
-// clear is the fresh start at T: remember what is stored, delete the items.
-// ownerEmails are the owner's addresses known at T.
-func (f *freshInbox) clear(ownerEmails ...string) {
+// clear runs the fresh start at T. ownerEmail is the owner's address known
+// at T; with none, every address is hidden from it for that moment.
+func (f *freshInbox) clear(ownerEmail ...string) {
 	f.t.Helper()
-	var recs []freshstart.Record
-	read := func(query string, scan func(rows *sql.Rows) freshstart.Record) {
-		rows, err := f.d.Query(query)
-		require.NoError(f.t, err)
-		defer rows.Close()
-		for rows.Next() {
-			recs = append(recs, scan(rows))
-		}
-		require.NoError(f.t, rows.Err())
+	f.exec(`UPDATE inbox_setup SET fresh_start = 'pending'`)
+	if len(ownerEmail) == 0 {
+		f.exec(`UPDATE google_accounts SET email = '' WHERE id = ?`, f.google)
+		f.exec(`UPDATE email_accounts SET email_address = '' WHERE id = ?`, f.imap)
+		defer f.exec(`UPDATE google_accounts SET email = ? WHERE id = ?`, freshMe, f.google)
+		defer f.exec(`UPDATE email_accounts SET email_address = ? WHERE id = ?`, freshMe, f.imap)
 	}
-	read(`SELECT account_id, id FROM gmail_messages`, func(rows *sql.Rows) freshstart.Record {
-		r := freshstart.Record{Source: freshstart.SourceGoogle, Kind: freshstart.KindMail}
-		require.NoError(f.t, rows.Scan(&r.AccountID, &r.Ref))
-		return r
-	})
-	read(`SELECT m.account_id, m.uidvalidity, a.folder, m.uid FROM imap_messages m JOIN email_accounts a ON a.id = m.account_id`,
-		func(rows *sql.Rows) freshstart.Record {
-			r := freshstart.Record{Source: freshstart.SourceImap, Kind: freshstart.KindMail}
-			var validity, uid int64
-			var folder string
-			require.NoError(f.t, rows.Scan(&r.AccountID, &validity, &folder, &uid))
-			r.Ref = freshstart.ImapRef(validity, folder, uid)
-			return r
-		})
-	read(`SELECT e.id, e.calendar_id, c.account_id, e.start_time, e.end_time, e.event_status, e.is_all_day, e.attendees
-		FROM calendar_events e JOIN calendar_calendars c ON c.id = e.calendar_id`, func(rows *sql.Rows) freshstart.Record {
-		r := freshstart.Record{Kind: freshstart.KindEvent}
-		var calendarID, attendees string
-		var account *int64
-		var e freshstart.Event
-		require.NoError(f.t, rows.Scan(&r.Ref, &calendarID, &account, &e.Start, &e.End, &e.Status, &e.AllDay, &attendees))
-		var as []calAttendee
-		require.NoError(f.t, json.Unmarshal([]byte(attendees), &as))
-		for _, a := range as {
-			e.Attendees = append(e.Attendees, a.Email)
-		}
-		r.Source, r.AccountID = freshstart.EventAccount(calendarID, account)
-		r.Version = freshstart.EventVersion(e, ownerEmails)
-		return r
-	})
-	for _, q := range []struct {
-		source string
-		kind   freshstart.Kind
-		query  string
-	}{
-		{freshstart.SourceJira, freshstart.KindIssue, `SELECT account_id, key, updated_at FROM jira_issues`},
-		{freshstart.SourceLinear, freshstart.KindIssue, `SELECT account_id, id, updated_at FROM linear_issues`},
-		{freshstart.SourceJira, freshstart.KindComment, `SELECT account_id, id, '' FROM jira_comments`},
-		{freshstart.SourceLinear, freshstart.KindComment, `SELECT account_id, id, '' FROM linear_comments`},
-	} {
-		read(q.query, func(rows *sql.Rows) freshstart.Record {
-			r := freshstart.Record{Source: q.source, Kind: q.kind}
-			require.NoError(f.t, rows.Scan(&r.AccountID, &r.Ref, &r.Version))
-			return r
-		})
-	}
-	for _, r := range recs {
-		f.exec(`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref, version) VALUES (?, ?, ?, ?, ?)`,
-			r.Source, r.AccountID, string(r.Kind), r.Ref, r.Version)
-	}
-	f.exec(`DELETE FROM inbox_items`)
-	f.exec(`UPDATE inbox_setup SET fresh_start = 'done', fresh_start_at = ?`, f.T.Unix())
+	owner, err := f.d.ResolveOwner()
+	require.NoError(f.t, err)
+	require.Equal(f.t, strings.Join(ownerEmail, ""), owner.Email)
+	done, err := freshstart.Run(context.Background(), f.d, freshstart.Options{Now: func() time.Time { return f.T }})
+	require.NoError(f.t, err)
+	require.True(f.t, done)
 }
 
 // items runs one Inbox pass and counts the items it made.

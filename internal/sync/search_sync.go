@@ -476,7 +476,7 @@ func (o *Orchestrator) searchAndSaveFrom(ctx context.Context, query string, star
 				IsDeleted:  false,
 				Subtype:    "",
 				Permalink:  msg.Permalink,
-				SyncedAt:   o.stampSyncedAt(slackTSUnix(msg.Timestamp)),
+				// SyncedAt: upsertSearchPage, under the write lock.
 			})
 			if plan != nil && plan.isNew(msg.Timestamp) {
 				writes = append(writes, searchMediaWrite(msg, namespacedChannelID, namespacedUserID))
@@ -575,7 +575,11 @@ func searchMediaWrite(m watchtowerslack.SearchMatch, channelID, userID string) s
 
 // upsertSearchPage wraps a batch upsert in its own function scope so that
 // defer tx.Rollback() runs per-page rather than accumulating in the caller's
-// loop. The page's media is recorded in the same transaction.
+// loop. The page's media is recorded in the same transaction. It sets every
+// message's SyncedAt once Begin holds the write lock (BEGIN IMMEDIATE), as
+// upsertMessagePage does: the fresh start takes its moment under the same
+// lock, so a page written after it is never stamped as stored before it,
+// whichever process clears or syncs.
 func (o *Orchestrator) upsertSearchPage(ctx context.Context, msgs []db.Message, media []slackMediaWrite) (int, error) {
 	tx, err := o.db.Begin()
 	if err != nil {
@@ -583,6 +587,9 @@ func (o *Orchestrator) upsertSearchPage(ctx context.Context, msgs []db.Message, 
 	}
 	defer tx.Rollback()
 
+	for i := range msgs {
+		msgs[i].SyncedAt = o.stampSyncedAt(slackTSUnix(msgs[i].TS))
+	}
 	count, err := o.db.UpsertMessageBatch(tx, msgs)
 	if err != nil {
 		return 0, fmt.Errorf("upserting search messages: %w", err)

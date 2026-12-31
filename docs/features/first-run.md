@@ -265,6 +265,10 @@ Change both sides together.
   The row check is what keeps a wiped stamp (Reset LLM data,
   `DaemonStampFiles.clear`) from re-triggering an early briefing on an old
   install (`TestShouldRunBriefingAt_StampWipedRowsExistKeepsHourGate`).
+  Since the quiet start also: the Inbox was never cleared
+  (`inbox_setup.fresh_start_at` is 0). The clearing deletes every briefing, and
+  a cleared install is not a new one
+  (`TestBriefing_ClearedIsNotANewInstall`).
 - **Day plan fresh** = no `day_plans` row at all (`db.HasAnyDayPlan`,
   `internal/db/dayplans.go:207`). DB-only: `lastDayPlanDate` is in memory and
   lost on restart (plan correction 2), so Swift reads no stamp for it.

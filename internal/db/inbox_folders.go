@@ -229,10 +229,7 @@ func resolveOutputFolderTx(tx *sql.Tx, automationID, runID int64, stamp string, 
 	if err := tx.QueryRow(routeTitleSQL, automationID).Scan(&route); err != nil {
 		return nil, fmt.Errorf("reading the inbox folder of automation %d: %w", automationID, err)
 	}
-	line := clipStepText(fmt.Sprintf("folder %q not found — shown in %s", o.FolderSlug, route))
-	if _, err := tx.Exec(`INSERT INTO automation_run_steps (run_id, seq, kind, name, args_json, status, started_at, finished_at)
-		VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM automation_run_steps WHERE run_id = ?), 'log', 'log', ?, 'ok', ?, ?)`,
-		runID, runID, line, stamp, stamp); err != nil {
+	if err := logRunLineTx(tx, runID, stamp, fmt.Sprintf("folder %q not found — shown in %s", o.FolderSlug, route)); err != nil {
 		return nil, fmt.Errorf("journaling the missing folder %q: %w", o.FolderSlug, err)
 	}
 	return nil, nil

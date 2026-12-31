@@ -216,7 +216,7 @@ extension DemoSeed {
             let items = plan.map {
                 LegacyItem(
                     refKind: .planItem, id: $0.id, title: $0.title, subtitle: "", preview: "", stamp: stamp($0.start), end: "",
-                    unread: false, high: false, stopped: false, done: $0.done, date: ""
+                    unread: false, high: false, stopped: false, done: $0.done, date: "", older: false
                 )
             }
             let rows: [[String: Any]] = plan.map { item in
@@ -618,7 +618,7 @@ extension DemoSeed {
                     items: rows.map { row in
                         LegacyItem(
                             refKind: .inboxItem, id: row.id, title: row.kind.text, subtitle: row.who, preview: "", stamp: stamp(row.at),
-                            end: "", unread: false, high: false, stopped: false, done: false, date: "", rule: row.kind.rule
+                            end: "", unread: false, high: false, stopped: false, done: false, date: "", rule: row.kind.rule, older: false
                         )
                     },
                     attention: [], history: [], historyMore: false, dayTitle: ""

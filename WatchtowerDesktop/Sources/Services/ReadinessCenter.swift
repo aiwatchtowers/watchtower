@@ -43,6 +43,9 @@ final class ReadinessCenter {
     /// or after HH:00" of the brief and the day plan (Go's
     /// `config.DefaultBriefingHour` until then).
     private(set) var briefingHour = 8
+    /// Today's brief was already made, there or not
+    /// (`FeatureReadiness.briefMadeToday`), for Home's line.
+    private(set) var briefMadeToday = false
     /// The daemon has been down past `FeatureReadiness.daemonDownGrace`:
     /// the app-wide banner's Start shows. Follows the status poll and the tick.
     private(set) var daemonDown = false
@@ -66,6 +69,8 @@ final class ReadinessCenter {
         var jiraBoardsSelected: Bool
         /// The Slack Live verdicts behind `ReadinessInputs.slackLiveOnly`.
         var slackLiveVerdicts: [String]
+        /// What the clearing of the Inbox left for the brief's gate.
+        var cleared: ClearedInbox?
         /// Which modules made something; nil when that read failed, which
         /// leaves the rest of the snapshot standing.
         var modulesWithOutput: Set<ModuleID>?
@@ -147,6 +152,7 @@ final class ReadinessCenter {
                    memoryHasRun: try ReadinessQueries.memoryHasRun(db),
                    jiraBoardsSelected: try ReadinessQueries.jiraBoardsSelected(db),
                    slackLiveVerdicts: try ReadinessQueries.slackLiveVerdicts(db),
+                   cleared: try ReadinessQueries.clearedInbox(db),
                    modulesWithOutput: readModuleOutputs(db))
     }
 
@@ -225,6 +231,8 @@ final class ReadinessCenter {
         let next = FeatureReadiness.evaluate(inputs)
         if next != readiness { readiness = next }
         if inputs.briefingHour != briefingHour { briefingHour = inputs.briefingHour }
+        let made = FeatureReadiness.briefMadeToday(inputs)
+        if made != briefMadeToday { briefMadeToday = made }
         let down = FeatureReadiness.isDaemonDown(
             running: inputs.daemonRunning, since: inputs.daemonNotRunningSince, now: inputs.now)
         if down != daemonDown { daemonDown = down }
@@ -256,6 +264,7 @@ final class ReadinessCenter {
                 lastIdeas: environment.stamp("last_ideas.txt"),
                 lastStreams: environment.stamp("last_streams.txt")
             ),
+            cleared: snapshot.cleared,
             briefingHour: environment.briefingHour,
             pollIntervalMinutes: FeatureReadiness.parsePollInterval(environment.pollInterval),
             runningBackfillStarts: snapshot.runningBackfillStarts,

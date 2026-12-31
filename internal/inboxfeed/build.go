@@ -270,7 +270,8 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 	if err := readApprovalExtras(ctx, tx, s); err != nil {
 		return nil, err
 	}
-	legacy, err := legacyCounts(ctx, tx, t, now, s.legacy.today, s.waitingForMe.standIn, len(s.notices))
+	legacy, err := legacyCounts(ctx, tx, t, now, s.legacy.today, s.waitingForMe.standIn, len(s.notices),
+		s.legacy.olderIdeasToJudge())
 	if err != nil {
 		return nil, err
 	}

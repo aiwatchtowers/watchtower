@@ -1,5 +1,5 @@
 // Package freshstart says what the Inbox had already been given when it was
-// cleared once (the fresh start, inbox_setup.fresh_start_at = T). A detector
+// cleared once (the fresh start, at db.FreshStartMoment = T). A detector
 // asks it about a record that would otherwise become an item, next to the
 // Inbox watermark and never instead of it. The refs and versions the fresh
 // start writes to inbox_fresh_seen are made here too, so what is written and
@@ -9,11 +9,12 @@ package freshstart
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+
+	"watchtower/internal/db"
 )
 
 // The sources of inbox_fresh_seen: the kind of the record's account.
@@ -25,7 +26,9 @@ const (
 	SourceLinear   = "linear"
 )
 
-// Kind is what a remembered record is.
+// Kind is what a remembered record is. One more kind in the table is no
+// record: the marker that says when the Inbox was cleared
+// (db.MarkFreshStartTx).
 type Kind string
 
 const (
@@ -33,6 +36,12 @@ const (
 	KindEvent   Kind = "event"
 	KindIssue   Kind = "issue"
 	KindComment Kind = "comment"
+	// KindBrief says that the brief of a day was made: Ref is the date
+	// (YYYY-MM-DD), under SourceGoogle and account 0, for it belongs to no
+	// account. Kept are the briefs of the day before the fresh start to the
+	// day after, by the date of the Mac that cleared: the other machine may be
+	// in another time zone.
+	KindBrief Kind = "brief"
 )
 
 // Record is one stored record. Ref is the record's own id: a Gmail message
@@ -67,14 +76,16 @@ type Snapshot struct {
 }
 
 // Load reads T. Call it after the detector's own read: a fresh start
-// committed between the two is then noticed.
+// committed between the two is then noticed. T is inbox_setup.fresh_start_at;
+// while that is 0 it is the moment in the clearing's marker, which reaches the
+// always-on host with the deletions, as the setup row may not
+// (db.FreshStartMoment).
 func Load(ctx context.Context, q Queryer) (*Snapshot, error) {
-	s := &Snapshot{q: q}
-	err := q.QueryRowContext(ctx, `SELECT fresh_start_at FROM inbox_setup WHERE id = 1`).Scan(&s.T)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("reading the moment of the fresh start: %w", err)
+	t, err := db.FreshStartMoment(ctx, q)
+	if err != nil {
+		return nil, err
 	}
-	return s, nil
+	return &Snapshot{T: t, q: q}, nil
 }
 
 // The lookups of Seen. Both bind every column of the primary key. What was
@@ -128,7 +139,7 @@ func sameVersion(kind Kind, stored, now string) bool {
 			i := strings.LastIndexByte(now, '|')
 			return i >= 0 && now[:i] == fields
 		}
-	case KindIssue:
+	case KindIssue, KindBrief:
 	}
 	return stored == now
 }

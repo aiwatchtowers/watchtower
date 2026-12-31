@@ -1028,14 +1028,14 @@ final class InboxListModelTests: XCTestCase {
     private static func planItem(_ id: Int64, stamp: String) -> LegacyItem {
         LegacyItem(
             refKind: .planItem, id: id, title: "Item \(id)", subtitle: "", preview: "", stamp: stamp, end: "",
-            unread: false, high: false, stopped: false, done: false, date: "2026-11-16"
+            unread: false, high: false, stopped: false, done: false, date: "2026-11-16", older: false
         )
     }
 
     private static func trackItem(_ id: Int64, _ title: String) -> LegacyItem {
         LegacyItem(
             refKind: .track, id: id, title: title, subtitle: "Track", preview: "", stamp: "", end: "",
-            unread: true, high: false, stopped: false, done: false, date: ""
+            unread: true, high: false, stopped: false, done: false, date: "", older: false
         )
     }
 

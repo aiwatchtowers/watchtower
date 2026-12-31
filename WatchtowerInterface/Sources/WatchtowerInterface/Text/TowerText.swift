@@ -159,6 +159,8 @@ public extension TowerText {
 
     // §5: the legacy entries.
     static func stopped(_ n: Int) -> String { "Stopped · \(n)" }
+    /// Tracks and ideas with nothing new since the Inbox was cleared once.
+    static func older(_ n: Int) -> String { "Older · \(n)" }
     static let show = "Show"
     static func toJudgeHeader(_ n: Int) -> String { "To judge · \(n)" }
     static let notNow = "Not now"
