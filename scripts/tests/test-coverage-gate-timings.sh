@@ -37,7 +37,9 @@ prev=""
 for a in "\$@"; do
     if [[ "\$prev" == -coverprofile ]]; then
         printf 'mode: set\n%s/a.go:1.1,2.2 1 1\n' "\$1" > "\$a"
-        printf 'ok  \t%s\t10.5s\tcoverage: 1.0%% of statements\n' "\$1"
+        took=10.5s
+        if [[ -e "$TMP/cachedslice" && "\$a" == */0.cov ]]; then took="(cached)"; fi
+        printf 'ok  \t%s\t%s\tcoverage: 1.0%% of statements\n' "\$1" "\$took"
         exit 0
     fi
     prev="\$a"
@@ -193,7 +195,8 @@ old="watchtower/internal/a 11 watchtower/internal/cached 40 watchtower/internal/
 for k in 1 2 3; do
     out="$(COVER_TIMINGS="$old" COVER_REPORT=1 COVER_SHARD_EXTRA="2 1 3 1" SHARD=$k/3 COVER_OUT="$TMP/out" bash "$GATE" "$TMP/thresholds" 2>&1)" \
         || note_fail "shard $k failed: $out"
-    [[ "$out" == *"2 of 4 weights measured"* ]] || note_fail "shard $k: expected its weights line, got: $out"
+    case $k in 1) want="1040 s, plus 0 s" ;; 2) want="40 s, plus 1 s" ;; 3) want="14 s, plus 1 s" ;; esac
+    [[ "$out" == *"shard $k/3 weighs $want of other steps; 2 of 4 weights measured"* ]] || note_fail "shard $k: expected 'weighs $want', got: $out"
 done
 grep -qhx "time watchtower/cmd 63" "$TMP/out"/shard.*.txt || note_fail "cmd's report must add up its six slices"
 next="$(COVER_TIMINGS="$old" bash "$GATE" --shards "$TMP/out" 2> "$TMP/err")" || note_fail "end to end: --shards failed: $(cat "$TMP/err")"
@@ -201,6 +204,20 @@ next="$(COVER_TIMINGS="$old" bash "$GATE" --shards "$TMP/out" 2> "$TMP/err")" ||
 [[ "$(cut -d' ' -f1 <<<"$next" | tr '\n' ' ')" == "watchtower/cmd watchtower/internal/a watchtower/internal/cached " ]] \
     || note_fail "next timings: expected cmd, a and cached (no db, notests, gone), got: $next"
 grep -qx "watchtower/internal/cached 40" <<<"$next" || note_fail "a cached result must keep the old figure, got: $next"
+
+# One cmd slice cached: cmd has no time, but its other slices' seconds are
+# reported, count for its shard, and the shard is scaled as cmd's all the same.
+touch "$TMP/cachedslice"
+COVER_REPORT=1 SHARD=1/3 COVER_OUT="$TMP/cached" bash "$GATE" "$TMP/thresholds" > /dev/null 2>&1 || note_fail "a shard with a cached slice failed"
+rm "$TMP/cachedslice"
+[[ "$(grep -E '^(time|part) watchtower/cmd' "$TMP/cached/shard.1of3.txt")" == "part watchtower/cmd 52.5" ]] \
+    || note_fail "a cached cmd slice: expected its five other slices as a part, got: $(cat "$TMP/cached/shard.1of3.txt")"
+BAD="$(fresh_dir)"
+printf '%s\n' "tree watchtower/cmd" "tree watchtower/internal/a" "ran watchtower/cmd" "ran watchtower/internal/a" \
+    "wall 100" "part watchtower/cmd 100" "time watchtower/internal/a 600" > "$BAD/shard.1of1.txt"
+# 700 s in 100 s of wall-clock is 7 at once: a weighs half its 600.
+[[ "$(COVER_TIMINGS="watchtower/cmd 900" bash "$GATE" --shards "$BAD" 2> /dev/null | tr '\n' ' ')" == "watchtower/cmd 900 watchtower/internal/a 300 " ]] \
+    || note_fail "a cached cmd slice: cmd must keep its weight and its shard be scaled"
 
 # Without COVER_REPORT a shard writes no report; a red shard leaves none.
 COVER_OUT="$TMP/plain" SHARD=1/3 bash "$GATE" "$TMP/thresholds" > /dev/null 2>&1 || note_fail "a plain shard failed"
@@ -212,6 +229,7 @@ no_report() {
     [[ ! -e "$TMP/out/shard.1of3.txt" ]] || note_fail "$1: the shard must leave no report"
 }
 echo "watchtower/cmd 101" > "$TMP/unmet"
+no_report "no thresholds file" "$TMP/absent"
 no_report "a threshold not met" "$TMP/unmet"
 touch "$TMP/red"
 no_report "a red test" "$TMP/thresholds"

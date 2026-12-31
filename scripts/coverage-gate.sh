@@ -80,11 +80,6 @@ export -n COVER_TIMINGS COVER_REPORT COVER_SHARD_EXTRA
 REPORT=""
 TEST_STATUS=0
 
-if [[ ! -f "$THRESHOLDS_FILE" ]]; then
-    echo "coverage-gate: threshold file not found: $THRESHOLDS_FILE" >&2
-    exit 2
-fi
-
 cd "$ROOT"
 
 # This shard's report for --shards. An earlier run's goes before anything can
@@ -92,6 +87,11 @@ cd "$ROOT"
 if [[ -n "$COVER_REPORT" && -n "$SHARD" && $LIST_ONLY -eq 0 && -z "$MERGE_DIR$SHARDS_DIR" ]]; then
     REPORT="$COVER_OUT/shard.${SHARD%%/*}of${SHARD##*/}.txt"
     rm -f "$REPORT"
+fi
+
+if [[ ! -f "$THRESHOLDS_FILE" ]]; then
+    echo "coverage-gate: threshold file not found: $THRESHOLDS_FILE" >&2
+    exit 2
 fi
 
 # watchtower/cmd is most of the suite's wall-clock: 1 300+ tests, none
@@ -167,7 +167,8 @@ if [[ -n "$SHARDS_DIR" ]]; then
     # shard (SPREAD_PKG to none: its slices are --merge's to check).
     # Only the seconds of cmd's shard are scaled down to LANES at once: with cmd's
     # slices beside the other packages it runs 5.4-6.4 at once, so its raw
-    # seconds count almost double. The other shards' stay as measured.
+    # seconds count almost double. The other shards' stay as measured. A "part"
+    # line has seconds that count for the shard alone, not as a weight.
     COVER_TIMINGS="$COVER_TIMINGS" awk -v lanes="$LANES" -v cmd="$CMD_PKG" -v n="$n" -v spread="$SPREAD_PKG" "$TIMINGS_AWK"'
         FNR == 1 { f++ }
         $1 == "tree" {
@@ -176,8 +177,10 @@ if [[ -n "$SHARDS_DIR" ]]; then
             if (!($2 in tree)) order[++m] = $2
             tree[$2]++
         }
+        $1 == "ran" && $2 == cmd { crowded = f }
         $1 == "ran" { ran[$2]++; if (!($2 in tree)) order[++m] = $2 }
         $1 == "time" { secs[$2] = $3; from[$2] = f; total[f] += $3 }
+        $1 == "part" { total[f] += $3 }
         $1 == "wall" { wall[f] = $2 }
         function bad(msg) { print "coverage-gate: " msg > "/dev/stderr"; failed = 1 }
         END {
@@ -195,7 +198,7 @@ if [[ -n "$SHARDS_DIR" ]]; then
                 if (p == spread && n > 1) continue
                 if (p in secs) {
                     f = from[p]; s = secs[p]
-                    if (f == from[cmd] && wall[f] > 0 && total[f] > lanes * wall[f]) s *= lanes * wall[f] / total[f]
+                    if (f == crowded && wall[f] > 0 && total[f] > lanes * wall[f]) s *= lanes * wall[f] / total[f]
                     if (p in w) s = (s + w[p]) / 2
                     s = int(s + 0.5)
                     print p, (s < 1) ? 1 : s
@@ -242,7 +245,7 @@ MY_PKGS="$(echo "$ALL_PKGS" | COVER_TIMINGS="$COVER_TIMINGS" awk -v extra="$COVE
         w[cmd] = cmdw
         load_timings(measured)
         nx = split(extra, xs, " ")
-        for (j = 1; j < nx; j += 2) load[xs[j] + 0] += xs[j + 1] * lanes
+        for (j = 1; j < nx; j += 2) { load[xs[j] + 0] += xs[j + 1] * lanes; if (xs[j] + 0 == k) other += xs[j + 1] }
         # Heaviest first; equal weights keep go list order (stable insertion).
         m = 0
         for (i = 1; i <= NR; i++) {
@@ -257,9 +260,9 @@ MY_PKGS="$(echo "$ALL_PKGS" | COVER_TIMINGS="$COVER_TIMINGS" awk -v extra="$COVE
             best = 1
             for (s = 2; s <= n; s++) if (load[s] < load[best]) best = s
             load[best] += wt[i]
-            if (best == k) print order[i]
+            if (best == k) { print order[i]; own += wt[i] }
         }
-        if (!quiet) printf "coverage-gate: shard %s weighs %d s; %d of %d weights measured\n", shard, load[k], nm, m > "/dev/stderr"
+        if (!quiet) printf "coverage-gate: shard %s weighs %d s, plus %d s of other steps; %d of %d weights measured\n", shard, own, other, nm, m > "/dev/stderr"
     }')"
 
 # A list is searched with `grep -q … <<<"$LIST"`, never `echo "$LIST" | grep -q`:
@@ -465,8 +468,8 @@ if [[ $failed -ne 0 ]]; then
     exit 1
 fi
 
-# The report. A cached result has no seconds, and one
-# slice without them voids the sum.
+# The report. A cached result has no seconds; one slice without them voids the
+# package's time, and the other slices' seconds are its "part".
 if [[ -n "$REPORT" ]]; then
     mkdir -p "$COVER_OUT"
     {
@@ -480,7 +483,7 @@ if [[ -n "$REPORT" ]]; then
                 sub(/\[shard .*/, "", p)
                 if ($3 ~ /^[0-9.]+s$/) sum[p] += $3; else void[p] = 1
             }
-            END { for (p in sum) if (!(p in void)) print "time", p, sum[p] }' <<<"$OUTPUT"
+            END { for (p in sum) print (p in void) ? "part" : "time", p, sum[p] }' <<<"$OUTPUT"
     } > "$REPORT"
 fi
 
