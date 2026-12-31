@@ -5,9 +5,13 @@
 #
 # Why two: `--parallel` starts one process per test case, which costs about
 # 0.25 s each. The slow classes (hosted feeds that wait for real layout) are
-# 12% of the tests and 91% of the time, so they gain from it; the other ~1000
-# take half a minute in one process and would take longer in a thousand. The
+# 11% of the tests and 85% of the time, so they gain from it; the other ~1000
+# take a minute at most in one process and would take longer in a thousand. The
 # Kit's 2400 tests take 25 s in all, so CI runs them serially.
+#
+# ChatFeedScrollCostTests is slow too but stays in the serial pass: it compares
+# instruction counts within 10%, and one parallel run in 20 missed that for a
+# reason not found.
 #
 # The passes split on one regex (--filter / --skip), so a new class lands in
 # the serial pass. The run fails when a test `swift test list` names ran in
@@ -19,7 +23,7 @@
 
 set -euo pipefail
 
-SLOW='ChatFeedReadingPlaceTests|ChatReadingPlaceLoadTests|ChatFeedOnePathTests|ChatFeedReaderPlaceTests|ShortChatLayoutTests|ChatFeedScrollCostTests|ChatFeedNewestRowTests|ChatFeedGestureTests'
+SLOW='ChatFeedReadingPlaceTests|ChatReadingPlaceLoadTests|ChatFeedOnePathTests|ChatFeedReaderPlaceTests|ShortChatLayoutTests|ChatFeedNewestRowTests|ChatFeedGestureTests'
 # The cores of the hosted arm64 runner. Explicit, so a larger machine keeps
 # the same load.
 WORKERS=3
