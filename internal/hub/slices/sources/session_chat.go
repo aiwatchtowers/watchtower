@@ -75,6 +75,12 @@ type ChatFetch func(ctx context.Context, sessionID int64, toolUseID string) ([]s
 // (nil: sessionagent.DropSession and sessionfeed.DropAll; none with a Fetch
 // that is not the default). Live reads a live session's activity for the main
 // chat's payload (nil: sessionagent.ReadSessionLive in-process under Env).
+// OnRead (nil = none) is called once per read whose payload was stored, after
+// the store (a cold open with a tail: after its full payload), outside the
+// source's mutex: id is the record id, readAt when that read began, changed
+// whether the stored payload differs from the previous one. A failed read
+// does not call it. A cold open whose full payload fails to encode after its
+// tail was stored gets no call; the next read gets its own.
 type SessionChatOptions struct {
 	Timing   ChatTiming
 	Fetch    ChatFetch
@@ -85,6 +91,7 @@ type SessionChatOptions struct {
 	Liveness func() Liveness
 	Active   func() bool
 	OnChange func()
+	OnRead   func(id string, readAt time.Time, changed bool)
 	Now      func() time.Time
 }
 
@@ -143,6 +150,8 @@ type chatRun struct {
 	last       time.Time
 	payload    []byte
 	storedLive bool
+	// readAt is when the read behind payload began (Item.ReadAt).
+	readAt time.Time
 	// storedAt is when payload was stored. tail is set while payload is a
 	// cold open's tail; full is the full payload of the same read, held
 	// until a pass stores it or a newer payload replaces the tail.
@@ -311,7 +320,7 @@ func (s *SessionChatSource) Items(context.Context) ([]hubslices.Item, error) {
 			}
 			r.tailOffered = r.tailOffered || r.tail
 			// The publisher owns (and clears) what Items returns.
-			items = append(items, hubslices.Item{ID: k.id(), Payload: bytes.Clone(r.payload)})
+			items = append(items, hubslices.Item{ID: k.id(), Payload: bytes.Clone(r.payload), ReadAt: r.readAt})
 		}
 	}
 	slices.SortFunc(items, func(a, b hubslices.Item) int { return cmp.Compare(a.ID, b.ID) })
@@ -688,7 +697,7 @@ func (s *SessionChatSource) run(ctx context.Context, d dueRun, gen int) {
 	withActivity := live && k.agent == ""
 	// read_ms is the time until the stored payload's reads are done: the
 	// entries for a tail, the entries and the activity otherwise.
-	st := chatStore{live: live, readMS: max(s.o.Now().Sub(readAt).Milliseconds(), 0), entries: len(entries)}
+	st := chatStore{readAt: readAt, live: live, readMS: max(s.o.Now().Sub(readAt).Milliseconds(), 0), entries: len(entries)}
 	if s.isCold(d) && phoneEntryCount(entries) > ChatTailEntries {
 		tail, err := s.encode(entries, k.session, k.agent, live, nil, ChatTailEntries)
 		if err == nil {
@@ -851,11 +860,13 @@ func (s *SessionChatSource) holdFull(d dueRun, gen int, entries []sessionfeed.En
 
 // chatStore is what one pass stores for a run: a read's payload (tail set
 // for a cold open's tail), or a held full payload (no read: the open
-// line's read numbers and the stored liveness stay the tail read's).
+// line's read numbers, the stored liveness and the read's start stay the
+// tail read's).
 type chatStore struct {
 	payload []byte
 	tail    bool
 	held    bool
+	readAt  time.Time
 	live    bool
 	readMS  int64
 	entries int
@@ -878,7 +889,8 @@ func (s *SessionChatSource) isCold(d dueRun) bool {
 // A tail is stored only on a run with no payload; a held full payload only
 // over its own tail, which it then no longer holds; any other payload
 // replaces a tail and drops what it held (the newer read wins). A changed
-// payload nudges the publisher. It reports whether st was stored.
+// payload nudges the publisher. A stored read's payload, unless it is a tail,
+// ends that read: OnRead. It reports whether st was stored.
 func (s *SessionChatSource) store(d dueRun, gen int, st chatStore) bool {
 	k := d.key
 	s.mu.Lock()
@@ -895,6 +907,10 @@ func (s *SessionChatSource) store(d dueRun, gen int, st chatStore) bool {
 			// An unchanged re-read keeps the time the bytes became ready.
 			r.storedAt = now
 		}
+		// A held full payload and a stripped copy (replaces) are no new read.
+		if !st.held && st.replaces == nil {
+			r.readAt = st.readAt
+		}
 		if !st.held {
 			r.storedLive = st.live
 		}
@@ -903,9 +919,17 @@ func (s *SessionChatSource) store(d dueRun, gen int, st chatStore) bool {
 			o.tailCut, o.fullPending = st.tail, st.tail
 		}
 	}
+	readDone := stored && !st.tail && st.replaces == nil
+	var readAt time.Time
+	if readDone {
+		readAt = r.readAt
+	}
 	s.mu.Unlock()
 	if changed && s.o.OnChange != nil {
 		s.o.OnChange()
+	}
+	if readDone && s.o.OnRead != nil {
+		s.o.OnRead(k.id(), readAt, changed)
 	}
 	return stored
 }

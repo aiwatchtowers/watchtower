@@ -437,6 +437,8 @@ final class AppEnvironment {
             let outbox = session.outbox
             return LatencyHubSource(
                 samples: { try store.latencySamples(since: $0) },
+                confirm: { try store.confirmSamples(since: $0) },
+                wake: { try store.wakeSamples(since: $0) },
                 ordered: { try await outbox.orderedActions() }
             )
         }
@@ -446,6 +448,7 @@ final class AppEnvironment {
     var outbox: ActionOutbox { activeSession.outbox }
     var reportRequests: SessionReportRequester { activeSession.reportRequests }
     var chatRequests: SessionChatRequester { activeSession.chatRequests }
+    var recordConfirm: (ActionKind, Int) -> Void { activeSession.recordConfirm }
     var boardWriter: BoardWriter { activeSession.boardWriter }
     var askDrafts: AskDraftStore { activeSession.askDrafts }
     var askAnswerer: AskAnswerer { activeSession.askAnswerer }
