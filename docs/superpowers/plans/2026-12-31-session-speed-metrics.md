@@ -190,6 +190,8 @@ structs the handlers already decode (`session_input.go`, `chat_request.go`) and 
 
 Weight: hard
 Depends on: Task 1, Task 2; **external:** package B's commit that adds `slices.Item.ReadAt`, fills it in `SessionChatSource.Items` and adds `SessionChatOptions.OnRead func(id string, readAt time.Time, changed bool)` Session #652 sends the hash once that commit passed its review. Take it with `git cherry-pick <hash>` into this branch (the spec's "waits for package B's commit"); if it does not apply cleanly, wait for B's merge into `feature/session-speed` and merge the umbrella instead. Never write these hooks here.
+
+Package B may change the hooks after the picked commit. So: (1) before Task 3's own commit and again before the final merge, `git fetch` and merge `origin/feature/session-speed` into this branch if B has merged; (2) a conflict in a file of package B (`session_chat.go`, its tests, the `Item` struct in `publisher.go`) is resolved by taking the umbrella's side whole (`git checkout --theirs <file>` for B's own files; for `publisher.go` keep B's `Item` and this branch's stamps); (3) after such a merge run Step 0 and Step 4 again — a changed hook signature shows as a compile error in the wiring, which is then fixed here.
 Promises: P4, P5, P6
 
 **Files:**
@@ -233,13 +235,16 @@ Promises: P7
 **Files:**
 - Create: `WatchtowerMobile/Sources/App/Hubs/HubSession+Confirm.swift`
 - Modify: `WatchtowerMobile/Sources/Features/Workbench/SessionChatViewModel.swift` (init, `appeared()`, `show()`, `noteOutgoing`, `dropShownSent`)
-- Modify: the two places that build the model — `SessionChatView.swift:29` and `WorkchatView.swift:60`
+- Modify: the two places that build the model — `SessionChatView.swift:29` (its `init`) and `WorkchatView.swift:60` (`chatModel` and its `init`)
+- Modify: the callers of those views, which pass `env.store` and `env.chatRequests` today — `WorkchatView.swift:142`, `WorkbenchListView.swift:163`, `NowStackRoute.swift:73` (`SessionChatView`), `Watchman/SessionScreen.swift:60` (`WorkchatView`), and every test or preview that builds either view (`grep -rn 'SessionChatView(\|WorkchatView(' WatchtowerMobile`)
+- Modify: `WatchtowerMobile/Sources/App/AppEnvironment.swift` (one accessor beside `chatRequests`, ~447)
 - Test: `WatchtowerMobile/Tests/SessionChatConfirmWiringTests.swift`
 - Test: `WatchtowerMobile/Tests/SessionChatConfirmTests.swift`
 
 **Interfaces:**
 - Consumes: `ConfirmInterval.ms(from:to:)` (Task 6); `ReplicaStore.recordConfirm(kind:ms:transport:at:)`.
-- Produces: `static func HubSession.confirmWriter(store: ReplicaStore, route: HubRoute?) -> (ActionKind, Int) -> Void` — the transport rule and the log line of `HubSession+Overlays.swift:17-22`, for one sample. `SessionChatViewModel` gets an init parameter `recordConfirm: (ActionKind, Int) -> Void = { _, _ in }`, and one factory both views call instead of the init: `static func SessionChatViewModel.forScreen(sessionID:agentID:store:requester:route:)` (plus whatever arguments the two call sites pass today), which sets `recordConfirm: HubSession.confirmWriter(store: store, route: route)`. The views take the route from the hub session that gave them `store`.
+- Produces: `static func HubSession.confirmWriter(store: ReplicaStore, route: HubRoute?) -> (ActionKind, Int) -> Void` — the transport rule and the log line of `HubSession+Overlays.swift:17-22`, for one sample. `HubSession+Confirm.swift` also gives `extension HubSession { var recordConfirm: (ActionKind, Int) -> Void }` — computed, `Self.confirmWriter(store: store, route: route)` with the session's **own** `route` (the value `makeWriters` gets), so `HubSession.swift` is not edited. `AppEnvironment` gets `var recordConfirm: (ActionKind, Int) -> Void { activeSession.recordConfirm }`, as `store` and `chatRequests` are today.
+- The route never travels through a view: `SessionChatViewModel`, `SessionChatView.init` and `WorkchatView.init` each get a parameter `recordConfirm: @escaping (ActionKind, Int) -> Void` with **no default**, and the callers pass `env.recordConfirm` beside `env.store`. A missed place does not compile; tests that do not look at it pass `{ _, _ in }`. No view or model builds a writer from a route of its own, so a relay hub's sample cannot be written as iCloud by a forgotten argument.
 
 Points (spec §5.1), all on the model's injected `clock`:
 - **Open:** from `open.start` (set once in `appeared()`) to the first run of `show()` that leaves `chat != nil` — the kept copy or the tower's record, whichever is first. One sample per screen (a flag beside `open`).
@@ -262,10 +267,10 @@ Points (spec §5.1), all on the model's injected `clock`:
 | `testScreenClosedBeforeLineShownRecordsNothing` | send at 10 s, the screen disappears at 11 s, the record with the line arrives at 12 s → no call |
 | `testSenderWithoutChatModelRecordsNothing` | a line sent through `SessionInputSender` with no chat model alive → the closure is never called |
 
-- [ ] **Step 1b: Write `SessionChatConfirmWiringTests`:** `testScreenModelWritesAConfirmRow` — a model from `forScreen` on `TestPhone.replica()` opens and shows a record → `store.confirmSamples(since:)` holds one `session_chat_request` row with the route's transport; `testViewsBuildTheModelThroughTheFactory` — in `Sources/`, `SessionChatViewModel(` occurs only inside `forScreen` (read the two view files from the test bundle's source root the way the existing `*WiringTests` read sources; if no such helper exists, keep this as the grep in Step 4).
+- [ ] **Step 1b: Write `SessionChatConfirmWiringTests`:** `testRelaySessionWritesRelayRows` — a `HubSession` built on a relay route (the helper the existing relay session tests use): `session.recordConfirm(.sessionChatRequest, 300)` → one row in `session.store.confirmSamples(since:)` with transport relay; `testCloudKitSessionWritesICloudRows` — the same with no route → iCloud; `testEnvironmentUsesTheActiveSession` — an environment with a relay hub active: `env.recordConfirm(.sessionInput, 200)` lands in that hub's replica with transport relay, and nothing lands in the other hub's replica; `testNegativeIntervalWritesNoRow`.
 - [ ] **Step 2: Run** `make mobile-test MOBILE_FILTER='SessionChatConfirmTests|SessionChatConfirmWiringTests' MOBILE_DEST=…OS=26.4` — expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `make mobile-test MOBILE_FILTER='SessionChatConfirmTests|SessionChatConfirmWiringTests|SessionChatTimingTests|SessionChatWiringTests' …` and `make lint-swift` — PASS; `grep -rn 'SessionChatViewModel(' WatchtowerMobile/Sources` shows only the factory. `SessionChatTimingTests` must pass unchanged.
+- [ ] **Step 4: Run** `make mobile-test MOBILE_FILTER='SessionChatConfirmTests|SessionChatConfirmWiringTests|SessionChatTimingTests|SessionChatWiringTests' …` and `make lint-swift` — PASS; `grep -rn 'confirmWriter(' WatchtowerMobile/Sources` shows one caller, `HubSession.recordConfirm`. `SessionChatTimingTests` must pass unchanged.
 - [ ] **Step 5: Commit** `feat(mobile): confirm timings for a session line and a chat open (#4099)`; release the claim.
 
 ### Task 5: Phone — confirm for `session_start`
@@ -275,11 +280,13 @@ Depends on: Task 6, Task 4 (`HubSession.confirmWriter`); **external:** package A
 Promises: P7
 
 **Files:**
-- Modify: `WatchtowerMobile/Sources/Features/Workbench/StartSessionSheet.swift` (`openStarted(_:)`, a `recordConfirm` parameter), every place that presents the sheet (find them with `grep -rn 'StartSessionSheet(' WatchtowerMobile/Sources`; each passes `HubSession.confirmWriter(store:route:)` of its hub session; the parameter has no default, so a missed place does not compile)
+- Modify: `WatchtowerMobile/Sources/Features/Workbench/StartSessionSheet.swift` (`openStarted(_:)`, an init parameter `recordConfirm: @escaping (ActionKind, Int) -> Void` with no default)
+- Modify: the one place in `Sources` that builds the sheet, `WatchtowerMobile/Sources/App/TabSheetHost.swift` — it passes `env.recordConfirm` (Task 4)
+- Modify: the tests that build the sheet — `Tests/ScreenshotTourTests.swift`, `Tests/WatchmanStartSheetTests.swift`, `Tests/WatchmanStartShots.swift` — each passes `{ _, _ in }`; check the list with `grep -rln 'StartSessionSheet(' WatchtowerMobile` after package A's merge
 - Test: `WatchtowerMobile/Tests/SessionStartConfirmTests.swift`
 
 **Interfaces:**
-- Consumes: `ConfirmInterval.ms(from:to:)`, `HubSession.confirmWriter`, `StartAttempt.tappedAt`.
+- Consumes: `ConfirmInterval.ms(from:to:)`, `AppEnvironment.recordConfirm` (Task 4), `StartAttempt.tappedAt`.
 - Produces: a pure `static func startConfirmMs(tappedAt: Date?, openedAt: Date) -> Int?` next to `openStarted(_:)` (it calls `ConfirmInterval.ms`), and one call in `openStarted(_:)`: `if let ms = … { recordConfirm(.sessionStart, ms) }`.
 
 - [ ] **Step 1: Write the tests:**
@@ -290,13 +297,13 @@ Promises: P7
 | `testRetryKeepsTheFirstTap` | the same `actionID` retried at 3 s, opened at 6 s → 6000 |
 | `testFailedStartRecordsNothing` | the start fails → no call |
 | `testSheetClosedBeforeOpenRecordsNothing` | the sheet is dismissed at 2 s, the applied echo and the session record arrive at 4 s → `openStarted` does not run and there is no call |
-| `testStartWritesAConfirmRow` | with `HubSession.confirmWriter` on `TestPhone.replica()` → one `session_start` row in `confirmSamples(since:)` |
+| `testStartWritesAConfirmRow` | the sheet built with a relay `HubSession`'s `recordConfirm` → one `session_start` row with transport relay in that session's `confirmSamples(since:)` |
 | `testRestoredAttemptWithoutTapTimeRecordsNothing` | `tappedAt == nil` → no call |
 | `testClockSteppedBackRecordsNothing` | `openedAt` before `tappedAt` → no call |
 
 - [ ] **Step 2: Run** `make mobile-test MOBILE_FILTER=SessionStartConfirmTests …` — FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the same filter plus package A's start tests class and `make lint-swift` — PASS.
+- [ ] **Step 4: Run** `make mobile-test MOBILE_FILTER='SessionStartConfirmTests|WatchmanStartSheetTests|ScreenshotTourTests' …` plus package A's start tests class, and `make lint-swift` — PASS (`WatchmanStartShots` only has to compile: it builds with the test bundle).
 - [ ] **Step 5: Commit** `feat(mobile): confirm timing for a session start (#4099)`; release the claim.
 
 ### Task 6: Phone — Diagnostics shows confirm and wake
