@@ -269,28 +269,40 @@ extension HostedRelaySession {
 /// starts a new one. A waiter that is cancelled cancels the request: `read` cancels its waiters only once nobody
 /// waits for its answer any more.
 private final class SharedHTTPSRequest: Sendable {
-    private let request = OSAllocatedUnfairLock<Task<Relay_V1_Response, any Error>?>(initialState: nil)
+    private struct Slot {
+        var started = 0
+        var request: (number: Int, task: Task<Relay_V1_Response, any Error>)?
+    }
+
+    private let slot = OSAllocatedUnfairLock(initialState: Slot())
 
     func answer(_ start: @escaping @Sendable () async throws -> Relay_V1_Response) async throws -> Relay_V1_Response {
-        let task = request.withLock { request in
-            if let request { return request }
-            let started = Task(operation: start)
-            request = started
-            return started
-        }
-        do {
-            return try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
-            }
-        } catch {
-            if !HostedRelaySession.endsRead(error) {
-                request.withLock { request in
-                    if request == task { request = nil }
+        let task = slot.withLock { slot in
+            if let request = slot.request { return request.task }
+            slot.started += 1
+            let number = slot.started
+            // The request forgets itself before its failure reaches a waiter, so no caller meets a finished one.
+            let started = Task { [self] in
+                do {
+                    return try await start()
+                } catch {
+                    if !HostedRelaySession.endsRead(error) { forget(number) }
+                    throw error
                 }
             }
-            throw error
+            slot.request = (number, started)
+            return started
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func forget(_ number: Int) {
+        slot.withLock { slot in
+            if slot.request?.number == number { slot.request = nil }
         }
     }
 }
