@@ -78,6 +78,9 @@ final class ChatComposerPhoneTests: XCTestCase {
         XCTAssertTrue(pump { found = Self.find(in: window); return found != nil }, "the field's text view shows")
         let view = try XCTUnwrap(found)
         view.pasteboard = pasteboard
+        // UIKit's smart delete also takes the space before what is deleted, but only once a keyboard has shown in this
+        // process: with the default, a test's result depends on which classes ran before it.
+        view.smartInsertDeleteType = .no
         return view
     }
 
