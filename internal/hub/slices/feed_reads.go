@@ -42,8 +42,8 @@ func (p *Publisher) NoteRead(kind Kind, id string, readAt time.Time) {
 	if p.c.Latency == nil || id == "" || kind != KindSessionChat {
 		return
 	}
-	now := p.clock()
 	p.mu.Lock()
+	now := p.clock() // under the lock: a save that landed first is never stamped later than this
 	seen, ok := p.feed.published[id]
 	current := ok && seen == p.feed.changes
 	if !current {

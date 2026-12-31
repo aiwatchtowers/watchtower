@@ -601,8 +601,17 @@ func TestNoteReadClosesUnchangedReRead(t *testing.T) {
 	f.p.NoteRead(KindSessionChat, "7", read)
 	f.p.NoteRead(KindSessionChat, "8", f.clock())
 	f.wantSteps("a stale read or another record's")
+	f.read(`{"v":1}`, false) // 20 ms after the apply
+	want := []state.LatencyRow{{Step: state.StepNudgeSaved, Transport: "relay", Kind: chatRequest,
+		P50: 20 * time.Millisecond, P90: 20 * time.Millisecond, Samples: 1}}
+	if got := kindRows(t, f.rig, f.rec, chatRequest); !slices.Equal(got, want) {
+		t.Fatalf("after an unchanged re-read\n got  %+v\n want %+v", got, want)
+	}
+	f.advance(time.Second)
 	f.read(`{"v":1}`, false)
-	f.wantSteps("an unchanged re-read", state.StepNudgeSaved)
+	if got := kindRows(t, f.rig, f.rec, chatRequest); !slices.Equal(got, want) {
+		t.Fatalf("a second NoteRead added\n got  %+v\n want %+v", got, want)
+	}
 
 	f.publisherWith(Config{}).NoteRead(KindSessionChat, "7", read) // no recorder: a no-op
 }

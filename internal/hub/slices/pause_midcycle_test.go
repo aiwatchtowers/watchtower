@@ -365,6 +365,7 @@ func TestPauseAccountsTheSaveBeforeACutDelete(t *testing.T) {
 	if err != nil || rep.Saved != 1 || rep.Deleted != 0 || len(rep.Skipped) != 1 {
 		t.Fatalf("cycle = %+v %v; want one record saved, one refused, no delete", rep, err)
 	}
+	// No kind stamp: a kind with a skipped record (target-3, refused) gets none.
 	if len(lat.kinds) != 0 {
 		t.Errorf("kind stamps %+v, want none: a record of it was refused", lat.kinds)
 	}

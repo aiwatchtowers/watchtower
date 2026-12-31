@@ -5,15 +5,15 @@ import WatchtowerSync
 // MARK: - Confirm samples outside the overlay book (session speed metrics, #4099)
 
 extension HubSession {
-    /// Writes one tap → shown timing to the replica's `latency_confirm`, on the same transport rule and with the
-    /// same log line as the overlay book's echo timings (`makeWriters`). A negative time writes and logs nothing.
+    /// Writes one tap → shown timing to the replica's `latency_confirm`, on the same transport rule, and log
+    /// it. A negative time writes and logs nothing.
     static func confirmWriter(store: ReplicaStore, route: HubRoute?) -> (ActionKind, Int) -> Void {
         let transport = transportKind(of: route ?? .cloudKit(.private))
         return { kind, ms in
             store.recordConfirm(kind: kind, ms: ms, transport: transport, at: Date())
             guard ms >= 0 else { return }  // a clock moved: no row either
             let what = "\(kind.rawValue), \(transport.rawValue)"
-            logger.info("confirm: applied echo in \(ms, privacy: .public) ms (\(what, privacy: .public))")
+            logger.info("confirm: \(what, privacy: .public) in \(ms, privacy: .public) ms")
         }
     }
 

@@ -52,6 +52,8 @@ func TestPauseLetsABatchThatAnswersFinish(t *testing.T) {
 		t.Error("a delete went out after the pause")
 	}
 	at := b.clock()
+	// Two kind stamps for three saved kinds: a kind with a skipped record
+	// (the refused digest) gets no kind stamp.
 	wantStamps(t, "kind stamps", lat.kinds, []kindStamp{
 		{"relay", "target", at, at, true},
 		{"relay", "workbench", at, at, true},
