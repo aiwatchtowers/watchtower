@@ -96,7 +96,7 @@ action: nav:automations
 
 ## When it's empty or wrong
 
-Before today's brief exists, today's card says "No brief for today yet." and "Generated once a day at or after 08:00" (your hour), then a status line; once briefings have run before it says "Today's brief at or after 08:00".
+Before today's brief and plan exist, the card says "No brief for today yet." and "Generated once a day at or after 08:00" (your hour), then a status line; while an older brief exists, "Today's brief at or after 08:00".
 
 - **Connect Slack, Google, Jira, Linear or an email account so Watchtower knows who you are.** There is no owner yet. Click **Open Connections** and connect one. A freshly connected Jira site or Linear workspace can show this for a moment while your identity is read; Home then says "Waiting for your Jira identity…" (or Linear).
 - **Off — Turn on.** Click **Turn on**.

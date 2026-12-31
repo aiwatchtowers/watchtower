@@ -26,7 +26,7 @@ The list has these groups, each with its count:
 - **Today**: today's cards, newest first; a dot marks an unread one.
 - **Earlier**: everything older. It starts folded.
 - **Folded by your rules** (on **All**): messages [your rules](inbox-tune.md#say-what-matters-to-you) fold, each with its rule. Starts closed; nothing in it notifies or counts as waiting.
-- **Not set up: …** (last on **All**, after the setup): Morning brief, Idea finder or Track my threads while unused. **Show** offers **Try** and **Remove**.
+- **Not set up: …** (Mac, last on **All**, after the setup): Morning brief, Idea finder or Track my threads while a step is missing. **Show** offers **Try** and **Remove**.
 
 The card pane's header has segments (**Card**, **Automation**; the brief adds **Today** and **History**) and **⋯**; its status bar holds the state and buttons.
 
@@ -169,7 +169,7 @@ Click a row, or step with **↑**/**↓**: the card opens and counts as read. **
 
 A message card has **Open in Slack** (or Mail, Jira, Linear), **Reply…**, **Done**, **Hide**, **Snooze**, **Discuss in Chat** and **Hand to Agent…**. A failed press shows the error and **Retry**.
 
-The card's **⋯** (or a right-click on a row) has **Mark as Read**, **Move Automation to Folder** and **Done**; an automation's also **Run Now**, **Schedule…** and **Turn Off**.
+The header's **⋯** (or a right-click on a row) has **Mark as Read**, **Move Automation to Folder** and **Done**; the **⋯** by an automation card's title has **Run Now**, **Schedule…** and **Turn Off**.
 
 ### Reply to a message
 <!-- learn

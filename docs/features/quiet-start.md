@@ -85,6 +85,6 @@ The notes of the version that ships the quiet start begin with these lines (plan
 > This version clears your Inbox once, folders included. Targets, chats, automations and synced messages stay.
 >
 > - There is no undo. Messages you had not answered are not listed again: look through Slack, your mail and your tracker once.
-> - Today's brief goes with the rest, and the next one comes tomorrow. **Make today's brief** on the Morning brief card makes one now.
+> - Briefs go too. If today's was already made, the next one comes tomorrow; **Make today's brief** on the Morning brief card makes one now.
 > - Tracks and ideas stay. Those with nothing new wait under **Older · N**.
 > - With an always-on host, leave the Mac open and online for the first few minutes after the update.
