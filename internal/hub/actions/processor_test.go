@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/hub/hubtest"
 	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/link"
+	"watchtower/internal/hub/measure"
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
@@ -1045,6 +1046,99 @@ func TestAppliedActionGivesReadAppliedSample(t *testing.T) {
 	w.pass()
 	if len(lat.calls) != 1 {
 		t.Fatalf("a failed action was stamped: %+v", lat.calls)
+	}
+}
+
+// TestAppliedPassesMeasureRule: a kind with a measure rule stamps the rule's
+// kinds, item and needsWrite; the nudge still takes Nudges.
+func TestAppliedPassesMeasureRule(t *testing.T) {
+	w := newWorld(t, transport.KindRelay)
+	lat := &fakeLatency{}
+	w.proc.cfg.Latency = lat
+	var nudged [][]string
+	w.proc.cfg.Nudge = func(k []string) { nudged = append(nudged, k) }
+	w.disp.Register("test_rule", w.recording(Outcome{Status: wire.StatusApplied}), KindOptions{
+		Nudges: []string{"terminal_session"},
+		Measure: &Measure{
+			Kinds:      []string{"session_chat"},
+			Item:       func(a wire.ActionRequest) string { return "item-" + a.Kind },
+			NeedsWrite: true,
+		},
+	})
+	w.act("test_rule")
+	w.pass()
+	if len(lat.calls) != 1 {
+		t.Fatalf("stamps %+v, want one", lat.calls)
+	}
+	if c := lat.calls[0]; !slices.Equal(c.kinds, []string{"session_chat"}) || c.item != "item-test_rule" || !c.needsWrite {
+		t.Fatalf("stamp %+v", c)
+	}
+	if len(nudged) != 1 || !slices.Equal(nudged[0], []string{"terminal_session"}) {
+		t.Fatalf("nudges %v", nudged)
+	}
+}
+
+// TestAppliedWithEmptyItemKeepsNoWait: a rule that names no record measures
+// nothing past read_applied; the action applies and nudges all the same.
+func TestAppliedWithEmptyItemKeepsNoWait(t *testing.T) {
+	rule := &Measure{Kinds: []string{"session_chat"}, Item: func(wire.ActionRequest) string { return "" }}
+	opts := KindOptions{Nudges: []string{"session_chat"}, Measure: rule}
+
+	w := newWorld(t, transport.KindRelay)
+	lat := &fakeLatency{}
+	w.proc.cfg.Latency = lat
+	w.disp.Register("test_rule", w.recording(Outcome{Status: wire.StatusApplied}), opts)
+	w.act("test_rule")
+	w.pass()
+	if len(lat.calls) != 1 || len(lat.calls[0].kinds) != 0 || lat.calls[0].item != "" || lat.calls[0].needsWrite {
+		t.Fatalf("stamps %+v, want one with no kinds", lat.calls)
+	}
+
+	w = newWorld(t, transport.KindRelay)
+	rec := measure.New(w.st, w.clock)
+	w.proc.cfg.Latency = rec
+	var nudged [][]string
+	w.proc.cfg.Nudge = func(k []string) { nudged = append(nudged, k) }
+	w.disp.Register("test_rule", w.recording(Outcome{Status: wire.StatusApplied}), opts)
+	start := w.clock()
+	seq := w.act("test_rule")
+	w.pass()
+	w.mu.Lock()
+	w.now = w.now.Add(time.Second)
+	w.mu.Unlock()
+	rec.Handled("relay", "session_chat", "", w.clock(), w.clock(), true)
+	rec.Handled("relay", "session_chat", "7", w.clock(), w.clock(), true)
+	if err := rec.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := w.st.LatencyStatsByKind(start.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Step != state.StepReadApplied || rows[0].Kind != "test_rule" || rows[0].Samples != 1 {
+		t.Fatalf("rows %+v, want one read_applied sample", rows)
+	}
+	if len(nudged) != 1 || !slices.Equal(nudged[0], []string{"session_chat"}) {
+		t.Fatalf("nudges %v", nudged)
+	}
+	w.sync(w.phone)
+	w.wantEcho(seq, wire.StatusApplied, "")
+}
+
+// TestAppliedWithoutRuleUsesNudges: no rule, the wait matches the nudged
+// kinds as a whole.
+func TestAppliedWithoutRuleUsesNudges(t *testing.T) {
+	w := newWorld(t, transport.KindRelay)
+	lat := &fakeLatency{}
+	w.proc.cfg.Latency = lat
+	w.disp.Register("test_plain", w.recording(Outcome{Status: wire.StatusApplied}), KindOptions{Nudges: []string{"owner_ask"}})
+	w.act("test_plain")
+	w.pass()
+	if len(lat.calls) != 1 {
+		t.Fatalf("stamps %+v, want one", lat.calls)
+	}
+	if c := lat.calls[0]; !slices.Equal(c.kinds, []string{"owner_ask"}) || c.item != "" || c.needsWrite {
+		t.Fatalf("stamp %+v", c)
 	}
 }
 
