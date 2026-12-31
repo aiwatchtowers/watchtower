@@ -27,8 +27,9 @@ enum TuningRetry: Equatable {
 /// titled "Tuning", remembered per workspace and workbench in `UserDefaults`
 /// (`SavedTuningSession`).
 extension WorkbenchesViewModel {
-    /// Scoped by the database's path, as the chat panel's keys are: two
-    /// workspaces may hold the same workbench id.
+    /// Scoped by the database's path: two workspaces may hold the same
+    /// workbench id. A database replaced at that path is told apart by the
+    /// value (`SavedTuningSession`).
     func tuningSessionKey(_ workbenchID: Int64) -> String {
         "analytics.tuningSession.\(dbPool.path).\(workbenchID)"
     }
