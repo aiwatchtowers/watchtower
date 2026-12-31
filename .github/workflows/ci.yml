@@ -1063,14 +1063,18 @@ jobs:
         with:
           xcode-version: "26.4.1"
 
-      # Build is unsigned (CODE_SIGNING_ALLOWED=NO). Test signs to run locally with
-      # StoreKitTesting.entitlements, which needs no team or keychain on the runner.
+      # One compile for both steps: Build leaves the test products (app,
+      # extensions, test bundle) that Test runs without compiling. Signed to run
+      # locally with StoreKitTesting.entitlements, which needs no team or
+      # keychain on the runner. A separate `make mobile-build` here would compile
+      # everything twice (its signing settings differ).
       - name: Build
-        run: make mobile-build SIM="$SIM"
+        timeout-minutes: 20
+        run: make mobile-build-for-testing SIM="$SIM"
 
       - name: Test
         timeout-minutes: 30
-        run: make mobile-test SIM="$SIM"
+        run: make mobile-test-without-building SIM="$SIM"
 
       # A StoreKit purchase sometimes answers after minutes (seen on four runs),
       # and the job's log does not say who waited for what. The result bundle
