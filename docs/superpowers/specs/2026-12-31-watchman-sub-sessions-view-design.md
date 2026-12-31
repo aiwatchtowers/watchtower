@@ -1,6 +1,6 @@
 # Watchman is shown once: sub-sessions open as themselves
 
-**Board:** #1509. **Size:** a small project (Go, Mac, iPhone, guide). **Contracts:** additive notes to WATCHMAN-01 and WATCHMAN-04; nothing relaxed.
+**Board:** #1509. **Size:** a small project (Go, Mac, iPhone, guide). **Contracts:** additive notes to WATCHMAN-01, WATCHMAN-04 and WATCHMAN-10; nothing relaxed.
 
 ## Why
 
@@ -11,10 +11,10 @@ The owner hands one session to Watchman. Its sub-sessions are covered with it (`
 
 ## Goals
 
-1. One hand-over shows one Watchman, on the Mac and on the iPhone.
+1. One goal shows one Watchman, on the Mac and on the iPhone.
 2. A sub-session opens as its own conversation. The owner can watch it and write in it while Watchman keeps it.
 3. Sub-sessions stay out of the way until the owner wants them.
-4. Watchman knows what the owner wrote there and does not decide against it.
+4. Watchman, in its decisions and in its timed check-ins, knows what the owner wrote in a session and does not act against it.
 
 **Not in scope:** who is covered, what Watchman may do for a sub-session, Take back of one sub-session, the Watchman view itself, nesting of sessions Watchman does not have.
 
@@ -28,8 +28,10 @@ The owner hands one session to Watchman. Its sub-sessions are covered with it (`
 | D2 | The umbrella is not hidden: its Watchman view is where the goal, the progress and the chat are | conversation (proposed, then approved with ask #1735) |
 | D3 | The Mac and the iPhone follow one rule | conversation (same) |
 | D4 | The owner's line goes straight to the agent; Watchman keeps the session and puts that line above its own judgement | conversation (same) |
-| D5 | The rule covers sub-sessions only. Top-level sessions Watchman started for tasks of an armed target keep the Watchman view | the review ask of this spec. If refused: the rule of Part 1 is extended to them before the plan |
-| D6 | When Watchman cannot read the owner's lines, it retries, then leaves the question to the owner | the review ask of this spec. If refused: it decides without the lines, as today, and says so in the journal |
+| D5 | One goal, one Watchman view. The rule covers sub-sessions, sessions Watchman started for tasks of the goal, and sub-sessions whose parent is gone | the review ask of this spec (round 1 proposed sub-sessions only). If refused: only sub-sessions with a live parent change |
+| D6 | When Watchman cannot read the owner's lines, it retries, then leaves the question to the owner. At night such a question waits until morning | the review ask of this spec. If refused: it decides without the lines, as today, and says so in the journal |
+| D7 | When the session with the Watchman view ends, the next one of the goal takes the view. While it holds it, its own work is behind it, as in any handed session today | the review ask of this spec. If refused: the view goes to the target's panel on the board, a larger change with its own mockup |
+| D8 | When the owner writes while Watchman is deciding, Watchman waits until the owner has been quiet for 60 s and decides again. The question does not go to the owner for this | the review ask of this spec. If refused: the decision made before the line stands |
 
 ## Approaches
 
@@ -43,78 +45,114 @@ Mockup: [`docs/design/mockups/watchman-sub-sessions/`](../../design/mockups/watc
 
 | State | Mockup | Today's screen |
 |---|---|---|
-| Mac: sub-sessions folded, the default | 1a | sessions panel, always nested open |
+| Mac: the goal's other sessions folded, the default | 1a | sessions panel, always nested open |
 | Mac: folded, one waits for the owner | 1b | same |
 | Mac: open | 1c | same |
 | Mac: folded, a sub-session on screen | 1d | same |
 | Mac: a sub-session opened; its strip | 2a | the Watchman view of the parent's goal |
 | Mac: the same strip in a split | 2b | same |
+| Mac: a session of the goal that was also handed over itself: the Watchman button's menu | 2c | the button's menu of today, one more item on top |
 | iPhone: umbrella row folded and open, the count is 1 | 3a, 3b | With Watchman block, one row per covered session |
 | iPhone: a sub-session's Workchat | 3c | the Watchman overview of the parent's goal |
 | Both: a question left because the owner's lines could not be read | 3d | the journal's Waiting for you card, a new reason text |
 
 ## Part 1: which session shows the Watchman view
 
-A covered session with a goal shows the Watchman view, **except** when a session above it (`parent_session_id`, any depth, same workbench) is live, shows the Watchman view, and shows **the same goal**. That nearest session is its **umbrella**. A session with an umbrella keeps its terminal, Workchat and mode button.
+Take the live sessions of one workbench that Watchman covers and that show the same goal. Exactly one of them, the **umbrella**, shows the Watchman view. The first by this order:
 
-Consequences, each a test case:
+1. a session with an arming row of its own;
+2. a session bound to the goal's own target;
+3. a top-level session before a sub-session;
+4. the lowest session id.
+
+Every other one keeps its terminal, Workchat and mode button, and knows its umbrella.
 
 | Case | Shows |
 |---|---|
-| Sub-session on a task under the parent's goal, or with the parent's target | its own modes |
+| Sub-session on a task under the parent's goal, or with the parent's target | its own modes; umbrella = the parent |
 | Sub-session of a sub-session | its own modes; umbrella = the top session |
-| Sub-session with a nested goal of its own | Watchman view (another goal) |
-| Parent finished or deleted, sub-session still covered | Watchman view, else the goal could not be opened |
-| Two live sub-sessions of a finished parent | Watchman view on both (v1 limit) |
-| Sub-session that also has an arming row of its own, same goal | its own modes; its button keeps Take back |
-| Parent covered without a goal | as today |
-| A loop of parents | ends, no umbrella from the loop |
+| Session with a nested goal of its own | Watchman view (another goal) |
+| Parent finished or deleted, two sub-sessions live | the older has the Watchman view, the other its own modes |
+| Target handed over, three sessions on its tasks, none on the target itself | the oldest has the Watchman view, the others their own modes |
+| Two sessions of one goal, both handed over themselves | the older has the view; the other keeps its own modes and its Watchman button with Take back |
+| Covered, no goal | as today |
+| A loop of parents | the order never walks parents, so it ends |
 
-- **Mac:** `WatchmanArmedState` gains `umbrella: Int64?`, computed in `WatchmanArmingQueries.armedSessions`. `heldSessions` leaves out sessions with an umbrella, so `WorkspaceLayout.reconcile` gives their panes back in the mode they had. Every other reader of `heldSessions`/`heldState` is checked against the new meaning. "Is covered" still comes from `armedState`.
+- **Mac:** `WatchmanArmedState` gains `umbrella: Int64?`, computed in `WatchmanArmingQueries.armedSessions`. `heldSessions` leaves out sessions with an umbrella, so `WorkspaceLayout.reconcile` gives their panes back in the mode they had. Every other reader of `heldSessions`/`heldState` is checked against the new meaning. "Is covered" still comes from `armedState`. `WatchmanArmingQueries.session(showing:)` returns the umbrella.
 - **Go and the phone:** the `watchman_session` record gains `umbrella_session_id` (omitted when 0). `WatchmanSessionViewModel.screen` is `.watchman` only without an umbrella. An older tower sends none: the phone behaves as today. An older phone ignores it.
 - The rule exists in Go and in Swift. One shared JSON fixture of the cases above is written by the Go test and read by the Swift test.
 
 ## Part 2: the lists
 
-- Sub-sessions with an umbrella fold under it. Folded by default; the choice is remembered per umbrella on each device.
-- The fold line reads `N sub-sessions` and, when any waits for the owner, `· M waiting for you`. **Waiting for the owner** means Watchman left something for the owner (a `parked` or `handed` item without feedback), or an open ask or permission prompt that has no Watchman item queued or being decided. An ask Watchman is about to answer does not count.
-- The sub-session on screen stays visible under a folded line, as the finished group's pinned row does.
-- ⌘1…⌘9 number visible rows only. The switcher and ⌘K list every sub-session.
-- iPhone: a sub-session with an umbrella has no row of its own in With Watchman and is not repeated in the plain sessions list. Any count of sessions with Watchman counts umbrellas.
-- When the umbrella goes (Take back, goal reached, finished), its sub-sessions return to today's nesting.
+- The goal's other sessions fold under their umbrella, sub-sessions or not. Folded by default; the choice is remembered per umbrella on each device.
+- The fold line reads `N sessions` (`1 session`) and, when any waits for the owner, `· M waiting for you`. **Waiting for the owner** means Watchman left something for the owner (a `parked` or `handed` item without feedback), or an open ask or permission prompt that has no Watchman item queued or being decided. An ask Watchman is about to answer does not count.
+- The session on screen stays visible under a folded line, as the finished group's pinned row does.
+- ⌘1…⌘9 number visible rows only. The switcher and ⌘K list every session.
+- iPhone: a session with an umbrella has no row of its own in With Watchman and is not repeated in the plain sessions list. Any count of sessions with Watchman counts umbrellas.
+- When Watchman no longer has the goal (Take back, goal reached), the sessions return to today's list and nesting. When only the umbrella ends, the next one takes its place (D7).
 
-## Part 3: inside a sub-session
+| Rule | Test |
+|---|---|
+| Folded by default, remembered per umbrella | panel sections: first show, after a toggle, after a restart, a second umbrella unaffected |
+| `N sessions`, singular | presentation: 0 (no line), 1, 2 |
+| `M waiting for you` | one row per kind: parked item, handed item, open ask without an item, permission prompt without an item count; an ask queued or being decided, a parked item with feedback do not |
+| The session on screen stays visible | folded with it on screen, then with another on screen |
+| ⌘1…⌘9 | the numbers skip folded rows and include the visible one; ⌘K lists all |
+| iPhone block and count | list model: one umbrella with two others gives count 1 and no repeat in the sections |
 
-- The strip (Mac) and the top of the Workchat (iPhone) show `With Watchman through “<umbrella title>”`. A click opens the umbrella. It takes the place of `↖ from “<parent>”` when both name the same session.
+## Part 3: inside such a session
+
+- The strip (Mac) and the top of the Workchat (iPhone) show `With Watchman · “<umbrella title>”`. A click opens the umbrella. It takes the place of `↖ from “<parent>”` when both name the same session.
 - Take back stays refused there; the existing help text names where to do it.
 - In a split the line is the shield icon with the words as its tooltip.
-- A sub-session with an arming row of its own keeps the Watchman button (it holds Take back); the line is then the first item of its menu.
+- A session with an umbrella and an arming row of its own keeps the Watchman button (it holds Take back); the line is then the first item of its menu.
 - Writing uses today's paths. The existing gates already keep Watchman from typing over the owner's draft (PROJ-12, `HoldIfPromptText`) and from overwriting an answer the owner gave first (WATCHMAN-02).
 
 ## Part 4: Watchman reads what the owner wrote
 
-Today the twin's input (`watchman.Item`) has the profile, the instructions and the situation, but not what the owner typed in the session.
+Today neither the twin's input (`watchman.Item`) nor the check-in's digest (`watchmangoal.CheckinDigestData`) has what the owner typed in a session.
 
-- Before each model decision for a covered session, main or sub, the twin reads the owner's own lines from the session's feed: `KindOwner` entries that are not `sessionfeed.TypedByOthers`, written since the hand-over. The newest 10, at most 4,000 characters in all, oldest first, with their times.
-- They go into a field of their own, `owner_lines`, redacted like the situation. The prompt says: these are the owner's words in this session; where they conflict with the profile, precedents or instructions, they win; the newest wins among them.
+**What counts as the owner's line.** `KindOwner` entries written since the hand-over that are not `sessionfeed.TypedByOthers`, after `instructions.StripAppStartPrompts`: "Work on target #…" and the like are typed by the app. An entry with nothing left is skipped. The newest 10, at most 4,000 characters in all, oldest first, with their times, redacted like the situation. One function gives them to both readers. A line counts only in its own session; it is not copied to the umbrella or to the others.
+
+**Read result**, three outcomes and never a silent one:
+
+| Feed | Outcome |
+|---|---|
+| read in full, no owner's line | no lines; not a failure |
+| the session never ran a conversation | no lines; not a failure |
+| the session ran one and its transcript is missing | failure (today the feed gives an empty result without an error; the reader checks for it) |
+| read in part (`Partial`, `instructions.ErrPartialFeed`), an error, or no answer in 5 s | failure |
+
+**The twin.**
+
+- Before each model decision for a covered session it puts the lines into a field of their own, `owner_lines`. The prompt says: these are the owner's words in this session; where they conflict with the profile, precedents or instructions, they win; the newest wins among them.
 - They never lift a hard limit: those checks run in Go before and after the model and do not read this field (WATCHMAN-01).
-- A line counts only in its own session. It is not copied to the umbrella or to siblings.
-- **Failure:** the feed cannot be read → the item stays queued and is tried again on later passes. After the third failure it is parked for the owner with the reason `could not read what you wrote in this session`. A session with no owner lines is not a failure.
-- A line written while the model is deciding: the twin reads the lines again before it applies the decision. A new one drops the decision and queues the item again, at most twice, then parks it (see Failures).
+- A failed read is an ordinary failed attempt of the item and counts in today's `MaxAttempts` (3) with every other kind of failure. The attempt that reaches the limit parks the item with the reason of that last failure; for a read it is `could not read what you wrote in this session`.
+- The twin reads the lines again right before it applies the decision. A new line drops the decision; the item is held until 60 s after the owner's newest line, then decided anew. This is not a failed attempt and has no limit: it lasts only while the owner is writing.
 - The backtest has no session and sends no `owner_lines`.
+
+**The check-in.**
+
+- The digest carries each covered session's `owner_lines`, with the same sentence about whose words win.
+- For a session whose lines could not be read the digest says so, and Go refuses this turn's writes into it (`message_session`, `watchman_agent_line`, `answer_ask`): `could not read what the owner wrote in this session; report it`.
+- Go also refuses such a write when the owner wrote in the session after the digest was made: `the owner wrote in this session since this check-in began; leave it`. The next check-in sees the line.
+- A refused call does not count in the turn's budget, as today. The list `CheckinActs` does not change.
 
 ## Failures and races
 
 | What happens | Result | Test |
 |---|---|---|
 | The arming cannot be read yet at launch | no session changes its panes until the first read, as today | layout keeps its stored panes while `heldSessions` is nil |
-| The umbrella finishes or is taken back while its sub-session is on screen | Take back: the sub-session stays in its own mode, the line goes. Finish: it becomes the goal's Watchman view | `WorkspaceLayout`: both transitions, single pane and split |
+| The umbrella finishes or is taken back while its sub-session is on screen | Take back: the sub-session stays in its own mode, the line goes. Finish: the next session by the order takes the Watchman view | `WorkspaceLayout`: both transitions, single pane and split |
 | The owner is typing in a sub-session when it turns into the Watchman view | the draft is kept, as at a hand-over today | the draft survives and `SessionLineHint` shows |
 | The umbrella is deleted between the click and the open | today's "That session no longer exists." line | the line's click with a missing session |
-| The feed read fails once or twice, or three times | queued again; parked with the reason text | twin: 1, 2 and 3 failures |
+| The feed read fails | queued again; at the third attempt parked with the read's reason | twin: 1, 2 and 3 read failures; a mix of two model failures and one read failure, and the reverse: parked at the third with the last one's reason |
+| The transcript is missing, or was read in part | a failure, never "no lines" | the reader: missing after a run, never ran, partial |
+| The app's start prompt is the only "owner" entry | no lines | the reader: start prompt alone, and with the owner's own text after it |
+| A check-in meets an unreadable session, or the owner writes during it | its writes into that session are refused, others go on | check-in gate: both refusals, a second session unaffected |
 | The feed read hangs | bounded by a 5 s timeout, counts as a failure | twin with a blocked reader |
 | The daemon dies between the read and the apply | the lease ends and the item is decided again with a fresh read, as today | twin: expired lease reads the lines again |
-| The owner writes while the model decides | the decision is dropped and queued again, twice at most, then parked with `you wrote in this session while Watchman was deciding` | twin: 1, 2 and 3 new lines |
+| The owner writes while the model decides | the decision is dropped; decided anew after 60 s of quiet; no attempt is used | twin: one and four new lines in a row, attempts unchanged, never parked |
 | The owner writes after the decision was applied | nothing is undone; the next decision reads the line | twin: the line is in the next item's input |
 | Take back between the read and the apply | today's rule for an item under way | existing twin test passes unchanged |
 | The phone is older than the tower, or the tower older than the phone | today's look | Kit: decode with and without the field |
@@ -126,6 +164,7 @@ Today the twin's input (`watchman.Item`) has the profile, the instructions and t
 | WATCHMAN-01 | additive: a test that an owner's line asking for a hard-limit action does not lift the limit |
 | WATCHMAN-02, PROJ-12 | unchanged; their tests pass as they are |
 | WATCHMAN-04 | additive: `owner_lines` are read only for a covered session. Coverage does not change |
+| WATCHMAN-10 | additive: two more refusals for a check-in's writes; its list, budget and scope do not change |
 
 Tests that assert a covered sub-session shows the Watchman view are updated to the rule of Part 1 and named in the plan. No `Test<Module>NN_` guard is edited. If one turns out to need it, the work stops and the owner is asked.
 
@@ -133,9 +172,8 @@ Docs in the same change: `docs/features/watchman.md`, `workbench.md`, `mobile-co
 
 ## v1 limits
 
-- D5: several top-level sessions on tasks of one armed target still show the same Watchman view.
+- D7: when no session holds the goal itself, the oldest session at work shows the Watchman view and its own conversation is behind it. Take back is the way in.
 - The owner and Watchman can both write to an agent within seconds of each other. Both lines arrive; the agent sees both.
-- The timed report in the goal's chat does not quote the owner's lines from sub-sessions.
 - The fold is remembered per device, not synced.
 
 ## Left to the builder
