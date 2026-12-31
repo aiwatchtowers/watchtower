@@ -101,7 +101,7 @@ enum InboxFixtures {
                 LegacyItem(
                     refKind: .inboxItem, id: Int64(index), title: "Colleague \(index) in #release", subtitle: "Slack", preview: "",
                     stamp: "2026-11-16T09:00:00Z", end: "", unread: false, high: false, stopped: false, done: false, date: "",
-                    rule: "Thread replies in #release"
+                    rule: "Thread replies in #release", older: false
                 )
             }
             card.refFacts = (1...n).map { index in

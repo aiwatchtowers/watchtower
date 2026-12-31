@@ -65,11 +65,14 @@ func document(s api.LegacySection, limit int) ([]any, error) {
 	case api.LegacyMorningBrief:
 		return morningBrief(s, limit), nil
 	case api.LegacyTracks:
-		var active, stopped []api.LegacyItem
+		var active, stopped, older []api.LegacyItem
 		for _, it := range s.Items {
-			if it.Stopped {
+			switch {
+			case it.Stopped:
 				stopped = append(stopped, it)
-			} else {
+			case it.Older:
+				older = append(older, it)
+			default:
 				active = append(active, it)
 			}
 		}
@@ -80,13 +83,19 @@ func document(s api.LegacySection, limit int) ([]any, error) {
 		if len(stopped) > 0 {
 			out = append(out, list(StoppedTitle(len(stopped)), stopped, limit, trackRow)...)
 		}
+		if len(older) > 0 {
+			out = append(out, list(OlderTitle(len(older)), older, limit, trackRow)...)
+		}
 		return out, nil
 	case api.LegacyIdeas:
-		var judge, rest []api.LegacyItem
+		var judge, rest, older []api.LegacyItem
 		for _, it := range s.Items {
-			if it.Unread {
+			switch {
+			case it.Older:
+				older = append(older, it)
+			case it.Unread:
 				judge = append(judge, it)
-			} else {
+			default:
 				rest = append(rest, it)
 			}
 		}
@@ -96,6 +105,9 @@ func document(s api.LegacySection, limit int) ([]any, error) {
 		}
 		if len(rest) > 0 {
 			out = append(out, list(recentTitle, rest, limit, ideaRow)...)
+		}
+		if len(older) > 0 {
+			out = append(out, list(OlderTitle(len(older)), older, limit, ideaRow)...)
 		}
 		return out, nil
 	case api.LegacyThreadBriefs:
@@ -119,6 +131,10 @@ func ToJudgeTitle(n int) string { return "To judge · " + strconv.Itoa(n) }
 
 // StoppedTitle is Track my threads' stopped list: "Stopped · N".
 func StoppedTitle(n int) string { return "Stopped · " + strconv.Itoa(n) }
+
+// OlderTitle is the last list of Track my threads and Idea finder, the rows
+// with nothing new since the fresh start: "Older · N".
+func OlderTitle(n int) string { return "Older · " + strconv.Itoa(n) }
 
 // MoreOnYourMac is the line under a list cut by the caps.
 func MoreOnYourMac(n int) string { return strconv.Itoa(n) + " more on your Mac" }

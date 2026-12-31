@@ -2669,6 +2669,7 @@ public struct LegacyItem: Codable, Hashable, Sendable {
     public var done: Bool
     public var date: String
     public var rule: String?
+    public var older: Bool
 
     public init(
         refKind: RefKind,
@@ -2683,7 +2684,8 @@ public struct LegacyItem: Codable, Hashable, Sendable {
         stopped: Bool,
         done: Bool,
         date: String,
-        rule: String? = nil
+        rule: String? = nil,
+        older: Bool
     ) {
         self.refKind = refKind
         self.id = id
@@ -2698,6 +2700,7 @@ public struct LegacyItem: Codable, Hashable, Sendable {
         self.done = done
         self.date = date
         self.rule = rule
+        self.older = older
     }
 
     enum CodingKeys: String, CodingKey {
@@ -2714,6 +2717,45 @@ public struct LegacyItem: Codable, Hashable, Sendable {
         case done
         case date
         case rule
+        case older
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.refKind = try container.decode(RefKind.self, forKey: .refKind)
+        self.id = try container.decode(Int64.self, forKey: .id)
+        self.title = try container.decode(String.self, forKey: .title)
+        self.subtitle = try container.decode(String.self, forKey: .subtitle)
+        self.preview = try container.decode(String.self, forKey: .preview)
+        self.stamp = try container.decode(String.self, forKey: .stamp)
+        self.end = try container.decode(String.self, forKey: .end)
+        self.unread = try container.decode(Bool.self, forKey: .unread)
+        self.high = try container.decode(Bool.self, forKey: .high)
+        self.stopped = try container.decode(Bool.self, forKey: .stopped)
+        self.done = try container.decode(Bool.self, forKey: .done)
+        self.date = try container.decode(String.self, forKey: .date)
+        self.rule = try container.decodeIfPresent(String.self, forKey: .rule)
+        self.older = try container.decodeIfPresent(Bool.self, forKey: .older) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.refKind, forKey: .refKind)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.title, forKey: .title)
+        try container.encode(self.subtitle, forKey: .subtitle)
+        try container.encode(self.preview, forKey: .preview)
+        try container.encode(self.stamp, forKey: .stamp)
+        try container.encode(self.end, forKey: .end)
+        try container.encode(self.unread, forKey: .unread)
+        try container.encode(self.high, forKey: .high)
+        try container.encode(self.stopped, forKey: .stopped)
+        try container.encode(self.done, forKey: .done)
+        try container.encode(self.date, forKey: .date)
+        try container.encodeIfPresent(self.rule, forKey: .rule)
+        if self.older != false {
+            try container.encode(self.older, forKey: .older)
+        }
     }
 }
 
