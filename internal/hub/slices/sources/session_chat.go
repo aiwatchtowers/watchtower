@@ -53,21 +53,25 @@ type ChatTiming struct {
 	// MinGap is the least time between the start of a run's last read and
 	// a read a Kick asks for (zero: no floor).
 	MinGap time.Duration
+	// Warm is how long after a keep-warm round ends the loop starts the
+	// next one over the feeds it has cached (zero: none).
+	Warm time.Duration
 }
 
 // StandardChatTiming is SessionChatRunner.Timing.standard.
-var StandardChatTiming = ChatTiming{Every: 3 * time.Second, Timeout: 30 * time.Second, Wake: 2 * time.Second, MinGap: 750 * time.Millisecond}
+var StandardChatTiming = ChatTiming{Every: 3 * time.Second, Timeout: 30 * time.Second, Wake: 2 * time.Second, MinGap: 750 * time.Millisecond, Warm: time.Minute}
 
 // ChatFetch reads a session's whole feed (toolUseID "") or one subagent's.
 type ChatFetch func(ctx context.Context, sessionID int64, toolUseID string) ([]sessionfeed.Entry, error)
 
 // SessionChatOptions wires the session_chat source. Timing zero is
-// StandardChatTiming; Fetch nil reads the feed in-process with
-// sessionfeed.ReadSession (what `workbench session-feed --json` prints)
-// under each harness's home in Env (zero = every module's own default:
-// ~/.claude, never CLAUDE_CONFIG_DIR, and the Codex home); Liveness nil is
-// nothing live; Active nil is always (the hub's linked-phone gate); OnChange
-// (nil = none) is called after a run stored a payload that differs from the
+// StandardChatTiming; Fetch nil reads in-process what
+// sessionagent.ReadSession returns (what `workbench session-feed --json`
+// prints), a main feed through a sessionagent.FeedCache of this source and a
+// subagent's read whole, under each harness's home in Env (zero = every
+// module's own default: ~/.claude, never CLAUDE_CONFIG_DIR, and the Codex
+// home); Liveness nil is nothing live; Active nil is always (the hub's
+// linked-phone gate); OnChange (nil = none) is called after a run stored a payload that differs from the
 // previous one — the hub nudges the publisher's fast lane with it; Now nil
 // is time.Now and must be the clock the session_chat_request handler stamps
 // the watches with. Drop ends a feed's stay in the memory of its harness's
@@ -108,6 +112,9 @@ type SessionChatOptions struct {
 //
 // The payloads live in this source's memory only: never in watchtower.db
 // (FEED-01) nor the hub sidecar, sealed only when the publisher pushes them.
+// With the default Fetch the parsed main feeds live there too (cache), past
+// their watches' end: the loop reads them on every Timing.Warm (keepWarm),
+// which stores and publishes no payload, and dropAll empties them.
 // A harness's reader that keeps chats of its own (sessionfeed.Dropper) is
 // told to drop them at the same moments.
 // A watch that expires loses its payload (the publisher deletes the record);
@@ -115,11 +122,14 @@ type SessionChatOptions struct {
 // when Run returns. A failed, undecodable or hung read keeps the last
 // payload. Wire shape: the Kit mirror WatchtowerKit.SessionChat.
 type SessionChatSource struct {
-	w    handlers.ChatWatches
-	d    *db.DB
-	o    SessionChatOptions
-	mu   sync.Mutex
-	runs map[chatKey]*chatRun
+	w handlers.ChatWatches
+	d *db.DB
+	o SessionChatOptions
+	// cache holds the parsed main feeds the default Fetch read, in memory
+	// only; nil with any other Fetch.
+	cache *sessionagent.FeedCache
+	mu    sync.Mutex
+	runs  map[chatKey]*chatRun
 	// gone is the feeds of pruned runs their readers may still hold
 	// (dropEnded).
 	gone []chatKey
@@ -267,7 +277,11 @@ func SessionChat(w handlers.ChatWatches, d *db.DB, o SessionChatOptions) *Sessio
 	s := &SessionChatSource{w: w, d: d, o: o, runs: map[chatKey]*chatRun{}, wake: make(chan struct{}, 1), encode: encodeChatPayload}
 	e := o.Env
 	if s.o.Fetch == nil {
+		s.cache = sessionagent.NewFeedCache(o.Now)
 		s.o.Fetch = func(ctx context.Context, id int64, toolUseID string) ([]sessionfeed.Entry, error) {
+			if toolUseID == "" {
+				return s.cache.Read(ctx, d, id, e)
+			}
 			return sessionagent.ReadSession(ctx, d, id, toolUseID, e)
 		}
 		if s.o.Drop == nil {
@@ -333,6 +347,7 @@ func (s *SessionChatSource) Run(ctx context.Context) error {
 	defer s.dropAll()
 	t := time.NewTicker(s.o.Timing.Wake)
 	defer t.Stop()
+	var warmed time.Time // when the last keep-warm round ended
 	for {
 		var gap <-chan time.Time
 		var gt *time.Timer
@@ -352,6 +367,12 @@ func (s *SessionChatSource) Run(ctx context.Context) error {
 				gt = time.NewTimer(d)
 				gap = gt.C
 			}
+			// A round that would stop before its first read is not started,
+			// so it does not count as this minute's one.
+			if s.cache != nil && s.o.Timing.Warm > 0 && s.o.Now().Sub(warmed) >= s.o.Timing.Warm && !s.waiting() {
+				s.keepWarm(ctx)
+				warmed = s.o.Now()
+			}
 		} else {
 			s.dropAll()
 		}
@@ -366,6 +387,43 @@ func (s *SessionChatSource) Run(ctx context.Context) error {
 			gt.Stop()
 		}
 	}
+}
+
+// keepWarm reads on the cached feeds, so that the next open of one parses
+// little. It moves the cache alone: no payload, OnChange or OnRead. The round
+// is bounded by Timeout, as a watch's read is, so a read that does not return
+// does not hold the loop.
+func (s *SessionChatSource) keepWarm(ctx context.Context) {
+	_, err := bounded(ctx, s.o.Timing.Timeout, func(ctx context.Context) (int, error) {
+		return s.cache.KeepWarm(ctx, s.d, s.o.Env, s.waiting), nil
+	})
+	if errors.Is(err, errRunTimedOut) {
+		log.Printf("hub slices: session chat keep-warm timed out")
+	}
+}
+
+// waiting reports that the loop has a pass to make: a wake is pending, or a
+// run of an open watch is takeable now. A keep-warm round stops for it.
+func (s *SessionChatSource) waiting() bool {
+	if len(s.wake) > 0 {
+		return true
+	}
+	live := s.o.Liveness().Runs
+	now := s.o.Now()
+	var ended []string
+	defer logLines(&ended)
+	defer s.dropEnded()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var active map[chatKey]handlers.ChatWatch
+	active, ended = s.syncLocked()
+	for k := range active {
+		_, isLive := live[k.session]
+		if s.takeable(s.runs[k], now, isLive) {
+			return true
+		}
+	}
+	return false
 }
 
 // Kick asks for a read of every watched feed of the session as soon as
@@ -1002,12 +1060,17 @@ func (s *SessionChatSource) Saved(kind hubslices.Kind, id string, at time.Time, 
 }
 
 // dropAll forgets every watch and payload (no phone linked, or the hub
-// stopped), logging the open lines still owed as prune does.
+// stopped), logging the open lines still owed as prune does, and every cached
+// feed. The cache outlives its watches, so it is emptied also when there is
+// no watch left; a read in flight then stores nothing in it.
 func (s *SessionChatSource) dropAll() {
 	var ended []string
 	held := false
 	defer logLines(&ended) // after the unlock below
 	defer func() {
+		if s.cache != nil {
+			s.cache.DropAll()
+		}
 		if held {
 			s.o.DropAll()
 		}

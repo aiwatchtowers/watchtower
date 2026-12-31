@@ -1,0 +1,491 @@
+package sources
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"watchtower/internal/agentkind"
+	"watchtower/internal/agentlog"
+	"watchtower/internal/db"
+	"watchtower/internal/harness"
+	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/sessionfeed"
+)
+
+// The default Fetch reads main feeds through sessionagent.FeedCache and the
+// loop keeps them warm. What was parsed shows from outside: a line rewritten
+// in place, at the same length, before another line is appended, keeps its old
+// text in a feed that was read on from the cache and has the new one in a feed
+// that parses those bytes now.
+
+// cacheChat is a source over real transcripts with the default Fetch.
+type cacheChat struct {
+	*chatRig
+	s      *SessionChatSource
+	d      *db.DB
+	env    harness.Env
+	dir    string // the transcripts
+	id     int64  // the fixture's session
+	lines  atomic.Int32
+	reads  atomic.Int32 // OnRead calls
+	looks  atomic.Int32 // transcript home lookups: every feed read makes one
+	onLook atomic.Pointer[func()]
+}
+
+func newCacheChat(t *testing.T) *cacheChat {
+	t.Helper()
+	fx := newFeedFixture(t)
+	claude := fx.env.Overrides[harness.ID(agentkind.Claude)].Home()
+	c := &cacheChat{chatRig: newChatRig(t), d: fx.d, id: fx.session}
+	var folder string
+	if err := fx.d.QueryRow(`SELECT folder_path FROM terminal_sessions WHERE id = ?`, fx.session).Scan(&folder); err != nil {
+		t.Fatal(err)
+	}
+	c.dir = filepath.Join(claude, "projects", agentlog.Slug(folder))
+	c.env = feedEnv(claude, t.TempDir())
+	c.env.Overrides[harness.ID(agentkind.Claude)] = harness.Override{Home: func() string {
+		c.looks.Add(1)
+		if f := c.onLook.Swap(nil); f != nil {
+			(*f)()
+		}
+		return claude
+	}}
+	return c
+}
+
+// newSource is a source with the default Fetch when fetch is nil. A test that
+// runs the loop in a synctest bubble calls it inside the bubble: the loop's
+// wait is durably blocked only on channels made there.
+func (c *cacheChat) newSource(fetch ChatFetch) *SessionChatSource {
+	return SessionChat(c.watches, c.d, SessionChatOptions{
+		Fetch: fetch,
+		Env:   c.env,
+		Now:   c.clock.Now,
+		Liveness: func() Liveness {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return Liveness{Runs: c.live}
+		},
+		Active: func() bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.active
+		},
+		OnChange: func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.nudges++
+		},
+		OnRead: func(string, time.Time, bool) { c.reads.Add(1) },
+	})
+}
+
+// onNextLook runs f inside the next feed read, once.
+func (c *cacheChat) onNextLook(f func()) { c.onLook.Store(&f) }
+
+func (c *cacheChat) unlink() {
+	c.mu.Lock()
+	c.active = false
+	c.mu.Unlock()
+}
+
+// session adds another Claude session beside the fixture's with one line.
+func (c *cacheChat) session(t *testing.T, conv string) int64 {
+	t.Helper()
+	id := lastID(t, exec(t, c.d, `INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
+		SELECT project_id, kind, title, folder_path, ? FROM terminal_sessions WHERE id = ?`, conv, c.id))
+	c.add(t, id, "hello")
+	return id
+}
+
+func (c *cacheChat) path(t *testing.T, id int64) string {
+	t.Helper()
+	var conv string
+	if err := c.d.QueryRow(`SELECT agent_session_id FROM terminal_sessions WHERE id = ?`, id).Scan(&conv); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(c.dir, conv+".jsonl")
+}
+
+// add appends an owner line to session id's transcript.
+func (c *cacheChat) add(t *testing.T, id int64, text string) {
+	t.Helper()
+	line := `{"type":"user","uuid":"line-` + itoa(int(c.lines.Add(1))) +
+		`","timestamp":"2026-10-01T11:00:00Z","message":{"role":"user","content":"` + text + `"}}` + "\n"
+	f, err := os.OpenFile(c.path(t, id), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(line); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// rewrite replaces old with a text of the same length, in place.
+func (c *cacheChat) rewrite(t *testing.T, id int64, old, text string) {
+	t.Helper()
+	path := c.path(t, id)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := strings.Replace(string(b), `"`+old+`"`, `"`+text+`"`, 1)
+	if len(old) != len(text) || out == string(b) {
+		t.Fatalf("no same-length rewrite of %q to %q", old, text)
+	}
+	if err := os.WriteFile(path, []byte(out), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fetched is the texts of the feed the source's Fetch returns now.
+func (c *cacheChat) fetched(t *testing.T, id int64) []string {
+	t.Helper()
+	es, err := c.s.o.Fetch(context.Background(), id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range es {
+		out = append(out, e.Text)
+	}
+	return out
+}
+
+func (c *cacheChat) wantFetched(t *testing.T, id int64, want ...string) {
+	t.Helper()
+	if got := c.fetched(t, id); !slices.Equal(got, want) {
+		t.Fatalf("session %d: %q, want %q", id, got, want)
+	}
+}
+
+// watchBriefly is a watch that ends 10 s from now.
+func (c *cacheChat) watchBriefly(id int64) {
+	now := c.clock.Now()
+	c.watches.Watch(handlers.ChatWatch{SessionID: id, Expires: now.Add(10 * time.Second), RequestedAt: now, ReceivedAt: now})
+}
+
+// pass runs one iteration of the started loop and waits for it to block.
+func (c *cacheChat) pass() {
+	notify(c.s.wake)
+	synctest.Wait()
+}
+
+// start runs the loop inside the bubble; stop ends it and waits, and is also
+// the test's cleanup.
+func (c *cacheChat) start(t *testing.T) (ctx context.Context, cancel context.CancelFunc, stop func() error) {
+	t.Helper()
+	ctx, cancel = context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(done)
+		runErr = c.s.Run(ctx)
+	}()
+	stop = func() error {
+		cancel()
+		<-done
+		synctest.Wait()
+		return runErr
+	}
+	t.Cleanup(func() { _ = stop() })
+	synctest.Wait()
+	return ctx, cancel, stop
+}
+
+// hold starts the loop, has it read ids for watches that then end, and leaves
+// it before the minute of its first keep-warm round has passed.
+func (c *cacheChat) hold(t *testing.T, ids ...int64) (cancel context.CancelFunc, stop func() error) {
+	t.Helper()
+	for _, id := range ids {
+		c.watchBriefly(id)
+	}
+	_, cancel, stop = c.start(t)
+	c.clock.advance(20 * time.Second)
+	c.pass() // the ended watches go, their readers told
+	if n := c.s.cache.Len(); n != len(ids) || len(chatItems(t, c.s)) != 0 {
+		t.Fatalf("%d feeds held after the watches ended, want %d and nothing published", n, len(ids))
+	}
+	return cancel, stop
+}
+
+func TestSessionChatDefaultFetchUsesTheFeedCache(t *testing.T) {
+	ctx := context.Background()
+	c := newCacheChat(t)
+	c.s = c.newSource(nil)
+	c.live[c.id] = time.Now()
+	c.watch(c.id, "", "")
+	c.s.RunDue(ctx)
+	c.rewrite(t, c.id, "hello", "HELLO")
+	c.add(t, c.id, "more")
+	c.clock.advance(StandardChatTiming.Every)
+	c.s.RunDue(ctx)
+	var got []any
+	for _, e := range chatEntries(t, stored(t, c.s, itoa(int(c.id)))) {
+		got = append(got, e["text"])
+	}
+	if !slices.Equal(got, []any{"hello", "hi there", "more"}) {
+		t.Fatalf("the second pass published %v: it parsed the first pass's bytes again", got)
+	}
+	if n := c.s.cache.Len(); n != 1 {
+		t.Fatalf("%d feeds held, want 1", n)
+	}
+}
+
+func TestSessionChatSubagentFeedSkipsTheCache(t *testing.T) {
+	ctx := context.Background()
+	c := newCacheChat(t)
+	c.s = c.newSource(nil)
+	main, err := os.OpenFile(c.path(t, c.id), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := main.WriteString(`{"type":"assistant","uuid":"a2","timestamp":"2026-10-01T10:01:00Z","message":{"id":"m2","role":"assistant",` +
+		`"content":[{"type":"tool_use","id":"toolu_1","name":"Agent","input":{"description":"look"}}]}}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := main.Close(); err != nil {
+		t.Fatal(err)
+	}
+	agents := filepath.Join(strings.TrimSuffix(c.path(t, c.id), ".jsonl"), "subagents")
+	if err := os.MkdirAll(agents, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"agent-x1.meta.json": `{"toolUseId":"toolu_1"}`,
+		"agent-x1.jsonl": `{"type":"assistant","uuid":"s1","timestamp":"2026-10-01T10:01:01Z","message":{"id":"s1","role":"assistant",` +
+			`"content":[{"type":"text","text":"found it"}]},"isSidechain":true}` + "\n",
+	} {
+		if err := os.WriteFile(filepath.Join(agents, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.watch(c.id, "x1", "toolu_1")
+	c.s.RunDue(ctx)
+	es := chatEntries(t, stored(t, c.s, itoa(int(c.id))+"-x1"))
+	if len(es) != 1 || es[0]["text"] != "found it" {
+		t.Fatalf("the subagent's feed: %v", es)
+	}
+	if n := c.s.cache.Len(); n != 0 {
+		t.Fatalf("a subagent's read left %d feeds in the cache", n)
+	}
+}
+
+func TestSessionChatKeepWarmPublishesNothing(t *testing.T) {
+	c := newCacheChat(t)
+	synctest.Test(t, func(t *testing.T) {
+		c.s = c.newSource(nil)
+		c.hold(t, c.id)
+		reads, nudges := c.reads.Load(), c.nudges
+		if reads != 1 || nudges != 1 {
+			t.Fatalf("the watched read: %d OnRead, %d OnChange", reads, nudges)
+		}
+		c.add(t, c.id, "early")
+		c.pass() // 20 s after the last round
+		c.rewrite(t, c.id, "early", "later")
+
+		c.clock.advance(time.Minute)
+		c.pass()
+		if items := chatItems(t, c.s); len(items) != 0 {
+			t.Fatalf("keep-warm published %v", items)
+		}
+		if c.reads.Load() != reads || c.nudges != nudges {
+			t.Fatalf("keep-warm called OnRead %d and OnChange %d times", c.reads.Load()-reads, c.nudges-nudges)
+		}
+		c.rewrite(t, c.id, "later", "after")
+		c.add(t, c.id, "last")
+		// "early": parsed before the minute passed; "after": not by the round.
+		c.wantFetched(t, c.id, "hello", "hi there", "later", "last")
+	})
+}
+
+func TestSessionChatARequestStopsTheKeepWarmRound(t *testing.T) {
+	for name, open := range map[string]func(c *cacheChat, w handlers.ChatWatch){
+		// The phone's request wakes the loop.
+		"a request": func(c *cacheChat, w handlers.ChatWatch) { c.s.RequestWatches().Watch(w) },
+		// A run is due and nothing woke the loop.
+		"a due run": func(c *cacheChat, w handlers.ChatWatch) { c.watches.Watch(w) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCacheChat(t)
+			ids := []int64{c.id, c.session(t, "conv-1"), c.session(t, "conv-2")}
+			fresh := c.session(t, "conv-new")
+			synctest.Test(t, func(t *testing.T) {
+				c.s = c.newSource(nil)
+				c.hold(t, ids...)
+				for _, id := range ids {
+					c.add(t, id, "early")
+				}
+				c.onNextLook(func() {
+					now := c.clock.Now()
+					open(c, handlers.ChatWatch{SessionID: fresh, Expires: now.Add(handlers.ChatWatchLength), ReceivedAt: now})
+				})
+				c.clock.advance(time.Minute)
+				c.pass()
+				if name == "a due run" {
+					c.pass()
+				}
+				if _, ok := chatItems(t, c.s)[itoa(int(fresh))]; !ok {
+					t.Fatal("the new feed was not read")
+				}
+				warmed := 0
+				for _, id := range ids {
+					c.rewrite(t, id, "early", "later")
+					c.add(t, id, "last")
+					if slices.Contains(c.fetched(t, id), "early") {
+						warmed++
+					}
+				}
+				if warmed != 1 {
+					t.Fatalf("the round read %d sessions on, want the one in flight", warmed)
+				}
+			})
+		})
+	}
+}
+
+func TestSessionChatUnlinkEmptiesTheCache(t *testing.T) {
+	ctx := context.Background()
+	// The publisher's Items runs beside the loop, so it can drop everything
+	// while a read is in flight.
+	unlinkNow := func(t *testing.T, c *cacheChat) {
+		c.unlink()
+		if _, err := c.s.Items(ctx); err != nil {
+			t.Error(err)
+		}
+	}
+	empty := func(t *testing.T, c *cacheChat) {
+		t.Helper()
+		if n := c.s.cache.Len(); n != 0 {
+			t.Fatalf("%d feeds held after the unlink", n)
+		}
+	}
+	t.Run("during a keep-warm read, no watch open", func(t *testing.T) {
+		c := newCacheChat(t)
+		synctest.Test(t, func(t *testing.T) {
+			c.s = c.newSource(nil)
+			c.hold(t, c.id)
+			c.add(t, c.id, "early")
+			var ran atomic.Bool
+			c.onNextLook(func() { unlinkNow(t, c); ran.Store(true) })
+			c.clock.advance(time.Minute)
+			c.pass()
+			if !ran.Load() {
+				t.Fatal("no keep-warm read ran")
+			}
+			empty(t, c)
+		})
+	})
+	t.Run("during a read for an open watch", func(t *testing.T) {
+		c := newCacheChat(t)
+		c.s = c.newSource(nil)
+		c.watch(c.id, "", "")
+		c.onNextLook(func() { unlinkNow(t, c) })
+		c.s.RunDue(ctx)
+		if c.looks.Load() == 0 {
+			t.Fatal("nothing was read")
+		}
+		empty(t, c)
+	})
+	t.Run("no read in flight, no watch open", func(t *testing.T) {
+		c := newCacheChat(t)
+		c.s = c.newSource(nil)
+		c.watchBriefly(c.id)
+		c.s.RunDue(ctx)
+		c.clock.advance(20 * time.Second)
+		c.s.RunDue(ctx)
+		if n := c.s.cache.Len(); n != 1 {
+			t.Fatalf("%d feeds held after the watch ended, want 1", n)
+		}
+		unlinkNow(t, c)
+		empty(t, c)
+	})
+}
+
+func TestSessionChatKeepWarmStopsWithTheSource(t *testing.T) {
+	c := newCacheChat(t)
+	synctest.Test(t, func(t *testing.T) {
+		c.s = c.newSource(nil)
+		cancel, stop := c.hold(t, c.id)
+		c.add(t, c.id, "early")
+		var ran atomic.Bool
+		c.onNextLook(func() { ran.Store(true); cancel() })
+		c.clock.advance(time.Minute)
+		notify(c.s.wake)
+		synctest.Wait()
+		if err := stop(); !ran.Load() || !errors.Is(err, context.Canceled) {
+			t.Fatalf("a read was in flight: %v; Run returned %v", ran.Load(), err)
+		}
+		if n := c.s.cache.Len(); n != 0 {
+			t.Fatalf("%d feeds held after the source stopped", n)
+		}
+		looks := c.looks.Load()
+		c.clock.advance(5 * time.Minute)
+		c.pass()
+		if n := c.looks.Load(); n != looks {
+			t.Fatalf("%d reads after Run returned", n-looks)
+		}
+		if n := c.newSource(nil).cache.Len(); n != 0 {
+			t.Fatalf("a restarted hub's source holds %d feeds", n)
+		}
+	})
+}
+
+// A keep-warm read that does not return is given up after Timeout, as a
+// watch's read is: the loop goes on to the phone's requests.
+func TestSessionChatKeepWarmHungReadDoesNotStallTheLoop(t *testing.T) {
+	c := newCacheChat(t)
+	fresh := c.session(t, "conv-new")
+	synctest.Test(t, func(t *testing.T) {
+		c.s = c.newSource(nil)
+		c.hold(t, c.id)
+		release, read := make(chan struct{}), make(chan struct{}, 1)
+		defer close(release)
+		c.onNextLook(func() { <-release })
+		c.clock.advance(time.Minute)
+		c.pass()
+		c.s.o.OnRead = func(string, time.Time, bool) { notify(read) }
+		c.s.RequestWatches().Watch(handlers.ChatWatch{
+			SessionID: fresh, Expires: c.clock.Now().Add(handlers.ChatWatchLength), ReceivedAt: c.clock.Now(),
+		})
+		select {
+		case <-read:
+		case <-time.After(2 * StandardChatTiming.Timeout): // bubble time
+			t.Fatal("the hung keep-warm read holds the loop")
+		}
+	})
+}
+
+func TestSessionChatKeepWarmNeedsTheDefaultFetch(t *testing.T) {
+	c := newCacheChat(t)
+	var fetches atomic.Int32
+	synctest.Test(t, func(t *testing.T) {
+		c.s = c.newSource(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+			fetches.Add(1)
+			return []sessionfeed.Entry{feedEntry(1, "one")}, nil
+		})
+		if c.s.cache != nil {
+			t.Fatal("a custom Fetch got a cache")
+		}
+		c.watchBriefly(c.id)
+		c.start(t)
+		for range 3 {
+			c.clock.advance(StandardChatTiming.Warm)
+			c.pass()
+		}
+		if fetches.Load() != 1 || c.looks.Load() != 0 {
+			t.Fatalf("%d fetches, %d transcript lookups; want the watch's one fetch and no lookup", fetches.Load(), c.looks.Load())
+		}
+	})
+}
