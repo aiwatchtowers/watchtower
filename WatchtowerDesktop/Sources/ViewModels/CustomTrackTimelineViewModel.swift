@@ -187,11 +187,13 @@ final class CustomTrackTimelineViewModel {
 
     /// Resolves an external "open the source" link for an event: an explicit
     /// source_ref if present, else a resolved permalink for the underlying entity
-    /// (e.g. the Slack link of an inbox-sourced event). Returns nil when none.
+    /// (e.g. the Slack link of an inbox-sourced event, kept on the event once
+    /// its item was cleared). Returns nil when none.
     func sourceLink(for event: TrackEvent) -> String? {
         if let first = event.decodedRefs.first, !first.isEmpty { return first }
         return try? dbPool.read { db in
-            try TrackEventQueries.sourcePermalink(db, sourceType: event.sourceType, sourceId: event.sourceId)
+            try TrackEventQueries.sourcePermalink(
+                db, eventID: event.id, sourceType: event.sourceType, sourceId: event.sourceId)
         }
     }
 
