@@ -1,4 +1,5 @@
 import Foundation
+import os
 import WatchtowerRelayProto
 
 /// The device's ops over its one socket (live link R2): a `Request` frame on the open socket, HTTPS
@@ -19,13 +20,15 @@ extension HostedRelaySession {
     /// The public ops (`register`, `challenge`, `login`) always go over HTTPS: the socket's `Hello`
     /// needs the session they produce.
     public func send(_ op: Relay_V1_Request.OneOf_Op) async throws -> Relay_V1_Response {
-        try await send(op, abandoned: nil)
+        try await send(op, abandoned: nil, https: nil)
     }
 
     /// `send`; once `abandoned` fires, nobody waits for the op any more: no HTTPS fallback
-    /// and no retry on the socket.
-    private func send(_ op: Relay_V1_Request.OneOf_Op, abandoned: Latch?) async throws -> Relay_V1_Response {
-        guard let connection, Self.rides(op) else { return try await client.perform(op) }
+    /// and no retry on the socket. `https`: the op's one HTTPS request, shared with `read`.
+    private func send(
+        _ op: Relay_V1_Request.OneOf_Op, abandoned: Latch?, https: SharedHTTPSRequest?
+    ) async throws -> Relay_V1_Response {
+        guard let connection, Self.rides(op) else { return try await overHTTPS(op, https) }
         let name = HostedRelayClient.name(op)
         do {
             return try await connection.request(op, abandoned: abandoned)
@@ -33,24 +36,36 @@ extension HostedRelaySession {
             throw error
         } catch HostedRelayConnection.SocketLoss.notSent {
             Self.logger.info("relay \(name, privacy: .public): not sent on the socket, over HTTPS")
-            return try await client.perform(op)
+            return try await overHTTPS(op, https)
         } catch HostedRelayError.server(code: .unauthenticated, _) {
             Self.logger.info("relay \(name, privacy: .public): unauthenticated on the socket, over HTTPS")
-            return try await client.perform(op)
+            return try await overHTTPS(op, https)
         } catch HostedRelayConnection.SocketLoss.lost {
             guard Self.idempotent(op) else {
                 Self.logger.error("relay \(name, privacy: .public): no answer on the socket after the request, not resent")
                 throw HostedRelayError.unreachable
             }
             Self.logger.info("relay \(name, privacy: .public): no answer on the socket after the request, resent over HTTPS")
-            return Self.ownWrites(in: try await client.perform(op), of: op)
+            return Self.ownWrites(in: try await overHTTPS(op, https), of: op)
         }
+    }
+
+    /// `op` over HTTPS: the request `shared` holds, made by whichever asks first, or the op's own.
+    nonisolated private func overHTTPS(
+        _ op: Relay_V1_Request.OneOf_Op, _ shared: SharedHTTPSRequest?
+    ) async throws -> Relay_V1_Response {
+        guard let shared else { return try await client.perform(op) }
+        let client = client
+        return try await shared.answer { try await client.perform(op) }
     }
 
     /// A read that stops depending on the socket's answer once `overHTTPS` fires. Fired already: HTTPS only. Fired
     /// while the socket is waited on: asked over HTTPS too, and the first answer wins. A refusal the relay gives over
     /// HTTPS is the read's, and so is an app too old or an attestation that failed; any other HTTPS failure leaves the
     /// read to the socket. Never fired: exactly `send`. Only for a read: it may run twice.
+    ///
+    /// The read makes one HTTPS request at most: the socket request's own fallback (`send`) and the one `overHTTPS`
+    /// asked for are the same request, whichever comes first, and its answer or failure is the read's once.
     ///
     /// The socket's request outlives a read that HTTPS ended: its deadline still retires a socket that stays silent
     /// (`HostedRelayConnection.requestTimeout`), which would otherwise hold the ops after this one. Its late answer is
@@ -61,9 +76,10 @@ extension HostedRelaySession {
         guard connection != nil else { return try await send(op) }
         let abandoned = Latch()
         let socketDone = Latch()
+        let https = SharedHTTPSRequest()
         let socket = Task {
             defer { socketDone.fire() }
-            return try await self.send(op, abandoned: abandoned)
+            return try await self.send(op, abandoned: abandoned, https: https)
         }
         return try await withTaskCancellationHandler {
             defer { abandoned.fire() }
@@ -78,7 +94,7 @@ extension HostedRelaySession {
                 group.addTask {
                     await overHTTPS.wait()
                     guard !Task.isCancelled else { return nil }
-                    return try await self.askedOverHTTPS(op)
+                    return try await self.askedOverHTTPS(op, https)
                 }
                 while let answer = try await group.next() {
                     if let answer { return answer }
@@ -92,9 +108,11 @@ extension HostedRelaySession {
     }
 
     /// `op` over HTTPS beside the socket's request; nil when its failure says nothing about the read.
-    private func askedOverHTTPS(_ op: Relay_V1_Request.OneOf_Op) async throws -> Relay_V1_Response? {
+    nonisolated private func askedOverHTTPS(
+        _ op: Relay_V1_Request.OneOf_Op, _ https: SharedHTTPSRequest
+    ) async throws -> Relay_V1_Response? {
         do {
-            return try await client.perform(op)
+            return try await overHTTPS(op, https)
         } catch let refusal as HostedRelayError {
             switch refusal {
             case .server, .unsupportedVersion, .attestation: throw refusal
@@ -235,5 +253,26 @@ extension HostedRelaySession {
 
     private static var wrongAnswer: HostedRelayError {
         .undecodable(status: 200)
+    }
+}
+
+/// One op's HTTPS request, shared by the callers that may each ask for it: the first starts it, the rest wait for
+/// the same answer. A waiter that is cancelled cancels the request: `read` cancels its waiters only once nobody
+/// waits for its answer any more.
+private final class SharedHTTPSRequest: Sendable {
+    private let request = OSAllocatedUnfairLock<Task<Relay_V1_Response, any Error>?>(initialState: nil)
+
+    func answer(_ start: @escaping @Sendable () async throws -> Relay_V1_Response) async throws -> Relay_V1_Response {
+        let task = request.withLock { request in
+            if let request { return request }
+            let started = Task(operation: start)
+            request = started
+            return started
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 }
