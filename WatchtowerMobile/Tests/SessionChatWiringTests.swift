@@ -1090,11 +1090,11 @@ final class SessionChatWiringTests: XCTestCase {
     func testATailWhoseEntryHasAnotherTimeShowsAlone() async throws {
         let demo = try await DemoReplica.make(self, now: now)
         try await demo.deleteChat("session_chat-11")
-        var releases: [CheckedContinuation<Void, Never>] = []
         let model = SessionChatViewModel(
             sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
-            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+            sleep: { _ in await untilCancelled() } // swiftlint:disable:this trailing_closure
         )
+        defer { model.disappeared() }
         model.appeared()
         try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
 
@@ -1102,8 +1102,31 @@ final class SessionChatWiringTests: XCTestCase {
         try await pollBounded({ model.keptAt == nil }, "the tail never replaced the kept copy")
         XCTAssertEqual(model.chat?.entries.map(\.id), ["e5"])
         XCTAssertFalse(model.showsKeptEntries)
-        model.disappeared()
-        releases.forEach { $0.resume() }
+    }
+
+    /// Accepted order dependence: a tail that borrows nothing is shown as the record alone, so the next tail has no
+    /// kept copy on screen to join, as on a tail-first open with none.
+    func testATailAfterOneThatBorrowedNothingShowsAlone() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { _ in await untilCancelled() } // swiftlint:disable:this trailing_closure
+        )
+        defer { model.disappeared() }
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e1", "e2", "e3", "e4", "e5"])
+
+        try await demo.sendPartialChat(now: now, last: 5)
+        try await pollBounded({ model.chat?.partial == true && model.keptAt == nil }, "the tail never showed")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e1", "e2", "e3", "e4", "e5"])
+        XCTAssertFalse(model.showsKeptEntries, "nothing borrowed")
+
+        try await demo.sendPartialChat(now: now, last: 5, isLonger: true)
+        try await pollBounded({ model.chat?.entries.last?.id == "e6" }, "the next tail never showed")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e2", "e3", "e4", "e5", "e6"])
+        XCTAssertFalse(model.showsKeptEntries)
     }
 
     /// Ids the kept copy repeats give no second row: the join is at the first of them, and the tail's version wins.
