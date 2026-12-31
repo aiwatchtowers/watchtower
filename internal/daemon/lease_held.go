@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // The step of a new hold of the writer lease, and the Inbox rules while the
@@ -13,6 +14,7 @@ import (
 // Each time this process begins to hold the writer lease, one step runs
 // before any gated work: an unlinked daemon holds the lease from its start,
 // a linked one from the moment the lease says so, again after every loss. It
+// clears the old Inbox if that still waits (FreshStart, once per install), and
 // matches every open Inbox item against the owner's rules again, which
 // repairs a stale result and covers the items the other host wrote under
 // older rules.
@@ -62,6 +64,14 @@ type leaseHeld struct {
 	// db.InboxRulesFingerprint; tests set them.
 	rematch  func(context.Context) (changed int, fingerprint string, err error)
 	rulesNow func(context.Context) (string, error)
+
+	// The one-time clearing of the Inbox (fresh_start.go); both are guarded
+	// by mu, under which the step runs. freshTried: this process has tried.
+	// freshLost: the lease was found lost inside the clearing, so the hold is
+	// not done even if the lease is seen held right after.
+	freshTried, freshLost bool
+	// freshNow is the clock of the clearing; nil: time.Now (tests set it).
+	freshNow func() time.Time
 }
 
 // SetOnLeaseHeld sets the step that runs before any gated work each time
@@ -91,7 +101,7 @@ func (d *Daemon) setLeaseHeldContext(ctx context.Context) {
 
 // RematchInbox matches every open Inbox item against the owner's rules again
 // and remembers which rules it used, so the daemon sees when other rules
-// arrive. It is the step cmd/sync.go sets (SetOnLeaseHeld).
+// arrive. It ends the step cmd/sync.go sets (FreshStart).
 func (d *Daemon) RematchInbox(ctx context.Context) error {
 	rematch := d.held.rematch
 	if rematch == nil {
@@ -169,7 +179,7 @@ func (d *Daemon) leaseHeldStep() (ran bool) {
 	// A hold lost while its step ran is not the one the step was for: when
 	// the lease is back, that is a new hold.
 	g, e, still := d.holdNow()
-	d.held.done, d.held.gated, d.held.epoch = still && g == gated && e == epoch, gated, epoch
+	d.held.done, d.held.gated, d.held.epoch = still && g == gated && e == epoch && !d.held.freshLost, gated, epoch
 	return true
 }
 
