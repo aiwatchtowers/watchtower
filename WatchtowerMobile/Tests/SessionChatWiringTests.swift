@@ -918,7 +918,7 @@ final class SessionChatWiringTests: XCTestCase {
         let demo = try await DemoReplica.make(self, now: now)
         let name = "session_chat-11"
         let writer = try XCTUnwrap(demo.store.reader as? any DatabaseWriter)
-        let full = try await writer.read { db in
+        let full: Row = try await writer.read { db in
             try XCTUnwrap(try Row.fetchOne(db, sql: "SELECT * FROM kept_chats WHERE record_name = ?", arguments: [name]))
         }
         let seq: Int64 = try XCTUnwrap(full["seq"]) + 1_000_000
