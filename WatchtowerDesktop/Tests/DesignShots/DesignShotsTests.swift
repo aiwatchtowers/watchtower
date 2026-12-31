@@ -79,6 +79,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(MacLoadShotFixtures.shots)
     }
 
+    /// The Inbox's "Not set up" line alone (mockups inbox-not-set-up-line).
+    func testInboxNotSetUpShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("inbox-not-set-up") })
+    }
+
     /// The day card and its short brief alone (mockups quiet-start screen 3, short-brief).
     func testShortBriefShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter {
