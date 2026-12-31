@@ -27,7 +27,7 @@
 
 ## Review Focus
 
-1. **An action whose params hold no session id.** Expected: no action-level sample, never a match against the whole `session_chat` kind. Test in Task 2 (`TestAppliedSkippedWhenItemEmpty`).
+1. **An action whose params hold no session id.** Expected: no action-level sample, never a match against the whole `session_chat` kind. Its `read_applied` sample stays. Test in Task 2 (`TestAppliedWithEmptyItemKeepsNoWait`).
 2. **`session_input` while only a subagent's chat (`<session>-<agent>`) is open.** Expected: the input matches the session's own record `<session>` only; the subagent record's write closes nothing. Test in Task 2 (`TestSessionInputItemIsTheSessionRecord`) and Task 1 (`TestRecorder_OtherRecordDoesNotClose` has a `7-a1` case).
 3. **Two lines sent quickly, both found in one feed record.** Expected: two samples, each from its own send time. Test in Task 4.
 4. **A retry of the same start (`actionID`) after a slow first try.** Expected: the sample runs from the first tap. Test in Task 5.
@@ -90,8 +90,8 @@ Match rule of `Handled` against a waiting apply `w` (spec §4.1):
 On a match: `nudge_saved = doneAt − w.appliedAt`; when `wrote`, also `applied_saved = doneAt − w.appliedAt` and
 `read_saved = doneAt − w.readAt`; the apply is removed. The sample's `kind` column stays the action kind.
 
-Publisher: the kind stamp (item `""`) is taken in `settle` with `p.clock()` at that moment, `wrote` = the cycle
-wrote or deleted a record of the kind, transport = the kind's first-write transport, else the current one (what
+Publisher: the kind stamp (item `""`) is taken in `settle` with `p.clock()` at that moment, `wrote` = `pr.wrote`, the flag today's `stampSaved` is gated on (a save or a delete of a record of the kind; the
+spec's "wrote a record" means this flag, so what counts as a write does not change), transport = the kind's first-write transport, else the current one (what
 `handledStamp` does today). The record stamp is taken where `OnSaved` is called: `wrote = !unchanged`, read time
 = `pr.readAt` (Task 3 adds `Item.ReadAt`). `stampSaved`, `handledStamp`, `stampCycleDone`, `handledKind`, the
 `handled` list and the deferred call go away.
@@ -121,6 +121,8 @@ wrote or deleted a record of the kind, transport = the kind's first-write transp
 | `TestCycleStampsEachKindAtItsOwnEnd` | two kinds in one cycle, the clock advances between them → the fake gets two kind stamps with different `doneAt`, each equal to the clock when that kind settled |
 | `TestCycleStampsEachRecord` | a cycle with one changed and one unchanged record → record stamps `(id, wrote=true)` and `(id, wrote=false)` |
 | `TestCycleFailedKindStampsNothing` | a kind whose publish fails, is kept or deferred → no kind stamp and no record stamp for it |
+| `TestBatchStampsKindAndRecords` (`batch_test.go`) | the batched publish path (`batch.go` `settle` and its save) gives the same stamps as the cycle path: one kind stamp per settled kind at its own end, one record stamp per saved and per unchanged record, none for a failed kind |
+| `TestCycleDeleteCountsAsWrite` | a cycle that only deletes a record of the kind → the kind stamp has `wrote=true`, as `stampSaved` fires today |
 
 - [ ] **Step 6: Run** `go test ./internal/hub/slices -run 'Latency|Cycle'` — expected: FAIL to compile, then implement the publisher change, then PASS on `go test ./internal/hub/slices`.
 - [ ] **Step 7: Change `actions.Latency`, `order.go` and its fake;** run `go test ./internal/hub/actions/...` — PASS.
@@ -157,8 +159,9 @@ var measureRules = map[string]*actions.Measure{ /* session_input, session_chat_r
 ```
 
 `order.go`: with a nil `Measure` it calls `Applied(…, reg.opts.Nudges, "", false)`. With a rule it computes
-`item := rule.Item(params)`; when `rule.Item != nil` and `item == ""` it does **not** call `Applied` (this makes
-spec §4.4's "matches nothing" exact); else `Applied(…, rule.Kinds, item, rule.NeedsWrite)`. The nudge still
+`item := rule.Item(params)`; when `rule.Item != nil` and `item == ""` it calls `Applied(…, nil, "", false)`: the recorder writes
+`read_applied` and keeps no wait (`measure.go`: an empty kinds list returns after that sample), which is spec
+§4.4's "matches nothing"; else `Applied(…, rule.Kinds, item, rule.NeedsWrite)`. The nudge still
 takes `Nudges`.
 
 Rules: `session_input` → kinds `{"session_chat"}`, item = decimal `session_id` of its params, `NeedsWrite: true`.
@@ -172,7 +175,7 @@ structs the handlers already decode (`session_input.go`, `chat_request.go`) and 
 | Test | Asserts |
 |---|---|
 | `TestAppliedPassesMeasureRule` (`processor_test.go`) | a kind registered with a rule → the fake gets the rule's kinds, the item and `needsWrite`; the nudge got `Nudges` |
-| `TestAppliedSkippedWhenItemEmpty` | a rule whose `Item` returns `""` → `Applied` not called, the action still applies and nudges |
+| `TestAppliedWithEmptyItemKeepsNoWait` | a rule whose `Item` returns `""` → `Applied` called with no kinds; with a real recorder: one `read_applied` sample, and a later kind-level and record-level `session_chat` handling adds nothing; the action still applies and nudges |
 | `TestAppliedWithoutRuleUsesNudges` | no rule → `Nudges`, `""`, `false` |
 | `TestSessionInputItemIsTheSessionRecord` (`measure_rules_test.go`) | params for session 7 → `"7"`, `NeedsWrite`; malformed JSON, id 0 → `""` |
 | `TestChatRequestItem` | session 7 → `"7"`; session 7 with agent `a1` → `"7-a1"`; malformed → `""`; `NeedsWrite` false |
@@ -186,13 +189,14 @@ structs the handlers already decode (`session_input.go`, `chat_request.go`) and 
 ### Task 3: Read time per record, `NoteRead`, wiring of the feed hooks
 
 Weight: hard
-Depends on: Task 1, Task 2; **external:** package B's commit that adds `slices.Item.ReadAt`, fills it in `SessionChatSource.Items` and adds `SessionChatOptions.OnRead func(id string, readAt time.Time, changed bool)` (session #652 sends the hash; merge `feature/session-speed` into this branch after B's merge, or cherry-pick nothing — wait for the umbrella).
+Depends on: Task 1, Task 2; **external:** package B's commit that adds `slices.Item.ReadAt`, fills it in `SessionChatSource.Items` and adds `SessionChatOptions.OnRead func(id string, readAt time.Time, changed bool)` Session #652 sends the hash once that commit passed its review. Take it with `git cherry-pick <hash>` into this branch (the spec's "waits for package B's commit"); if it does not apply cleanly, wait for B's merge into `feature/session-speed` and merge the umbrella instead. Never write these hooks here.
 Promises: P4, P5, P6
 
 **Files:**
 - Modify: `internal/hub/slices/publisher.go` (the record stamp), `latency_test.go`
 - Modify: `internal/hub/runtime.go` or `wiring.go` (where `SessionChatSource` options are built, ~`runtime.go:449-463`), `latency_wiring_test.go`
-- Do not edit `session_chat.go`.
+- Do not edit `session_chat.go` or `session_chat_test.go`.
+- Create (only if Step 0 finds a test missing): `internal/hub/slices/sources/session_chat_readat_test.go`
 
 **Interfaces:**
 - Consumes: `Item.ReadAt time.Time` (zero = read in this `Items` call), `OnRead` (B).
@@ -203,6 +207,7 @@ Promises: P4, P5, P6
 The record stamp's read time becomes `it.ReadAt` when set, else `pr.readAt`. The wiring sets
 `OnRead = func(id, readAt, changed) { if !changed { pub.NoteRead(slices.KindSessionChat, id, readAt) } }`.
 
+- [ ] **Step 0: Check package B's hook tests.** The spec assigns two source tests to the hooks. After taking B's commit, find in `internal/hub/slices/sources/*_test.go` a test for each of: (a) `Item.ReadAt` is the start of the read whose payload `Items` returned — not a read in flight, not a read stored after `Items` returned; (b) `OnRead` is not called when the feed read fails; (c) a change of `ReadAt` alone causes no second save. For each one that is missing, write it in the new file `session_chat_readat_test.go` (same package, B's test helpers) under the names `TestItemsReadAtBelongsToItsPayload`, `TestOnReadNotCalledOnFailedRead`, `TestReadAtAloneDoesNotResave`, and tell session #652.
 - [ ] **Step 1: Write the tests:**
 
 | Test | Asserts |
@@ -227,12 +232,14 @@ Promises: P7
 
 **Files:**
 - Create: `WatchtowerMobile/Sources/App/Hubs/HubSession+Confirm.swift`
-- Modify: `WatchtowerMobile/Sources/Features/Workbench/SessionChatViewModel.swift` (init, `appeared()`, `show()`, `noteOutgoing`, `dropShownSent`), the place that builds the view model (`AppEnvironment.swift` ~434-443)
+- Modify: `WatchtowerMobile/Sources/Features/Workbench/SessionChatViewModel.swift` (init, `appeared()`, `show()`, `noteOutgoing`, `dropShownSent`)
+- Modify: the two places that build the model — `SessionChatView.swift:29` and `WorkchatView.swift:60`
+- Test: `WatchtowerMobile/Tests/SessionChatConfirmWiringTests.swift`
 - Test: `WatchtowerMobile/Tests/SessionChatConfirmTests.swift`
 
 **Interfaces:**
 - Consumes: `ConfirmInterval.ms(from:to:)` (Task 6); `ReplicaStore.recordConfirm(kind:ms:transport:at:)`.
-- Produces: `static func HubSession.confirmWriter(store: ReplicaStore, route: HubRoute?) -> (ActionKind, Int) -> Void` — the transport rule and the log line of `HubSession+Overlays.swift:17-22`, for one sample. `SessionChatViewModel` gets an init parameter `recordConfirm: (ActionKind, Int) -> Void = { _, _ in }`.
+- Produces: `static func HubSession.confirmWriter(store: ReplicaStore, route: HubRoute?) -> (ActionKind, Int) -> Void` — the transport rule and the log line of `HubSession+Overlays.swift:17-22`, for one sample. `SessionChatViewModel` gets an init parameter `recordConfirm: (ActionKind, Int) -> Void = { _, _ in }`, and one factory both views call instead of the init: `static func SessionChatViewModel.forScreen(sessionID:agentID:store:requester:route:)` (plus whatever arguments the two call sites pass today), which sets `recordConfirm: HubSession.confirmWriter(store: store, route: route)`. The views take the route from the hub session that gave them `store`.
 
 Points (spec §5.1), all on the model's injected `clock`:
 - **Open:** from `open.start` (set once in `appeared()`) to the first run of `show()` that leaves `chat != nil` — the kept copy or the tower's record, whichever is first. One sample per screen (a flag beside `open`).
@@ -252,21 +259,23 @@ Points (spec §5.1), all on the model's injected `clock`:
 | `testLinePastSentLimitRecordsNothing` | line found at 95 s after the send, after the limit dropped it → no call |
 | `testNewModelRecordsNothingForAnOldLine` | a fresh model (app killed) gets a record with a line it never sent → no call |
 | `testClockSteppedBackRecordsNothing` | shown time before send time → no call |
+| `testScreenClosedBeforeLineShownRecordsNothing` | send at 10 s, the screen disappears at 11 s, the record with the line arrives at 12 s → no call |
 | `testSenderWithoutChatModelRecordsNothing` | a line sent through `SessionInputSender` with no chat model alive → the closure is never called |
 
-- [ ] **Step 2: Run** `make mobile-test MOBILE_FILTER=SessionChatConfirmTests MOBILE_DEST=…OS=26.4` — expected: FAIL.
+- [ ] **Step 1b: Write `SessionChatConfirmWiringTests`:** `testScreenModelWritesAConfirmRow` — a model from `forScreen` on `TestPhone.replica()` opens and shows a record → `store.confirmSamples(since:)` holds one `session_chat_request` row with the route's transport; `testViewsBuildTheModelThroughTheFactory` — in `Sources/`, `SessionChatViewModel(` occurs only inside `forScreen` (read the two view files from the test bundle's source root the way the existing `*WiringTests` read sources; if no such helper exists, keep this as the grep in Step 4).
+- [ ] **Step 2: Run** `make mobile-test MOBILE_FILTER='SessionChatConfirmTests|SessionChatConfirmWiringTests' MOBILE_DEST=…OS=26.4` — expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `make mobile-test MOBILE_FILTER='SessionChatConfirmTests|SessionChatTimingTests' …` and `make lint-swift` — PASS. `SessionChatTimingTests` must pass unchanged.
+- [ ] **Step 4: Run** `make mobile-test MOBILE_FILTER='SessionChatConfirmTests|SessionChatConfirmWiringTests|SessionChatTimingTests|SessionChatWiringTests' …` and `make lint-swift` — PASS; `grep -rn 'SessionChatViewModel(' WatchtowerMobile/Sources` shows only the factory. `SessionChatTimingTests` must pass unchanged.
 - [ ] **Step 5: Commit** `feat(mobile): confirm timings for a session line and a chat open (#4099)`; release the claim.
 
 ### Task 5: Phone — confirm for `session_start`
 
 Weight: mechanical
-Depends on: Task 6, Task 4 (`HubSession.confirmWriter`); **external:** package A merged into `feature/session-speed` (`StartAttempt.tappedAt: Date?`, the auto-open point `openStarted(_:)` in `StartSessionSheet.swift`; ask #651 for the final names before editing).
+Depends on: Task 6, Task 4 (`HubSession.confirmWriter`); **external:** package A merged into `feature/session-speed` (`StartAttempt.tappedAt: Date?`, the auto-open point `openStarted(_:)` in `StartSessionSheet.swift`; before the first edit take the claim `file:WatchtowerMobile/Sources/Features/Workbench/StartSessionSheet.swift` and message #651; ask it for the final names).
 Promises: P7
 
 **Files:**
-- Modify: `WatchtowerMobile/Sources/Features/Workbench/StartSessionSheet.swift` (`openStarted(_:)`), the place that builds the sheet (pass the closure)
+- Modify: `WatchtowerMobile/Sources/Features/Workbench/StartSessionSheet.swift` (`openStarted(_:)`, a `recordConfirm` parameter), every place that presents the sheet (find them with `grep -rn 'StartSessionSheet(' WatchtowerMobile/Sources`; each passes `HubSession.confirmWriter(store:route:)` of its hub session; the parameter has no default, so a missed place does not compile)
 - Test: `WatchtowerMobile/Tests/SessionStartConfirmTests.swift`
 
 **Interfaces:**
@@ -280,13 +289,15 @@ Promises: P7
 | `testStartRecordsFromTapToOpen` | tap at 0, `openStarted` at 4.2 s → `(sessionStart, 4200)`, once |
 | `testRetryKeepsTheFirstTap` | the same `actionID` retried at 3 s, opened at 6 s → 6000 |
 | `testFailedStartRecordsNothing` | the start fails → no call |
+| `testSheetClosedBeforeOpenRecordsNothing` | the sheet is dismissed at 2 s, the applied echo and the session record arrive at 4 s → `openStarted` does not run and there is no call |
+| `testStartWritesAConfirmRow` | with `HubSession.confirmWriter` on `TestPhone.replica()` → one `session_start` row in `confirmSamples(since:)` |
 | `testRestoredAttemptWithoutTapTimeRecordsNothing` | `tappedAt == nil` → no call |
 | `testClockSteppedBackRecordsNothing` | `openedAt` before `tappedAt` → no call |
 
 - [ ] **Step 2: Run** `make mobile-test MOBILE_FILTER=SessionStartConfirmTests …` — FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the same filter plus package A's start tests class and `make lint-swift` — PASS.
-- [ ] **Step 5: Commit** `feat(mobile): confirm timing for a session start (#4099)`.
+- [ ] **Step 5: Commit** `feat(mobile): confirm timing for a session start (#4099)`; release the claim.
 
 ### Task 6: Phone — Diagnostics shows confirm and wake
 
@@ -294,10 +305,14 @@ Weight: hard
 Depends on: none
 Promises: P8
 
+The spec lists `ConfirmInterval` under its T4. It is built here instead, because this task waits for no other
+package; Tasks 4 and 5 then only use it.
+
 **Files:**
 - Create: `WatchtowerMobile/Sources/Features/Settings/ConfirmInterval.swift`, `WatchtowerMobile/Tests/ConfirmIntervalTests.swift`
-- Modify: `WatchtowerMobile/Sources/Features/Settings/LatencyDiagnosticsModel.swift` (model and `LatencyDiagnosticsReader`), `DiagnosticsView.swift`
-- Modify: `WatchtowerMobile/Tests/LatencyDiagnosticsModelTests.swift`, `ScreenshotTourTests.swift` (`captureDiagnostics`, new frame S37c), `SettingsWiringTests.swift` only if it stops compiling
+- Modify: `WatchtowerMobile/Sources/Features/Settings/LatencyDiagnosticsModel.swift` (model, `LatencyHubSource`, `LatencyDiagnosticsReader`), `DiagnosticsView.swift`
+- Modify: `WatchtowerMobile/Sources/App/AppEnvironment.swift` (`latencySources()` ~434: the two new closures; this function only)
+- Modify: `WatchtowerMobile/Tests/LatencyDiagnosticsModelTests.swift`, `ScreenshotTourTests.swift` (`captureDiagnostics`, new frame S37c), `SettingsWiringTests.swift`
 
 **Interfaces:**
 - Produces:
@@ -315,6 +330,12 @@ struct WakeRow: Equatable { let title: String; let count: String; let line: Stri
 static func confirmRows(_ samples: [ConfirmSample]) -> [ConfirmRow]
 static func wakeRows(_ samples: [WakeSample]) -> [WakeRow]
 // State.rows carries the three lists: .rows([Row], confirm: [ConfirmRow], wake: [WakeRow])
+enum FooterPlace: Equatable { case answers, confirm, wake }
+static func footerPlace(confirm: [ConfirmRow], wake: [WakeRow]) -> FooterPlace  // the last card that has rows
+
+// LatencyHubSource gets two more closures, filled in latencySources() from the hub's store:
+let confirm: @Sendable (Date) throws -> [ConfirmSample]   // store.confirmSamples(since:)
+let wake: @Sendable (Date) throws -> [WakeSample]         // store.wakeSamples(since:)
 ```
 
 Copy and order, exactly as the mockup README:
@@ -330,13 +351,15 @@ Copy and order, exactly as the mockup README:
 - The footer `Measured on this iPhone only. Nothing is sent anywhere.` moves under the last timing card shown.
 - The two cards exist only in `.rows`; a card with no row is not drawn. `loading`, `empty`, `needsMacUpdate`,
   `failed` are unchanged. A throw of `confirmSamples(since:)` or `wakeSamples(since:)` gives `.failed`.
+- Several hubs: the reader concatenates every hub's confirm samples and every hub's wake samples before building
+  the rows, exactly as it merges `samples` today; one hub's failure fails the whole read.
 - A build with no relay samples shows only `iCloud:` lines and rows; the word "Relay" does not appear.
 
 - [ ] **Step 1: Write `ConfirmIntervalTests`:** nil start → nil; `to` before `from` → nil; 1.2344 s → 1234; 1.2346 s → 1235; equal times → 0.
-- [ ] **Step 2: Extend `LatencyDiagnosticsModelTests`:** row order with all six groups; the five board kinds merge into one row with a summed count; an unknown kind is hidden; `1 action` / `1 return` singular; Relay line before iCloud; iCloud-only samples give no "Relay" text; p50/p90 of a known list; confirm and wake samples with no answer samples → state `.empty`; the reader maps a throwing confirm or wake query to `.failed`.
+- [ ] **Step 2: Extend `LatencyDiagnosticsModelTests`:** row order with all six groups; the five board kinds merge into one row with a summed count; an unknown kind is hidden; `1 action` / `1 return` singular; Relay line before iCloud; iCloud-only samples give no "Relay" text; p50/p90 of a known list; confirm and wake samples with no answer samples → state `.empty`; the reader maps a throwing confirm or wake query to `.failed`; two sources' confirm and wake samples are merged into one set of rows; `footerPlace` is `.answers` with no new rows, `.confirm` with confirm rows only, `.wake` when wake rows exist. In `SettingsWiringTests`: `latencySources()` of an environment whose hub replica holds one confirm and one wake row returns them through the new closures.
 - [ ] **Step 3: Run** `make mobile-test MOBILE_FILTER='ConfirmIntervalTests|LatencyDiagnosticsModelTests' …` — FAIL.
 - [ ] **Step 4: Implement the helper, the model and the reader** (the reader reads the same seven days it reads today; `init(fixed:)` takes the two new lists for the screenshot tour).
-- [ ] **Step 5: Draw the two cards in `DiagnosticsView`** with `SettingsCard` and the existing row style; move the footer.
+- [ ] **Step 5: Draw the two cards in `DiagnosticsView`** with `SettingsCard` and the existing row style; the footer goes where `footerPlace` says.
 - [ ] **Step 6: Add frame S37c to `captureDiagnostics`** with invented samples (all six rows, both transports) and compare it by eye with `docs/design/mockups/session-speed-metrics/screen.png`.
 - [ ] **Step 7: Run** `make mobile-test MOBILE_FILTER='ConfirmIntervalTests|LatencyDiagnosticsModelTests|SettingsWiringTests|ScreenshotTourTests' …` and `make lint-swift` — PASS.
 - [ ] **Step 8: Commit** `feat(mobile): Diagnostics shows confirm and wake timings (#4099)`.
@@ -362,6 +385,13 @@ Depends on: Task 1, Task 2, Task 3, Task 4, Task 5, Task 6
 - Lane phone: Task 6 at once, in its own worktree; Task 4 after package B's merge; Task 5 after package A's merge.
 - Task 7 last.
 - Before the merge into `feature/session-speed`: one review of the whole branch (Claude reviewers and the `codex-review` agent on the same range), then every job of `.github/workflows/*.yml` run locally once.
+
+## Finish (the controller, after Task 7)
+
+- [ ] Whole-branch review: Claude reviewers and the `codex-review` agent on the same range; fix rounds until both converge.
+- [ ] Read `.github/workflows/*.yml`; run every job's command locally once (`make test`, `make test-swift`, `make lint-all`, `make mobile-test` on OS 26.4, `scripts/leak-check.sh`, the rest by their own commands).
+- [ ] `git merge` the branch into `feature/session-speed` locally and push the umbrella. No GitHub PR, nothing into main.
+- [ ] `finish_session` report says, in these words' meaning: what was merged and the merge commit; **each CI job that was not run locally, by name**; **the "done" check on the owner's install (no fresh-slice row above 10 s among rows newer than the upgrade) is still ahead — it needs a release with this package, and rows written before the upgrade stay for up to 7 days**.
 
 ## Spec coverage
 
