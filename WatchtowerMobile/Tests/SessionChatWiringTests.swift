@@ -1073,8 +1073,8 @@ final class SessionChatWiringTests: XCTestCase {
         XCTAssertNil(ids(SessionChat.Entry(id: "L20", kind: .agent, at: now.addingTimeInterval(60), text: "short")), "another time")
     }
 
-    /// A repeated `L<offset>` id ahead of the right entry does not refuse the join: the match is id, kind and time at once.
-    func testJoinedFindsTheSameEntryPastARepeatedID() throws {
+    /// `b` shares its id with the tail's first entry and is another one: a join would drop it and leave a hole.
+    func testJoinedWithARepeatedIDOfAnotherEntryBehindItShowsTheTailAlone() {
         func entry(_ id: String, _ offset: TimeInterval, _ text: String) -> SessionChat.Entry {
             SessionChat.Entry(id: id, kind: .agent, at: now.addingTimeInterval(offset), text: text)
         }
@@ -1082,8 +1082,7 @@ final class SessionChatWiringTests: XCTestCase {
             sessionID: 11, live: true,
             entries: [entry("L10", 0, "a"), entry("L20", 1, "b"), entry("L10", 2, "c"), entry("L20", 3, "d")])
         let tail = SessionChat(sessionID: 11, live: true, partial: true, entries: [entry("L20", 3, "d, longer"), entry("L30", 4, "e")])
-        let joined = try XCTUnwrap(SessionChatViewModel.joined(kept: kept, tail: tail))
-        XCTAssertEqual(joined.entries.map(\.text), ["a", "d, longer", "e"])
+        XCTAssertNil(SessionChatViewModel.joined(kept: kept, tail: tail))
     }
 
     /// An entry's time may differ between reads (`joined`): the join is refused and the tail shows alone.

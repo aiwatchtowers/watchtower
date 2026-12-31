@@ -952,14 +952,24 @@ final class SessionChatViewModel {
     /// none of which its growth changes; an id alone repeats across a session's files under an older Codex
     /// (`L<offset>`). The time is stable for Claude, Codex and Copilot, but an OpenCode entry may take it from another
     /// source between reads, and a notice with no source time is stamped when read: the join is then refused and the
-    /// tail shows alone. No id comes twice, and the tail's version of an entry wins.
+    /// tail shows alone. No id comes twice, and the tail's version of an entry wins. An older entry is left out only as
+    /// a repeat of one that stays (in the tail, or above it), two equal in id, kind and time counting as one; where it
+    /// is another entry under the same id, the join is refused rather than leave a hole.
     nonisolated static func joined(kept: SessionChat, tail: SessionChat) -> SessionChat? {
         guard let first = tail.entries.first,
               let index = kept.entries.firstIndex(where: {
                   $0.id == first.id && $0.kind == first.kind && $0.at == first.at
               }) else { return nil }
-        var seen = Set(tail.entries.map(\.id))
-        let older = kept.entries[..<index].filter { seen.insert($0.id).inserted }
+        var staying = Dictionary(tail.entries.map { ($0.id, $0) }) { first, _ in first }
+        var older: [SessionChat.Entry] = []
+        for entry in kept.entries[..<index] {
+            if let same = staying[entry.id] {
+                guard same.kind == entry.kind, same.at == entry.at else { return nil }
+            } else {
+                staying[entry.id] = entry
+                older.append(entry)
+            }
+        }
         guard !older.isEmpty else { return nil }
         return SessionChat(
             sessionID: tail.sessionID, agentID: tail.agentID, live: tail.live, entriesMore: tail.entriesMore,
