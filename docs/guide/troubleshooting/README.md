@@ -4,7 +4,7 @@ Find what you see on the screen in the first column; the second column opens the
 
 | What you see | Page |
 |---|---|
-| A tab says "No briefings yet", "No tracks yet" or another "No … yet" with a status line | [A tab is empty](tab-is-empty.md) |
+| A tab or Inbox list says "No tracks yet", "No brief for today yet." or another "No … yet" with a status line | [A tab is empty](tab-is-empty.md) |
 | The menu bar says "Sync daemon not running", or "Syncing: …" never ends, or new messages do not arrive | [Sync is stuck or slow](sync-stuck-or-slow.md) |
 | Briefings or Day Plan has nothing for today | [No briefing or day plan today](no-briefing-or-day-plan.md) |
 | "The AI provider isn't signed in", "Claude Code was not found", **Not installed** under the provider in **Settings → System → AI** | [The Claude or Codex tool is not found or not signed in](ai-tool-not-found-or-not-signed-in.md) |

@@ -53,9 +53,9 @@ A Slack draft names who it goes to ("→ #release-acme"). **N more new ›** ope
 ### Dismiss old proposals
 <!-- learn: none -->
 
-On **Older**, **Dismiss all older than 30 days** shows while a proposal has waited that long. It reads the Inbox afresh and asks "Dismiss K proposals older than 30 days?"; **Dismiss K** rejects exactly those, one by one, and sends nothing. Reminders and messages stay.
+On **Older**, **Dismiss all older than 30 days** shows while a proposal has waited that long. It reads the Inbox afresh and asks "Dismiss K proposals older than 30 days?"; **Dismiss K** rejects exactly those and sends nothing. Reminders and messages stay.
 
-Failures leave "Dismissed D of K. F couldn't be dismissed." with **Retry**.
+It goes on if you leave; failures leave "Dismissed D of K. F couldn't be dismissed." with **Retry**.
 
 ### Day
 <!-- learn

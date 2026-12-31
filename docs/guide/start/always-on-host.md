@@ -82,7 +82,7 @@ Watchtower on the Pi does not update itself.
 
 One update [clears the old Inbox once](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once). Only the Mac does it, while it holds the work, and then tells the Pi. **Leave the Mac open and online for the first few minutes after you update it.**
 
-If the Mac sleeps before the Pi knows, the Pi goes on with the old Inbox, and a few old cards can come back later. They are ordinary cards: **Done** or **Dismiss** closes them for good.
+If the Mac sleeps before the Pi knows, the Pi goes on with the old Inbox, and a few old cards can come back later. They are ordinary cards: **Done**, or **Dismiss** (**Hide** on a message), closes them for good.
 
 ### Remove it
 

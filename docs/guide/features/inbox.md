@@ -25,7 +25,7 @@ The list has these groups, each with its count:
 - **Waiting for you**: approvals, due reminders and the rows that wait on you. The selected row shows its buttons in place. On **All** only, rows older than 7 days fold under **Older than 7 days** at the end.
 - **Today**: today's cards, newest first; a dot marks an unread one.
 - **Earlier**: everything older. It starts folded.
-- **Folded by your rules** (on **All**): messages [your rules](inbox-tune.md#say-what-matters-to-you) fold, each with its rule. Starts closed; nothing in it notifies or counts as waiting. Click one to answer or close it.
+- **Folded by your rules** (on **All**): messages [your rules](inbox-tune.md#say-what-matters-to-you) fold, each with its rule. Starts closed; nothing in it notifies or counts as waiting.
 - **Not set up: …** (last on **All**, after the setup): Morning brief, Idea finder or Track my threads while unused. **Show** offers **Try** and **Remove**.
 
 The card pane's header has segments (**Card**, **Automation**; the brief adds **Today** and **History**) and **⋯**; its status bar holds the state and buttons.
@@ -50,7 +50,7 @@ An automation's cards go to its folder, the root unless you moved it. **Move to 
 ### What waits and what doesn't
 <!-- learn: none -->
 
-A folder shows what waits on you, or its unread cards in a quieter number. The sidebar badge, like the iPhone's, counts what has waited under 7 days in the folders you see; a hidden folder leaves it.
+A folder shows what waits on you, or its unread cards in a quieter number. The sidebar badge, like the iPhone's, counts what has waited under 7 days in the folders you see; unread cards never raise it.
 
 The root also holds these entries:
 
