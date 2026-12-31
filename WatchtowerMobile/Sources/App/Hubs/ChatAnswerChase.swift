@@ -23,11 +23,15 @@ final class ChatAnswerChase {
 
     private var awaiting: Set<SessionChatRoute> = []
     private var series: (route: SessionChatRoute, task: Task<Void, Never>)?
-    /// The pull in flight. It outlives its series (only `stop` cancels it), so
-    /// the next series finds it and starts no second one beside it.
+    /// The pull in flight. It outlives its series, and a cancelled one stays
+    /// here until it has ended, so there is never a second one beside it.
     private var pulling: Task<Void, Never>?
+    /// The chat whose attempt fell inside the pull in flight: one more pull
+    /// follows that one, also when the series ran out meanwhile. Anything else
+    /// that ends the series clears it.
+    private var owed: SessionChatRoute?
 
-    /// `pull` throws; `isRefusal` says whether its error ends the series.
+    /// `isRefusal` says whether an error of `pull` ends the series.
     init(
         pull: @escaping () async throws -> Void,
         socketLive: @escaping () -> Bool,
@@ -73,10 +77,10 @@ final class ChatAnswerChase {
         leave(route)
     }
 
-    /// The app left the foreground or the session stopped. A request sent
-    /// after this starts nothing until its screen appears again.
+    /// The app left the foreground or the session stopped. `awaiting` stays: a
+    /// request still queued now gets its series when it goes out after the
+    /// return, where no screen appears again.
     func stop() {
-        awaiting = []
         endSeries()
         pulling?.cancel()
     }
@@ -84,18 +88,25 @@ final class ChatAnswerChase {
     /// Nothing more to chase for this chat; another chat's series goes on.
     private func leave(_ route: SessionChatRoute) {
         awaiting.remove(route)
-        if series?.route == route { endSeries() }
+        if series?.route == route || owed == route { endSeries() }
     }
 
     private func endSeries() {
         series?.task.cancel()
         series = nil
+        owed = nil
     }
 
     private func attempt(at offset: TimeInterval) {
         if offset < Self.liveSocketSkipBefore, socketLive() { return }
-        // A pull in flight takes this attempt.
-        guard pulling == nil else { return }
+        guard pulling == nil else {
+            owed = series?.route
+            return
+        }
+        startPull()
+    }
+
+    private func startPull() {
         let pull = pull
         pulling = Task { [weak self] in
             var refused = false
@@ -104,10 +115,18 @@ final class ChatAnswerChase {
             } catch {
                 refused = self?.isRefusal(error) ?? false
             }
-            guard let self else { return }
-            pulling = nil
-            // Refused for the hub, so whichever chat's series runs now ends.
-            if refused { endSeries() }
+            // Cancelled by `stop`: its refusal says nothing about a series
+            // started since.
+            self?.pullEnded(refused: refused && !Task.isCancelled)
         }
+    }
+
+    private func pullEnded(refused: Bool) {
+        pulling = nil
+        // Refused for the hub, so whichever chat's series runs now ends.
+        if refused { endSeries() }
+        guard owed != nil else { return }
+        owed = nil
+        startPull()
     }
 }

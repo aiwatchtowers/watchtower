@@ -12,57 +12,24 @@ final class ChatAnswerChaseTests: XCTestCase {
     private let chatA = SessionChatRoute(sessionID: 1, agentID: nil)
     private let chatB = SessionChatRoute(sessionID: 2, agentID: nil)
 
-    /// A sleep the test releases. `time` is what the released sleeps add up to.
-    @MainActor
-    private final class HeldSleep {
-        private(set) var intervals: [TimeInterval] = []
-        private(set) var time: TimeInterval = 0
-        private var held: (id: Int, continuation: CheckedContinuation<Void, Never>)?
-
-        var isHeld: Bool { held != nil }
-
-        func sleep(_ interval: TimeInterval) async {
-            intervals.append(interval)
-            let id = intervals.count
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { held = (id, $0) }
-            } onCancel: {
-                Task { @MainActor in self.end(id) }
-            }
-        }
-
-        func release() {
-            guard let held else { return }
-            time += intervals[held.id - 1]
-            end(held.id)
-        }
-
-        private func end(_ id: Int) {
-            guard let held, held.id == id else { return }
-            self.held = nil
-            held.continuation.resume()
-        }
-    }
-
     /// Records each pull with the time it began; with `holds` a pull stays in
     /// flight until `finish`, whatever happens to its task.
     @MainActor
     private final class Puller {
         var holds = false
         var failure: Error?
+        /// What the released sleeps add up to.
+        var now: TimeInterval = 0
         private(set) var times: [TimeInterval] = []
         private(set) var mostAtOnce = 0
         private(set) var cancelled = 0
         private var running = 0
         private var held: [CheckedContinuation<Void, Never>] = []
-        private let clock: HeldSleep
-
-        init(clock: HeldSleep) { self.clock = clock }
 
         var isIdle: Bool { running == 0 }
 
         func pull() async throws {
-            times.append(clock.time)
+            times.append(now)
             running += 1
             mostAtOnce = max(mostAtOnce, running)
             defer { running -= 1 }
@@ -71,7 +38,10 @@ final class ChatAnswerChaseTests: XCTestCase {
             if let failure { throw failure }
         }
 
-        func finish() {
+        /// Ends the pull in flight; the ones after it are not held.
+        func finish(failure: Error? = nil) {
+            holds = false
+            self.failure = failure
             let all = held
             held = []
             all.forEach { $0.resume() }
@@ -83,19 +53,19 @@ final class ChatAnswerChaseTests: XCTestCase {
 
     @MainActor
     private final class Bed {
-        let sleep = HeldSleep()
+        let sleeper = TickSleeper()
         let socket = Socket()
-        let puller: Puller
+        let puller = Puller()
         let chase: ChatAnswerChase
 
-        init() {
-            let (sleep, socket, puller) = (sleep, socket, Puller(clock: sleep))
-            self.puller = puller
-            chase = ChatAnswerChase(
+        init() { chase = Self.makeChase(sleeper, socket, puller) }
+
+        static func makeChase(_ sleeper: TickSleeper, _ socket: Socket, _ puller: Puller) -> ChatAnswerChase {
+            ChatAnswerChase(
                 pull: { try await puller.pull() },
                 socketLive: { socket.isLive },
                 isRefusal: { $0 is Refused },
-                sleep: { await sleep.sleep($0) }
+                sleep: { try? await sleeper.sleep(.seconds($0)) }
             )
         }
 
@@ -106,23 +76,34 @@ final class ChatAnswerChaseTests: XCTestCase {
         }
     }
 
-    private func poll(_ what: String, _ condition: () -> Bool) async {
-        for _ in 0 ..< 10_000 where !condition() { await Task.yield() }
-        XCTAssertTrue(condition(), what)
-    }
-
-    /// Lets everything that could still run do so.
+    /// Lets everything that could still run do so, before a check that
+    /// something did not happen.
     private func settle() async {
-        for _ in 0 ..< 50 { await Task.yield() }
+        for _ in 0 ..< 200 { await Task.yield() }
     }
 
-    /// Releases `count` sleeps, each once the series waits in it.
-    private func advance(_ bed: Bed, _ count: Int) async {
+    /// Releases the next `count` sleeps. With `pulls` each brings a pull, which
+    /// ends before the next sleep is released unless the puller holds it.
+    private func advance(_ bed: Bed, _ count: Int, pulls: Bool = true, line: UInt = #line) async throws {
         for _ in 0 ..< count {
-            await poll("the series sleeps") { bed.sleep.isHeld }
-            bed.sleep.release()
-            await settle()
+            try await pollBounded({ bed.sleeper.waitingCount == 1 }, "the series sleeps", line: line)
+            let sleeps = bed.sleeper.requested.count
+            let pulled = bed.puller.times.count
+            bed.puller.now += (bed.sleeper.requested.last ?? .zero) / .seconds(1)
+            bed.sleeper.tick()
+            try await pollBounded(
+                { bed.sleeper.requested.count > sleeps || !bed.chase.isRunning }, "the series goes on", line: line)
+            if pulls {
+                try await pollBounded(
+                    { bed.puller.times.count > pulled && (bed.puller.holds || bed.puller.isIdle) }, "a pull", line: line)
+            }
         }
+    }
+
+    /// Waits until a series that replaced another sleeps, alone.
+    private func waitForSleep(_ bed: Bed, number: Int, line: UInt = #line) async throws {
+        try await pollBounded(
+            { bed.sleeper.requested.count == number && bed.sleeper.waitingCount == 1 }, "the new series sleeps", line: line)
     }
 
     private func assertTimes(_ times: [TimeInterval], _ expected: [TimeInterval], line: UInt = #line) {
@@ -132,95 +113,170 @@ final class ChatAnswerChaseTests: XCTestCase {
 
     // MARK: - The schedule
 
-    func testEightPullsThenStops() async {
+    func testEightPullsThenStops() async throws {
         let bed = Bed()
         bed.open(chatA)
         XCTAssertTrue(bed.chase.isRunning)
 
-        await advance(bed, 8)
+        try await advance(bed, 8)
 
         assertTimes(bed.puller.times, [0.3, 0.8, 1.3, 1.8, 2.3, 2.8, 3.3, 3.8])
-        XCTAssertEqual(bed.sleep.intervals.reduce(0, +), 3.8, accuracy: 0.001)
+        XCTAssertEqual(bed.sleeper.requested.reduce(.zero, +) / .seconds(1), 3.8, accuracy: 0.001)
         XCTAssertFalse(bed.chase.isRunning)
-        XCTAssertFalse(bed.sleep.isHeld)
+        await settle()
+        XCTAssertEqual(bed.puller.times.count, 8)
+        XCTAssertEqual(bed.sleeper.waitingCount, 0)
     }
 
-    func testAnEarlyAttemptIsSkippedWithALiveSocket() async {
+    func testAnEarlyAttemptIsSkippedWithALiveSocket() async throws {
         let bed = Bed()
         bed.socket.isLive = true
         bed.open(chatA)
 
-        await advance(bed, 3)
+        try await advance(bed, 3, pulls: false)
 
+        await settle()
         assertTimes(bed.puller.times, [])
         XCTAssertTrue(bed.chase.isRunning)
+        bed.chase.stop()
     }
 
-    func testLateAttemptsPullOverALiveSocket() async {
+    func testLateAttemptsPullOverALiveSocket() async throws {
         let bed = Bed()
         bed.socket.isLive = true
         bed.open(chatA)
 
-        await advance(bed, 8)
+        try await advance(bed, 3, pulls: false)
+        try await advance(bed, 5)
 
         assertTimes(bed.puller.times, [1.8, 2.3, 2.8, 3.3, 3.8])
         XCTAssertFalse(bed.chase.isRunning)
     }
 
     /// The socket is asked at each attempt, not once at the start.
-    func testASocketLostMidSeriesBringsTheEarlyAttemptsBack() async {
+    func testASocketLostMidSeriesBringsTheEarlyAttemptsBack() async throws {
         let bed = Bed()
         bed.socket.isLive = true
         bed.open(chatA)
-        await advance(bed, 1)
+        try await advance(bed, 1, pulls: false)
 
         bed.socket.isLive = false
-        await advance(bed, 1)
+        try await advance(bed, 1)
 
         assertTimes(bed.puller.times, [0.8])
+        bed.chase.stop()
     }
 
-    /// A slow pull takes the attempts that fall inside it: no second pull
-    /// beside it, and the later ones keep their times.
-    func testASlowPullIsJoinedNotDoubled() async {
+    // MARK: - A slow pull
+
+    /// The attempts inside a slow pull start none beside it; together they
+    /// bring one pull when it ends, and the later ones keep their times.
+    func testASlowPullIsJoinedNotDoubled() async throws {
         let bed = Bed()
         bed.puller.holds = true
         bed.open(chatA)
-        await advance(bed, 3)
+        try await advance(bed, 1)
+        try await advance(bed, 2, pulls: false)
         assertTimes(bed.puller.times, [0.3])
 
         bed.puller.finish()
+        try await pollBounded({ bed.puller.times.count == 2 && bed.puller.isIdle }, "the pull owed")
         await settle()
-        await advance(bed, 1)
+        try await advance(bed, 1)
 
-        assertTimes(bed.puller.times, [0.3, 1.8])
+        assertTimes(bed.puller.times, [0.3, 1.3, 1.8])
         XCTAssertEqual(bed.puller.mostAtOnce, 1)
+        bed.chase.stop()
+    }
+
+    /// A bed whose first pull is held past the eighth attempt.
+    private func bedWithAPullOutlastingTheSeries() async throws -> Bed {
+        let bed = Bed()
+        bed.puller.holds = true
+        bed.open(chatA)
+        try await advance(bed, 1)
+        try await advance(bed, 7, pulls: false)
+        XCTAssertFalse(bed.chase.isRunning)
+        assertTimes(bed.puller.times, [0.3])
+        return bed
+    }
+
+    func testAPullOutlastingTheSeriesIsFollowedByOnePull() async throws {
+        let bed = try await bedWithAPullOutlastingTheSeries()
+
         bed.puller.finish()
+
+        try await pollBounded({ bed.puller.times.count == 2 && bed.puller.isIdle }, "the pull owed")
+        await settle()
+        assertTimes(bed.puller.times, [0.3, 3.8])
+        XCTAssertEqual(bed.puller.mostAtOnce, 1)
+    }
+
+    func testAPullOutlastingTheSeriesOwesNothingOnceTheChatIsDone() async throws {
+        let ends: [(String, (ChatAnswerChase) -> Void)] = [
+            ("record", { $0.recordArrived(self.chatA) }),
+            ("close", { $0.screenClosed(self.chatA) }),
+            ("stop", { $0.stop() })
+        ]
+        for (name, end) in ends {
+            let bed = try await bedWithAPullOutlastingTheSeries()
+
+            end(bed.chase)
+            bed.puller.finish()
+
+            try await pollBounded({ bed.puller.isIdle }, "the pull ended")
+            await settle()
+            XCTAssertEqual(bed.puller.times.count, 1, name)
+        }
+    }
+
+    func testAPullOutlastingTheSeriesOwesNothingOnceRefused() async throws {
+        let bed = try await bedWithAPullOutlastingTheSeries()
+
+        bed.puller.finish(failure: Refused())
+
+        try await pollBounded({ bed.puller.isIdle }, "the pull ended")
+        await settle()
+        XCTAssertEqual(bed.puller.times.count, 1)
+    }
+
+    func testTheSeriesIsOverWithTheEighthPullInFlight() async throws {
+        let bed = Bed()
+        bed.open(chatA)
+        try await advance(bed, 7)
+        bed.puller.holds = true
+
+        try await advance(bed, 1)
+
+        XCTAssertFalse(bed.puller.isIdle)
+        XCTAssertFalse(bed.chase.isRunning)
+        bed.puller.finish()
+        try await pollBounded({ bed.puller.isIdle }, "the pull ended")
+        await settle()
+        XCTAssertEqual(bed.puller.times.count, 8)
     }
 
     // MARK: - One per open, one per hub
 
-    func testASecondRequestRestartsNotDoubles() async {
+    func testASecondRequestRestartsNotDoubles() async throws {
         let bed = Bed()
         bed.puller.holds = true
         bed.open(chatA)
-        await advance(bed, 1)
-        assertTimes(bed.puller.times, [0.3])
-        await poll("A's series waits for its second attempt") { bed.sleep.isHeld }
+        try await advance(bed, 1)
+        try await waitForSleep(bed, number: 2)
 
         bed.open(chatB)
-        await poll("B's series sleeps") { bed.sleep.intervals.count == 3 && bed.sleep.isHeld }
-        XCTAssertEqual(bed.sleep.intervals.last ?? 0, 0.3, accuracy: 0.001)
+        try await waitForSleep(bed, number: 3)
+        XCTAssertEqual((bed.sleeper.requested.last ?? .zero) / .seconds(1), 0.3, accuracy: 0.001)
 
-        // B's first attempt falls inside A's pull and joins it.
-        await advance(bed, 1)
+        // B's first attempt falls inside A's pull: it runs when that one ends.
+        try await advance(bed, 1, pulls: false)
         assertTimes(bed.puller.times, [0.3])
-        bed.puller.holds = false
         bed.puller.finish()
-        await settle()
-        await advance(bed, 7)
+        try await pollBounded({ bed.puller.times.count == 2 && bed.puller.isIdle }, "the pull owed")
+        try await advance(bed, 7)
 
-        XCTAssertEqual(bed.puller.times.count, 8)
+        XCTAssertEqual(bed.puller.times.count, 9)
         XCTAssertEqual(bed.puller.mostAtOnce, 1)
         XCTAssertFalse(bed.chase.isRunning)
     }
@@ -239,10 +295,10 @@ final class ChatAnswerChaseTests: XCTestCase {
 
     /// The Mac did not answer the whole series: the 60 s repeat still starts
     /// no other one.
-    func testARepeatRequestAfterAnUnansweredSeriesStartsNothing() async {
+    func testARepeatRequestAfterAnUnansweredSeriesStartsNothing() async throws {
         let bed = Bed()
         bed.open(chatA)
-        await advance(bed, 8)
+        try await advance(bed, 8)
 
         bed.chase.requestSent(chatA)
 
@@ -251,7 +307,7 @@ final class ChatAnswerChaseTests: XCTestCase {
     }
 
     /// The older chat's repeat does not take the series from the newest one.
-    func testARepeatOfTheOlderChatLeavesTheSeries() async {
+    func testARepeatOfTheOlderChatLeavesTheSeries() {
         let bed = Bed()
         bed.open(chatA)
         bed.open(chatB)
@@ -280,7 +336,7 @@ final class ChatAnswerChaseTests: XCTestCase {
         XCTAssertFalse(bed.chase.isRunning)
     }
 
-    func testAReopenedChatStartsANewSeries() async {
+    func testAReopenedChatStartsANewSeries() {
         let bed = Bed()
         bed.open(chatA)
         bed.chase.recordArrived(chatA)
@@ -294,91 +350,179 @@ final class ChatAnswerChaseTests: XCTestCase {
 
     // MARK: - What ends it
 
-    private func assertStops(_ stop: (Bed) -> Void, line: UInt = #line) async {
+    /// A series that pulled twice is ended by `end`: no sleep, no pull after it.
+    private func assertEnds(_ end: (ChatAnswerChase) -> Void, line: UInt = #line) async throws {
         let bed = Bed()
         bed.open(chatA)
-        await advance(bed, 2)
-        XCTAssertEqual(bed.puller.times.count, 2, line: line)
-        await poll("the series sleeps") { bed.sleep.isHeld }
+        try await advance(bed, 2, line: line)
+        try await waitForSleep(bed, number: 3, line: line)
 
-        stop(bed)
+        end(bed.chase)
 
         XCTAssertFalse(bed.chase.isRunning, line: line)
-        await poll("the sleep ends with the series") { !bed.sleep.isHeld }
+        try await pollBounded({ bed.sleeper.waitingCount == 0 }, "the sleep ends with the series", line: line)
         await settle()
         XCTAssertEqual(bed.puller.times.count, 2, line: line)
-        XCTAssertEqual(bed.sleep.intervals.count, 3, line: line)
+        XCTAssertEqual(bed.sleeper.requested.count, 3, line: line)
     }
 
-    func testStopsWhenTheRecordArrives() async {
-        await assertStops { $0.chase.recordArrived(self.chatA) }
+    func testStopsWhenTheRecordArrives() async throws {
+        try await assertEnds { $0.recordArrived(self.chatA) }
     }
 
-    func testStopsWhenTheChatCloses() async {
-        await assertStops { $0.chase.screenClosed(self.chatA) }
+    func testStopsWhenTheChatCloses() async throws {
+        try await assertEnds { $0.screenClosed(self.chatA) }
     }
 
-    /// Leaving the app also cancels the pull in flight.
-    func testStopsWhenTheAppLeaves() async {
-        await assertStops { $0.chase.stop() }
+    /// The series ends and the pull in flight is cancelled.
+    func testStopsWhenTheAppLeaves() async throws {
+        try await assertEnds { $0.stop() }
 
         let bed = Bed()
         bed.puller.holds = true
         bed.open(chatA)
-        await advance(bed, 1)
+        try await advance(bed, 1)
         bed.chase.stop()
         bed.puller.finish()
-        await poll("the pull ended") { bed.puller.isIdle }
+        try await pollBounded({ bed.puller.isIdle }, "the pull ended")
         XCTAssertEqual(bed.puller.cancelled, 1)
     }
 
-    /// A request that leaves the outbox as the session stops starts nothing.
-    func testStopsWhenTheSessionStops() async {
-        await assertStops { $0.chase.stop() }
-
+    /// `stop` ends the running series for good, but a chat whose request was
+    /// still queued gets its series when the request goes out after the
+    /// return: no screen appears again then.
+    func testStopsWhenTheSessionStops() async throws {
         let bed = Bed()
-        bed.chase.screenAppeared(chatA)
+        bed.open(chatA)
+        try await waitForSleep(bed, number: 1)
+        bed.chase.screenAppeared(chatB)
+
         bed.chase.stop()
+
         bed.chase.requestSent(chatA)
         XCTAssertFalse(bed.chase.isRunning)
+        try await pollBounded({ bed.sleeper.waitingCount == 0 }, "A's sleep ends")
+        bed.chase.requestSent(chatB)
+        XCTAssertTrue(bed.chase.isRunning)
+        try await waitForSleep(bed, number: 2)
+        try await advance(bed, 8)
+        XCTAssertEqual(bed.puller.times.count, 8)
     }
 
-    func testARefusedPullEndsTheSeries() async {
+    /// A bed where `stop` cancelled chat A's pull, which has not ended yet, and
+    /// chat B's series started after it.
+    private func bedWithACancelledPullUnwinding() async throws -> Bed {
+        let bed = Bed()
+        bed.puller.holds = true
+        bed.open(chatA)
+        try await advance(bed, 1)
+        try await waitForSleep(bed, number: 2)
+        bed.chase.stop()
+        try await pollBounded({ bed.sleeper.waitingCount == 0 }, "A's sleep ends")
+        bed.open(chatB)
+        try await waitForSleep(bed, number: 3)
+        return bed
+    }
+
+    func testACancelledPullsLateRefusalLeavesTheNextSeries() async throws {
+        let bed = try await bedWithACancelledPullUnwinding()
+
+        bed.puller.finish(failure: Refused())
+        try await pollBounded({ bed.puller.isIdle }, "the cancelled pull ended")
+        await settle()
+
+        XCTAssertTrue(bed.chase.isRunning)
+        bed.puller.failure = nil
+        try await advance(bed, 8)
+        XCTAssertEqual(bed.puller.times.count, 9)
+    }
+
+    func testACancelledPullDoesNotSwallowTheNextSeriesAttempts() async throws {
+        let bed = try await bedWithACancelledPullUnwinding()
+        try await advance(bed, 8, pulls: false)
+        XCTAssertEqual(bed.puller.times.count, 1)
+
+        bed.puller.finish()
+
+        try await pollBounded({ bed.puller.times.count == 2 && bed.puller.isIdle }, "B's pull")
+        XCTAssertEqual(bed.puller.mostAtOnce, 1)
+    }
+
+    func testARefusedPullEndsTheSeries() async throws {
         let bed = Bed()
         bed.puller.failure = Refused()
         bed.open(chatA)
 
-        await advance(bed, 1)
+        try await advance(bed, 1)
 
-        await poll("the refusal ends the series") { !bed.chase.isRunning }
+        try await pollBounded({ !bed.chase.isRunning }, "the refusal ends the series")
+        try await pollBounded({ bed.sleeper.waitingCount == 0 }, "the sleep ends with the series")
         await settle()
         assertTimes(bed.puller.times, [0.3])
-        XCTAssertFalse(bed.sleep.isHeld)
     }
 
-    func testAFailedPullGoesOnToTheNextAttempt() async {
+    /// The relay refuses the hub, not one chat.
+    func testARefusalOfTheOlderChatsPullEndsTheNewestSeries() async throws {
+        let bed = Bed()
+        bed.puller.holds = true
+        bed.open(chatA)
+        try await advance(bed, 1)
+        try await waitForSleep(bed, number: 2)
+        bed.open(chatB)
+        try await waitForSleep(bed, number: 3)
+        try await advance(bed, 1, pulls: false)
+        XCTAssertTrue(bed.chase.isRunning)
+
+        bed.puller.finish(failure: Refused())
+
+        try await pollBounded({ !bed.chase.isRunning }, "the refusal ends B's series")
+        await settle()
+        XCTAssertEqual(bed.puller.times.count, 1)
+    }
+
+    func testAFailedPullGoesOnToTheNextAttempt() async throws {
         let bed = Bed()
         bed.puller.failure = Offline()
         bed.open(chatA)
 
-        await advance(bed, 8)
+        try await advance(bed, 8)
 
         XCTAssertEqual(bed.puller.times.count, 8)
     }
 
-    func testAnotherChatsRecordDoesNotStopTheSeries() async {
+    func testAnotherChatsRecordDoesNotStopTheSeries() async throws {
         let bed = Bed()
         bed.open(chatA)
-        await advance(bed, 1)
+        try await advance(bed, 1)
+        try await waitForSleep(bed, number: 2)
         bed.open(chatB)
 
         bed.chase.recordArrived(chatA)
 
         XCTAssertTrue(bed.chase.isRunning)
-        await poll("B's series sleeps") { bed.sleep.intervals.count == 3 && bed.sleep.isHeld }
-        await advance(bed, 1)
+        try await waitForSleep(bed, number: 3)
+        try await advance(bed, 1)
         XCTAssertEqual(bed.puller.times.count, 2)
         bed.chase.recordArrived(chatB)
         XCTAssertFalse(bed.chase.isRunning)
+    }
+
+    /// The series does not keep its owner: a chase dropped mid-series goes,
+    /// and the sleep that ends later brings no pull.
+    func testADroppedChaseIsReleased() async throws {
+        let (sleeper, puller) = (TickSleeper(), Puller())
+        var chase: ChatAnswerChase? = Bed.makeChase(sleeper, Socket(), puller)
+        let dropped = { [weak chase] in chase }
+        chase?.screenAppeared(chatA)
+        chase?.requestSent(chatA)
+        try await pollBounded({ sleeper.waitingCount == 1 }, "the series sleeps")
+
+        chase = nil
+        sleeper.tick()
+
+        try await pollBounded({ dropped() == nil }, "the chase is released")
+        await settle()
+        XCTAssertEqual(puller.times.count, 0)
+        XCTAssertEqual(sleeper.requested.count, 1)
     }
 }
