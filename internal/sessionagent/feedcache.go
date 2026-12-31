@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -99,6 +100,9 @@ func (c *FeedCache) Read(ctx context.Context, d *db.DB, sessionID int64, e harne
 		return nil, err
 	}
 	if !ok {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		entries, err := readFeed(ctx, convs, lookup)
 		if err != nil {
 			return nil, err
@@ -195,7 +199,7 @@ func (c *FeedCache) readOn(ctx context.Context, held *heldFeed, convs []sessionf
 			return nil, false, nil //nolint:nilerr // the whole read reports it
 		}
 	}
-	if !allHoldable(convs[last+1:]) {
+	if !allHoldable(ctx, convs[last+1:]) {
 		return nil, false, nil
 	}
 	// Clipped: the first append copies, so held keeps its entries.
@@ -215,7 +219,7 @@ func (c *FeedCache) readOn(ctx context.Context, held *heldFeed, convs []sessionf
 // not one the cache holds: no conversation, one its harness reads itself, a
 // compressed rollout, or a transcript that is not there or cannot be opened.
 func (c *FeedCache) readWhole(ctx context.Context, convs []sessionfeed.Conversation) (_ *heldFeed, ok bool, _ error) {
-	if len(convs) == 0 || !allHoldable(convs) {
+	if len(convs) == 0 || !allHoldable(ctx, convs) {
 		return nil, false, nil
 	}
 	next := &heldFeed{convs: convs, fill: sessionfeed.LateFiller()}
@@ -229,10 +233,10 @@ func (c *FeedCache) readWhole(ctx context.Context, convs []sessionfeed.Conversat
 
 // allHoldable reports whether the cache can hold every one of convs. It is
 // asked before any of them is parsed: a feed that is not held is then parsed
-// once, by BuildContext.
-func allHoldable(convs []sessionfeed.Conversation) bool {
+// once, by BuildContext. False too once ctx ends.
+func allHoldable(ctx context.Context, convs []sessionfeed.Conversation) bool {
 	for _, conv := range convs {
-		if conv.Pulled() {
+		if ctx.Err() != nil || conv.Pulled() {
 			return false
 		}
 		if _, ok := parserOf(conv); !ok {
@@ -449,16 +453,19 @@ func isPeerCall(e *sessionfeed.Entry) bool {
 
 // markNamed sets ids[id] for each plain id that r holds as a whole JSON
 // string. It looks at bytes, not records: a match inside a text only costs a
-// prelude line. all is true when r writes a plain character as a \u escape:
-// then any id may be there unseen.
+// prelude line. all is true when r writes a character of a plain id as a \u
+// escape: then any id may be there unseen.
 func markNamed(ids map[string]bool, r io.Reader) (all bool, _ error) {
 	longest := 0
 	for id := range ids {
 		longest = max(longest, len(id))
 	}
-	const escape = `\u00` // of an ASCII character; 2 to 7 follow for a printable one
+	// What has been seen of `\u00XX`, the escape of an ASCII character, from
+	// its backslash; that one escaped by another backslash starts nothing.
+	const escape = `\u00`
+	matched, code := 0, 0
 	br := bufio.NewReaderSize(r, 64<<10)
-	word, inWord, matched := make([]byte, 0, longest), false, 0
+	word, inWord := make([]byte, 0, longest), false
 	for {
 		b, err := br.ReadByte()
 		if errors.Is(err, io.EOF) {
@@ -468,12 +475,28 @@ func markNamed(ids map[string]bool, r io.Reader) (all bool, _ error) {
 			return false, err //nolint:wrapcheck // the file's read or ctx, as the parse gives it
 		}
 		switch {
-		case matched == len(escape) && b >= '2' && b <= '7':
-			return true, nil
-		case matched < len(escape) && b == escape[matched]:
-			matched++
 		case b == '\\':
-			matched = 1
+			if matched == 1 { // the second of a pair
+				matched = 0
+			} else {
+				matched = 1
+			}
+		case matched >= 1 && matched < len(escape) && b == escape[matched]:
+			matched++
+		case matched >= len(escape):
+			// b|0x20 lowers a letter and leaves a digit as it is.
+			digit := strings.IndexByte("0123456789abcdef", b|0x20)
+			switch {
+			case digit < 0:
+				matched = 0
+			case matched == len(escape):
+				code, matched = digit<<4, matched+1
+			default:
+				if plainIDByte(byte(code | digit)) {
+					return true, nil
+				}
+				matched = 0
+			}
 		default:
 			matched = 0
 		}

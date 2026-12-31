@@ -73,3 +73,11 @@ func TestResultHeadGivesTheSameTaskResult(t *testing.T) {
 		assert.LessOrEqual(t, len([]rune(head)), limit+4, name)
 	}
 }
+
+// A byte that is no UTF-8 decodes to a rune wider than itself.
+func TestResultHeadCutsAtAnInvalidByte(t *testing.T) {
+	text := strings.Repeat("a", maxTaskResultRunes) + "\xff"
+	var head string
+	require.NotPanics(t, func() { head = resultHead(text) })
+	assert.Equal(t, clipRunes(firstParagraph(text), maxTaskResultRunes), clipRunes(firstParagraph(head), maxTaskResultRunes))
+}

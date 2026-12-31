@@ -2,6 +2,7 @@ package sessionagent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -578,11 +579,60 @@ func TestFeedCacheWarmReadDoesNotParseTheCallsBefore(t *testing.T) {
 		r.write("conv-a", more)
 		es, n := r.read()
 		assert.Equal(t, "the second report", entryByID(es, "agent1001").Subagent.ParentReport)
-		assert.Greater(t, n, len(more), "the hook counts what the parser is told of the call")
+		// The appended bytes and the prelude of the two named calls, no more.
+		pre, err := prelude(sessionfeed.Conversation{}, []sessionfeed.Entry{*entryByID(es, "agent1001"), *entryByID(es, "send1002")},
+			[]int{0, 1}, strings.Repeat("x", len(rand.Text())))
+		require.NoError(t, err)
+		assert.Equal(t, len(more)+len(pre), n)
 		naming = append(naming, n)
 	}
 	assert.Equal(t, plain[0], plain[1])
 	assert.Equal(t, naming[0], naming[1])
+}
+
+// A message that quotes JSON holds `\u003c` as text, and Go's encoder writes
+// `<` as an escape: neither can spell an id, so neither names a call.
+func TestFeedCacheAnEscapeThatSpellsNoIDNamesNoCall(t *testing.T) {
+	for name, text := range map[string]string{
+		"a literal backslash-u": `quoted: \u003c \u005f`,
+		"real escapes":          "a <b> & c",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var costs []int
+			for _, calls := range []int{100, 1000} {
+				r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+				var b strings.Builder
+				for i := range calls {
+					b.WriteString(r.agentRecord(fmt.Sprintf("m%d", i), callBlock(fmt.Sprintf("agent%d", i), "Agent", obj{})))
+				}
+				r.write("conv-a", b.String())
+				r.read()
+
+				more := r.userRecord("late", text)
+				require.Contains(t, more, `\u00`)
+				r.write("conv-a", more)
+				_, n := r.read()
+				assert.Equal(t, len(more), n)
+				costs = append(costs, n)
+			}
+			assert.Equal(t, costs[0], costs[1])
+		})
+	}
+}
+
+// Only a real escape of a character a plain id can hold hides an id.
+func TestMarkNamedEscapes(t *testing.T) {
+	for text, want := range map[string]bool{
+		`\u005f`: true, `\u005F`: true, `\u002D`: true, `\u002d`: true, `\u0074`: true, `\u0030`: true,
+		`\\\u005f`: true, `\\\\\u002D`: true,
+		`\\u005f`: false, `\\\\u002D`: false,
+		`\u003c`: false, `\u003e`: false, `\u0026`: false, `\u00e9`: false, `\u2028`: false,
+		`\n u005f`: false,
+	} {
+		all, err := markNamed(map[string]bool{"toolu_1": false}, strings.NewReader(`"`+text+`"`))
+		require.NoError(t, err)
+		assert.Equal(t, want, all, text)
+	}
 }
 
 // Subagent calls and peer calls are matched apart, so one id can be both.
@@ -631,6 +681,16 @@ func TestFeedCacheFindsAnEscapedCallID(t *testing.T) {
 		es, _ := r.read(id)
 		assert.Equal(t, "report", entryByID(es, id).Subagent.ParentReport, id)
 	}
+	for escaped, id := range map[string]string{`toolu\u005f1`: "toolu_1", `toolu\u002D1`: "toolu-1", `toolu\u002d1`: "toolu-1"} {
+		r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+		r.write("conv-a", r.agentRecord("m1", callBlock(id, "Agent", obj{})))
+		r.read()
+		line := r.userRecord("u1", []obj{resultBlock(id, "report", false)})
+		require.Contains(t, line, id)
+		r.write("conv-a", strings.ReplaceAll(line, id, escaped))
+		es, _ := r.read(escaped)
+		assert.Equal(t, "report", entryByID(es, id).Subagent.ParentReport, escaped)
+	}
 }
 
 func TestFeedCacheCancelledReadOfAFeedNotHeldKeepsTheEntry(t *testing.T) {
@@ -647,6 +707,29 @@ func TestFeedCacheCancelledReadOfAFeedNotHeldKeepsTheEntry(t *testing.T) {
 	assert.Equal(t, 1, r.cache.Len())
 	r.read()
 	assert.Zero(t, r.cache.Len())
+}
+
+// A cancelled read does not start the whole read of a feed that is not held:
+// that one would parse the other files and fail on this one.
+func TestFeedCacheCancelledReadDoesNotStartTheWholeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	r := newCacheRig(t, string(agentkind.Claude), "conv-a")
+	r.write("conv-a", r.userRecord("u1", "one"))
+	r.use("conv-b")
+	r.write("conv-b", r.userRecord("v1", "two"))
+	r.read()
+	require.NoError(t, os.Chmod(r.path("conv-a"), 0))
+	t.Cleanup(func() { _ = os.Chmod(r.path("conv-a"), 0o600) })
+
+	held, parsed, count := r.cache.get(r.id), 0, r.cache.parsed
+	r.cache.parsed = func(n int) { parsed += n }
+	_, err := r.cache.Read(&endsAfterLock{Context: context.Background()}, r.d, r.id, r.env)
+	r.cache.parsed = count
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, parsed)
+	assert.Same(t, held, r.cache.get(r.id))
 }
 
 // endsAfterLock is a context that ends once the read has begun.

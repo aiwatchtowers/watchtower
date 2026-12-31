@@ -101,7 +101,9 @@ func resultHead(text string) string {
 	n := 0
 	for i, r := range p {
 		if n++; n > maxTaskResultRunes && !unicode.IsSpace(r) {
-			return p[:i+utf8.RuneLen(r)]
+			// An invalid byte is one wide, its rune is not.
+			_, size := utf8.DecodeRuneInString(p[i:])
+			return p[:i+size]
 		}
 	}
 	return p
