@@ -345,7 +345,11 @@ final class InboxNotSetUpLineTests: XCTestCase {
         let vm = try await viewModel(try InboxListFeeds.withFolded(rows: 2, total: 2))
         let view = host(vm, install, height: 260)
         await until("the line is there", in: view) { first("Show", in: view) != nil }
-        _ = try XCTUnwrap(first("Show", in: view)).accessibilityPerformPress?()
+        // Without the scroll's animation: it stands still while the Mac's display is off.
+        let show = try XCTUnwrap(first("Show", in: view))
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { _ = show.accessibilityPerformPress?() }
         try await until("the last row is in view", in: view) {
             guard first("Track my threads", in: view) != nil else { return false }
             return try bottom("keeps a track of each", in: view) >= 0
