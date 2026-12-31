@@ -18,7 +18,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/aoh/accounts"
+	"watchtower/internal/aoh/host"
 	"watchtower/internal/aoh/journal"
+	"watchtower/internal/aoh/simtest"
 	"watchtower/internal/db"
 	"watchtower/internal/inboxrules"
 )
@@ -472,6 +475,78 @@ func journalled(t *testing.T, d *db.DB) {
 	_, err := journal.InstallTriggers(context.Background(), d.DB, journal.RolePrimary)
 	require.NoError(t, err)
 	mustExec(t, d, `DELETE FROM handback_log`)
+}
+
+// The same over the real journal and relay: whatever part of it the always-on
+// host has applied, it knows what is old as soon as one old card is gone. Not
+// so for a card whose own change was still to ship when the Inbox was cleared:
+// its deletion takes the place of that change.
+func TestFreshStart_SeenBeforeDeletesInEveryBatch(t *testing.T) {
+	const mac, pi = "mac", "pi"
+	w := simtest.New(t, mac, pi)
+	m := w.Node(simtest.NodeConfig{ID: mac, Peer: pi, Primary: mac, Role: journal.RolePrimary})
+	h := w.Node(simtest.NodeConfig{ID: pi, Peer: mac, Primary: mac, Role: journal.RoleAOH,
+		Edit: func(c *host.Config) { c.RecipeDir = t.TempDir() }})
+	m.Tick()
+	seedOldInbox(t, m.Store)
+	unlogged(t, m.Store, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000)
+		INSERT INTO gmail_messages (account_id, id) SELECT 1, printf('%016x', i) FROM n`)
+	mustExec(t, h.Store, `INSERT INTO google_accounts (id, email) VALUES (5, 'second@example.com'), (6, '`+ownerMail+`')`)
+	mustExec(t, h.Store, `INSERT INTO email_accounts (id, provider, email_address, folder) VALUES (3, 'imap', '`+ownerMail+`', 'INBOX')`)
+	// The folders reach the host in the config record, which is not here.
+	mustExec(t, h.Store, `INSERT INTO inbox_folders (id, kind, parent_id, slug, title) SELECT 13, 'owner', id, 'leaf', 'Leaf' FROM inbox_folders WHERE kind = 'root'`)
+	for _, n := range []*simtest.Node{m, h} {
+		mustExec(t, n.Store, `INSERT INTO slack_accounts (id, team_id, current_user_id) VALUES (1, 'T1', '1:U1')`)
+		mustExec(t, n.Store, `UPDATE jira_accounts SET owner_account_id = 'me'`)
+		mustExec(t, n.Store, `INSERT INTO calendar_accounts (id, provider, username, url) VALUES (4, 'caldav', 'u', 'https://dav.example.com/')`)
+	}
+	mustExec(t, h.Store, `INSERT INTO jira_accounts (id, cloud_id, site_url, owner_account_id) VALUES (1, 'c', 'https://acme.example.com', 'me')`)
+	for _, n := range []*simtest.Node{m, h} {
+		_, err := accounts.VerifyOwn(t.Context(), n.DB)
+		require.NoError(t, err)
+	}
+	const olds = `SELECT (SELECT count(*) FROM inbox_items) || '/' || (SELECT count(*) FROM automation_outputs WHERE kind = 'inbox') || '/' || (SELECT count(*) FROM briefings)`
+	m.Tick()
+	h.Tick()
+	require.Equal(t, "2/2/2", scanOne[string](t, h.Store, olds), "the host has the old Inbox")
+	before := scanOne[int64](t, m.Store, `SELECT shipped_seq FROM handback_ship_state`)
+
+	requireDone(t, m.Store, at(clearedAt))
+	m.Tick()
+	want := scanOne[int](t, m.Store, `SELECT count(*) FROM inbox_fresh_seen`)
+	last := scanOne[int64](t, m.Store, `SELECT shipped_seq FROM handback_ship_state`)
+	require.Greater(t, last-before, int64(1), "the clearing takes more than one batch")
+
+	partial := false
+	for seq := before + 1; seq <= last; seq++ {
+		h.View.SetHide(func(name string) bool {
+			for s := seq + 1; s <= last; s++ {
+				if simtest.JournalOf(name, mac, uint64(s)) {
+					return true
+				}
+			}
+			return false
+		})
+		h.Tick()
+		require.Equal(t, seq, scanOne[int64](t, h.Store, `SELECT applied_seq FROM handback_applied WHERE writer_host = 'mac'`))
+		seen := scanOne[int](t, h.Store, `SELECT count(*) FROM inbox_fresh_seen`)
+		if left := scanOne[string](t, h.Store, olds); left != "2/2/2" {
+			assert.Equalf(t, want, seen, "after batch %d the old Inbox is %s", seq, left)
+		} else {
+			partial = partial || seen > 0
+		}
+	}
+	assert.True(t, partial, "a cut left what is remembered here and the deletions behind")
+	assert.Equal(t, "0/0/0", scanOne[string](t, h.Store, olds))
+	assert.Equal(t, want, scanOne[int](t, h.Store, `SELECT count(*) FROM inbox_fresh_seen`))
+}
+
+// unlogged writes as journal.Apply does: the triggers log nothing.
+func unlogged(t *testing.T, d *db.DB, query string) {
+	t.Helper()
+	mustExec(t, d, `INSERT INTO handback_applying (id) VALUES (1)`)
+	mustExec(t, d, query)
+	mustExec(t, d, `DELETE FROM handback_applying`)
 }
 
 // Children go before their parents; the root and Needs approval stay.
