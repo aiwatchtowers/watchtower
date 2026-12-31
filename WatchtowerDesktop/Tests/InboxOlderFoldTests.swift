@@ -28,7 +28,9 @@ final class InboxOlderFoldTests: XCTestCase {
                 Int(try TestDatabase.insertTrack(db, text: $0, hasUpdates: true))
             }
             for track in tracks {
-                try db.execute(sql: "INSERT INTO track_events (track_id, summary) VALUES (?, 'news')", arguments: [track])
+                try db.execute(
+                    sql: "INSERT INTO track_events (track_id, summary, created_at) VALUES (?, 'news', '2026-11-16T10:00:00Z')",
+                    arguments: [track])
             }
             try db.execute(sql: "UPDATE tracks SET dismissed_at = '2026-10-18T10:00:00Z' WHERE id = ?", arguments: [tracks[3]])
             let ideas = try ["Weekly metrics digest", "Merge the two trackers"].map {
@@ -47,8 +49,8 @@ final class InboxOlderFoldTests: XCTestCase {
     /// The strip over a feed of `root`.
     private func strip(_ root: [TestInboxFeeds.Entry]) async throws -> ActionStripViewModel {
         // The folders first: the feed is built over them.
-        _ = try FeedCaseTransport.serving(InboxListFeeds.feed(cards: []), pool: pool)
-        let tower = try FeedCaseTransport.serving(TestInboxFeeds.feed(pool, root: root), pool: pool)
+        try FeedCaseTransport(serving: InboxListFeeds.feed(cards: []), pool: pool).seedFolders()
+        let tower = try FeedCaseTransport(serving: TestInboxFeeds.feed(pool, root: root), pool: pool)
         let now = Self.now
         // Labeled: the init's last closure is findCLI, not the clock.
         // swiftlint:disable trailing_closure

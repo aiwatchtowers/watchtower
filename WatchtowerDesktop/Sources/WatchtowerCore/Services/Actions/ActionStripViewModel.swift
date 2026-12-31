@@ -742,7 +742,7 @@ package final class ActionStripViewModel {
     @ObservationIgnored var selectionIsOwners = false
     /// The rows a press made here acts on (`markPressed`): their card
     /// leaving is this Mac's doing, so the next waiting row opens instead
-    /// of "This card is gone". A failed press takes its rows back out.
+    /// of the gone line. A failed press takes its rows back out.
     @ObservationIgnored package internal(set) var pressedEntryIDs: Set<String> = []
     /// The rows this Mac's own Move Automation to Folder took out of this
     /// filter: the next row opens, though the card is still in the feed.
@@ -881,7 +881,7 @@ package final class ActionStripViewModel {
             return
         }
         // The owner's row: shown under a filter that lists it, or, once it
-        // left the feed by another hand, "This card is gone" — the
+        // left the feed by another hand, the gone line — the
         // selection does not jump by itself.
         if followsFoldedMessage() || keepsOwnersSelection() { return }
         if selectedEntryID == nil, selection != nil || legacyList != nil || entrySelection != nil { return }

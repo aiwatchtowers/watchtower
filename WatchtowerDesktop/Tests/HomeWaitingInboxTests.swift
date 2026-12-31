@@ -420,7 +420,7 @@ final class HomeWaitingInboxTests: XCTestCase {
     }
 
     /// An item answered elsewhere meanwhile: the pending reply is dropped,
-    /// no draft opens (the card pane's "This card is gone" is Task 10's).
+    /// no draft opens (the card pane's gone line is Task 10's).
     func testHomeReplyItemGoneClearsThePendingReply() async throws {
         let (vm, _) = try await following("desktop_folder_pane_reply_row")
         await vm.openFromHome(cardID: "o1", replyTo: 99)
@@ -631,7 +631,7 @@ final class HomeWaitingInboxTests: XCTestCase {
         let pane = ActionStripActionsView(
             vm: vm, cheatSheetRows: [], feature: .on(lastCheck: nil), isEnabling: false, featureError: nil,
             onEnable: {}, onOpenSettings: {}, onOpen: { _ in })
-        XCTAssertNoThrow(try pane.inspect().find(viewWithAccessibilityIdentifier: "inbox.cardGone").find(text: "This card is gone"))
+        XCTAssertNoThrow(try pane.inspect().find(viewWithAccessibilityIdentifier: "inbox.cardGone").find(text: "This card is no longer in the Inbox"))
         XCTAssertThrowsError(try pane.inspect().find(text: "Select a card"))
     }
 
