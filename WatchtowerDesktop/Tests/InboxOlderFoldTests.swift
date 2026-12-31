@@ -173,6 +173,24 @@ final class InboxOlderFoldTests: XCTestCase {
         XCTAssertNoThrow(try row.inspect().find(text: "Track · Nov 2"))
     }
 
+    /// The same scan on a watch with news since the clearing, but none today:
+    /// it stands under Earlier, and its row says when the news was.
+    func testEarlierRowTellsItsLastNewsNotItsLastScan() async throws {
+        let watch = tracks[0]
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE tracks SET updated_at = '2026-11-16T11:40:00Z' WHERE id = ?", arguments: [watch])
+        }
+        let vm = try await strip([.tracks([Int64(watch)])])
+        var feed = try TestInboxFeeds.feed(pool, root: [.tracks([Int64(watch)])])
+        let card = try XCTUnwrap(feed.cards.firstIndex { $0.id == "tracks" })
+        feed.cards[card].legacy?.items[0].stamp = "2026-11-14T10:00:00Z"
+        await vm.showFeed(feed)
+        vm.openLegacy(.tracks)
+        XCTAssertEqual(titles(vm), ["Earlier"])
+        let row = try XCTUnwrap(try pane(vm).inspect().findAll(InboxListRow.self).first).actualView()
+        XCTAssertNoThrow(try row.inspect().find(text: "Track · Nov 14"))
+    }
+
     /// A feed read leaves the group as the owner has it, open or closed.
     func testAFeedReadKeepsTheGroupAsItIs() async throws {
         let vm = try await afterClearing()

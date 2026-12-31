@@ -33,8 +33,9 @@ package struct InboxSection: Equatable, Sendable {
     /// The fold this block is, opened by the owner on demand: its title
     /// shows even while `items` is empty (folded). Nil for a plain block.
     package let fold: Fold?
-    /// When each row of the Older fold last had news (Go's `stamp`): the
-    /// local record's time also moves with a scan that found nothing.
+    /// When each listed track last had news (Go's `stamp`, which also groups
+    /// and sorts them): after a clearing, the local record's time also moves
+    /// with a custom watch's scan that found nothing.
     package let newsAt: [InboxSelection: Date]
 
     /// The blocks closed at first, last in their list, in this order.

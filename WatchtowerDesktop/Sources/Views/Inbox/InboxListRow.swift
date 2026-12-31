@@ -13,7 +13,7 @@ struct InboxListRow: View {
     /// A row of the Older fold: no unread dot and no "N new", whatever its
     /// record says.
     var isOld = false
-    /// An old row's last news as Go tells it (`InboxSection.newsAt`).
+    /// A track's last news as Go tells it (`InboxSection.newsAt`).
     var newsAt: Date?
 
     var body: some View {
@@ -72,13 +72,11 @@ struct InboxListRow: View {
         _ item: InboxListItem, proposalLabel: String?, now: Date, isOld: Bool = false, newsAt: Date? = nil
     ) -> Content {
         var content = Self.content(of: item, proposalLabel: proposalLabel, now: now)
+        if case .track = item, let newsAt { content.source = trackSource(newsAt, now: now) }
         guard isOld else { return content }
         content.unread = false
         // A track's preview is only its "N new"; an idea's is its essence.
-        if case .track = item {
-            content.preview = ""
-            if let newsAt { content.source = trackSource(newsAt, now: now) }
-        }
+        if case .track = item { content.preview = "" }
         return content
     }
 

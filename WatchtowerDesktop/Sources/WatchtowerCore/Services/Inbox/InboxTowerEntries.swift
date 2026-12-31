@@ -85,11 +85,11 @@ package enum InboxTowerEntries {
         var newsAt: [InboxSelection: Date] = [:]
         for item in items {
             guard let listItem = record(item, list: list, records: records) else { continue }
+            if list == .tracks { newsAt[listItem.id] = parse(item.stamp) }
             if item.stopped {
                 stopped.append(listItem)
             } else if item.older {
                 older.append(listItem)
-                newsAt[listItem.id] = parse(item.stamp)
             } else if list == .ideas, item.unread {
                 decisions.append(listItem)
             } else if (parse(item.stamp) ?? .distantPast) >= startOfToday {
@@ -99,12 +99,12 @@ package enum InboxTowerEntries {
             }
         }
         var sections = [
-            InboxSection(title: TowerText.waitingForYou, items: decisions),
-            InboxSection(title: TowerText.today, items: today),
-            InboxSection(title: TowerText.earlier, items: earlier)
+            InboxSection(title: TowerText.waitingForYou, items: decisions, newsAt: newsAt),
+            InboxSection(title: TowerText.today, items: today, newsAt: newsAt),
+            InboxSection(title: TowerText.earlier, items: earlier, newsAt: newsAt)
         ].filter { !$0.items.isEmpty }
         if list == .tracks, !stopped.isEmpty {
-            sections.append(InboxSection(.stopped, of: stopped, isOpen: showsStopped))
+            sections.append(InboxSection(.stopped, of: stopped, newsAt: newsAt, isOpen: showsStopped))
         }
         if !older.isEmpty {
             sections.append(InboxSection(.older, of: older, newsAt: newsAt, isOpen: showsOlder))
