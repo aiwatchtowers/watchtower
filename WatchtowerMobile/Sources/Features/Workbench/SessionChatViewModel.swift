@@ -946,25 +946,32 @@ final class SessionChatViewModel {
         waitingForKeys = false
     }
 
-    /// The kept entries before the tail's first one, then the tail; the rest of the record is the tail's. Nil when
-    /// that would add nothing: the kept copy does not have that entry (the agent wrote more than a tail since), no
-    /// older entry remains ahead of it, or the tail is empty. The entry is the first with the same id, kind and time,
-    /// none of which its growth changes; an id alone repeats across a session's files under an older Codex
-    /// (`L<offset>`). The time is stable for Claude, Codex and Copilot, but an OpenCode entry may take it from another
-    /// source between reads, and a notice with no source time is stamped when read: the join is then refused and the
-    /// tail shows alone. No id comes twice, and the tail's version of an entry wins. An older entry is left out only as
-    /// a repeat of one that stays (in the tail, or above it), two equal in id, kind and time counting as one; where it
-    /// is another entry under the same id, the join is refused rather than leave a hole.
+    /// The kept entries older than the tail, then the tail; the rest of the record is the tail's. The tail takes the
+    /// place of the kept copy's end: the join is where every kept entry from there on is equal in id, kind and time,
+    /// none of which its growth changes, to the tail's entry at the same place; where several places are, the first.
+    /// Nil when there is no such place (a gap, the agent having written more than a tail since; or a kept end that
+    /// the tail does not repeat entry for entry), when no older entry remains above it, or when the tail or the kept
+    /// copy is empty. One entry is not proof: an id repeats across a session's files under an older Codex
+    /// (`L<offset>`). A time can change between reads (an OpenCode entry may take it from another source; the
+    /// separator of a conversation with no entry yet has none until its first), and a subagent's report stays last
+    /// behind what it writes later: with such an entry in the kept end the tail shows alone. The tail's version of an
+    /// entry wins. An older entry is left out only as a repeat of one that stays (in the tail, or above it), two equal
+    /// in id, kind and time counting as one; where it is another entry under the same id, the join is refused rather
+    /// than leave a hole.
     nonisolated static func joined(kept: SessionChat, tail: SessionChat) -> SessionChat? {
-        guard let first = tail.entries.first,
-              let index = kept.entries.firstIndex(where: {
-                  $0.id == first.id && $0.kind == first.kind && $0.at == first.at
-              }) else { return nil }
+        func isSame(_ a: SessionChat.Entry, _ b: SessionChat.Entry) -> Bool {
+            a.id == b.id && a.kind == b.kind && a.at == b.at
+        }
+        // Only the last `tail.entries.count` places can hold a kept end no longer than the tail.
+        let places = max(0, kept.entries.count - tail.entries.count)..<kept.entries.count
+        guard let index = places.first(where: { place in
+            kept.entries[place...].elementsEqual(tail.entries.prefix(kept.entries.count - place), by: isSame)
+        }) else { return nil }
         var staying = Dictionary(tail.entries.map { ($0.id, $0) }) { first, _ in first }
         var older: [SessionChat.Entry] = []
         for entry in kept.entries[..<index] {
-            if let same = staying[entry.id] {
-                guard same.kind == entry.kind, same.at == entry.at else { return nil }
+            if let other = staying[entry.id] {
+                guard isSame(other, entry) else { return nil }
             } else {
                 staying[entry.id] = entry
                 older.append(entry)

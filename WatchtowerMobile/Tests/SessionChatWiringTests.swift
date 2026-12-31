@@ -1024,9 +1024,10 @@ final class SessionChatWiringTests: XCTestCase {
         model.appeared()
         try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
         XCTAssertEqual(badge(), .listed)
-        try await demo.sendPartialChat(now: now)
+        // The tail is of a later read than the kept copy, so it has that copy's `e6` too.
+        try await demo.sendPartialChat(now: now, isLonger: true)
         try await pollBounded({ model.chat?.partial == true && model.keptAt == nil }, "the tail never showed")
-        XCTAssertEqual(model.chat?.entries.map(\.id), ["e1", "e2", "e3", "e4", "e5"], "the marker is borrowed")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e1", "e2", "e3", "e4", "e5", "e6"], "the marker is borrowed")
         XCTAssertEqual(badge(), .listed)
         try await demo.resendChat(now: now, agentStatus: "running")
         try await pollBounded({ model.chat?.partial == false }, "the full chat never came")
@@ -1085,6 +1086,30 @@ final class SessionChatWiringTests: XCTestCase {
         XCTAssertNil(SessionChatViewModel.joined(kept: kept, tail: tail))
     }
 
+    /// Neither `x` is in the tail: keeping one of the two would leave a hole where the other was.
+    func testJoinedWithTwoEntriesUnderOneIDAboveTheTailShowsTheTailAlone() {
+        func entry(_ id: String, _ offset: TimeInterval) -> SessionChat.Entry {
+            SessionChat.Entry(id: id, kind: .agent, at: now.addingTimeInterval(offset), text: id)
+        }
+        let kept = SessionChat(sessionID: 11, live: true, entries: [entry("x", 0), entry("x", 1), entry("c", 2)])
+        let tail = SessionChat(sessionID: 11, live: true, partial: true, entries: [entry("c", 2)])
+        XCTAssertNil(SessionChatViewModel.joined(kept: kept, tail: tail))
+    }
+
+    /// The tail takes the place of the kept copy's end, so that end has to be the tail's start, entry for entry: a
+    /// match of one entry higher up would drop what stands after it.
+    func testJoinedWhereTheKeptEndDoesNotLineUpWithTheTailIsNil() {
+        func entry(_ id: String, _ offset: TimeInterval) -> SessionChat.Entry {
+            SessionChat.Entry(id: id, kind: .agent, at: now.addingTimeInterval(offset), text: id)
+        }
+        let twin = SessionChat(sessionID: 11, live: true, entries: [entry("a", 0), entry("b", 0), entry("a", 1)])
+        let tail = SessionChat(sessionID: 11, live: true, partial: true, entries: [entry("b", 0)])
+        XCTAssertNil(SessionChatViewModel.joined(kept: twin, tail: tail), "a@1 would go")
+        XCTAssertNil(
+            SessionChatViewModel.joined(kept: chat(["a", "b", "c"], from: "kept"), tail: chat(["b", "x"], from: "tail", partial: true)),
+            "c would go")
+    }
+
     /// An entry's time may differ between reads (`joined`): the join is refused and the tail shows alone.
     func testATailWhoseEntryHasAnotherTimeShowsAlone() async throws {
         let demo = try await DemoReplica.make(self, now: now)
@@ -1103,8 +1128,9 @@ final class SessionChatWiringTests: XCTestCase {
         XCTAssertFalse(model.showsKeptEntries)
     }
 
-    /// Accepted order dependence: a tail that borrows nothing is shown as the record alone, so the next tail has no
-    /// kept copy on screen to join, as on a tail-first open with none.
+    /// The controller's recorded decision for #4098: a tail that borrows nothing is shown as the record alone, so the
+    /// next tail has no kept copy on screen to join, as on a tail-first open with none. That is a head trim, not a hole,
+    /// and the full chat follows within the answer chase. The note is in the spec's P1 section.
     func testATailAfterOneThatBorrowedNothingShowsAlone() async throws {
         let demo = try await DemoReplica.make(self, now: now)
         try await demo.deleteChat("session_chat-11")
@@ -1128,11 +1154,12 @@ final class SessionChatWiringTests: XCTestCase {
         XCTAssertFalse(model.showsKeptEntries)
     }
 
-    /// Ids the kept copy repeats give no second row: the join is at the first of them, and the tail's version wins.
+    /// Ids the kept copy repeats give no second row, and the tail's version wins. The join is at the `c` that ends the
+    /// kept copy, so `b` stays; the `c` above it is an exact repeat of the tail's and is dropped.
     func testJoinedShowsNoIDTwice() throws {
         let tail = chat(["c", "d"], from: "tail", partial: true)
         let twice = try XCTUnwrap(SessionChatViewModel.joined(kept: chat(["a", "c", "b", "c"], from: "kept"), tail: tail))
-        XCTAssertEqual(twice.entries.map(\.text), ["a kept", "c tail", "d tail"], "the first index")
+        XCTAssertEqual(twice.entries.map(\.text), ["a kept", "b kept", "c tail", "d tail"])
         let moved = try XCTUnwrap(SessionChatViewModel.joined(kept: chat(["d", "a", "a", "c"], from: "kept"), tail: tail))
         XCTAssertEqual(moved.entries.map(\.text), ["a kept", "c tail", "d tail"])
     }
