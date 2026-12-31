@@ -43,10 +43,14 @@ var verbPhrases = map[string]string{
 // The reasons, one per refusal code (codeReason), and the narrower ones a
 // verb picks.
 const (
-	reasonChanged      = "this card changed — look again."
-	reasonIdeaChanged  = "this idea changed — look again."
-	reasonClosed       = "the item was already closed on the Mac."
-	reasonNotFound     = "it's no longer on the Mac."
+	reasonChanged     = "this card changed — look again."
+	reasonIdeaChanged = "this idea changed — look again."
+	reasonClosed      = "the item was already closed on the Mac."
+	reasonNotFound    = "it's no longer on the Mac."
+	// reasonLeftInbox: a message, a card or a brief that is not in the Inbox
+	// any more, whatever took it out (another device, its automation, the
+	// fresh start).
+	reasonLeftInbox    = "it's no longer in the Inbox."
 	reasonReplyWaiting = "a reply already waits in Needs approval."
 	reasonNotPermitted = "edit this proposal on the Mac."
 	reasonUnsupported  = "this card doesn't offer that here."
