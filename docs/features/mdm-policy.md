@@ -6,6 +6,7 @@ Contracts: POLICY-01..03 in [policy.md](../inventory/policy.md). Spec: `docs/sup
 
 ## Rules for every key
 
+- The profile carries them as a Custom Settings payload (`com.apple.ManagedClient.preferences`); example: `docs/examples/watchtower-policy.mobileconfig`.
 - **Only forced values count** (`CFPreferencesAppValueIsForced`). A value written with `defaults write` changes nothing. No profile means no limits, in every build.
 - **A wrong type gives the most restrictive value** (POLICY-01). Unknown entries of a list are dropped, and a list of only unknown entries is an empty list.
 - **Refuse, never rewrite** (POLICY-03). The owner's settings, rows, tokens and data stay, and come back when the profile goes. A looser policy turns nothing on by itself; the one exception is `AllowBackgroundAI = true`.

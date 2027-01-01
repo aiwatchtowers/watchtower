@@ -62,6 +62,7 @@ It runs on a store, a child's end, the hub's start and its 5 s tick, and starts 
 - The model pill can show the old model until the next record. A pick sent with a turn that failed to write is applied with the next turn.
 - Files of a message sent while the chat was busy do not come back with its text; attach them again. After a reinstall the text returns without the line that says so.
 - The Mac's chat shows no waiting message until it runs, and no line about a model that was not available. The Mac draws Watchman's notes as system rows, the iPhone as assistant replies.
+- An older phone app does not show a waiting message after a relaunch and does not get a late failure back. The row shows after the update.
 - After a Take back the phone shows the workchat: a returned text is seen after a new hand-over. The session screen has no returned line for a chat this phone never opened.
 - A message with files that meets a free chat is not stored, so the end of the hand-over does not reach it.
 - A failed row of a phone that never opens the chat again stays until ten newer ones push it out, the phone is unlinked or the chat is deleted, so its text can be lost.
