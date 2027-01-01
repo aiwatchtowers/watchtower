@@ -3,7 +3,8 @@
     "Which session of a goal shows the Watchman view (umbrella) and which session waits for the owner (waiting).",
     "Read by the Go test internal/db/watchman_umbrella_test.go and by the Mac app's tests.",
     "umbrella: every session is live and covered by Watchman; goal is the target whose goal it shows, 0 = none; parent 0 = top-level. want maps a session to its umbrella; a session that is an umbrella or has no goal is not in it.",
-    "waiting: the rows of one session, named by their columns. item is its watchman_items row, which is about the ask, the permission prompt or the review round of the same case, as ref_kind says; null = no such row. ask is an owner_asks row (in_author_loop: a spec_reviews row with loop 'author' exists for it), permission a permission_requests row, round a review_rounds row."
+    "waiting: the rows of one session, named by their columns. ask is an owner_asks row (in_author_loop: a spec_reviews row with loop 'author' exists for it), permission a permission_requests row, rounds the review_rounds rows, oldest first; null or an empty list = no such row.",
+    "items are its watchman_items rows. ref_kind says what an item is about: the case's ask, its permission prompt, the session itself, a target, or the first of rounds."
   ],
   "umbrella": [
     {
@@ -149,258 +150,397 @@
   "waiting": [
     {
       "name": "nothing open",
-      "item": null,
+      "items": [],
       "ask": null,
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "a parked item",
-      "item": {"kind": "stall", "ref_kind": "session", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "stall", "ref_kind": "session", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": null,
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": true
     },
     {
       "name": "a parked question: Watchman's note closed the ask",
-      "item": {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": {"kind": "question", "status": "delivered", "answer": "{\"note\":\"Parked for the owner: the decision is yours\"}", "in_author_loop": false},
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": true
     },
     {
       "name": "a handed item",
-      "item": {"kind": "check", "ref_kind": "ask", "state": "done", "outcome": "handed", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "check", "ref_kind": "ask", "state": "done", "outcome": "handed", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": {"kind": "check", "status": "answered", "answer": "{\"note\":\"Handed to the owner: sign the release\"}", "in_author_loop": false},
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": true
     },
     {
       "name": "a parked document review, its ask still open",
-      "item": {"kind": "review_doc", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "review_doc", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": {"kind": "review", "status": "open", "answer": "", "in_author_loop": false},
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": true
     },
     {
       "name": "a parked document review the owner then answered",
-      "item": {"kind": "review_doc", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "review_doc", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": {"kind": "review", "status": "answered", "answer": "{\"note\":\"Go on with the first option\"}", "in_author_loop": false},
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "a parked document review the agent withdrew",
-      "item": {"kind": "review_doc", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "review_doc", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": {"kind": "review", "status": "withdrawn", "answer": "", "in_author_loop": false},
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
-      "name": "a parked code review, its round still open",
-      "item": {"kind": "review_code", "ref_kind": "round", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "name": "a parked first code review, its round still open",
+      "items": [
+        {"kind": "review_code", "ref_kind": "session", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": null,
       "permission": null,
-      "round": {"status": "open"},
+      "rounds": [{"status": "open"}],
       "want": true
     },
     {
-      "name": "a parked code review the owner then sent or approved",
-      "item": {"kind": "review_code", "ref_kind": "round", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "name": "a parked first code review the owner then sent or approved",
+      "items": [
+        {"kind": "review_code", "ref_kind": "session", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": null,
       "permission": null,
-      "round": {"status": "sent"},
+      "rounds": [{"status": "sent"}],
+      "want": false
+    },
+    {
+      "name": "a parked later code review: the item is about the last round sent before it",
+      "items": [
+        {"kind": "review_code", "ref_kind": "round", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": null,
+      "permission": null,
+      "rounds": [{"status": "delivered"}, {"status": "open"}],
+      "want": true
+    },
+    {
+      "name": "a parked later code review without a round of its own yet",
+      "items": [
+        {"kind": "review_code", "ref_kind": "round", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": null,
+      "permission": null,
+      "rounds": [{"status": "delivered"}],
+      "want": true
+    },
+    {
+      "name": "a parked later code review the owner then sent or approved",
+      "items": [
+        {"kind": "review_code", "ref_kind": "round", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": null,
+      "permission": null,
+      "rounds": [{"status": "delivered"}, {"status": "sent"}],
       "want": false
     },
     {
       "name": "a parked permission prompt: Watchman denied it",
-      "item": {"kind": "permission", "ref_kind": "permission", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "permission", "ref_kind": "permission", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": null,
       "permission": {"status": "denied", "decided_by": "watchman", "terminal_call_id": ""},
-      "round": null,
+      "rounds": [],
       "want": true
     },
     {
       "name": "a parked permission prompt the owner answered",
-      "item": {"kind": "permission", "ref_kind": "permission", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "permission", "ref_kind": "permission", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": null,
       "permission": {"status": "answered_on_mac", "decided_by": null, "terminal_call_id": ""},
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "a parked item with feedback",
-      "item": {"kind": "stall", "ref_kind": "session", "state": "done", "outcome": "parked", "feedback": "ok", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "stall", "ref_kind": "session", "state": "done", "outcome": "parked", "feedback": "ok", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": null,
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "a parked item the owner marked done",
-      "item": {"kind": "stall", "ref_kind": "session", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": "2026-12-20T10:00:00Z", "owner_merge_since": null},
+      "items": [
+        {"kind": "stall", "ref_kind": "session", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": "2026-12-20T10:00:00Z", "owner_merge_since": null, "error": ""}
+      ],
       "ask": null,
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "an item Watchman answered",
-      "item": {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "answered", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "answered", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": {"kind": "question", "status": "delivered", "answer": "{\"note\":\"Go on with the first option\"}", "in_author_loop": false},
       "permission": null,
-      "round": null,
+      "rounds": [],
+      "want": false
+    },
+    {
+      "name": "a parked handover of an ask Watchman answered as a question",
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "answered", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""},
+        {"kind": "handover", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": {"kind": "question", "status": "delivered", "answer": "{\"note\":\"Go on with the first option\"}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": true
+    },
+    {
+      "name": "a handover whose next session failed to start",
+      "items": [
+        {"kind": "handover", "ref_kind": "ask", "state": "done", "outcome": "answered", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": "the session did not start"}
+      ],
+      "ask": {"kind": "question", "status": "delivered", "answer": "{\"note\":\"Go on with the first option\"}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": true
+    },
+    {
+      "name": "a handover whose next session is not started yet",
+      "items": [
+        {"kind": "handover", "ref_kind": "ask", "state": "done", "outcome": "answered", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": "next session not started yet"}
+      ],
+      "ask": {"kind": "question", "status": "delivered", "answer": "{\"note\":\"Go on with the first option\"}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": false
+    },
+    {
+      "name": "a handover whose next session is starting",
+      "items": [
+        {"kind": "handover", "ref_kind": "ask", "state": "done", "outcome": "answered", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": "next session starting"}
+      ],
+      "ask": {"kind": "question", "status": "delivered", "answer": "{\"note\":\"Go on with the first option\"}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "an open ask without an item",
-      "item": null,
+      "items": [],
       "ask": {"kind": "question", "status": "open", "answer": "", "in_author_loop": false},
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": true
     },
     {
       "name": "an open folder suggestion, which Watchman never takes",
-      "item": null,
+      "items": [],
       "ask": {"kind": "folder", "status": "open", "answer": "", "in_author_loop": false},
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": true
     },
     {
       "name": "an open ask queued for Watchman",
-      "item": {"kind": "ask", "ref_kind": "ask", "state": "queued", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "queued", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": {"kind": "question", "status": "open", "answer": "", "in_author_loop": false},
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "an open ask Watchman is deciding",
-      "item": {"kind": "ask", "ref_kind": "ask", "state": "deciding", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "deciding", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": {"kind": "question", "status": "open", "answer": "", "in_author_loop": false},
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "an ask open again after its item was marked done",
-      "item": {"kind": "review_doc", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": "2026-12-20T10:00:00Z", "owner_merge_since": null},
+      "items": [
+        {"kind": "review_doc", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": "2026-12-20T10:00:00Z", "owner_merge_since": null, "error": ""}
+      ],
       "ask": {"kind": "review", "status": "open", "answer": "", "in_author_loop": false},
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": true
     },
     {
       "name": "an answered ask without an item",
-      "item": null,
+      "items": [],
       "ask": {"kind": "question", "status": "answered", "answer": "{\"note\":\"Go on with the first option\"}", "in_author_loop": false},
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "an open review hidden while its author fixes it",
-      "item": null,
+      "items": [],
       "ask": {"kind": "review", "status": "open", "answer": "", "in_author_loop": true},
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "a permission prompt without an item",
-      "item": null,
+      "items": [],
       "ask": null,
       "permission": {"status": "pending", "decided_by": null, "terminal_call_id": ""},
-      "round": null,
+      "rounds": [],
       "want": true
     },
     {
       "name": "a permission prompt only the terminal answers",
-      "item": null,
+      "items": [],
       "ask": null,
       "permission": {"status": "pending", "decided_by": null, "terminal_call_id": "call-1"},
-      "round": null,
+      "rounds": [],
       "want": true
     },
     {
       "name": "a permission prompt queued for Watchman",
-      "item": {"kind": "permission", "ref_kind": "permission", "state": "queued", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "permission", "ref_kind": "permission", "state": "queued", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": null,
       "permission": {"status": "pending", "decided_by": null, "terminal_call_id": ""},
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "a permission prompt Watchman is deciding",
-      "item": {"kind": "permission", "ref_kind": "permission", "state": "deciding", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "permission", "ref_kind": "permission", "state": "deciding", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": null,
       "permission": {"status": "pending", "decided_by": null, "terminal_call_id": ""},
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "an answered permission prompt without an item",
-      "item": null,
+      "items": [],
       "ask": null,
       "permission": {"status": "allowed", "decided_by": null, "terminal_call_id": ""},
-      "round": null,
+      "rounds": [],
       "want": false
     },
     {
       "name": "a merge the project's setting leaves to the owner",
-      "item": {"kind": "merge", "ref_kind": "round", "state": "queued", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": "2026-12-20T10:00:00Z"},
+      "items": [
+        {"kind": "merge", "ref_kind": "round", "state": "queued", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": "2026-12-20T10:00:00Z", "error": ""}
+      ],
       "ask": null,
       "permission": null,
-      "round": {"status": "sent"},
+      "rounds": [{"status": "sent"}],
       "want": true
     },
     {
       "name": "a merge the goal's line count leaves to the owner",
-      "item": {"kind": "merge", "ref_kind": "target", "state": "queued", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": "2026-12-20T10:00:00Z"},
+      "items": [
+        {"kind": "merge", "ref_kind": "target", "state": "queued", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": "2026-12-20T10:00:00Z", "error": ""}
+      ],
       "ask": null,
       "permission": null,
-      "round": null,
+      "rounds": [],
       "want": true
     },
     {
       "name": "a merge left to the owner while a pass looks whether it landed",
-      "item": {"kind": "merge", "ref_kind": "round", "state": "deciding", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": "2026-12-20T10:00:00Z"},
+      "items": [
+        {"kind": "merge", "ref_kind": "round", "state": "deciding", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": "2026-12-20T10:00:00Z", "error": ""}
+      ],
       "ask": null,
       "permission": null,
-      "round": {"status": "sent"},
+      "rounds": [{"status": "sent"}],
+      "want": true
+    },
+    {
+      "name": "a parked merge, its round approved",
+      "items": [
+        {"kind": "merge", "ref_kind": "round", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": null,
+      "permission": null,
+      "rounds": [{"status": "sent"}],
+      "want": true
+    },
+    {
+      "name": "a parked merge, a later round sent too",
+      "items": [
+        {"kind": "merge", "ref_kind": "round", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": null,
+      "permission": null,
+      "rounds": [{"status": "delivered"}, {"status": "sent"}],
       "want": true
     },
     {
       "name": "a merge Watchman still works on",
-      "item": {"kind": "merge", "ref_kind": "round", "state": "queued", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "merge", "ref_kind": "round", "state": "queued", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": null,
       "permission": null,
-      "round": {"status": "sent"},
+      "rounds": [{"status": "sent"}],
       "want": false
     },
     {
       "name": "a merge that waits for the agent's fix",
-      "item": {"kind": "merge", "ref_kind": "round", "state": "waiting_fix", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "merge", "ref_kind": "round", "state": "waiting_fix", "outcome": "", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": null,
       "permission": null,
-      "round": {"status": "sent"},
+      "rounds": [{"status": "sent"}],
       "want": false
     },
     {
       "name": "a merge that has landed",
-      "item": {"kind": "merge", "ref_kind": "round", "state": "done", "outcome": "merged", "feedback": "", "owner_done_at": null, "owner_merge_since": null},
+      "items": [
+        {"kind": "merge", "ref_kind": "round", "state": "done", "outcome": "merged", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
       "ask": null,
       "permission": null,
-      "round": {"status": "sent"},
+      "rounds": [{"status": "sent"}],
       "want": false
     }
   ]

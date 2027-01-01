@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,8 +31,8 @@ type umbrellaCases struct {
 }
 
 type waitingCase struct {
-	Name string `json:"name"`
-	Item *struct {
+	Name  string `json:"name"`
+	Items []struct {
 		Kind            string  `json:"kind"`
 		RefKind         string  `json:"ref_kind"`
 		State           string  `json:"state"`
@@ -39,7 +40,8 @@ type waitingCase struct {
 		Feedback        string  `json:"feedback"`
 		OwnerDoneAt     *string `json:"owner_done_at"`
 		OwnerMergeSince *string `json:"owner_merge_since"`
-	} `json:"item"`
+		Error           string  `json:"error"`
+	} `json:"items"`
 	Ask *struct {
 		Kind         string `json:"kind"`
 		Status       string `json:"status"`
@@ -51,9 +53,9 @@ type waitingCase struct {
 		DecidedBy      *string `json:"decided_by"`
 		TerminalCallID string  `json:"terminal_call_id"`
 	} `json:"permission"`
-	Round *struct {
+	Rounds []struct {
 		Status string `json:"status"`
-	} `json:"round"`
+	} `json:"rounds"`
 	Want bool `json:"want"`
 }
 
@@ -136,16 +138,19 @@ func plantWaiting(t *testing.T, d *DB, session int64, c waitingCase) {
 		refs["permission"] = insert(`INSERT INTO permission_requests (terminal_session_id, workbench_id, tool_name, status, created_at, decided_by, terminal_call_id)
 			VALUES (?, 1, 'Bash', ?, '2026-12-20T09:00:00Z', ?, ?)`, session, p.Status, p.DecidedBy, p.TerminalCallID)
 	}
-	if r := c.Round; r != nil {
-		refs["round"] = insert(`INSERT INTO review_rounds (project_id, session_id, folder_root, base_sha, tree_sha, status) VALUES (1, ?, '/tmp/acme-s', 'b', 't', ?)`,
+	for _, r := range c.Rounds {
+		id := insert(`INSERT INTO review_rounds (project_id, session_id, folder_root, base_sha, tree_sha, status) VALUES (1, ?, '/tmp/acme-s', 'b', 't', ?)`,
 			session, r.Status)
+		if refs["round"] == 0 {
+			refs["round"] = id
+		}
 	}
-	if i := c.Item; i != nil {
+	for _, i := range c.Items {
 		ref, ok := refs[i.RefKind]
 		require.True(t, ok, "the case has no %s the item is about", i.RefKind)
-		insert(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, feedback, owner_done_at, owner_merge_since, created_at)
-			VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-12-20T09:00:00Z')`,
-			session, i.Kind, i.RefKind, ref, i.State, i.Outcome, i.Feedback, i.OwnerDoneAt, i.OwnerMergeSince)
+		insert(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, feedback, owner_done_at, owner_merge_since, error, created_at)
+			VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-12-20T09:00:00Z')`,
+			session, i.Kind, i.RefKind, ref, i.State, i.Outcome, i.Feedback, i.OwnerDoneAt, i.OwnerMergeSince, i.Error)
 	}
 }
 
@@ -171,22 +176,30 @@ func TestWatchmanSessionsWaiting_Cases(t *testing.T) {
 	}
 }
 
-// A handover the twin parked after it answered the same ask as a question
-// still waits: that answer is the twin's, not the owner's.
-func TestWatchmanSessionsWaiting_ParkedHandoverOfAnAskTheTwinAnswered(t *testing.T) {
-	d := openTestDB(t)
-	wmTestWorkbench(t, d, 1)
-	wmSession(t, d, 7, 1, "claude", nil, false)
-	_, err := d.Exec(`INSERT INTO owner_asks (id, project_id, session_id, kind, title, status, answer) VALUES (5, 1, 7, 'question', 'Next?', 'delivered', '{"note":"Continue"}')`)
-	require.NoError(t, err)
-	_, err = d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, created_at)
-		VALUES (1, 7, 'ask', 'ask', 5, 'done', 'answered', '2026-12-20T09:00:00Z'), (1, 7, 'handover', 'ask', 5, 'done', 'parked', '2026-12-20T09:00:00Z')`)
-	require.NoError(t, err)
-	got, err := WatchmanSessionsWaiting(context.Background(), d, []int64{7})
-	require.NoError(t, err)
-	assert.Equal(t, map[int64]bool{7: true}, got)
-
-	got, err = WatchmanSessionsWaiting(context.Background(), d, nil)
+func TestWatchmanSessionsWaiting_NoSessions(t *testing.T) {
+	got, err := WatchmanSessionsWaiting(context.Background(), openTestDB(t), nil)
 	require.NoError(t, err)
 	assert.Empty(t, got)
+}
+
+// The phone's record is built on every commit, so the items are read by
+// session: never every finished item of the database.
+func TestWatchmanSessionsWaiting_ReadsItemsBySession(t *testing.T) {
+	d := openTestDB(t)
+	rows, err := d.Query(`EXPLAIN QUERY PLAN `+watchmanSessionsWaitingSQL, "[7,8]")
+	require.NoError(t, err)
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		plan = append(plan, detail)
+	}
+	require.NoError(t, rows.Err())
+	text := strings.Join(plan, "\n")
+	assert.Contains(t, text, "SEARCH watchman_items USING INDEX idx_watchman_items_session (session_id=?", text)
+	for _, table := range []string{"watchman_items", "w", "a", "p", "r", "o"} {
+		assert.NotRegexp(t, `(?m)^SCAN `+table+`\b`, text)
+	}
 }
