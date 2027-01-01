@@ -188,6 +188,48 @@ func TestMergeSet_AnUmbrella(t *testing.T) {
 	})
 }
 
+// A leaf that carries its umbrella's branch: the set is the umbrella's, as the
+// branch lands from there, whatever lies between the two.
+func TestMergeSet_ALeafWithItsUmbrellasBranch(t *testing.T) {
+	// 1 is the project, 2 the umbrella, 3 in between, 4 the leaf, 5 beside 3.
+	setup := func(t *testing.T, branches map[int64]string) *fixture {
+		f := newFixture(t, "claude")
+		f.target(1, 0, true)
+		f.target(2, 1, true)
+		f.target(3, 2, false)
+		f.target(4, 3, false)
+		f.target(5, 2, false)
+		for id, b := range branches {
+			f.exec(`UPDATE targets SET branch = ? WHERE id = ?`, b, id)
+		}
+		f.place(7, 4, 0)
+		f.place(8, 5, 0)
+		f.place(20, 1, 0)
+		return f
+	}
+	for _, tc := range []struct {
+		name     string
+		branches map[int64]string
+		top      int64
+		want     []int64
+	}{
+		{"its parent carries it too", map[int64]string{4: umbrella, 3: umbrella}, 3, []int64{7}},
+		{"the first and the third level", map[int64]string{4: umbrella, 2: umbrella}, 2, []int64{7, 8}},
+		{"another branch in between", map[int64]string{4: umbrella, 3: "feature/other", 2: " " + umbrella}, 2, []int64{7, 8}},
+		{"another branch above", map[int64]string{4: umbrella, 2: "feature/other"}, 4, []int64{7}},
+		{"the umbrella's only", map[int64]string{2: umbrella}, 2, []int64{7, 8}},
+		{"nobody's", nil, 0, []int64{7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, tc.branches)
+			top, err := f.d.FarthestTargetCarrying(context.Background(), 4, umbrella)
+			require.NoError(t, err)
+			assert.Equal(t, tc.top, top)
+			assert.Equal(t, tc.want, f.set(Place{SessionID: 7, TargetID: 4, UmbrellaTarget: top, Branch: umbrella}))
+		})
+	}
+}
+
 var (
 	taskPlace     = Place{WorkbenchID: 1, SessionID: 7, TargetID: 3, FolderRoot: folderRoot, Branch: taskBranch}
 	umbrellaPlace = Place{WorkbenchID: 1, TargetID: 2, UmbrellaTarget: 2, FolderRoot: folderRoot, Branch: umbrella}
@@ -441,6 +483,20 @@ func TestUnread_NotHandedOver(t *testing.T) {
 		f.exec(`UPDATE terminal_sessions SET launch_gen = 2, agent_state = NULL, agent_state_at = NULL WHERE id = 8`)
 		assert.Equal(t, docs, f.unread(place).NotHanded)
 		f.approves(1, place, false, nil)
+		assert.Equal(t, docs, f.unread(place).NotHanded, "nothing says that his approval came after the turn")
+	})
+	t.Run("a turn that runs since before his approval", func(t *testing.T) {
+		f := setup(t)
+		f.openIn(8, convB)
+		f.stateOf(8, "working")
+		f.tick()
+		f.tick()
+		f.approves(1, place, false, nil)
+		assert.Equal(t, docs, f.unread(place).NotHanded, "he may have written in it after that")
+		f.stateOf(8, "waiting")
+		f.tick()
+		f.tick()
+		f.approves(2, place, false, nil)
 		assert.Empty(t, f.unread(place).NotHanded)
 	})
 	t.Run("its last turn was before the hand-over", func(t *testing.T) {

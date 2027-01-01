@@ -21,8 +21,9 @@ var errUncovered = errors.New("the session was taken back during the read")
 type Place struct {
 	// SessionID is that session, TargetID its target; 0 = none.
 	WorkbenchID, SessionID, TargetID int64
-	// UmbrellaTarget is the target that carries Branch, when one does: every
-	// session on it or under it belongs to the branch.
+	// UmbrellaTarget is the topmost target over the work that carries Branch,
+	// when one does (db.FarthestTargetCarrying): every session on it or under it
+	// belongs to the branch.
 	UmbrellaTarget int64
 	// FolderRoot is the checkout of the branch's review rounds: approvals count
 	// by it and Branch.
@@ -168,13 +169,15 @@ func (s setPass) session(ctx context.Context, id int64, approved time.Time) (rea
 // with what is saved of it. Its transcript is not read (WATCHMAN-04); it is
 // "not handed over" when he may have written there what nobody saw: it had a
 // turn, perhaps, since the branch's own session was handed over, that is
-// neither saved nor older than an approval of the owner's.
+// neither saved nor older than an approval of the owner's. A turn that runs is
+// newer than any approval; with no time of a turn no approval is known to cover
+// it, so each round's review names the session again.
 func (s setPass) unhanded(now *db.OwnerSessionNow, saved *db.OwnerSession) bool {
 	switch {
 	case !now.Ran, savedToEnd(now, saved):
 		return false
-	case now.StateAt.IsZero(): // no time of a turn
-		return s.owner.IsZero()
+	case now.Working, now.StateAt.IsZero():
+		return true
 	}
 	return reportedAfter(now.StateAt, s.since) && (s.owner.IsZero() || reportedAfter(now.StateAt, s.owner))
 }

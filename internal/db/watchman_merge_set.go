@@ -214,15 +214,18 @@ func ownerPairs(ctx context.Context, q Querier, query string, args ...any) ([][2
 	return out, rows.Err()
 }
 
-// TargetCarrying is the nearest target at or above start whose branch is
-// branch; 0 = none.
-func (db *DB) TargetCarrying(ctx context.Context, start int64, branch string) (int64, error) {
+// FarthestTargetCarrying is the topmost target at or above start whose branch is
+// branch; 0 = none. Not the nearest: a leaf may carry the branch of its
+// umbrella, and the merge lands it from the umbrella (watchmanact.UmbrellaIn),
+// with the work of the leaves beside it. The topmost one's sessions are never
+// fewer than those whose work lands.
+func (db *DB) FarthestTargetCarrying(ctx context.Context, start int64, branch string) (int64, error) {
 	if branch = strings.TrimSpace(branch); start == 0 || branch == "" {
 		return 0, nil
 	}
 	var id int64
 	err := db.QueryRowContext(ctx, watchmanUpCTE+` SELECT up.id FROM up JOIN targets t ON t.id = up.id
-		WHERE TRIM(t.branch) = ? ORDER BY up.depth LIMIT 1`, start, branch).Scan(&id)
+		WHERE TRIM(t.branch) = ? ORDER BY up.depth DESC LIMIT 1`, start, branch).Scan(&id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("reading the target that carries branch %s: %w", branch, err)
 	}

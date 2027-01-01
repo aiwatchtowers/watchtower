@@ -423,3 +423,59 @@ func TestMergeReview_AHelpersApprovalIsNoted(t *testing.T) {
 		assert.Contains(t, read, e.session)
 	})
 }
+
+// The leaf carries the branch of its umbrella, which is what the merge lands:
+// a word to wait in the leaf beside it counts.
+func TestMergeReview_AWordToWaitInTheLeafBeside(t *testing.T) {
+	newSetEnv(t, func(t *testing.T, e *setEnv) {
+		add := func(parent int64, branch string) int64 {
+			res, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id, branch)
+				VALUES ('The export', 'custom', 'project', '2026-11-18', '2026-11-18', 'chat', ?, NULLIF(?, 0), ?)`, e.wb, parent, branch)
+			e.must(err)
+			id, err := res.LastInsertId()
+			e.must(err)
+			return id
+		}
+		top := add(0, "task/export")
+		beside := add(top, "")
+		_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, top, e.target)
+		e.must(err)
+		_, err = e.db.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, beside, e.docs)
+		e.must(err)
+		e.writes(e.docs, "do not merge yet")
+		e.decideFn = func(_ context.Context, it watchman.Item) (watchman.Decision, error) {
+			d := reviewDecision(ReviewApprove)
+			if len(it.OwnerLines) > 0 {
+				d.Handoff, d.Rationale = watchman.HandoffOwnerOnly, "He said to wait."
+			}
+			return d, nil
+		}
+		e.wantLeft(e.review(), reasonReviewHandedBack+": He said to wait.")
+	})
+}
+
+// A session that never tells the time of a turn is named in the review of each
+// round, once: nothing is reviewed again by itself.
+func TestMergeReview_NoTimeOfATurnIsNamedOncePerRound(t *testing.T) {
+	newSetEnv(t, func(t *testing.T, e *setEnv) {
+		_, err := e.db.Exec(`DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, e.docs)
+		e.must(err)
+		_, err = e.db.Exec(`UPDATE terminal_sessions SET launch_gen = 2, agent_state = NULL, agent_state_at = NULL WHERE id = ?`, e.docs)
+		e.must(err)
+		const reason = "“The docs” is not handed to Watchman; check that you did not ask to wait there"
+		items := func() (n int) {
+			e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items`).Scan(&n))
+			return n
+		}
+		for round := 1; round <= 2; round++ {
+			e.wantLeft(e.review(), reason)
+			e.ownerApproves()
+			for range 3 {
+				time.Sleep(time.Hour)
+				require.Zero(t, e.run())
+			}
+			assert.Equal(t, round, items())
+		}
+		assert.Zero(t, e.decideCalls())
+	})
+}

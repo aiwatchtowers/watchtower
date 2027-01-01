@@ -290,7 +290,7 @@ func TestWatchmanDecidePrompt_V10ReviewCodeWaits(t *testing.T) {
 		`In a "review_code" item "owner_lines" come from every session whose work the approval lets through to a merge`,
 		"When his words in any of them say to wait or not to merge, and no later line of any session takes that back, do not approve",
 		`"rationale" quotes the line and names its session`,
-		"One that may hold text that is not his takes nothing back",
+		"A line marked as possibly not his takes nothing back",
 		`or, in a "review_code" item, when a line in any session says to wait or not to merge`,
 	} {
 		assert.Contains(t, d, want)

@@ -91,7 +91,7 @@ func (j *job) branchPlace(ctx context.Context, round *db.ReviewRound, place Revi
 	if err != nil {
 		return ownerlines.Place{}, err
 	}
-	umbrella, err := j.t.d.DB.TargetCarrying(ctx, target, place.Branch)
+	umbrella, err := j.t.d.DB.FarthestTargetCarrying(ctx, target, place.Branch)
 	if err != nil {
 		return ownerlines.Place{}, err
 	}
