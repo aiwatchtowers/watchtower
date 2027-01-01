@@ -51,7 +51,7 @@ Generate(ctx, systemPrompt, userMessage, sessionID string) (string, *Usage, stri
 | `cliBoundedGenerator` | Memory | No pool |
 | `cliGenerator` | A single call from a command | No pool and no time limit of its own: the user can stop it |
 
-The coach and Watchman build their own in the daemon (`coachGeneratorFactory`, `internal/daemon/coach.go`): the time limit, quota routing and the pool (not for Watchman's twin), but no `sessions.log` and no On This Mac Only layer, because their calls hold nothing raw. Policy is checked when the generator is built and consent by the phase, not at each call.
+The coach and Watchman build their own in the daemon (`coachGeneratorFactory`, `internal/daemon/coach.go`): the time limit, quota routing and the pool (not for Watchman's twin), but no `sessions.log` and no On This Mac Only layer, because their calls read no Slack, mail or transcript text directly (the coach's hold the owner's own lines to agents and chats). Policy is checked when the generator is built and consent by the phase, not at each call.
 
 Every call is counted in the ledger ([llm-usage-ledger.md](llm-usage-ledger.md)). Calls are independent: no pipeline continues a provider's session.
 
