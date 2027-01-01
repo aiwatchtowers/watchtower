@@ -49,7 +49,7 @@ Code: `WatchtowerKit/Sources/WatchtowerSync/Secure/` (phone) and `internal/hub/s
 
 ### Sequence numbers
 
-`SeqAllocator` persists the ceiling of a block before it uses the block, so a crash skips ahead and never reuses a number. 0 means "none". The phone carries its ceiling to a rebuilt session of the same hub and stores it at once (`HubSession.persistSeqFloor`). Numbers that restart anyway (a reinstall) are absorbed at the next link: `link.Center.Confirm` deletes the phone's `relay_seen` rows, which protect nothing once the nonce is replaced.
+`SeqAllocator` persists the ceiling of a block before it uses the block, so a crash skips ahead and never reuses a number. 0 means "none". The phone carries its ceiling to a rebuilt session of the same hub and stores it at once (`HubSession.persistSeqFloor`). Numbers that restart anyway (a reinstall, or an unlink and then a relaunch) are absorbed at the next link: `link.Center.Confirm` deletes the phone's `relay_seen` rows, which protect nothing once the nonce is replaced.
 
 ## The envelope
 
@@ -75,23 +75,23 @@ Code: `WatchtowerKit/Sources/WatchtowerSync/Secure/` (phone) and `internal/hub/s
 ## Who seals and who accepts
 
 - **The hub** seals every record through `secure.Sealer`, the one choke point: a transport takes only a `secure.Record` or a `secure.Push`. A record that cannot be sealed is skipped alone. Slice hashes are of the plaintext, since a random nonce makes every envelope differ.
-- Staged assets are sealed files in `<hub dir>/assets`, each with a descriptor row in `slice_assets`. Mobile off and an iCloud account change remove both (`internal/hub/staged_assets.go`). A crash between file and row reads as "not staged" and is staged again.
+- Staged assets are sealed files in `<hub dir>/assets`, each with a descriptor row in `slice_assets`. Mobile off and an iCloud account change remove both (`internal/hub/staged_assets.go`); off tries again after a failure, the account change only logs it. A crash between file and row reads as "not staged" and is staged again.
 - **The phone writes only its mailbox** (RelayZone on iCloud): `device` records, actions and uploads, under its own key. The hub's answers come back under the same pair.
-- **The hub opens a phone record** only from a linked phone, in the current epoch or a retired one still in its 7-day grace. What opens under no key is dropped and logged, ids only, and is **never answered**: there is no key to answer with. The relay ages its mailboxes out after 14 days; on iCloud the hygiene pass does it.
+- **The hub opens a phone record** only from a linked phone, in the current epoch or a retired one still in its 7-day grace. What opens under no key is dropped and logged, ids only, with no answer. One exception (`internal/hub/actions/epoch.go`): a record that by its name is a linked phone's next action, in an epoch the hub no longer holds, is answered once with `resend_from`, sealed to that phone. Nothing is applied; the phone seals the action again and sends it. The relay ages its mailboxes out after 14 days; on iCloud the hygiene pass does it, and only while the hub runs: turning the connection off deletes the published data records, not the mailboxes or the `sig-` records.
 - **Hygiene, iCloud only** (`Processor.Hygiene`), once a day: every mailbox record over 7 days old with no work left is deleted. That is decided actions, controls, stale hellos, the hub's own records and what does not open. Age is server time, never the sender's `modifiedAt`. An action not yet decided, an upload and any record at a `device` name stay. A failed run is tried again at the next call.
 - **One shared mailbox on iCloud.** All phones write one RelayZone, which the hub reads once per pass (`passShared`). A record goes to the phone whose key opens it. When a phone's record fails, that phone's later records wait for the next pass and the other phones' go on. Hellos use up the pass budget, so a flood of them spreads over passes.
 
 ### The device gate (`internal/hub/actions`)
 
-- An action or upload is applied only when the phone whose key opened it is the payload's `device_id` and that phone is linked. Otherwise it fails `device_not_linked`, told to the authenticated sender.
-- A `device` record acts only for the phone whose key opened it, so one phone never unlinks another. On iCloud its creator must also be that phone's iCloud user; actions and uploads have no creator check.
+- An action or upload is applied only when the phone whose key opened it is the payload's `device_id` and that phone is linked. One that opens under a linked phone's key but names another `device_id` fails `device_not_linked`, told to the phone whose key opened it. A record from a phone that is not linked does not open and gets no answer.
+- A `device` record acts only for the phone whose key opened it, so one phone never unlinks another. On iCloud its creator is checked too (`internal/hub/link/device_record.go`): in the shared scope it must be that phone's iCloud user; in the private scope it must be the owner, and a record with no creator passes. Actions and uploads have no creator check; the relay names no creator.
 - A payload whose id does not give the record name that the envelope authenticated is dropped before any ledger read, because the ledger and the answer key on that name.
 
 ### Rollback and replay
 
 - An ordered hub applies each phone's actions in `action_seq` order ([mobile-companion-kit.md](mobile-companion-kit.md)). The guards below hold with or without order.
-- The exactly-once ledger keys on the wire name. The authenticated `created_at` gives the age window (7 days, 24 h for some kinds), and the ledger outlives it by a day. A `created_at` over 5 minutes ahead of the host is `expired` too (`actions.MaxClockSkew`), so a future date cannot stretch the window.
-- A per-record `(epoch, seq)` guard (`relay_seen`) ignores an older version. The same bytes again are harmless. `devices.last_seq` is only a diagnostic.
+- The exactly-once ledger keys on the wire name. The authenticated `created_at` gives the age window (7 days; 24 h for session requests, 10 minutes for Watchman and notification-settings actions), and the ledger outlives it by a day. A `created_at` over 5 minutes ahead of the host is `expired` too (`actions.MaxClockSkew`), so a future date cannot stretch the window.
+- A per-record `(epoch, seq)` guard (`relay_seen`) ignores an older version. The same bytes again are harmless. `devices.last_seq` is only a diagnostic. The phone keeps its own marks for the hub's answers 8 days.
 - Uploads have no age window, since a real one can be days late. Their ledger row stays while the epoch is accepted, so a replay never finds an empty ledger.
 - **A deliberate re-send is not a replay.** Within one epoch every retry of the outbox and the uploader sends the stored bytes, and so does an answer to `resend_from`, which the guard reads as the same version (`internal/hub/actions/phone_resend_test.go`). After a rotation the answer is sealed again under the new epoch: same name and `action_seq`, a newer version.
 
@@ -99,7 +99,7 @@ Code: `WatchtowerKit/Sources/WatchtowerSync/Secure/` (phone) and `internal/hub/s
 
 - **Receiving works while locked.** `ReplicaStore.apply` needs no secret: it verifies the hub's signature, hub id and class, and stores the ciphertext with `needs_index`. A bad signature, another hub's record or an older version is counted in `rejectedCount`, never stored.
   - `data_seen` remembers the newest version per name across deletions, so a deleted record cannot come back older.
-  - A newer format is stored and counted; Settings then shows "Update Watchtower on this iPhone: your tower uses a newer format."
+  - A newer format is stored and counted without a signature or version check, since this build cannot read it; it can take the place of a row and never opens. Settings then shows "Update Watchtower on this iPhone: your tower uses a newer format."
   - A record whose epoch keys are missing is stored and opens once its keybox lands, so a batch with both never deadlocks. A key that cannot be read at all aborts the batch and keeps its token.
 - **Indexing** (`indexPending()`) opens stored rows and keeps only kind and name in the clear; every read opens the payload again. It runs after a fetch, on unlock (`HubSession.keysBecameAvailable`) and on foreground.
 - **Sending:** an action queued while locked fails with `KeyStoreError.locked` before anything leaves. `RelayFeed` keeps its token and reads the answers after unlock.
@@ -121,7 +121,7 @@ Code: `WatchtowerKit/Sources/WatchtowerSync/Secure/` (phone) and `internal/hub/s
 ## Metadata that stays visible
 
 - Number of records and their churn per zone, padded sizes, `modifiedAt` and the time of every change.
-- The hub id in zone names, device ids in `keybox-` and `hello-` names, and `sender_id`, epoch and seq in each header: an observer sees which phone acts and when. One `device_id` serves every hub, so a phone is linkable across them.
+- The hub id in zone names, device ids in `keybox-` and `hello-` names, and `sender_id`, epoch, seq, class and flags in each header: an observer sees which phone acts and when. One `device_id` serves every hub, so a phone is linkable across them.
 - Apple IDs of the owner and share participants, and APNs tokens.
 - On the relay: that an alert was pushed and when, never what (each push has one padded size). On iCloud: the appearance of a `sig-` record.
 - On the phone: each row's kind and plain name (`owner_ask-42`, calendar event ids), the seen-alert keys, and the scanned code's `LinkRecord` in `UserDefaults`.
