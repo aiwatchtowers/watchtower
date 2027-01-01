@@ -1,6 +1,17 @@
 # Personal targets from the chat — the three personal target tools on every full chat
 
-**Board:** #4308. **Size:** small. **Owner decisions:** AGENT-08 and its guard may change (in the session's terminal); approach A (ask #3594).
+**Board:** #4308. **Size:** small.
+
+## Decisions
+
+| Decision | By |
+|---|---|
+| AGENT-08 and its guard may change so the main chat can propose these writes | the owner, in the session's terminal |
+| Approach A: the harness's own tool search, no loader of ours | the owner, ask #3594 |
+| The tools go on all four full chats, not on main alone (house rule: a tool on main is on every full chat) | the author, for the owner to confirm in this review |
+| No snooze and no `in_review` from a chat: the tools' limits stay as they are on `--targets`. Snooze is the owner's own gesture (ask #1311); `in_review` is a workbench status | the author, inherited |
+| A chat bound to a workbench does not see the personal list, so it cannot reorganise it | the author; follows PROJ-01 and ask #2118 |
+| A create fails when a target in its `move_ids` was moved after the proposal | the author, after review round 1 |
 
 ## Why
 
@@ -8,11 +19,11 @@ The owner asked the main chat to sort a few dozen personal goals into a tree, an
 
 ## Goals
 
-1. In a full chat the owner can ask to create, nest, move, rename, change, close and delete personal targets. Each change is a card, written only after **Approve** (or the chat's **Approve all**).
+1. In a full chat the owner can ask to create, nest, move, rename, change, close and delete personal targets. Each change is a card, written only after **Approve**. On the Mac **Approve all** under the reply takes the turn's cards together. The iPhone chat has no Approve all: there each card is approved on its own, or all of them on the Mac. One create card can hold 30 new targets with 30 moves each, so most sorting needs few cards.
 2. The chat's standing context grows by one short line, not by the tools' schemas, wherever the harness loads tools on demand.
 3. The owner sets up and chooses nothing.
 
-**Non-goals:** a tool loader of our own; a new batch tool; a new card or screen; snoozing or `in_review` from the agent; any change to `mcp --targets` or to plain `watchtower mcp` (DEV-01).
+**Non-goals:** a tool loader of our own; Approve all on the iPhone; reading the personal list from a chat bound to a workbench; a new batch tool; a new card or screen; snoozing or `in_review` from the agent; any change to `mcp --targets` or to plain `watchtower mcp` (DEV-01).
 
 **Anti-goal:** a personal target changed without the owner seeing the change; a workbench target changed by these tools (PROJ-01).
 
@@ -34,7 +45,13 @@ What was seen: a one-word Claude reply cost 6,253 tokens with the chat server at
 
 The three tools get `Surfaces: append(AllChatSurfaces(), TargetsSurface)`: main, a target's chat, the automation editor and Inbox Tune, plus `targets` as today. All four, not main alone, because of the house rule "a tool on main is on every full chat" (chat parity spec §1, D1). Not on: `watchman`, `reaction`, `automation` (an unattended run), `inbox`, `project`.
 
-Arguments, limits, checks, Execute and the stored `titles`/`was`/`children` do not change.
+Limits, checks and the stored `titles`/`was`/`children` do not change. One thing is added, for both the chats and `--targets`:
+
+**A create guards its moves.** Today `create_personal_targets` moves its `move_ids` whatever happened while the card waited, so a move the owner made in between is lost. The proposal will store `was_parents`, the parent of each moved target (0 = top level), set by Watchtower as `titles` is. Execute compares it with the live parent inside the transaction, before its first write. A difference fails the whole row with "the target changed since the proposal", naming the target. The check runs after the "already applied" check, so a forced re-apply still answers with the first ids. A row proposed by an older version has no `was_parents` and applies as before.
+
+### A chat bound to a workbench
+
+The chat of a workbench's target, automation or ask reads that workbench's board only: `list_targets` and `get_target` never show it a personal target (PROJ-01, ask #2118). This does not change. The tools are mounted there too, and a new personal target can be proposed, but there are no ids to move or change. A board target's id is refused ("is on a workbench board; these tools change personal targets only"). The prompt line tells the chat to send the owner to the main chat for that.
 
 ### Approval and trust
 
@@ -46,7 +63,9 @@ A chat row has the chat's own surface and context, so `tools.TargetsGroupRow` do
 
 One line in `mainWriteTools` (`internal/chat/actions_contract.go`), after `create_target`, so it reaches all four blocks:
 
-> - create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets first. Always needs the owner's approval.
+> - create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets first; a chat tied to a workbench sees only its board there, so send the owner to the main chat to reorganise personal targets. Delete an emptied parent only after its moves are applied. Always needs the owner's approval.
+
+**In a target's chat** the task itself and its vertical line still change only through `watchtower-action` blocks. The closing line of that block (`targetCoexistence`) says so already, right after the tool list, and it stays: the three tools are for other personal targets. If a model still uses both for one change, the second write fails on the stored old value instead of applying twice.
 
 The Swift twin `AgentToolsContract.swift` gets the same bytes. The four contract fixtures, `system_prompt_main.golden` and `internal/inboxtune/testdata/system_tools.txt` are regenerated from Go.
 
@@ -56,7 +75,7 @@ The cards, their text and their titles exist on both sides (`ActionSummaryLines`
 
 ## Writers of the same rows, and who wins
 
-Personal targets (`targets` with no workbench) are written by: the owner in the app and on the phone, `watchtower targets`, the chat's `create_target`, an applied row of these tools (now from a chat as well as from `--targets`), and the pipelines that create targets or update progress. Every apply is one `BEGIN IMMEDIATE` transaction, so two writers queue. **The first commit wins:** an update whose named fields changed since the proposal, or a delete whose sub-targets changed, fails its row with the reason on the card and writes nothing. A field the proposal does not name is not touched.
+Personal targets (`targets` with no workbench) are written by: the owner in the app and on the phone, `watchtower targets`, the chat's `create_target`, an applied row of these tools (now from a chat as well as from `--targets`), and the pipelines that create targets or update progress. Every apply is one `BEGIN IMMEDIATE` transaction, so two writers queue. **The first commit wins:** an update whose named fields changed since the proposal, a create whose `move_ids` were moved since, or a delete whose sub-targets changed, fails its row with the reason on the card and writes nothing. A field the proposal does not name is not touched.
 
 ## Failures
 
@@ -66,9 +85,12 @@ Personal targets (`targets` with no workbench) are written by: the owner in the 
 | F2 | A failure in the middle of a create with moves | The transaction rolls back: no new target, no moved one | existing `TestPersonalTargets_CreateIsAllOrNothing` |
 | F3 | The process dies after the commit, before the row is marked | A forced re-apply finds the created targets by proposal id and creates nothing twice | existing `TestAgent05_CreatePersonalTargetsReclaimDoesNotDuplicate` |
 | F4 | The owner edits the target while the card waits | The row fails with "the target changed since the proposal"; the owner's edit stays | new `TestPersonalTargets_ChatProposalLosesToTheOwnersEdit` |
+| F4a | The owner moves a target named in a create's `move_ids` while the card waits | The whole create fails, nothing is created or moved; the owner's move stays | new `TestPersonalTargets_CreateLosesToTheOwnersMove`, also with a row that has no `was_parents` |
 | F5 | One card of an Approve all fails | The others still apply; the failed card shows its error | existing behaviour of `AgentActionFeed.approveAllPending`; no change |
 | F6 | The agent names a workbench target | Refused at the proposal, no row | new chat case in `TestPersonalTargets_RefuseWorkbenchTargets` |
+| F6a | A chat bound to a workbench tries to reorganise | `list_targets` gives the board only; a board id is refused; a plain create is accepted | new `TestPersonalTargets_InAChatBoundToAWorkbench` |
 | F7 | A stray `execute` trust row exists for a chat | Still pending, nothing written | `TestPersonalTargets_ProposeWritesNoTargetEvenWithExecuteTrust`, extended to every chat surface |
+| F8 | One turn proposes moving the sub-targets out of a parent and deleting that parent | Whichever is approved second fails on its stored value; the agent proposes it again | existing `children` guard; the prompt line gives the order |
 
 ## Goals, tasks and tests
 
@@ -76,6 +98,9 @@ Personal targets (`targets` with no workbench) are written by: the owner in the 
 |---|---|---|
 | Create, move, change and delete from every chat surface, applied only on Approve | 1 | new `TestAgent08_PersonalTargetsFromAChatWaitForApprove` (each surface, each tool) |
 | The set of surfaces is exactly the four chats and `targets` | 1 | `pinTargetsSurface` and the guard below, amended |
+| A create never undoes the owner's move | 1 | `TestPersonalTargets_CreateLosesToTheOwnersMove` |
+| A bound chat reaches no board target and no personal list | 1 | `TestPersonalTargets_InAChatBoundToAWorkbench` |
+| The standing context grows by at most 300 tokens on Claude | 3 | measured again on the finished build with the same temporary database: the one-word reply with the chat server, before and after; the figures go in the pull request. Above 300 blocks the merge |
 | A chat row is in no Inbox group | 1 | existing `TestFeed_ApprovalGroupIsOneAgentsOpenProposals`, `TestInboxAct_ApproveAllRefusals` |
 | The prompt names the tools in one line, the same in Go and Swift | 2 | `TestActionsContract_*`, `AgentToolsContractTests` |
 | Step labels read as words | 2 | `ChatToolCatalogTests`, new cases |
@@ -88,9 +113,9 @@ Personal targets (`targets` with no workbench) are written by: the owner in the 
 - `TestAgent08_PersonalTargetsAreAlwaysAskOnTheTargetsSurfaceOnly` pins `Surfaces == [targets]` and empty `TrustSurfaces`. It becomes `TestAgent08_PersonalTargetsAreAlwaysAskOnTheChatsAndTargets`: the exact list of five, `TrustSurfaces` equal to the four chats, `execute` refused with `ErrAlwaysAsk` on each of the five. The refusal on `targets` stays as it is.
 - `pinTargetsSurface` inside `TestBuildToolRegistry_PinsWriteToolsReadToolsAndSurfaces`: the same two lines. It gains a check that `reaction`, `automation`, `inbox`, `project` and `watchman` do not offer the tools.
 
-**Will fail on a text fixture, regenerated:** `TestActionsContract_MatchesSharedFixtures`, `TestActionsContract_InboxTuningGolden`, the `system_prompt_main.golden` and Inbox Tune prompt tests, the Swift `AgentToolsContractTests`.
+**Will fail on a text fixture, regenerated:** `TestActionsContract_MatchesSharedFixtures`, `TestActionsContract_InboxTuningGolden`, the `system_prompt_main.golden` and Inbox Tune prompt tests, the Swift `AgentToolsContractTests`; `TestToolSchemasUnchanged` (one new argument, `was_parents`, marked "set by Watchtower").
 
-**Stay green, unedited:** `cmd/mcp_targets_test.go` (`TestAgent08_TargetsModeMountsExactSet` and the rest: the `--targets` filter reads the surface, which stays), `TestAgent08_PersonalTargetsSetTrustRefusesTheTargetsSurface`, `TestAgent08_MCPChatModeRefusesTargetsContext`, `TestAgent06_TargetsModeReadToolsDoNotWrite`, `TestDev06_PlainMCPStaysReadOnly`, `TestToolSchemasUnchanged`, `TestTrustSurfaces_InboxTuningOnlyForMainTools`, the two Inbox group tests, the narrow surface tests.
+**Stay green, unedited:** `cmd/mcp_targets_test.go` (`TestAgent08_TargetsModeMountsExactSet` and the rest: the `--targets` filter reads the surface, which stays), `TestAgent08_PersonalTargetsSetTrustRefusesTheTargetsSurface`, `TestAgent08_MCPChatModeRefusesTargetsContext`, `TestAgent06_TargetsModeReadToolsDoNotWrite`, `TestDev06_PlainMCPStaysReadOnly`, `TestTrustSurfaces_InboxTuningOnlyForMainTools`, the two Inbox group tests, the narrow surface tests.
 
 ## AGENT-08 after the change
 
@@ -102,8 +127,8 @@ Title: "Personal target tools only propose". Changed sentences: the three tools 
 
 ## Plan outline
 
-1. Surfaces, guards and the new Go tests (`hard`: a contract). Depends on: none.
+1. Surfaces, the `was_parents` guard, guard tests and the new Go tests (`hard`: a contract). Depends on: none.
 2. Prompt line, Swift twin, fixtures, step labels (`mechanical`). Depends on: none.
-3. Contract text, feature notes, guide (`mechanical`). Depends on: 1, 2.
+3. Contract text, feature notes, guide, the context measurement (`mechanical`). Depends on: 1, 2.
 
 One branch, one pull request into `main`.
