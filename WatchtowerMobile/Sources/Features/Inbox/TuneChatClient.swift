@@ -429,7 +429,7 @@ final class TuneChatClient: ChatClient {
         }
         if case let .applied(.conversation(id)) = echo {
             started = id
-            if let watchman { center?.taken.remember(session: watchman.sessionID, conversation: id) }
+            if let watchman { center?.taken.started(id, session: watchman.sessionID, goal: watchman.targetID) }
         }
         return echo
     }

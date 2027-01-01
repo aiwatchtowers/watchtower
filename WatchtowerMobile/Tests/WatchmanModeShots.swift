@@ -98,7 +98,7 @@ extension ScreenshotTourTests {
         try await captureGoalFold(host, demo: demo, env: env)
     }
 
-    /// `docs/design/mockups/watchman-sub-sessions/` 3a and 3b: one goal with two other sessions, folded and open. Last:
+    /// `docs/design/mockups/watchman-sub-sessions/` 3a, 3b and 3c: one goal with two other sessions, folded, open, and one of them opened. Last:
     /// it gives back the demo's own Watchman sessions.
     private func captureGoalFold(_ host: ScreenshotHost, demo: DemoHub, env: AppEnvironment) async throws {
         func json(_ id: Int64, _ extra: [String: Any]) -> [String: Any] {
@@ -121,6 +121,10 @@ extension ScreenshotTourTests {
         try await host.captureThree("watchman-mode-sub-3a-folded", list, narrowScroll: 400)
         env.watchmanFolds.toggle(goalTarget: 430, hubID: env.activeHubID)
         try await host.captureThree("watchman-mode-sub-3b-open", list, narrowScroll: 400)
+        // 3c: one of the other sessions, as its own workchat.
+        try await host.captureThree("watchman-mode-sub-3c-workchat", NavigationStack {
+            SessionScreen(replica: env.workbenchReplica, sessionID: 24, store: env.store, requester: env.chatRequests)
+        })
     }
 
     /// The chat while a check runs: a message of this phone and one of another wait, an older one was only read.

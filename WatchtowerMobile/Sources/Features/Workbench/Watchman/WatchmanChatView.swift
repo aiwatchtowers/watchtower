@@ -89,11 +89,12 @@ struct WatchmanChatView: View {
     }
 
     /// The key of the chat to start now, or nil to keep the one there is: none yet, or the shown goal's target changed.
+    /// The chat is the goal's: another session that shows the same goal keeps it, with what is typed in it.
     /// A record that is gone for a moment keeps the chat.
     static func newChatKey(current: ChatKey?, record: WatchmanSession?) -> ChatKey? {
         guard let record else { return nil }
         let key = ChatKey(record)
-        return key == current ? nil : key
+        return key.targetID == current?.targetID ? nil : key
     }
 
     private var session: TerminalSessionState? { replica.snapshot.session(model.sessionID) }

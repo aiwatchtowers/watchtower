@@ -1465,6 +1465,41 @@ func TestWorkAlert_AlwaysModeIsNotRetroactive(t *testing.T) {
 	}
 }
 
+// A session enters the window with the stop it already had once newer ones
+// leave it. In always mode only the mode's start
+// bounds a stop's age, and the mark of a stop already sent is pruned after a
+// week outside the window: a stop older than that is never pushed, a fresh
+// one is.
+func TestWorkAlert_AlwaysModeDropsALongPastStopThatEntersTheWindow(t *testing.T) {
+	r := newAlertRig(t)
+	r.rule = &fakeNotifyRule{}
+	r.rule.set(notifyrules.PhoneModeAlways, nil)
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("alerts with no work: %+v", got)
+	}
+	project := r.workbench("acme")
+	old, fresh := r.session(project), r.session(project)
+	oldStop := r.clock().Add(time.Minute)
+	r.advance(WorkAlertLifetime + time.Hour)
+	r.setState(old, "", oldStop, true, "")
+	r.setState(fresh, "", r.clock().Add(-time.Hour), true, "")
+	execID(t, r.d, `UPDATE terminal_sessions SET last_active_at = '2020-01-01T00:00:00Z' WHERE id IN (?, ?)`, old, fresh)
+	var newer []int64
+	for range newestSessionsPerWorkbench {
+		newer = append(newer, r.session(project))
+	}
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("sessions outside the window alerted: %+v", got)
+	}
+	r.mu.Lock()
+	r.hidden = map[int64]bool{newer[0]: true, newer[1]: true}
+	r.mu.Unlock()
+	got := r.alerts()
+	if len(got) != 1 || *got[0].SessionID != fresh || got[0].Body != "Finished" {
+		t.Fatalf("alerts once both are in the window: %+v, want only session %d", got, fresh)
+	}
+}
+
 // A reached goal and a check-in travel as session stops and are gated as
 // agent.session_stopped.
 func TestWorkAlert_GoalAndCheckinUseSessionStopped(t *testing.T) {

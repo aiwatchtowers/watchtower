@@ -320,7 +320,7 @@ struct WorkbenchView: View {
     /// for a row it has not built yet, and a row inside a fold may sit below the built rows (a long list): the list goes
     /// to the fold first, and the fold's content, once built, takes it on to the row (`foldBuilt`).
     private func scrollToOpened(_ menu: WorkbenchMenuModel, _ proxy: ScrollViewProxy) {
-        guard mode != .stack, let anchor = Self.openedAnchor(menu, detail: env.navigation.workbenchDetailPath.first) else {
+        guard mode != .stack, let anchor = Self.openedAnchor(menu, detail: env.navigation.workbenchOpened) else {
             pendingRow = nil
             return
         }

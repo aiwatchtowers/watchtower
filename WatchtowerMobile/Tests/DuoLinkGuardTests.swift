@@ -22,6 +22,7 @@ final class DuoLinkGuardTests: XCTestCase {
         "Features/Usage/UsageInboxLine.swift",
         "Features/Workbench/BoardView.swift",
         "Features/Workbench/ReplicaFreshness.swift",
+        "Features/Workbench/Watchman/WatchmanFoldStore.swift",
         "Features/Workbench/Watchman/WatchmanListBlock.swift",
         "Features/Workbench/Watchman/WatchmanMergeCardView.swift",
         "Features/Workbench/Watchman/WatchmanShield.swift",

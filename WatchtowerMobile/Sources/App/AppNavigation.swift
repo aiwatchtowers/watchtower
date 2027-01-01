@@ -45,7 +45,7 @@ final class AppNavigation {
     var inboxPath = NavigationPath() {
         didSet {
             if inboxPath.isEmpty { inboxOpened = nil }
-            if !localPushes.isEmpty || sheet[.inbox] != nil { pruneLocalPushes() }
+            if !localPushes.isEmpty || !goalsOnScreen.isEmpty || sheet[.inbox] != nil { pruneLocalPushes() }
         }
     }
     /// The route `open` put on the Inbox stack, kept beside the opaque path so the list column can mark its row
@@ -60,7 +60,7 @@ final class AppNavigation {
         didSet {
             if let openedAlert, !alertScreenStands(openedAlert) { self.openedAlert = nil }
             // The pushes and the sheet first: a start form that closed with its workbench lets its run go too.
-            if !localPushes.isEmpty || sheet[.workbench] != nil { pruneLocalPushes() }
+            if !localPushes.isEmpty || !goalsOnScreen.isEmpty || sheet[.workbench] != nil { pruneLocalPushes() }
             forgetClosedWorkbench()
             closeCoveredConfirmation(over: oldValue)
         }
@@ -106,8 +106,19 @@ final class AppNavigation {
     private(set) var localPushes: [LocalPushKey: LocalPushEntry] = [:] {
         didSet {
             for (tab, owners) in sheetOwners where owners.contains(where: { localPushes[$0] == nil }) { dismissSheet(in: tab) }
+            guard !goalsOnScreen.isEmpty else { return }
+            // A session screen inside a push that went, or that shows another screen now, is gone with its goal.
+            let gone = oldValue.filter { localPushes[$0.key]?.value != $0.value.value }.keys
+            let kept = goalsOnScreen.filter { goal, _ in !gone.contains { goal.isInside($0) } }
+            if kept.count != goalsOnScreen.count { goalsOnScreen = kept }
         }
     }
+
+    /// The goal each open session screen shows in its Watchman view, by the screen's place (`GoalOnScreen.key`): when
+    /// another session becomes the goal's umbrella, the screen goes on showing the goal through that one
+    /// (`SessionScreenContent.followedSession`). Kept here so a fold keeps it; dropped with the path or the push under
+    /// it, like `localPushes`, and by a tap that asks for the session itself (`forgetFollowedGoal`).
+    private(set) var goalsOnScreen: [LocalPushKey: LocalPushEntry] = [:]
 
     /// The Automations segment's run of each workbench (its confirmation, start form and line under the rows), kept
     /// here so a fold that builds the segment again keeps the start form's sheet and what its Run does. Not
@@ -271,6 +282,11 @@ final class AppNavigation {
         if visibleSessionScreen == screen, sessionScreenOwner == owner { visibleSessionScreen = nil }
     }
 
+    /// The screen that reported `old` shows `new` in the same place (the goal's next umbrella).
+    func sessionScreenMoved(from old: AlertDestination, to new: AlertDestination, by owner: String) {
+        if visibleSessionScreen == old, sessionScreenOwner == owner { visibleSessionScreen = new }
+    }
+
     func screenAppeared(_ screen: AlertDestination) {
         visibleAlertScreen = screen
     }
@@ -287,6 +303,7 @@ final class AppNavigation {
     /// result is pushed. Either way the screens the Workbench's screens pushed themselves close first
     /// (`ownPushDismissals`), so the requested screen is the visible one, never a second copy under a local one.
     func show(_ destination: AlertDestination) {
+        if case let .session(_, sessionID) = destination { forgetFollowedGoal(of: sessionID, in: .workbench) }
         if case let .chat(_, conversationID) = destination {
             show(conversation: conversationID)
             return
@@ -321,6 +338,7 @@ final class AppNavigation {
     /// the Apps tab, which has no list column.
     func open(_ route: some Hashable, in tab: AppTab) {
         listOverlay.remove(tab)
+        if let session = route as? SessionRoute { forgetFollowedGoal(of: session.id, in: tab) }
         switch tab {
         case .inbox:
             inboxPath = NavigationPath([route])
@@ -383,7 +401,7 @@ final class AppNavigation {
             return chat.id == first.id
         case .workbench:
             guard let screen = WorkbenchScreen(route) else { return false }
-            return (screen.isWorkbench ? workbenchListPath.first : workbenchDetailPath.first) == screen
+            return (screen.isWorkbench ? workbenchListPath.first : workbenchOpened) == screen
         case .apps:
             return false
         }
@@ -470,6 +488,7 @@ final class AppNavigation {
         visibleSessionScreen = nil
         sheet = [:]
         localPushes = [:]
+        goalsOnScreen = [:]
         automationRuns = [:]
         workchatDrafts = [:]
         commentDrafts = [:]
@@ -488,6 +507,25 @@ struct LocalPushKey: Hashable {
     init(tab: AppTab, slot: String, scope: String = "") {
         self.tab = tab
         self.slot = scope.isEmpty ? slot : "\(scope)/\(slot)"
+    }
+
+    /// Whether the screen this key names sits in the screen `push` shows.
+    func isInside(_ push: Self) -> Bool { tab == push.tab && slot.hasPrefix(push.slot + "/") }
+}
+
+/// The goal an open session screen shows, and the session whose Watchman view it shows it through: the opened one, or
+/// the goal's umbrella now.
+struct GoalOnScreen: Hashable {
+    let opened: Int64
+    /// The goal's target; nil once the screen shows the opened session itself, kept for `past`.
+    let goal: Int64?
+    let session: Int64
+    /// The sessions the goal was shown through before, oldest first: what a change made here ended with is still said
+    /// (`GoalFollow.pastShown`).
+    var past: [Int64] = []
+
+    static func key(opened: Int64, tab: AppTab, scope: String) -> LocalPushKey {
+        LocalPushKey(tab: tab, slot: "session-\(opened)-goal", scope: scope)
     }
 }
 
@@ -589,8 +627,35 @@ extension AppNavigation {
         }
     }
 
-    /// Drops the local pushes, and the tab's sheet, whose path no longer stands (`stands`).
+    func goalOnScreen(_ key: LocalPushKey) -> GoalOnScreen? { goalsOnScreen[key]?.value.base as? GoalOnScreen }
+
+    func setGoalOnScreen(_ goal: GoalOnScreen?, for key: LocalPushKey) {
+        guard goalOnScreen(key) != goal else { return }
+        goalsOnScreen[key] = goal.map { LocalPushEntry(value: AnyHashable($0), base: base(of: key.tab)) }
+    }
+
+    /// The owner asks for `sessionID` itself: a screen opened for it that shows its goal through another session shows
+    /// the session again.
+    fileprivate func forgetFollowedGoal(of sessionID: Int64, in tab: AppTab) {
+        for key in goalsOnScreen.keys where key.tab == tab {
+            guard let shown = goalOnScreen(key), shown.opened == sessionID, shown.session != sessionID else { continue }
+            goalsOnScreen[key] = nil
+        }
+    }
+
+    /// The Workbench detail's first screen as the list marks it: a session screen that follows its goal counts as the
+    /// session it shows.
+    var workbenchOpened: WorkbenchScreen? {
+        let first = workbenchDetailPath.first
+        guard case let .session(route)? = first, let first else { return first }
+        let key = GoalOnScreen.key(opened: route.id, tab: .workbench, scope: WorkbenchPathSlot(screen: first, depth: 0).scope)
+        return goalOnScreen(key).map { .session(SessionRoute(id: $0.session)) } ?? first
+    }
+
+    /// Drops the local pushes, the goals on screen, and the tab's sheet, whose path no longer stands (`stands`).
     fileprivate func pruneLocalPushes() {
+        let goals = goalsOnScreen.filter { stands($0.value.base) }
+        if goals.count != goalsOnScreen.count { goalsOnScreen = goals }
         let kept = localPushes.filter { stands($0.value.base) }
         if kept.count != localPushes.count { localPushes = kept }
         for (tab, base) in sheetBases where !stands(base) { dismissSheet(in: tab) }

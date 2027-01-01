@@ -97,8 +97,10 @@ func KindOfEvent(event string) string {
 // finished, waits for input or failed, a goal Watchman reached — pushed
 // only while the owner is away (a stop left open at the Mac pushes once
 // when the owner leaves; a session stop only when it began within 30
-// minutes before the departure), never twice, and published for 7 days
-// after its push or until the stop resolves. Under phone mode always the
+// minutes before the departure), never twice, and published until the stop
+// resolves, at most WorkAlertLifetime after its push and, for a session's
+// stop, at most WorkAlertLifetime after the stop began: an older stop is no
+// candidate (alertCandidates). Under phone mode always the
 // owner reads away at the Mac too, from the mode's first pass on (not
 // retroactive). The owner's notification rules (Notify: route, pause, quiet
 // hours) gate each alert when it would push; a refused one is dropped
@@ -716,6 +718,8 @@ func alertPayload(c alertCandidate, workbenchName string, quick bool) secure.Wor
 
 // alertCandidates is WorkAlertPolicy.candidates: asks first, then requests,
 // then session stops, each in input order.
+// A stop older than WorkAlertLifetime is none: an old session can enter the
+// window after the mark of its stop was pruned.
 func alertCandidates(asks []alertAsk, requests []pendingRequest, sessions []alertSession, now time.Time) []alertCandidate {
 	titles := map[int64]string{}
 	for _, s := range sessions {
@@ -745,7 +749,8 @@ func alertCandidates(asks []alertAsk, requests []pendingRequest, sessions []aler
 	}
 	for _, s := range sessions {
 		event, body, ok := stopOf(s.kind)
-		if !ok || s.stateAt.IsZero() || now.Sub(s.stateAt) < alertStopHold || s.openAsks != 0 || s.pendingRequest {
+		age := now.Sub(s.stateAt)
+		if !ok || s.stateAt.IsZero() || age < alertStopHold || age > WorkAlertLifetime || s.openAsks != 0 || s.pendingRequest {
 			continue
 		}
 		out = append(out, alertCandidate{
