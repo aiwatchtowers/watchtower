@@ -29,7 +29,8 @@ struct WatchmanArmControl: View {
     /// The session's workbench (the strip): while Watchman still learns it
     /// the chip reads the learning percent. nil: never.
     var workbenchID: Int64?
-    /// The session that shows the Watchman view of this one's goal (the strip): the armed menu's first item.
+    /// The session that shows the Watchman view of this one's goal (the strip): the line in the armed button's place,
+    /// or that button's first menu item when the session has a Take back of its own.
     var umbrella: WatchmanUmbrellaLine?
     /// "since 01:40" on this clock (a design shot pins one).
     @Environment(\.calendar) private var calendar
@@ -203,7 +204,13 @@ struct WatchmanArmControl: View {
         HStack(spacing: Spacing.regular) {
             // A notice wins room over the session name, which truncates.
             if hasNotices { stripNotices.frame(maxWidth: ListLayout.textColumn).layoutPriority(1) }
-            if arming == .unarmed { stripHandButton } else { armedMenu }
+            if let umbrella, !state.ownRow, case let .session(id) = scope {
+                WithWatchmanLink(line: umbrella, detail: armedDetail, isCompact: isCompact, items: ownItems(id))
+            } else if arming == .unarmed {
+                stripHandButton
+            } else {
+                armedMenu
+            }
         }
     }
 
@@ -254,13 +261,13 @@ struct WatchmanArmControl: View {
     }
 
     /// `◈ Watchman · 7/10 tasks · 10 h ▾` over the places of the Watchman and the
-    /// mode button, so the strip keeps its width. Under an `umbrella` the mode button stays and the goal's count is
+    /// mode button, so the strip keeps its width. Under an umbrella the mode button stays and the goal's count is
     /// there, so this one says `◈ Watchman ▾` in its own place.
     private var armedMenu: some View {
         Menu {
             armedMenuItems
         } label: {
-            if umbrella == nil {
+            if state.umbrella == nil {
                 Self.armedLabel(chipText, isCompact: isCompact) { stripIcon }
             } else {
                 Self.shortLabel(Copy.handTo, isCompact: isCompact) { stripIcon }
@@ -270,13 +277,15 @@ struct WatchmanArmControl: View {
         .menuIndicator(.hidden)
         .buttonStyle(.kitStrip(width: armedWidth, tint: Self.armedTone(chipText)))
         .accessibilityLabel(chipText)
-        .help([chipText, Self.chipHelp(viaTarget: Self.viaTargetHelp(state), instruction: instructionHelp)]
+        .help([chipText, armedDetail]
             .filter { !$0.isEmpty }.joined(separator: "\n"))
         .disabled(busy)
     }
 
+    private var armedDetail: String { Self.chipHelp(viaTarget: Self.viaTargetHelp(state), instruction: instructionHelp) }
+
     private var armedWidth: CGFloat {
-        if umbrella != nil { return isCompact ? StripButton.iconWidth : StripButton.width }
+        if state.umbrella != nil { return isCompact ? StripButton.iconWidth : StripButton.width }
         return isCompact ? StripButton.iconDoubleWidth : StripButton.doubleWidth
     }
 
@@ -309,6 +318,10 @@ struct WatchmanArmControl: View {
         }
     }
 
+    private func ownItems(_ id: Int64) -> WatchmanOwnItems {
+        WatchmanOwnItems(editInstruction: editInstruction, openJournal: center.openJournal.map { open in { open(id) } })
+    }
+
     @ViewBuilder private var armedMenuItems: some View {
         if case let .session(id) = scope {
             if let umbrella {
@@ -316,9 +329,7 @@ struct WatchmanArmControl: View {
                 Divider()
             }
             Button(Copy.menuGoal) { Task { await center.editGoal(sessionID: id, title: title) } }
-            Button(Copy.instructionButton, action: editInstruction)
-            Button(Copy.menuJournal) { center.openJournal?(id) }
-                .disabled(center.openJournal == nil)
+            ownItems(id)
             // Without a row of its own the session is taken back on its target or its parent.
             if state.ownRow {
                 Divider()
@@ -422,6 +433,9 @@ struct WatchmanArmControl: View {
         .fixedSize()
         .disabled(busy)
     }
+
+    /// In a narrow strip the line alone gives way first, before the folder and the session's name.
+    var yieldsFirst: Bool { umbrella != nil && !state.ownRow && !hasNotices }
 
     /// The lines under the control: the daemon is stopped, the arming could
     /// not be read (with Retry), the last call's notice.

@@ -82,13 +82,24 @@ extension WorkbenchesViewModel {
     }
 
     /// A click on the line that names `umbrella`: its Watchman view, as a panel click opens it. The list is read first,
-    /// so one deleted meanwhile reports "That session no longer exists."; when the goal moved meanwhile, the session
-    /// that shows it now opens.
+    /// so one deleted or finished meanwhile reports "That session no longer exists." and no agent is resumed; when the
+    /// goal moved meanwhile, the session that shows it now opens.
     func openUmbrella(_ umbrella: Int64, of sessionID: Int64, projectID: Int64) async {
         let ticket = beginSwitch(projectID: projectID)
         guard await loadSessions(projectID: projectID), selectedWorkbenchID == projectID,
               isLatestSwitch(ticket, projectID: projectID) else { return }
-        await showSession(id: watchman?.armings?[sessionID]?.umbrella ?? umbrella, ticket: ticket)
+        let id = watchman?.armings?[sessionID]?.umbrella ?? umbrella
+        do {
+            if try await dbPool.read({ try TerminalSessionQueries.isFinished($0, id: id) }) {
+                reportSwitchError("That session no longer exists.", projectID: projectID, ticket: ticket)
+                return
+            }
+        } catch {
+            reportSwitchError("Could not open the session: \(error.localizedDescription)", projectID: projectID, ticket: ticket)
+            return
+        }
+        guard selectedWorkbenchID == projectID, isLatestSwitch(ticket, projectID: projectID) else { return }
+        await showSession(id: id, ticket: ticket)
     }
 
     /// The session's folder name on a bench of several folders; nil on a

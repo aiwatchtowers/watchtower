@@ -986,13 +986,35 @@ final class WorkbenchSessionStripTests: XCTestCase {
         XCTAssertNoThrow(try line.labelView().find(text: "With Watchman · “two”"))
         XCTAssertEqual(try group(sut).help().string(), "With Watchman · “two”\nHanded over through #7 — take #7 back on its panel",
                        "a cut title in full, and where Take back is")
-        XCTAssertThrowsError(try sut.inspect().find(WatchmanArmControl.self))
+        XCTAssertThrowsError(try sut.inspect().find(WatchmanArmControl.self).find(button: "Take back"), "no Watchman button")
         XCTAssertEqual(try toggleTitles(sut), ["Terminal", "Report"])
 
         try line.tap()
         await untilObserved { vm.layout(projectID: p).visiblePanes != [.sessionChat(one)] }
         XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionWatchman(two)])
         withExtendedLifetime(center) {}
+    }
+
+    /// The session's own instruction still acts under the goal: the line's context menu has the button's two items for it,
+    /// and VoiceOver gets the same view as actions (a context menu itself cannot be inspected).
+    func testTheLinesContextMenuActsOnItsOwnSession() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let center = goal(vm, umbrella: two, under: [one])
+        var journals: [Int64?] = []
+        center.openJournal = { journals.append($0) }
+        for layout in [Self.single(.session(one)), Self.split(.session(one), .board)] {
+            vm.setLayout(layout, projectID: p)
+            let menu = try group(strip(vm, s.project, .session(one))).accessibilityActions()
+            let items = try menu.findAll(ViewType.Button.self).map { try $0.labelView().text().string() }
+            XCTAssertEqual(items, ["Instruction…", "Journal"])
+            try menu.find(button: "Journal").tap()
+            try menu.find(button: "Instruction…").tap()
+            await untilObserved { center.sheet != nil }
+            XCTAssertEqual(center.sheet?.scope, .session(one))
+            center.sheet = nil
+        }
+        XCTAssertEqual(journals, [one, one])
     }
 
     /// Mockup 2b.
@@ -1047,6 +1069,10 @@ final class WorkbenchSessionStripTests: XCTestCase {
             let unarmed = width()
             let held = goal(vm, umbrella: two, under: [one], handed: [one])
             XCTAssertEqual(width(), unarmed, accuracy: 0.5, "split \(isSplit)")
+            let listed = vm.terminalSessions[s.project.id]
+            vm.terminalSessions[s.project.id]?.removeAll { $0.id == two }
+            XCTAssertEqual(width(), unarmed, accuracy: 0.5, "the umbrella in the Undo batch, split \(isSplit)")
+            vm.terminalSessions[s.project.id] = listed
             withExtendedLifetime((free, held)) {}
         }
     }
@@ -1064,7 +1090,8 @@ final class WorkbenchSessionStripTests: XCTestCase {
         let other = goal(vm, umbrella: third, under: [one, two])
         let sut = strip(vm, s.project, .session(one))
         XCTAssertNoThrow(try link(sut).labelView().find(text: "With Watchman · “three”"))
-        XCTAssertNoThrow(try sut.inspect().find(button: "↖ from “two”"))
+        XCTAssertEqual(try sut.inspect().find(button: "↖ from “two”").help().string(),
+                       "↖ from “two”\nOpen the session that started this one", "a cut title in full")
         withExtendedLifetime((same, other)) {}
     }
 
@@ -1161,6 +1188,27 @@ final class WorkbenchSessionStripTests: XCTestCase {
         withExtendedLifetime(center) {}
     }
 
+    /// The umbrella finished while the list was read and this session shows the view now: its agent is not resumed. One
+    /// taken back is live, so it opens.
+    func testAnUmbrellaFinishedBeforeTheOpenIsNotResumed() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        vm.setLayout(Self.single(.session(one)), projectID: p)
+        let center = goal(vm, umbrella: one, under: [])
+        try await pool.write {
+            try $0.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-12-09T02:00:00Z' WHERE id = ?", arguments: [two])
+        }
+        await vm.openUmbrella(two, of: one, projectID: p)
+        XCTAssertEqual(vm.sessionActionErrors[p], "That session no longer exists.")
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionWatchman(one)])
+        XCTAssertFalse(self.center.liveIDs.contains(two))
+
+        try await pool.write { try $0.execute(sql: "UPDATE terminal_sessions SET finished_at = NULL WHERE id = ?", arguments: [two]) }
+        await vm.openUmbrella(two, of: one, projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.session(two)])
+        withExtendedLifetime(center) {}
+    }
+
     /// Review Focus 5: a long title is cut in the middle and takes no room from the buttons, the way back's too; a
     /// blank one reads as the session's number.
     func testALongOrEmptyUmbrellaTitleKeepsTheStripsButtons() async throws {
@@ -1173,12 +1221,24 @@ final class WorkbenchSessionStripTests: XCTestCase {
             guard let index = vm.terminalSessions[p]?.firstIndex(where: { $0.id == id }) else { return XCTFail("no session \(id)") }
             vm.terminalSessions[p]?[index].title = title
         }
-        func width(in room: CGFloat) -> CGFloat {
-            NSHostingController(rootView: strip(vm, s.project, .session(one))).sizeThatFits(in: CGSize(width: room, height: 100)).width
+        let project = try await pool.write { d in
+            try d.execute(sql: "UPDATE projects SET folder_path = '/tmp/acme' WHERE id = ?", arguments: [p])
+            return try XCTUnwrap(try Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [p]))
         }
-        rename(two, String(repeating: "Quiet start ", count: 40))
-        rename(three, String(repeating: "Export reports ", count: 40))
-        for room: CGFloat in stride(from: 480, through: 900, by: 20) { XCTAssertLessThanOrEqual(width(in: room), room) }
+        func width(in room: CGFloat) -> CGFloat {
+            NSHostingController(rootView: strip(vm, project, .session(one))).sizeThatFits(in: CGSize(width: room, height: 100)).width
+        }
+        let long = { (words: String) in String(repeating: words, count: 40) }
+        let names = [("one", long("Quiet start "), long("Export reports ")),
+                     ("Inbox cleanup", "Quiet start for every workspace without the morning noise of yesterday", "Export reports to PDF")]
+        for (own, umbrella, parent) in names {
+            rename(one, own)
+            rename(two, umbrella)
+            rename(three, parent)
+            for room: CGFloat in stride(from: 480, through: 900, by: 10) {
+                XCTAssertLessThanOrEqual(width(in: room), room, own)
+            }
+        }
         let text = try link(strip(vm, s.project, .session(one))).labelView().find(ViewType.Text.self)
         XCTAssertEqual(try text.truncationMode(), .middle)
 

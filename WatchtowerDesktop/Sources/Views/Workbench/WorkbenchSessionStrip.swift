@@ -41,21 +41,17 @@ struct WorkbenchSessionStrip: View {
             let umbrella = vm.umbrellaSession(of: sessionID, projectID: project.id)
             // Another session shows this one's goal: the line names it, once.
             if umbrella == nil || umbrella?.id != vm.parentSession(of: sessionID, projectID: project.id)?.id {
+                // Below the line: at one priority a stack splits the room evenly and overflows by what the longer needs.
                 SessionFromParentLink(vm: vm, projectID: project.id, sessionID: sessionID)
-                    .layoutPriority(-1)
+                    .layoutPriority(-2)
             }
-            let arming = vm.watchman?.armedState(sessionID: sessionID)
-            if let umbrella, arming?.ownRow != true {
-                WithWatchmanLink(line: line(to: umbrella), takeBackHelp: arming.flatMap(WatchmanArmingCopy.throughHelp),
-                                 isCompact: isSplit)
-                    .layoutPriority(-1)
-            } else if let watchman = vm.watchman, vm.offersWatchman(sessionID, projectID: project.id) {
+            if let watchman = vm.watchman, umbrella != nil || vm.offersWatchman(sessionID, projectID: project.id) {
                 // Only what the CLI does not refuse can be handed over (a shell, an unguarded agent).
-                // In a split the control is its icon (§4). It holds Take back, so a session handed over itself keeps it,
-                // with the line in its menu.
-                WatchmanArmControl(center: watchman, scope: .session(sessionID), workbench: project.name,
-                                   style: isSplit ? .stripCompact : .strip, workbenchID: project.id,
-                                   umbrella: umbrella.map(line(to:)))
+                // In a split the control is its icon (§4).
+                let control = WatchmanArmControl(
+                    center: watchman, scope: .session(sessionID), workbench: project.name,
+                    style: isSplit ? .stripCompact : .strip, workbenchID: project.id, umbrella: umbrella.map(line(to:)))
+                control.layoutPriority(control.yieldsFirst ? -1 : 0)
             }
             // A shell has no Workchat, report or branch of its own: no mode
             // button, Report or Review (spec 2026-11-27-workbench-shell-session rule 6).

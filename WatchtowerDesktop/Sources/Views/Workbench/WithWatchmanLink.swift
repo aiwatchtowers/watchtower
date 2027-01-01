@@ -13,10 +13,12 @@ struct WatchmanUmbrellaLine {
 /// docs/design/mockups/watchman-sub-sessions, 2a, 2b): a click opens the goal's Watchman view.
 struct WithWatchmanLink: View {
     let line: WatchmanUmbrellaLine
-    /// Where the session is taken back: it has no Take back of its own.
-    let takeBackHelp: String?
+    /// The session's own instruction, and where it is taken back: it has no Take back of its own.
+    let detail: String
     /// In a split the line is its icon.
     let isCompact: Bool
+    /// What the Watchman button's menu has for this session itself: a context menu here, actions for VoiceOver.
+    let items: WatchmanOwnItems
 
     var body: some View {
         Group {
@@ -35,7 +37,22 @@ struct WithWatchmanLink: View {
                 .buttonStyle(KitQuietButtonStyle(label: WatchmanArmControl.tone, truncates: true))
             }
         }
-        .help([line.words, takeBackHelp].compactMap(\.self).joined(separator: "\n"))
+        .contextMenu { items }
+        .help(detail.isEmpty ? line.words : "\(line.words)\n\(detail)")
         .accessibilityLabel(line.words)
+        .accessibilityActions { items }
+    }
+}
+
+/// The menu items that act on the session itself, whichever session shows its goal.
+struct WatchmanOwnItems: View {
+    let editInstruction: () -> Void
+    /// nil: there is no journal to open.
+    let openJournal: (() -> Void)?
+
+    var body: some View {
+        Button(WatchmanArmingCopy.instructionButton, action: editInstruction)
+        Button(WatchmanArmingCopy.menuJournal) { openJournal?() }
+            .disabled(openJournal == nil)
     }
 }

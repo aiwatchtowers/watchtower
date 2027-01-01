@@ -18,10 +18,12 @@ enum WithWatchmanLineShotFixtures {
         case long
         case narrow
         case narrowBoth = "narrow-both"
+        /// What the Watchman button would warn of, beside the line.
+        case notice
 
         var width: CGFloat {
             switch self {
-            case .line, .long, .menu: 760
+            case .line, .long, .menu, .notice: 760
             case .parent: 900
             case .split: 560
             case .narrow: 480
@@ -40,9 +42,10 @@ enum WithWatchmanLineShotFixtures {
         }
     }
 
-    /// The control's own read, with nothing to warn of.
-    private static let status =
-        #"{"ok":true,"workbenches":[],"mode":"off","mode_since":null,"armed":[],"armed_sessions":[],"daemon_running":true}"#
+    /// The control's own read: nothing to warn of while the daemon runs.
+    private static func status(running: Bool) -> String {
+        #"{"ok":true,"workbenches":[],"mode":"off","mode_since":null,"armed":[],"armed_sessions":[],"daemon_running":\#(running)}"#
+    }
 
     static func cleanUp() {
         paths.forEach(TestDatabase.cleanup(path:))
@@ -78,8 +81,8 @@ enum WithWatchmanLineShotFixtures {
                                     goal: .init(met: 1, total: 3, merged: 7, tasks: 10), goalTarget: 70,
                                     umbrella: id == umbrella ? nil : umbrella, workbench: project.id))
         })
-        let watchman = WatchmanCenter(runner: FakeCLIRunner(stdout: Data(status.utf8)), clock: { since.addingTimeInterval(6 * 3600) },
-                                      armings: armings)
+        let runner = FakeCLIRunner(stdout: Data(status(running: frame != .notice).utf8))
+        let watchman = WatchmanCenter(runner: runner, clock: { since.addingTimeInterval(6 * 3600) }, armings: armings)
         vm.watchman = watchman
         let pane = WorkspacePane.sessionChat(session)
         var layout = WorkspaceLayout.default
