@@ -305,7 +305,8 @@ type BranchApproval struct {
 	// merge lands the head.
 	Settles func(parkReason string) bool
 	// ParentTakes: a working parent of the round's session is on the branch, so the
-	// work lands with the parent's merge, and a review left to the owner owes none.
+	// work lands with the parent's merge, and none is queued but for the session's
+	// own parked one.
 	ParentTakes bool
 }
 
@@ -350,11 +351,13 @@ func (db *DB) ApproveReviewRoundOn(projectID, id int64, resolveOpen bool, on Bra
 // queueWaitingMergeTx queues the merge of r, which the owner has just approved,
 // as Watchman's Approve does, when the newest merge of the branch in r's
 // repository, or a review of it left to him since (leftReviewTx), is parked for a
-// reason that on.Settles names. Any other approval of the owner's queues none. A merge this queued for an approval of his before r, not called
-// yet, is passed over: r supersedes that one (a newer round of its session), and
-// the one parked before it still tells what was waiting. Nothing is queued for
-// work that is no longer handed over (WATCHMAN-04), nor over a merge that was
-// called (WATCHMAN-03).
+// reason that on.Settles names. Any other approval of the owner's queues none. A
+// merge this queued for an approval of his before r, not called yet, is passed
+// over: r supersedes that one (a newer round of its session), and the one parked
+// before it still tells what was waiting. Nothing is queued for work that is no
+// longer handed over (WATCHMAN-04), over a merge that was called (WATCHMAN-03),
+// while a parent works on the branch (BranchApproval.ParentTakes), nor once the
+// owner closed the card himself (closedByOwnerTx).
 func queueWaitingMergeTx(tx *sql.Tx, r *ReviewRound, on BranchApproval) error {
 	branch := strings.TrimSpace(on.Branch)
 	merge := WatchmanItem{WorkbenchID: r.ProjectID, SessionID: r.SessionID.Int64, RefKind: "round", RefID: r.ID,
@@ -391,6 +394,12 @@ func queueWaitingMergeTx(tx *sql.Tx, r *ReviewRound, on BranchApproval) error {
 		strings.HasPrefix(parked.Error, WatchmanMergeCallPrefix) {
 		return nil
 	}
+	if on.ParentTakes && parked.SessionID != merge.SessionID {
+		return nil
+	}
+	if his, err := closedByOwnerTx(tx, parked); err != nil || his {
+		return err
+	}
 	was := parked.TargetID
 	if parked.SessionID != merge.SessionID { // an umbrella's, approved in another session
 		if err := tx.QueryRow(`SELECT COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ?`, merge.SessionID).Scan(&was); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -415,6 +424,20 @@ func queueWaitingMergeTx(tx *sql.Tx, r *ReviewRound, on BranchApproval) error {
 		return fmt.Errorf("closing the card of parked merge %d: %w", parked.ID, err)
 	}
 	return nil
+}
+
+// closedByOwnerTx reports whether the owner marked the card of it done: he took the
+// work himself. queueWaitingMergeTx closes a card too, at the time of the merge it
+// queues.
+func closedByOwnerTx(tx *sql.Tx, it *WatchmanItem) (his bool, err error) {
+	err = tx.QueryRow(`SELECT owner_done_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM watchman_items queued
+			WHERE queued.kind = 'merge' AND queued.ref_kind = 'round' AND queued.workbench_id = it.workbench_id AND queued.id > it.id
+			  AND queued.created_at = it.owner_done_at)
+		FROM watchman_items it WHERE it.id = ?`, it.ID).Scan(&his)
+	if err != nil {
+		return false, fmt.Errorf("reading who closed the card of watchman item %d: %w", it.ID, err)
+	}
+	return his, nil
 }
 
 // parkedMergeTx is the newest merge item of branch in the workbench folder (an

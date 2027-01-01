@@ -222,19 +222,6 @@ func TestWorkbenchReview_ApproveMergesAReviewLeftToHim(t *testing.T) {
 
 func TestWorkbenchReview_ApproveMergesNoOtherReview(t *testing.T) {
 	const limit = "the diff touches a protected file"
-	// helper makes the session a helper of a working one that is handed over and
-	// works at cwd; folder is its workbench folder, 0 = the home folder.
-	helper := func(f *parkedMergeFx, folder int64, cwd string) {
-		parent := f.insert(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_cwd, workbench_folder_id)
-			VALUES (?, 'claude', 'The export', ?, 'parent', ?, ?, NULLIF(?, 0))`, f.wb, cwd, f.target, cwd, folder)
-		f.insert(`UPDATE terminal_sessions SET parent_session_id = ?, target_inherited = 1 WHERE id = ?`, parent, f.s)
-		f.insert(`DELETE FROM watchman_arming`)
-		require.NoError(f.t, f.database.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: f.target, ArmedAt: time.Now(), ArmedBy: "cli"}))
-	}
-	home := func(f *parkedMergeFx) (folder string) {
-		require.NoError(f.t, f.database.QueryRow(`SELECT folder_path FROM projects WHERE id = ?`, f.wb).Scan(&folder))
-		return folder
-	}
 	merge := func(outcome, reason string) func(f *parkedMergeFx) {
 		return func(f *parkedMergeFx) {
 			f.insert(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, question, state, outcome, park_reason, created_at, decided_at)
@@ -246,11 +233,12 @@ func TestWorkbenchReview_ApproveMergesNoOtherReview(t *testing.T) {
 		before func(f *parkedMergeFx)
 		queued bool
 	}{
-		"another reason":   {limit, func(*parkedMergeFx) {}, false},
-		"taken back":       {goneReason, func(f *parkedMergeFx) { f.insert(`DELETE FROM watchman_arming`) }, false},
-		"merged since":     {goneReason, merge("merged", ""), false},
-		"merge left since": {goneReason, merge("parked", "the PR was closed"), false},
-		"another branch's": {goneReason, func(f *parkedMergeFx) { f.insert(`UPDATE watchman_items SET error = ?`, db.ReviewLeftOn("feature")) }, false},
+		"another reason":     {limit, func(*parkedMergeFx) {}, false},
+		"taken back":         {goneReason, func(f *parkedMergeFx) { f.insert(`DELETE FROM watchman_arming`) }, false},
+		"he closed the card": {goneReason, func(f *parkedMergeFx) { f.closes("review_code") }, false},
+		"merged since":       {goneReason, merge("merged", ""), false},
+		"merge left since":   {goneReason, merge("parked", "the PR was closed"), false},
+		"another branch's":   {goneReason, func(f *parkedMergeFx) { f.insert(`UPDATE watchman_items SET error = ?`, db.ReviewLeftOn("feature")) }, false},
 		"a later review": {goneReason, func(f *parkedMergeFx) {
 			f.insert(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, question, state, created_at)
 				VALUES (?, ?, 'review_code', 'round', 900, '', 'queued', '2026-12-31T11:00:00Z')`, f.wb, f.s)
@@ -259,17 +247,17 @@ func TestWorkbenchReview_ApproveMergesNoOtherReview(t *testing.T) {
 			merge("parked", goneReason)(f)
 			f.insert(`UPDATE watchman_items SET decided_at = '2026-12-31T12:00:00Z' WHERE kind = 'review_code'`)
 		}, false},
-		"its parent works on the branch": {goneReason, func(f *parkedMergeFx) { helper(f, 0, home(f)) }, false},
+		"its parent works on the branch": {goneReason, func(f *parkedMergeFx) { f.helper(0, f.home()) }, false},
 		"its parent works on another branch": {goneReason, func(f *parkedMergeFx) {
 			tree := filepath.Join(f.t.TempDir(), "feature")
-			out, err := exec.Command("git", "-C", home(f), "worktree", "add", "-q", tree, "feature").CombinedOutput()
+			out, err := exec.Command("git", "-C", f.home(), "worktree", "add", "-q", tree, "feature").CombinedOutput()
 			require.NoError(f.t, err, string(out))
-			helper(f, 0, tree)
+			f.helper(0, tree)
 		}, true},
 		"its parent works in another repository": {goneReason, func(f *parkedMergeFx) {
 			repo := gitBranchRepo(f.t)
 			folder := f.insert(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, ?, 9, 'owner', 'site')`, f.wb, repo)
-			helper(f, folder, repo)
+			f.helper(folder, repo)
 		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -283,4 +271,76 @@ func TestWorkbenchReview_ApproveMergesNoOtherReview(t *testing.T) {
 			assert.Empty(t, f.queued())
 		})
 	}
+}
+
+func (f *parkedMergeFx) home() (folder string) {
+	f.t.Helper()
+	require.NoError(f.t, f.database.QueryRow(`SELECT folder_path FROM projects WHERE id = ?`, f.wb).Scan(&folder))
+	return folder
+}
+
+// helper makes the session a helper of a working one that is handed over and
+// works at cwd; folder is its workbench folder, 0 = the home folder.
+func (f *parkedMergeFx) helper(folder int64, cwd string) (parent int64) {
+	f.t.Helper()
+	parent = f.insert(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_cwd, workbench_folder_id)
+		VALUES (?, 'claude', 'The export', ?, 'parent', ?, ?, NULLIF(?, 0))`, f.wb, cwd, f.target, cwd, folder)
+	f.insert(`UPDATE terminal_sessions SET parent_session_id = ?, target_inherited = 1 WHERE id = ?`, parent, f.s)
+	f.insert(`DELETE FROM watchman_arming`)
+	require.NoError(f.t, f.database.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: f.target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	return parent
+}
+
+// closes is the owner's Mark done on the card of the newest item of kind.
+func (f *parkedMergeFx) closes(kind string) {
+	f.t.Helper()
+	f.insert(`UPDATE watchman_items SET owner_done_at = '2026-12-31T10:05:00Z' WHERE id = (SELECT MAX(id) FROM watchman_items WHERE kind = ?)`, kind)
+}
+
+// The parked merge, or the review left to him, is the parent's, and he approves
+// the round of its helper on the same branch: nothing is merged under a parent
+// that still works.
+func TestWorkbenchReview_ApproveOfAHelpersRound(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fx    func(*testing.T, string) *parkedMergeFx
+		after string // what the parent does
+		want  bool
+	}{
+		"a merge, the parent works":     {newParkedMergeFx, "", false},
+		"a merge, the parent finished":  {newParkedMergeFx, `UPDATE terminal_sessions SET finished_at = '2026-12-31T11:00:00Z' WHERE id = ?`, true},
+		"a review, the parent works":    {newLeftReviewFx, "", false},
+		"a review, the parent finished": {newLeftReviewFx, `UPDATE terminal_sessions SET finished_at = '2026-12-31T11:00:00Z' WHERE id = ?`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := tc.fx(t, goneReason)
+			parent := f.helper(0, f.home())
+			f.insert(`UPDATE watchman_items SET session_id = ?`, parent)
+			if tc.after != "" {
+				f.insert(tc.after, parent)
+			}
+			round := f.approve()
+			want := []int64{}
+			if tc.want {
+				want = append(want, round)
+			}
+			assert.Equal(t, want, f.queued())
+		})
+	}
+}
+
+// A merge parked as the helper's own was left to it: the parent does not take it.
+func TestWorkbenchReview_ApproveBringsAHelpersOwnMergeBack(t *testing.T) {
+	f := newParkedMergeFx(t, goneReason)
+	f.helper(0, f.home())
+	round := f.approve()
+	assert.Equal(t, []int64{round}, f.queued())
+}
+
+// He marked the card done and took the branch himself. A card the approval closed
+// is not closed by him: TestWorkbenchReview_ApproveTwiceLeavesOneMerge.
+func TestWorkbenchReview_ApproveAfterHeClosedTheCard(t *testing.T) {
+	f := newParkedMergeFx(t, goneReason)
+	f.closes("merge")
+	f.approve()
+	assert.Empty(t, f.queued())
 }
