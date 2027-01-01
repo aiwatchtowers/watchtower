@@ -136,4 +136,6 @@ Code: `internal/automations/raw_state.go`.
 
 ## Tests
 
-`cmd/automations_agent_test.go`, `cmd/mcp_automation_test.go`, `cmd/automations_backends_test.go`, `cmd/actions_registry_test.go`; `internal/automations/sdk_agent_test.go`, `sdk_mcp_test.go`, `agent_toolset_test.go`, `agent_gate_test.go`; `internal/agentloop/loop_test.go`, `internal/externalmcp/call_test.go`, `internal/ai/client_child_test.go`. Named guards: `TestAgentMCPServer_RefusesWithoutMatchingMarkerOrRunningRun`, `TestAgentMCPServer_RefusedInsideATerminalSession`, `TestAgentMCPServer_ReadyFileOnlyOnAcceptedStart`, `TestAgent_CLIServerNeverStartedIsToolError`, `TestMCP_WorkbenchWithAutomationFlagsRefused`, `TestMCP_MainAndTargetUnchanged`.
+`cmd/automations_agent_test.go`, `cmd/mcp_automation_test.go`, `cmd/automations_backends_test.go`, `cmd/actions_registry_test.go`; `internal/automations/sdk_agent_test.go`, `sdk_mcp_test.go`, `agent_toolset_test.go`, `agent_gate_test.go`; `internal/agentloop/loop_test.go`, `internal/externalmcp/call_test.go`, `internal/ai/client_child_test.go`.
+
+Named guards: `TestAgentMCPServer_RefusesWithoutMatchingMarkerOrRunningRun`, `TestAgentMCPServer_RefusedInsideATerminalSession`, `TestAgentMCPServer_ReadyFileOnlyOnAcceptedStart`, `TestAgent_CLIServerNeverStartedIsToolError`, `TestMCP_WorkbenchWithAutomationFlagsRefused`, `TestMCP_MainAndTargetUnchanged`.

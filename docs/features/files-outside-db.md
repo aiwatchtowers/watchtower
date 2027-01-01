@@ -109,7 +109,7 @@ Three 0600 files beside config.yaml, with a model's name and byte counts only. O
 
 ## The push of automation recipes
 
-Everything here is written by `watchtower automations push` only ([automations.md](automations.md#committing-and-pushing-recipes)).
+Everything here is written by `watchtower automations push` only ([automations-workbench.md](automations-workbench.md#committing-and-pushing-recipes)).
 
 - `<workspace>/automation-push.lock`: held by the one push that runs.
 - `<workspace>/automation-push/main-branches.json` (0600): each repository's main branch at the last fetch. Replaced atomically; missing or broken counts as empty.

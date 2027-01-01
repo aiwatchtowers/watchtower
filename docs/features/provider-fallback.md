@@ -371,7 +371,7 @@ also debit that aggregate. Cooldown/admission refusals create no synthetic leaf.
 
 Leaf facts take precedence over aggregate result usage. An attempt debits a leaf
 call's fresh `Input` plus `Output`; its cache reads and writes stay in the leaf
-ledger only, matching the unrouted path ([automation budgets](automations.md#budgets)). Authoritative non-estimated
+ledger only, matching the unrouted path ([automation budgets](automations-runs.md#budgets)). Authoritative non-estimated
 zeros remain zero, including parsed zero-usage envelopes and children that never
 started. Missing usage is estimated
 from the submitted system/user input and available partial output, marked
@@ -381,7 +381,7 @@ billing. SDK `reported_cost_usd` sums only provider-reported cost; estimated
 pricing stays in the leaf ledger. Existing waiting-run replay preserves the
 unknown-usage gate through internal versioned replay metadata; successful estimates
 and validation failures with known usage do not acquire that gate. See
-[automation resume details](automations.md#resume-after-a-restart-2026-10-21-board-795).
+[automation resume details](automations-runs.md#resume-after-a-restart).
 
 For CLI `agent()`, shared known health selects a bound provider/model before the
 child starts; the step name and leaf audit identify that selection. The existing
