@@ -459,8 +459,7 @@ func TestDeleteStaleCalendarEvents(t *testing.T) {
 // association is what regenerated recap/notes/chapters and the attendee
 // voice-print pool depend on. Every combination of the two references is its
 // own row so a guard scoped to only one table, or one using OR instead of
-// AND, is caught (see docs/superpowers/plans/2026-09-13-audit-fix-wave5.md,
-// Task 3): a recap-only event (the paste flow creates recaps with no
+// AND, is caught: a recap-only event (the paste flow creates recaps with no
 // transcript) is the cell a transcript-only NOT EXISTS would miss.
 //
 // The fixture also seeds an ad-hoc transcript and an already-detached recap,

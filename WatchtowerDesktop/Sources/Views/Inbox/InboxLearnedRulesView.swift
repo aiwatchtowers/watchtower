@@ -3,7 +3,7 @@ import GRDB
 import WatchtowerCore
 import WatchtowerInterface
 
-/// The Inbox's Learned Rules (opened from the header's ⋯ in the reading
+/// The Inbox's Learned Rules (opened from the folder menu, in the reading
 /// pane): the rules of the Inbox setup, then mutes and boosts, with an inline
 /// add form for these two under the `+` — no sheet.
 struct InboxLearnedRulesView: View {

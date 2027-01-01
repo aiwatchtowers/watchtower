@@ -15,7 +15,7 @@
 > `internal/meeting/`, `internal/guide/`, `internal/digest/`,
 > `internal/tools/digests.go`) or its Swift twin
 > (`WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/OwnerQueries.swift`
-> and its six call sites), read this file first. Any proposed change
+> and its call sites), read this file first. Any proposed change
 > that would break a guard test or remove a contract must be raised as
 > a question before touching code.
 

@@ -48,7 +48,7 @@ The mandate rule is stated in the chat system prompt (`TargetChatViewModel.taskA
 **Why locked:** Target creation is the owner capturing their own intent; making it depend on a model call would turn an offline-safe local write into a network/CLI-availability gamble, and a target the owner only wanted written down must not be handed to its chat or changed by a model on the way in. The row-first ordering is also what makes every failure mode recoverable — the text is on a target that already exists, a brainstorm that got no reply stays in its chat as a message with Retry, and Brainstorm on the page retries it or starts again from the target (D14).
 
 **Test guards:**
-- `WatchtowerDesktop/Tests/TargetComposerLogicTests.swift` (provisional-title derivation — the mechanical-create input)
+- `WatchtowerDesktop/Tests/Core/TargetComposerLogicTests.swift` (provisional-title derivation — the mechanical-create input)
 - `WatchtowerDesktop/Tests/TargetBriefCenterTests.swift` (failure phase leaves the created row; run survives navigation)
 - `WatchtowerDesktop/Tests/TargetCreationModelTests.swift` (`testCreateCallsNoAI`, `testCreateSetsNoDueDate`, `testBrainstormCreatesFirst`, `testBrainstormWithoutAProviderKeepsTheTarget`)
 
@@ -71,7 +71,7 @@ The routing lives in `TargetCreationModel` (`create`, `brainstorm`), which the s
 
 **Test guards:**
 - `WatchtowerDesktop/Tests/Core/ProposedActionTests.swift` (mode leniency: absent/unknown ⇒ propose; an execute-mode action addressing another target does not auto-apply)
-- `WatchtowerDesktop/Tests/TargetActionParserTests.swift` (mode passthrough)
+- `WatchtowerDesktop/Tests/Core/TargetActionParserTests.swift` (mode passthrough)
 - `WatchtowerDesktop/Tests/TargetChatViewModelTests.swift` (propose-mode unchanged; malformed execute block not applied)
 
 **Locked since:** 2026-08-19

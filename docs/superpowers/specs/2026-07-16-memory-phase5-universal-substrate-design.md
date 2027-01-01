@@ -1,7 +1,7 @@
 # Secretary Memory Phase 5 — Universal Substrate: Design Spec
 
 > Date: 2026-07-16. Status: direction CONFIRMED by the owner (2026-07-16); implementation in its **own integration branch** (`feature/memory-phase5`, cut from `main` after PR #36 ships) — merged to main only as a whole, same discipline as phases 0–4.
-> Background: `docs/specs/memory-roadmap.md`, the owner's brainstorm (2026-07-16: "все наши сущности внутренние должны проходить через базу знаний, плюс все внешние — письма, сообщения, ивенты календаря, таски из внешних систем, мои диалоги внутри системы"), `docs/specs/memory-autonomy-protocol.md` decision journal, `docs/specs/memory-data-audit.md` (the evidence that killed "memory on top of digests").
+> Background: the memory roadmap (since removed), the owner's brainstorm (2026-07-16: "все наши сущности внутренние должны проходить через базу знаний, плюс все внешние — письма, сообщения, ивенты календаря, таски из внешних систем, мои диалоги внутри системы"), `docs/superpowers/specs/memory-autonomy-protocol.md` decision journal, `docs/specs/memory-data-audit.md` (the evidence that killed "memory on top of digests").
 
 ## Concept
 

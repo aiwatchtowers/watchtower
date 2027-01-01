@@ -90,7 +90,7 @@ action: nav:automations
 
 - In the Inbox, open the root's **Morning brief** entry for today, or **History** on its card for an earlier day. A briefing notification and Home's **Briefing** link open it too; Home's **Whole brief ›** opens it in full.
 - Press a line's button to act on it. Press **What else happened** for the full brief and the day's plan.
-- In the full brief, click an item to jump to its track, digest, target or person. Items that suggest new work show **Make a Task**, which creates the target and opens it. While the item's source is ticked in Settings → AI → **On This Mac Only**, the target names the sender and the channel but does not quote the message.
+- In the full brief, click an item to jump to its track, digest, target or person. Items that suggest new work show **Make a Task**, which creates the target and opens it. While the item's source is ticked in Settings → System → AI → **On This Mac Only**, the target names the sender and the channel but does not quote the message.
 - The card's header has **Discuss in Chat**.
 - Change the time with **Time** under **When** on the **Morning brief** card (Automations → **Built in**). To change what the briefing says, use **Edit in Chat** there; see [Built-in automations](automations-built-in.md).
 

@@ -542,7 +542,7 @@ func insertCodeQuestion(t *testing.T, d *DB, contextID, question string) int64 {
 	return id
 }
 
-// I3 (docs/superpowers/sdd/2026-09-29-projects-poc/final-review.md): a plain
+// I3 (final review of the projects POC): a plain
 // rowid PK hands out max(rowid)+1, so deleting the newest project and
 // creating another would reuse its id — silently rebinding the old folder's
 // hook, MCP registration ("watchtower mcp --workbench N") and any

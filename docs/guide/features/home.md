@@ -189,4 +189,4 @@ A tab stays empty? See [A tab is empty](../troubleshooting/tab-is-empty.md).
 
 [Workbench](workbench/README.md), [Catch Up](catch-up.md), [Briefings](briefings.md), [Day Plan](day-plan.md), [The menu on the left](menu.md).
 
-For developers: [docs/features/first-run.md](../../features/first-run.md)
+For developers: [docs/features/first-run-home.md](../../features/first-run-home.md)

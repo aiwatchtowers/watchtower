@@ -40,9 +40,8 @@ func pickApproval(a db.OpenApproval, card *db.ApprovalCard, b db.ApprovalBuiltin
 }
 
 // approvals are the open approvals in list order with their cards picked:
-// the native ones above the recipe's, each half oldest created first
-// (InboxFolderEntries.approvals). A built-in artifact whose approval is not
-// open here is never drawn.
+// the native ones above the recipe's, each half oldest created first.
+// A built-in artifact whose approval is not open here is never drawn.
 func (s *snapshot) approvals() []approval {
 	var native, recipe []approval
 	for _, a := range s.needs.Open {
@@ -138,8 +137,7 @@ func approvalStamp(o db.OpenApproval) string {
 	return o.CreatedAt
 }
 
-// approvalTitle is the folder row's title (InboxFolderEntries.approvalTitle):
-// actionTitle, or a reminder's note, else "Reminder".
+// approvalTitle is the folder row's title: actionTitle, or a reminder's note, else "Reminder".
 func approvalTitle(o db.OpenApproval) string {
 	if o.Kind == db.ApprovalKindReminder {
 		return reminderTitle(o.Note)

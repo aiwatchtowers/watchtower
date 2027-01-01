@@ -1,10 +1,7 @@
 // Package inboxfeed is the one Inbox implementation: it builds the feed
-// both clients draw (inbox.feed) from one read-only snapshot. It is the Go
-// port of the Desktop's InboxFolderEntries, InboxListBuilder,
-// InboxFolderCounts and the list and counts part of ActionStripViewModel;
-// the shared fixture testdata/inbox_feed_cases.json pins that the two agree
-// (InboxFeedParityTests runs the Swift builders over the same cases). See
-// docs/features/inbox-core.md.
+// both clients draw (inbox.feed) from one read-only snapshot. The
+// fixture testdata/inbox_feed_cases.json pins what it builds; Desktop tests
+// draw the same cases (FeedCaseTransport). See docs/features/inbox-core.md.
 package inboxfeed
 
 import (

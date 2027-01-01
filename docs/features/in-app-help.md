@@ -1,73 +1,70 @@
-# In-app help — the "?" on every tab, the ⌘/ popup, the guide as knowledge (2026-10-16)
+# In-app help: the ⌘/ popup
 
-Board #426, issues #289/#292. Spec: `docs/superpowers/specs/2026-10-16-in-app-help-design.md`. User view: `docs/guide/features/ai-chat.md` ("Asking from any tab") and `search-and-knowledge.md`.
+The assistant answers questions about Watchtower from the user guide, in a popup over any tab. The popup is Chats itself: the same conversation and the same tools. The **?** on every tab has a help chat of its own: [in-app-help-question.md](in-app-help-question.md). The guide is a source of Knowledge search, so there is one index and no second help search.
 
-## Reconciliation with Ask Watchtower (#330, ask #333)
+Design: [2026-10-16-in-app-help-design.md](../superpowers/specs/2026-10-16-in-app-help-design.md). User view: [ai-chat.md](../guide/features/ai-chat.md) and [search-and-knowledge.md](../guide/features/search-and-knowledge.md).
 
-Two sessions built #426 in parallel; #330 (Ask Watchtower, spec `docs/superpowers/specs/2026-10-16-ask-watchtower-design.md`) merged first, and this PR reconciles the two per the owner's ruling on ask #333:
+## The guide in the binary
 
-- **⌘/ is this feature's popup** over the AI Chat (full tools, the last conversation, the screen block). #330's separate tool-less Ask panel (`AskPanel`, `AskCenter`, `HelpChatSurface`, `GuideSearch`, `HelpPrompt`, `GuideIndex`, the Home "Press ⌘/" hint) is gone.
-- **The guide is searched only through Knowledge** (source `guide`). #330's second index is gone: `internal/userguide` and its fixture, `watchtower guide index|search|catalog` (`cmd/guide.go` deleted; the pre-#330 deprecated stub pointed to `people` and would misdirect v0.20.0 users), the chat tools `search_guide`/`get_guide_page`, and `docs/guide/embed.go`. `ai query --no-tools` (the Ask panel's only caller) is gone with it, on the Go and Swift sides.
-- **Kept from #330:** in-app screen links (`watchtower-nav://<screen>`, below) and the guide link ref by release version (`guide.BaseURL(version)`, below).
+- `docs/guide/guide.go` embeds the Markdown, splits pages into sections at `##` and `###`, makes GitHub's anchors (`Slug`) and the short map of pages (`Map()`).
+- `guide.BaseURL(version)` links to the release's tag for a clean `X.Y.Z` (a leading `v` is allowed) and to `main` for anything else, such as `dev`. `guide.Version` comes from `cmd.Version`. Swift's `GuideLinks` applies the same rule to the app's version: change both.
 
-## Architecture
+## Knowledge source `guide`
 
-- **Guide embedded in the binary.** `docs/guide/guide.go` (`//go:embed` of the Markdown, `guide.BaseURL(version)` — `https://github.com/aiwatchtowers/watchtower/blob/v<X.Y.Z>/docs/guide/` for a clean `X.Y.Z` version, a leading `v` allowed, `blob/main/` for anything else such as `dev` or `v0.19.0-12-gabc-dirty`; `guide.Version` is set from `cmd.Version` in `cmd/version.go` — GitHub-slug anchors, section split at `##`/`###`, `Map()`, the compact README map). `go test ./docs/guide/` checks links, catalogue and page size.
-- **Knowledge source `guide`.** `internal/kb/source_guide.go`: one doc per page (`guide:<path>`, link `guide.BaseURL(guide.Version) + <path>`), cursor = content hash + link base (`guideCursor`), so an update re-indexes changed pages and deletes removed ones, and a new release version relinks every page to its tag. Wired in `internal/daemon/daemon.go`; indexed even with Knowledge search off (`phaseKnowledgeIndex` in `internal/daemon/daemon.go`, which never reindexes on the off path, so the switch never deletes guide rows); `internal/kb/status.go`'s empty-index count and staleness check ignore the guide row, and a guide-only search (`sources: ["guide"]`) gets no owner-index note. `internal/kb/search.go` exempts guide docs from the recency factor; `internal/tools/knowledge.go` accepts `guide` in `sources`.
-- **Prompt.** `internal/chat/prompt_sections.go` replaces the hand-written `appGuide` (about 1.3 KB) with `guide.Map()` (group headings and `Title (path)` lines, no descriptions or URLs; links come from search hits as `link#chunk_anchor`) plus the instruction to search `sources: ["guide"]` and link the section (a session without tools gets the map and the page URL to link only); the main surface also gets the screen-link rule (`appGuideNavRule`: the `SidebarDestination` raw values, Workbench = `projects`) (a controller change to the spec's Calls bullet, which embedded the whole README with GitHub URLs: that catalogue would add +11.5 KB to every prompt; golden: `internal/chat/testdata/system_prompt_main.golden`).
-- **The "?" on every tab, and the help chat (quiet start, 2026-12-29).** See below.
-- **Popup.** `HelpChatPanel` (420×560, top right; `kind: .ask`, titled "Ask Watchtower") drives the `ChatViewModel` the Chats tab uses (`AppState.chatViewModel`), with `ChatThreadView` and `ChatComposerBar`. **New** opens the AI Chat landing (`showLanding()`, the tab's own New: no conversation row until a send); **Open in Chats** selects `.chat`; Esc stops a stream, then closes.
-- **⌘/ routing.** Help → **Ask Watchtower…** calls `AppState.askWatchtower()` (`AppState+HelpChat.swift`); `HelpChatPolicy` picks: on the AI Chat tab focus the composer (`ChatViewModel.requestComposerFocus()`, main's UUID `composerFocusRequest`), with a web view holding the keyboard call `wt.toggleComment()` (`CodeEditorWeb/editor.js`; false opens the popup), else toggle the popup; opening it fronts the main window first (`bringMainWindowForward`, for the Settings window or tray-only mode). The key works while the Workbench terminal has focus.
-- **Screen links (from #330).** `watchtower-nav://<screen>` (`WatchtowerChatText/Sources/WatchtowerChatText/NavLink.swift`), `<screen>` a `SidebarDestination` raw value. `MarkdownView` reads the environment value `markdownNavScreens` (`AppState.visibleHelpScreenIDs`, the sidebar's visible destinations, set on the main window, so AI Chat and the popup both get it) and `AllowedURLSchemes.strippingDisallowedLinks(navScreens:)` keeps the link only for a visible screen; any other becomes plain text. The scheme is never handed to NSWorkspace: `AppState.mainWindowOpenURL` routes it to `openNavLink`, which selects the destination and closes the popup. **Modules (quiet start C126):** a tab that is off and never used counts as visible and explains itself; the tab of a removed module is plain text in an answer drawn now, and a link drawn before Remove opens Home (`AppState.leaveHiddenTab`). **Alias hosts (C1, 2026-10-22):** the Briefings, Day Plan, Tracks and Ideas destinations are gone; `InboxRoute.aliasHosts` keeps their old hosts working — `briefings`, `dayPlan` and `day-plan` open the Inbox's Day filter with today's card selected, `tracks` and `ideas` its Tracks and Ideas filters. `visibleHelpScreenIDs` adds the alias hosts while `.inbox` is visible, `openNavLink` resolves an alias before a destination, and `InboxCardLinkPolicy` treats an alias as a screen; with the Inbox hidden an alias link is plain text and does nothing. The prompt's `appGuideNavRule` no longer lists the four (it says the Inbox's filters are your day, messages, tracks and ideas), so new answers link `inbox`.
-- **The Set Up Inbox button (quiet start §1.6, C110–C113).** `watchtower-nav://inbox-setup?words=…` is no screen: `NavLink.destination` and every link gate refuse it. Only a chat answer's text part draws it (`InboxSetupOffer` in `WatchtowerChatText`, `ChatAnswerText.offersInboxSetup`): on the Mac one button on a line of its own, in a window that shows the Inbox and not in a chat whose links open code (`markdownCodeLinks`); on the iPhone the line "Set up the Inbox on your Mac". In cards, memory, artifacts and the owner's own messages it is plain text. `NavLink.inboxSetupWords` cleans the words (control, direction and invisible characters out, 1,000 scalars at most) and refuses any other parameter, a path, a fragment, a user or a port. `openNavLink` hands them to `AppState.receiveInboxSetup(words:)`, which fills the field and opens the setup, or Tune once there is one; no rule is saved. The link is taught twice in the same words: Go's `inboxSetupLinkRule` (main chat) and Swift's `ChatPromptRules.inboxSetupLinkRule` (target chat); `NavLinkTests` compares them.
-- **Screen block.** `AppState+ScreenContext.swift` builds `ScreenContext` (`WatchtowerCore/Services/ScreenContext.swift`: tab, empty-state status, selected item). `ChatViewModel.sendDraft(screen:)` (the tab's own send path, so quotes, attachments, mentions and skill ride along) prefixes `=== CURRENT SCREEN ===` to the provider text only; the stored owner message is the typed text, and regenerate/edit re-send it without a block.
-- **Search (retired, #899).** The Search tab's Help block (`GuideQueries`, at most 3 guide rows) and its **Ask in chat** went with the tab; the guide is reached through the popup and the assistant. `openHelpChat(prefill:)` (appends to an existing draft, `HelpChatPrefill.merge`) stays for the agent analytics pane's Discuss.
-- **Entry points.** Home line "Stuck? Press ⌘/ to ask, or open the User Guide." (`HomeView`), **Watchtower User Guide** in Help (`GuideLinks.readme`; `GuideLinks` applies the same tag-or-main rule to the app's `CFBundleShortVersionString`, mirrored from Go `guide.BaseURL`), `KeyboardShortcutCatalog` Global entry (and `reference/keyboard-shortcuts.md`).
-- **Release.** `.claude/commands/release.md` Step 3 "Check the user guide is current" (from #330: the PRs since the last tag that touched user-facing code without `docs/guide/`, asked per PR, never blocking) ends with the guide check (`go test ./docs/guide/ ./internal/kb/ ./internal/chat/`, golden regeneration on a catalogue change); CI's Guide Check job runs the same packages.
+- `internal/kb/source_guide.go`: one document a page, `guide:<path>`. The cursor (`guideCursor`) is the content hash and the link base, so an update re-indexes changed pages, deletes removed ones, and a new release relinks every page to its tag.
+- It is indexed also with Knowledge search off (`phaseKnowledgeIndex`). That path never reindexes, so the switch never deletes guide rows.
+- It does not count as the owner's data: the empty-index and staleness checks (`internal/kb/status.go`) ignore it, and a search of `sources: ["guide"]` alone gets no note about the owner's index.
+- The guide has no date, so the recency factor does not apply to it (`internal/kb/search.go`).
 
-## The "?" on every tab (quiet start, 2026-12-29)
+## The prompt
 
-Spec: `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §4.1 (D17–D20, C14–C17, P26, P27, P35–P37; plan decisions 14 and 15).
+`appGuideSection` (`internal/chat/prompt_sections.go`) puts `guide.Map()` in the system prompt, with the instruction to search the guide first and link the section found.
 
-- **Button.** `ScreenHelpButton` (DesignKit) in `SidebarTopRow` (`App/Navigation.swift`), the top row of the menu column: at the row's trailing edge, and under the fold button in the icon rail. The row is the window's, so no tab's header has a "?" and a new tab gets it by itself.
-- **Card.** `ScreenHelpCard`, a popover to the right of the button; its state is `AppState.screenHelp` (`ScreenHelpState`, `AppState+ScreenHelp.swift`). "?" again, Esc, a click outside, a change of tab (`selectedDestination`'s `didSet`), ⌘/ (which then does what it always did; the Files editor behind the card is remembered at the opening, `webViewBehind`, since the popover holds the keyboard until it is gone) and the welcome tour close it; under the tour it does not open.
-- **Questions.** `ScreenHelpTable` (`App/`): a switch over `SidebarDestination` with no `default`, one to three `ScreenQuestion`s for each tab, each with its `GuideSection` (page and anchor in `docs/guide/`). The table is the owner's (spec §4.1). `ScreenHelpTests.testEveryQuestionNamesAnExistingGuideSection` fails on a page or an anchor that is gone; whether the section still answers is read at review. Automations has its three; Usage has two and no question about the **This Mac** segment, which is off by default. The help chat finds both pages (`mac-load.md`, `automations-in-git.md`) through the guide search.
-- **With AI.** A question, or the field's words, goes to the **help chat** at once with the screen block (`AppState.askHelp`): an ordinary chat in Chats. The last one is used while it is answering or its last message is less than 2 hours old (`HelpChatChoice`, Chats' own window); a question pressed while a send is on its way, a reply runs, or the chat's feed is not read yet waits in that chat's queue, so two presses never make two chats, and when that chat is left first the question goes to the box of the chat that was left, never to the other one; its id is kept in `UserDefaults` (`chat.help.lastConversationID.<database path>`) with its `created_at`, no migration. **Start fresh** puts a new database at the same path, where that id soon names another chat: a chat created at another time is no help chat. Help's saved unsent new chat is checked the same way, as the work chat's is (`SavedChat`, `unified-chat.md`).
-- **Its own model.** `AppState.helpViewModel` is a second `ChatViewModel` (`role: .help`) over the same client and list, with its own saved keys, so the work chat's reply, queue, draft and new chat are never touched. It opens no right panel: sources are listed over the feed, an artifact or the browser opens the chat in Chats (`onOpenInChats`).
-- **Panel.** `HelpChatPanel(kind: .help)`, titled "Help". `AppState.chatPanel` (`ChatPanelKind`) is the one panel on screen. With the help chat itself open in Chats the question goes there and no panel opens; an expanded right panel, which covers the chat, goes back beside it. **Open in Chats** (`openHelpInChats`) hands over the box and the queue. A question that cannot be sent stays in the help box and is not sent later.
-- **Without AI.** When the card opens, `ScreenHelpState.checkTool` looks for the preferred provider's executable with Go's own lookup (`watchtower ai which`: files only, no request, off the main thread). Only a clean `found: false` counts as missing; a running or failed check, a provider that is no session agent (Ollama) and an unknown one count as available. The chat models are made once the check says available (a starting model already talks to the engine), or by a press that is ahead of it. Missing: a question opens its section in the browser (marked with an arrow) and **Set Up AI** (Settings → System) stands in place of the field. Installed but not signed in shows only after a send: **Read in the guide** under the error (`HelpGuideLinks`, in memory only).
-- **Reaction cheat sheet.** "Which reactions are commands?" has the action `.reactionCheatSheet`: it bumps `screenHelp.cheatSheetRequests`, and `ActionStripActionsView` opens the sheet in the Inbox's card pane, with or without AI, and before the Inbox's list or first read is there. The Inbox header has no "?" any more; an empty Inbox still draws the sheet inline.
-- **Limits.** Files attached in help's box stay with their chat: they do not follow a question into a new help chat, and are found in the old chat's box in Chats. Files attached before the first question are lost when an undone delete brings an older help chat back (their unsent chat is discarded). Words typed in the card are lost when it closes.
+- The map holds headings, titles and paths only. The whole README with links would add about 11 KB to every prompt.
+- A session without tools gets the map only to link pages, with no promise to search.
+- The main surface also gets `appGuideNavRule`, the list of screens it may link.
+- Golden: `internal/chat/testdata/system_prompt_main.golden`. A change of the guide's catalogue changes it.
 
-## Acceptance list
+## The popup
 
-Ask each in the popup on a dev build. Pass = the answer comes from the guide and links the section.
+- `HelpChatPanel` (420×560, top right; `kind: .ask`, titled "Ask Watchtower") drives the `ChatViewModel` the Chats tab uses (`AppState.chatViewModel`). It continues the last chat after a relaunch by the same rules as the tab, outside projects.
+- **New** shows the landing and makes no conversation row until a send. **Open in Chats** selects the tab. Esc stops an answer first, then closes.
+- `openHelpChat(prefill:)` opens it with text in the composer and never overwrites a draft (`HelpChatPrefill.merge`). Learn cards and the recording search use it.
 
-| # | Question | Guide page expected | Result |
-|---|---|---|---|
-| 1 | What is a Workbench and how do I start a session? | features/workbench/ | not run |
-| 2 | An agent asked me a question. Where do I answer it? | features/workbench/ (asks) | not run |
-| 3 | Why is there no briefing in my Inbox today? | troubleshooting/no-briefing-or-day-plan.md | not run |
-| 4 | What changes when I turn Knowledge search off? | features/search-and-knowledge.md | not run |
-| 5 | How do I confirm an automation? | features/automations.md | not run |
-| 6 | Where do I find the four-digit pairing code for my iPhone? | features/iphone.md | not run |
-| 7 | What do the Claude plan limits show? | troubleshooting/plan-limits-or-high-cost.md | not run |
-| 8 | Why isn't my mail in Inbox? | features/inbox.md, features/mail.md | not run |
-| 9 | Where are the Day Plan settings? | features/day-plan.md | not run |
-| 10 | What does reacting with ✅ to a Slack message do? | features/inbox.md, features/targets.md | not run |
-| 11 | Can I use Catch Up without Slack? | features/catch-up.md | not run |
-| 12 | How do I make the assistant remember something? | features/memory.md | not run |
-| 13 | Sync looks stuck. What do I check? | troubleshooting/sync-stuck-or-slow.md | not run |
-| 14 | How do I set up Codex as a Workbench agent? | features/claude-code-integration.md, troubleshooting/ai-tool-not-found-or-not-signed-in.md | not run |
-| 15 | What keyboard shortcuts exist? | reference/keyboard-shortcuts.md | not run |
+## What ⌘/ does
 
-A failure is fixed in the guide page (heading or first sentence) or in the prompt instruction, then re-asked.
+Help → **Ask Watchtower…** calls `AppState.askWatchtower()`; `HelpChatPolicy` decides:
 
-## Manual checks
+| Where the keyboard is | ⌘/ |
+|---|---|
+| The AI Chat tab | focuses the composer |
+| A web view (the code editor) | calls its own `wt.toggleComment()`, because the menu takes the key before the editor does. If there is no text to comment (a diff, a form), the popup opens |
+| Anywhere else, the Workbench terminal included | opens or closes the popup |
 
-- **⌘/** from Home, Targets and a Workbench with the terminal focused opens the popup.
-- **?** on a few tabs, the menu open and folded: the card opens to the right of the button, over a Workbench terminal too; "?" again, Esc, a click in the terminal and a change of tab close it.
-- **⌘/** in the Files editor toggles the comment; with a diff or a recipe form focused it opens the popup.
-- A popup turn shows in AI Chat as the typed text, with no screen block; regenerate re-sends it without a block.
-- An answer naming a screen links it (`watchtower-nav://inbox`): the click opens the tab and closes the popup; with that tab hidden the link is plain text. An old alias (`watchtower-nav://briefings`) opens the Inbox on its Day filter.
-- With Knowledge search off, the popup still answers from the guide.
+From the Settings window, or with only the tray, the main window comes forward first. While the welcome tour is up, nothing opens.
+
+## The screen block
+
+`AppState+ScreenContext.swift` builds a `ScreenContext`: the tab, its empty-state status and the selected item. `ChatViewModel.sendDraft(screen:)` puts it as `=== CURRENT SCREEN ===` before the text sent to the provider only. The stored message is the text the owner typed, and a regenerated or edited turn goes without the block.
+
+## Screen links in answers
+
+`watchtower-nav://<screen>` (`NavLink.swift` in `WatchtowerChatText`), where the screen is a `SidebarDestination` raw value.
+
+- Only a screen visible in the sidebar becomes a link (`AppState.visibleHelpScreenIDs`, `AllowedURLSchemes.strippingDisallowedLinks(navScreens:)`); any other is plain text. The tab of a module that is off and never used counts as visible and explains itself. The tab of a removed module is plain text in an answer drawn now, and a link drawn before Remove opens Home (`AppState.leaveHiddenTab`).
+- The scheme is never handed to macOS. `AppState.mainWindowOpenURL` sends it to `openNavLink`, which opens the screen and closes the popup.
+- **Aliases.** `InboxRoute.aliasHosts` keeps links to screens that are now Inbox filters working in stored answers: `briefings`, `dayPlan` and `day-plan` open the Day filter, `tracks` and `ideas` theirs. They count while the Inbox is visible. The prompt does not offer them.
+
+### The Set Up Inbox button
+
+`watchtower-nav://inbox-setup?words=…` is no screen: `NavLink.destination` and every link gate refuse it. Only a chat answer's text part draws it (`InboxSetupOffer` in `WatchtowerChatText`, `ChatAnswerText.offersInboxSetup`).
+
+- **Mac:** one button on a line of its own, in a window that shows the Inbox and not in a chat whose links open code (`markdownCodeLinks`). **iPhone:** the line "Set up the Inbox on your Mac". In cards, memory, artifacts and the owner's own messages it is plain text.
+- `NavLink.inboxSetupWords` cleans the words (control, direction and invisible characters out, 1,000 scalars at most) and refuses any other parameter, a path, a fragment, a user or a port.
+- `openNavLink` hands them to `AppState.receiveInboxSetup(words:)`, which fills the field and opens the setup, or Tune once there is one ([inbox-setup.md](inbox-setup.md)). No rule is saved.
+- The link is taught twice in the same words: Go's `inboxSetupLinkRule` (main chat) and Swift's `ChatPromptRules.inboxSetupLinkRule` (target chat). `NavLinkTests` compares them.
+
+## Checks
+
+- `go test ./docs/guide/ ./internal/kb/ ./internal/chat/ ./internal/learn/ ./internal/connectplay/` checks links, catalogue, page size, the source and the golden. CI's Guide Check job and `.claude/commands/release.md` run it; the release also asks which user-facing changes have no guide edit.
+- By hand, after a change of the key or the links: ⌘/ with the terminal focused, in the code editor and over a diff; a turn from the popup shows in AI Chat without the screen block; a screen link with its tab visible and hidden; an answer from the guide with Knowledge search off.

@@ -264,8 +264,7 @@ func (s *snapshot) cards(f folderRow) []api.Card {
 	return out
 }
 
-// artifactCard is an artifact's card (InboxFolderEntries.row, InboxCardTexts,
-// InboxCardSubject): its title (the automation's name when it has none),
+// artifactCard is an artifact's card: its title (the automation's name when it has none),
 // its source, a markdown preview of its body, its stamp (a living card's
 // last write, else its creation), waiting (its rows whose record waits on
 // the owner, its share of waitingCounts), unread (those rows when it has

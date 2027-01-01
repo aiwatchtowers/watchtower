@@ -10,7 +10,7 @@ import (
 )
 
 // BackfillEmail is the history backfill's stage-1 pass for ONE Google
-// account (docs/features/history-backfill.md, R28): it drains that account's
+// account (docs/features/history-backfill.md): it drains that account's
 // email pre-digests in (from, to] (the process side of the chunk convention
 // in internal/historybackfill/chunk.go) from a floor it keeps in memory —
 // from, or the stored ideas_email_floor when that is already lower — and

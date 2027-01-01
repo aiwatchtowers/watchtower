@@ -257,7 +257,7 @@ final class AppState {
     /// Code questions at the editor's selection (✦, ⌘I): the popover's
     /// question per workbench; its conversation lives in `embeddedChatCenter`.
     let codeQuestionCenter = CodeQuestionCenter()
-    /// Hand to Claude Code (⌥⌘↩): the hand-off sheet's request per workbench.
+    /// Hand to Session (⌥⌘↩): the hand-off sheet's request per workbench.
     let codeHandoffCenter = CodeHandoffCenter()
 
     /// App-wide registry of in-flight/failed WhisperKit model-file prefetches,
