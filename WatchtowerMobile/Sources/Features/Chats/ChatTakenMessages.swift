@@ -78,7 +78,7 @@ final class ChatTakenMessages {
     /// The chat of each session, for the session screen (which starts no chat). Observed: a screen drawn before its chat
     /// was known reads nothing else here (`returnedLine`), so only this change redraws it.
     private var chats: [Int64: Int64] = [:]
-    /// Where a session's goal went while its chat may still be starting, for the answer (`carryChat`).
+    /// Where a session's goal went before its chat was known, for the start's answer (`carryChat`).
     @ObservationIgnored private var moves: [Int64: (goal: Int64, to: Int64)] = [:]
     @ObservationIgnored private let copy: ChatOfflineCopy
     /// False on an in-memory copy standing in for a file that did not open: then the Mac's failed row is the only
@@ -468,8 +468,12 @@ final class ChatTakenMessages {
 
     /// The goal `old` showed is shown by `new` now: its chat is the goal's, so its returns are told there too.
     func carryChat(of goal: Int64, from old: Int64, to new: Int64) {
-        moves[old] = (goal, new)
-        if let chat = chats[old] { remember(session: new, conversation: chat) }
+        if let chat = chats[old] {
+            moves[old] = nil
+            remember(session: new, conversation: chat)
+        } else {
+            moves[old] = (goal, new)
+        }
     }
 
     /// The session's screen opened: the record of the chat it is known to have, so a message that could not start comes

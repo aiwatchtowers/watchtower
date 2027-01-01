@@ -9,8 +9,10 @@ struct WatchmanLines: View {
     let feedback: WatchmanFeedbackModel
     /// The Watchman chats' messages that came back (`ChatTakenMessages`); nil without chats.
     var taken: ChatTakenMessages?
-    /// Only what became of the changes made on `model`: the screen shows its goal through another session now.
-    var onlyChanges = false
+    /// The session the screen shows its goal through, drawn beside this one: what is said there is not said twice.
+    var besides: Int64?
+    /// The goal was shown through this session before: no goal-reached card, which is for the session's own screen.
+    var isPast = false
     let onReached: (WatchmanSessionViewModel.ReachedAction) -> Void
 
     /// One line over the screen.
@@ -38,19 +40,21 @@ struct WatchmanLines: View {
 
     /// The lines, in the order they are drawn (the goal-reached card follows them).
     static func lines(
-        model: WatchmanSessionViewModel, feedback: WatchmanFeedbackModel, taken: ChatTakenMessages? = nil, onlyChanges: Bool = false
+        model: WatchmanSessionViewModel, feedback: WatchmanFeedbackModel, taken: ChatTakenMessages? = nil, besides: Int64? = nil
     ) -> [Line] {
         var lines: [Line] = []
         if let returned = taken?.returnedLine(session: model.sessionID) { lines.append(.returned(returned)) }
         if let waiting = model.waitingText { lines.append(.waiting(waiting)) }
         if let problem = model.problem { lines.append(.problem(problem)) }
-        if !onlyChanges { lines += feedback.strayProblems(in: model.sessionID).map(Line.refusal) }
+        // A refusal of no known session is every session's.
+        let told = besides.map { feedback.strayProblems(in: $0).map(\.itemID) } ?? []
+        lines += feedback.strayProblems(in: model.sessionID).filter { !told.contains($0.itemID) }.map(Line.refusal)
         if let notice = model.notice { lines.append(.notice(notice)) }
         return lines
     }
 
     var body: some View {
-        let shown = Self.lines(model: model, feedback: feedback, taken: taken, onlyChanges: onlyChanges)
+        let shown = Self.lines(model: model, feedback: feedback, taken: taken, besides: besides)
         VStack(alignment: .leading, spacing: Spacing.compact) {
             ForEach(shown) { draw($0) }
             if let goal = reachedGoal {
@@ -65,7 +69,7 @@ struct WatchmanLines: View {
         .padding(.bottom, isEmpty(shown) || model.screen != .workchat ? 0 : Spacing.regular)
     }
 
-    private var reachedGoal: WatchmanSession.Goal? { onlyChanges ? nil : model.reachedGoal }
+    private var reachedGoal: WatchmanSession.Goal? { isPast ? nil : model.reachedGoal }
 
     private func isEmpty(_ shown: [Line]) -> Bool { shown.isEmpty && reachedGoal == nil }
 

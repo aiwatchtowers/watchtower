@@ -1143,6 +1143,58 @@ final class WatchmanModeTests: XCTestCase {
         }
     }
 
+    // MARK: - A judgement refused after a move
+
+    /// Corrects a decision of session 10 on the screen opened for 24, which shows the goal through 10.
+    /// `isKnown`: a record said whose decision it is.
+    private func correctedDecision(isKnown: Bool) async throws -> (demo: Demo, refuse: () async throws -> Void) {
+        let demo = try await demo(opened: 24, umbrella: 24)
+        try await DuoLayoutTests.turn(demo.host, "the overview of 24") { demo.showsOverview(of: 24) }
+        try await demo.move(10)
+        try await DuoLayoutTests.turn(demo.host, "the overview through 10") { demo.showsOverview(of: 10) }
+        let env = demo.root.env
+        let decision = WatchmanSession.Decision(
+            itemID: 901, messageID: 9001, sessionID: 10, question: "Keep the v1 reader?", choice: "Keep it")
+        if isKnown {
+            env.watchmanSessions.feedback.receive(records: [WatchmanSession(
+                sessionID: 10, targetID: Self.goalTarget, armed: true,
+                goal: .init(targetID: Self.goalTarget, text: Self.goal, revision: 1, criteria: [], decisions: [decision]))])
+        }
+        env.watchmanSessions.feedback.correct(decision, text: "Drop the v1 reader")
+        func row() -> PendingAction? { (try? env.store.pendingActions())?.first { $0.action.kind == .watchmanFeedback } }
+        try await pollBounded({ row() != nil }, "the correction queued")
+        return (demo, {
+            var echo = try XCTUnwrap(row()).action
+            echo.status = .failed
+            echo.errorMessage = Self.refusal
+            _ = try await env.activeSession.outbox.applyEcho(echo)
+        })
+    }
+
+    private static let refusal = "Your tower could not save your judgement"
+
+    /// The goal moves on before the tower refuses: the screen it was made on says so, as it says a notice.
+    func testAJudgementRefusedAfterAMoveIsToldOnItsScreen() async throws {
+        let (demo, refuse) = try await correctedDecision(isKnown: true)
+        try await demo.move(24)
+        try await DuoLayoutTests.turn(demo.host, "the overview of 24 again") { demo.showsOverview(of: 24) }
+        try await refuse()
+        try await pollBounded({ !demo.root.env.watchmanSessions.feedback.strayProblems(in: 10).isEmpty }, "the refusal arrived")
+        try await DuoLayoutTests.turn(demo.host, "the refusal") { demo.labels.contains { $0.contains(Self.refusal) } }
+    }
+
+    /// A refusal no record gives a session is every session's: a screen that draws several sessions' lines tells it once.
+    func testARefusalOfNoKnownSessionIsToldOnce() async throws {
+        let (demo, refuse) = try await correctedDecision(isKnown: false)
+        try await refuse()
+        let count = { demo.labels.filter { $0.contains(Self.refusal) }.count }
+        try await DuoLayoutTests.turn(demo.host, "the refusal") { count() > 0 }
+        XCTAssertEqual(count(), 1, "24 and 10")
+        try await demo.move(24)
+        try await DuoLayoutTests.turn(demo.host, "the overview of 24 again") { demo.showsOverview(of: 24) }
+        XCTAssertEqual(count(), 1, "24, and 10 before it")
+    }
+
     // MARK: - Take back after a move
 
     /// The echo of `session`'s Take back, as the tower applied it.
@@ -1207,6 +1259,37 @@ final class WatchmanModeTests: XCTestCase {
         try await DuoLayoutTests.turn(demo.host, "the notice") { demo.labels.contains(notice) }
         XCTAssertTrue(WorkbenchHostedDemo.activate(WatchmanPhoneText.dismiss))
         try await DuoLayoutTests.turn(demo.host, "the notice read") { !demo.labels.contains(notice) }
+    }
+
+    /// Goal G went from 24 to 10 with its chat, then 10 got goal H with its own. G's chat opened again through 24 is not
+    /// 10's: 10 does not tell its returns.
+    func testAChatOfAnEarlierGoalIsNotWrittenOverALaterOne() async throws {
+        let chats = try await linkedChatHub().session.chats
+        let (goalG, goalH, chatG, chatH) = (Int64(440), Int64(77), Int64(9), Int64(20))
+        chats.taken.started(chatG, session: 24, goal: goalG)
+        chats.taken.carryChat(of: goalG, from: 24, to: 10)
+        chats.taken.started(chatH, session: 10, goal: goalH)
+        chats.taken.started(chatG, session: 24, goal: goalG)
+
+        let phone = try XCTUnwrap(chats.taken.deviceID)
+        let feed: [String: Any] = [
+            "feed": [
+                "conversation": [
+                    "id": chatG, "title": "Goal", "routing": ["mode": "auto"], "actual_provider": "", "actual_model": "",
+                    "routing_reason": ""
+                ],
+                "messages": [[String: Any]](), "has_more": false, "artifacts": [[String: Any]](), "actions": [[String: Any]]()
+            ],
+            "running": false, "stoppable": false, "proposals": [[String: Any]](), "notice": "", "more": false, "branches": true,
+            "taken": [[
+                "turn_id": "hub-key-1", "text": "And the footer", "created_at": 1_764_496_900, "started_by": phone, "error": "goal reached"
+            ]]
+        ]
+        var next = chats.snapshot
+        next.tuneFeeds[chatG] = try TuneFeed.decode(payload: JSONSerialization.data(withJSONObject: feed))
+        chats.apply(next)
+        XCTAssertEqual(chats.taken.returnedLine(session: 24), WatchmanPhoneText.messageReturned)
+        XCTAssertNil(chats.taken.returnedLine(session: 10), "goal H's chat has no return")
     }
 
     func testTheChatOfAGoalIsKeptForItsNextSession() {

@@ -126,10 +126,12 @@ struct SessionScreenContent: View {
                 WatchmanLines(model: shown, feedback: env.watchmanSessions.feedback, taken: env.chats.taken, onReached: reached)
                 // A change sent before the goal moved still answers to the session it was made on.
                 if shown !== model {
-                    WatchmanLines(model: model, feedback: env.watchmanSessions.feedback, onReached: reached)
+                    WatchmanLines(
+                        model: model, feedback: env.watchmanSessions.feedback, besides: shown.sessionID, onReached: reached)
                 }
                 ForEach(follow.pastShown, id: \.sessionID) { past in
-                    WatchmanLines(model: past, feedback: env.watchmanSessions.feedback, onlyChanges: true, onReached: reached)
+                    WatchmanLines(
+                        model: past, feedback: env.watchmanSessions.feedback, besides: shown.sessionID, isPast: true, onReached: reached)
                 }
             }
         }
@@ -291,7 +293,7 @@ struct GoalFollow {
 
     private func hasWord(_ model: WatchmanSessionViewModel) -> Bool {
         model.toast != nil || !WatchmanLines.lines(
-            model: model, feedback: env.watchmanSessions.feedback, onlyChanges: true).isEmpty
+            model: model, feedback: env.watchmanSessions.feedback, besides: shown.sessionID).isEmpty
     }
 
     /// The sessions that no longer show the goal and still say what became of a change made on them, a Take back's Undo
