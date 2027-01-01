@@ -45,6 +45,9 @@ func TestReadMainFrom_RecordNotRead(t *testing.T) {
 			[]string{DoubtMark + "do not merge yet " + unreadNote}},
 		{"claude: a long text", claudeLine(`"do not merge yet` + tooLong + `"`), false, note},
 		{"claude: a large tool result", claudeLine(`[{"tool_use_id":"t1","type":"tool_result","content":"` + tooLong + `"}]`), false, nil},
+		{"claude: a refused call, words, then pictures", claudeLine(`[{"type":"tool_result","content":[{"type":"text","text":"` + refusedWithWords + `\nnot yet"},` + picture + `],"is_error":true,"tool_use_id":"t1"}]`), false,
+			[]string{DoubtMark + "not yet"}},
+		{"claude: a large result that quotes a refusal", claudeLine(`[{"type":"tool_result","is_error":false,"content":[{"type":"text","text":"` + refusedWithWords + `\nnot yet"},` + picture + `],"tool_use_id":"t1"}]`), false, nil},
 		{"claude: an agent's record", `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"` + tooLong + `"}]}}`, false, nil},
 		{"claude: a meta record", `{"isMeta":true,"type":"user","message":{"role":"user","content":"` + tooLong + `"}}`, false, nil},
 		{"claude: words and pictures typed in a turn", `{"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","prompt":[{"type":"text","text":"do not merge yet"},` + picture + `]}}`, false, words},
@@ -160,6 +163,56 @@ func TestReadMainFrom_RecordNotReadWithItsTypeBehind(t *testing.T) {
 				got = append(got, OwnerWords(e))
 			}
 			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// What the owner types when he refuses a tool call stands in that call's
+// result, behind Claude Code's fixed words.
+func TestReadMainFrom_RefusedToolCall(t *testing.T) {
+	const (
+		opening = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). "
+		said    = opening + "To tell you how to proceed, the user said:\n"
+		denied  = "Permission for this tool use was denied. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). "
+	)
+	result := func(content any, isError bool) map[string]any {
+		b := map[string]any{"type": "tool_result", "tool_use_id": "t1", "content": content}
+		if isError {
+			b["is_error"] = true
+		}
+		return b
+	}
+	for name, tc := range map[string]struct {
+		blocks []map[string]any
+		want   []string
+	}{
+		"words":                     {[]map[string]any{result(said+"no, do not merge yet\nask me first", true)}, []string{"no, do not merge yet\nask me first"}},
+		"words in a list of blocks": {[]map[string]any{result([]map[string]any{{"type": "text", "text": said + "no"}}, true)}, []string{"no"}},
+		"the other form":            {[]map[string]any{result(denied+"The user said:\nno", true)}, []string{"no"}},
+		"two calls refused":         {[]map[string]any{result("ok", false), result(said+"no", true), result(opening+"STOP what you are doing and wait for the user to tell you how to proceed.", true)}, []string{"no"}},
+		"no words":                  {[]map[string]any{result(opening+"STOP what you are doing and wait for the user to tell you how to proceed.", true)}, nil},
+		"nothing behind the marker": {[]map[string]any{result(said, true)}, nil},
+		"ordinary output":           {[]map[string]any{result(said+"no", false)}, nil},
+		"inside a failed output":    {[]map[string]any{result("exit 1\n"+said+"no", true)}, nil},
+		"another failure":           {[]map[string]any{result("the user said: no", true)}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := writeConv(t, t.TempDir(), "A", userStr("u0", "one")+userBlocks("u1", tc.blocks...))
+			res, err := ReadMainFrom(context.Background(), c, nil)
+			require.NoError(t, err)
+			var got []string
+			for _, e := range res.Entries {
+				if e.Text == "one" {
+					continue
+				}
+				assert.Equal(t, DoubtMark+e.Text, OwnerWords(e))
+				assert.Equal(t, res.Entries[0].At, e.At)
+				got = append(got, e.Text)
+			}
+			assert.Equal(t, tc.want, got)
+			feed, err := Build([]Conversation{c}, nil, nil)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"one"}, entryTexts(feed.Entries))
 		})
 	}
 }

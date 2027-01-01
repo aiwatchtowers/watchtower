@@ -326,7 +326,7 @@ func (st *state) handleUser(rec record, at time.Time) bool {
 		st.hasTask = true
 	}
 	if !ok {
-		return blocks != nil // a tool's result
+		return blocks != nil && !hasRefusalWords(blocks) // a tool's result
 	}
 	for _, e := range contentEntries(rec.UUID, c) {
 		e.At, e.Conversation = at, st.conv

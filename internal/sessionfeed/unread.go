@@ -184,22 +184,78 @@ func passedEntry(head []byte, ownerPart func(Part) (Part, bool)) (Entry, bool) {
 	return e, len(texts) > 0
 }
 
+// Claude Code's own words in the result of a tool call the owner refused
+// (is_error), up to the ones he typed there; the second form is a sub-agent's.
+// Read in the program's own texts (2.1.356 to 2.1.358). A refusal with no words
+// has another end.
+const (
+	refusedCall      = "The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). "
+	refusedWithWords = "The user doesn't want to proceed with this tool use. " + refusedCall + "To tell you how to proceed, the user said:"
+	deniedWithWords  = "Permission for this tool use was denied. " + refusedCall + "The user said:"
+)
+
+// refusalWords is what the owner typed when he refused the tool call whose
+// failed result is text; "" = nothing, or it is no refusal.
+func refusalWords(text string) string {
+	for _, form := range []string{refusedWithWords, deniedWithWords} {
+		if words, ok := strings.CutPrefix(strings.TrimSpace(text), form); ok {
+			return strings.TrimSpace(words)
+		}
+	}
+	return ""
+}
+
+// hasRefusalWords reports a tool's result among blocks that holds words of the
+// owner. The feed shows none of them.
+func hasRefusalWords(blocks []block) bool {
+	return slices.ContainsFunc(blocks, func(b block) bool {
+		// The bytes first: a result is not decoded once more for nothing.
+		return b.Type == "tool_result" && b.IsError && bytes.Contains(b.Content, []byte("user said:")) && refusalWords(resultText(b.Content)) != ""
+	})
+}
+
+// refusalPart is refusalWords of a tool's result that may be cut.
+func refusalPart(b Part) string {
+	failed := b.Get("is_error").v
+	if failed != true && (failed != nil || b.Get(cutKey).v != true) {
+		return ""
+	}
+	content := b.Get("content")
+	if text, ok := content.Text(); ok {
+		return refusalWords(text)
+	}
+	list, _ := content.v.([]any)
+	var texts []string
+	for _, v := range list {
+		if text, ok := (Part{v}).Get("text").Text(); ok {
+			texts = append(texts, text)
+		}
+	}
+	return refusalWords(strings.Join(texts, "\n\n"))
+}
+
 // ownerTexts is the whole texts of a message's content. whole is false when
-// another one may be in it that is cut or has an unknown form; mayBe is false
-// for a tool's result.
+// another one may be in it that is cut or has an unknown form. Of a tool's
+// results it is what the owner typed when he refused the call; mayBe is false
+// when they hold none.
 func ownerTexts(content Part) (c userContent, whole, mayBe bool) {
 	if text, ok := content.Text(); ok {
 		return userContent{texts: []string{text}, index: []int{0}}, true, true
 	}
 	blocks, ok := content.v.([]any)
 	whole = ok
+	var refusals userContent
+	results := false
 	for i, v := range blocks {
 		b := Part{v}
 		typ, typed := b.Get("type").Text()
 		_, result := b.Get("tool_use_id").Text()
 		switch {
 		case typ == "tool_result", result:
-			return userContent{}, false, false
+			results = true
+			if words := refusalPart(b); words != "" {
+				refusals.texts, refusals.index = append(refusals.texts, words), append(refusals.index, i)
+			}
 		case strings.EqualFold(typ, "text"):
 			text, ok := b.Get("text").Text()
 			if !ok {
@@ -210,6 +266,9 @@ func ownerTexts(content Part) (c userContent, whole, mayBe bool) {
 		case !typed:
 			whole = false
 		}
+	}
+	if results {
+		return refusals, true, len(refusals.texts) > 0
 	}
 	return c, whole, true
 }
@@ -258,6 +317,9 @@ func timeOf(rec Part) time.Time {
 // errDeep is a value nested deeper than maxPartDepth.
 var errDeep = errors.New("nested too deep")
 
+// cutKey is set in an object whose end was cut off; no record has such a key.
+const cutKey = "\x00cut"
+
 // readPart is what a record that may be cut at its end says. sound is false
 // when it is broken before its end, or is no object.
 func readPart(line []byte) (rec Part, sound bool) {
@@ -289,6 +351,7 @@ func readValue(dec *json.Decoder, depth int) (any, error) {
 		for dec.More() {
 			key, err := dec.Token()
 			if err != nil {
+				m[cutKey] = true
 				return m, err //nolint:wrapcheck // told by its kind only
 			}
 			v, err := readValue(dec, depth+1)
@@ -296,10 +359,13 @@ func readValue(dec *json.Decoder, depth int) (any, error) {
 				m[name] = v
 			}
 			if err != nil {
+				m[cutKey] = true
 				return m, err
 			}
 		}
-		_, err = dec.Token()
+		if _, err = dec.Token(); err != nil {
+			m[cutKey] = true
+		}
 		return m, err //nolint:wrapcheck // told by its kind only
 	}
 	list := []any{}

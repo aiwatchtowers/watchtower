@@ -96,9 +96,9 @@ type Reader struct {
 	due   sync.Mutex         // one SaveDue at a time; guards saves
 	saves map[int64]saveNote // what SaveDue did in this process, by session
 
-	mu    sync.Mutex           // guards busy and sizes
-	busy  map[int64]bool       // sessions whose read has not returned
-	sizes map[int64]transcript // of the current conversation at the last save, by session
+	mu    sync.Mutex              // guards busy and sizes
+	busy  map[int64]chan struct{} // by session, the read that runs; closed when it returns
+	sizes map[int64]transcript    // of the current conversation at the last save, by session
 }
 
 // Live is the sessions whose agent process is up now; an error = not known.
@@ -108,7 +108,7 @@ type Live func(context.Context) (map[int64]bool, error)
 // whose agent was killed in it, which the row calls running for ever; nil =
 // not known.
 func New(d *db.DB, read Source, live Live, now func() time.Time) *Reader {
-	return &Reader{db: d, source: read, live: live, now: now, saves: map[int64]saveNote{}, busy: map[int64]bool{}, sizes: map[int64]transcript{}}
+	return &Reader{db: d, source: read, live: live, now: now, saves: map[int64]saveNote{}, busy: map[int64]chan struct{}{}, sizes: map[int64]transcript{}}
 }
 
 // Read is what the owner wrote in one session since its hand-over.
@@ -128,7 +128,7 @@ type Read struct {
 // error is an ErrUnread, with no lines, or an ErrGone, with those of the
 // conversations that are left. A session that never ran, or that Watchman does
 // not cover and of which nothing is saved, has no lines. While a read of the
-// session has not returned, another one is an ErrUnread at once.
+// session runs, another one waits for it, within its own 5 s.
 func (r *Reader) Session(ctx context.Context, id int64) (Read, error) {
 	return r.within(ctx, sessionLimit, id, false)
 }
@@ -153,15 +153,26 @@ func (r *Reader) within(ctx context.Context, limit time.Duration, id int64, stop
 
 // inTime runs f, which reads session id, beside the caller until ctx ends: a
 // disk that does not answer does not see ctx. One f at a time runs for a
-// session, so a disk that hangs holds one goroutine and not one for each try.
+// session, so a disk that hangs holds one goroutine and not one for each try:
+// the next waits until it returned.
 func inTime[T any](ctx context.Context, r *Reader, id int64, f func() T) (T, error) {
 	var none T
-	r.mu.Lock()
-	busy := r.busy[id]
-	r.busy[id] = true
-	r.mu.Unlock()
-	if busy {
-		return none, errBusy
+	ended := make(chan struct{})
+	for {
+		r.mu.Lock()
+		running := r.busy[id]
+		if running == nil {
+			r.busy[id] = ended
+		}
+		r.mu.Unlock()
+		if running == nil {
+			break
+		}
+		select {
+		case <-running:
+		case <-ctx.Done():
+			return none, fmt.Errorf("%w: %w", errBusy, ctx.Err())
+		}
 	}
 	done := make(chan T, 1)
 	go func() {
@@ -169,6 +180,7 @@ func inTime[T any](ctx context.Context, r *Reader, id int64, f func() T) (T, err
 		r.mu.Lock()
 		delete(r.busy, id)
 		r.mu.Unlock()
+		close(ended)
 		done <- v
 	}()
 	select {

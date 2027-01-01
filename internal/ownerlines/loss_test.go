@@ -268,7 +268,8 @@ func TestSaveDue_KilledInATurn(t *testing.T) {
 	assert.Zero(t, f.saveDue())
 }
 
-// A disk that hangs holds one read of a session, not one for each try.
+// A disk that hangs holds one read of a session, not one for each try: another
+// one waits for it within its own limit.
 func TestSession_OneReadAtATime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t, "claude")
@@ -279,15 +280,53 @@ func TestSession_OneReadAtATime(t *testing.T) {
 		_, err := f.r.Session(context.Background(), sessionID)
 		require.ErrorIs(t, err, ErrUnread)
 		start := time.Now()
-		for range 3 {
-			_, err = f.r.Session(context.Background(), sessionID)
-			require.ErrorIs(t, err, ErrUnread)
-			require.ErrorIs(t, f.r.Save(context.Background(), sessionID), ErrUnread)
-		}
-		assert.Zero(t, time.Since(start), "at once")
-		assert.Equal(t, 1, f.readCount())
+		_, err = f.r.Session(context.Background(), sessionID)
+		require.ErrorIs(t, err, ErrUnread)
+		assert.Equal(t, sessionLimit, time.Since(start))
+		start = time.Now()
+		require.ErrorIs(t, f.r.Save(context.Background(), sessionID), ErrUnread)
+		assert.Equal(t, saveLimit, time.Since(start))
+		assert.Equal(t, 1, f.readCount(), "none started beside it")
 		close(release)
 		synctest.Wait()
 		assert.Equal(t, []string{wait}, f.lines())
+	})
+}
+
+// Two reads of one session at the same time, the disk being well: both give
+// its lines.
+func TestSession_SecondReadWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t, "claude")
+		f.open(convA)
+		f.turn(convA, wait)
+		f.src.fail = func(context.Context, string) error { time.Sleep(2 * time.Second); return nil }
+		saved := make(chan error, 1)
+		go func() { saved <- f.r.Save(context.Background(), sessionID) }()
+		synctest.Wait()
+		read, err := f.r.Session(context.Background(), sessionID)
+		require.NoError(t, err)
+		assert.Equal(t, []string{wait}, texts(read.Lines))
+		require.NoError(t, <-saved)
+		assert.Equal(t, 2, f.readCount())
+	})
+}
+
+// A close of the caller's own ends the wait.
+func TestSession_WaitEndsWithItsContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t, "claude")
+		f.open(convA)
+		f.turn(convA, wait)
+		release := make(chan struct{})
+		f.src.fail = func(context.Context, string) error { <-release; return nil }
+		_, err := f.r.Session(context.Background(), sessionID)
+		require.ErrorIs(t, err, ErrUnread)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err = f.r.Session(ctx, sessionID)
+		require.ErrorIs(t, err, context.Canceled)
+		close(release)
+		synctest.Wait()
 	})
 }
