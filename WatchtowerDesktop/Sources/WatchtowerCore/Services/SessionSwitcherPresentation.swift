@@ -174,6 +174,9 @@ package enum SessionSwitcherPresentation {
         /// The sessions panel's nesting depth (spec 2026-11-18 §6.5): 0 at
         /// the top, one more per parent listed above it in the same list.
         package var depth = 0
+        /// Whether the row's state line counts its sub-sessions. Not on a
+        /// goal's umbrella in the panel: the fold under it counts them.
+        package var countsSubSessions = true
 
         package var id: Int64 { session.id }
 

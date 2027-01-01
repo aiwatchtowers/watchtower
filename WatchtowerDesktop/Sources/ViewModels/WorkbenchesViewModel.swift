@@ -512,6 +512,9 @@ final class WorkbenchesViewModel {
     /// The sessions panel's "▸ N finished" folds touched this run (board
     /// #480); the rest are read from `defaults`.
     var finishedGroupFolds: [Int64: Bool] = [:]
+    /// The goals whose fold in the sessions panel is open, by workbench,
+    /// touched this run; the rest are read from `defaults`.
+    var goalFolds: [Int64: Set<Int64>] = [:]
     /// The on-screen session's kept panel section (spec
     /// 2026-10-12-sessions-panel-design §3.3): a session finishing in front
     /// of the owner keeps its main-list slot until another one comes on

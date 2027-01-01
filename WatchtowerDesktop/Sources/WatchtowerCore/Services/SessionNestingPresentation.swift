@@ -12,13 +12,14 @@ package enum SessionNestingPresentation {
     /// level deeper per parent (§6.5). A child whose parent is not among
     /// `rows` (deleted, in another list) stays where it is at depth 0; the
     /// order of siblings is `rows`' own. A parent loop (never written by
-    /// Go) is broken at the first row met again.
-    package static func nest(_ rows: [TerminalSession]) -> [(row: TerminalSession, depth: Int)] {
+    /// Go) is broken at the first row met again. `parents` names, by child,
+    /// the row it stands under in place of its own parent.
+    package static func nest(_ rows: [TerminalSession], parents: [Int64: Int64] = [:]) -> [(row: TerminalSession, depth: Int)] {
         let listed = Set(rows.map(\.id))
         var children: [Int64: [TerminalSession]] = [:]
         var tops: [TerminalSession] = []
         for row in rows {
-            if let parent = row.parentSessionID, parent != row.id, listed.contains(parent) {
+            if let parent = parents[row.id] ?? row.parentSessionID, parent != row.id, listed.contains(parent) {
                 children[parent, default: []].append(row)
             } else {
                 tops.append(row)
