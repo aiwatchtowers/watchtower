@@ -71,7 +71,8 @@ func wmParseOptTime(s string) (time.Time, error) {
 
 // SaveOwnerLines stores s and adds lines in one transaction. from is the
 // Conversations of the session as the caller read them, nil when nothing was
-// saved; saved is false, and nothing is written, when the stored ones differ
+// saved: an unchanged copy, so the caller clones the map before it changes it
+// for s. saved is false, and nothing is written, when the stored ones differ
 // in anything by now: another process saved first, or the rows were pruned.
 //
 // What is saved is not lost to a later save. A deleted parent or target reads
