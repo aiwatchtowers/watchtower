@@ -204,12 +204,14 @@ func (p *logPos) scan(ctx context.Context, f *os.File, m *mapper, lines *atomic.
 		}
 		if raw == nil {
 			m.skipped++
+			m.passed = append(m.passed, lineStart)
 			continue
 		}
 		lines.Add(1)
 		var l logLine
 		if json.Unmarshal(raw, &l) != nil {
 			m.skipped++
+			m.passed = append(m.passed, lineStart)
 			continue
 		}
 		if l.Truncated {
@@ -223,9 +225,11 @@ func (p *logPos) scan(ctx context.Context, f *os.File, m *mapper, lines *atomic.
 			continue // another conversation of the tab
 		case l.Durable == nil && l.Type != "":
 			m.unknownKind(l.Type)
+			m.passed = append(m.passed, lineStart)
 			continue
 		default:
 			m.skipped++
+			m.passed = append(m.passed, lineStart)
 			continue
 		}
 		switch {
@@ -239,7 +243,9 @@ func (p *logPos) scan(ctx context.Context, f *os.File, m *mapper, lines *atomic.
 		if seq > p.seq {
 			p.seq, p.back = seq, p.off-lineStart
 		}
-		m.event(l)
+		if !m.event(l) {
+			m.passed = append(m.passed, lineStart)
+		}
 		if m.done[p.midway] {
 			p.midway, p.stirred = 0, 0
 		}

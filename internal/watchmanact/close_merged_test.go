@@ -188,6 +188,25 @@ func TestCloseMerged_KeptWithUnmergedWork(t *testing.T) {
 	assert.Equal(t, 1, e.pass(), "the work was saved")
 }
 
+// The owner's lines cannot be saved before the close: the session stays, with a
+// new try after five minutes, and the one that saves them closes it.
+func TestCloseMerged_KeptWhenOwnerLinesAreNotSaved(t *testing.T) {
+	e := newCloseEnv(t)
+	e.refuse = func(int64) error {
+		return fmt.Errorf("#2 was not stopped: %w", &CloseRefusal{Why: "could not save what you wrote in this session"})
+	}
+	assert.Zero(t, e.pass())
+	assert.True(t, e.exists(e.worker))
+	assert.Equal(t, []string{"**Kept** · session #2 after its merge: could not save what you wrote in this session"}, e.lines())
+	e.refuse = nil
+	e.advance(closeRetryAfter - time.Second)
+	assert.Zero(t, e.pass())
+	assert.Len(t, e.calls, 1)
+	e.advance(time.Second)
+	assert.Equal(t, 1, e.pass())
+	assert.False(t, e.exists(e.worker))
+}
+
 func TestCloseMerged_KeptOnSharedWorktree(t *testing.T) {
 	e := newCloseEnv(t)
 	e.refuse = func(int64) error { return &CloseRefusal{Why: "worktree wt: another session works in it"} }

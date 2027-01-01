@@ -177,6 +177,7 @@ func readChat(ctx context.Context, c sessionfeed.Conversation, f io.ReaderAt, si
 		return problem(c, p), nil //nolint:nilerr // the feed says it, the cursor stays
 	}
 	if from.off == 0 && end > 0 && !m.known {
+		m.partial = true
 		m.otherFormat(m.at) // no step in the whole file
 	}
 	m.end()

@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/ownerlines"
 	"watchtower/internal/prompts"
 	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionstart"
@@ -90,6 +91,7 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 			// dies with it, and the tool queues it as a chat message instead.
 			return askanswer.New(askanswer.Deps{DB: database, Sessions: portOf()}).Answer(ctx, r) //nolint:wrapcheck // the tool names the ask
 		},
+		SaveLines:       closing.SaveLines,
 		CloseReady:      closing.CloseReady,
 		Close:           closing.Close,
 		NotifyClosed:    closing.NotifyClosed,
@@ -99,6 +101,14 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		RunGh:           watchmanact.GroupRun,
 		Now:             time.Now,
 	}
+}
+
+// ownerLinesReader reads and keeps what the owner wrote in the sessions
+// Watchman covers. runs is the session port's list: it only dials a host that
+// runs.
+func ownerLinesReader(database *db.DB, runs func(context.Context) (map[int64]time.Time, error)) *ownerlines.Reader {
+	live := func(ctx context.Context) (map[int64]bool, error) { return sessioncleanup.LiveRows(runs(ctx)) }
+	return ownerlines.New(database, ownerlines.NewSource(database, sessionFeedEnv()), live, time.Now)
 }
 
 // closeToolDeps is what a session's close runs on, close_session's and the
@@ -119,6 +129,7 @@ func closeToolDeps(cfg *config.Config, database *db.DB, portOf func() *sessionst
 			_, stop, _ := watchmanStarts(portOf())
 			return stop(ctx, sessionID, launch)
 		},
+		SaveLines:  ownerLinesReader(database, runs).SaveForClose,
 		CloseReady: orchestratorCloseReady(database, runs),
 		Close:      orchestratorClose(database, logger, closeCleanupLock(cfg.DBPath(), cleanupLockWait), runs),
 		NotifyClosed: func(ctx context.Context, workbenchID, sessionID int64) error {

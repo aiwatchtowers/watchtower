@@ -141,4 +141,13 @@ type Result struct {
 	// Partial: a PulledFeed could not read all of the conversation; the
 	// entries are what it has.
 	Partial bool
+	// Passed is where the records start that the reader could not read though
+	// they may be the owner's: over MaxLineBytes, broken, or an owner's message
+	// in an unknown form. A feed leaves them out; ReadMainFrom looks at each.
+	Passed []int64
+	// PartialPassed: Partial is set for the records in Passed only.
+	PartialPassed bool
+	// pastEnd: the transcript has no line end at the offset asked for, so it is
+	// not the one that offset was made in. A feed reads on as before.
+	pastEnd bool
 }

@@ -106,9 +106,9 @@ func TestSaveOwnerLines_RoundTrip(t *testing.T) {
 	s := OwnerSession{SessionID: 7, WorkbenchID: 1, Title: "Inbox cleanup", TargetID: 3, ParentSessionID: 5, GoalTargets: []int64{3, 1},
 		Conversations: map[string]OwnerConversation{
 			"c1": {Cursor: "c1:120@1.2", ReadAt: ownerLinesNow, Complete: true},
-			"c2": {GoneAt: ownerLinesNow.Add(time.Second)},
+			"c2": {GoneAt: ownerLinesNow.Add(time.Second), Another: true},
 		},
-		ReadTo: ownerLinesNow.Add(5 * time.Nanosecond), FirstSavedAt: ownerLinesNow}
+		Since: ownerLinesNow.Add(-time.Hour), ReadTo: ownerLinesNow.Add(5 * time.Nanosecond), FirstSavedAt: ownerLinesNow}
 	// Two lines of one moment keep the order they were saved in.
 	want := []OwnerLine{
 		ownerLine("z", "first", ownerLinesNow),
@@ -142,12 +142,14 @@ func TestSaveOwnerLines_KeepsEarlierLines(t *testing.T) {
 	d := openTestDB(t)
 	saveOwner(t, d, ownerSession(7, 0, "c1:10"), nil, ownerLine("e1", "one", ownerLinesNow))
 	later := ownerSession(7, 4, "c1:20")
+	later.Since = ownerLinesNow
 	later.Title, later.FirstSavedAt, later.SavedAt = "renamed", ownerLinesNow.Add(time.Hour), ownerLinesNow.Add(time.Hour)
 	saveOwner(t, d, later, readFrom("c1:10"), ownerLine("e2", "two", ownerLinesNow.Add(time.Minute)))
 
 	got, lines, err := d.OwnerSessionSaved(7)
 	require.NoError(t, err)
 	later.FirstSavedAt = ownerLinesNow // the first save's
+	later.Since = time.Time{}          // the earliest
 	assert.Equal(t, later, *got)
 	require.Len(t, lines, 2)
 	assert.Equal(t, []string{"one", "two"}, []string{lines[0].Text, lines[1].Text})

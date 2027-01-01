@@ -55,11 +55,13 @@ func ParseRollout(r io.Reader, startOffset int64, conv string) (*sessionfeed.Res
 		res.Offset += n
 		if raw == nil {
 			res.Skipped++
+			res.PassOver(lineStart, nil)
 			continue
 		}
 		var l sessionfeed.RolloutLine
 		if json.Unmarshal(raw, &l) != nil {
 			res.Unknown["<invalid>"]++
+			res.PassOver(lineStart, raw)
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339Nano, l.Timestamp)
@@ -70,7 +72,11 @@ func ParseRollout(r io.Reader, startOffset int64, conv string) (*sessionfeed.Res
 		if l.Type != "event_msg" {
 			continue
 		}
-		if e, ok := codexEntry(l.Payload, lineStart); ok {
+		e, ok, readable := codexEntry(l.Payload, lineStart)
+		if !readable {
+			res.PassOver(lineStart, raw)
+		}
+		if ok {
 			e.At, e.Conversation = at, conv
 			res.Entries = append(res.Entries, e)
 		}
@@ -80,25 +86,27 @@ func ParseRollout(r io.Reader, startOffset int64, conv string) (*sessionfeed.Res
 
 // codexEntry maps one event_msg payload to a chat entry. Ids of the legacy
 // dialect, which carries none, are "L<line offset>": stable across re-reads.
-func codexEntry(payload json.RawMessage, lineStart int64) (sessionfeed.Entry, bool) {
+// readable is false for an event in an unknown form.
+func codexEntry(payload json.RawMessage, lineStart int64) (e sessionfeed.Entry, ok, readable bool) {
 	var ev codexEvent
 	if json.Unmarshal(payload, &ev) != nil {
-		return sessionfeed.Entry{}, false
+		return sessionfeed.Entry{}, false, false
 	}
 	legacyID := "L" + strconv.FormatInt(lineStart, 10)
 	switch ev.Type {
 	case "user_message":
 		var msg string
 		if json.Unmarshal(ev.Message, &msg) != nil {
-			return sessionfeed.Entry{}, false
+			return sessionfeed.Entry{}, false, false
 		}
-		return codexOwnerEntry(legacyID, msg)
+		e, ok = codexOwnerEntry(legacyID, msg)
+		return e, ok, true
 	case "agent_message":
 		var msg string
 		if json.Unmarshal(ev.Message, &msg) != nil || strings.TrimSpace(msg) == "" {
-			return sessionfeed.Entry{}, false
+			return sessionfeed.Entry{}, false, true
 		}
-		return sessionfeed.Entry{ID: legacyID, Kind: sessionfeed.KindAgent, Text: strings.TrimSpace(msg)}, true
+		return sessionfeed.Entry{ID: legacyID, Kind: sessionfeed.KindAgent, Text: strings.TrimSpace(msg)}, true, true
 	case "item_completed":
 		text := codexItemText(ev)
 		id := ev.Item.ID
@@ -107,15 +115,31 @@ func codexEntry(payload json.RawMessage, lineStart int64) (sessionfeed.Entry, bo
 		}
 		switch ev.Item.Type {
 		case "UserMessage":
-			return codexOwnerEntry(id, text)
+			e, ok = codexOwnerEntry(id, text)
+			return e, ok, true
 		case "AgentMessage":
 			if text == "" {
-				return sessionfeed.Entry{}, false
+				return sessionfeed.Entry{}, false, true
 			}
-			return sessionfeed.Entry{ID: id, Kind: sessionfeed.KindAgent, Text: text}, true
+			return sessionfeed.Entry{ID: id, Kind: sessionfeed.KindAgent, Text: text}, true, true
 		}
 	}
-	return sessionfeed.Entry{}, false
+	return sessionfeed.Entry{}, false, true
+}
+
+// OwnerPart implements sessionfeed.OwnerRecords by the rules of codexEntry.
+func (module) OwnerPart(_ sessionfeed.Conversation, rec sessionfeed.Part) (sessionfeed.Part, bool) {
+	typ := rec.Get("payload", "type")
+	switch {
+	case rec.Get("type").Not("event_msg"):
+		return sessionfeed.Part{}, false
+	case typ.Is("user_message"):
+		return rec.Get("payload", "message"), true
+	case typ.Is("item_completed"):
+		return rec.Get("payload", "item", "content"), !rec.Get("payload", "item", "type").Not("UserMessage")
+	}
+	_, known := typ.Text()
+	return sessionfeed.Part{}, !known
 }
 
 func codexOwnerEntry(id, text string) (sessionfeed.Entry, bool) {
