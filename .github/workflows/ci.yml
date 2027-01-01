@@ -216,6 +216,9 @@ jobs:
               - 'WatchtowerMobile/**'
               - 'WatchtowerChat/**'
               - 'WatchtowerChatText/**'
+              # only a tab's name in a Swift test; the path-filter scan cannot
+              # tell it from a read
+              - 'docs/README.md'
               # the phone's selector scan reads every source the phone compiles
               - 'WatchtowerInterface/**'
               - 'Makefile'
