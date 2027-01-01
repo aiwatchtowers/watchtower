@@ -50,8 +50,8 @@ func parseMarkdown(raw string) *document {
 	src := []byte(raw + "\n" + m[1] + strings.Repeat(" ", len(m[2])) + endLine)
 	d := &document{lines: strings.Split(raw, "\n"), anchors: map[string]bool{}}
 	lineAt := func(offset int) int { return 1 + bytes.Count(src[:offset], []byte("\n")) }
-	offset := 0 // of the last text seen: inline nodes carry no position
-	seen := map[string]int{}
+	offset := 0                                        // of the last text seen: inline nodes carry no position
+	seen, taken := map[string]int{}, map[string]bool{} // heading slugs
 	rawHTML := func(start, stop int) {
 		tags := commentRe.ReplaceAllStringFunc(string(src[start:stop]), func(c string) string {
 			return strings.Repeat("\n", strings.Count(c, "\n"))
@@ -94,11 +94,14 @@ func parseMarkdown(raw string) *document {
 			title := headingText(n, src)
 			d.headings = append(d.headings, span{lineAt(offset), title})
 			slug := slugify(title)
-			if k := seen[slug]; k > 0 {
-				d.anchors[slug+"-"+strconv.Itoa(k)] = true
+			// As GitHub does: a number that another heading holds is skipped.
+			unique := slug
+			for taken[unique] {
+				seen[slug]++
+				unique = slug + "-" + strconv.Itoa(seen[slug])
 			}
-			seen[slug]++
-			d.anchors[slug] = true
+			taken[unique] = true
+			d.anchors[unique] = true
 		}
 		return ast.WalkContinue, nil
 	})

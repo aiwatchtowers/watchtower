@@ -68,6 +68,8 @@ func TestRules(t *testing.T) {
 		{"good links", map[string]string{
 			note: "# A `b`: c_d\n## Same\n## Same\n<a id=\"own\"></a>\n[1](#a-b-c_d) [2](#same-1) [3](#own) [4](../) [5](../../cmd/root.go#L3)\n" +
 				"[6](https://x.example/a.md) [7](mailto:a@example.com) [8](alpha.md \"title\") [9](../../cmd)\n"}, nil},
+		{"repeated headings", map[string]string{note: "# Setup\n## Setup-1\n## Setup\n\n[x](#setup-1) [y](#setup-2) [z](#setup-3)\n"},
+			[]string{note + `:5: link "#setup-3"`}},
 		{"links in code", map[string]string{note: "`[x](gone.md)` and ``a ` [x](gone.md)``\n\n```md\n[x](gone.md)\n```\n\n- item\n  ~~~\n  [x](gone.md)\n  ~~~\n"}, nil},
 		{"link after a lone backtick", map[string]string{note: "a ` b\n\n[x](gone.md) ` c\n"},
 			[]string{note + `:3: link "gone.md"`}},

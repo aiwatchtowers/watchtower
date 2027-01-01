@@ -855,8 +855,7 @@ func batchPeriod(windows []runWindow, idxs []int) (from, to float64) {
 // (early first message, late last message) at the END of the run, and its
 // early first-ts clamps the bound at the run's start — no per-batch advance
 // ever fires and an interrupted run loses every committed batch's progress
-// together (the 2026-07 E2E watermark-loss incident, see
-// docs/superpowers/specs/memory-e2e-report.md "Second issue found").
+// together (the 2026-07 E2E watermark-loss incident).
 //
 // maxPerWindow bounds one window's message count (memory.max_window_messages)
 // so a single busy channel cannot form one giant prompt that blows the model

@@ -80,7 +80,7 @@ Render clause (ex-MEM-13): a ref already present in an input episode's `## Prove
 
 *Extension (2026-12-24, Slack on the local model; the rules above are unchanged):* a Slack prompt too long for the local model is asked again at once in smaller parts: a batch as its halves, a single window as its older and newer half, cut between two seconds. Nothing is lost or counted. The watermark follows each finished part unless an unfinished window of another channel holds it; the part is then extracted again in the next run (a duplicate rather than a hole, as above). Only a window that cannot be cut (all of one second) has failed; it spends the attempt budget above. Cloud windows and batches are never cut this way. Limit: such a quarantine is recorded in `memory_extract_failures`, so the settings screen's "skipped this week" (`ai_local_state`) leaves it out. Guards: `internal/memory/extract_local_limit_test.go`.
 
-Hardening, one line each (details: changelog + `docs/superpowers/specs/memory-e2e-report.md`):
+Hardening, one line each (details: changelog):
 - shape-degenerate replies (JSON parses, every episode ref-less) freeze like an AI error, never read as routine chatter; a genuinely empty `[]` advances cleanly; counted in `RunStats.Malformed`;
 - quiet channels group into one AI call (`groupWindowsIntoBatches`, caps `memory.batch_max_channels`/`memory.batch_max_messages`, default 20/1500) — freeze is then per-batch, an owner-approved trade-off (2026-07-15); a window already at the message cap still gets a solo batch, so busy channels keep per-channel isolation;
 - a chunk cap cutting inside one whole-truncated second drains the entire second (`ListMemoryExtractMessages`), so same-second rows can never be skipped forever;

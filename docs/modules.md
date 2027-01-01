@@ -362,7 +362,7 @@ A part has the level of its most critical submodule.
 | Tower interface | C1 | O | Typed commands every client uses to reach the data. | [tower-interface](features/tower-interface.md) |
 | Design system | C4 | - | Components and tokens for Mac and iPhone. | [desktop-style-guide](design/desktop-style-guide.md) |
 
-- **Go:** `config`, `daemon`, `db`, `dbfile`, `dbshell`, `dbtest`, `fsutil`, `gittest`, `inventory`, `lockstats`, `logcanary`, `pathglob`, `platform`, `powerstate`, `proctest`, `sqlcipher`, `textutil`, `tower`, `transporttest`, `ui`
+- **Go:** `config`, `daemon`, `db`, `dbfile`, `dbshell`, `dbtest`, `docscheck`, `fsutil`, `gittest`, `inventory`, `lockstats`, `logcanary`, `pathglob`, `platform`, `powerstate`, `proctest`, `sqlcipher`, `textutil`, `tower`, `transporttest`, `ui`
 - **Swift and others:** WatchtowerCore, DesignKit, WatchtowerInterface
 
 ## Code modules
@@ -468,7 +468,7 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 
 ### Go packages (`internal`)
 
-171 modules, 267 packages with the nested ones: 88 at C1, 64 at C2, 64 at C3, 51 at C4. Grouped by business part; nested packages follow their parent. The number after a name is how many other `internal` packages import it, tests left out.
+172 modules, 268 packages with the nested ones: 88 at C1, 64 at C2, 64 at C3, 52 at C4. Grouped by business part; nested packages follow their parent. The number after a name is how many other `internal` packages import it, tests left out.
 
 #### Staying informed: Go
 
@@ -797,6 +797,7 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 | `dbfile` (3) | C1 | M | - | Holds the one rule that tells a plaintext SQLite file from an encrypted one: the file's header decides. | An encrypted file is treated as plaintext, or the reverse | - |
 | `dbshell` | C3 | M | - | Holds the pure parts of `watchtower db shell`: the statement splitter, the dot-command parser and the result formatter. | The database shell shows wrong results | - |
 | `dbtest` | C4 | - | - | Opens a database for tests and reports every statement it runs. | Test support | - |
+| `docscheck` | C4 | - | - | Checks the documents of this repository: links, paths, citations, the feature index and the docs/README.md table (`make docs-check`). | A dead link or path in a document is not noticed | - |
 | `fsutil` (50) | C1 | SM | RF | Holds the small file helpers that secrets and private payloads share: owner-only temp files and (see atomic.go, lock.go) atomic rewrites and cross-process locks. | Secret files are readable by others, or a write leaves half a file | [files](inventory/files.md); surface: auth-secrets |
 | `gittest` | C4 | - | - | Holds test-only setup for packages whose tests create git repositories under t.TempDir. | Test support | - |
 | `inventory` | C4 | - | - | Hosts the guard test for docs/inventory/.  docs/inventory/*.md catalogs behavioral contracts (INBOX-01, TRACKS-03, ...) each protected by named test guards. | A contract without a guard is not noticed | - |
