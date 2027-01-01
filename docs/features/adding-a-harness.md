@@ -90,6 +90,7 @@ Implement one only when the agent has the thing (`internal/harness/`):
 - `ScreenRelay`: its screen starts behind `workbench <verb>`; hooks ask `Active`.
 - `GatedChild`: the PATH of a chat child the permission gate answers for. Required with `Caps.LLM.ChatGate`.
 - `UserMCP`: its CLI registers MCP servers for the user.
+- `SilentReplier`: its transcript holds a fixed text where the agent ended a turn with nothing to say. Name the text, and the feed shows no such answer. Look for one in real transcripts of a session that a background task woke.
 - `CoachFolders`: a `Coach` whose files are plain `AGENTS.md` and `skills/<name>/SKILL.md` in its own folders. Name them (and, with `CoachUserFile`, an owner's file that is not `AGENTS.md`). The coach's and the tuning session's destinations then need no code of their own, but the Desktop's labels and the pinned set of `TestCOACH01_HarnessDestinationsArePinned` do.
 - `Analytics.AnalyticsReport`: `TextVariant`, the suffix of report texts that name the agent's own files and tools (add a wording only for a setting that exists; the neutral `.any` one covers the rest); `CountsCompactions` and `CountsDenials`, on only when the import stores those events, else the agent stays out of their rates; the cache rule; and `ListPriceModel` when its calls are not stored under the ids of `internal/pricing`. `TestAnalyticsReport_MeasuredEvents` pins the flags.
 

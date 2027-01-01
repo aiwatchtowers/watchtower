@@ -34,7 +34,7 @@
 
 **Status:** Enforced
 
-**Observable:** The feed holds owner messages, agent `text`, ask answers, Watchtower-typed lines, the start brief, subagent markers and separators, plus Claude Code notices (`<task-notification>`, `<teammate-message …>` user records) as `event` entries; a notice never appears as an owner entry. No tool call, tool result, meta record, thinking block, system reminder or hook output appears as an entry. Streamed duplicates of one assistant message collapse to one entry. A Codex session holds the same dialog whether its rollout is plain or zstd-compressed; a compressed rollout that does not decode yields no entries and is counted under `unknown_records["<zstd>"]` (`"<zstd-too-large>"` past the 256 MiB cap). Codex subagents join the feed's `subagents` list (from the rollout's live agents, the set a drill-in opens, bounded to the live window), not the dialog. Codex writes no queued shape: an owner line typed while a turn runs is an ordinary `user_message` and reads as a plain owner entry.
+**Observable:** The feed holds owner messages, agent `text`, ask answers, Watchtower-typed lines, the start brief, subagent markers and separators, plus Claude Code notices (`<task-notification>`, `<teammate-message …>` user records) as `event` entries; a notice never appears as an owner entry. No tool call, tool result, meta record, thinking block, system reminder or hook output appears as an entry. An answer that says nothing (blank, or the text a harness writes for an empty reply, `harness.SilentReplier`) gives no entry; an answer that only contains that text does. Streamed duplicates of one assistant message collapse to one entry. A Codex session holds the same dialog whether its rollout is plain or zstd-compressed; a compressed rollout that does not decode yields no entries and is counted under `unknown_records["<zstd>"]` (`"<zstd-too-large>"` past the 256 MiB cap). Codex subagents join the feed's `subagents` list (from the rollout's live agents, the set a drill-in opens, bounded to the live window), not the dialog. Codex writes no queued shape: an owner line typed while a turn runs is an ordinary `user_message` and reads as a plain owner entry.
 
 **Why locked:** Noise and duplicates are the failure the feature exists to remove.
 
@@ -46,6 +46,9 @@
 - `internal/harness/codex/feed_rollout_test.go::TestParseCodex_OwnerAgentBriefAskAnswer` (Codex: dialog only)
 - `internal/sessionfeed/compressed_test.go::TestParseCodex_CompressedRolloutGivesEntries` (Codex: the same dialog from a compressed rollout)
 - `internal/sessionfeed/compressed_test.go::TestParseCodex_QueuedOwnerLine` (Codex: no queued shape)
+- `internal/sessionfeed/silent_test.go::TestFeed02_SilentTurnGivesNoEntry`, `TestFeed02_SilentTurnOfASubagent` (an answer that says nothing is no entry)
+- `internal/sessionagent/feedcache_test.go::TestFeedCacheReadOnEqualsReadWhole` (the hub's cached feed leaves it out too)
+- the conformance cell `feed/silent-turn` (`internal/harness/conformance`, every harness module)
 
 **Locked since:** 2026-10-16
 
@@ -119,6 +122,7 @@
 
 ## Changelog
 
+- 2027-01-01 (#4271, owner approval in conversation): FEED-02 strengthened, no guard relaxed — an answer that says nothing (blank, or a harness's stand-in for an empty reply, `harness.SilentReplier`) gives no entry, for every harness. Guards added as listed.
 - 2027-01-01 (final review, #4182; owner approval: ask #3563): **FEED-05** text only: names the one record a later cycle does not delete, one the hub never recorded any save of; no guard relaxed.
 - 2027-01-01 (owner approval: ask #3551): **FEED-05** text corrected: the sealed record is in the owner's iCloud or on the Relay server, under the same request and expiry rules; every other promise stays. Strengthening, no guard relaxed: `TestFeed05_ExpiredWatchDeletesTheRecordFromTheRelay`, `TestFeed05_FailedRelayDeleteIsRetried` and `TestFeed05_RestartStillDeletesTheRecordFromTheRelay` added. **FEED-03**: `TestSessionFeedJSON_PinnedKeys` now also pins the `peer` object's keys and its absence on other entries.
 - 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **FEED-03** the entry's additive `peer` object is listed (in the output since 2026-11-18, #2003); no Go test pinned its keys at that point (the line above adds the pin); no guard relaxed.

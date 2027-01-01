@@ -59,6 +59,12 @@ The Go reader is the only parser. The Desktop runs the CLI with `--json` and dec
 - `assistant` records give only their `text` blocks, one entry per message id; the last streamed version wins. `tool_use` and `thinking` never reach the feed (FEED-02).
 - An `Agent` tool call is one `subagent` marker with type, description and status.
 
+**An answer that says nothing is no entry, for every harness** (#4271, `internal/sessionfeed/silent.go`).
+
+- That is a blank answer, or a text the harness's module names as its stand-in for an empty reply (`harness.SilentReplier`). Claude Code's is `No response requested.`, written by the CLI or by the model when a background task woke the agent and it had nothing to say.
+- Only a whole answer counts; one that contains the phrase stays.
+- The rule sits where every read ends: `readConversation`, and `FindSubagentContext` for a subagent's feed. The hub's `FeedCache` parses by itself. It keeps such entries, because one may still grow into a text, and takes them out of every read with `DropSilent`. So the Mac, the phone, the watchman and an owner-quote check see the same dialog. The cursor still passes the record.
+
 **Bad input.** Unknown record types are counted in `unknown_records`, never shown. This count is noisy on real data: it is a sign of drift, not an error. An overlong line (over 8 MiB) or invalid JSON is skipped and counted in `skipped`. A last line without `\n` waits for the next read. Both counters cover only what that call read.
 
 ## Peer entries

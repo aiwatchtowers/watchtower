@@ -37,11 +37,12 @@ The list is closed (WATCHMAN-03) and workbench-only: no Slack, mail, calendar or
 - The other sources leave out what the twin wrote. The owner's later answer to a parked or handed item, and owner-first and superseded items, are learned as his.
 - The owner's commits are those authored by the folder's `user.email` (any author when none is set) without an agent trailer.
 - A row that cannot be read (corrupt JSON, no `decided_at`) is skipped, logged by id and counted (`SkipCounter`). The cursor moves past it.
-- When the backfill has drained, `git` and `turn` set `lo` to `end`, so a finished source reads only new rows. The `turn` cursor also keeps the last turn read of older sessions active within 24 h, so a new line in an older session is not missed.
+- When the backfill has drained, `git` and `turn` set `lo` to `end`, so a finished source reads only new rows. The `turn` cursor also keeps the last turn read of older sessions active within 24 h (`|<mark>,…`), so a new line in an older session is not missed.
+- **A mark of a turn names its entry**, `<sid>:<idx>:<entry id>` (`#<idx>` for an entry with no usable id), and the id counts. Indexes move when a feed is rebuilt or an update shows fewer entries (#4271); no turn is skipped and none is learned twice. When the id is gone the session is read again; a precedent is stored once per entry id. A mark of an older version holds the index alone, so its session is read again. A turn already learned or refused keeps what it has and is not labelled again (`WatchmanKnownKeys`).
 
 ### A chat the harness reads itself (OpenCode)
 
-- Its feed can come back with the same entries at other indexes. So its marks also name the entry (`<sid>:<idx>:<entry id>`) and the id counts. When the id is gone the session is read again; a precedent is stored once per entry id. A turn that an export recovers before the marked entry is not learned.
+- Its feed can come back rebuilt with the same entries at other indexes; the marks follow the entry id. A turn that an export recovers before the marked entry is not learned.
 - A feed read only in part (`instructions.ErrPartialFeed`) teaches nothing in that run: a missing agent text would pair the owner's words with the wrong situation. Its mark stays, and the other sessions go on.
 - It is read once a run until it is whole or 24 h after its last activity. After that it is given up as an unreadable session.
 - A run that ends while a transcript is read says nothing about that transcript: the cursor stays and the next run reads it.
