@@ -6,8 +6,35 @@ team form → LLM profile → feature splash) is gone: two steps, no LLM,
 no source required. The third step, About you (role, manager, reports,
 peers), was removed on 2026-10-14 (owner decision, #758). A last step,
 Background AI (`aiConsent`), was added on 2026-11-18 (#1886) and is skipped
-once the answer is decided. Step-by-step walkthrough: [`docs/onboarding-flow.md`](../onboarding-flow.md).
+once the answer is decided.
 UI text is English only.
+
+## Steps and code
+
+Goals → Connect → Background AI → finish → Home. Connect is skipped for
+Development only and for zero goals, Background AI once it is decided.
+`OnboardingRoute` reads the goals of the last successful Continue
+(`onboarding_v2_goals`), not the checkboxes, so the step dots do not move
+while the owner picks.
+
+- **Continue on Goals** writes in this order: the AI agent (when the pick
+  differs), the workspace (only without a Slack account), the history depth
+  (when unset), the language (when changed), the features. It stops at the
+  first failure.
+- **Finish** writes `onboarding_done` first. When that fails nothing else
+  happens and the button tries again. Then the daemon is
+  started, or restarted once when it already runs, in the background; then
+  come the rest of the database wiring and, on the first run only, Home.
+
+| What | Where (`WatchtowerDesktop/Sources/`) |
+|---|---|
+| Saved step, legacy migration, route | `WatchtowerCore/Services/OnboardingStateMachineV2.swift` |
+| Container and step indicator | `App/OnboardingV2View.swift` |
+| Goals | `Views/Onboarding/OnboardingGoalsStepView.swift`, `FeatureCustomizeView.swift`; `WatchtowerCore/Services/OnboardingGoalsModel.swift`, `OnboardingFeaturePlan.swift` |
+| Language | `Views/Components/AssistantLanguagePicker.swift`; `WatchtowerCore/Services/AssistantLanguage.swift` |
+| Connect | `Views/Onboarding/OnboardingConnectStepView.swift`; `WatchtowerCore/Services/OnboardingConnectPlan.swift`, `PeopleRosterLoad.swift` |
+| Profile write | `WatchtowerCore/Services/OnboardingProfileWriter.swift` |
+| Finish | `App/OnboardingCompletion.swift`; `WatchtowerCore/Services/OnboardingFinishPlan.swift`; `AppState.leaveOnboardingStep`, `reconcileOnboarding`, `landOnHome` |
 
 ## Contracts
 
