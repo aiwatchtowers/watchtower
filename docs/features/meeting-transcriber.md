@@ -16,6 +16,7 @@ Specs: [base design](../superpowers/specs/2026-07-13-meeting-transcriber-design.
 ## Data and writers
 
 - `meeting_transcripts` is the row of a recording. `event_id` is `ON DELETE SET NULL`: a transcript outlives its event.
+- The calendar cleanups (`DeleteStaleCalendarEvents`, `ClearGoogleAccountCalendarData`) keep an event that a transcript or a recap still names, so a recorded meeting that was cancelled later stays. They use `NOT EXISTS` on purpose: with `NOT IN` one NULL `event_id` would match nothing.
 - `watchtower meeting-prep transcript save|recap|list|show|notes` is the Go side. The transcript travels in `--transcript-file`, never on argv.
 - The Desktop writes directly: the notes (`MeetingTranscriptQueries.saveNotes`), the soft delete of an utterance (`setUtteranceDeleted`) and the link to an event (`linkToEvent`).
 - `pending_transcripts` holds recordings not yet saved. The Desktop is its only writer and Go never reads it.

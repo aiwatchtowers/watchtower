@@ -9,6 +9,7 @@ How a transcript gets the names of its speakers: roles from the audio, and a reg
 - `transcription.diarizationThreshold` (0.6, accepted in 0.3–0.9) sets the strictness: lower gives more speakers.
 - «Я» comes from the `rec_X.activity` sidecar: mic and system level per 100 ms, written by `SystemAudioRecorder` and swept with the other `rec_*` files.
 - The owner's voice refines «Я» in a meeting room. The owner is known by the emails of `google_accounts`. A tie goes to the mic-dominant speaker that matches the owner; a winner who is clearly a colleague is refused. With no known owner the mic level decides alone. The rule is in the doc comment of `RoleAssigner.clusterLabels`.
+- The `meeting.recap` and `meeting.notes` prompts describe both cases: a line with a `[label]` prefix and a line without one (diarization off, or notes the owner pasted). Keep both, or the model invents speakers (`TestMeetingPromptsSpeakerAttribution`).
 
 ## Voice registry
 
