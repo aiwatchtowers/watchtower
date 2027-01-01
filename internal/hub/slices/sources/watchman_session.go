@@ -221,12 +221,12 @@ func watchmanReviews(s db.WatchmanSettings) map[string]watchmanReview {
 func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, error) {
 	var records []watchmanSessionPayload
 	err := readTx(ctx, s.d, func(tx *sql.Tx) error {
-		published, err := s.sessions.published(ctx, tx)
-		if err != nil || len(published) == 0 {
-			return err
-		}
 		armings, err := db.WatchmanSessionArmings(ctx, tx)
 		if err != nil {
+			return err
+		}
+		published, err := s.sessions.publishedWith(ctx, tx, armings)
+		if err != nil || len(published) == 0 {
 			return err
 		}
 		goals := &shownGoals{tx: tx, targets: map[int64]int64{}, goals: map[int64]*watchmanGoal{}}

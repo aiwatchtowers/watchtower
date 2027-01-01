@@ -259,6 +259,11 @@ public struct WatchmanSession: SliceMirror, Identifiable {
     /// The session above that hands over a sub-session Watchman has only through it; 0 otherwise, and from an older
     /// tower. `armedTargetID` is then the target that session is held through, if any.
     public let armedSessionID: Int64
+    /// The session that shows the Watchman view of the goal this one shows too: this one opens as itself. 0 on that
+    /// session, on one without a goal, and from an older tower.
+    public let umbrellaSessionID: Int64
+    /// Something in the session waits for the owner, by the tower's rule; false from an older tower.
+    public let waitsForOwner: Bool
     /// The session's own instruction, whole.
     public let instruction: String
     public let goal: Goal?
@@ -286,6 +291,8 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         since: Date? = nil,
         armedTargetID: Int64 = 0,
         armedSessionID: Int64 = 0,
+        umbrellaSessionID: Int64 = 0,
+        waitsForOwner: Bool = false,
         instruction: String = "",
         goal: Goal? = nil,
         merging: Merging = .unknown,
@@ -300,6 +307,8 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         self.since = since
         self.armedTargetID = armedTargetID
         self.armedSessionID = armedSessionID
+        self.umbrellaSessionID = umbrellaSessionID
+        self.waitsForOwner = waitsForOwner
         self.instruction = instruction
         self.goal = goal
         self.merging = merging
@@ -315,6 +324,8 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         case armed, since
         case armedTargetID = "armedTargetId"
         case armedSessionID = "armedSessionId"
+        case umbrellaSessionID = "umbrellaSessionId"
+        case waitsForOwner
         case instruction, goal, merging, reviews, reviewsHint, progress, journal
     }
 
@@ -352,6 +363,8 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         since = try values.decodeIfPresent(Date.self, forKey: .since)
         armedTargetID = try values.decodeIfPresent(Int64.self, forKey: .armedTargetID) ?? 0
         armedSessionID = try values.decodeIfPresent(Int64.self, forKey: .armedSessionID) ?? 0
+        umbrellaSessionID = try values.decodeIfPresent(Int64.self, forKey: .umbrellaSessionID) ?? 0
+        waitsForOwner = try values.decodeIfPresent(Bool.self, forKey: .waitsForOwner) ?? false
         instruction = try values.decodeIfPresent(String.self, forKey: .instruction) ?? ""
         goal = try values.decodeIfPresent(Goal.self, forKey: .goal)
         merging = Self.merging(try? values.decode(WireMerging.self, forKey: .merging))

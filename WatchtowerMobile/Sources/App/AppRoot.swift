@@ -774,6 +774,7 @@ final class AppRoot {
         loggedUnreadableGrants.remove(hubID)
         DeviceSettings.removeChoices(of: hubID, defaults: defaults)
         env.boardFolds.forget(hubID: hubID)
+        env.watchmanFolds.forget(hubID: hubID)
         env.readingPlaces.remove(scope: hubID)
         if filesFree {
             do {

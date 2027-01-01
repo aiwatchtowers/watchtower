@@ -156,8 +156,12 @@ public final class WatchmanSessionViewModel {
 
     // MARK: - What the views draw
 
-    /// A session Watchman has without a goal (handed over before goals) stays in the workchat.
-    public var screen: Screen { record?.armed == true && record?.goal != nil ? .watchman : .workchat }
+    /// A session Watchman has without a goal (handed over before goals) stays in the workchat, and so does one whose goal
+    /// another session, its umbrella, shows.
+    public var screen: Screen {
+        guard let record, record.armed, record.goal != nil, record.umbrellaSessionID == 0 else { return .workchat }
+        return .watchman
+    }
     public var showsWatchmanButton: Bool { record?.armed == true }
     /// The tower refuses a session whose agent Watchman cannot take, so none is offered for it, nor before the session's
     /// own record says which agent it runs.
