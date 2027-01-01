@@ -355,8 +355,8 @@ final class OwnerAsksViewModel {
     /// An answer's line went to `sessionID` (sent, typed, copied or held):
     /// the page shows that terminal and moves the keyboard into it.
     @ObservationIgnored var onDelivered: ((_ projectID: Int64, _ sessionID: Int64, _ delivery: Delivery) -> Void)?
-    /// How Watchman has a session that shows its Watchman view, not its
-    /// terminal; nil for any other.
+    /// How Watchman has a session for a goal, whether it shows its Watchman
+    /// view or its own modes; nil for any other.
     @ObservationIgnored var heldState: (Int64) -> WatchmanArmedState? = { _ in nil }
     /// A workbench's open asks were read: the page opens a new one's drawer
     /// if its session is on screen (`WorkbenchesViewModel.openNewAsk`).

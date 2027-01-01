@@ -887,6 +887,55 @@ final class WatchmanCenterTests: XCTestCase {
         await untilObserved { vm.layout(projectID: project).primary == .sessionChat(session) }
     }
 
+    /// Another process hands the parent over: its sub-session's terminal stays on screen with its mode switch, while
+    /// the ask drawer still knows that Watchman has it. The parent finishes: the sub-session's pane becomes the view.
+    func testACoveredSubSessionKeepsItsPaneUntilItTakesTheView() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (project, target, sessions) = try await pool.write { db -> (Int64, Int64, [Int64]) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"])
+            let sessions = try ["main", "sub"].map { title in
+                let id = try TerminalSessionQueries.create(db, .init(
+                    projectID: project, kind: .claude, title: title, folderPath: "/tmp/acme",
+                    agentSessionID: UUID().uuidString.lowercased())).id
+                try TestDatabase.setSessionTarget(db, session: id, target: target)
+                return id
+            }
+            try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [sessions[0], sessions[1]])
+            return (project, target, sessions)
+        }
+        let (main, sub) = (sessions[0], sessions[1])
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "WatchmanCenterTests-\(UUID().uuidString)"))
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
+        let time = StepSleep()
+        let center = WatchmanCenter(runner: ScriptedWatchmanRunner(status: Fixtures.results)) { try await time.sleep($0) }
+        vm.watchman = center
+        var layout = WorkspaceLayout.default
+        layout.show(.session(sub))
+        vm.setLayout(layout, projectID: project)
+        center.observeArming(pool: pool)
+        await untilObserved { center.armings != nil }
+        XCTAssertNil(vm.asks.heldState(sub))
+
+        let other = try DatabaseQueue(path: path)
+        try await other.write { try TestDatabase.armWatchman($0, "target", target) }
+        await time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { center.heldSessions == [main] }
+        XCTAssertEqual(vm.layout(projectID: project).primary, .session(sub))
+        XCTAssertFalse(vm.layout(projectID: project).isWithWatchman(sub))
+        XCTAssertEqual(vm.asks.heldState(sub)?.umbrella, main)
+        XCTAssertNotNil(vm.asks.heldState(main))
+
+        try await other.write {
+            try $0.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-12-09T03:00:00Z' WHERE id = ?", arguments: [main])
+        }
+        await time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { vm.layout(projectID: project).primary == .sessionWatchman(sub) }
+        XCTAssertNil(vm.asks.heldState(main), "finished: its terminal is the owner's")
+    }
+
     /// Handed over with the terminal on screen, then the goal is reached: the Watchman view stays with its report,
     /// in this run and after a restart — the conversion is saved, not made only on read.
     func testReachedGoalKeepsTheWatchmanViewAcrossARestart() async throws {

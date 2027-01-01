@@ -1016,7 +1016,11 @@ final class WorkbenchesViewModel {
         decisionDiscuss.hiddenSessions = { [weak self] in self?.deletingSessionIDs ?? [] }
         asks.watchedProjectID = { [weak self] in self?.selectedWorkbenchID }
         asks.onLoaded = { [weak self] projectID in self?.openNewAsk(projectID: projectID) }
-        asks.heldState = { [weak self] in self?.watchman?.heldState(sessionID: $0) }
+        // Covered, not "shows the Watchman view": Watchman has the goal's other sessions too.
+        asks.heldState = { [weak self] id in
+            guard let watchman = self?.watchman, watchman.coveredWithGoal?.contains(id) == true else { return nil }
+            return watchman.armedState(sessionID: id)
+        }
         asks.onDelivered = { [weak self] projectID, sessionID, delivery in
             self?.showAnsweredSession(sessionID, projectID: projectID, delivery: delivery)
         }

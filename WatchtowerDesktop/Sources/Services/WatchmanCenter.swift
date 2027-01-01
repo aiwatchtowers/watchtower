@@ -1423,15 +1423,22 @@ final class WatchmanCenter {
         return armings[id] ?? .unarmed
     }
 
-    /// The sessions that show their Watchman view: handed over, with a goal.
-    /// One without a goal keeps its terminal and Workchat. nil: not read yet.
+    /// The sessions that show their Watchman view: handed over, one for each
+    /// goal of a workbench. The goal's other sessions, and one without a goal,
+    /// keep their terminal and Workchat. nil: not read yet.
     var heldSessions: Set<Int64>? {
+        armings.map { Set($0.filter(\.value.showsWatchmanView).keys) }
+    }
+
+    /// Every session Watchman has for a goal, whichever shows its Watchman
+    /// view. nil: not read yet.
+    var coveredWithGoal: Set<Int64>? {
         armings.map { Set($0.filter { $0.value.goal != nil }.keys) }
     }
 
     /// How Watchman has the session; nil unless it shows its Watchman view.
     func heldState(sessionID id: Int64) -> WatchmanArmedState? {
-        guard let state = armings?[id], state.goal != nil else { return nil }
+        guard let state = armings?[id], state.showsWatchmanView else { return nil }
         return state
     }
 
