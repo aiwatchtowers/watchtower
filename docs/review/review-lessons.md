@@ -4117,3 +4117,25 @@ Entry format:
 - weak-dimension: 7. The dark wake, the state the audio gate exists for, was only simulated through its bits.
 - rule-gap (candidate, dim 7): *an environment skip reads the state from the system before the test starts, never from the failure, is a pure function with a test for each answer, runs the test on an unknown state, and never applies in CI.*
 - outcome: TBD
+
+## 2026-12-31 — feature/quiet-start (0c2d51b188, final whole-branch review vs origin/main: Inbox rules and their setup, the one-time clearing of the Inbox, modules, Create/Brainstorm, the short brief, the help "?"; about 600 files; panel: prosecutor in two parts (Go 2, apps 0) + codex in four areas (7) + silent-failure-hunter (3) + pr-test-analyzer (2) + code-reviewer (5); judge verified by reading, no runs) — verdict: changes-needed (one line of code, two of documents)
+
+- contested: `chat.set_brainstorm` checks the socket, not the signed app. Upheld although the plan prescribes that very check: the spec says "any caller but the Mac app", the call lifts an Approve, and a workbench agent is a process of the same user. The branch's own `inbox.setup.save` has the right check. [9]
+- contested: target ids inside `briefings.attention` / `your_day` are not translated for the other host. Real, but main's brief already opens the wrong target for a `your_day` item; the short brief adds the wrong due date and facts. Cut from major to minor, after the PR. [8]
+- false-positive: the owner-edited Waiting for me card that stays unread when its rows are folded (INBOX-10: the edited copy only loses its folded rows). Bring Back during the removal of the twin module leaves the shared switch off (Bring Back is specified as "back, but off"). [6]
+- miss: only codex compared the always-on host's missing tables with a sentence that claims nothing exists. No lane compared the caller check of one new owner-only command with that of the other. [6/9]
+- weak-dimension: 8 for a peer on the previous version. The clearing's documents cover the order of records, not a host that does not know the new table.
+- rule-gap (candidate, dim 9): *a tower command that loosens an Approve or a guard checks `Origin.Desktop`, never `Transport == "socket"` alone; a test calls it from the socket without the Desktop.*
+- rule-gap (candidate, dim 8): *a new journalled table names in `always-on-hub.md` what a host of the previous version does with its rows, and the release notes give the order of the updates when that matters.*
+- rule-gap (candidate, dim 6): *a sentence that says "nothing" is withheld on a host that by design lacks one of the tables it speaks for.*
+
+## 2026-12-31 — wt/session-5-8 (#1508: the session composer on the iPhone and the Mac keeps the caret line in view past its height limit; the Mac Workchat field grows to 40 % of the pane; panel: prosecutor (6) + codex (0, two rounds) + pr-test-analyzer + code-reviewer (2, silent-failure lens folded in); judged after the fix rounds, by reading, no runs) — verdict: approve (three minors left)
+
+- contested: "Modifying state during view update" logged by the new tests. Not put on the diff: main already writes the height synchronously from `updateNSView` through `applyOutside` → `textDidChange`, and every height call the diff adds is deferred. Read, not reproduced on main. [8]
+- false-positive: a width-only narrowing said to lose the caret; its test passed without a fix and was kept. [6]
+- miss: no lane listed every writer of the Mac text view. The picker's accept sets `string` directly, posts no change and skips the new caret scroll; raised by the judge. [6]
+- miss: the guide gave one height limit for "every chat" while the help and embedded chats have their own. [6]
+- weak-dimension: 6. The first fix covered typing only; storage edits (list items, paste tokens, outside tails) came out one path at a time over the rounds.
+- rule-gap (candidate, dim 6): *a fix that hangs on a text view's change notification lists every writer of its text (typing, storage edit, `string =`, undo, picker accept, outside write) and says for each whether the notification fires.*
+- rule-gap (candidate, dim 7): *a test's doc comment names only the cases the test asserts.*
+- outcome: TBD
