@@ -21,10 +21,13 @@ const cutMark = "… [cut] …"
 
 // Filter picks the owner's lines written since the hand-over (since) out of
 // entries, in their order, with secrets redacted. What another session,
-// Watchtower or the app typed is not the owner's; what the owner sends from the
-// phone is, though Watchtower types it. since counts from the start of its
-// second, as a transcript may hold whole seconds, and a line whose time could
-// not be read counts too: one line too many is safer than one lost.
+// Watchtower, the app or the harness wrote is not the owner's
+// (sessionfeed.TypedByOthers, OwnerWords); what the owner sends from the phone
+// is, though Watchtower types it. since counts from the start of its second, as
+// a transcript may hold whole seconds. A line whose time could not be read
+// counts too, with a zero At: that sorts first and compares as older than any
+// approval, so the caller must give it the time of the read that first saw it
+// before it saves or compares the line (the store keeps the first time).
 func Filter(entries []sessionfeed.Entry, since time.Time) []db.OwnerLine {
 	since = since.Truncate(time.Second)
 	var out []db.OwnerLine
@@ -32,7 +35,7 @@ func Filter(entries []sessionfeed.Entry, since time.Time) []db.OwnerLine {
 		if e.Kind != sessionfeed.KindOwner || sessionfeed.TypedByOthers(e.Text) || (!e.At.IsZero() && e.At.Before(since)) {
 			continue
 		}
-		text := instructions.StripAppStartPrompts(e.Text)
+		text := instructions.StripAppStartPrompts(sessionfeed.OwnerWords(e))
 		if text == "" {
 			continue
 		}

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -47,15 +49,9 @@ type OwnerSession struct {
 	SavedAt                   time.Time // the last save in which every conversation was read or known
 }
 
-// ownerCursors are the cursors of the conversations of m that have one.
-func ownerCursors(m map[string]OwnerConversation) map[string]string {
-	out := map[string]string{}
-	for id, c := range m {
-		if c.Cursor != "" {
-			out[id] = c.Cursor
-		}
-	}
-	return out
+// equal reports whether c and o say the same; times compare as moments.
+func (c OwnerConversation) equal(o OwnerConversation) bool {
+	return c.Cursor == o.Cursor && c.Complete == o.Complete && c.ReadAt.Equal(o.ReadAt) && c.GoneAt.Equal(o.GoneAt)
 }
 
 // wmOptTime is wmNanoTime, "" for the zero time; wmParseOptTime reads it.
@@ -74,11 +70,15 @@ func wmParseOptTime(s string) (time.Time, error) {
 }
 
 // SaveOwnerLines stores s and adds lines in one transaction. from is the
-// cursor of every conversation that had one when the caller read s; saved is
-// false, and nothing is written, when the stored cursors are others by now:
-// another process saved first, or the rows were pruned. Earlier lines stay;
-// one saved again keeps its place and takes the text given.
-func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]string, lines []OwnerLine) (saved bool, err error) {
+// Conversations of the session as the caller read them, nil when nothing was
+// saved; saved is false, and nothing is written, when the stored ones differ
+// in anything by now: another process saved first, or the rows were pruned.
+//
+// What is saved is not lost to a later save. A deleted parent or target reads
+// as 0 in terminal_sessions, so 0 keeps the stored link, and with no target an
+// empty GoalTargets keeps the stored list; ReadTo and SavedAt never go back;
+// a line stays as it was first saved (saveOwnerLine).
+func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]OwnerConversation, lines []OwnerLine) (saved bool, err error) {
 	goals, conversations := []byte("[]"), []byte("{}")
 	if len(s.GoalTargets) > 0 {
 		goals, err = json.Marshal(s.GoalTargets)
@@ -99,23 +99,24 @@ func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]string, lines []Own
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if !maps.Equal(ownerCursors(stored), from) {
+		if !maps.EqualFunc(stored, from, OwnerConversation.equal) {
 			return nil
 		}
 		if _, err := tx.Exec(`INSERT INTO watchman_owner_sessions
 				(session_id, workbench_id, title, target_id, parent_session_id, goal_targets, conversations, read_to, first_saved_at, saved_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(session_id) DO UPDATE SET workbench_id = excluded.workbench_id, title = excluded.title,
-				target_id = excluded.target_id, parent_session_id = excluded.parent_session_id, goal_targets = excluded.goal_targets,
-				conversations = excluded.conversations, read_to = excluded.read_to, saved_at = excluded.saved_at`,
+				goal_targets = CASE WHEN excluded.target_id = 0 AND excluded.goal_targets = '[]' THEN goal_targets ELSE excluded.goal_targets END,
+				target_id = CASE WHEN excluded.target_id = 0 THEN target_id ELSE excluded.target_id END,
+				parent_session_id = CASE WHEN excluded.parent_session_id = 0 THEN parent_session_id ELSE excluded.parent_session_id END,
+				conversations = excluded.conversations,
+				read_to = MAX(read_to, excluded.read_to), saved_at = MAX(saved_at, excluded.saved_at)`,
 			s.SessionID, s.WorkbenchID, s.Title, s.TargetID, s.ParentSessionID, string(goals), string(conversations),
 			wmOptTime(s.ReadTo), wmOptTime(s.FirstSavedAt), wmOptTime(s.SavedAt)); err != nil {
 			return err
 		}
 		for _, l := range lines {
-			if _, err := tx.Exec(`INSERT INTO watchman_owner_lines (session_id, conv, entry_id, at, text) VALUES (?, ?, ?, ?, ?)
-				ON CONFLICT(session_id, conv, entry_id) DO UPDATE SET at = excluded.at, text = excluded.text`,
-				s.SessionID, l.Conv, l.EntryID, wmNanoTime(l.At), l.Text); err != nil {
+			if err := saveOwnerLine(tx, s.SessionID, l); err != nil {
 				return err
 			}
 		}
@@ -126,6 +127,28 @@ func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]string, lines []Own
 		return false, fmt.Errorf("saving the owner's lines of session %d: %w", s.SessionID, err)
 	}
 	return saved, nil
+}
+
+// saveOwnerLine adds l unless it is saved already: the same entry with the
+// same text, whose row and time stay. An entry id may be an offset, so after a
+// transcript is written anew the same id can be another line: that one gets a
+// row of its own, under the id with "#2", "#3" and so on.
+func saveOwnerLine(tx *sql.Tx, session int64, l OwnerLine) error {
+	id := l.EntryID
+	for n := 2; ; n++ {
+		var text string
+		err := tx.QueryRow(`SELECT text FROM watchman_owner_lines WHERE session_id = ? AND conv = ? AND entry_id = ?`,
+			session, l.Conv, id).Scan(&text)
+		if errors.Is(err, sql.ErrNoRows) {
+			_, err = tx.Exec(`INSERT INTO watchman_owner_lines (session_id, conv, entry_id, at, text) VALUES (?, ?, ?, ?, ?)`,
+				session, l.Conv, id, wmNanoTime(l.At), l.Text)
+			return err
+		}
+		if err != nil || text == l.Text {
+			return err
+		}
+		id = l.EntryID + "#" + strconv.Itoa(n)
+	}
 }
 
 // OwnerSessionSaved returns what is saved of session id and its lines, oldest
@@ -212,14 +235,25 @@ func SaveOwnerReadsTx(tx *sql.Tx, roundID, workbenchID int64, folderRoot, branch
 // PruneOwnerLines removes the saved rows, in all three tables, of every
 // session Watchman has no use for any more (ownerKeep); n is how many
 // sessions went. While a Take back can still be undone it removes nothing:
-// for a closed session the rows are the only copy.
+// for a closed session the rows are the only copy. A session whose saved row
+// cannot be read stays and is logged; it does not stop the others.
 func (db *DB) PruneOwnerLines(ctx context.Context, now time.Time) (n int64, err error) {
+	return db.pruneOwnerLines(ctx, now, func() {})
+}
+
+// pruneOwnerLines is PruneOwnerLines; between runs before the transaction that
+// deletes (a test's seam).
+func (db *DB) pruneOwnerLines(ctx context.Context, now time.Time, between func()) (n int64, err error) {
 	// Found with no write lock held, then again in the transaction that
 	// deletes: a hand-over or a Take back in between counts.
-	ids, err := ownerSessionsToPrune(ctx, db, now)
+	ids, unreadable, err := ownerSessionsToPrune(ctx, db, now)
+	for _, id := range slices.Sorted(maps.Keys(unreadable)) { // the error's type only: its text may quote the row
+		log.Printf("watchman: the saved owner's lines of session %d are kept, its goals cannot be read: %T", id, unreadable[id])
+	}
 	if err == nil && len(ids) > 0 {
+		between()
 		err = db.WithTx(func(tx *sql.Tx) error {
-			if ids, err = ownerSessionsToPrune(ctx, tx, now); err != nil || len(ids) == 0 {
+			if ids, _, err = ownerSessionsToPrune(ctx, tx, now); err != nil || len(ids) == 0 {
 				return err
 			}
 			list, err := json.Marshal(ids)
@@ -244,32 +278,33 @@ func (db *DB) PruneOwnerLines(ctx context.Context, now time.Time) (n int64, err 
 	return int64(len(ids)), nil
 }
 
-func ownerSessionsToPrune(ctx context.Context, q Querier, now time.Time) ([]int64, error) {
+// ownerSessionsToPrune lists the sessions to prune, and the saved ones whose
+// row cannot be read, which stay, with the error.
+func ownerSessionsToPrune(ctx context.Context, q Querier, now time.Time) (ids []int64, unreadable map[int64]error, err error) {
 	var undoable bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_takebacks WHERE taken_at >= ?)`,
 		wmNanoTime(now.Add(-WatchmanTakebackKeep))).Scan(&undoable); err != nil || undoable {
-		return nil, err
+		return nil, nil, err
 	}
 	saved, err := ownerLinks(ctx, q, `SELECT session_id, 0 FROM watchman_owner_sessions
 		UNION SELECT session_id, 0 FROM watchman_owner_lines UNION SELECT session_id, 0 FROM watchman_owner_reads`)
 	if err != nil || len(saved) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	k, err := newOwnerKeep(ctx, q)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []int64
 	for _, id := range slices.Sorted(maps.Keys(saved)) {
 		keep, err := k.session(id)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !keep {
-			out = append(out, id)
+			ids = append(ids, id)
 		}
 	}
-	return out, nil
+	return ids, k.unreadable, nil
 }
 
 // ownerPlace is where a session stands: its target, its parent and, from a
@@ -286,24 +321,27 @@ type ownerPlace struct {
 // sub-session's work lands with the parent's branch. A session that is gone is
 // read from its saved row.
 type ownerKeep struct {
-	ctx     context.Context
-	q       Querier
-	saved   map[int64]ownerPlace
-	live    map[int64]ownerPlace // terminal_sessions, finished ones too
-	parents map[int64]int64      // targets: id -> parent, 0 = none
-	goals   map[int64]int64      // the targets with a goal
-	armed   map[int64]int64      // the armed targets
-	covered map[int64]int64      // the sessions Watchman covers, finished ones too
-	inHand  map[int64]bool       // a goal's target -> handed over; filled as asked
+	ctx   context.Context
+	q     Querier
+	saved map[int64]ownerPlace
+	// unreadable are the saved rows whose goals do not parse: they stay, and
+	// so does what is under them.
+	unreadable map[int64]error
+	live       map[int64]ownerPlace // terminal_sessions, finished ones too
+	parents    map[int64]int64      // targets: id -> parent, 0 = none
+	goals      map[int64]int64      // the targets with a goal
+	armed      map[int64]int64      // the armed targets
+	covered    map[int64]int64      // the sessions Watchman covers, finished ones too
+	inHand     map[int64]bool       // a goal's target -> handed over; filled as asked
 }
 
 func newOwnerKeep(ctx context.Context, q Querier) (*ownerKeep, error) {
-	k := &ownerKeep{ctx: ctx, q: q, inHand: map[int64]bool{}}
+	k := &ownerKeep{ctx: ctx, q: q, unreadable: map[int64]error{}, inHand: map[int64]bool{}}
 	var err error
-	if k.saved, err = ownerPlaces(ctx, q, `SELECT session_id, target_id, parent_session_id, goal_targets FROM watchman_owner_sessions`); err != nil {
+	if k.saved, err = ownerPlaces(ctx, q, `SELECT session_id, target_id, parent_session_id, goal_targets FROM watchman_owner_sessions`, k.unreadable); err != nil {
 		return nil, err
 	}
-	if k.live, err = ownerPlaces(ctx, q, `SELECT id, COALESCE(target_id, 0), COALESCE(parent_session_id, 0), '[]' FROM terminal_sessions WHERE `+NotDeletingSQL); err != nil {
+	if k.live, err = ownerPlaces(ctx, q, `SELECT id, COALESCE(target_id, 0), COALESCE(parent_session_id, 0), '[]' FROM terminal_sessions WHERE `+NotDeletingSQL, k.unreadable); err != nil {
 		return nil, err
 	}
 	if k.parents, err = ownerLinks(ctx, q, `SELECT id, COALESCE(parent_id, 0) FROM targets`); err != nil {
@@ -324,6 +362,9 @@ func (k *ownerKeep) session(id int64) (bool, error) {
 	for seen := map[int64]bool{0: true}; !seen[id]; {
 		seen[id] = true
 		if _, ok := k.covered[id]; ok {
+			return true, nil
+		}
+		if _, bad := k.unreadable[id]; bad {
 			return true, nil
 		}
 		at, live := k.live[id]
@@ -403,8 +444,9 @@ func ownerLinks(ctx context.Context, q Querier, query string) (map[int64]int64, 
 	return out, rows.Err()
 }
 
-// ownerPlaces reads a query's rows of a session id and its place.
-func ownerPlaces(ctx context.Context, q Querier, query string) (map[int64]ownerPlace, error) {
+// ownerPlaces reads a query's rows of a session id and its place; a row whose
+// goals do not parse goes to unreadable.
+func ownerPlaces(ctx context.Context, q Querier, query string, unreadable map[int64]error) (map[int64]ownerPlace, error) {
 	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
@@ -419,7 +461,8 @@ func ownerPlaces(ctx context.Context, q Querier, query string) (map[int64]ownerP
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(goals), &p.goals); err != nil {
-			return nil, fmt.Errorf("the goals saved with session %d: %w", id, err)
+			unreadable[id] = err
+			continue
 		}
 		out[id] = p
 	}

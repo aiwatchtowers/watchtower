@@ -1,9 +1,12 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,11 +24,16 @@ func ownerSession(id, target int64, cursor string) OwnerSession {
 		ReadTo:        ownerLinesNow, FirstSavedAt: ownerLinesNow, SavedAt: ownerLinesNow}
 }
 
+// readFrom is the conversations a writer read from s.
+func readFrom(cursor string) map[string]OwnerConversation {
+	return ownerSession(0, 0, cursor).Conversations
+}
+
 func ownerLine(id, text string, at time.Time) OwnerLine {
 	return OwnerLine{Conv: "c1", EntryID: id, At: at, Text: text}
 }
 
-func saveOwner(t *testing.T, d *DB, s OwnerSession, from map[string]string, lines ...OwnerLine) {
+func saveOwner(t *testing.T, d *DB, s OwnerSession, from map[string]OwnerConversation, lines ...OwnerLine) {
 	t.Helper()
 	saved, err := d.SaveOwnerLines(s, from, lines)
 	require.NoError(t, err)
@@ -126,7 +134,7 @@ func TestSaveOwnerLines_TwiceIsTheSame(t *testing.T) {
 	d := openTestDB(t)
 	s := ownerSession(7, 0, "c1:10")
 	saveOwner(t, d, s, nil, ownerLine("e1", "one", ownerLinesNow))
-	saveOwner(t, d, s, map[string]string{"c1": "c1:10"}, ownerLine("e1", "one", ownerLinesNow))
+	saveOwner(t, d, s, readFrom("c1:10"), ownerLine("e1", "one", ownerLinesNow))
 	assert.Equal(t, [3]int{1, 1, 0}, ownerRows(t, d, 7))
 }
 
@@ -135,7 +143,7 @@ func TestSaveOwnerLines_KeepsEarlierLines(t *testing.T) {
 	saveOwner(t, d, ownerSession(7, 0, "c1:10"), nil, ownerLine("e1", "one", ownerLinesNow))
 	later := ownerSession(7, 4, "c1:20")
 	later.Title, later.FirstSavedAt, later.SavedAt = "renamed", ownerLinesNow.Add(time.Hour), ownerLinesNow.Add(time.Hour)
-	saveOwner(t, d, later, map[string]string{"c1": "c1:10"}, ownerLine("e2", "two", ownerLinesNow.Add(time.Minute)))
+	saveOwner(t, d, later, readFrom("c1:10"), ownerLine("e2", "two", ownerLinesNow.Add(time.Minute)))
 
 	got, lines, err := d.OwnerSessionSaved(7)
 	require.NoError(t, err)
@@ -145,27 +153,84 @@ func TestSaveOwnerLines_KeepsEarlierLines(t *testing.T) {
 	assert.Equal(t, []string{"one", "two"}, []string{lines[0].Text, lines[1].Text})
 }
 
-// An entry read again with more text (sessionfeed: callers upsert by id)
-// keeps its row and its place.
-func TestSaveOwnerLines_GrownEntry(t *testing.T) {
+// A line already saved stays: the same id with the same text is that line,
+// its time as first saved; with another text (a transcript written anew, whose
+// ids are offsets) it is a second line, once.
+func TestSaveOwnerLines_SameIDAnotherText(t *testing.T) {
 	d := openTestDB(t)
-	saveOwner(t, d, ownerSession(7, 0, "c1:10"), nil, ownerLine("e1", "do", ownerLinesNow), ownerLine("e2", "two", ownerLinesNow))
-	saveOwner(t, d, ownerSession(7, 0, "c1:20"), map[string]string{"c1": "c1:10"}, ownerLine("e1", "do not merge", ownerLinesNow))
+	before, after := ownerLine("L10", "do not merge", ownerLinesNow), ownerLine("L10", "go on", ownerLinesNow.Add(time.Minute))
+	third := ownerLine("L10", "stop", ownerLinesNow.Add(time.Hour))
+	s := ownerSession(7, 0, "c1:10")
+	saveOwner(t, d, s, nil, before)
+	for range 2 {
+		saveOwner(t, d, s, s.Conversations, after, third)
+	}
 	_, lines, err := d.OwnerSessionSaved(7)
 	require.NoError(t, err)
-	assert.Equal(t, []OwnerLine{ownerLine("e1", "do not merge", ownerLinesNow), ownerLine("e2", "two", ownerLinesNow)}, lines)
+	after.EntryID, third.EntryID = "L10#2", "L10#3"
+	assert.Equal(t, []OwnerLine{before, after, third}, lines)
+
+	saveOwner(t, d, s, s.Conversations, lines...) // as they were read back
+	_, again, err := d.OwnerSessionSaved(7)
+	require.NoError(t, err)
+	assert.Equal(t, lines, again)
 }
 
-func TestSaveOwnerLines_FromMustBeTheStoredCursors(t *testing.T) {
+func TestSaveOwnerLines_KeepsTheFirstTime(t *testing.T) {
+	d := openTestDB(t)
+	s := ownerSession(7, 0, "c1:10")
+	saveOwner(t, d, s, nil, ownerLine("e1", "wait", ownerLinesNow))
+	saveOwner(t, d, s, s.Conversations, ownerLine("e1", "wait", ownerLinesNow.Add(time.Hour)))
+	_, lines, err := d.OwnerSessionSaved(7)
+	require.NoError(t, err)
+	assert.Equal(t, []OwnerLine{ownerLine("e1", "wait", ownerLinesNow)}, lines)
+}
+
+// Two writers read the same state, with the same cursors: the second knows
+// nothing of what the first wrote and must not write its old view over it.
+func TestSaveOwnerLines_StaleWriter(t *testing.T) {
+	d := openTestDB(t)
+	start := ownerSession(7, 0, "c1:10")
+	saveOwner(t, d, start, nil)
+	first := ownerSession(7, 0, "c1:10")
+	first.Conversations["c1"] = OwnerConversation{Cursor: "c1:10", ReadAt: ownerLinesNow.Add(time.Minute), GoneAt: ownerLinesNow.Add(time.Minute)}
+	first.ReadTo, first.SavedAt = ownerLinesNow.Add(time.Minute), ownerLinesNow.Add(time.Minute)
+	saveOwner(t, d, first, start.Conversations)
+
+	stale := ownerSession(7, 0, "c1:10")
+	stale.Conversations["c1"] = OwnerConversation{Cursor: "c1:10", ReadAt: ownerLinesNow, Complete: true, GoneAt: ownerLinesNow.Add(time.Hour)}
+	saved, err := d.SaveOwnerLines(stale, start.Conversations, nil)
+	require.NoError(t, err)
+	assert.False(t, saved)
+	got, _, err := d.OwnerSessionSaved(7)
+	require.NoError(t, err)
+	assert.Equal(t, first, *got)
+}
+
+func TestSaveOwnerLines_TimesNeverGoBack(t *testing.T) {
+	d := openTestDB(t)
+	s := ownerSession(7, 0, "c1:10")
+	saveOwner(t, d, s, nil)
+	older := ownerSession(7, 0, "c1:10")
+	older.ReadTo, older.SavedAt = ownerLinesNow.Add(-time.Minute), time.Time{}
+	saveOwner(t, d, older, s.Conversations)
+	got, _, err := d.OwnerSessionSaved(7)
+	require.NoError(t, err)
+	assert.Equal(t, []time.Time{ownerLinesNow, ownerLinesNow}, []time.Time{got.ReadTo, got.SavedAt})
+}
+
+func TestSaveOwnerLines_FromMustBeWhatIsStored(t *testing.T) {
 	d := openTestDB(t)
 	first := ownerSession(7, 0, "c1:10")
-	first.Conversations["gone"] = OwnerConversation{GoneAt: ownerLinesNow} // no cursor: nothing to compare
+	first.Conversations["gone"] = OwnerConversation{GoneAt: ownerLinesNow}
 	saveOwner(t, d, first, nil, ownerLine("e1", "one", ownerLinesNow))
-	for name, from := range map[string]map[string]string{
+	read := first.Conversations["c1"]
+	for name, from := range map[string]map[string]OwnerConversation{
 		"none":    nil,
-		"older":   {"c1": "c1:5"},
-		"another": {"c2": "c1:10"},
-		"more":    {"c1": "c1:10", "c2": "c2:1"},
+		"older":   {"c1": {Cursor: "c1:5", ReadAt: read.ReadAt, Complete: true}, "gone": first.Conversations["gone"]},
+		"another": {"c2": read, "gone": first.Conversations["gone"]},
+		"fewer":   {"c1": read},
+		"more":    {"c1": read, "gone": first.Conversations["gone"], "c2": {}},
 	} {
 		saved, err := d.SaveOwnerLines(ownerSession(7, 0, "c1:99"), from, []OwnerLine{ownerLine("e2", "two", ownerLinesNow)})
 		require.NoError(t, err, name)
@@ -176,7 +241,7 @@ func TestSaveOwnerLines_FromMustBeTheStoredCursors(t *testing.T) {
 	assert.Equal(t, first, *got)
 	assert.Len(t, lines, 1)
 
-	saved, err := d.SaveOwnerLines(ownerSession(8, 0, "c1:1"), map[string]string{"c1": "c1:10"}, nil)
+	saved, err := d.SaveOwnerLines(ownerSession(8, 0, "c1:1"), readFrom("c1:10"), nil)
 	require.NoError(t, err)
 	assert.False(t, saved, "a session pruned since the read")
 	assert.Equal(t, dropped, ownerRows(t, d, 8))
@@ -187,7 +252,7 @@ func TestSaveOwnerLines_FromMustBeTheStoredCursors(t *testing.T) {
 func TestSaveOwnerLines_TwoSavers(t *testing.T) {
 	d := openTestDB(t)
 	saveOwner(t, d, ownerSession(7, 0, "c1:10"), nil, ownerLine("e1", "one", ownerLinesNow))
-	from := map[string]string{"c1": "c1:10"}
+	from := readFrom("c1:10")
 	e2, e3 := ownerLine("e2", "two", ownerLinesNow.Add(time.Second)), ownerLine("e3", "three", ownerLinesNow.Add(2*time.Second))
 	reads := []struct {
 		cursor string
@@ -208,7 +273,7 @@ func TestSaveOwnerLines_TwoSavers(t *testing.T) {
 	require.NoError(t, errs[1])
 	require.NotEqual(t, saved[0], saved[1], "exactly one saves")
 	if saved[0] {
-		saveOwner(t, d, ownerSession(7, 0, "c1:30"), map[string]string{"c1": "c1:20"}, e3)
+		saveOwner(t, d, ownerSession(7, 0, "c1:30"), readFrom("c1:20"), e3)
 	}
 	_, lines, err := d.OwnerSessionSaved(7)
 	require.NoError(t, err)
@@ -367,6 +432,109 @@ func TestPruneOwnerLines_ThroughTheParent(t *testing.T) {
 
 	ownerDisarm(t, d, "target", 1)
 	assert.EqualValues(t, 2, pruneOwner(t, d, ownerLinesNow))
+}
+
+// The parent session or the target of a live sub-session is deleted: its row
+// then holds NULL, and the next save must not erase the saved link.
+func TestOwnerLines_LinksOutliveTheParentAndTheTarget(t *testing.T) {
+	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	for _, id := range []int64{1, 5} {
+		wmTarget(t, d, id, nil)
+	}
+	wmTarget(t, d, 2, 1)
+	plantGoal(t, d, 1)
+	ownerArm(t, d, "target", 1)
+	wmSession(t, d, 9, 1, "claude", 5, false) // under 8, which is under 1's session 7
+	wmSession(t, d, 10, 1, "claude", nil, false)
+	top, middle, child, other := ownerSession(7, 1, "c1:1"), ownerSession(8, 5, "c1:1"), ownerSession(9, 5, "c1:1"), ownerSession(10, 2, "c1:1")
+	middle.ParentSessionID, child.ParentSessionID, other.GoalTargets = 7, 8, []int64{1}
+	for _, s := range []OwnerSession{top, middle, child, other} {
+		plantOwner(t, d, s)
+	}
+	_, err := d.Exec(`DELETE FROM targets WHERE id = 2`)
+	require.NoError(t, err)
+	child.ParentSessionID, other.TargetID, other.GoalTargets = 0, 0, nil // as the rows say now
+	saveOwner(t, d, child, child.Conversations)
+	saveOwner(t, d, other, other.Conversations)
+
+	assert.Zero(t, pruneOwner(t, d, ownerLinesNow))
+	got, _, err := d.OwnerSessionSaved(9)
+	require.NoError(t, err)
+	assert.EqualValues(t, 8, got.ParentSessionID)
+	got, _, err = d.OwnerSessionSaved(10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, got.TargetID)
+	assert.Equal(t, []int64{1}, got.GoalTargets)
+
+	child.TargetID, child.ParentSessionID = 1, 7 // a new link is taken, and a target with no goal above
+	saveOwner(t, d, child, child.Conversations)
+	got, _, err = d.OwnerSessionSaved(9)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{1, 7}, []int64{got.TargetID, got.ParentSessionID})
+	other.TargetID = 5
+	saveOwner(t, d, other, other.Conversations)
+	got, _, err = d.OwnerSessionSaved(10)
+	require.NoError(t, err)
+	assert.Empty(t, got.GoalTargets)
+}
+
+// A session whose saved goals cannot be read stays and is named in the log
+// without its text; the others go as usual.
+func TestPruneOwnerLines_UnreadableRow(t *testing.T) {
+	d := openTestDB(t)
+	plantOwner(t, d, ownerSession(7, 0, "c1:1"))
+	plantOwner(t, d, ownerSession(8, 0, "c1:1"))
+	_, err := d.Exec(`UPDATE watchman_owner_sessions SET goal_targets = 'broken' WHERE session_id = 7`)
+	require.NoError(t, err)
+	var logs bytes.Buffer
+	out := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(out) })
+
+	n, err := d.PruneOwnerLines(context.Background(), ownerLinesNow)
+	assert.NoError(t, err)
+	assert.EqualValues(t, 1, n)
+	assert.Equal(t, kept, ownerRows(t, d, 7))
+	assert.Equal(t, dropped, ownerRows(t, d, 8))
+	assert.Equal(t, 1, strings.Count(logs.String(), "session 7"), logs.String())
+	assert.Contains(t, logs.String(), "*json.SyntaxError")
+	assert.NotContains(t, logs.String(), "broken")
+}
+
+// A hand-over, or a Take back that can be undone, between the read that found
+// the rows and the delete: they stay.
+func TestPruneOwnerLines_ChangedBeforeTheDelete(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, d *DB){
+		"hand-over": func(t *testing.T, d *DB) { ownerArm(t, d, "target", 1) },
+		"take back": func(t *testing.T, d *DB) {
+			require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+				return SaveWatchmanTakebackTx(tx, 70, WatchmanTakeback{Scope: "session", RefID: 70, ArmedBy: "desktop", TakenAt: ownerLinesNow})
+			}))
+		},
+		"nothing": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			wmTestWorkbench(t, d, 1)
+			wmTarget(t, d, 1, nil)
+			plantGoal(t, d, 1)
+			plantOwner(t, d, ownerSession(7, 1, "c1:1"))
+			n, err := d.pruneOwnerLines(context.Background(), ownerLinesNow, func() {
+				if change != nil {
+					change(t, d)
+				}
+			})
+			require.NoError(t, err)
+			if change == nil {
+				assert.EqualValues(t, 1, n)
+				assert.Equal(t, dropped, ownerRows(t, d, 7))
+				return
+			}
+			assert.Zero(t, n)
+			assert.Equal(t, kept, ownerRows(t, d, 7))
+		})
+	}
 }
 
 // A session handed over with no goal keeps its rows while Watchman has it.

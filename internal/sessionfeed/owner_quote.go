@@ -226,6 +226,34 @@ func ownerEvidence(text string) (string, bool) {
 	return words, words != ""
 }
 
+// OwnerWords is what the owner wrote in an owner entry, for a reader that must
+// not lose a line of his: unlike ownerEvidence it drops a record only when it
+// is someone else's as a whole, and a text that merely mentions a marker stays.
+// "" = none: a record with harness content, or one that is nothing but a "!"
+// command's output. A record that opens with a Watchman correction gives the
+// words after its last marker. Lines typed by others are TypedByOthers'.
+func OwnerWords(e Entry) string {
+	flat := strings.TrimSpace(unwrapPasted(e.Text))
+	if e.harnessContent || hasHarnessContent(flat) || isBashOutput(flat) {
+		return ""
+	}
+	if strings.HasPrefix(flat, correctionLead) {
+		if i := strings.LastIndex(flat, correctionMarker); i >= 0 {
+			return strings.TrimSpace(flat[i+len(correctionMarker):])
+		}
+	}
+	return flat
+}
+
+// isBashOutput reports whether text, trimmed, runs from an output tag of a "!"
+// command to the close of one: words typed after a pasted output are not it.
+func isBashOutput(text string) bool {
+	opens := strings.HasPrefix(text, bashStdout) || strings.HasPrefix(text, bashStderr)
+	return opens && (strings.HasSuffix(text, closeTag(bashStdout)) || strings.HasSuffix(text, closeTag(bashStderr)))
+}
+
+func closeTag(open string) string { return "</" + strings.TrimPrefix(open, "<") }
+
 // NormalizeQuote is s as the quote matcher sees it: its tokens (quoteWords),
 // joined by single spaces.
 func NormalizeQuote(s string) string {

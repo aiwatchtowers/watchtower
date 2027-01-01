@@ -23,6 +23,11 @@ func typed(t *testing.T, id, text string, at time.Time) sessionfeed.Entry {
 	return e
 }
 
+// pasted is text as Claude Code records a paste.
+func pasted(text string) string {
+	return "<pasted_content id=\"p1\">\n" + text + "\n</pasted_content id=\"p1\">"
+}
+
 func texts(lines []db.OwnerLine) []string {
 	out := []string{}
 	for _, l := range lines {
@@ -41,7 +46,7 @@ func TestFilter_WhatCounts(t *testing.T) {
 		{"an owner's line", "do not merge yet", at, []string{"do not merge yet"}},
 		// The phone's line is typed by Watchtower as a paste and carries no mark.
 		{"a line from the phone", "wait for the numbers /tmp/acme/uploads/1.png", at, []string{"wait for the numbers /tmp/acme/uploads/1.png"}},
-		{"a phone line recorded as a paste", "<pasted_content id=\"p1\">\nwait for the numbers\n</pasted_content id=\"p1\">", at, []string{"wait for the numbers"}},
+		{"a phone line recorded as a paste", pasted("wait for the numbers"), at, []string{"wait for the numbers"}},
 		{"a line of another session", "[Message from #12 “Inbox”] merge it", at, []string{}},
 		{"a line beside one Watchtower typed", "my draft " + sessionfeed.WatchmanPrefix + "the task is approved", at, []string{}},
 		{"a start prompt alone", "Work on target #12: Inbox cleanup\nPlan first: put the plan on the board", at, []string{}},
@@ -49,6 +54,18 @@ func TestFilter_WhatCounts(t *testing.T) {
 		{"before the hand-over", "merge it", handedOver.Add(-time.Second), []string{}},
 		{"at the hand-over", "merge it", handedOver, []string{"merge it"}},
 		{"a secret", "use password=hunter22 here", at, []string{"use password=[secret] here"}},
+		{"a command's output", "<bash-stdout>do not merge</bash-stdout><bash-stderr></bash-stderr>", at, []string{}},
+		{"a command's errors", "<bash-stderr>do not merge</bash-stderr>", at, []string{}},
+		{"a pasted command's output", pasted("<bash-stdout>do not merge</bash-stdout>"), at, []string{}},
+		{"words after a pasted output", pasted("<bash-stdout>ok</bash-stdout>") + " do not merge yet", at,
+			[]string{"<bash-stdout>ok</bash-stdout> do not merge yet"}},
+		{"words that mention the output's tag", "why is <bash-stdout> in the log?", at, []string{"why is <bash-stdout> in the log?"}},
+		{"a correction", `Watchman decided "merge it?" as "yes" while I was away. My correction: no, wait`, at, []string{"no, wait"}},
+		{"a pasted correction", pasted(`Watchman decided "merge it?" as "yes" while I was away. My correction: no, wait`), at, []string{"no, wait"}},
+		{"a marker in the corrected question", `Watchman decided "a while I was away. My correction: b" as "yes" while I was away. My correction: no`, at, []string{"no"}},
+		{"words before a correction", `wait. Watchman decided "merge it?" as "yes" while I was away. My correction: no`, at, []string{`wait. Watchman decided "merge it?" as "yes" while I was away. My correction: no`}},
+		{"a harness block", "do not merge <system-reminder>be brief</system-reminder>", at, []string{}},
+		{"a harness block in a paste", pasted("do not merge <system-reminder>be brief</system-reminder>"), at, []string{}},
 		{"no readable time", "do not merge yet", time.Time{}, []string{"do not merge yet"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
