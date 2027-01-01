@@ -453,13 +453,19 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// them becomes its Watchman view, and a Watchman view of any other
     /// session goes back to the mode that session was last shown in. Slots
     /// and an expansion stay; a split whose two panes became one closes.
-    /// A Watchman view of a session in `reached` stays as it is.
-    package mutating func reconcile(watchmanSessions sessions: Set<Int64>, reached: Set<Int64> = []) {
-        for id in sessions {
+    /// A Watchman view of a session in `reached` stays as it is. `moved`: sessions still Watchman's whose goal's view
+    /// another session shows now, each with that one; an open view goes on showing its goal (`followed`).
+    package mutating func reconcile(
+        watchmanSessions sessions: Set<Int64>,
+        reached: Set<Int64> = [],
+        moved: [Int64: Int64] = [:]
+    ) {
+        for id in sessions.union(moved.keys) {
             let own = { (pane: WorkspacePane?) in pane == .session(id) || pane == .sessionChat(id) ? pane : nil }
             let found = HandedPanes(primary: own(primary), secondary: own(secondary), expanded: own(expanded))
             if found != HandedPanes() { handedPanes[id] = found }
         }
+        if !moved.isEmpty { followGoals(moved) }
         for id in Set(handedPanes.keys).subtracting(sessions) {
             // Reached: the view stays with its report and opens anew in the remembered mode (D12).
             if !reached.contains(id) { giveBack(id) }
@@ -471,6 +477,26 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
         secondary = secondary.map(settled)
         expanded = expanded.map(settled)
         if secondary == primary { unsplit() }
+    }
+
+    /// `pane`, or the goal's Watchman view at its new session when `pane` stands for the view of one in `moved`: that
+    /// session had no other pane, so its terminal or Workchat still saved in the slot stands for it too.
+    package static func followed(_ pane: WorkspacePane, _ moved: [Int64: Int64]) -> WorkspacePane {
+        sessionID(of: pane).flatMap { moved[$0] }.map(WorkspacePane.sessionWatchman) ?? pane
+    }
+
+    /// Each view on screen follows its goal, all at once: two goals may trade sessions. The sessions they leave open
+    /// next in the mode the hand-over found; with both modes on screen then, in the remembered one.
+    private mutating func followGoals(_ moved: [Int64: Int64]) {
+        primary = Self.followed(primary, moved)
+        secondary = secondary.map { Self.followed($0, moved) }
+        expanded = expanded.map { Self.followed($0, moved) }
+        for id in moved.keys {
+            guard let found = handedPanes.removeValue(forKey: id) else { continue }
+            let modes = Set([found.primary, found.secondary].compactMap(\.self))
+            guard modes.count == 1, let mode = modes.first else { continue }
+            if mode.isWorkchat { workchatSessions.insert(id) } else { workchatSessions.remove(id) }
+        }
     }
 
     /// Take back: the slots the hand-over found go back as they were — both

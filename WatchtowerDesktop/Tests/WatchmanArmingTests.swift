@@ -1754,6 +1754,64 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(h.center.armedState(sessionID: subs[1]).umbrella, subs[0])
     }
 
+    /// The owner is typing when the view moves to that session: the line in its terminal, the Workchat's draft and the
+    /// one in the goal's own chat all stay, and the view says a line waits in the terminal.
+    func testDraftsSurviveTheMoveOfTheView() async throws {
+        let (h, subs) = try await heldWithSubSessions()
+        let sub = subs[0]
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt-move-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let (project, session) = try await h.pool.write { db -> (Int64, TerminalSession) in
+            try db.execute(sql: "UPDATE terminal_sessions SET folder_path = ? WHERE id = ?", arguments: [folder.path, sub])
+            let session = try XCTUnwrap(try TerminalSessionQueries.fetch(db, id: sub))
+            return (try XCTUnwrap(session.projectID), session)
+        }
+        let suite = "WatchmanArmingTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        let process = FakeTerminalSession()
+        let terminals = TerminalCenter(
+            makeProcess: { process },
+            signaller: ProcessGroupSignaller(signal: { _, _ in }, isAlive: { _ in false }, sleep: { _ in })
+        )
+        terminals.start(session, fresh: true)
+        let delivery = SessionLineDelivery(terminalCenter: terminals)
+        let control = SessionControl(dbPool: h.pool, terminalCenter: terminals, lineDelivery: delivery) { _ in nil }
+        let vm = WorkbenchesViewModel(dbPool: h.pool, cli: nil, defaults: defaults, terminalCenter: terminals,
+                                      lineDelivery: delivery, sessionControl: control)
+        vm.watchman = h.center
+        await vm.loadSessions(projectID: project)
+        let pool = h.pool
+        let engines = EmbeddedChatCenter { makeSurfaceEngine($0, dbPool: pool, ai: ScriptedAIService(), gate: $1) }
+        let chats = WatchmanChats(find: { _ in 1 }, make: { target, conversation in
+            WatchmanChat(targetID: target, conversationID: conversation, dbPool: pool, center: engines, writes: .fake(pool),
+                         decide: { _, _ in nil }, lockHeld: { _ in false })
+        })
+        var layout = WorkspaceLayout.default
+        layout.show(.session(h.session))
+        layout.split(with: .sessionChat(sub))
+        vm.setLayout(layout, projectID: project)
+        XCTAssertEqual(vm.layout(projectID: project).slots, [.sessionWatchman(h.session), .sessionChat(sub)])
+        try XCTUnwrap(vm.workchat(sessionID: sub)).typedDraft = "Keep the old name"
+        terminals.pasteHints.insert(sub)
+        let inputs = process.inputs
+        try await chats.chat(target: h.target).engine.typedDraft = "How far is it?"
+
+        try await h.pool.write { try TestDatabase.armWatchman($0, "session", sub) }
+        await untilObserved { h.center.heldSessions == [sub] }
+
+        XCTAssertEqual(vm.layout(projectID: project).slots, [.sessionWatchman(sub)])
+        let view = SessionWatchmanView(vm: vm, projectID: project, sessionID: sub)
+        let line = OwnerAsksViewModel.sentNote(into: session.kind.agent)
+        XCTAssertNoThrow(try view.inspect().find(text: Copy.takeBackFirst(h.center.armedState(sessionID: sub), note: line)))
+        XCTAssertEqual(terminals.states[sub], .running)
+        XCTAssertEqual(process.inputs, inputs, "nothing is typed over the line")
+        XCTAssertEqual(vm.workchat(sessionID: sub)?.draft, "Keep the old name")
+        let reopened = try await chats.chat(target: h.target).engine.draft
+        XCTAssertEqual(reopened, "How far is it?", "the goal's chat is the same one")
+    }
+
     func testTargetArmedSessionHasNoTakeBack() async throws {
         let h = try await held(viaTarget: true)
         XCTAssertEqual(h.center.heldSessions, [h.session], "it shows its Watchman view")

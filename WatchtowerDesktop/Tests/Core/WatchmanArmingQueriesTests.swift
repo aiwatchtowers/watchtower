@@ -47,7 +47,7 @@ final class WatchmanArmingQueriesTests: XCTestCase {
             try TestDatabase.armWatchman(db, "session", id, at: Self.early)
             XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db), [
                 id: WatchmanArmedState(arming: .direct(since: date(Self.early)), ownRow: true, goal: .init(met: 2, total: 5),
-                                       goalTarget: target)
+                                       goalTarget: target, workbench: project)
             ], "its neighbour on the same target is not armed")
         }
     }
@@ -65,7 +65,7 @@ final class WatchmanArmingQueriesTests: XCTestCase {
             try TestDatabase.armWatchman(db, "session", id, at: Self.early)
             XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db), [
                 id: WatchmanArmedState(arming: .direct(since: date(Self.early)), ownRow: true, goal: .init(met: 1, total: 2, tasks: 1),
-                                       goalTarget: goal)
+                                       goalTarget: goal, workbench: project)
             ])
             XCTAssertEqual(try WatchmanArmingQueries.session(db, showing: task), id)
         }
@@ -89,7 +89,7 @@ final class WatchmanArmingQueriesTests: XCTestCase {
             let states = try WatchmanArmingQueries.armedSessions(db)
             func covered(ownRow: Bool, umbrella: Int64?) -> WatchmanArmedState {
                 .init(arming: .viaTarget(since: date(Self.early)), ownRow: ownRow, targets: [top, group],
-                      goal: .init(met: 1, total: 2, tasks: 1), goalTarget: group, umbrella: umbrella)
+                      goal: .init(met: 1, total: 2, tasks: 1), goalTarget: group, umbrella: umbrella, workbench: project)
             }
             XCTAssertEqual(states, [id: covered(ownRow: false, umbrella: own), own: covered(ownRow: true, umbrella: nil)])
         }
