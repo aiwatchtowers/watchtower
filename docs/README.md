@@ -10,7 +10,7 @@ Where each document lives, who it is for, and when it is removed. For what the p
 | What parts and modules are there, and how critical is each? | [Module map](modules.md) |
 | How does a feature work inside, and what are its limits? | [Feature notes](features/README.md) |
 | What must not change without the owner? | [Behaviour contracts](inventory/README.md) |
-| How do we build, test and release? | [CLAUDE.md](../CLAUDE.md) |
+| How do we build and test? | The rules: [CLAUDE.md](../CLAUDE.md). The details: [development.md](development.md) |
 | What does a review check? | [Review rules](review/review-rules.md) |
 | What is exposed to attack, and what risk is accepted? | [Security surfaces](security/surfaces.md), [accepted risks](security/accepted-risks.md) |
 | How should a Mac screen look? | [Desktop style guide](design/desktop-style-guide.md) |
@@ -22,6 +22,7 @@ Where each document lives, who it is for, and when it is removed. For what the p
 |---|---|---|---|
 | `guide/` | The user guide, shown in the app and on the site. Rules: [WRITING.md](guide/WRITING.md) | Yes, in the change that alters the behaviour | With the feature |
 | `modules.md` | The map: parts, modules, level, data, effects | Yes, when a module appears, goes or changes its data or effects | Never |
+| `development.md` | Build, test and database details behind `CLAUDE.md` | Yes | When no longer true |
 | `features/` | One note per feature: how it works now, its contracts, its limits | Yes, in the change that alters the feature | With the feature |
 | `inventory/` | Behaviour contracts and their guard tests | Yes. Only the owner approves a change to a contract | With the contract, by the owner's decision |
 | `security/` | Surfaces, accepted risks, the review workflow | Yes | When no longer true |

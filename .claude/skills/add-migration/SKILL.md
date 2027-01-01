@@ -5,7 +5,7 @@ description: Use when adding or changing a SQLite table, column, index, or CHECK
 
 # Add a DB Migration (Watchtower)
 
-Watchtower uses **goose** migrations (numbered `.sql` files), NOT PRAGMA `user_version` or a hand-edited version int. CLAUDE.md's "schema version N" notes are historical — ignore them; follow the goose flow below.
+Watchtower uses **goose** migrations (numbered `.sql` files), NOT PRAGMA `user_version` or a hand-edited version int. Follow the goose flow below.
 
 ## Steps
 
