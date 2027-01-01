@@ -48,6 +48,7 @@ Apply translates inside its write transaction through `AccountMapper.Resolve`: a
 - A gone account that a row only refers to is removed, never rewritten to another account. Its JSON element goes, a nullable column becomes NULL, and a NOT NULL column drops the row (`TestAOHTranslateGoneNonOwnReference`, `TestAOHGoneReferenceRemovedNotRowDropped`).
 - A stall is kept in `handback_account_stall`. `accounts.StalledAccounts` returns the keys in display form, without a secret, and the status block shows `account_unmapped` (`TestAOHUnmappedAccountStallIsReported`). `Verify` or the writer's next applied seq clears it.
 - The records of one seq can disagree when a purge ran between two saves. The merged directory keeps one entry for an account and `Gone` wins (`TestAOHMergedDirectoryGoneWins`).
+- **Account-key reads go through the caller's querier.** The pool has one connection, so a read through the DB handle while a transaction is open waits for ever.
 - A database error in `Resolve` stops Apply. It is never read as "not found".
 - `ProjectCursors` writes only the projected columns, forward only. Tokens, status and unknown columns are logged and dropped (`TestAOHCursorProjectionApplies`).
 
@@ -59,6 +60,8 @@ A purge on one host also deletes the account's journal records from the relay, t
 2. **Convert.** First on every tick, without network, each pending row becomes tags under every key epoch in `handback_purge_relay`, and the key's generation goes up by one. The plaintext key lives only until this tick (`TestAOHPurgeConvertsWhileRelayDown`, `TestAOHPurgeConversionKeepsPendingOnFailure`).
 3. **Relay work.** The runner saves `purge/<tag>/<self>`, which also asks for a key rotation, then deletes all records with the tag. A row that the relay refuses waits for the next tick and does not stop the next row (`TestAOHPurgeRefusedRowDoesNotBlockTheNext`).
 4. **The other host** reads the purge record and compares generations. Its own row is newer: it is a later sign-in, its data stays and the record is only marked (`TestAOHPeerPurgeRecordOfAnOldGenerationKeepsNewData`). Else it raises the generation, deletes the account's unshipped log and batch rows and queues its own tags for deletion (`TestAOHPeerPurgeRecordBumpsGeneration`). It does not delete the account's data.
+
+**Which tags the other host queues.** Its own generation always, and at most the last 64 above it (`maxPeerGenerations`). A record past the kept cursor is looked for by a scan of up to 64 zone pages a pass; the scan's progress is in memory only.
 
 Rules that keep this correct:
 
@@ -116,7 +119,7 @@ All are sealed with the record name as extra data. Each side deletes its own rec
 - A connection is matched by name and URL, so two names at one URL stay two. An empty tool allowlist stays empty and does not become "all" (`TestAOHOAuthEmptyAllowlistSurvivesTheWire`).
 - A store retried after a crash finds the row that it added (`TestAOHGoogleStoreTwiceOneRow`, `TestAOHICSStoreTwiceOneAccount`).
 
-**DPoP** (`internal/dpop`). Google tokens on the always-on host are bound to a P-256 key in `<hub dir>/dpop_google.json` (0600, never in the database or the zone). A `Bearer` answer is refused (`TestGoogleDPoPRefusesBearerToken`) and a lost key asks for a new sign-in. The Mac keeps plain bearer tokens (`TestGoogleNoDPoPOnMac`). `cmd/aoh_dpop.go` sets the signer for the process, so every call site that builds a Google config signs.
+**DPoP** (`internal/dpop`). Google tokens on the always-on host are bound to a P-256 key in `<hub dir>/dpop_google.json` (0600, never in the database or the zone). A `Bearer` answer is refused (`TestGoogleDPoPRefusesBearerToken`) and a lost key asks for a new sign-in. The Mac keeps plain bearer tokens (`TestGoogleNoDPoPOnMac`). `cmd/aoh_dpop.go` sets the signer for the process, so every call site that builds a Google config signs. The key is created only when absent, also across processes, and never replaced (`TestDPoPKeyCreateNeverReplaces`).
 
 **Revoked there.** Each tick publishes the grants in `applied/<aoh>`. `journal.RequestResend` writes the same record without lists, which reads as `unknown`, never as an empty list (`TestAOHResendRequestDoesNotEmptyHostList`). A grant revoked on the always-on host asks for a sign-in there and leaves the Mac's grant alone (`TestAOHRevokedGrantOnAOHKeepsMacGrant`).
 

@@ -4,7 +4,7 @@ The loop that runs on each linked host: who may write now, take-over and hand-ba
 
 ## The runner
 
-`internal/aoh/host` is one goroutine per linked host (`Host.Run`), started by the daemon (`cmd/aoh_runner.go`) once a workspace link exists. It ticks every `DefaultTickEvery` (15 s) or on `Kick`, and it alone does the hand-back's relay I/O. Each tick:
+`internal/aoh/host` is one goroutine per linked host (`Host.Run`), started by the daemon (`cmd/aoh_runner.go`) once a workspace link exists. It ticks every `DefaultTickEvery` (15 s) or on `Kick`, and it alone does the hand-back's relay I/O. The main steps of a tick, in order (the take-over gate, hand-back, rotation and unlink steps are in their sections below; the seed, the access stamps and the steps that only the lease holder does are in the other parts):
 
 1. Runs the offline steps (the purge conversion), whatever the relay does.
 2. Takes in new keys, before it reads the lease.
@@ -12,7 +12,7 @@ The loop that runs on each linked host: who may write now, take-over and hand-ba
 4. Runs the host-local steps (`Config.Tickers`), each within `localStepBudget` (30 s), so that a provider that hangs cannot hold back the next renewal. Sign-in flows run on the always-on host only.
 5. Pulls and applies the peer's journal. The cursor moves only once every batch is applied.
 6. Packs and ships its own seqs, at most `maxShipRounds` (8) rounds.
-7. Publishes `applied/<self>`: the seqs that it applied, its resend ask, its report and its accounts and connections without secrets. An unchanged record with a report is saved again after 2 minutes.
+7. Publishes `applied/<self>`: the seqs that it applied, its resend ask, its report and its accounts and connections without secrets. An unchanged record with a report is saved again after 2 minutes. A resend request writes the record without a report; the receiver then keeps the last report that it had, also over a restart (`TestAOHPeerReportSurvivesResendAndRestart`).
 8. Reads `applied/<peer>`, prunes shipped seqs below it and serves a resend ask once. With no peer host it prunes every shipped seq.
 9. Runs the `Cleaner` hooks.
 
@@ -20,7 +20,7 @@ An account list that was never read stays unknown (`Grants` false), never empty.
 
 Files in the hub dir:
 
-- `aoh-runner.json`: the take-over gate of each epoch, cursors, the served ask, the peer's last report. A damaged file is started over.
+- `aoh-runner.json`: the take-over gate of each epoch, cursors, the served ask, the peer's last report. A damaged file is started over. The state is saved before the writer gate opens. Otherwise a crash after the first gated write would make the next start void that write.
 - `aoh-runner-status.json`: the held state. The CLI's sync gate reads it through `host.ReadHeld`, which fails closed on another boot or a passed deadline.
 - `aoh-runner-workspace.json`: the workspace of the link (below).
 - `aoh-runner.lock`: one runner per hub dir.
@@ -70,7 +70,7 @@ The primary takes the lease and opens its gate once it applied up to `final_seq`
 - **Lease lost and held again at a new epoch:** a void pass runs before the first gated phase, so rows written in the gap never ship (`TestAOHRegainedLeaseVoidsGapWrites`). A failed pass keeps the gate shut and the hand-back unreleased. A restart in between still owes it (`TestAOHRestartAfterLossStillVoidsGapWrites`).
 - **A sleep or relay gap shorter than the lease** renews the same epoch and voids nothing (`TestAOHSuspendUnderTTLKeepsUnshippedWrites`).
 - **The pull cursor expired:** the zone is read again from 0. While a batch then waits, each tick reads from 0 again.
-- **Repeated resend asks** keep the time of the first one, so the orphan clock does not start again.
+- **Repeated resend asks** keep the time of the first one, so the orphan clock does not start again. An ask widened to an earlier seq does start it again, because nobody asked for those seqs before.
 
 Limits:
 
@@ -83,7 +83,7 @@ Limits:
 `link.Keeper` (`internal/aoh/link/keys.go`) runs before the lease is read, so a host that slept through a rotation can open a lease sealed under the new epoch in the same tick (`TestAOHKeyIntakeRunsBeforeTheLease`).
 
 - **Keyboxes.** `kb/<member device id>/<epoch>` holds one epoch's secret, sealed for one member and signed by the host that wrote it. Each host writes them for its linked phones; the primary also for the always-on host. A member's box for an epoch that the host no longer holds is deleted.
-- **Dual path.** Go `peer.SealKeybox`/`OpenKeybox` and Kit `AOHKeyboxReader` share `internal/aoh/peer/testdata/keybox_vectors_v1.json` (`TestKeyboxVectors`, `AOHKeyboxReaderTests`). Both refuse an epoch that they hold under another key.
+- **Dual path.** Go `peer.SealKeybox`/`OpenKeybox` and Kit `AOHKeyboxReader` share `internal/aoh/peer/testdata/keybox_vectors_v1.json` (`TestKeyboxVectors`, `AOHKeyboxReaderTests`). Both refuse an epoch that they hold under another key. The always-on host also takes a keybox that arrives late, below its current epoch (`TestAOHLateKeyboxBelowCurrentIsTaken`).
 - **Rotation.** Only the primary rotates (`RotateFor`): for an unlinked phone (`rotate/<phone>`), a purge record, a removed always-on host, and the hub's relay key epoch (weekly). One epoch covers all new requests.
 - **Durable first.** Nothing is sealed under an epoch whose ring write is not confirmed on disk. The keeper confirms the ring before anything else, and the tick ends before the lease while it cannot (`TestAOHNothingSealedUnderAnEpochNotDurable`, `TestAOHNoKeyboxForAnEpochNotDurable`).
 - **Readers.** `aoh-readers.json` records a phone's grant as pending before the relay is asked, so a grant whose answer was lost is still taken back (`TestAOHReaderAddLostAnswerStillRevoked`). Confirmed grants are made again every hour, so a phone paired with both hosts keeps reading after one of them unlinks it (`TestAOHPhoneOfBothHostsKeepsReadingAfterOneUnlink`). A refused grant is asked for again every 10 minutes.
@@ -97,7 +97,7 @@ Limits: a phone unlinked in the middle of a tick reads until the next one. After
 `hub.AOHStatus` is the state that the host row, `hub status`, `watchtower aoh status` and the phone's heartbeat show. The runner goroutine is its only writer (`cmd/aoh_status.go`, to `aoh-status.json`, after every tick, with the hub on or off). The hub only reads it, and only for the link that it was written for.
 
 - **How the peer's state travels.** Each host's report (name, kind, version, reasons, model route, background AI, stalled accounts) rides in `applied/<self>`. The primary does not read the other host's heartbeat.
-- **Reasons, in display order:** `format_mismatch`, `relay_unavailable`, `clock_unsynced`, `llm_route_refused`, `llm_login_expired`, `needs_relay`, `account_unmapped`, `reseeding`, `removed_suspected`. The runner's own reasons are finer (`internal/aoh/host/host.go`); `buildAOHStatus` maps only some of them, and the passing ones (`ship_pending`, `catching_up`, `handing_back`, `hub_off`, `seeding`, `reseeding`, `apply_failed`) stay out of the block.
+- **Reasons, in display order:** `format_mismatch`, `relay_unavailable`, `clock_unsynced`, `llm_route_refused`, `llm_login_expired`, `needs_relay`, `account_unmapped`, `removed_suspected`. `reseeding` has a place in the order, but nothing puts it in the block yet. The runner's own reasons are finer (`internal/aoh/host/host.go`); `buildAOHStatus` maps only some of them, and the passing ones (`ship_pending`, `catching_up`, `handing_back`, `hub_off`, `seeding`, `reseeding`, `apply_failed`) stay out of the block.
 - **The reasons are the always-on host's.** The primary adds only what it alone sees. Its own relay, clock and model state stay out, and its own stalled accounts go to `primary_stalled_accounts`.
 - **Away.** The peer counts as away when its last applied record is older than 5 minutes. Old reasons are then not shown as current. `relay_unavailable` never leaves the host that has it: a report that arrived proves that the relay works.
 - **Heartbeat.** `aoh_reason` is the first reason while the block is under 5 minutes old. An always-on host restamps its heartbeat every 2 minutes, inside the phone's 5-minute limit.
@@ -118,14 +118,14 @@ Failures: a stopped runner leaves its last block, dated by `as_of`. A damaged bl
 **On the primary:**
 
 1. `handback`: waits until it holds the lease. A live host hands its tail back first; a dead one loses the lease at its TTL (`TestAOHUnlinkWhileHoldingHandsBackFirst`, `TestAOHUnlinkDeadHostTakesByExpiry`).
-2. `removed`: makes the always-on host a reader of the zone, then saves the signed record `removed/<aoh>`. In this order the removed host cannot write over the record (`TestAOHUnlinkRemovalBeatsAHostileAOH`). From here the runner is fenced: it takes no lease, ships nothing, and its gate is shut in the same tick (`TestAOHUnlinkFenceShutsTheGateTheSameTick`).
+2. `removed`: makes the always-on host a reader of the zone, then saves the signed record `removed/<aoh>`. In this order the removed host cannot write over the record (`TestAOHUnlinkRemovalBeatsAHostileAOH`). The record is written only when absent, so a retry keeps the first one; one that cannot be verified is overwritten. From here the runner is fenced: it takes no lease, ships nothing, and its gate is shut in the same tick (`TestAOHUnlinkFenceShutsTheGateTheSameTick`).
 3. `rotate`: waits for a new key epoch, which the removed host never gets.
 4. `drop`: local cleanup (below).
 
 **On the always-on host**, after a verified removal record or `aoh unlink` run there. No step needs the relay:
 
 1. `hub_off`: turns its hub off and removes its phones, also as readers of the zone. Relay errors are retried for `ReaderRevokeGrace` (10 min), then it goes on. Without a running hub it changes the hub's database itself, and only under `hub.lock` (`TestAOHUnlinkFinishesWithNoHubAttached`).
-2. `grants`: removes every connection and account. The revoke at the provider is best effort; a local delete that fails holds the step, because the drop must leave no secret behind.
+2. `grants`: removes every connection and account. The revoke at the provider is best effort; a local delete that fails holds the step, because the drop must leave no secret behind. They go one at a time, each within `aohGrantTimeout` (12 s). The first always starts; a later one starts only if that much of the tick is left, else on the next tick.
 3. `drop`.
 
 **Drop** empties the journal tables and removes the triggers (`journal.Leave`), the runner's files, `aoh.json`, then the key ring. The runner ends with `host.ErrUnlinked` and the host runs as unlinked. A later link starts a new runner.

@@ -42,7 +42,7 @@ Table `history_backfill`, one row per source kind (`slack`, `gmail`, `imap`, `ji
 
 A **hold** is a failure that says nothing about the data. A **strike** is a failure of the data: the third strike on one chunk skips it and logs `SKIPPING`. Each source maps its errors in `transientErr`; `historybackfill.ErrHold` carries a hold.
 
-- Holds: an incomplete Slack search, a busy digest or ideas lock, a busy database, the network, a timeout, a Gmail 429, 5xx or rate-limit 403, and an AI call that failed before a usable answer (`digest.ErrAICall`: CLI not started or killed, not signed in, provider overloaded; the exact wordings are in `aiUnavailable`).
+- Holds: an incomplete Slack search, a busy digest or ideas lock, a busy database, the network, a timeout, a Gmail 429, 5xx or rate-limit 403, and an AI call that failed before a usable answer (`digest.ErrAICall`: CLI not started or killed, not signed in, provider overloaded; the exact wordings are in `aiUnavailable`, and an outage that says something else is a strike).
 - Strikes: an AI answer that cannot be used or parsed, a digest pass without progress, a lock file that cannot be opened, a bad certificate or URL, any other Gmail 4xx.
 - When a chunk failed in several ways (`digest.ChunkErrors`), each failure is judged alone and one data failure makes it a strike. So does a quota wait beside any other failure. A wait for the local model beside transient failures does not.
 - A hold is logged and written once. It ends only when Process answers, or the row is paused, turned off or has no source. A working fetch does not end it, so an AI outage behind it stays limited.
@@ -98,7 +98,7 @@ With `people.reduce` kept on this Mac ([local-only-raw-data.md](local-only-raw-d
 
 Memory reads oldest first behind a time mark, so it would pass over history that arrives later. `Daemon.memoryWaitsForBackfill` therefore holds memory's **first** run while a row is `running` and started less than 24 hours ago (`memoryBackfillWaitMax`).
 
-- Once a `memory` run has finished, memory never waits again. A source added later does not stall it, and its older month does not reach memory.
+- Once a `memory` run has succeeded, memory never waits again; a failed first run does not count. A source added later does not stall it, and its older month does not reach memory.
 - A paused row, the stop switch and a row past 24 hours do not hold memory. A held row does, as its status stays `running`. What lands below the mark later never reaches memory.
 - If the check fails, memory skips the cycle and does not run past an unfinished backfill.
 

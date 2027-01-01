@@ -2,7 +2,7 @@
 
 What happens when the owner edits something on a host that may not write: the refusal `not_holder`, the rows that stay local, ideas that are queued for the other host, and the key that makes one tap run once across two hosts. Overview: [always-on-hub.md](always-on-hub.md). Contracts: [AOH-01, AOH-02](../inventory/always-on-hub.md). Spec of the press key: `docs/superpowers/specs/2026-12-22-shared-press-key-design.md`.
 
-Only the lease holder writes the replicated tables. A non-holder that gets an edit refuses it or queues it for the holder. Edits made in the Mac app itself are local and are never refused. The daemon's probe is `Daemon.LeaseHolder`; a host without a link is always the writer.
+Only the lease holder writes the replicated tables. A non-holder that gets an edit refuses it or queues it for the holder. Edits made in the Mac app itself are local and are not refused, with two exceptions: the approval of a tool that inserts a row with a bare id (below), and `reaction_command_map`. Both wait until the Mac holds the lease. The daemon's probe is `Daemon.LeaseHolder`; a host without a link is always the writer.
 
 ## The refusal `not_holder`
 

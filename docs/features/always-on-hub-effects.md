@@ -1,6 +1,6 @@
 # Always-on hub: automations and external effects
 
-Where a recipe runs when there are two hosts, what happens to a run when the lease moves, and why a Slack send or a Jira write is never made twice. Overview: [always-on-hub.md](always-on-hub.md). Contracts: [AOH-01](../inventory/always-on-hub.md), [AUTO-04, AUTO-06, AUTO-08, AUTO-10](../inventory/automations.md), [AGENT-05](../inventory/agent-actions.md). Automations in general: [automations.md](automations.md).
+Where a recipe runs when there are two hosts, what happens to a run when the lease moves, and why nothing repeats a Slack send or a Jira write by itself. Overview: [always-on-hub.md](always-on-hub.md). Contracts: [AOH-01](../inventory/always-on-hub.md), [AUTO-04, AUTO-06, AUTO-08, AUTO-10](../inventory/automations.md), [AGENT-05](../inventory/agent-actions.md). Automations in general: [automations.md](automations.md).
 
 ## Which host runs a recipe
 
@@ -22,7 +22,7 @@ The executor and the scheduler ask `Daemon.AutomationsLease` (`automations.HostL
 Runs, steps and replay are `Journal` rows, for personal recipes only. A write after the lease is lost never ships. The primary's copy of a run that the other host resumed is the same row (`TestAOHResumedRunShipsBackToItsOrigin`).
 
 - **Running run.** Each run is tracked with the epoch that it was claimed under. At each poll `fenceLive` cancels it when the lease is lost or the epoch differs. It writes nothing more, and its row stays `running`. The next holder's sweep ends it as `failed` / `interrupted` (`TestAOHRunningRunStopsWhenTheLeaseLeaves`).
-- **Waiting run.** It parks while the lease is lost and leaves without a write when the epoch moves. The new holder resumes it once from its replay (`TestAuto08_ResumesOnTheNewHolderOnce`, `TestAOHLiveWaitNeverResumedTwice`).
+- **Waiting run.** It parks while the lease is lost and leaves without a write when the epoch moves. The new holder resumes it once from its replay (`TestAuto08_ResumesOnTheNewHolderOnce`, `TestAOHLiveWaitNeverResumedTwice`). A wait that was not ready when its `pause_timeout_hours` ended while it was parked ends `expired` once the lease is back, even if it is ready by then (`TestExecutor_DeferredExpiryNotResumed`).
 - **Workbench run.** The lease never stops it (`TestAOHWorkbenchRunNeverStoppedByTheLease`).
 - **The same host takes the lease again** under a new epoch: its runs leave too, because Pack voids what they wrote in the gap.
 
@@ -69,7 +69,7 @@ When a host dies between the claim and the result, the row stays `executing`. On
 - It asks the tool's `Tool.Settle` (30 s), which only reads. Found: the row ends `applied`.
 - **Not found is not proof**, because the old holder may still be inside `Execute`. Then, and for tools without a lookup, the row ends `failed` with `outcome_unknown: …` and one system card asks the owner to check. Nothing runs the effect again (`TestAOHEffectBegunIsNeverRepeated`).
 - The lease is checked again under the write lock of each write. A poll whose settle outlasted the lease claims nothing (`TestAOHEffectNoClaimAfterTheLeaseMovedInTheSettle`).
-- The owner can still retry an `outcome_unknown` row.
+- The owner can still retry an `outcome_unknown` row. That is the one way an effect without a lookup can be made twice.
 
 ### How each tool finds its effect
 
@@ -84,6 +84,7 @@ When a host dies between the claim and the result, the row stays `executing`. On
 | `update_*` and all others | none | none: always `outcome_unknown` |
 
 - Normalize pins a new key for each proposal and overwrites any value from the model.
+- For a transition or an assignment the lookup cannot tell its own write from the same value set by someone else. That is accepted: it is the end state that the owner approved.
 - The Jira lookups allow 2 minutes of clock skew (`effectLookupSkew`) and stop after 10 pages with "cannot tell". Comment pages overlap by one; if the overlap does not match, the list changed and the answer is "cannot tell".
 - **Jira transitions are pinned by id**: the transition, its destination status and the status at propose time. Execute sends only that transition while it still leads there, and otherwise asks for a new proposal, because another transition into the same status can have other screens and post-functions. When source and target status are equal, the status proves nothing: "cannot tell".
 - Rows from before the keys settle as not found, and their retry uses the old path.

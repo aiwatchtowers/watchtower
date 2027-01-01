@@ -13,7 +13,7 @@ How a chat, and every other call with tools, chooses between the preferred provi
 
 ## Choosing before a turn
 
-- An automatic session starts its child only when the next turn is known. `Router.Select` checks policy, then known health, then the candidate's capabilities. A healthy provider that lacks a needed capability fails; it does not cause a switch.
+- With the fallback on, an automatic session starts its child only when the next turn is known. A pinned session, or any session with the fallback off, starts it at once. `Router.Select` checks policy, then known health, then the candidate's capabilities. A healthy provider that lacks a needed capability fails; it does not cause a switch.
 - **Sticky reserve.** A chosen reserve stays across turns and restarts, also after the preferred provider recovers. If the reserve runs out too, a new turn may return to a recovered preferred provider. If both wait, no child starts. A new conversation starts from the preferred one.
 - `Router.Run` then wraps exactly one turn that is never retried, with its startup. Quota found in the middle keeps the partial text and the action rows, records the health, and ends the turn as not retryable. The session also reads the event's typed `Cause` when the backend returns nil.
 - Between providers the old backend is closed and reaped. Native session ids never cross: the new child gets Watchtower's own history.

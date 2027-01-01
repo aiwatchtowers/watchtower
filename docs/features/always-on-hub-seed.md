@@ -81,7 +81,8 @@ The primary's settings reach the always-on host as one sealed record (`internal/
 - **Account removals** go through the source's own remove path, which deletes the stored credentials first and keeps the row when that fails. They run before the tables and also when the files could not be written.
 - **Tables** are written directly, not through the stores' compare-and-set writers, so that the whole record lands in one transaction and folder ids stay the primary's. The transaction runs under the journal's no-echo marker, so moved outputs are not logged back.
 - **Prompts and folders.** A local customisation that is not in the record is reset. Content of a deleted folder moves to the nearest folder above that still exists.
-- **`config.yaml`** is written under the config write lock. In a file with YAML aliases every alias is expanded first, so an anchor's other users keep their values.
+- **The recipe folder** then holds exactly the record's files. A local recipe that is not in the record is removed; a name that the primary could not have sent (a dotfile, an invalid name) stays. A folder that is a symlink is refused; a file that is a symlink is replaced, never followed.
+- **`config.yaml`** is written under the config write lock. In a file with YAML aliases every alias is expanded first, so an anchor's other users keep their values. A file whose aliases expand to more than 100,000 nodes, or into themselves, is refused.
 - **Partial apply.** A row whose account or automation is not there yet waits, that table's deletes are skipped, and the record is tried again every `DefaultPartialRetry` (5 min) (`TestAOHConfigPartialApplyCompletesLater`). A reference to an account that is gone drops the row.
 - **Crash.** The record is marked in progress first, so it is applied again in full; each step is safe to repeat (`TestAOHConfigApplyIsAtomicAndRepeatable`, `TestAOHConfigCorruptStateReapplies`).
 - **Restart.** The daemon reads `config.yaml` and the built-in recipes only at start. So an apply that changed them, or removed an account, ends the daemon with exit code 75 and systemd starts it again (`TestAOHConfigRestartsOnStartupSettings`). The restart waits until both files and keys are written (`TestAOHConfigNoRestartBeforeConfigWritten`) and still happens when a later step fails (`TestAOHConfigRestartSurvivesFailedApply`). A change of tables only needs none.
@@ -112,14 +113,14 @@ The always-on host has the primary's memory vault as files. It never writes memo
 - Each tick it reads the ack and a possible new ask, deletes every `mem/` record except the version in flight, and writes that version or plans the next one from the changed files. The first copy and an asked copy are full.
 - It holds the vault lock for the plan's walk and for one file at a time, never across a relay call. A memory run that holds the lock delays the copy; a memory phase that finds the Shipper there skips that cycle.
 - A file whose name the host would refuse, or that is not a regular file, is not copied (`TestAOHVaultSkipsNamesTheAOHRefuses`).
-- A restart in the middle plans the copy again under a new number (`TestAOHVaultCopyCrashMidShipResumes`). A tick that ran out of time goes on from the last saved part (`TestAOHVaultPartProgressResumes`).
+- A restart in the middle plans the copy again under a new number (`TestAOHVaultCopyCrashMidShipResumes`). A tick that ran out of time goes on from the last saved part (`TestAOHVaultPartProgressResumes`). A file that changed since its first parts were saved starts again at part 0.
 - The ack is recorded before the delete (`TestAOHMemRecordDeletedAfterAck`). Version numbers stay above the host's ack and ask when the state file is new (`TestAOHVaultNewPrimaryStateNumbersPastAck`).
 
 ### The always-on host: `Applier`
 
 - It stages parts on disk as they arrive, and moves a version only when its manifest is there, every file matches its hash, and the version is full or based on the applied one (`TestAOHVaultManifestGatesSeed`).
 - The move removes dropped paths, renames the files into the vault, commits and reindexes (MEM-02). It never writes or removes through a symlink (`TestAOHVaultNeverWritesThroughSymlink`). A reindex that set a file aside runs once more, so an alias that moved between nodes is indexed in the same copy (`TestAOHVaultAliasMovesBetweenNodes`).
-- A marker written before the move lets a restart finish it without the relay (`TestAOHVaultStageCrashMovesOnce`). The version is acknowledged only after the reindex.
+- A marker written before the move lets a restart finish it without the relay (`TestAOHVaultStageCrashMovesOnce`). A damaged marker drops the stage, and the copy is staged or asked for again. The version is acknowledged only after the reindex.
 - **Asks again** through `reseed/<aoh>` `{"mem": <version>}`: at once for a wrong hash or base (`TestAOHVaultHashMismatchRefetches`); after `MissingAfter` (10 min) for a missing part or manifest (`TestAOHPartialVaultCopyWaits`, `TestAOHVaultPartsWithoutManifestAsk`). A version is asked for once. A primary that only paused goes on with the same version (`TestAOHVaultPausedCopyCarriesOn`). A manifest of another format waits.
 - It writes `reseed/<aoh>` only if nobody changed the record since it read it, keeps fields that it does not know, and never overwrites a record that it cannot open.
 

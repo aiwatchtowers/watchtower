@@ -17,7 +17,7 @@ Each hub's heartbeat carries `aoh_link` (`wire.Heartbeat.AOHLink`): the link id,
 
 - Only the pair's two hubs count as writers, by their signing keys.
 - **Only a box that opens moves anything.** A forged record with a high epoch in its name never drops held keys (`AOHKeyboxReaderTests.testAnUnopenableNewerBoxRetiresNothing`).
-- An epoch whose box is still in the zone stays, even when that box did not open now, because the host deletes the boxes of dropped epochs (`testAHeldEpochWhoseBoxIsPresentButUnopenedStays`).
+- An epoch whose box is still in the zone stays, even when that box did not open now, because the host deletes the boxes of dropped epochs (`testAHeldEpochWhoseBoxIsPresentButUnopenedStays`). A held epoch below the oldest box that opened, with no box left in the zone, is dropped.
 - The ring is in the Keychain, one item for one link, so a relaunch opens the lease before it reads a box (`testTheRingSurvivesARelaunch`). With the Keychain locked or failing, the ring in memory serves and is saved on a later read (`testAKeychainThatCannotSaveKeepsTheRingInMemory`).
 - Writers: each whole read, and Forget. The phone never writes a keybox.
 
@@ -49,7 +49,7 @@ Limits:
 - A refusal shows on the hub where the press was made, which is not the Inbox on screen once the lease moved.
 - A holder that answers after the client gave up (130 s) shows its result on its own Inbox only.
 - The hubs already tried are kept in memory only.
-- Board overlays (`OverlayBook`) are kept for each tower; the host has no workbench. They use the same 30 s and 600 s as `AOHOverlayMatcher`.
+- Board overlays (`OverlayBook`) are kept for each tower; the host has no workbench. They share the two 600 s limits of `AOHOverlayMatcher`, and add their own 30 s (`echoGrace`).
 
 ## Removal
 

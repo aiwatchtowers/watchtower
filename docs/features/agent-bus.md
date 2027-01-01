@@ -23,7 +23,7 @@ Spec: `docs/superpowers/specs/2026-12-13-agent-bus-design.md`. Contracts: PROJ-2
 
 `list_sessions` (`internal/tools/workbench_sessions.go`) returns the live agent sessions. `include_stopped: true` adds the stopped ones of the last 30 days, with `target_id`, `target_text`, `branch`, `last_summary` (500 runes), `last_active_at`, `claims` and `wakeable`. `query` is a text search over the title, target, branch, summary and claim keys.
 
-- Live and starting sessions always come first, then the `limit` (50 by default, 200 at most) cuts. A small limit never hides a running session.
+- The default list of live sessions has no limit. With `include_stopped` the live and starting sessions come first, then `limit` (50 by default, 200 at most) cuts, so a stopped session never pushes out a running one.
 - The order uses `agent_state_at`, which hooks write, not `last_active_at`, which a resume changes. So a failed wake does not lift a session up the list.
 
 ## Channels
@@ -34,7 +34,7 @@ Spec: `docs/superpowers/specs/2026-12-13-agent-bus-design.md`. Contracts: PROJ-2
 - A session's home channels are `bench`, its target and that target's ancestors, and each group it posted to or read.
 - **Post.** At most 4,000 runes. Control characters are removed and forged headers are quoted. A post is applied at once and audited. It is never typed into a terminal (PROJ-26).
 - **Read.** Without `channel` it returns the unread posts of the home channels and the list of groups, oldest first, each marked as written by another agent and not by the owner. The read moves the cursor, unless `since_id` is given. `limit` is 1–100 (30 by default); `more: true` says there is more.
-- **Hint.** The SessionStart brief and the `finish_session` result carry one line of unread counts, never post text, at most 200 runes. A failed count drops the line only.
+- **Hint.** The SessionStart brief and the `finish_session` result carry one line of unread counts, never post text, at most 200 runes. A failed count drops the line only. So does a SessionStart whose source is not `startup`, `resume` or `compact`.
 - **After a merge** the cursors of moved sessions are put back below the other workbench's first post (`rewindChannelCursors`), so some read posts can come back once. A session's first read of a channel writes no cursor when a merge put older posts in between, so those stay unread.
 
 **Watchman** (`internal/agentbus/watchman.go`) is not a session. Its `read_goal_channel` reads `bench` and the channels of its goal's target and the targets under it, with its own cursors. A cursor moves only in the chat's own running turn and only without `since_id`; posts of a broken turn are read again with `since_id`. `watchman_channel_post` writes only to a target under the goal, and readers see "from Watchman". A post is a note: only sessions on that target or under it get the hint. A command to a session is `message_session`.
@@ -55,7 +55,7 @@ Spec: `docs/superpowers/specs/2026-12-13-agent-bus-design.md`. Contracts: PROJ-2
 
 **Send.** `send_to_session` and `workbench message send` also queue for a stopped session. The answer is `delivering` (it runs), `waking` (it will be resumed) or `waiting_for_next_run` with the reason. Refused: `self`, `not_same_workbench`, `not_found`, `folder_gone`. The owner's chat and a goal chat's line never wake: they are refused `not_running`, and a queued one fails so when its receiver stops.
 
-**To a running session.** The line goes through the line gate, at most once. When the run has its own input channel the text goes there and nothing is typed, so the owner's draft does not hold it ("Native session delivery" in [workbench.md](workbench.md)).
+**To a running session.** The line goes through the line gate, at most once. When the run has its own input channel, a peer's message, a finish or failure line and the deliverer's own notice go there and nothing is typed, so the owner's draft does not hold them. The owner's chat line, every line of a goal chat and any other kind are always pasted (`goesNative`; "Native session delivery" in [workbench.md](workbench.md)).
 
 - One goroutine per recipient: a slow session does not hold the others, and the order for one recipient stays.
 - A line the channel took but could not confirm ends `unknown` and is never sent again, also after a restart. The sender is told that it may have arrived.
@@ -105,13 +105,13 @@ The deliverer holds the workbench folders lock (a running merge delays the wake)
 | A later wake finds an older `waking` row still open | That row is settled as `stale_open_wake`; it is never launched again |
 
 - **Two launches at once.** Go's reopens (a wake, the phone, `workbench session resume`) take a file lock per row ([files-outside-db.md](files-outside-db.md)). The Desktop takes no file lock; the host refuses a second run of a row (`sessionhost.ErrorRowRunning`).
-- **Delete and wake.** When the Undo window ends, the Desktop writes `delete_requested_at`, stops every run of the row, then queues the clean-up. After the mark no wake may start, and a wake that was already on its way reads the row again and stops its own run. When it cannot confirm that the run ended, the wake is `failed`, so the cooldown holds. A row whose runs cannot be stopped stays marked until the next launch's clean-up. A wake during the window of a delete that is then undone leaves the session running; that is accepted.
+- **Delete and wake.** When the Undo window ends, the Desktop writes `delete_requested_at`, stops every run of the row, then queues the clean-up. A later delete, an Undo or the quit does not cancel that stop. After the mark no wake may start, and a wake that was already on its way reads the row again and stops its own run. When it cannot confirm that the run ended, the wake is `failed`, so the cooldown holds. A row whose runs cannot be stopped stays marked until the next launch's clean-up. A wake during the window of a delete that is then undone leaves the session running; that is accepted.
 
 ## Launch generation
 
 Each real launch raises `terminal_sessions.launch_gen` in the statement or transaction that reads the conversation id. So a slow writer can tell that somebody launched the row after it. An open that only focuses a live pane does not raise it.
 
-**Start fresh** in the Desktop uses it. Its undo writes the old conversation back only if the row, the fresh conversation and the generation are still its own. When a wake won the row, the retry stops that run only while it still holds the generation (`stillOwns`), then takes the row back with a write bound to it (`reclaimFreshConversation`).
+**Start fresh** in the Desktop uses it. Its undo writes the old conversation back only if the row, the fresh conversation and the generation are still its own. When a wake won the row, the retry stops that run only while it still holds the generation (`stillOwns`), then takes the row back with a write bound to it (`reclaimFreshConversation`). For an agent with `caps.prepares_session` it then asks `launch-args` again, because those arguments depend on the row's conversation.
 
 - A row that cannot be read, files that cannot be made, or a run that ended without its mark: no launch or no agent, the undo runs, and the pane says why.
 - When the row cannot be read before the other run is stopped, that run goes on and its pane is shown.

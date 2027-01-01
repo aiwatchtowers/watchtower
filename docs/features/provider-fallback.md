@@ -53,11 +53,11 @@ A leaf's `llmusage.Record` carries `operation_id`, `attempt` and `config_revisio
 
 ### Codex without tools
 
-The batch and image profiles turn off both `shell_snapshot` and `shell_snapshot_v2`. Codex configures the older snapshot independently of its shell tool, so with only the tool off it can still start the owner's login shell. Terminal and agent profiles keep both.
+The batch and image profiles turn off both `shell_snapshot` and `shell_snapshot_v2`. Codex configures the older snapshot independently of its shell tool, so with only the tool off it can still start the owner's login shell. Every other Codex run that Watchtower starts itself (chats, `ai query`, the spec reviewer, `agent()`) has both off too (`disabledFeatures`). Only workbench terminal sessions, which are the owner's own Codex, keep them.
 
 ## Deferred background work
 
-A wait for a provider spends no attempt, and the source stays due. `digest.ProviderDeferred` recognises it; for joined errors every part must be a wait, so a real failure keeps its own error policy.
+A wait for a provider spends no attempt, and the source stays due. `digest.ProviderDeferred` recognises it; for joined errors every part must be a wait, so a real failure keeps its own error policy. With routing on, or when a worker met a provider wait, a channel digest batch that succeeds does not hide the failure of another: the saved digests stay and the run returns the error. Otherwise a partial success counts as success.
 
 Only opt-in routed steps keep durable records of a wait. Off and pinned routes, and ordinary CLI commands, write none.
 

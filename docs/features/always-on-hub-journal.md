@@ -136,6 +136,7 @@ Rules for owner state:
 
 - **Relay order, never a host clock** (`TestAOHMergeOrderIgnoresHostClocks`). `handback_row_order` keeps the order of the change that the host holds. Ship and Apply write it and only raise it. On an equal order the primary wins (`TestAOHMergeTieGoesToPrimary`).
 - **A local change not shipped yet wins outright**, because it will be saved later (`TestAOHApplySkipsRowWithNewerLocalChange`).
+- **An edit that a peer made before it took this host's delete wins.** The peer skips the delete because it holds an unshipped edit. Its edit comes later in relay order, and the row comes back under its own id on both hosts (`TestAOHEditAfterPeerDeleteRestoresOwnRow`).
 - **A seq saved but not marked already has an order.** Ship holds `shipApplyMu` from its first save to the mark. After a crash in that window `handback_ship_saving` makes Apply return `WaitShipPending` for a batch with owner state until Ship marks the seq (`TestAOHApplyAfterCrashedSaveWaitsForTheMark`). The wait has no time bound.
 
 ## Who writes the journal's tables

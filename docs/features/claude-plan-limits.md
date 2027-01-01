@@ -17,14 +17,15 @@ Watchtower asks the installed CLI. It never reads, refreshes or writes a credent
 
 - `rateLimitsByLimitId` wins over the older `rateLimits` when it is not empty.
 - The length of a window comes from `windowDurationMins`, never from its position. A missing window is not invented, and a malformed one is a parse failure, not 0 %.
+- `ordinaryUsageAllowed: false` in the answer puts "usage is currently restricted" above every limit and forecast message, also when the percentages look free.
 
 **Other agents** come from their harness module. A module with a `harness.PlanUsage` facet and a `plan_usage` row in its presentation becomes a source with no other line of code (`ModuleSources`). Today that is Antigravity: `agy usage --json` ([agy-harness.md](agy-harness.md)).
 
-- The module returns `harness.UsageBucket` values. A 5-hour window goes to the `session` group and a 7-day one to `weekly`. Only windows in the answer are shown. A bucket without its remaining share is `format`.
+- The module returns `harness.UsageBucket` values. A 5-hour window goes to the `session` group and a 7-day one to `weekly`. Only windows in the answer are shown. A bucket without its remaining share is `format`. The key `weekly` is Antigravity's own word; `5h` is a guess, because no account with that window was seen.
 - `plan_usage.optional` marks a source that the owner may not have. Until its first good reading it raises no attention line, is left out of the headline and of the phone, and does not fail `usage plans --now` for `all` (`planusage.NeverRead`, in Swift `PlansScreenProvider.isAbsent`). Its own card still says what is wrong. After the first reading its failures count like any other's.
 - What Antigravity answers when a limit stops a call is not known. The `fail-quota` transport tests use invented wording.
 
-**Reason codes:** `cli_missing`, `unsupported_cli`, `no_credentials`, `unsupported_auth` (an API key), `cloud_bedrock`, `cloud_vertex`, `cloud_foundry`, `network`, `parse`, `timeout`, `cancelled`, and for modules `failed` and `format`. With an API key or a cloud provider plan limits do not apply, and the app says so. Lasting states are logged once per change, not on each poll.
+**Reason codes:** `cli_missing`, `unsupported_cli`, `no_credentials`, `unsupported_auth` (an API key), `cloud_bedrock`, `cloud_vertex`, `cloud_foundry`, `network`, `parse`, `timeout`, `cancelled`, and for modules `failed` and `format`. Antigravity signed out reads as `failed`, like any other failure of its command. With an API key or a cloud provider plan limits do not apply, and the app says so. Lasting states are logged once per change, not on each poll.
 
 ## Whose numbers
 
