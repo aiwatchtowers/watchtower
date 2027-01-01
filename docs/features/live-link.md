@@ -113,4 +113,5 @@ Read the numbers with these limits in mind:
 - A definite error that arrives together with the 30 s limit is reported as unknown.
 - A mailbox's queue lock can wait longer than 30 s, as long as the pass that holds it.
 - A socket close that stalls keeps the old socket's waiting requests until it ends. A writer queued after `close()` may still send although its caller got `.lost`.
+- **The hub's vendored relay client has three local changes, and `make relay-go` overwrites them.** Put them back after a new pin: `Conn.Connected` (`ws.go`), the refusal of a non-200 answer without a protocol error, and `Error.RelayNowMs` (both `client.go`).
 - No direct connection in the local network, no ephemeral frames and no live terminal stream.

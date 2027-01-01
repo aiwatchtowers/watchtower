@@ -66,7 +66,7 @@ Only `Journal` rows are fenced. `JournalOwner` and `HostScoped` rows ship whoeve
 A watermark of the always-on host already covers the void window. Shipped with its next change, it would make the peer skip a window that nobody shipped. So a void of such a key is sticky:
 
 1. The void sets `handback_watermarks.voided_at`, and Pack leaves the key's log rows unpacked, with or without the lease.
-2. When the host holds the lease again and no phase of the lost hold is open, `RewindVoidedWatermarks` puts each watermark back to `safe`, the furthest value that the peer has, or to empty when there is none. It deletes the key's unpacked log rows and clears the mark. The rewind never raises a watermark and is not journalled.
+2. When the host holds the lease again and no phase of the lost hold is open, `RewindVoidedWatermarks` puts each watermark back to `safe`, the furthest value that the peer has, or to empty when there is none. It deletes the key's unpacked log rows and clears the mark. The rewind never raises a watermark and is not journalled. The void pass waits for such an open phase too (`TestAOHVoidPassWaitsForLostHoldPhase`).
 3. The runner's gate stays shut until no key is marked. The next sync processes the window again, and that ships.
 
 `safe` is merged from the projection rows that this host shipped (at Ship's mark) and applied. Email `last_uid` and `uidvalidity` move as a pair: with no safe UID known under the present `uidvalidity`, `last_uid` goes to 0.
@@ -79,7 +79,7 @@ A watermark of the always-on host already covers the void window. Shipped with i
 
 **`workspace.ideas_transcript_floor` is not rewound** (`hostLocalFloors`). It points at transcript ids, which never travel; lowering it would mine old meetings again (IDEA-01, `TestAOHRewindKeepsHostLocalFloors`).
 
-**A seed under a rewind.** While a rewind is owed the seeder runs as fenced: a new seed waits, and a primary that asks for a reseed still hands the lease over (`TestAOHSeedWaitsForRewind`, `TestAOHReseedHandsTheLeaseOverWithRewindOwed`). When a seed is stored, the rewind logs each rewound key once more, because the void took its row out of the seed (`TestAOHRewindRelogsUnderSeed`). With no seed stored nothing is logged again.
+**A seed under a rewind.** While a rewind is owed the seeder runs as fenced: a new seed waits, and a primary that asks for a reseed still hands the lease over (`TestAOHSeedWaitsForRewind`, `TestAOHReseedHandsTheLeaseOverWithRewindOwed`). When a seed is stored, the rewind logs each rewound key once more, because the void took its row out of the seed (`TestAOHRewindRelogsUnderSeed`). With no seed stored nothing is logged again. The seed has no end until the rewind ran (`TestAOHSeedEndWaitsForLeaseAfterVoid`).
 
 Cost and limits:
 
@@ -108,6 +108,7 @@ Guards: `internal/aoh/journal/cursor_void_test.go`, `TestAOHFencedHostShipsNoWat
 
 - Each row runs under a savepoint. One that the database refuses is recorded in `handback_apply_skipped` as `row_error` (`TestAOHApplySkipsRowTheDatabaseRefuses`). A FOREIGN KEY failure counts as a missing parent and waits.
 - A missing parent waits until `OrphanAfter` (1 hour of relay time) after the resend ask, then its rows are recorded as `orphan` and the rest applies. The hour counts from the ask, not the save, so a seq saved days ago still gets its resend (`TestAOHApplySkipsOrphansAnHourAfterTheResendAsk`).
+- `OneWay` rows are taken from the primary only, and rows of a class that never ships are dropped.
 - A row that left the `Where` here (a target moved into a workbench) keeps the local state (`TestAOHApplySkipsRowThatLeftTheWhere`).
 
 **It matches rows** by natural key. `[host, origin_id]` of this host maps to the local id, any other key gets a new local id (`TestAOHHostScopedRowsNeverCollide`). Special cases:

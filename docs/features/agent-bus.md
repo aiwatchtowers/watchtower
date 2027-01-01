@@ -102,9 +102,10 @@ The deliverer holds the workbench folders lock (a running merge delays the wake)
 | The switch went off (`ErrWakeOff`) | The same; the message waits |
 | The session host is too old to guard a row | Nothing starts; the message waits until the app restarts its host |
 | The daemon died during a wake | At the next start the row is `resumed` if the session runs, else `failed` with `unknown_after_restart` |
+| A later wake finds an older `waking` row still open | That row is settled as `stale_open_wake`; it is never launched again |
 
 - **Two launches at once.** Go's reopens (a wake, the phone, `workbench session resume`) take a file lock per row ([files-outside-db.md](files-outside-db.md)). The Desktop takes no file lock; the host refuses a second run of a row (`sessionhost.ErrorRowRunning`).
-- **Delete and wake.** When the Undo window ends, the Desktop writes `delete_requested_at`, stops every run of the row, then queues the clean-up. After the mark no wake may start, and a wake that was already on its way reads the row again and stops its own run. A wake during the window of a delete that is then undone leaves the session running; that is accepted.
+- **Delete and wake.** When the Undo window ends, the Desktop writes `delete_requested_at`, stops every run of the row, then queues the clean-up. After the mark no wake may start, and a wake that was already on its way reads the row again and stops its own run. When it cannot confirm that the run ended, the wake is `failed`, so the cooldown holds. A row whose runs cannot be stopped stays marked until the next launch's clean-up. A wake during the window of a delete that is then undone leaves the session running; that is accepted.
 
 ## Launch generation
 
