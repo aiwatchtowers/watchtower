@@ -1178,8 +1178,9 @@ jobs:
     # simulator never finishes booting ("Waiting on System App"). On a pull
     # request only when the gate's mobile filter matches.
     runs-on: macos-26
-    # A cold SPM resolve plus the simulator boot; the suite itself is minutes.
-    timeout-minutes: 45
+    # Less than the Build and Test limits together (25 + 30): a run where
+    # both go to their limit is stopped here. Raised with Build's limit.
+    timeout-minutes: 50
     env:
       # Must exist on the runner image: macos-26's iOS 26.4 runtime (Xcode
       # 26.4.1) lists iPhone 17 Pro (actions/runner-images,
@@ -1217,9 +1218,10 @@ jobs:
       # everything twice (its signing settings differ). Build also starts the
       # simulator; a new device's first boot can outlast the compile (6m52s
       # beside one, 37s idle, measured locally), so Test may begin by waiting
-      # for it, within its own timeout.
+      # for it, within its own timeout. 25 minutes: the hosted machines differ
+      # widely, a Build that passed took 9-17 minutes and one was stopped at 20.
       - name: Build
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: make mobile-build-for-testing SIM="$SIM"
 
       # Only after a Build that passed, and only when nothing was restored:
