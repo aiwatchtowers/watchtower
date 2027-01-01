@@ -314,4 +314,4 @@ The age and clock tests read the limits from the code, so they do not notice a c
 
 ## Changelog
 
-- 2027-01-01: file created. E2E1–E2E18 write down existing rules; no code or test changed. Twelve are Enforced. Six are Partial (E2E1, E2E11, E2E14, E2E15, E2E17, E2E18): each names what the code does not do yet or what no test checks. The numbers come from the encryption work of 2026-10, and the linking note already named E2E4, E2E13, E2E14 and E2E16. Owner approval: pending.
+- 2027-01-01: file created. E2E1–E2E18 write down existing rules; no code or test changed. Twelve are Enforced. Six are Partial (E2E1, E2E11, E2E14, E2E15, E2E17, E2E18): each names what the code does not do yet or what no test checks. The numbers come from the encryption work of 2026-10, and the linking note already named E2E4, E2E13, E2E14 and E2E16. Approved by the owner on 2027-01-01.
