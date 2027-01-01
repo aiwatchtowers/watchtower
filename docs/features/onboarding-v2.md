@@ -17,11 +17,14 @@ Development only and for zero goals, Background AI once it is decided.
 (`onboarding_v2_goals`), not the checkboxes, so the step dots do not move
 while the owner picks.
 
-- **Continue on Goals** writes in this order: the workspace, the history
-  depth (only when unset), the language (only when changed), the features.
+- **Continue on Goals** writes in this order: the AI agent (when the pick
+  differs), the workspace (only without a Slack account), the history depth
+  (when unset), the language (when changed), the features. It stops at the
+  first failure.
 - **Finish** writes `onboarding_done` first. When that fails nothing else
-  happens and the button tries again. Then come the daemon start
-  (`sync --daemon --detach`), the rest of the database wiring, and Home (on the first run only).
+  happens and the button tries again. Then the daemon is
+  started, or restarted once when it already runs, in the background; then
+  come the rest of the database wiring and, on the first run only, Home.
 
 | What | Where (`WatchtowerDesktop/Sources/`) |
 |---|---|

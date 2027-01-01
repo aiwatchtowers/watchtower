@@ -8,11 +8,11 @@ How a user connects Claude Code, Codex or another client is in the [guide](../gu
 
 | Flags | For | Writes |
 |---|---|---|
-| none | Any MCP client | Nothing. The database handle is `query_only` (DEV-01) |
+| none | Any MCP client | Nothing. The database handle is `query_only` (DEV-01). With `memory.retrieve.recall_compare` on, a second handle writes the comparison rows of `memory_recall` |
 | `--targets` | An agent that manages the owner's personal targets | Proposals only: `create_personal_targets`, `update_personal_target`, `delete_personal_target`. Each waits for **Approve** (AGENT-08) |
 | `--workbench N [--agent <kind>]` | A session in a workbench folder | Workbench tools apply at once, only to workbench N, with an `agent_actions` row. Tools that act outside Watchtower, such as `send_slack_message`, stay proposals (DEV-06) |
-| `--chat --surface <surface>` | The app's own chats | Proposals, tied to a turn and a conversation |
-| `--chat --surface automation --automation-run N --automation-tools …` | The `agent()` call of a running automation | What the run's recipe allows ([automations.md](automations.md)) |
+| `--chat --surface <surface>` | The app's own chats | Proposals, tied to a turn and a conversation. A tool whose trust is `execute` is applied at once; tools that act outside Watchtower and `AlwaysAsk` tools always ask |
+| `--chat --surface automation --automation-run N --automation-tools …` | The `agent()` call of a running automation | The recipe chooses the tools; every write is a pending proposal ([automations.md](automations.md)) |
 | `--connect <service>` | The connect assistant ([agent-connect.md](agent-connect.md)) | No database and no config. Calls go to the app over a socket |
 | `--read-folder <path>`, with `--folder-only` or not | A chat that reads a folder | Nothing. Adds `folder_list`, `folder_search` and `folder_read`; with `--folder-only` there is nothing else, and no database |
 
@@ -27,10 +27,10 @@ The server applies pending migrations when it opens the database, before it beco
 There is one registry, `internal/tools`. The MCP server, the built-in loop for Ollama and the `watchtower tools` command all use it, so a tool is written once. `internal/mcp/server.go` (`NewServer`) mounts it:
 
 - the read tools of `tools.NewReadRegistry`;
-- the tools that need more than the database (`DependentReadTools`): the `memory_*` tools when there is a memory vault, `load_skill` when there is a skills folder;
+- the tools that need more than the database (`DependentReadTools`): `memory_*` and `load_skill`. They are always there; without a memory vault or a skills folder they answer that it is not available;
 - write tools, only when the mode passes a registry that has them (`WithRegistry`).
 
-To see the tools, ask the product, not a list in a document: `watchtower tools`. It starts the same server inside its own process (`internal/mcp/local.go`), so what it prints is what a client gets. How a write becomes a proposal, a card and then exactly one action is in [agent-actions.md](agent-actions.md).
+To see the tools, ask the product, not a list in a document: `watchtower tools list`. It starts the same server inside its own process (`internal/mcp/local.go`), in the plain read-only mode, so the write tools of the other modes are not in it. How a write becomes a proposal, a card and then exactly one action is in [agent-actions.md](agent-actions.md).
 
 ## What guards a call
 
