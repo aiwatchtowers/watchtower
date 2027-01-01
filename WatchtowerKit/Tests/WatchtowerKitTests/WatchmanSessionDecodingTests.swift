@@ -44,6 +44,20 @@ final class WatchmanSessionDecodingTests: XCTestCase {
         XCTAssertTrue(older.hasOwnArming)
     }
 
+    /// A session another one of its goal stands for names that umbrella, and says when it waits for the owner; the tower
+    /// leaves both keys out otherwise, as an older one always does.
+    func testUmbrellaAndWaitsForOwner() throws {
+        let under = try decode("""
+        {"session_id":14,"target_id":320,"armed":true,"armed_session_id":12,"umbrella_session_id":12,"waits_for_owner":true,
+        "merging":{"value":"all","source":"project"}}
+        """)
+        XCTAssertEqual(under.umbrellaSessionID, 12)
+        XCTAssertTrue(under.waitsForOwner)
+        let without = try decode(#"{"session_id":12,"target_id":318,"armed":true,"merging":{"value":"all","source":"project"}}"#)
+        XCTAssertEqual(without.umbrellaSessionID, 0)
+        XCTAssertFalse(without.waitsForOwner)
+    }
+
     /// Decisions, a criterion's history, drafted-from, and a task's Serves and Changes (task 10b).
     func testDecisionsHistoryServesAndChanges() throws {
         let record = try decode("""

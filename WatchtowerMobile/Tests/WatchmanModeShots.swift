@@ -95,6 +95,32 @@ extension ScreenshotTourTests {
 
         let reached = Self.model(Self.record(now: now, armed: false, reachedAt: now))
         try await host.captureThree("watchman-mode-7-reached", screen(reached))
+        try await captureGoalFold(host, demo: demo, env: env)
+    }
+
+    /// `docs/design/mockups/watchman-sub-sessions/` 3a and 3b: one goal with two other sessions, folded and open. Last:
+    /// it gives back the demo's own Watchman sessions.
+    private func captureGoalFold(_ host: ScreenshotHost, demo: DemoHub, env: AppEnvironment) async throws {
+        func json(_ id: Int64, _ extra: [String: Any]) -> [String: Any] {
+            ["session_id": id, "target_id": 430, "armed": true,
+             "goal": ["target_id": 430, "text": "Quiet start is ready to merge", "revision": 1, "criteria": [[String: Any]]()]]
+                .merging(extra) { $1 }
+        }
+        let records: [(Int64, [String: Any])] = [
+            (10, json(10, ["progress": ["met": 0, "total": 0, "merged": 7, "tasks": 10, "items": [], "timeline": []]])),
+            (24, json(24, ["umbrella_session_id": 10])),
+            (14, json(14, ["umbrella_session_id": 10, "waits_for_owner": true])),
+            (25, ["session_id": Int64(25), "target_id": 445, "armed": false])
+        ]
+        let sealing = DemoSeed.hubTransport(inner: demo.transport, seq: DemoSeed.hubSeq(defaults: demo.defaults, now: Date()))
+        try await sealing.save(try records.map { try DemoSeed.record(kind: .watchmanSession, id: $0, json: $1, modifiedAt: Date()) })
+        _ = await env.refresh(.pull)
+        try await poll(
+            { env.workbenchReplica.snapshot.watchmanSessions.filter { $0.umbrellaSessionID == 10 }.count == 2 }, "the goal's sessions")
+        let list = NavigationStack { WorkbenchView(replica: env.workbenchReplica, writer: env.boardWriter, workbenchID: DemoSeed.acmeID) }
+        try await host.captureThree("watchman-mode-sub-3a-folded", list, narrowScroll: 400)
+        env.watchmanFolds.toggle(goalTarget: 430, hubID: env.activeHubID)
+        try await host.captureThree("watchman-mode-sub-3b-open", list, narrowScroll: 400)
     }
 
     /// The chat while a check runs: a message of this phone and one of another wait, an older one was only read.

@@ -2,7 +2,8 @@ import SwiftUI
 import WatchtowerInterface
 import WatchtowerKit
 
-/// One session of the With Watchman block (#3675 screen A): the goal, how far it is and how long Watchman has had it.
+/// One goal of the With Watchman block (#3675 screen A): the session that shows its Watchman view (the umbrella), the goal,
+/// how far it is and how long Watchman has had it; the goal's other sessions fold under it (#1509).
 struct WatchmanListRow: Equatable, Identifiable {
     /// The session's id.
     let id: Int64
@@ -20,10 +21,24 @@ struct WatchmanListRow: Equatable, Identifiable {
     let labels: [MetaItem]
     /// How long Watchman has had it; nil when the tower does not say.
     let time: String?
+    /// The goal's target, by which the fold is remembered; 0 without a goal.
+    let goalTarget: Int64
+    /// The goal's other sessions, in the list's order; empty from an older tower.
+    let folded: [SessionRowModel]
+    /// How many of them wait for the owner, by the tower's rule.
+    let foldWaiting: Int
     private let toneRow: SessionRowModel
 
     /// `asOf` and `publishedAt`: see `WatchmanClock`; the time stops counting while the Mac is asleep.
-    init(_ record: WatchmanSession, session: TerminalSessionState, now: Date, asOf: Date?, publishedAt: Date? = nil) {
+    init(
+        _ record: WatchmanSession,
+        session: TerminalSessionState,
+        now: Date,
+        asOf: Date?,
+        publishedAt: Date? = nil,
+        folded: [SessionRowModel] = [],
+        foldWaiting: Int = 0
+    ) {
         let row = SessionRowModel(session, now: now, asOf: asOf)
         id = session.id
         title = session.title
@@ -38,7 +53,30 @@ struct WatchmanListRow: Equatable, Identifiable {
         labels = [row.folderLabel, row.fromParent].compactMap { $0 }.map { MetaItem(text: $0, tone: .secondary, role: .info) }
         let clock = WatchmanClock.time(now: now, asOf: asOf, publishedAt: publishedAt)
         time = record.since.map { WatchmanPhoneText.duration(clock.timeIntervalSince($0)) }
+        goalTarget = record.goal?.targetID ?? 0
+        self.folded = folded
+        self.foldWaiting = foldWaiting
         toneRow = row
+    }
+
+    /// The other sessions drawn under the fold line: all of them while it is open, else only the one on screen beside
+    /// the list.
+    func shownFolded(isOpen: Bool, onScreen: (Int64) -> Bool) -> [SessionRowModel] {
+        isOpen ? folded : folded.filter { onScreen($0.id) }
+    }
+
+    /// A folded row's words: its state in the Mac's words, its folder, and the session it came from unless that is the
+    /// umbrella it stands under.
+    func foldedWords(_ row: SessionRowModel) -> WatchmanStateWords {
+        let isState = { (item: MetaItem) in
+            switch item.role {
+            case .session, .ask: true
+            default: false
+            }
+        }
+        let labels = [row.folderLabel, row.parentID == id ? nil : row.fromParent].compactMap { $0 }
+        return WatchmanStateWords(
+            state: row.panelMetaItems.filter(isState), labels: labels.map { MetaItem(text: $0, tone: .secondary, role: .info) })
     }
 
     /// A state in the Mac's words. The Mac joins the parts of its caption with " · " into one text ("Working · not
@@ -78,14 +116,19 @@ struct WatchmanListRow: Equatable, Identifiable {
     }
 
     /// The state words' tones; a plainly working row draws none.
-    var toneUses: [ToneUse] { state.isEmpty ? [] : toneRow.toneUses }
+    var toneUses: [ToneUse] {
+        (state.isEmpty ? [] : toneRow.toneUses)
+            + (foldWaiting > 0 ? [ToneUse(element: "session \(id) fold waiting", tone: .waitingForYou, role: .waiting)] : [])
+            + folded.flatMap(\.toneUses)
+    }
 }
 
 /// The With Watchman block's rows on one purple panel; each opens its session, a long press offers what `menu` gives.
 /// Drawn in the Workbench's list column: a row is a `RouteLink`, and the one the detail shows is marked (iPhone Duo
-/// spec §3, §5).
+/// spec §3, §5). A goal's other sessions stand under a fold line of their own, folded until the owner opens it.
 struct WatchmanListBlock: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnMode) private var mode
 
     let rows: [WatchmanListRow]
     let menu: (Int64) -> [WorkchatMenuItem]
@@ -96,13 +139,95 @@ struct WatchmanListBlock: View {
             VStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if index > 0 { CardRowDivider() }
-                    RouteLink(SessionRoute(id: row.id)) { WatchmanListRowView(row: row) }
-                        .buttonStyle(.plain)
-                        .openedRow(SessionRoute(id: row.id), in: .workbench, scrollID: WorkbenchRowAnchor.session(row.id))
-                        .contextMenu { SessionRowMenu(id: row.id, menu: menu, onClose: onClose) }
+                    link(row.id) { WatchmanListRowView(row: row) }
+                    if !row.folded.isEmpty {
+                        CardRowDivider()
+                        fold(row)
+                    }
                 }
             }
         }
+    }
+
+    private func link(_ id: Int64, @ViewBuilder label: () -> some View) -> some View {
+        RouteLink(SessionRoute(id: id), label: label)
+            .buttonStyle(.plain)
+            .openedRow(SessionRoute(id: id), in: .workbench, scrollID: WorkbenchRowAnchor.session(id))
+            .contextMenu { SessionRowMenu(id: id, menu: menu, onClose: onClose) }
+    }
+
+    @ViewBuilder
+    private func fold(_ row: WatchmanListRow) -> some View {
+        let isOpen = env.watchmanFolds.isOpen(goalTarget: row.goalTarget, hubID: env.activeHubID)
+        WatchmanFoldLine(count: row.folded.count, waiting: row.foldWaiting, isOpen: isOpen) {
+            withAnimation(Motion.toggle) { env.watchmanFolds.toggle(goalTarget: row.goalTarget, hubID: env.activeHubID) }
+        }
+        let shown = row.shownFolded(isOpen: isOpen) {
+            mode != .stack && env.navigation.isOpen(SessionRoute(id: $0), in: .workbench)
+        }
+        if !shown.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(shown) { session in
+                    link(session.id) { WatchmanFoldedRowView(title: session.title, words: row.foldedWords(session)) }
+                }
+            }
+            .overlay(alignment: .leading) { Rectangle().fill(Stroke.hairlineColor).frame(width: Stroke.hairline) }
+            .padding(.leading, PhoneMetrics.watchmanAvatar / 2)
+            .padding(.bottom, Spacing.regular)
+        }
+    }
+}
+
+/// "2 sessions", with how many of them wait for the owner; a tap folds or opens them.
+private struct WatchmanFoldLine: View {
+    let count: Int
+    let waiting: Int
+    let isOpen: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: Spacing.compact) {
+                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                    .frame(minWidth: PhoneMetrics.stateMark)
+                // At the largest text sizes the two do not fit one line.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Spacing.compact) { words }
+                    VStack(alignment: .leading, spacing: Spacing.small) { words }
+                }
+                Spacer(minLength: 0)
+            }
+            .font(TypeScale.meta)
+            .foregroundStyle(.secondary)
+            .frame(minHeight: PhoneMetrics.minTouch)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(WatchmanPhoneText.foldSpoken(count: count, waiting: waiting))
+        .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+    }
+
+    @ViewBuilder private var words: some View {
+        Text(WatchmanPhoneText.sessionsCount(count)).lineLimit(1)
+        if waiting > 0 { WatchmanWaitingPill(text: WatchmanPhoneText.waitingCount(waiting)) }
+    }
+}
+
+/// One of the goal's other sessions: its title and its state's words.
+private struct WatchmanFoldedRowView: View {
+    let title: String
+    let words: WatchmanStateWords
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Text(title).font(TypeScale.rowEmphasis).lineLimit(1)
+            WatchmanStateWordsLine(words: words)
+        }
+        .padding(.leading, PhoneMetrics.watchmanAvatar / 2 + Spacing.cozy)
+        .padding(.vertical, Spacing.regular)
+        .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -154,20 +279,27 @@ struct WatchmanStateWords: Equatable {
     }
 }
 
+/// Words that wait for the owner, on the purple panel.
+private struct WatchmanWaitingPill: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .fontWeight(.semibold)
+            .lineLimit(1)
+            .foregroundStyle(SectionHeader.titleBadgeInk(on: .waitingForYou))
+            .padding(.horizontal, Spacing.compact)
+            .padding(.vertical, Spacing.tight)
+            .background(SectionHeader.titleBadgeFill(.waitingForYou), in: Capsule())
+    }
+}
+
 private struct WatchmanStateWordsLine: View {
     let words: WatchmanStateWords
 
     var body: some View {
         HStack(spacing: Spacing.compact) {
-            if let waiting = words.waiting {
-                Text(waiting)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-                    .foregroundStyle(SectionHeader.titleBadgeInk(on: .waitingForYou))
-                    .padding(.horizontal, Spacing.compact)
-                    .padding(.vertical, Spacing.tight)
-                    .background(SectionHeader.titleBadgeFill(.waitingForYou), in: Capsule())
-            }
+            if let waiting = words.waiting { WatchmanWaitingPill(text: waiting) }
             if !words.items.isEmpty { MetaLine(items: words.items) }
         }
         .font(TypeScale.meta)

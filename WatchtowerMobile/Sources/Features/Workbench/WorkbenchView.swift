@@ -392,7 +392,7 @@ struct WorkbenchView: View {
             let row = WorkbenchRowAnchor.session(route.id)
             if menu.older.contains(where: { $0.id == route.id }) { return (.older, row) }
             let listed = menu.sections.contains { $0.rows.contains { $0.id == route.id } }
-                || menu.watchman.contains { $0.id == route.id }
+                || menu.watchman.contains { $0.id == route.id || $0.folded.contains { $0.id == route.id } }
             return listed ? (nil, row) : nil
         case let .ask(route)?:
             let row = WorkbenchRowAnchor.ask(route.id)

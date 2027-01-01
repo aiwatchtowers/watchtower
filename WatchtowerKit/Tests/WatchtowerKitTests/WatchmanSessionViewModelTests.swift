@@ -18,6 +18,18 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertFalse(phone.model.canHandOver)
     }
 
+    /// One goal shows one Watchman view: its other sessions open as themselves, still Watchman's. Without an umbrella (the
+    /// umbrella itself, or an older tower) the same record is the Watchman view.
+    func testASessionUnderAnUmbrellaOpensAsItself() {
+        for (umbrella, screen) in [(Int64(0), WatchmanSessionViewModel.Screen.watchman), (400, .workchat)] {
+            let phone = Phone()
+            phone.model.receive(record: Phone.record(armed: true, armedSessionID: 400, umbrellaSessionID: umbrella, revision: 3))
+            XCTAssertEqual(phone.model.screen, screen, "umbrella \(umbrella)")
+            XCTAssertTrue(phone.model.showsWatchmanButton, "umbrella \(umbrella)")
+            XCTAssertFalse(phone.model.canHandOver, "umbrella \(umbrella)")
+        }
+    }
+
     func testUnarmedKeepsWorkchat() {
         let phone = Phone()
         phone.model.receive(record: Phone.record(revision: 3))

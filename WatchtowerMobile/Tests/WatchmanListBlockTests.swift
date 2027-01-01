@@ -1,6 +1,7 @@
 import SwiftUI
 import WatchtowerInterface
 import WatchtowerKit
+import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
@@ -138,6 +139,152 @@ final class WatchmanListBlockTests: XCTestCase {
         XCTAssertTrue(menu.watchman[0].spoken.contains("Waiting for you"))
         XCTAssertEqual(menu.watchman[1].state.map(\.text), ["Needs approval"])
         XCTAssertTrue(menu.toneUses.contains { $0.element == "session 12 label" && $0.tone == .waitingForYou })
+    }
+
+    // MARK: - One goal, one row (#1509)
+
+    func testAGoalsOtherSessionsFoldUnderItsUmbrella() throws {
+        var snapshot = try demoSnapshot(now: now)
+        snapshot.watchmanSessions = [
+            record(session: 11, armed: true, umbrella: 10), record(session: 10, armed: true),
+            record(session: 12, armed: true, umbrella: 10, waits: true)
+        ]
+        let menu = try menu(snapshot)
+        XCTAssertEqual(menu.watchman.map(\.id), [10], "the header counts the rows: 1")
+        let row = try XCTUnwrap(menu.watchman.first)
+        XCTAssertEqual(row.folded.map(\.id), [11, 12])
+        XCTAssertEqual(row.foldWaiting, 1, "the tower's rule, not the state: 11 has an open ask Watchman is about to answer")
+        XCTAssertEqual(row.goalTarget, 430)
+        XCTAssertTrue(Set(try sectionIDs(snapshot)).isDisjoint(with: [10, 11, 12]), "no repeat in the sections")
+        XCTAssertTrue(menu.toneUses.contains { $0.element == "session 10 fold waiting" && $0.isWaitingOrAsk })
+        XCTAssertTrue(menu.toneUses.contains { $0.element == "session 12 label" })
+        let anchor = try XCTUnwrap(WorkbenchView.openedAnchor(menu, detail: .session(SessionRoute(id: 12))))
+        XCTAssertNil(anchor.fold)
+        XCTAssertEqual(anchor.row, WorkbenchRowAnchor.session(12))
+    }
+
+    /// An umbrella this list does not show as a row of its own takes nothing in: each of its sessions keeps its row.
+    func testASessionWhoseUmbrellaIsNotHereHasItsOwnRow() throws {
+        let plain = try demoSnapshot(now: now)
+        let elsewhere = try XCTUnwrap(plain.sessions.first { $0.workbenchID != DemoSeed.acmeID }).id
+        let umbrellas: [(String, Int64, [WatchmanSession])] = [
+            ("no session", 999, []),
+            ("another workbench", elsewhere, [record(session: elsewhere, armed: true)]),
+            ("no record", 10, []),
+            ("given back", 10, [record(armed: false)]),
+            ("under another one itself, while the umbrella moves", 10, [record(armed: true, umbrella: 11)])
+        ]
+        for (name, umbrella, records) in umbrellas {
+            var snapshot = plain
+            snapshot.watchmanSessions = records + [
+                record(session: 11, armed: true, umbrella: umbrella), record(session: 12, armed: true, umbrella: umbrella)
+            ]
+            let rows = try menu(snapshot).watchman
+            XCTAssertTrue(Set(rows.map(\.id)).isSuperset(of: [11, 12]), name)
+            XCTAssertTrue(rows.allSatisfy { $0.folded.isEmpty && $0.foldWaiting == 0 }, name)
+            let listed = rows.map(\.id) + (try sectionIDs(snapshot))
+            XCTAssertEqual(listed.sorted(), plain.sessions.filter { $0.workbenchID == DemoSeed.acmeID }.map(\.id).sorted(), name)
+        }
+    }
+
+    /// An older tower names no umbrella: a row a session, as before.
+    func testWithoutUmbrellasEverySessionHasItsRow() throws {
+        var snapshot = try demoSnapshot(now: now)
+        snapshot.watchmanSessions = [10, 11, 12].map { record(session: $0, armed: true) }
+        let rows = try menu(snapshot).watchman
+        XCTAssertEqual(rows.map(\.id), [10, 11, 12])
+        XCTAssertTrue(rows.allSatisfy(\.folded.isEmpty))
+    }
+
+    func testTheFoldLinesWords() {
+        XCTAssertEqual(WatchmanPhoneText.sessionsCount(1), "1 session")
+        XCTAssertEqual(WatchmanPhoneText.sessionsCount(2), "2 sessions")
+        XCTAssertEqual(WatchmanPhoneText.waitingCount(1), "1 waiting for you")
+        XCTAssertEqual(WatchmanPhoneText.foldSpoken(count: 2, waiting: 0), "2 sessions")
+        XCTAssertEqual(WatchmanPhoneText.foldSpoken(count: 2, waiting: 1), "2 sessions, 1 waiting for you")
+    }
+
+    func testAClosedFoldKeepsTheSessionOnScreen() throws {
+        let row = try foldedRow([["id": 11], ["id": 12]])
+        XCTAssertEqual(row.shownFolded(isOpen: false) { _ in false }.map(\.id), [])
+        XCTAssertEqual(row.shownFolded(isOpen: false) { $0 == 12 }.map(\.id), [12])
+        XCTAssertEqual(row.shownFolded(isOpen: true) { $0 == 12 }.map(\.id), [11, 12])
+    }
+
+    /// The row says the state, "Working" too, the folder and where it came from unless that is the umbrella above it.
+    func testAFoldedRowsWords() throws {
+        let row = try foldedRow([
+            ["id": 11, "state_kind": "working", "state_caption": "Working", "state_tone": "green", "parent_session_id": 10],
+            ["id": 12, "state_kind": "finished", "state_caption": "Idle", "state_tone": "gray", "open_asks": 1, "folder": "site",
+             "parent_session_id": 11]
+        ])
+        let words = row.folded.map(row.foldedWords)
+        XCTAssertEqual(words.map(\.waiting), [nil, "1 ask open"])
+        XCTAssertEqual(words.map { $0.items.map(\.text) }, [["Working"], ["Idle", "site", "from #11"]])
+    }
+
+    /// Kept by the goal's target and the tower: the choice does not depend on which session is the umbrella.
+    func testTheFoldIsRememberedPerGoal() throws {
+        let defaults = try makeDefaults()
+        let store = WatchmanFoldStore(defaults: defaults)
+        XCTAssertFalse(store.isOpen(goalTarget: 430, hubID: "hub-a"), "folded by default")
+        store.toggle(goalTarget: 430, hubID: "hub-a")
+        store.toggle(goalTarget: 430, hubID: "hub-b")
+        XCTAssertTrue(store.isOpen(goalTarget: 430, hubID: "hub-a"))
+
+        let reopened = WatchmanFoldStore(defaults: defaults)
+        XCTAssertTrue(reopened.isOpen(goalTarget: 430, hubID: "hub-a"), "after a restart")
+        XCTAssertFalse(reopened.isOpen(goalTarget: 440, hubID: "hub-a"), "a second goal is unaffected")
+        reopened.toggle(goalTarget: 430, hubID: "hub-a")
+        XCTAssertFalse(WatchmanFoldStore(defaults: defaults).isOpen(goalTarget: 430, hubID: "hub-a"))
+
+        store.forget(hubID: "hub-a")
+        XCTAssertFalse(store.isOpen(goalTarget: 430, hubID: "hub-a"))
+        XCTAssertTrue(store.isOpen(goalTarget: 430, hubID: "hub-b"), "another tower keeps its folds")
+        DeviceSettings.removeChoices(of: "hub-b", defaults: defaults)
+        XCTAssertFalse(WatchmanFoldStore(defaults: defaults).isOpen(goalTarget: 430, hubID: "hub-b"))
+    }
+
+    /// On the screen: one header count, the fold line, and the other sessions only once it is tapped.
+    func testTheFoldOpensOnATap() async throws {
+        let root = try await WorkbenchHostedDemo.root(self, extra: try underTheDemosGoal())
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let host = HostedStack(NavigationStack {
+            WorkbenchView(replica: root.env.workbenchReplica, writer: root.env.boardWriter, workbenchID: DemoSeed.acmeID)
+        }, env: root.env, linking: root.linking)
+        defer { host.close() }
+        let header = SectionHeader.spokenLabel(WatchmanPhoneText.withWatchman, count: 2)
+        let fold = "2 sessions, 1 waiting for you"
+        func labels() -> [String] { HostedStack.accessibilityLabels(in: host.window) }
+        func rows() -> Int { labels().filter { $0.hasPrefix("Session report") }.count }
+        try await host.settle { labels().contains(header) && labels().contains(fold) }
+        XCTAssertEqual(rows(), 0, "folded, and not in Working either")
+        XCTAssertEqual(HostedStack.accessibilityValues(in: host.window, labelled: fold), ["Collapsed"])
+
+        XCTAssertTrue(WorkbenchHostedDemo.activate(fold))
+        try await host.settle { rows() == 1 }
+        XCTAssertEqual(HostedStack.accessibilityValues(in: host.window, labelled: fold), ["Expanded"])
+        XCTAssertTrue(root.env.watchmanFolds.isOpen(goalTarget: 440, hubID: root.env.activeHubID))
+    }
+
+    /// Beside the detail (iPhone Duo) a closed fold still shows the session on screen, marked, and only that one.
+    func testAClosedFoldShowsTheSessionTheDetailShows() async throws {
+        let root = try await WorkbenchHostedDemo.root(self, extra: try underTheDemosGoal())
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let host = HostedStack(
+            WorkbenchListView().measuresColumnMode(), env: root.env, linking: root.linking, size: DuoLayoutTests.landscape)
+        defer { host.close() }
+        root.env.navigation.tab = .workbench
+        root.env.navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(10)]
+        try await DuoLayoutTests.turn(host, "the folded session's row is marked") {
+            HostedStack.selectedAccessibilityLabels(in: host.window).contains { $0.hasPrefix("Session report") }
+        }
+        let fold = "2 sessions, 1 waiting for you"
+        XCTAssertEqual(HostedStack.accessibilityValues(in: host.window, labelled: fold), ["Collapsed"])
+        let other = try XCTUnwrap(root.env.workbenchReplica.snapshot.session(12)).title
+        XCTAssertFalse(HostedStack.accessibilityLabels(in: host.window).contains { $0.hasPrefix(other) })
     }
 
     /// A session that ended while armed is not lost: the block keeps it, with its state.
@@ -425,9 +572,31 @@ final class WatchmanListBlockTests: XCTestCase {
         return (menu.sections.flatMap(\.rows) + menu.older).map(\.id)
     }
 
-    private func record(session: Int64 = 10, armed: Bool, reachedAt: Date? = nil) -> WatchmanSession {
+    /// The demo's sessions 10 and 12 under the umbrella 24 and its goal; 12 waits for the owner.
+    private func underTheDemosGoal() throws -> [CloudRecord] {
+        try [Int64(10), 12].map { id in
+            var json: [String: Any] = [
+                "session_id": id, "target_id": 440, "armed": true, "armed_session_id": 24, "umbrella_session_id": 24,
+                "goal": ["target_id": 440, "text": "Settings as one file", "revision": 1, "criteria": [[String: Any]]()]
+            ]
+            if id == 12 { json["waits_for_owner"] = true }
+            return try DemoSeed.record(kind: .watchmanSession, id: id, json: json, modifiedAt: Date())
+        }
+    }
+
+    /// The row of the umbrella 10 over sessions made of `fields`.
+    private func foldedRow(_ fields: [[String: Any]]) throws -> WatchmanListRow {
+        WatchmanListRow(
+            record(armed: true), session: try session([:]), now: now, asOf: nil,
+            folded: try fields.map { SessionRowModel(try session($0), now: now) })
+    }
+
+    private func record(
+        session: Int64 = 10, armed: Bool, umbrella: Int64 = 0, waits: Bool = false, reachedAt: Date? = nil
+    ) -> WatchmanSession {
         WatchmanSession(
             sessionID: session, targetID: 430, armed: armed, since: armed ? now.addingTimeInterval(-385 * 60) : nil,
+            umbrellaSessionID: umbrella, waitsForOwner: waits,
             goal: .init(targetID: 430, text: "Export settings", revision: 1, reachedAt: reachedAt, criteria: [
                 .init(id: 1, text: "One file", verdict: .met),
                 .init(id: 2, text: "Older files import", verdict: reachedAt == nil ? .notMet : .met),
