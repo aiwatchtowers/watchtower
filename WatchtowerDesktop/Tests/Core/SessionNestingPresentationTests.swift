@@ -108,6 +108,20 @@ final class SessionNestingPresentationTests: XCTestCase {
         XCTAssertEqual(Copy.fromParent(title: "Export reports to PDF"), "↖ from “Export reports to PDF”")
     }
 
+    func testWithWatchmanNamesTheUmbrella() {
+        XCTAssertEqual(Copy.withWatchman(title: "Quiet start"), "With Watchman · “Quiet start”")
+    }
+
+    /// The panel's row has no words for a missing title, so the line says the session's number.
+    func testAnUntitledUmbrellaIsNamedByItsNumber() {
+        var row = session(24)
+        XCTAssertEqual(Copy.lineName(row), "Session 24")
+        for blank in ["", "  \n"] {
+            row.title = blank
+            XCTAssertEqual(Copy.lineName(row), "#24")
+        }
+    }
+
     // MARK: - An agent message in the prompt
 
     func testPromptStrings() {

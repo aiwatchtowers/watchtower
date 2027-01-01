@@ -29,6 +29,8 @@ struct WatchmanArmControl: View {
     /// The session's workbench (the strip): while Watchman still learns it
     /// the chip reads the learning percent. nil: never.
     var workbenchID: Int64?
+    /// The session that shows the Watchman view of this one's goal (the strip): the armed menu's first item.
+    var umbrella: WatchmanUmbrellaLine?
     /// "since 01:40" on this clock (a design shot pins one).
     @Environment(\.calendar) private var calendar
     @State private var showsNotices = false
@@ -237,10 +239,14 @@ struct WatchmanArmControl: View {
     /// `◈ Goal reached ⌄` in one place: a smaller type and gap than the other buttons, or it does not fit. A split's
     /// strip has room for the icon only.
     static func reachedLabel(isCompact: Bool, @ViewBuilder icon: () -> some View) -> some View {
+        shortLabel(Copy.stripReachedShort, isCompact: isCompact, icon: icon)
+    }
+
+    private static func shortLabel(_ text: String, isCompact: Bool, @ViewBuilder icon: () -> some View) -> some View {
         HStack(spacing: Spacing.tight) {
             icon()
             if !isCompact {
-                Text(Copy.stripReachedShort)
+                Text(text)
                 Image(systemName: "chevron.down").imageScale(.small)
             }
         }
@@ -248,20 +254,30 @@ struct WatchmanArmControl: View {
     }
 
     /// `◈ Watchman · 7/10 tasks · 10 h ▾` over the places of the Watchman and the
-    /// mode button, so the strip keeps its width.
+    /// mode button, so the strip keeps its width. Under an `umbrella` the mode button stays and the goal's count is
+    /// there, so this one says `◈ Watchman ▾` in its own place.
     private var armedMenu: some View {
         Menu {
             armedMenuItems
         } label: {
-            Self.armedLabel(chipText, isCompact: isCompact) { stripIcon }
+            if umbrella == nil {
+                Self.armedLabel(chipText, isCompact: isCompact) { stripIcon }
+            } else {
+                Self.shortLabel(Copy.handTo, isCompact: isCompact) { stripIcon }
+            }
         }
         .menuStyle(.button)
         .menuIndicator(.hidden)
-        .buttonStyle(.kitStrip(width: isCompact ? StripButton.iconDoubleWidth : StripButton.doubleWidth, tint: Self.armedTone(chipText)))
+        .buttonStyle(.kitStrip(width: armedWidth, tint: Self.armedTone(chipText)))
         .accessibilityLabel(chipText)
         .help([chipText, Self.chipHelp(viaTarget: Self.viaTargetHelp(state), instruction: instructionHelp)]
             .filter { !$0.isEmpty }.joined(separator: "\n"))
         .disabled(busy)
+    }
+
+    private var armedWidth: CGFloat {
+        if umbrella != nil { return isCompact ? StripButton.iconWidth : StripButton.width }
+        return isCompact ? StripButton.iconDoubleWidth : StripButton.doubleWidth
     }
 
     /// The armed button's label; a split's strip drops "Watchman · ". A count too long for the button leaves its time
@@ -295,6 +311,10 @@ struct WatchmanArmControl: View {
 
     @ViewBuilder private var armedMenuItems: some View {
         if case let .session(id) = scope {
+            if let umbrella {
+                Button(umbrella.words, action: umbrella.open)
+                Divider()
+            }
             Button(Copy.menuGoal) { Task { await center.editGoal(sessionID: id, title: title) } }
             Button(Copy.instructionButton, action: editInstruction)
             Button(Copy.menuJournal) { center.openJournal?(id) }

@@ -80,11 +80,11 @@ struct SessionFromParentButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(SessionNestingPresentation.fromParent(title: parentTitle), action: action)
-            .buttonStyle(.kitQuiet)
-            .foregroundStyle(Color.accentColor)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .help("Open the session that started this one")
+        Button(action: action) {
+            Text(SessionNestingPresentation.fromParent(title: parentTitle))
+                .lineLimit(1).truncationMode(.middle).frame(minWidth: 0, alignment: .leading)
+        }
+        .buttonStyle(KitQuietButtonStyle(truncates: true))
+        .help("Open the session that started this one")
     }
 }

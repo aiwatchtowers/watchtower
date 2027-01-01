@@ -6,7 +6,9 @@ import WatchtowerCore
 /// spec 2026-12-09-workbench-header-compact): `session ▾`, the status chip,
 /// the folder chip, Watchman, one Terminal/Workchat button, Report, Review,
 /// and in a split expand and close. While Watchman has the session its
-/// button covers the mode button's place too (spec 2026-12-09-watchman-mode §4). Each strip acts on its own pane and session
+/// button covers the mode button's place too (spec 2026-12-09-watchman-mode §4);
+/// a session whose goal another one shows keeps its mode button and names that
+/// one (`WithWatchmanLink`). Each strip acts on its own pane and session
 /// (call 8); the folder chip opens the branch popover only on the strip
 /// whose session sets the page's code root (call 9); no pane picker
 /// (call 10).
@@ -36,13 +38,24 @@ struct WorkbenchSessionStrip: View {
                 BrowserChip(model: browser) { vm.openBrowserPanel(sessionID, projectID: project.id) }
             }
         } trailing: {
-            SessionFromParentLink(vm: vm, projectID: project.id, sessionID: sessionID)
-                .layoutPriority(-1)
-            if let watchman = vm.watchman, vm.offersWatchman(sessionID, projectID: project.id) {
+            let umbrella = vm.umbrellaSession(of: sessionID, projectID: project.id)
+            // Another session shows this one's goal: the line names it, once.
+            if umbrella == nil || umbrella?.id != vm.parentSession(of: sessionID, projectID: project.id)?.id {
+                SessionFromParentLink(vm: vm, projectID: project.id, sessionID: sessionID)
+                    .layoutPriority(-1)
+            }
+            let arming = vm.watchman?.armedState(sessionID: sessionID)
+            if let umbrella, arming?.ownRow != true {
+                WithWatchmanLink(line: line(to: umbrella), takeBackHelp: arming.flatMap(WatchmanArmingCopy.throughHelp),
+                                 isCompact: isSplit)
+                    .layoutPriority(-1)
+            } else if let watchman = vm.watchman, vm.offersWatchman(sessionID, projectID: project.id) {
                 // Only what the CLI does not refuse can be handed over (a shell, an unguarded agent).
-                // In a split the control is its icon (§4).
+                // In a split the control is its icon (§4). It holds Take back, so a session handed over itself keeps it,
+                // with the line in its menu.
                 WatchmanArmControl(center: watchman, scope: .session(sessionID), workbench: project.name,
-                                   style: isSplit ? .stripCompact : .strip, workbenchID: project.id)
+                                   style: isSplit ? .stripCompact : .strip, workbenchID: project.id,
+                                   umbrella: umbrella.map(line(to:)))
             }
             // A shell has no Workchat, report or branch of its own: no mode
             // button, Report or Review (spec 2026-11-27-workbench-shell-session rule 6).
@@ -58,6 +71,12 @@ struct WorkbenchSessionStrip: View {
             if isSplit {
                 WorkspacePaneButtons(vm: vm, project: project, pane: pane, isExpanded: isExpanded)
             }
+        }
+    }
+
+    private func line(to umbrella: TerminalSession) -> WatchmanUmbrellaLine {
+        WatchmanUmbrellaLine(words: SessionNestingPresentation.withWatchman(title: SessionNestingPresentation.lineName(umbrella))) {
+            Task { await vm.openUmbrella(umbrella.id, of: sessionID, projectID: project.id) }
         }
     }
 

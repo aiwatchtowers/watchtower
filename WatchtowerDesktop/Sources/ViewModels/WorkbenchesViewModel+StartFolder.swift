@@ -75,6 +75,22 @@ extension WorkbenchesViewModel {
         return rows.first { $0.id == parent }
     }
 
+    /// The session that shows the Watchman view of `sessionID`'s goal, by the reading the panes and the panel's fold
+    /// go by. nil before the first one, for that session itself, and while the page does not list it.
+    func umbrellaSession(of sessionID: Int64, projectID: Int64) -> TerminalSession? {
+        watchman?.armings?[sessionID]?.umbrella.flatMap { session($0, projectID: projectID) }
+    }
+
+    /// A click on the line that names `umbrella`: its Watchman view, as a panel click opens it. The list is read first,
+    /// so one deleted meanwhile reports "That session no longer exists."; when the goal moved meanwhile, the session
+    /// that shows it now opens.
+    func openUmbrella(_ umbrella: Int64, of sessionID: Int64, projectID: Int64) async {
+        let ticket = beginSwitch(projectID: projectID)
+        guard await loadSessions(projectID: projectID), selectedWorkbenchID == projectID,
+              isLatestSwitch(ticket, projectID: projectID) else { return }
+        await showSession(id: watchman?.armings?[sessionID]?.umbrella ?? umbrella, ticket: ticket)
+    }
+
     /// The session's folder name on a bench of several folders; nil on a
     /// one-folder bench (its strip looks as it did).
     func sessionFolderName(sessionID: Int64, projectID: Int64) -> String? {
