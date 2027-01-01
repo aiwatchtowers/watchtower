@@ -1,6 +1,6 @@
 # Mobile companion: build, test, sign and ship
 
-How to build and test the phone app, sign a Mac app that can sync over iCloud, keep the two CloudKit environments right, and send a phone build to Apple. Overview: [mobile-companion.md](mobile-companion.md). The everyday test commands are in the "Build & Test" section of `CLAUDE.md`; the comments in the `Makefile` explain every variable.
+How to build and test the phone app, sign a Mac app that can sync over iCloud, keep the two CloudKit environments right, and send a phone build to Apple. Overview: [mobile-companion.md](mobile-companion.md). The everyday commands are in "Build & Test" of `CLAUDE.md`, the recipe details in [development.md](../development.md#iphone-app); the comments in the `Makefile` explain every variable.
 
 ## Trees
 

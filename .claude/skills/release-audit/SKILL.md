@@ -42,7 +42,7 @@ Every brief must state, verbatim or adapted:
 
 ### Auditor 1 — Product
 
-`subagent_type: "general-purpose"`. Lens: does the shipped range make sense as a product change? Gaps between what a feature note in `docs/features/` (indexed from `CLAUDE.md`) / `docs/superpowers/specs/` promises and what the code actually does; half-finished flows (a Desktop screen with no way to reach it, a CLI flag nothing wires up); UX regressions; anything that reads as shipped-but-not-really-done.
+`subagent_type: "general-purpose"`. Lens: does the shipped range make sense as a product change? Gaps between what a feature note in `docs/features/` (indexed in `docs/features/README.md`) / `docs/superpowers/specs/` promises and what the code actually does; half-finished flows (a Desktop screen with no way to reach it, a CLI flag nothing wires up); UX regressions; anything that reads as shipped-but-not-really-done.
 
 ### Auditor 2 — Functional correctness
 

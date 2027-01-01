@@ -38,7 +38,7 @@ How each feature works now: its parts, contracts, writers, failures and limits. 
 - [Slack Full](slack-full.md): a colleague's sign-in to the company's own Slack app with PKCE, token refresh, failures, and the Desktop side.
   - [Slack Full: app setup](slack-full-setup.md): how an admin creates or adopts the company's Slack app from Watchtower, and what is kept of the configuration token.
 - [Slack Live](slack-live.md): reading Slack through the owner's own Claude or ChatGPT connector: tools, marks, where it is allowed and what is never stored.
-- [Slack adaptive sync and Stop syncing](slack-adaptive-sync.md): request rate, retries, the resumable search, cadence per account, `synced_at` and excluding a channel.
+- [Slack adaptive sync and Stop syncing](slack-adaptive-sync.md): rate limits (429, Retry-After), retries, the resumable search, cadence per account, `synced_at` and excluding a channel.
 - [Slack send](slack-send.md): `send_slack_message` from chats and workbench sessions: draft in the owner's style, approval card, and the send itself.
 - [Google accounts](google-multi-account.md): several Google accounts: data, token lock, sync, removal, shared, company and own Google project; also the one rule for account labels of every source.
 - [Jira Multi-Account](jira-multi-account.md): several Atlassian sites: accounts, OAuth and API-token sign-in, status writers, sync, CLI, site choice and safe writes.
@@ -138,7 +138,7 @@ How each feature works now: its parts, contracts, writers, failures and limits. 
 - [Chat: claude.ai tools](chat-claude-ai-tools.md): publishing to claude.ai and using its connectors from the main chat: when it is on, the sandbox, the gate, approval rows, the connector list.
 - [Chats with workbench parity](chat-workbench-parity.md): the shared tool set of in-app chats, their workbench binding, working folder and file sandbox.
   - [Chats with workbench parity: the permission gate](chat-workbench-parity-gate.md): which built-in calls run, ask or are refused: secrets, the card, Allow always, Bash rules and leases.
-- [Agent actions](agent-actions.md): how a model proposes a write and the owner approves it: the tool registry, surfaces, MCP modes, trust, cards, retry and expiry.
+- [Agent actions](agent-actions.md): how a model proposes a write and the owner approves it: the tool registry, `agent_actions`, surfaces, MCP modes, trust, cards, retry and expiry.
 - [HTML artifacts](html-artifacts.md): HTML made by the chat: grammar, the sandboxed web view, links, export and the iPhone view.
   - [Previews of workbench HTML files](html-artifacts-file-previews.md): Source/Preview in the code viewer, Open in Browser, the loopback server and its policy.
 - [Comments on a chat artifact](artifact-comments.md): selecting passages of an artifact in the chat panel and sending the comments as one message.
@@ -147,7 +147,7 @@ How each feature works now: its parts, contracts, writers, failures and limits. 
 ## Workbench and its agents
 
 - [Workbench](workbench.md): overview of folder-bound boards with agent sessions: data, MCP server, brief, agent rules, and a map of all the parts below.
-  - [Workbench: owner asks](workbench-asks.md): ask kinds, how an answer reaches the agent, the Stop guard, and raising a question the agent left in the chat.
+  - [Workbench: owner asks](workbench-asks.md): `ask_owner` and `owner_asks`, ask kinds, how an answer reaches the agent, the Stop guard, and raising a question the agent left in the chat.
   - [Workbench: the board](workbench-board.md): statuses, columns, archive, grouping, target fields and images, who writes the board, and its Desktop view.
   - [Workbench: board drift](workbench-drift.md): the mechanical check of targets against git and GitHub, its finding kinds, cache and limits.
   - [Workbench: starting a session and its worktree](workbench-worktrees.md): session start, when a session gets its own worktree, which checkout it works in, and the `git worktree` guards.
