@@ -2,12 +2,14 @@ import SwiftUI
 import WatchtowerKit
 
 /// The Watchman chat's own screen, pushed by the session's (spec 6.1, D35): the goal in one line, the chat, and the
-/// session's ⋯ menu. A detail opened here is pushed over it, so Back returns to the chat. It closes itself once the
-/// session is taken back; what is typed is kept with the chat, as on any leave.
+/// session's ⋯ menu. A detail opened here is pushed over it, so Back returns to the chat. It follows its goal to
+/// another session as the session's screen does, and closes itself once the session is taken back; what is typed is
+/// kept with the chat, as on any leave.
 struct WatchmanChatScreen: View {
     @Environment(AppEnvironment.self) private var env
-    let model: WatchmanSessionViewModel
-    let replica: WorkbenchReplicaModel
+    /// The session whose screen pushed the chat, and the one its goal is shown through; the chat's pushes keep their keys
+    /// when the goal moves to another session.
+    let follow: GoalFollow
     let tab: AppTab
     /// The key of the push that shows this screen: the scope of the screens pushed over it.
     let pushKey: LocalPushKey
@@ -21,25 +23,26 @@ struct WatchmanChatScreen: View {
         LocalPushKey(tab: tab, slot: "session-\(sessionID)-watchman", scope: pushKey.slot)
     }
 
-    private var detailKey: LocalPushKey { Self.detailKey(sessionID: model.sessionID, tab: tab, pushKey: pushKey) }
+    private var detailKey: LocalPushKey { Self.detailKey(sessionID: follow.opened.sessionID, tab: tab, pushKey: pushKey) }
 
     private var detail: Binding<WatchmanRoute?> { env.navigation.localPush(detailKey, as: WatchmanRoute.self) }
+
+    private var model: WatchmanSessionViewModel { follow.shown }
+    private var replica: WorkbenchReplicaModel { follow.replica }
 
     /// Taken back, with nothing over the chat: a detail or a sheet the owner is in closes first. A record gone for a
     /// moment closes nothing.
     private var isDone: Bool {
-        model.record != nil && model.screen == .workchat && detail.wrappedValue == nil && env.navigation.sheet[tab] == nil
+        model.record != nil && !follow.showsGoal && detail.wrappedValue == nil && env.navigation.sheet[tab] == nil
     }
 
     var body: some View {
         WatchmanChatView(model: model, feedback: env.watchmanSessions.feedback, replica: replica, openGoal: openGoal)
             .watchmanSessionActions(model: model, replica: replica, open: { detail.wrappedValue = $0 }, editGoal: openGoal)
+            .keepsGoal(follow)
             .reportsSessionScreen(model.sessionID, as: "chat")
             .navigationDestination(item: detail) { route in
-                WatchmanDetailView(
-                    model: model, feedback: env.watchmanSessions.feedback, route: route,
-                    inChat: model.screen == .watchman ? { detail.wrappedValue = nil } : nil
-                ) { detail.wrappedValue = $0 }
+                FollowedDetail(follow: follow, route: route) { detail.wrappedValue = nil } open: { detail.wrappedValue = $0 }
                 .detailRoot(isFirst: false)
                 .environment(\.localPushScope, detailKey.slot)
             }
@@ -169,5 +172,8 @@ private struct SessionScreenReport: ViewModifier {
         content
             .onAppear { if let screen { env.navigation.sessionScreenAppeared(screen, by: owner) } }
             .onDisappear { if let screen { env.navigation.sessionScreenDisappeared(screen, by: owner) } }
+            .onChange(of: screen) { old, new in
+                if let old, let new { env.navigation.sessionScreenMoved(from: old, to: new, by: owner) }
+            }
     }
 }

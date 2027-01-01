@@ -698,3 +698,375 @@ final class WatchmanFeedbackPhoneTests: XCTestCase {
         XCTAssertEqual(WatchmanPhoneText.draftedFrom(318), "drafted from #318")
     }
 }
+
+/// One goal shows one Watchman view (#1509): a session under an umbrella opens as its workchat with a line to the
+/// umbrella, and an open Watchman view goes on showing its goal when another session becomes the umbrella.
+@MainActor
+final class WatchmanModeTests: XCTestCase {
+    private typealias Place = (navigation: AppNavigation, key: LocalPushKey)
+
+    private static let goal = "Settings as one file"
+    private static let goalTarget: Int64 = 440
+    private static let line = "With Watchman · “Settings export”"
+    private static let routeKey = LocalPushKey(tab: .workbench, slot: "session-24-watchman", scope: "d0")
+    private static let goalKey = GoalOnScreen.key(opened: 24, tab: .workbench, scope: "d0")
+
+    override func setUp() {
+        super.setUp()
+        HostedStack.setAccessibilityAutomation(true)
+    }
+
+    override func tearDown() {
+        HostedStack.setAccessibilityAutomation(false)
+        super.tearDown()
+    }
+
+    // MARK: - Fixtures
+
+    private static func record(
+        _ id: Int64, umbrella: Int64 = 0, armed: Bool = true, goal: Int64? = goalTarget
+    ) -> WatchmanSession {
+        WatchmanSession(
+            sessionID: id, targetID: goalTarget, armed: armed, umbrellaSessionID: umbrella,
+            goal: goal.map { .init(targetID: $0, text: Self.goal, revision: 1, criteria: []) })
+    }
+
+    private static func json(_ id: Int64, umbrella: Int64) -> [String: Any] {
+        var json: [String: Any] = [
+            "session_id": id, "target_id": goalTarget, "armed": true,
+            "goal": ["target_id": goalTarget, "text": goal, "revision": 1, "criteria": [[String: Any]]()],
+            "progress": ["met": 0, "total": 0, "merged": 1, "tasks": 3, "items": [[String: Any]](), "timeline": [[String: Any]]()]
+        ]
+        if umbrella != 0 { json["umbrella_session_id"] = umbrella }
+        return json
+    }
+
+    /// Sessions 24 and 10 of the demo on one goal, shown by `umbrella`.
+    private static func goalRecords(umbrella: Int64) throws -> [CloudRecord] {
+        try [Int64(24), 10].map { id in
+            try DemoSeed.record(
+                kind: .watchmanSession, id: id, json: json(id, umbrella: id == umbrella ? 0 : umbrella), modifiedAt: Date())
+        }
+    }
+
+    private struct Demo {
+        let root: AppRoot
+        let host: HostedStack
+        /// Makes another session the goal's umbrella, as the tower publishes it.
+        let move: (Int64) async throws -> Void
+
+        @MainActor var navigation: AppNavigation { root.env.navigation }
+        @MainActor var labels: [String] { HostedStack.accessibilityLabels(in: host.window) }
+        /// The header of the Watchman screens names the session the goal is shown through.
+        @MainActor func showsOverview(of id: Int64) -> Bool {
+            labels.contains(WatchmanPhoneText.latestInJournal) && labels.contains { $0.contains("#\(id) ") }
+        }
+        @MainActor var field: UITextView? { WatchmanModeTests.field(in: host.window) }
+    }
+
+    /// The demo on the Workbench tab with session `opened` on screen.
+    private func demo(opened: Int64, umbrella: Int64, size: CGSize = DuoLayoutTests.phone) async throws -> Demo {
+        let (root, publish) = try await WorkbenchHostedDemo.publishing(self)
+        let env = root.env
+        let move: (Int64) async throws -> Void = { umbrella in
+            try await publish(try Self.goalRecords(umbrella: umbrella))
+            try await self.pollBounded({
+                env.workbenchReplica.snapshot.watchmanSessions.contains { $0.sessionID == umbrella && $0.umbrellaSessionID == 0 }
+                    && env.workbenchReplica.snapshot.watchmanSessions.filter { $0.umbrellaSessionID == umbrella }.count == 1
+                    && env.watchmanSessions.model(sessionID: umbrella).screen == .watchman
+            }, "the umbrella \(umbrella) published")
+        }
+        try await move(umbrella)
+        // The workchats take a line.
+        await env.deviceSettings.setTypingRequested(true)
+        env.navigation.tab = .workbench
+        env.navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(opened)]
+        let host = HostedStack(RootTabView(), env: env, linking: root.linking, size: size)
+        addTeardownBlock { @MainActor in host.close() }
+        return Demo(root: root, host: host, move: move)
+    }
+
+    private static func field(in view: UIView) -> UITextView? {
+        if let field = view as? UITextView, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { field(in: $0) }.first
+    }
+
+    // MARK: - The line
+
+    func testTheWorkchatNamesItsUmbrellaAndOpensIt() async throws {
+        let demo = try await demo(opened: 10, umbrella: 24)
+        try await DuoLayoutTests.turn(demo.host, "the line") { demo.labels.contains(Self.line) }
+        XCTAssertNotNil(demo.field, "the session's own workchat, to write in")
+        let frame = try XCTUnwrap(HostedStack.accessibilityFrame(labelled: Self.line, in: demo.host.window))
+        XCTAssertGreaterThanOrEqual(frame.height, PhoneMetrics.minTouch)
+
+        XCTAssertTrue(WorkbenchHostedDemo.activate(Self.line))
+        try await DuoLayoutTests.turn(demo.host, "the umbrella's Watchman view") { demo.showsOverview(of: 24) }
+        let push = LocalPushKey(tab: .workbench, slot: "workchat-10-session", scope: "d0")
+        XCTAssertEqual(demo.navigation.localPush(push, as: SessionRoute.self).wrappedValue, SessionRoute(id: 24))
+    }
+
+    /// No line that leads nowhere: without an umbrella (an older tower's record too), taken back, and while the umbrella
+    /// is not here or is under another one itself.
+    func testTheLineNeedsAnUmbrellaThisPhoneCanOpen() throws {
+        var snapshot = try demoSnapshot(now: Date())
+        let here = { (own: WatchmanSession?, others: [WatchmanSession]) -> WatchmanUmbrella? in
+            snapshot.watchmanSessions = [own].compactMap { $0 } + others
+            return WatchmanUmbrella(of: own, in: snapshot)
+        }
+        let under = Self.record(10, umbrella: 24)
+        XCTAssertEqual(here(under, [Self.record(24)])?.sessionID, 24)
+        XCTAssertNil(here(nil, [Self.record(24)]), "no record")
+        XCTAssertNil(here(Self.record(10), [Self.record(24)]), "no umbrella")
+        XCTAssertNil(here(Self.record(10, umbrella: 24, armed: false), [Self.record(24)]), "taken back")
+        XCTAssertNil(here(under, []), "the umbrella's record is not here")
+        XCTAssertNil(here(under, [Self.record(24, umbrella: 10)]), "both under each other, mid-move")
+        XCTAssertNil(here(Self.record(10, umbrella: 999), [Self.record(999)]), "the umbrella's session is not here")
+    }
+
+    func testTheLinesTitle() throws {
+        XCTAssertEqual(WatchmanPhoneText.withWatchman(title: "Quiet start"), "With Watchman · “Quiet start”")
+        for (title, shown) in [("Quiet start", "Quiet start"), ("", "#24"), ("  ", "#24")] {
+            var snapshot = WorkbenchReplicaSnapshot()
+            snapshot.sessions = [try mirror(
+                TerminalSessionState.self, DemoSeed.JSON.session(24, workbench: DemoSeed.acmeID, ["title": title]))]
+            snapshot.watchmanSessions = [Self.record(24)]
+            XCTAssertEqual(WatchmanUmbrella(of: Self.record(10, umbrella: 24), in: snapshot)?.title, shown, "'\(title)'")
+        }
+    }
+
+    // MARK: - The goal an open overview follows
+
+    private struct FollowCase {
+        let name: String
+        /// The opened session's record.
+        let own: WatchmanSession?
+        /// What the screen showed.
+        let seen: GoalOnScreen?
+        /// The other sessions' records.
+        let records: [WatchmanSession]
+        let follows: Int64?
+
+        init(_ name: String, _ own: WatchmanSession?, _ seen: GoalOnScreen?, _ records: [WatchmanSession], _ follows: Int64?) {
+            (self.name, self.own, self.seen) = (name, own, seen)
+            (self.records, self.follows) = (records, follows)
+        }
+    }
+
+    func testWhichSessionAnOpenOverviewFollows() {
+        let first = GoalOnScreen(opened: 24, goal: Self.goalTarget, session: 24)
+        let moved = GoalOnScreen(opened: 24, goal: Self.goalTarget, session: 10)
+        let under = Self.record(24, umbrella: 10)
+        let cases = [
+            FollowCase("an older tower, or still the umbrella", Self.record(24), first, [Self.record(10, umbrella: 24)], nil),
+            FollowCase("opened while already under an umbrella", under, nil, [Self.record(10)], nil),
+            FollowCase("replaced while live", under, first, [Self.record(10)], 10),
+            FollowCase("replaced, the next umbrella not here yet", under, first, [], 24),
+            FollowCase("replaced, the next umbrella still under this one", under, first, [Self.record(10, umbrella: 24)], 24),
+            FollowCase("replaced again", Self.record(24, umbrella: 12), moved, [Self.record(10, umbrella: 12), Self.record(12)], 12),
+            FollowCase("the umbrella again", Self.record(24), moved, [Self.record(10, umbrella: 24)], nil),
+            FollowCase(
+                "now on another goal under its umbrella", Self.record(24, umbrella: 30, goal: 77), first,
+                [Self.record(30, goal: 77), Self.record(10)], 10),
+            FollowCase("now on another goal, this one over", Self.record(24, umbrella: 30, goal: 77), first, [Self.record(30, goal: 77)], nil),
+            FollowCase("finished or deleted", nil, first, [Self.record(10)], nil),
+            FollowCase("taken back", Self.record(24, armed: false), first, [Self.record(10)], nil),
+            FollowCase("finished after the goal moved on", nil, moved, [Self.record(10)], 10),
+            FollowCase("the goal is over", Self.record(24, armed: false), moved, [Self.record(10, armed: false)], nil)
+        ]
+        for it in cases {
+            let found = SessionScreenContent.followedSession(own: it.own, opened: 24, seen: it.seen, records: it.records)
+            XCTAssertEqual(found, it.follows, it.name)
+        }
+    }
+
+    /// The umbrella replaced while its overview is open, with Progress over it: the same goal through the new umbrella,
+    /// Progress still open.
+    func testAnOpenOverviewFollowsItsGoalAndKeepsItsRoute() async throws {
+        let demo = try await demo(opened: 24, umbrella: 24)
+        try await DuoLayoutTests.turn(demo.host, "the overview of 24") { demo.showsOverview(of: 24) }
+        demo.navigation.setLocalPush(WatchmanRoute.progress, for: Self.routeKey)
+        try await DuoLayoutTests.turn(demo.host, "Progress") { DuoLayoutTests.leadingStack(demo.host)?.viewControllers.count == 4 }
+
+        try await demo.move(10)
+        try await DuoLayoutTests.turn(demo.host, "the goal through 10") {
+            demo.navigation.goalOnScreen(Self.goalKey)?.session == 10
+        }
+        XCTAssertEqual(demo.navigation.localPush(Self.routeKey, as: WatchmanRoute.self).wrappedValue, .progress)
+        XCTAssertEqual(DuoLayoutTests.leadingStack(demo.host)?.viewControllers.count, 4, "Progress is still on screen")
+        XCTAssertFalse(demo.labels.contains(WatchmanPhoneText.goneDetail), "\(demo.labels)")
+
+        DuoLayoutTests.leadingStack(demo.host)?.popViewController(animated: false)
+        try await DuoLayoutTests.turn(demo.host, "the overview through 10") { demo.showsOverview(of: 10) }
+        XCTAssertTrue(demo.labels.contains { $0.contains(Self.goal) }, "the same goal: \(demo.labels)")
+        XCTAssertEqual(demo.navigation.workbenchPath.last, DuoLayoutTests.session(24))
+        XCTAssertEqual(
+            demo.navigation.sessionScreenOnTop,
+            demo.root.env.activeHubID.map { .session(hubID: $0, sessionID: 10) }, "the session on screen is the umbrella")
+    }
+
+    /// The folded row of a session whose screen went on with its goal opens the session itself, and until then the list
+    /// marks the umbrella's row.
+    func testTheFormerUmbrellasRowOpensItsWorkchat() async throws {
+        let demo = try await demo(opened: 24, umbrella: 24, size: DuoLayoutTests.landscape)
+        try await DuoLayoutTests.turn(demo.host, "the overview of 24") { demo.showsOverview(of: 24) }
+        try await demo.move(10)
+        try await DuoLayoutTests.turn(demo.host, "the overview through 10") { demo.showsOverview(of: 10) }
+        XCTAssertTrue(demo.navigation.isOpen(SessionRoute(id: 10), in: .workbench))
+        XCTAssertFalse(demo.navigation.isOpen(SessionRoute(id: 24), in: .workbench))
+
+        demo.navigation.open(SessionRoute(id: 24), in: .workbench)
+        try await DuoLayoutTests.turn(demo.host, "the workchat of 24") {
+            demo.field != nil && !demo.labels.contains(WatchmanPhoneText.latestInJournal)
+        }
+        XCTAssertTrue(demo.navigation.isOpen(SessionRoute(id: 24), in: .workbench))
+    }
+
+    /// A fold builds the screen again: it still shows the goal, not the workchat of the session it was opened for.
+    func testAFoldKeepsTheFollowedGoal() async throws {
+        let demo = try await demo(opened: 24, umbrella: 24)
+        try await DuoLayoutTests.turn(demo.host, "the overview of 24") { demo.showsOverview(of: 24) }
+        try await demo.move(10)
+        try await DuoLayoutTests.turn(demo.host, "the overview through 10") { demo.showsOverview(of: 10) }
+        demo.host.resize(to: DuoLayoutTests.landscape)
+        try await DuoLayoutTests.turn(demo.host, "two columns") {
+            demo.navigation.columnMode == .columns && demo.showsOverview(of: 10)
+        }
+    }
+
+    /// The new umbrella's open workchat becomes the overview; what was typed is there when the workchat is back.
+    func testTheNewUmbrellasWorkchatBecomesTheOverviewAndKeepsItsDraft() async throws {
+        let demo = try await demo(opened: 10, umbrella: 24)
+        try await DuoLayoutTests.turn(demo.host, "the workchat of 10") { demo.labels.contains(Self.line) && demo.field != nil }
+        DuoFoldStateTests.type("half a thought", into: try XCTUnwrap(demo.field))
+        try await DuoLayoutTests.turn(demo.host, "the typed text") { demo.field?.text == "half a thought" }
+
+        try await demo.move(10)
+        try await DuoLayoutTests.turn(demo.host, "the overview of 10") { demo.showsOverview(of: 10) }
+        XCTAssertNil(demo.field)
+
+        // Opened again once 24 is the umbrella: the workchat with its draft, not the goal's view.
+        demo.navigation.workbenchPath = [DuoLayoutTests.acme]
+        try await demo.move(24)
+        demo.navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(10)]
+        try await DuoLayoutTests.turn(demo.host, "the workchat of 10 again") { demo.labels.contains(Self.line) }
+        try await DuoLayoutTests.turn(demo.host, "its draft") { demo.field?.text == "half a thought" }
+    }
+
+    /// The umbrella's session is over while its overview is open: today's screen of a session that is gone.
+    func testTheOverviewOfASessionThatIsOverCloses() async throws {
+        let demo = try await demo(opened: 24, umbrella: 24)
+        try await DuoLayoutTests.turn(demo.host, "the overview of 24") { demo.showsOverview(of: 24) }
+        demo.root.env.watchmanSessions.receive(.init(records: [10: Self.record(10)], rows: []))
+        try await DuoLayoutTests.turn(demo.host, "the overview closed") {
+            !demo.labels.contains(WatchmanPhoneText.latestInJournal)
+        }
+        XCTAssertFalse(demo.labels.contains { $0.contains("#10 ") }, "not the next umbrella's: \(demo.labels)")
+    }
+
+    // MARK: - The open chat
+
+    /// The chat is the goal's: when another session becomes the umbrella it stays open, with what is typed in it and no
+    /// second start, and a return of its messages is told on the goal's screen.
+    func testTheOpenChatFollowsItsGoal() async throws {
+        let hub = try await linkedChatHub()
+        let env = hub.env
+        func publish(umbrella: Int64) async throws {
+            try await hub.publish(try Self.goalRecords(umbrella: umbrella))
+            try await pollBounded({
+                env.watchmanSessions.model(sessionID: umbrella).screen == .watchman
+                    && env.workbenchReplica.snapshot.watchmanSessions.contains { $0.umbrellaSessionID == umbrella }
+            }, "the umbrella \(umbrella) published")
+        }
+        try await publish(umbrella: 24)
+        let linking = try AppRoot.demo(try AppEnvironment(backend: .inMemoryDemo, defaults: makeDefaults()), defaults: makeDefaults()).linking
+        let host = HostedStack(NavigationStack {
+            SessionScreenContent(
+                model: env.watchmanSessions.model(sessionID: 24), replica: env.workbenchReplica, store: env.store,
+                requester: env.chatRequests)
+        }, env: env, linking: linking, size: DuoLayoutTests.phone)
+        defer { host.close() }
+        try await host.settle { WorkbenchHostedDemo.activate(WatchmanPhoneText.chatWithWatchman) }
+        try await host.settle { hub.chatStart() != nil }
+        try await hub.answer(try XCTUnwrap(hub.chatStart()), chat: 9)
+        let feed: [String: Any] = [
+            "feed": [
+                "conversation": [
+                    "id": 9, "title": "Goal", "routing": ["mode": "auto"], "actual_provider": "", "actual_model": "", "routing_reason": ""
+                ],
+                "messages": [[String: Any]](), "has_more": false, "artifacts": [[String: Any]](), "actions": [[String: Any]]()
+            ],
+            "running": false, "stoppable": false, "proposals": [[String: Any]](), "notice": "", "more": false, "branches": true
+        ]
+        try await hub.publish([CloudRecordFactory.record(for: SliceRecord(
+            kind: .tuneFeed, id: "9", modifiedAt: Date(), payload: try JSONSerialization.data(withJSONObject: feed)))])
+        try await pollBounded({ hub.session.chats.snapshot.tuneFeeds[9] != nil }, "the chat's record read")
+        try await host.settle { Self.field(in: host.window) != nil }
+        DuoFoldStateTests.type("half a thought", into: try XCTUnwrap(Self.field(in: host.window)))
+        try await host.settle { Self.field(in: host.window)?.text == "half a thought" }
+
+        try await publish(umbrella: 10)
+        let labels = { HostedStack.accessibilityLabels(in: host.window) }
+        try await host.settle { labels().contains { $0.contains("#10") } }
+        XCTAssertFalse(host.pump { host.navigationController?.viewControllers.count != 2 }, "the chat stays open")
+        XCTAssertEqual(Self.field(in: host.window)?.text, "half a thought")
+        XCTAssertNil(hub.chatStart(), "the same chat, not a second start")
+
+        // A message of this chat comes back after the move: the goal's screen tells it, through 10 too.
+        let phone = try XCTUnwrap(hub.session.chats.taken.deviceID)
+        host.navigationController?.popViewController(animated: false)
+        try await host.settle { labels().contains(WatchmanPhoneText.latestInJournal) && !hub.session.chats.isTuneChatShown(9) }
+        var returned = feed
+        returned["taken"] = [
+            ["turn_id": "hub-key-1", "text": "And the footer", "created_at": 1_764_496_900, "started_by": phone, "error": "goal reached"]
+        ]
+        try await hub.publish([CloudRecordFactory.record(for: SliceRecord(
+            kind: .tuneFeed, id: "9", modifiedAt: Date().addingTimeInterval(1),
+            payload: try JSONSerialization.data(withJSONObject: returned)))])
+        try await host.settle { labels().contains(WatchmanPhoneText.messageReturned) }
+    }
+
+    func testTheChatOfAGoalIsKeptForItsNextSession() {
+        let current = WatchmanChatView.ChatKey(Self.record(24))
+        XCTAssertNil(WatchmanChatView.newChatKey(current: current, record: Self.record(10)))
+        XCTAssertNotNil(WatchmanChatView.newChatKey(current: current, record: Self.record(10, goal: 77)))
+    }
+
+    // MARK: - What is kept of the goal on screen
+
+    /// It goes with the path or the push under it, and a tap on the session's row or its alert asks for the session.
+    func testTheKeptGoalGoesWithItsScreen() {
+        func place(scope: String = "d0") -> Place {
+            let navigation = AppNavigation()
+            navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(24)]
+            return (navigation, GoalOnScreen.key(opened: 24, tab: .workbench, scope: scope))
+        }
+        let following = GoalOnScreen(opened: 24, goal: Self.goalTarget, session: 10)
+
+        var (navigation, key) = place()
+        navigation.setGoalOnScreen(following, for: key)
+        XCTAssertEqual(navigation.goalOnScreen(key), following)
+        navigation.workbenchPath.append(DuoLayoutTests.target(440))
+        XCTAssertEqual(navigation.goalOnScreen(key), following, "a screen over it")
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+        XCTAssertNil(navigation.goalOnScreen(key), "Back")
+
+        (navigation, key) = place()
+        navigation.setGoalOnScreen(following, for: key)
+        navigation.show(.session(hubID: "hub", sessionID: 24))
+        XCTAssertNil(navigation.goalOnScreen(key), "an alert of the session")
+
+        (navigation, key) = place()
+        let own = GoalOnScreen(opened: 24, goal: Self.goalTarget, session: 24)
+        navigation.setGoalOnScreen(own, for: key)
+        navigation.open(SessionRoute(id: 24), in: .workbench)
+        XCTAssertEqual(navigation.goalOnScreen(key), own, "its own overview is what the row opens")
+
+        let push = LocalPushKey(tab: .workbench, slot: "workchat-10-session", scope: "d0")
+        (navigation, key) = place(scope: push.slot)
+        navigation.setLocalPush(SessionRoute(id: 24), for: push)
+        navigation.setGoalOnScreen(following, for: key)
+        navigation.clearLocalPush(push)
+        XCTAssertNil(navigation.goalOnScreen(key), "the push it sat in")
+    }
+}

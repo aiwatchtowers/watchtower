@@ -235,6 +235,16 @@ public final class WatchmanSessionViewModel {
         open(editing: true, targetText: targetText)
     }
 
+    /// What was typed for this session's goal in a closed sheet of `other`, which showed the goal before: it comes up in
+    /// the next goal sheet here. Text already on its way stays with its save.
+    public func takeTypedGoal(from other: WatchmanSessionViewModel) {
+        guard let record, record.armed, let target = record.goal?.targetID, keptGoals[target] == nil,
+              other.record.map({ $0.armed && $0.goal?.targetID == target }) ?? true,
+              let kept = other.keptGoals[target], kept.writeID == nil else { return }
+        keptGoals[target] = Kept(text: kept.text, writeID: nil)
+        other.keptGoals[target] = nil
+    }
+
     public func openInstruction() {
         guard canEditInstruction, let record else { return }
         let form = WatchmanGoalForm(record: record, purpose: .instruction, targetText: "")

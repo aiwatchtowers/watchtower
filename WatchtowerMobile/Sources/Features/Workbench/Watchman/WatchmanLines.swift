@@ -92,6 +92,54 @@ struct WatchmanLines: View {
     }
 }
 
+/// The session that shows the Watchman view of another session's goal, while this phone can open that view.
+struct WatchmanUmbrella: Equatable {
+    let sessionID: Int64
+    /// As the sessions list names it; its number while it has no title.
+    let title: String
+
+    /// Nil without an umbrella (an older tower names none), and while the umbrella is not here or shows no goal itself:
+    /// hidden in the Mac's Undo, or not published yet after a move.
+    init?(of record: WatchmanSession?, in snapshot: WorkbenchReplicaSnapshot) {
+        guard let record, record.armed, record.umbrellaSessionID != 0,
+              let session = snapshot.session(record.umbrellaSessionID),
+              snapshot.watchmanSessions.contains(where: {
+                  $0.sessionID == session.id && $0.armed && $0.umbrellaSessionID == 0
+              }) else { return nil }
+        sessionID = session.id
+        title = session.title.allSatisfy(\.isWhitespace) ? "#\(session.id)" : session.title
+    }
+}
+
+/// Under the workchat's header: the session is with Watchman under this umbrella; a tap opens it (mockup 3c of
+/// `watchman-sub-sessions`).
+struct WithWatchmanLine: View {
+    let umbrella: WatchmanUmbrella
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: Spacing.compact) {
+                Image(systemName: WatchmanShield.symbol)
+                // A long title gives way in the middle, so the line stays one line and ends in its quote.
+                Text(WatchmanPhoneText.withWatchman(title: umbrella.title)).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.right").font(TypeScale.meta)
+                Spacer(minLength: 0)
+            }
+            .font(.footnote)
+            .foregroundStyle(PhoneTone.purple.color)
+            .padding(.horizontal, Spacing.medium)
+            .frame(minHeight: PhoneMetrics.minTouch)
+            .background(
+                PhoneTone.purple.color.opacity(ChipTint.fillOpacity),
+                in: RoundedRectangle(cornerRadius: Radius.container, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(WatchmanPhoneText.withWatchman(title: umbrella.title))
+    }
+}
+
 /// Under an owner message in the Watchman chat: that he only read it, or answered it with another model.
 struct WatchmanMessageNotes: View {
     let notes: [String]

@@ -455,6 +455,11 @@ final class ChatTakenMessages {
         }
     }
 
+    /// The goal `old` showed is shown by `new` now: its chat is the goal's, so its returns are told there too.
+    func carryChat(from old: Int64, to new: Int64) {
+        if let chat = chats[old] { remember(session: new, conversation: chat) }
+    }
+
     /// The session's screen opened: the record of the chat it is known to have, so a message that could not start comes
     /// back there too. No chat is started for it.
     func requestRecord(session: Int64) {

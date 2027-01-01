@@ -371,6 +371,37 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         }
     }
 
+    /// The goal is shown by another session now: what was typed in the closed goal sheet of the one before comes up in
+    /// its sheet, once. Text typed for a hand-over, or for another goal, stays where it was typed.
+    func testTypedGoalMovesToTheSessionThatShowsTheGoal() throws {
+        let goalRecord = Phone.record(armed: true, revision: 3)
+        func typed(_ record: WatchmanSession = goalRecord) throws -> Phone {
+            let phone = Phone()
+            phone.model.receive(record: record)
+            phone.model.openGoal(targetText: "")
+            try XCTUnwrap(phone.model.form).goal = "Typed goal"
+            phone.model.closeForm()
+            return phone
+        }
+        let (old, new) = (try typed(), Phone())
+        new.model.receive(record: goalRecord)
+        new.model.takeTypedGoal(from: old.model)
+        new.model.openGoal(targetText: "")
+        XCTAssertEqual(new.model.form?.goal, "Typed goal")
+        old.model.openGoal(targetText: "")
+        XCTAssertEqual(old.model.form?.goal, "Export settings", "taken, not copied")
+
+        let otherGoal = Phone.record(armed: true, revision: 3, goalTargetID: 300)
+        for (name, before) in [("another goal", otherGoal), ("taken back", Phone.record(revision: 3))] {
+            let (old, new) = (try typed(), Phone())
+            old.model.receive(record: before)
+            new.model.receive(record: goalRecord)
+            new.model.takeTypedGoal(from: old.model)
+            new.model.openGoal(targetText: "")
+            XCTAssertEqual(new.model.form?.goal, "Export settings", name)
+        }
+    }
+
     /// An untouched goal sheet follows the record to the session's own target; closed there, it erases nothing.
     func testAnUntouchedSheetThatFollowedTheRecordLeavesTheKeptText() throws {
         let phone = Phone()

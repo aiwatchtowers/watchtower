@@ -90,6 +90,13 @@ final class WatchmanSessionCenter {
         return model
     }
 
+    /// Opens the goal's sheet of `model`, with what was typed for the same goal in the sheet of the session that showed
+    /// it before.
+    func openGoal(_ model: WatchmanSessionViewModel, targetText: String) {
+        for other in models.values where other !== model { model.takeTypedGoal(from: other) }
+        model.openGoal(targetText: targetText)
+    }
+
     private func makeFeedback() -> WatchmanFeedbackModel {
         let model = WatchmanFeedbackModel(link: .init(
             send: { [outbox] id, kind, entity, params in

@@ -39,6 +39,8 @@ struct WorkchatView: View {
     @State private var doneDisclosure = WorkchatAgents.DoneDisclosure.automatic
     /// Opens the hand-over sheet; nil while the tower offers no hand-over (an older Mac, or Watchman has the session).
     private let handOver: (() -> Void)?
+    /// The session that shows this one's goal; nil for a session without one.
+    private let umbrella: WatchmanUmbrella?
     /// The opened hub's store: taken once, so a hub switch never sends this chat's place to another hub's.
     @State private var readingPlaces: ChatReadingPlaceStore?
 
@@ -49,9 +51,11 @@ struct WorkchatView: View {
         requester: SessionChatRequester,
         recordConfirm: @escaping (ActionKind, Int) -> Void,
         readingPlaces: ChatReadingPlaceStore? = nil,
+        umbrella: WatchmanUmbrella? = nil,
         handOver: (() -> Void)? = nil
     ) {
         self.replica = replica
+        self.umbrella = umbrella
         self.handOver = handOver
         _readingPlaces = State(initialValue: readingPlaces)
         _chat = State(initialValue: Self.chatModel(
@@ -290,6 +294,11 @@ struct WorkchatView: View {
     private func content(_ session: TerminalSessionState, _ model: WorkchatModel) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             header(session, model)
+            if let umbrella {
+                WithWatchmanLine(umbrella: umbrella) { open(.session, SessionRoute(id: umbrella.sessionID)) }
+                    .padding(.horizontal, Spacing.large)
+                    .padding(.bottom, Spacing.regular)
+            }
             if let banner = model.banner {
                 MacAwayBannerView(banner: banner)
                     .padding(.horizontal, Spacing.large)
