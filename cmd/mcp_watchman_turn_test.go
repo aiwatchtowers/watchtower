@@ -531,6 +531,10 @@ func (fx *checkinCmdFx) session(t *testing.T, armed bool) (id, ask int64) {
 	id = newGoalSession(t, fx.orchestratorFx, fx.target)
 	_, err := fx.d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, "uuid-"+strconv.FormatInt(id, 10), id)
 	require.NoError(t, err)
+	// The ledger keeps the insert's id as an earlier conversation, which would
+	// read as one whose transcript is lost; the session has had one only.
+	_, err = fx.d.Exec(`DELETE FROM terminal_session_agent_sessions WHERE terminal_session_id = ? AND agent_session_id = 'uuid'`, id)
+	require.NoError(t, err)
 	if !armed {
 		_, err = fx.d.Exec(`DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, id)
 		require.NoError(t, err)
