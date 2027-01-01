@@ -12,7 +12,7 @@ Every in-app chat with tools works like a workbench session. It has one shared s
 - `tools.AllChatSurfaces()` lists the surfaces that share one set: `main`, `target`, `automation_editor`, `inbox_tuning`. A tool that lists `main` lists them all, through this helper.
 - `tools.ChatSurfaces()` adds the narrow ones. `watchman` is the only one: it sees only its own tools ([watchman.md](watchman.md), AGENT-04). Swift reads the same list from `internal/tools/testdata/chat_surfaces.txt`.
 - Inbox Tune has `main`'s set plus its own (`InboxTuningOwnTools`). Only its own take no trust level.
-- The workbench tools (`ask_owner`, `update_target`, `workbench_board`, `create_targets`, comments) are on the chat surfaces. Six tools stay on the `project` surface, for terminal sessions: `finish_session`, `set_session_target`, `annotate_changes`, `send_to_session`, `start_session`, `answer_review_question`.
+- The workbench tools (`ask_owner`, `update_target`, `workbench_board`, `create_targets`, comments) are on the chat surfaces (`workbenchSurfaces`). Tools that act for the calling terminal session, such as `finish_session`, `start_session`, `send_to_session`, `claim` and `record_decision`, stay on the `project` surface (`sessionToolSurfaces`): they refuse a caller without a session.
 - Every workbench write from a chat is a proposal with the usual card. The chat binding never sets `DirectApply`.
 
 ## Which chat has tools
