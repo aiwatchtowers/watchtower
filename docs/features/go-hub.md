@@ -1363,7 +1363,7 @@ took yet, then feeds whose first read failed, then the rest; after every turn th
 storable and the feeds requested mid-pass go ahead of the queue (`takeJoined`), one read per feed per pass (storing a held full payload is not a read). A main feed
 is read through `sessionagent.FeedCache`, which parses only appended bytes, and a keep-warm round beside `Run` reads
 the held feeds on about once a minute without publishing. The bounds, the drop rules and the waits that remain:
-[session-chat-feed.md](session-chat-feed.md), "Session open speed". Tests:
+[session-chat-feed-speed.md](session-chat-feed-speed.md). Tests:
 `internal/hub/slices/sources/session_chat_order_test.go`, `session_chat_cache_test.go`.
 
 ## Inbox Tune from the phone (2026-12-02, #2427, ask #1997)

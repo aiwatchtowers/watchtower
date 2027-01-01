@@ -98,7 +98,7 @@ Tests: `TestAgySubagentToolHoldsReturn`, `TestAgyParallelToolCalls`, `TestAgyToo
 - **LLM ledger:** one `llm_calls` row per sent turn, also a failed or cancelled one, with agy's token counts; a turn without them is estimated, and one that agy could not run has zero tokens. agy reports no cost.
 - **Plan limits:** `agy usage --json` on the owner's root, 10 s limit. See [claude-plan-limits.md](claude-plan-limits.md).
 - **Session analytics:** from the transcript of the session's own row. Its limits are in [agent-analytics.md](agent-analytics.md).
-- **Workchat feed:** limits in [session-chat-feed.md](session-chat-feed.md). A chat already open keeps its old text when a line far back is rewritten in place, until it is reopened (the cursor checks only the last 4 KB).
+- **Workchat feed:** limits in [session-chat-feed-pulled.md](session-chat-feed-pulled.md). A chat already open keeps its old text when a line far back is rewritten in place, until it is reopened (the cursor checks only the last 4 KB).
 
 ## When something fails
 

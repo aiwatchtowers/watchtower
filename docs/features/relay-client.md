@@ -560,4 +560,4 @@ background redial ("Wake (live link R6)" above), inline records and the optimist
 `ChatAnswerChase`: after a `session_chat_request` of an open chat screen leaves the outbox it pulls the data zone
 eight times at most, the first attempt 0.3 s and the last scheduled 3.8 s after, skipping the attempts before 1.8 s while `dataSocketLive`; a rate
 limit, a traffic limit or an attestation refusal ends the series, another failure does not. CloudKit has no series.
-Stop rules and limits: [session-chat-feed.md](session-chat-feed.md), "Session open speed".
+Stop rules and limits: [session-chat-feed-speed.md](session-chat-feed-speed.md).

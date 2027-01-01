@@ -126,7 +126,7 @@ read first, then the rest, concurrently. Details: [relay-client.md](relay-client
   handling wrote. A closed wait takes no later write. After 60 s (`SaveWait`) a wait is dropped with no sample.
 - **Measure rules** (`actions/handlers/measure_rules.go`): `session_input` waits for a written save of its session's
   `session_chat` record; `session_chat_request` waits for any handling of the record it asks for (`<session>` or
-  `<session>-<agent>`), and an unchanged feed re-read counts (`Publisher.NoteRead`, session-chat-feed.md). Every other
+  `<session>-<agent>`), and an unchanged feed re-read counts (`Publisher.NoteRead`, session-chat-feed-speed.md). Every other
   action waits for the kinds it nudges, as a whole.
 - **Limits:**
   - `session_report_request` closes when the cycle after it handled `session_report`, which may still be the old report.
@@ -203,7 +203,7 @@ A chat request leaves the phone over HTTPS or the socket, but its answer reaches
 reconnect catch-up or the safety poll. After the request is sent the iPhone therefore pulls the data zone over HTTPS up
 to eight times, the last attempt scheduled at 3.8 s (`ChatAnswerChase`, `pull(only: [.data], overHTTPS: true)`), one series per open of a chat
 screen. It is not a fetch: the `applyBuffered` gate stays open, and its pages apply like any other pull's. Its
-schedule, stop rules and limits: [session-chat-feed.md](session-chat-feed.md), "Session open speed".
+schedule, stop rules and limits: [session-chat-feed-speed.md](session-chat-feed-speed.md).
 
 ## v1 limits
 
