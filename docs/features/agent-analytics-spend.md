@@ -47,10 +47,10 @@ A day is the daemon's local calendar day. A call belongs to the day of its `ts`,
 
 **The agents' rollup** (`agentreport.RollupDaily`) runs after the scan in `phaseAgentAnalytics`, once per workbench and local day, and again on later cycles while work is pending or the scan is behind.
 
-- **Signature.** It compares each finished day with the stored row: call count, cost, token sums, sessions that started, and two more. `sig_parser` sums the parser version each call was read under, so a reparse that keeps the tokens but changes the sizes still rewrites the day. `sig_results` covers the tool results that feed the day's calls, so a result paired later rewrites it too.
+- **Signature.** It compares each finished day with the stored row: call count, cost, token sums, sessions that started, and two more. `sig_parser` sums the parser version each call was read under (0 for a call past its file's `read_offset`), so a reparse that keeps the tokens but changes the sizes still rewrites the day. `sig_results` covers the tool results that feed the day's calls, so a result paired later rewrites it too.
 - **Size.** Days that differ are recomputed, oldest first, at most 14 a pass (`RollupDaysPerPass`) and within the phase's budget, one short write transaction a day. The next cycle goes on. Today is never written.
 - **Moved calls.** A stored day without calls left (a replay moved them) becomes a zero row, not deleted. Zero rows are written last, and only when every other day of the pass was written: until the new day is stored, the old row is where the calls count (`TestRollupDaily_MovedDayZeroedOnlyAfterItsNewDay`).
-- **Failure.** A day that fails is skipped and named in the daemon log; later days and the disk snapshot still run; the next cycle tries it again (`TestRollupDaily_FailedDaySkippedAndRetried`).
+- **Failure.** A day that fails (a read, its write, or categories that do not sum to the day's cost) is skipped and named in the daemon log; later days and the disk snapshot still run; the next cycle tries it again (`TestRollupDaily_FailedDaySkippedAndRetried`).
 - **Race of the two writers.** Each writes in one transaction, and `UpsertDaily` skips a workbench that owns no session any more, so the second to commit sees the first's result.
 - **Adoption** moves a deleted workbench's daily rows, summed by day and agent, when it has no session left. Disk snapshots never move.
 

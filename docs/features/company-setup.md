@@ -62,14 +62,18 @@ Go `internal/companybundle`, Swift `CompanyBundle`. Both parsers run one fixture
 | `company inspect` | what a wire on stdin or a stored company would connect; stores nothing |
 | `company confirm --source link\|code\|mdm` | stores a wire after the owner's press. A changed company needs `--replace`, which marks the changed vendors' accounts `company_changed_app` |
 | `company check google\|atlassian\|linear\|microsoft` | the wizard's check. Google and Atlassian sign in and store the bundle; Linear and Microsoft run `DryAuthorize`, which needs no sign-in |
-| `company draft show\|save\|discard\|discover` | the wizard's draft |
+| `company draft show\|save\|discard` | the wizard's draft |
+| `company discover` | the company clients this Mac already knows, to fill the wizard's draft |
 | `company publish` | packs and stores the bundle, writes the About text through `apps.manifest.update`, deletes the draft |
 | `company profile --slug S` | prints the `.mobileconfig` |
 | `company share --slug S` | read-only: link, code, invitation and, when known, the link to the Slack app. Refused for a personal bundle |
 | `company connect --slug S [--vendors …]` | the chain without the app, by default for the vendors without a working account |
 
-- All take `--json` except `profile`. Secrets and wires go through stdin, never argv.
+- All take `--json` except `profile`, `draft save` and `draft discard`. Secrets and wires go through stdin, never argv.
 - A `company check` result `rejected` with one of Watchtower's own codes (`grant_too_narrow`, `purge_running`, `other_login`, `account_exists`, `account_gone`; `CompanyCheckResult.isWatchtowerRefusal`) is not the vendor's verdict on the client. The wizard shows its message.
+- **`company publish` that stops half-way.** Before the bundle is stored nothing changes, except that an edited name goes into the draft. A Slack failure after that (`token_expired`, `network`, `refused`) keeps the bundle and the draft, so Publish runs again and writes the same bundle and About text. A crash after the Slack write is the same: the draft is still there.
+- **`company publish` refuses** a pasted Slack token as the name, Atlassian that is on but not checked (`atlassian_unchecked`), and a bundle that changed since it was read (`stored_changed`).
+- **`company share` without a readable database** still makes the invitation, without the Slack app link, and answers `slack_app_link_ok: false` with `slack_app_link_error`.
 - Each vendor's own login takes `--company <slug>` (`google add`, `jira add`, `linear add`, `outlook login`). `google add --client-id X --client-secret-stdin` stores an own project.
 
 ## The link and the chain

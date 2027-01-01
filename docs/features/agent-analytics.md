@@ -60,7 +60,7 @@ Rules of the columns:
 
 - It runs in the daemon before it starts, in the analytics phase of every cycle while it is not done, and in `agents enable` and `agents scan`.
 - Files, then sessions, then events; 5,000 rows a transaction, `ON CONFLICT DO NOTHING`. The marker is set with the last chunk. Any other constraint failure stops the move before the marker, with nothing deleted. The delete goes in slices of 5,000 rows, one short write each.
-- A flock on `agentlog.db.move.lock` keeps two movers apart. An interrupted move goes on without duplicates.
+- A flock on `agentlog.db.move.lock` keeps two movers apart; the second waits up to 2 minutes and then fails. An interrupted move goes on without duplicates.
 - Until the marker is set a scan refuses (`agentlogdb.ErrNotMoved`): scanning into an empty file table would reparse every transcript from 0. `agents report` and `agents stats` never move; they answer from `agentlog.db` as it is.
 - A new install finds empty tables and only sets the marker.
 - Rows that an older binary writes into `watchtower.db` after the marker are deleted by a later move, not copied. A scan brings them back while the transcript exists.

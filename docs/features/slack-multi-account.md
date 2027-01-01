@@ -39,7 +39,7 @@ Without this rule a sign-in to another team would overwrite the token, every sea
 
 - **The home team** is `db.SlackAccountHomeTeam` (`internal/db/slack_home_team.go`): for account #1 the frozen `workspace` row when there is one, else the row's own `team_id`, which a sign-in cannot move. An empty home team accepts any team.
 - **Sign-in:** `checkSlackLoginTeam` refuses another team before any write. It also refuses `slack add` of a team that another account holds.
-- **A row that comes home:** `rewindMovedSlackAccount` first moves `search_last_date` back to the day of the newest stored message, before the row and the token are written. If that fails, the sign-in fails and the next one tries again.
+- **A row that comes home:** `rewindMovedSlackAccount` first moves `search_last_date` back to the day of the newest stored message, when that day is earlier, before the row and the token are written. With no stored message, or with the newest one on the cursor's own day, it leaves the cursor and prints a warning to run `slack backfill`. If the move fails, the sign-in fails and the next one tries again.
 - **Sync** refuses before any write when the row's team, the token's team (`Orchestrator.SetTokenTeam`) or `team.info` is not the home team. The error is `sync.TeamMismatchError`: its `Error()` holds ids only, for the log (FILES-01), and its `OwnerMessage()` goes to the row with `status = 'error'`. The history backfill of that account pauses, and `BackfillSearch` refuses as well.
 - **The inbox watermark is not frozen** by such an account, as with a revoked one (INBOX-09): it fails every cycle until a Re-login, and that would stop detection for everybody else. The price: messages it syncs after the Re-login lie behind the watermark and are not detected. `watchtower inbox backfill-mentions` recovers the mentions.
 - **Limits:** an account other than #1 whose row already names a wrong team keeps that team as home. Remove it and add the real one. An account #1 that was moved on purpose stays in `error`, because the `workspace` row wins. Messages of a wrong team already stored under the namespace stay, and their dates stop the rewind.
@@ -55,7 +55,7 @@ Without this rule a sign-in to another team would overwrite the token, every sea
 
 - On the Desktop every `slack://` link goes through `SlackLinkResolver`: the account's `team_id`, or `workspace.id` for a bare id, an unknown account or an empty team. `SlackDeepLink` strips the namespace for web links.
 - Dual path: `internal/ai/slack_link.go` has the same fallback order and `internal/slack/permalink.go` the same link shapes.
-- **Gap:** links that the model writes itself use one team for all accounts: `internal/chat/blocks/blocks.go`, `TargetChatViewModel` and `TrackChatSurface` put a single team id in the prompt.
+- Links that the model writes itself: the main chat's prompt lists the team of every account (`blocks.LinkingRules`), so the model maps an `N:` id to its team. **Gap:** `watchtower ask` and the REPL (`internal/ai/prompt.go`), `TargetChatViewModel` and `TrackChatSurface` still put a single team id in the prompt.
 
 ## CLI
 
@@ -75,7 +75,8 @@ Without this rule a sign-in to another team would overwrite the token, every sea
 
 `active_workspace` names an isolated Watchtower profile, not a Slack workspace.
 
-- `watchtower workspace init [--name default] [--json]` (`cmd/workspace.go`) creates the directory and the database without any Slack sign-in. Running it again keeps the existing one.
+- `watchtower workspace init [--name default] [--json]` (`cmd/workspace.go`) creates the directory and the database without any Slack sign-in. Running it again keeps the existing one. With no active workspace and several databases on disk it refuses and names them, and creates nothing.
+- **People cards** exist only for each account's owner and the people that owner interacted with directly in the window (`db.PeopleCardCandidates`, `InteractionPartners`).
 - **A new install has no `workspaces.<name>` block in `config.yaml`.** Nothing on the sync path may require one: `validateSyncConfig` checks a legacy token only when it is there.
 - **Empty `active_workspace`:** `config.Load` (`resolveActiveWorkspace`) takes the only directory that holds a database, before it binds `WATCHTOWER_SLACK_TOKEN`, and writes no repair. With several candidates it stays empty, because a guess could aim the daemon at another database than the one on screen.
 - **Dual path:** Go's `workspaceDirsWithDatabase` and Swift's `Constants.singleWorkspaceWithDatabase` / `workspacesWithDatabase` apply the same rule, pinned on both sides. `DatabaseManager.resolveDBPath` opens an explicit workspace only, never another one's database. Several candidates show `AmbiguousWorkspaceView`.

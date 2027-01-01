@@ -62,15 +62,18 @@ Only leaf implementations record. Wrappers (`PooledGenerator`, `timeoutGenerator
 
 ## `watchtower usage llm [--since today|week|7d|30d] [--json]`
 
-The report reads only: no migration and no import. It adds the spool lines not yet imported in memory and removes duplicates by `call_id`. A missing database or table gives an empty report with `ledger_since` `""`. `today` starts at local midnight, `week` on Monday 00:00 whatever the locale; the default is `7d`.
+The report reads only: no migration and no import. It adds the spool lines not yet imported in memory and removes duplicates by `call_id`. A spool line with another surface than the three above, or with a time that cannot be parsed, is left out. `today` starts at local midnight, `week` on Monday 00:00 whatever the locale; the default is `7d`.
+
+- **Read order.** `llmusage.ReadSpool` takes no lock: it reads the live spool first, then its `.importing` file, and the report reads the ledger in one read snapshot after both. So an import that runs at the same time can only show a call twice, which `call_id` removes, never hide it. Any other order would miss lines.
+- **Missing data.** A missing database or `llm_calls` table leaves `ledger_since` `""` and adds no stored rows. The spool lines still count, and the workbench data is read when the database exists.
 
 Each call is in exactly one section:
 
 | Section | What it holds |
 |---|---|
 | `watchtower` | surface `watchtower`, built-in automations included |
-| `own_automations` | automations of origin `owner`, on any surface. The spend of a workbench-scoped one shows here, not under workbenches |
-| `chats` | surface `chat`, totals only. Untagged calls are not counted here: most chat turns have no purpose by design |
+| `own_automations` | every call with an automation id whose automation is not built in, a deleted automation included, on any surface. The spend of a workbench-scoped one shows here, not under workbenches |
+| `chats` | surface `chat`, totals only, calls without a purpose included. Those do not add to `untagged_calls`: most chat turns have no purpose by design |
 | `workbenches` | `sessions`: agent sessions from `agentlog.db`, always an estimate, only workbenches with agent analytics on (`analytics_off` names the others). `helpers`: ledger rows of surface `workbench` |
 
 `page_total` is Watchtower, own automations and chats. Workbenches are not in it.

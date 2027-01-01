@@ -83,7 +83,7 @@ The time agents wait for the owner reaches the coach only through an Analytics h
 ### Signals of an edit
 
 - Every proposal names one signal of the catalogue in `internal/agentreport/signals.go` (labels in `testdata/signal_labels.json`, shared with Swift): `repeat_runs`, `fail_streaks`, `serial_subagents`, `owner_wait`, `compactions`, `repeat_reads`, `denied` (with the command or tool as argument), `interrupts`, `spec_findings`, or `none` for an edit that no counter can measure.
-- `HintSignal` maps each Analytics hint to its signal. `none` is refused when a cited hint carries a signal.
+- `HintSignal` maps each Analytics hint to its signal. `none` is refused when a cited hint carries a signal, or when a `hint:` reference names no hint. A hint that names an agent counts only when that agent's import stores the event. The weekly pass reads the signals that this period's hints carry; the chat cannot see the period and goes by `HintSignal` alone.
 - Events are cut by their time. A signal is a rate over `SignalCounts.Per(id)` sessions. For `denied` and `compactions` those are only the sessions of agents whose import stores the event, so a window with none is "not known", not zero.
 
 ### The verdict
@@ -94,7 +94,7 @@ The time agents wait for the owner reaches the coach only through an Analytics h
 |---|---|
 | `works` | the signal dropped by 10 % or more |
 | `no_effect` | anything else that could be measured |
-| `too_little_data` | fewer than 5 sessions in the window or behind the baseline, fewer than 5 observations of the signal, or no baseline |
+| `too_little_data` | fewer than 5 sessions in the window or behind the baseline, fewer than 5 observations of the signal, no baseline, or a baseline of 0 (nothing to lower) |
 | `not_measured` | the signal is `none`; never tried again |
 
 - The metric is measured beside it and stored as context (`context_baseline`, `context_value`).

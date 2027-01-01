@@ -63,7 +63,7 @@ Related: [automations.md](automations.md) (the owner's recipes), contracts AUTO-
 
 A sync run that loses its claim is cancelled, and the next cycle asks again; a manual one stays queued. A database failure is `Status = error`, logged.
 
-**Paused AI, more** ([background-ai-consent.md](background-ai-consent.md)): a Run Now is the owner's gesture and still runs (BGAI-02). Watch slots follow the same order. The fallback phases sit behind `aiPhase` or the same consent read. A `sync` run's `ErrPaused` is deferred, it does not count as an attempt. Reaction runs are queued on an owner-started context, so they run while paused.
+**Paused AI, more** ([background-ai-consent.md](background-ai-consent.md)): a Run Now is the owner's gesture and still runs (BGAI-02). Watch slots follow the same order. The fallback phases sit behind `aiPhase` or the same consent read. A `sync` run that ends in `ErrPaused`, or that waits for the local model, is deferred and does not count as an attempt. Reaction runs are queued on an owner-started context, so they run while paused.
 
 ### Run Now
 
@@ -75,7 +75,7 @@ A sync run that loses its claim is cancelled, and the next cycle asks again; a m
 ### How runs end
 
 - **Runaway stop (AUTO-08).** An abandoned run's `DisableRunawayAutomation` sets `enabled = 0` and `disabled_reason`. `db.SetBuiltinEnabled` never turns such a row on. Only the owner does: `features enable <feature>` of one of its features, also when the feature is already on (then without its fast-forward), calls `db.ResumeBuiltin`. Under agent markers it stays stopped. The card's **Turn On** runs that command (`FeatureManagerService.resumeStoppedBuiltin`, no daemon restart), and the daemon's "turned off" notice opens the card, never `automations enable`.
-- **Daemon start.** `MarkInterruptedAutomationRuns` (the main executor's sweep) skips slot runs. `db.MarkInterruptedBuiltinRuns` is the daemon's own sweep (`sweepBuiltinRuns`, before `startAutomations`, retried before each slot until it succeeds). It ends `sync` and waiting runs at once; a `running` `manual` run (maybe a CLI's) and a dry run end only past their deadline, `started_at` + budget + 1 minute.
+- **Daemon start.** `MarkInterruptedAutomationRuns` (the main executor's sweep) skips slot runs. `db.MarkInterruptedBuiltinRuns` is the daemon's own sweep (`sweepBuiltinRuns`, before `startAutomations`, retried before each slot until it succeeds). Until it has succeeded no slot run starts, because a later sweep would end that run as left by a previous daemon. It ends `sync` and waiting runs at once; a `running` `manual` run (maybe a CLI's) and a dry run end only past their deadline, `started_at` + budget + 1 minute.
 - **SIGKILLed CLI.** `db.MarkStaleBuiltinRuns(now)`, before each slot entry and `RunNow`, ends a `running` run past the same deadline that never waited (no pending resume or replay, no ask, session or waiting step, no `{wait}` write). A CLI run killed after a wait is not ended by it and holds the built-in until the next daemon start.
 - **Limit.** No column says who holds a `manual` run. A queued Run Now that the daemon itself was executing when it died blocks the built-in until about budget + 1 minute after it started.
 
@@ -115,7 +115,7 @@ The goldens `testdata/show_<id>.json` pin it. Regenerate with `go test ./interna
 
 ## The one-time upgrade step
 
-`upgradeBuiltins` (`cmd/builtin_upgrade.go`) moves a workspace from the plain phases to the built-ins. It runs in `wireBuiltins` after the sync. A built-in is **active** only when its sync succeeded and its move is `done` (`activeBuiltins`); otherwise its plain phases run (`phaseBriefing`, `runDayPlanPhases`, `phaseTracks`, `phaseIdeas`, `phaseCustomTrackScan`) for this daemon life. So those phases are a live fallback, not dead code. The step runs under agent markers too, since it only carries content that was already running.
+`upgradeBuiltins` (`cmd/builtin_upgrade.go`) moves a workspace from the plain phases to the built-ins. It runs in `wireBuiltins` after the sync. A built-in is **active** only when its sync succeeded and its move is `done` (`activeBuiltins`); otherwise its plain phases run (`phaseBriefingAt`, `runDayPlanPhase`, `phaseTracks`, `phaseIdeas`, `phaseCustomTrackScan`) for this daemon life. So those phases are a live fallback, not dead code. The step runs under agent markers too, since it only carries content that was already running.
 
 Per built-in, skipped when its `builtin_migrations` row is `done`:
 

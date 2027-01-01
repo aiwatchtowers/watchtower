@@ -7,7 +7,7 @@ Memory is the assistant's durable memory: a folder of markdown pages (people, ch
 - The vault is `Config.WorkspaceDir()/memory`, a go-git repository of markdown nodes: entities, episodes, rollups and beliefs, with YAML frontmatter and `[[id|label]]` links. Obsidian can open it; nothing requires it.
 - **The files and their git history are the source of truth.** The SQLite index (`memory_nodes`, `memory_aliases`, `memory_fts`, `memory_provenance`) is derived, and `watchtower memory reindex` rebuilds it (MEM-02).
 - `memory_provenance(node_id, scheme, channel_id, ts_raw, ts_unix)` is filled per node inside `UpsertMemoryNode` and cleared by `DropMemoryIndex`. `ListEpisodesForChannelWindow` reads it to find the episodes of a channel in a time window.
-- Side tables are runtime state, not derivable from the files, and excluded from MEM-02: `memory_node_stats`, `memory_step_state`, `memory_engagement`, `memory_entity_hints`, `memory_dispute_flags`, `memory_focus_matches` and the two shadow tables. A reindex must not be expected to restore them.
+- Side tables are runtime state, not derivable from the files, and excluded from MEM-02: `memory_node_stats`, `memory_step_state`, `memory_engagement`, `memory_entity_hints`, `memory_dispute_flags`, `memory_focus_matches` and the two shadow tables. A reindex clears `memory_node_stats` and `memory_dispute_flags` and does not bring them back (`DropMemoryIndex`): a flag left behind would break the reindex on its foreign key. It leaves the others, `memory_engagement` and `memory_entity_hints` on purpose.
 
 ## When it runs
 
@@ -65,7 +65,7 @@ Gate `memory.semantic.enabled`. `semanticSteps` in `semantic.go` runs in this or
 
 1. Stage owner chat turns (`memory.surfaces.chat`). The floor advances only after a clean belief pass that was not cut by its cap.
 2. Merge duplicate episodes, then promote recurring concept hints to entities.
-3. Rewrite entity pages (`memory.entity_rewrite`, strong tier), each page once per 7 days.
+3. Rewrite entity pages (`memory.entity_rewrite`, strong tier), each page once per 7 days and at most `memory.semantic.rewrite_max_entities` (10) a run; the next run goes on with the rest. Mirror entities (aliased `target:` or `track:`) are never rewritten. A cancelled run starts no more calls and commits the pages it finished.
 4. Revise beliefs (`memory.revise_beliefs`, strong tier).
 5. Age old episodes, then evict cold ones into monthly rollups.
 6. Reflect (`memory.surfaces.reflection`, `memory.reflect`, strong tier), once a week: read the vault's git log and the `## History` sections, flag beliefs that flap, and add a dated note to `## Current` of the entity.

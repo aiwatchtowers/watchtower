@@ -20,7 +20,7 @@ Order in `runSync`: `phaseWatchSlot` → `phaseTrackMyThreads` → `phaseInbox` 
 The daily briefing, then the day plan, in one run.
 
 - **Recipe.** Budget 400 000 tokens / 15 minutes. It calls `brief.compose`, then `plan.compose`, each with `builtin.defaultPrompt(name)`. A failed brief does not stop the plan; the first failure fails the run.
-- **Phase.** `phaseMorningBrief` (`internal/daemon/morning_brief.go`) resolves the cycle owner once (`dayPlanOwner`), runs the slot, then `runDayPlanConflictPhase`, which is Go and runs every cycle. When the built-in is not active it runs `phaseBriefing` and `runDayPlanPhases` instead.
+- **Phase.** `phaseMorningBrief` (`internal/daemon/morning_brief.go`) resolves the cycle owner once (`dayPlanOwner`), runs the slot, then `runDayPlanConflictPhase`, which is Go and runs every cycle. When the built-in is not active it cancels the queued Run Now rows of the built-in and runs `phaseBriefingAt` and `runDayPlanPhase` behind `aiPhase` instead; the conflict phase still runs, also while background AI is paused.
 - **Gate.** `MorningBriefGate` is due when `briefDue(now) || planDue(now)`.
 - `briefDue`: the feature is on, there is an owner, and `shouldRunBriefingAt` agrees (one per calendar day after `briefing.hour`, 3 attempts a day, no hour check for a fresh install).
 - It is false for an hour after a sync brief that found no data (`briefingNoDataBackoff`). While no briefing was ever made (`briefingFresh`), `briefing.Pipeline.HasMaterial(date)` replaces that backoff: nothing to summarize is not due and writes no run, data is due at once. So a fresh install's first brief comes in the first cycle after its first digests.
@@ -47,7 +47,7 @@ The daily briefing, then the day plan, in one run.
 ## Idea finder
 
 - **Primitive.** `ideas.consolidate` → `ideas.Pipeline.RunWith`, after `IdeaHooks.Lock` (`ideas.AcquireBackfillLock`). `ErrBackfillLockHeld` is `skipped`; any other lock error fails the call. Usage is the delta of `AccumulatedUsage`.
-- **Gate** `IdeaFinderGate`: ideas on, the throttle (`ideas.mine_interval_hours`, default 6; the stamp advances whenever the pipeline ran, errors included) and no fresh `BackfillLockFresh`.
+- **Gate** `IdeaFinderGate`: ideas on, the throttle (`ideas.mine_interval_hours`, default 6; the stamp advances whenever the pipeline ran, errors included, but not after a run that only waited for the model) and no fresh `BackfillLockFresh`.
 - **CLI.** `ideas mine` without flags runs stage 1, then `RunNow` with `AcquireBackfillLock(ws, "cli")`; a held lock prints the lock-held line and writes no run.
 - `ideas mine --from`: `builtin.CapturePrompts` takes the prompt from the current recipe (confirmed copy only, by a `DryRunInMemory` that stops at model calls), and the multi-cycle drain runs in Go under the "CLI backfill" lock. **It writes no `automation_runs` row**, so a per-run token budget never cuts a long backfill.
 

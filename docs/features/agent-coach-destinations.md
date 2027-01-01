@@ -71,7 +71,7 @@ The weekly pass may name only the first four rows and **never** a repository fil
 
 Per workbench and only in its own folder (`projects.folder_path`), never in a session's worktree. A folder that is not a git work tree is refused. There are two routes; which one applies is not known before Accept.
 
-`internal/coach` imports no `workbenchgit` and starts no process. It reads git only through seams that `cmd` fills (`Applier.RepoState`, `RepoBranch`, `RepoRoute`, `RepoPublish`, `RepoPRState`, `RepoClosePR`); an empty seam refuses (`TestCOACH01_NoGitWrites`). The daemon fills none of the pull-request seams and never calls `gh` (`TestCoachDaemon_NoPullRequestSeams`).
+`internal/coach` imports no `workbenchgit` and starts no process. It reads git only through seams that `cmd` fills (`Applier.RepoState`, `RepoBranch`, `RepoRoute`, `RepoPublish`, `RepoPRState`, `RepoClosePR`). An empty `RepoRoute` means the working-copy route; any other empty seam that is needed refuses (`TestCOACH01_NoGitWrites`). The daemon fills none of the pull-request seams and never calls `gh` (`TestCoachDaemon_NoPullRequestSeams`).
 
 ### Pull-request route
 
@@ -106,7 +106,7 @@ Every other git folder: no `origin`, a host without a login, an ssh host alias.
 - It stores the branch it wrote on (`written_branch`, `detached:<sha>` on a detached HEAD). **Watchtower runs no git write here**: the owner commits.
 - If the workbench is deleted meanwhile, the write is undone.
 - **Roll Back** does no git check. It deletes an instruction file that Accept created while it still holds that text.
-- **The window of the verdict** starts when the daemon first sees the accepted text at the folder's HEAD: `phaseCoachCommits`, once a day, with the read-only `workbenchgit.FileAtHead`, then `db.SetCoachMeasureFrom` (compare-and-set). A folder that cannot be read is skipped that day.
+- **The window of the verdict** starts when the daemon first sees the accepted text at the folder's HEAD: `phaseCoachCommits`, once a day, with the read-only `workbenchgit.FileAtHead`, then `db.SetCoachMeasureFrom` (compare-and-set). A folder that cannot be read is skipped that day. The phase calls no model, so it runs also while background AI is paused.
 
 ### Limits
 
