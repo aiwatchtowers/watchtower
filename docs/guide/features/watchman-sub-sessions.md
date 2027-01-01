@@ -39,9 +39,9 @@ To get back, click **With Watchman · “…”** on the session's strip (a shie
 ### Find Take back and Instruction…
 <!-- learn: none -->
 
-- **Instruction…** and **Journal**: right-click the **With Watchman** line on the Mac. On the iPhone they are behind the shield in the session's header.
-- **Take back**: on the **Watchman** button of the session with the Watchman view, or on the target's panel. A sub-session comes back only with its parent.
-- A session you handed over by itself keeps a **Watchman** button with both.
+- **Instruction…** and **Journal**: right-click the **With Watchman** line on the Mac. On the iPhone, **Journal for this session** is behind the shield in the session's header; **Instruction…** is there only for a session you handed over by itself.
+- **Take back**: on the **Watchman** button of the session with the Watchman view, or on the target's panel. A sub-session comes back only with its parent. On the iPhone, **Take back** works only for a session handed over by itself.
+- On the Mac, a session you handed over by itself keeps its own **Watchman** button, with **Instruction…**, **Journal** and **Take back**.
 
 ### Hold a merge, or let it go on
 <!-- learn
@@ -73,11 +73,12 @@ After **is gone** or **is not handed to Watchman**, your approval lets the branc
 
 - **"the conversation of “…” is gone; check that you did not ask to wait"**: the agent's record of it was deleted before Watchman read it to the end. Answer or approve yourself.
 - **"“…” is not handed to Watchman; check that you did not ask to wait there"**: a session of this work is not Watchman's, so it did not read it. Approve yourself, or hand the session over.
-- **"could not read what you wrote in this session"**: three tries failed. Decide it yourself. The iPhone shows no card for this: look in **Inbox → Watchman** on the Mac.
+- **"could not read what you wrote in this session"**: three tries failed. Decide it yourself.
 - **"you wrote more in these sessions than Watchman can read before a merge"**: review and merge it yourself.
+- **The iPhone shows no card for a review of an agent's changes left to you**, whatever the reason: look in **Inbox → Watchman** on the Mac. A document left to you stays open in **Asks** on both. A question Watchman closed for you is under **Answered and delivered** there, with its reason.
 - **"could not save what you wrote in this session"**: Watchman did not close the session, so your words are not lost. Close it yourself when you don't need them.
 - **The agent reads "try again in a minute"**: you were writing, or your lines could not be read at that moment. The agent repeats the command; you need do nothing.
-- **Your approval did not start the merge**: the work had uncommitted changes, or you pressed **Mark done** on its card. Merge it yourself.
+- **Your approval did not start the merge**: the work had uncommitted changes, or you pressed **Mark done** on its card: merge it yourself. Or its parent session still works on the same branch and lands it.
 - **"That session no longer exists."**: the session with the view was closed. Pick another one in the panel.
 - **The view opened in another session**: the one that had it finished, and the goal's next session took it over.
 

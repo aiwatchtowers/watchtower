@@ -56,7 +56,7 @@ kind: feature
 since: 0.29.11
 -->
 
-When merging is Watchman's, it merges a session's pull request after approving its review, but only when the branch is exactly what it reviewed, the checks are green and nobody pushed since. If you [wrote in one of its sessions](watchman-sub-sessions.md) since, the merge is yours. A commit pushed after the approval cancels it; the new head needs a new review, which Watchman does not start. With no pull request 30 min after the approval, Watchman opens it. When the agent runs the merge itself, Watchman lets it through only with **Watchman merges everything**, green checks and no conflicts.
+When merging is Watchman's, it merges a session's pull request after approving its review, but only when the branch is exactly what it reviewed, the checks are green and nobody pushed since. If you [wrote in one of its sessions](watchman-sub-sessions.md) since, the merge is yours. A commit pushed after the approval cancels it; the new head is reviewed when the agent finishes again. With no pull request 30 min after the approval, Watchman opens it. When the agent runs the merge itself, Watchman lets it through only with **Watchman merges everything**, green checks and no conflicts.
 
 Unless you merge everything yourself, a task branch under an umbrella branch is merged into the umbrella by the agent, locally, and the umbrella is pushed. Watchman only checks that it is there (a squash or rebase counts), and after 30 min asks the agent to do it. The umbrella goes into main only once every task is done (until then its card reads **Waits for the last task**) and only on a head Watchman approved; otherwise Watchman starts a session that brings the umbrella up to date, then reviews it.
 

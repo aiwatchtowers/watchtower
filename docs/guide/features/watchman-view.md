@@ -105,7 +105,7 @@ A long tool call, such as a test run, counts as work. When one call runs for 2 h
 When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (such as merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows the way there. The strip reads "Goal reached". The view and its report stay after a restart.
 
 ### On the iPhone
-A session handed over with a goal opens a Watchman chat on the phone, and Watchman can be started there too: see [iPhone: Watchman](iphone-watchman.md).
+A goal's main session has a Watchman chat on the phone, and Watchman can be started there too: see [iPhone: Watchman](iphone-watchman.md).
 
 ## Using it
 <!-- learn: none -->

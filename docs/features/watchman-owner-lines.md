@@ -108,8 +108,8 @@ What the owner may have to do by hand:
 - His approval with uncommitted changes in the tree, or from a folder whose branch cannot be told, queues no merge.
 - A helper's work he approved himself, whose parent ended without landing it, gets no merge and no card.
 - While the transcript of a running conversation is missing, its permission prompts are refused with "try again in a minute", and nothing tells the owner until the turn ends.
-- The iPhone shows no card for a review or ask parked for a failed read. Merge cards show their reason there.
+- The iPhone has no journal card for what is parked, whatever the reason. A parked diff review is not shown there at all. A parked document review stays an open ask, without the reason; a parked question is a closed ask whose answer carries it (`Parked for the owner: …`). Merge cards show their reason.
 
 ## Code and tests
 
-`internal/ownerlines/`, `internal/db/watchman_owner_lines.go`, `internal/db/watchman_merge_set.go`, `internal/watchmanact/` (`owner_lines.go`, `owner_wait.go`, `review_owner_lines.go`, `merge_owner_lines.go`), `internal/watchmangoal/owner_lines.go`, `internal/orchestrator/checkin_owner.go`, migration 00290. Tests beside them: `TestUnread_*`, `TestMergeOwnerWrote_*`, `TestCheckinOwner_*`, `TestWATCHMAN01_OwnerLineDoesNotLiftAHardLimit`.
+`internal/ownerlines/`, `internal/db/watchman_owner_lines.go`, `internal/db/watchman_merge_set.go`, `internal/watchmanact/` (`owner_lines.go`, `owner_wait.go`, `review_owner_lines.go`, `merge_owner_lines.go`), `internal/watchmangoal/owner_lines.go`, `internal/orchestrator/checkin_owner.go`. Tests beside them: `TestUnread_*`, `TestMergeOwnerWrote_*`, `TestCheckinOwner_*`, `TestWATCHMAN01_OwnerLineDoesNotLiftAHardLimit`.

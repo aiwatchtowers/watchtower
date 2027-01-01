@@ -80,7 +80,7 @@ An armed session's brief carries `watchmangoal.HandedOverText` (PROJ-12): the ow
 
 **Following the arming.** `observeArming(pool:)` uses a GRDB observation for this process and a reread every second (`armingInterval`) for the CLI's and the daemon's writes. `armedState(sessionID:)` says directly or through a target, with the goal's criteria and merged tasks, counted as Go does. A changed count is published without a status reload (`WatchmanArmedState.withoutCounts`).
 
-**Panes.** An armed session with a goal (`heldSessions`) shows the Watchman view instead of its terminal and Workchat, and goes back to its earlier mode after Take back ([watchman-view.md](watchman-view.md)). Without a goal, or finished, it keeps its panes. A finished session has Take back without Undo, which Go refuses.
+**Panes.** The one session that shows a goal's view (`heldSessions`) has it instead of its terminal and Workchat, and goes back to its earlier mode after Take back ([watchman-view.md](watchman-view.md)); the goal's other sessions keep theirs. Without a goal, or finished, it keeps its panes. A finished session has Take back without Undo, which Go refuses.
 
 **The strip button** (`WatchmanArmControl`) reads `Watchman · 7/10 tasks · 10 h`, or `Watchman · learning <p>%` while the workbench learns (at most 99 %). It is as wide as the Watchman and mode buttons together, so the strip keeps its width.
 
