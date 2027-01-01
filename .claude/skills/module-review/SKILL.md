@@ -26,7 +26,7 @@ State your model. If it is not Fable, stop and ask the owner to switch with `/mo
 
 ## 2. Map
 
-The map is `docs/modules.md` at the commit of the run. After step 1 below, `git cat-file -e <commit>:docs/modules.md` must pass. If it does not, stop and name the path and the commit. Do not invent levels.
+The map is `docs/modules.md` at the commit of the run. Only `plan` reads it. So before `plan`, in a new run (after step 1 below) and in a `resume` without `units.json`, `git cat-file -e <commit>:docs/modules.md` must pass. If it does not, stop and name the path and the commit. Do not invent levels and do not take the map of another commit. A run that has `units.json` goes on without the map.
 
 ## 3. Prepare
 
@@ -43,7 +43,7 @@ The map is `docs/modules.md` at the commit of the run. After step 1 below, `git 
 
 - `<worktree>` is a folder, but `git -C <worktree> rev-parse HEAD` is not the commit in `run.json`, or `git -C <worktree> status --porcelain --untracked-files=no` fails, or still prints something after one `git -C <worktree> restore --staged --worktree .` (name the changes in `notes.md`): `mv <worktree> <worktree>.broken-<UTC time>`, and write in `notes.md` its path and what was wrong. Do not run git in a moved folder again and do not delete it: it may hold gigabytes, so the report names it for the owner.
 - `<worktree>` is gone, or you just moved it: `git worktree add --force --force --detach <worktree> <commit>`.
-- `units.json` is missing: run `plan` with the values from `run.json`.
+- `units.json` is missing: check the map (step 2), then run `plan` with the values from `run.json`.
 - `briefs.md` is missing: copy it from `<skill>`. `known-security.md` is missing: write it.
 
 Then go on with every step below. Each one skips what is done.
@@ -159,7 +159,7 @@ Write `<run>/report.tmp.md`, in the owner's language. First the commit, the wave
 4. **Seams and architecture.**
 5. **Unproven**, with what would settle each one. The findings of a unit whose `verdicts` failed go here, marked "no second check".
 6. **Not reviewed**, with reasons: failed roles (from `status`); every `not_reviewed` line; screens not seen; `ui_as_code` from `units.json` ("read as code only, no screen review", by folder); coverage not measured; from `units.json` `missing`, `unmapped` ("not in the map": "reviewed as C2" only when a unit with the role `full` holds a module of that name and that role is done, else "not in this run"), `empty` ("no code of its own"), `not_taken` (counts of files that no unit holds) and `unread` (C4); all of `notes.md`. Copy the `not_reviewed` lines as they are, in English, grouped by unit. Write also: "`ui_as_code` finds SwiftUI only; screens built with AppKit or UIKit alone are not detected."
-7. **Cost**: agents for each level and role from `cost.tsv`, the estimate of step 4 for them, and the estimate for the next wave. The waves go `pilot`, `c1`, `c2`, `c3`; after named modules there is no next wave. To count its agents, run `plan` as in step 3 with `--run` on `<run>/next-wave`, made empty with `umask 077`, and delete that folder after.
+7. **Cost**: agents for each level and role from `cost.tsv`, the estimate of step 4 for them, and the estimate for the next wave. The waves go `pilot`, `c1`, `c2`, `c3`; after named modules there is no next wave. To count its agents, run `plan` as in step 3 with `--run` on `<run>/next-wave`, made empty with `umask 077`, and delete that folder after. When the commit of the run has no `docs/modules.md`, do not run it: write "no estimate for the next wave: the commit of this run has no map".
 
 Give only the count of rejected findings.
 

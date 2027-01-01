@@ -90,7 +90,7 @@ A part has the level of its most critical submodule.
 
 | Part | Level | Why it exists | Where |
 |---|---|---|---|
-| [Staying informed](#part-info) | C2 | See what happened and what needs you, without reading every channel. | Mac; Inbox also on iPhone; CLI |
+| [Staying informed](#part-info) | C1 | See what happened and what needs you, without reading every channel. | Mac; Inbox also on iPhone; CLI |
 | [Planning and commitments](#part-plan) | C1 | Keep promises, plans and decisions in one place. | Mac; CLI |
 | [Meetings and voice](#part-meet) | C2 | Prepare for a meeting, record it and keep what was said. | Mac; recording and calendar on iPhone; CLI |
 | [People](#part-people) | C2 | Know who you are talking to. | Mac; CLI |
@@ -114,8 +114,8 @@ A part has the level of its most critical submodule.
 
 | Submodule | Level | Data | What it does | Read more |
 |---|---|---|---|---|
-| Home | C3 | D | Start screen: what needs attention now, switches and Learn cards. | [home](guide/features/home.md), [learn](features/learn.md) |
-| Inbox | C2 | MDO | One feed of cards from automations, reminders and work that waits for the owner; folders, Needs approval, Tune chat. | [inbox](guide/features/inbox.md), [inbox-core](features/inbox-core.md), [inbox-folders](features/inbox-folders.md) |
+| Home | C1 | D | Start screen: what needs attention now, switches and Learn cards. | [home](guide/features/home.md), [learn](features/learn.md) |
+| Inbox | C1 | MDO | One feed of cards from automations, reminders and work that waits for the owner; folders, Needs approval, Tune chat. | [inbox](guide/features/inbox.md), [inbox-core](features/inbox-core.md), [inbox-folders](features/inbox-folders.md) |
 | Attention detection | C2 | MP | Finds mentions, DMs, replies and mail addressed to the owner and closes them when answered. No AI. | [attention-detection](features/attention-detection.md) |
 | Catch Up | C3 | MD | Recap of a period the owner was away for. | [catch-up](guide/features/catch-up.md), [catchup](features/catchup.md) |
 | Briefing | C3 | D | One morning read of the day. | [briefings](guide/features/briefings.md) |
@@ -133,7 +133,7 @@ A part has the level of its most critical submodule.
 
 | Submodule | Level | Data | What it does | Read more |
 |---|---|---|---|---|
-| Targets | C2 | OM | Goals and commitments with levels, links and statuses. | [targets](guide/features/targets.md), [target-brief-chat](features/target-brief-chat.md) |
+| Targets | C1 | OM | Goals and commitments with levels, links and statuses. | [targets](guide/features/targets.md), [target-brief-chat](features/target-brief-chat.md) |
 | Day Plan | C3 | O | Time blocks and a backlog for the day. | [day-plan](guide/features/day-plan.md) |
 | Ideas & Decisions | C3 | MD | Registry of ideas and decisions found in the sources. | [ideas-and-decisions](guide/features/ideas-and-decisions.md), [ideas-decisions-registry](features/ideas-decisions-registry.md) |
 | Issue trackers | C1 | SM | Jira and Linear issues next to targets, tracks and workbenches. | [jira-and-linear](guide/features/jira-and-linear.md) |
@@ -311,7 +311,7 @@ A part has the level of its most critical submodule.
 | Submodule | Level | Data | What it does | Read more |
 |---|---|---|---|---|
 | Local storage and encryption | C1 | SM | Encrypted database, key bound to the Mac, recovery phrase. | [privacy](guide/concepts/privacy.md), [db-encryption](features/db-encryption.md), [files-outside-db](features/files-outside-db.md) |
-| Consent and local-only AI | C1 | M | Background AI needs a yes; chosen raw data goes only to a local model. | [background-ai-consent](features/background-ai-consent.md), [local-only-raw-data](features/local-only-raw-data.md) |
+| Consent and local-only AI | C1 | M | Background AI needs a yes; chosen raw data goes only to a local model, unless the owner lets it go to the cloud when that model is unavailable. | [background-ai-consent](features/background-ai-consent.md), [local-only-raw-data](features/local-only-raw-data.md) |
 | Organization policy | C1 | T | Settings a company forces through MDM. | [managed-by-your-organization](guide/concepts/managed-by-your-organization.md), [mdm-policy](features/mdm-policy.md) |
 | Revoked access | C1 | MS | Data of a revoked account is wiped. | [revoked-access](guide/concepts/revoked-access.md), [revoke-purge](features/revoke-purge.md) |
 | Audit and read limits | C2 | T | Limits and a log for bulk reads of company data. | [bulk-read-limits](features/bulk-read-limits.md) |
@@ -618,12 +618,12 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 
 | Module | Level | Data | Effects | What it does | Worst mistake | Protected by |
 |---|---|---|---|---|---|---|
-| `atlassianpdr` (1) | C1 | P | EWX | Runs Atlassian Personal Data Reporting for one Jira account: every 7 days it reports the Atlassian account ids Watchtower stores, in chunks of 90. | A closed account is not erased, or a live one is erased | [policy](inventory/policy.md); surface: auth-secrets |
+| `atlassianpdr` (1) | C1 | P | EWX | Runs Atlassian Personal Data Reporting for one Jira account: every 7 days it reports the Atlassian account ids Watchtower stores, in chunks of 90. | A closed account is not erased, or a live one is erased | [account-purge](inventory/account-purge.md), [linear](inventory/linear.md), [policy](inventory/policy.md), [slack-accounts](inventory/slack-accounts.md); surface: auth-secrets |
 | `auth` (10) | C1 | S | NRF | Provides OAuth and authentication handling for Slack integration. | Slack sign-in breaks or a token leaks | surface: auth-secrets, local-endpoints |
 | `caldav` (1) | C1 | SMP | NWX | Provides multi-account open-protocol calendar sources for Watchtower — CalDAV servers. | A password goes to the wrong server; events are lost | surface: auth-secrets, network-ssrf |
 | `calendar` (4) | C1 | SMP | NWX | Provides Google Calendar integration for Watchtower. | The Google token leaks or sign-in breaks; meetings are missing or wrong | surface: auth-secrets |
-| `company` (1) | C1 | SO | NFX | Keeps the confirmed company bundles of this install (`<workspace>/company/<slug>.json`) and compares an incoming bundle with a stored one. | A company's app settings are replaced by false ones | [policy](inventory/policy.md); surface: auth-secrets |
-| `companybundle` (3) | C1 | S | - | The company bundle format: one versioned JSON object naming a company's own OAuth apps, carried by a connect link, an MDM key or a pasted code as base64url without padding. | A forged bundle is accepted and sign-ins go through a stranger's app | [policy](inventory/policy.md); surface: auth-secrets |
+| `company` (1) | C1 | SO | NFX | Keeps the confirmed company bundles of this install (`<workspace>/company/<slug>.json`) and compares an incoming bundle with a stored one. | A company's app settings are replaced by false ones | [account-purge](inventory/account-purge.md), [linear](inventory/linear.md), [policy](inventory/policy.md), [slack-accounts](inventory/slack-accounts.md); surface: auth-secrets |
+| `companybundle` (3) | C1 | S | - | The company bundle format: one versioned JSON object naming a company's own OAuth apps, carried by a connect link, an MDM key or a pasted code as base64url without padding. | A forged bundle is accepted and sign-ins go through a stranger's app | [account-purge](inventory/account-purge.md), [linear](inventory/linear.md), [policy](inventory/policy.md), [slack-accounts](inventory/slack-accounts.md); surface: auth-secrets |
 | `confluence` (2) | C2 | M | N | Converts Confluence storage-format XHTML (pages, blog posts, comments) into the sectioned plain text internal/extsync stores. | Pages are missing, or restricted pages are stored | [external-sources](inventory/external-sources.md); surface: network-ssrf |
 | `connectmcp` | C2 | O | - | `watchtower mcp --connect <svc>`: an MCP server that mounts only the connect tools of that service's playbooks and forwards each call to the Desktop's run socket. | The connect assistant loses its tools | - |
 | `connectplay` (1) | C3 | - | - | Reads the connect playbooks: the guide pages under docs/guide/connect/ that are at once the connect assistant's script, a guide page and what the help chat answers from. | The connect assistant gives wrong steps | - |
@@ -638,7 +638,7 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 | `jira` (10) | C1 | SMP | ENWX | Provides Jira Cloud integration for Watchtower. | A wrong change in the company's Jira, or a token leaks | 5 contract files; surface: auth-secrets, data-lifecycle |
 | `linear` (4) | C1 | SMP | ENW | Linear client: sign-in, sync and issue writes. | A wrong change in the company's Linear, or a token leaks | [linear](inventory/linear.md); surface: auth-secrets |
 | `mcpoauth` | C1 | S | N | Implements the OAuth discovery and (in later slices) authorization-code flow that lets Quick Connections sign in to an owner-added remote MCP server, per the MCP authorization spec. | A sign-in token goes to the wrong server | [quick-connections](inventory/quick-connections.md); surface: auth-secrets, local-endpoints, network-ssrf |
-| `oauthclient` (8) | C1 | S | W | Keeps one account's own OAuth client: the client an account added from a company bundle signed in with, so its refresh still finds that client when the bundle is gone. | Refresh uses the wrong client and the account is signed out | [policy](inventory/policy.md); surface: auth-secrets |
+| `oauthclient` (8) | C1 | S | W | Keeps one account's own OAuth client: the client an account added from a company bundle signed in with, so its refresh still finds that client when the bundle is gone. | Refresh uses the wrong client and the account is signed out | [account-purge](inventory/account-purge.md), [linear](inventory/linear.md), [policy](inventory/policy.md), [slack-accounts](inventory/slack-accounts.md); surface: auth-secrets |
 | `oauthpage` (3) | C3 | - | NR | Renders the page every loopback OAuth callback serves (Slack, Jira, Google, Gmail, Outlook, MCP connections) and brings the desktop app back to the front once a Desktop-started sign-in is done. | The browser page after sign-in is wrong | surface: auth-secrets |
 | `oauthpage/oauthpagetest` | C4 | - | - | Holds test helpers for the loopback OAuth logins. | Test support | surface: auth-secrets |
 | `slack` (21) | C1 | SMP | EN | Provides Slack API client and utilities with rate limiting support. | A message is sent wrongly, or Slack limits are broken | surface: network-ssrf |
@@ -712,7 +712,7 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 | `hub/relaytest` | C4 | - | - | An in-process fake of the hosted relay over the copied proto (internal/hub/transport/relay/relayv1): POST /v1/op, the WebSocket at /v1/ws (hello, subscribe, pushed events) and opaque blob URLs for attachments. | Test support | [policy](inventory/policy.md); surface: crypto-sync |
 | `hub/secure` (19) | C1 | S | F | The hub's E2E primitives, byte for byte with the Kit's WatchtowerSync/Secure. | Encryption between the Mac and phones breaks | [policy](inventory/policy.md); surface: crypto-sync |
 | `hub/slices` (4) | C1 | MOD | N | The Go hub's slice publisher: it diffs each DataZone slice against the payload hashes last pushed (state.slice_state), seals what changed through secure.Sealer. | A removed phone still gets new data | 5 contract files; surface: crypto-sync |
-| `hub/slices/sources` (1) | C1 | MOD | F | Holds the hub's database-backed slice sources: each a capped projection of watchtower.db equal to the Swift hub's slice of the same kind, or of the plan limits and the load of this Mac, encoded with wire.Marshal so the phone's Kit decodes the same bytes. | A slice carries data the phone must not have | 5 contract files; surface: crypto-sync |
+| `hub/slices/sources` (1) | C1 | MOD | WF | Holds the hub's database-backed slice sources: each a capped projection of watchtower.db equal to the Swift hub's slice of the same kind, or of the plan limits and the load of this Mac, encoded with wire.Marshal so the phone's Kit decodes the same bytes. | A slice carries data the phone must not have | 5 contract files; surface: crypto-sync |
 | `hub/slices/sources/inboxlegacy` (1) | C3 | D | - | Turns the Inbox's legacy root entries into block documents the phone draws with its artifact renderer: Morning brief, Track my threads and Idea finder as mockup §5, Thread briefs as a list of rows. | Old Inbox cards look wrong on the phone | [policy](inventory/policy.md); surface: crypto-sync |
 | `hub/state` (13) | C1 | ST | WFX | Owns hubstate.db, the Go hub's sidecar database: linked phones, epochs, the exactly-once relay ledger, the control queue, held actions and transport tokens. | Linked phones or the exactly-once record are lost | [policy](inventory/policy.md); surface: crypto-sync |
 | `hub/state/swiftfixture` | C4 | - | - | Test-only data: the Swift hub's hubstate.db shape, so the state and adopt tests build Swift-shaped files from one text. | Test support | [policy](inventory/policy.md); surface: crypto-sync |
@@ -765,7 +765,7 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 | `dbencrypt` | C1 | MS | WFX | Encrypts a workspace's plaintext databases in place. | The database is destroyed during encryption | - |
 | `dbkey` (4) | C1 | S | FX | Owns the workspace database key: the dbkey.json sidecar, the two key kinds. | The key is lost and all data with it | - |
 | `dbkey/dbkeytest` (1) | C4 | - | - | Holds in-memory dbkey.Keychain fakes for tests: no test ever reaches the real Keychain. | Test support | - |
-| `localonly` (14) | C1 | M | WF | Keeps raw text of the sources the owner ticked (ai.local_only) on this Mac: it stands before the cloud generator and sends each call that may hold such text to a local model, or makes it wait. | Raw text marked "on this Mac only" goes to the cloud | [local-only](inventory/local-only.md) |
+| `localonly` (14) | C1 | M | WF | Keeps raw text of the sources the owner ticked (ai.local_only) on this Mac: it stands before the cloud generator and sends each call that may hold such text to a local model. While that model is missing the call waits, unless the owner chose that such calls go to the cloud then. | Raw text marked "on this Mac only" goes to the cloud without that choice | [local-only](inventory/local-only.md) |
 | `localsetup` | C3 | T | NF | Sets up a tested local model for On This Mac Only: which models there are and which of them suit this computer. | A local model does not install | [local-only](inventory/local-only.md) |
 | `logredact` (26) | C1 | MS | - | Turns text that may carry company content (CLI stderr, HTTP bodies, model output) into something a log line can hold: a scrubbed excerpt or a content-free fingerprint. | Private text or tokens get into logs | [files](inventory/files.md); surface: auth-secrets |
 | `netsec` (5) | C1 | S | N | Holds the transport rule for credentials: a secret (a password, a token, an auth header) never crosses the network in cleartext. | A password crosses the network in cleartext | surface: network-ssrf |
@@ -828,7 +828,7 @@ Screens show data and call the CLI, the tower socket or a query; the rules they 
 | `App` | C1 | OS | WFR | Startup, app state, windows, launch of the daemon and the database | The app does not start, or starts on the wrong database or key | [diagnostics](inventory/diagnostics.md), [workbench](inventory/workbench.md); surface: local-endpoints |
 | `Database` | C1 | SMPDO | WX | Opens the shared database; queries that need the app | Data is damaged, or two writers disagree | - |
 | `Models` | C3 | D | - | Few view models of data that need the app | A list shows wrong data | - |
-| `ViewModels` | C1 | MDO | WRFX | State of every screen; calls the CLI and writes some rows | An owner action does something other than the button says | 6 contract files; surface: crypto-sync |
+| `ViewModels` | C1 | MDO | WRFX | State of every screen; calls the CLI and writes some rows | An owner action does something other than the button says | 7 contract files; surface: crypto-sync |
 | `Utilities` | C3 | M | - | Emoji cache, Markdown to HTML, Slack text | Text from a message is shown as active HTML | - |
 | `Resources` | C4 | - | - | Images, strings and bundled files | A resource is missing | - |
 | `CodeEditorWeb` | C2 | C | - | JavaScript side of the code viewer and editor (Monaco) | An edit is lost or saved into the wrong file | - |
@@ -840,15 +840,15 @@ Screens show data and call the CLI, the tower socket or a query; the rules they 
 | `DesignGallery` | C4 | - | - | Developer app that opens the catalogue | The gallery does not start | - |
 | `CloudBridgeCore` | C2 | M | NWF | Core of the CloudKit bridge: frames, shares, push | Sync through iCloud stops | surface: crypto-sync |
 | `WatchtowerCloudBridge` | C2 | M | NR | Signed helper that talks to CloudKit for the Go hub | The hub cannot reach iCloud | surface: crypto-sync |
-| `WatchtowerCore` | C1 | SMPDO | WFRN | Models, queries and services without the ML stack; parts below | See its parts | 23 contract files; surface: data-lifecycle, llm-injection, local-endpoints |
+| `WatchtowerCore` | C1 | SMPDO | WFRN | Models, queries and services without the ML stack; parts below | See its parts | 24 contract files; surface: data-lifecycle, llm-injection, local-endpoints |
 
 #### Mac app: WatchtowerCore
 
 | Module | Level | Data | Effects | What it does | Worst mistake | Protected by |
 |---|---|---|---|---|---|---|
 | `Services` (loose files) | C1 | SMOC | NRFW | Files in the folder itself: CLI runner, config writer, provider connection, launch and state rules, the key of the Stream Deck socket | A setting or key is written wrong, or a CLI call runs with wrong arguments | 9 contract files; surface: data-lifecycle |
-| `Database` | C1 | SMPDO | WX | Database key, observer, lock metrics and typed queries | The key is mishandled, or a query writes wrong rows | 8 contract files |
-| `Models` | C2 | MPDO | - | Swift models of rows and settings, managed policy, consent | Swift and Go read the same row differently | 6 contract files |
+| `Database` | C1 | SMPDO | WX | Database key, observer, lock metrics and typed queries | The key is mishandled, or a query writes wrong rows | 9 contract files |
+| `Models` | C2 | MPDO | - | Swift models of rows and settings, managed policy, consent | Swift and Go read the same row differently | 8 contract files |
 | `SessionAgent` | C3 | T | - | Registry of session agents | An agent is missing in the menus | [learn](inventory/learn.md), [plan-usage](inventory/plan-usage.md), [targets](inventory/targets.md), [workbench](inventory/workbench.md) |
 | `Utilities` | C3 | - | - | Shared helpers | A date or a link is shown wrong | [learn](inventory/learn.md), [plan-usage](inventory/plan-usage.md), [targets](inventory/targets.md), [workbench](inventory/workbench.md) |
 | `Services/Actions` | C1 | OM | RW | Approval cards of agent actions | The owner approves one thing and another one runs | 6 contract files; surface: llm-injection |
@@ -856,7 +856,7 @@ Screens show data and call the CLI, the tower socket or a query; the rules they 
 | `Services/Automations` | C2 | O | WR | Recipe list, drafts, grants | A recipe gets a permission the owner did not give | 5 contract files |
 | `Services/Chat` | C1 | MO | NRW | Chat client logic, permissions and connectors | A tool request is answered wrongly | 5 contract files |
 | `Services/CodeNav` | C3 | C | R | Symbol index client | Navigation points to the wrong place | [learn](inventory/learn.md), [plan-usage](inventory/plan-usage.md), [targets](inventory/targets.md), [workbench](inventory/workbench.md) |
-| `Services/Company` | C1 | SO | R | Company setup links and bundles | A false bundle is accepted | 5 contract files |
+| `Services/Company` | C1 | SO | R | Company setup links and bundles | A false bundle is accepted | 8 contract files |
 | `Services/Connect` | C1 | S | RN | Sign-in drivers shared by the screens | A sign-in breaks or a secret is shown | [learn](inventory/learn.md), [plan-usage](inventory/plan-usage.md), [targets](inventory/targets.md), [workbench](inventory/workbench.md) |
 | `Services/DatabaseRecovery` | C1 | SM | FR | Recovery phrase and repair of a locked database | The owner loses the database | [learn](inventory/learn.md), [plan-usage](inventory/plan-usage.md), [targets](inventory/targets.md), [workbench](inventory/workbench.md) |
 | `Services/Inbox` | C2 | DO | WR | Inbox feed, folders and card actions | Cards vanish or an action hits the wrong card | 7 contract files |
@@ -901,9 +901,9 @@ Screens show data and call the CLI, the tower socket or a query; the rules they 
 | `Chat` | C1 | MO | - | Main chat, approvals, artifacts | A permission request looks like something else | [chat](inventory/chat.md) |
 | `Comments` | C3 | O | - | Comments on passages of a document | A comment lands on the wrong passage | - |
 | `Common` | C2 | OM | - | Error view, shortcuts, owner-confirm window, sandboxed HTML | HTML from outside runs with rights | surface: local-endpoints |
-| `Company` | C1 | SO | R | Company setup and connection | The owner connects to a stranger's app | [policy](inventory/policy.md) |
+| `Company` | C1 | SO | R | Company setup and connection | The owner connects to a stranger's app | [account-purge](inventory/account-purge.md), [linear](inventory/linear.md), [policy](inventory/policy.md), [slack-accounts](inventory/slack-accounts.md) |
 | `Components` | C3 | O | W | Pickers, dictation button, badges | A picker saves the wrong value | [owner-identity](inventory/owner-identity.md) |
-| `Connections` | C2 | T | R | List and state of all accounts | A broken account looks healthy | [quick-connections](inventory/quick-connections.md) |
+| `Connections` | C1 | ST | R | List and state of all accounts; the assistant that connects one, with its field for a secret | A secret goes to the wrong place, or a broken account looks healthy | [quick-connections](inventory/quick-connections.md) |
 | `DayPlan` | C3 | O | WR | Day plan | The owner's edits are lost | - |
 | `Digests` | C3 | D | - | Digests of channels and streams | A digest is not shown | - |
 | `Home` | C1 | DO | RW | Start screen and Learn cards | The wrong action is approved from the start screen | [learn](inventory/learn.md) |
@@ -912,7 +912,7 @@ Screens show data and call the CLI, the tower socket or a query; the rules they 
 | `Jira` | C3 | M | - | Linked issues | A wrong issue is shown | - |
 | `Memory` | C2 | DP | R | Memory notes | A note is deleted by mistake | - |
 | `Notifications` | C3 | O | W | Notification settings | A setting does not do what it says | - |
-| `Onboarding` | C2 | OS | R | First setup, consent, connections | Consent is recorded that the owner did not give | - |
+| `Onboarding` | C2 | O | R | First setup, consent, connections | Consent is recorded that the owner did not give | - |
 | `People` | C2 | PD | - | People cards | A card of the wrong person is shown | - |
 | `QuickCapture` | C3 | O | W | Fast entry of a target | The entry is lost | - |
 | `ReportProblem` | C2 | T | - | Bug report window | Private data is not visible before it is sent | [diagnostics](inventory/diagnostics.md) |
@@ -977,14 +977,14 @@ Screens show data and call the CLI, the tower socket or a query; the rules they 
 | `Features/FirstLoad` | C4 | - | - | First load progress | Wrong progress | surface: crypto-sync |
 | `Features/Hubs` | C2 | O | - | List of linked hubs | The wrong hub is removed | surface: crypto-sync |
 | `Features/Inbox` | C1 | DO | - | Inbox feed | An approval goes to the wrong action | [chat](inventory/chat.md); surface: crypto-sync |
-| `Features/Now` | C3 | DO | - | Start screen | Something urgent is not shown | surface: crypto-sync |
+| `Features/Now` | C1 | DO | - | Start screen; one tap answers an ask of an agent | An answer goes to the wrong question, or something urgent is not shown | surface: crypto-sync |
 | `Features/Onboarding` | C1 | S | N | Linking the phone to the Mac | A wrong Mac is linked | surface: crypto-sync |
 | `Features/Recording` | C2 | M | FX | Audio recording | A recording is lost | surface: crypto-sync |
 | `Features/Recordings` | C2 | M | X | List and upload state of recordings | A recording is deleted before the Mac has it | surface: crypto-sync |
 | `Features/Settings` | C2 | OT | - | Settings, relay, diagnostics | A setting does not do what it says | surface: crypto-sync |
 | `Features/StartForm` | C2 | O | - | Start of an agent session | A session starts with wrong rights | surface: crypto-sync |
 | `Features/Usage` | C3 | T | - | Plan limits and the Mac's load | Wrong numbers | surface: crypto-sync |
-| `Features/Workbench` | C2 | CO | - | Boards, sessions, chat with a session, Watchman's goal chat, decisions and merge cards | A message goes to the wrong session | [session-feed](inventory/session-feed.md); surface: crypto-sync |
+| `Features/Workbench` | C1 | CO | - | Boards, sessions, chat with a session and answers to its permission prompts, Watchman's goal chat, decisions and merge cards | A permission, decision or merge is approved for the wrong session | [session-feed](inventory/session-feed.md); surface: crypto-sync |
 
 #### iPhone app extensions
 
@@ -1026,7 +1026,7 @@ All are in the `aiwatchtowers` organization on GitHub.
 
 C1 modules of the tables with a "Protected by" column that no row of the inventory names. This shows a missing link in the documents, not missing tests: a contract kept under another module can still cover them.
 
-- **Named by a security surface only:** `ownerconfirm` (in the text of [agent-actions](inventory/agent-actions.md), [chat](inventory/chat.md)), `confluenceedit` (in the text of [external-sources](inventory/external-sources.md)), `auth`, `caldav`, `calendar`, `slack`, `netsec`, `platform` (in the text of [watchman](inventory/watchman.md)), `sqlcipher`, `tower` (in the text of [agent-actions](inventory/agent-actions.md)), `WatchtowerKit/Sources/WatchtowerSync/Link`, `WatchtowerKit/Sources/WatchtowerSync/Relay`, `WatchtowerKit/Sources/WatchtowerSync/Secure`, `WatchtowerKit/Sources/WatchtowerKit/Workspace`, `WatchtowerKit/Sources/WatchtowerHostedRelay`, `WatchtowerMobile/Sources/App`, `WatchtowerMobile/Sources/App/Hubs`, `WatchtowerMobile/Sources/Features/Asks`, `WatchtowerMobile/Sources/Features/Chats`, `WatchtowerMobile/Sources/Features/Onboarding`, `WatchtowerMobile/NotifyService`, and the project files of `WatchtowerDesktop`, `WatchtowerKit` and `WatchtowerMobile`.
+- **Named by a security surface only:** `ownerconfirm` (in the text of [agent-actions](inventory/agent-actions.md), [chat](inventory/chat.md)), `confluenceedit` (in the text of [external-sources](inventory/external-sources.md)), `auth`, `caldav`, `calendar` (in the text of [account-purge](inventory/account-purge.md)), `slack` (in the text of [inbox-pulse](inventory/inbox-pulse.md), [owner-identity](inventory/owner-identity.md)), `netsec`, `platform` (in the text of [watchman](inventory/watchman.md)), `sqlcipher`, `tower` (in the text of [agent-actions](inventory/agent-actions.md)), `WatchtowerKit/Sources/WatchtowerSync/Link`, `WatchtowerKit/Sources/WatchtowerSync/Relay`, `WatchtowerKit/Sources/WatchtowerSync/Secure`, `WatchtowerKit/Sources/WatchtowerKit/Workspace`, `WatchtowerKit/Sources/WatchtowerHostedRelay`, `WatchtowerMobile/Sources/App`, `WatchtowerMobile/Sources/App/Hubs`, `WatchtowerMobile/Sources/Features/Asks`, `WatchtowerMobile/Sources/Features/Chats`, `WatchtowerMobile/Sources/Features/Now`, `WatchtowerMobile/Sources/Features/Onboarding`, `WatchtowerMobile/NotifyService`, and the project files of `WatchtowerDesktop`, `WatchtowerKit` and `WatchtowerMobile`.
 - **Named by neither:** `chatsandbox` (in the text of [chat](inventory/chat.md), [llm-transport](inventory/llm-transport.md)), `shellread`, `slackconnector`, `connectwire`, `dpop`, `providerrouting`, `dbencrypt` (in the text of [search-indexes](inventory/search-indexes.md)), `dbkey`, `secretstore`, `dbfile`, `WatchtowerDesktop/Sources/Database`, `WatchtowerDesktop/Sources/Services/Connect`, the loose files of `WatchtowerDesktop/Sources/Views`, `WatchtowerDesktop/Sources/Views/Watchman`.
 
 ## Proposed change rules
