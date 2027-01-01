@@ -24,6 +24,31 @@ extension WorkbenchesViewModel {
         defaults.set(expanded, forKey: Self.finishedGroupKey(workbenchID: projectID))
     }
 
+    /// UserDefaults key of a workbench's open goal folds (goal target ids).
+    static func goalFoldsKey(workbenchID: Int64) -> String {
+        "projects.openGoalFolds.\(workbenchID)"
+    }
+
+    /// The goals whose fold the owner opened, by target, so the choice stays
+    /// when another session becomes the goal's umbrella. An unreadable entry
+    /// reads as none.
+    private func openGoalFolds(projectID: Int64) -> Set<Int64> {
+        goalFolds[projectID] ?? Set(defaults.array(forKey: Self.goalFoldsKey(workbenchID: projectID)) as? [Int64] ?? [])
+    }
+
+    /// Whether a goal's fold is open; folded until the owner opens it.
+    func isGoalFoldExpanded(goalTarget: Int64, projectID: Int64) -> Bool {
+        openGoalFolds(projectID: projectID).contains(goalTarget)
+    }
+
+    /// The fold line's click: remembered per goal of the workbench.
+    func setGoalFoldExpanded(_ expanded: Bool, goalTarget: Int64, projectID: Int64) {
+        var open = openGoalFolds(projectID: projectID)
+        if expanded { open.insert(goalTarget) } else { open.remove(goalTarget) }
+        goalFolds[projectID] = open
+        defaults.set(open.sorted(), forKey: Self.goalFoldsKey(workbenchID: projectID))
+    }
+
     /// A workbench's sessions as the panel splits them (pending deletes are
     /// not listed): the main list in the saved drag order, the group by
     /// finish time, the on-screen session kept where it was.
@@ -41,11 +66,15 @@ extension WorkbenchesViewModel {
 
     private func panelSections(projectID: Int64, withPlaces: Bool) -> SessionPanelSections {
         let sessions = terminalSessions[projectID] ?? []
+        // The reading the panes go by (`layout`): none yet folds nothing.
+        let armings = watchman?.armings ?? [:]
         return SessionPanelSections.grouping(
             sessions: sessions, savedOrder: sessionOrder(projectID: projectID), statuses: sessionStatuses,
             liveIDs: terminalCenter?.liveIDs ?? [], now: now(),
             expanded: isFinishedGroupExpanded(projectID: projectID),
-            sticky: panelSticky(projectID: projectID), places: withPlaces ? sessionPlaceLabels(sessions) : [:]
+            sticky: panelSticky(projectID: projectID), places: withPlaces ? sessionPlaceLabels(sessions) : [:],
+            umbrellas: armings.compactMapValues(\.umbrella), goals: armings.compactMapValues(\.goalTarget),
+            waiting: watchman?.sessionsWaiting ?? [], openGoals: openGoalFolds(projectID: projectID)
         )
     }
 
@@ -59,8 +88,8 @@ extension WorkbenchesViewModel {
         if terminalSessions[projectID] == nil {
             guard await loadSessions(projectID: projectID), selectedWorkbenchID == projectID else { return }
         }
-        // The panel's numbering: the main list, then the group only while
-        // it is open (#480) — the same order as the rows' ⌘N hints.
+        // The panel's numbering: the main list with its open goal folds, then
+        // the group only while it is open (#480) — the same order as the rows' ⌘N hints.
         let numbered = panelSections(projectID: projectID, withPlaces: false).shortcutOrder
         guard n <= numbered.count else { return }
         await showSession(id: numbered[n - 1], ticket: ticket)
@@ -70,7 +99,7 @@ extension WorkbenchesViewModel {
     /// `displayed` is the list the drag's offsets index — the one the view
     /// rendered, not a re-read that a reload may have changed meanwhile.
     /// The sessions panel shows only its main list (#480): every other
-    /// session — the finished group, one waiting in the Undo batch — keeps
+    /// session — the finished group, a goal's fold, one waiting in the Undo batch — keeps
     /// its saved slot (`TerminalSessionOrder.move(_:within:…)`).
     func moveSessions(_ displayed: [TerminalSession], projectID: Int64?, from source: IndexSet, to destination: Int) {
         let order = TerminalSessionOrder.move(

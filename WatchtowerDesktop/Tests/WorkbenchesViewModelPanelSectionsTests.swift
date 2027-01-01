@@ -427,4 +427,208 @@ final class WorkbenchesViewModelPanelSectionsTests: XCTestCase {
         XCTAssertFalse(row.caption?.contains("Waiting") ?? false)
         XCTAssertFalse(row.caption?.contains("Working") ?? false)
     }
+
+    // MARK: - A goal's sessions under its umbrella (spec 2026-12-31-watchman-sub-sessions-view, part 2)
+
+    /// A center that read `goals`: each one's target, the session that shows its view, then the goal's other sessions.
+    private func watchman(_ goals: [(target: Int64, sessions: [Int64])], waiting: Set<Int64> = []) -> WatchmanCenter {
+        var armings: [Int64: WatchmanArmedState] = [:]
+        for goal in goals {
+            for id in goal.sessions {
+                armings[id] = WatchmanArmedState(
+                    arming: .viaTarget(since: nil), targets: [goal.target], goal: .init(met: 0, total: 1),
+                    goalTarget: goal.target, umbrella: id == goal.sessions[0] ? nil : goal.sessions[0], workbench: projectID)
+            }
+        }
+        return WatchmanCenter(runner: FakeCLIRunner(), armings: armings, waiting: waiting)
+    }
+
+    private func sessions(_ count: Int) async throws -> [Int64] {
+        var ids: [Int64] = []
+        for index in 0..<count { ids.append(try await insertSession("Session \(index)").id) }
+        return ids
+    }
+
+    private func fold(_ vm: WorkbenchesViewModel, _ umbrella: Int64) -> GoalFold? {
+        vm.panelSections(projectID: projectID).folds[umbrella]
+    }
+
+    func testAGoalsFoldIsRememberedPerGoal() async throws {
+        let ids = try await sessions(5)
+        let center = watchman([(70, [ids[0], ids[1], ids[2]]), (80, [ids[3], ids[4]])])
+        let vm = makeVM()
+        vm.watchman = center
+        await page(vm)
+        XCTAssertEqual(fold(vm, ids[0])?.expanded, false, "folded until the owner opens it")
+        XCTAssertEqual(fold(vm, ids[0])?.rows.count, 2)
+
+        vm.setGoalFoldExpanded(true, goalTarget: 70, projectID: projectID)
+        XCTAssertEqual(fold(vm, ids[0])?.expanded, true)
+        XCTAssertEqual(fold(vm, ids[3])?.expanded, false, "a second goal is not touched")
+
+        let relaunched = makeVM()
+        relaunched.watchman = center
+        await page(relaunched)
+        XCTAssertEqual(fold(relaunched, ids[0])?.expanded, true, "remembered across launches")
+        XCTAssertEqual(fold(relaunched, ids[3])?.expanded, false)
+
+        let moved = watchman([(70, [ids[1], ids[0], ids[2]]), (80, [ids[3], ids[4]])])
+        relaunched.watchman = moved
+        XCTAssertNil(fold(relaunched, ids[0]))
+        XCTAssertEqual(fold(relaunched, ids[1])?.expanded, true, "another session shows the goal's view: the fold goes along")
+
+        relaunched.setGoalFoldExpanded(false, goalTarget: 70, projectID: projectID)
+        XCTAssertEqual(fold(relaunched, ids[1])?.expanded, false)
+        let again = makeVM()
+        XCTAssertFalse(again.isGoalFoldExpanded(goalTarget: 70, projectID: projectID))
+        withExtendedLifetime((center, moved)) {}
+    }
+
+    /// Until the arming is read nobody knows who has a view: the panel is today's, as the panes are.
+    func testNothingFoldsBeforeTheArmingIsRead() async throws {
+        let ids = try await sessions(2)
+        let unread = WatchmanCenter(runner: FakeCLIRunner(), waiting: [ids[1]])
+        let vm = makeVM()
+        vm.watchman = unread
+        await page(vm)
+        XCTAssertTrue(vm.panelSections(projectID: projectID).folds.isEmpty)
+        XCTAssertEqual(vm.panelSections(projectID: projectID).main.map(\.id), [ids[1], ids[0]])
+        let read = watchman([(70, ids)])
+        vm.watchman = read
+        XCTAssertEqual(vm.panelSections(projectID: projectID).main.map(\.id), [ids[0]])
+        withExtendedLifetime((unread, read)) {}
+    }
+
+    /// ⌘2 under a closed fold is the next row of the main list; with the fold open, the first row in it.
+    func testShortcutsSkipAClosedFold() async throws {
+        let ids = try await sessions(4)
+        let center = watchman([(70, [ids[3], ids[2], ids[1]])])
+        let vm = makeVM()
+        vm.watchman = center
+        await page(vm)
+        XCTAssertEqual(vm.panelSections(projectID: projectID).shortcutOrder, [ids[3], ids[0]])
+        XCTAssertEqual(vm.panelOrderedSessions(projectID: projectID).map(\.id), ids.reversed(), "the switcher lists all")
+        await vm.openSession(atShortcut: 2)
+        XCTAssertEqual(onScreen(vm), .session(ids[0]))
+        vm.setGoalFoldExpanded(true, goalTarget: 70, projectID: projectID)
+        await vm.openSession(atShortcut: 2)
+        XCTAssertEqual(onScreen(vm), .session(ids[2]), "it opens in its own pane")
+        withExtendedLifetime(center) {}
+    }
+
+    /// The owner drags sessions while a goal is folded: its hidden rows keep their saved places.
+    func testDragKeepsHiddenRowsPlaces() async throws {
+        let ids = try await sessions(5)
+        let center = watchman([(70, [ids[0], ids[1], ids[2]])])
+        let vm = makeVM()
+        vm.watchman = center
+        await page(vm)
+        XCTAssertEqual(vm.orderedSessions(projectID: projectID).map(\.id), ids.reversed())
+        let main = vm.panelSections(projectID: projectID).main.map(\.session)
+        XCTAssertEqual(main.map(\.id), [ids[4], ids[3], ids[0]])
+
+        vm.moveSessions(main, projectID: projectID, from: [2], to: 0)
+        XCTAssertEqual(vm.panelSections(projectID: projectID).main.map(\.id), [ids[0], ids[4], ids[3]])
+        XCTAssertEqual(fold(vm, ids[0])?.rows.map(\.id), [ids[2], ids[1]])
+        let none = watchman([])
+        vm.watchman = none
+        XCTAssertEqual(vm.panelSections(projectID: projectID).main.map(\.id), [ids[0], ids[4], ids[2], ids[1], ids[3]],
+                       "taken back: 2 and 1 are still third and fourth")
+        withExtendedLifetime((center, none)) {}
+    }
+
+    /// The rows of an open fold are dragged among themselves, as sub-sessions were.
+    func testADragInsideAnOpenFoldMovesNoOtherRow() async throws {
+        let ids = try await sessions(4)
+        let center = watchman([(70, [ids[3], ids[2], ids[1]])])
+        let vm = makeVM()
+        vm.watchman = center
+        await page(vm)
+        vm.setGoalFoldExpanded(true, goalTarget: 70, projectID: projectID)
+        let rows = try XCTUnwrap(fold(vm, ids[3])).shown.map(\.session)
+        vm.moveSessions(rows, projectID: projectID, from: [1], to: 0)
+        XCTAssertEqual(vm.panelSections(projectID: projectID).visibleOrder, [ids[3], ids[1], ids[2], ids[0]])
+        withExtendedLifetime(center) {}
+    }
+
+    /// Who waits comes with the arming, in one read of the database: the panel's count follows an ask and its answer.
+    func testTheFoldsCountIsReadWithTheArming() async throws {
+        let ids = try await sessions(3)
+        let project = projectID
+        let goal = try await pool.write { db -> Int64 in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
+            try TestDatabase.armWatchman(db, "target", goal)
+            for id in ids { try TestDatabase.setSessionTarget(db, session: id, target: goal) }
+            // The umbrella's own ask is on its own row, not in the fold's count.
+            for id in ids.prefix(2) { try TestDatabase.insertOwnerAsk(db, projectID: project, sessionID: id) }
+            return goal
+        }
+        let time = StepSleep()
+        let center = WatchmanCenter(runner: FakeCLIRunner()) { try await time.sleep($0) }
+        let vm = makeVM()
+        vm.watchman = center
+        await page(vm)
+        center.observeArming(pool: pool)
+        await untilObserved { center.armings != nil }
+        XCTAssertEqual(center.sessionsWaiting, [ids[1]])
+        XCTAssertEqual(fold(vm, ids[0])?.goalTarget, goal)
+        XCTAssertEqual(fold(vm, ids[0])?.waiting, 1)
+
+        let other = try DatabaseQueue(path: path)
+        try await other.write { try $0.execute(sql: "UPDATE owner_asks SET status = 'answered', answer = '{}'") }
+        await time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { center.sessionsWaiting.isEmpty }
+        XCTAssertEqual(fold(vm, ids[0])?.waiting, 0)
+
+        try await other.write { _ = try TestDatabase.insertOwnerAsk($0, projectID: project, sessionID: ids[2]) }
+        await time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { center.sessionsWaiting == [ids[2]] }
+        XCTAssertEqual(fold(vm, ids[0])?.waiting, 1)
+    }
+
+    /// The fold line is a button that reads its words and whether it is open.
+    func testTheFoldLineIsAButtonThatSaysItsState() async throws {
+        let rows = SessionSwitcherPresentation.rows(
+            [try await insertSession("Session A"), try await insertSession("Session B")], liveIDs: [], statuses: [:], now: Date())
+        func fold(_ waiting: Int, expanded: Bool) -> GoalFold {
+            GoalFold(umbrella: 1, goalTarget: 70, rows: rows, shown: [], waiting: waiting, expanded: expanded)
+        }
+        var taps = 0
+        let closed = SessionsPanelGoalFold(fold: fold(1, expanded: false)) { taps += 1 }
+        let button = try closed.inspect().find(ViewType.Button.self)
+        XCTAssertEqual(try button.accessibilityLabel().string(), "2 sessions · 1 waiting for you")
+        XCTAssertEqual(try button.accessibilityValue().string(), "Collapsed")
+        try button.tap()
+        XCTAssertEqual(taps, 1)
+        let open = try SessionsPanelGoalFold(fold: fold(0, expanded: true)) {}.inspect()
+        XCTAssertEqual(try open.find(ViewType.Button.self).accessibilityValue().string(), "Expanded")
+        XCTAssertNoThrow(try open.find(text: "2 sessions"))
+        let texts = try open.findAll(ViewType.Text.self).map { try $0.string() }
+        XCTAssertFalse(texts.contains { $0.contains("waiting") }, "\(texts)")
+    }
+
+    /// The panel itself: the line under the umbrella, a click that opens the goal's fold, the rows in it.
+    func testThePanelsFoldLineOpensTheGoal() async throws {
+        let ids = try await sessions(3)
+        let center = watchman([(70, [ids[2], ids[1]])])
+        let vm = makeVM()
+        vm.watchman = center
+        await vm.reload()
+        vm.drill(into: projectID)
+        await page(vm)
+        let project = try XCTUnwrap(vm.drilledWorkbench)
+        let view = WorkbenchSessionsPanel(
+            vm: vm, project: project, actions: SessionRowActions(open: { _ in }, rename: { _ in }, delete: { _ in }),
+            switcherActions: WorkbenchSwitcherActions(openFolder: {}, showAll: {})
+        )
+        func rows() throws -> [Int64] {
+            try view.inspect().findAll(SessionsPanelSessionRow.self).map { try $0.actualView().row.id }
+        }
+        XCTAssertEqual(try rows(), [ids[2], ids[0]])
+        try view.inspect().find(SessionsPanelGoalFold.self).find(ViewType.Button.self).tap()
+        XCTAssertTrue(vm.isGoalFoldExpanded(goalTarget: 70, projectID: projectID))
+        XCTAssertEqual(try rows(), [ids[2], ids[1], ids[0]])
+        withExtendedLifetime(center) {}
+    }
 }

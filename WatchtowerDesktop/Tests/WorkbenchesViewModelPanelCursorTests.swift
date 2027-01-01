@@ -123,6 +123,40 @@ final class WorkbenchesViewModelPanelCursorTests: XCTestCase {
         XCTAssertNil(none, "no cursor: ⌘⌫ does nothing")
     }
 
+    /// A goal's sessions C (its umbrella), B and A folded under it, B on screen: ↑ ↓ and a delete go over the rows the
+    /// panel shows, never to the hidden A or the fold's line.
+    func testDeletingTheShownRowMovesTheCursorToAVisibleNeighbour() async throws {
+        let vm = makeVM()
+        let own = try await insertSession("Own")
+        let a = try await insertSession("Session A")
+        let b = try await insertSession("Session B")
+        let c = try await insertSession("Session C")
+        await page(vm)
+        let armings = Dictionary(uniqueKeysWithValues: [a, b, c].map { session in
+            (session.id, WatchmanArmedState(
+                arming: .viaTarget(since: nil), targets: [70], goal: .init(met: 0, total: 1), goalTarget: 70,
+                umbrella: session.id == c.id ? nil : c.id, workbench: projectID))
+        })
+        let watchman = WatchmanCenter(runner: FakeCLIRunner(), armings: armings)
+        vm.watchman = watchman
+        putOnScreen(b, vm)
+        XCTAssertEqual(vm.panelSections(projectID: projectID).visibleOrder, [c.id, b.id, own.id])
+
+        vm.panelCursor = nil
+        vm.enterPanelKeyboard(projectID: projectID)
+        XCTAssertEqual(vm.panelCursor, b.id)
+        vm.movePanelCursor(-1, projectID: projectID)
+        XCTAssertEqual(vm.panelCursor, c.id)
+        vm.movePanelCursor(1, projectID: projectID)
+        XCTAssertEqual(vm.panelCursor, b.id)
+
+        let intent = await vm.deleteAtPanelCursor(projectID: projectID)
+        XCTAssertEqual(intent, .quick)
+        XCTAssertEqual(vm.panelCursor, own.id)
+        XCTAssertTrue(vm.panelSections(projectID: projectID).visibleOrder.contains(own.id))
+        withExtendedLifetime(watchman) {}
+    }
+
     /// A live session whose agent may be working (no hook reported yet:
     /// running) is never deleted by ⌘⌫ alone: the page asks first.
     func testCommandDeleteOnAWorkingSessionAsksFirst() async throws {
