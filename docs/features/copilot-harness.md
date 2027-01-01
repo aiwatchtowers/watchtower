@@ -1,6 +1,6 @@
-# GitHub Copilot as a harness (2026-12-25)
+# GitHub Copilot
 
-GitHub Copilot CLI (`copilot`) is a harness module, `internal/harness/copilot`: an LLM provider (`ai.provider: copilot`) and a Workbench session agent (kind `copilot`), like Claude Code and Codex. Design: [2026-12-13-copilot-harness-design.md](../superpowers/specs/2026-12-13-copilot-harness-design.md); the plan with its "As built" notes: [2026-12-14-copilot-harness.md](../superpowers/plans/2026-12-14-copilot-harness.md). How to add another one: [adding-a-harness.md](adding-a-harness.md).
+GitHub Copilot CLI (`copilot`) is a harness module, `internal/harness/copilot`: an LLM provider (`ai.provider: copilot`) and a Workbench session agent (kind `copilot`), like Claude Code and Codex. Design: [2026-12-13-copilot-harness-design.md](../superpowers/specs/2026-12-13-copilot-harness-design.md). How to add another one: [adding-a-harness.md](adding-a-harness.md). User view: [copilot.md](../guide/features/workbench/copilot.md).
 
 ## What works
 
@@ -32,10 +32,13 @@ The binary is `agents.copilot.path` when that names a file (a file that cannot r
 
 Every call, a chat turn included, is one new `copilot --acp` process. No Copilot session is resumed: the chat sends its own history.
 
-- **Isolation.** The call gets a Copilot home of its own, `<workspace>/harness/copilot-home/<random>` (0700, held by a flock, removed at the end), so the owner's MCP servers, hooks and saved approvals stay out and no prompt stays on disk. When that home cannot be made, or would touch the owner's, the call fails with `isolation_unavailable`. See [files-outside-db-agents.md](files-outside-db-agents.md).
+- **Isolation.** The call gets a Copilot home of its own, `<workspace>/harness/copilot-home/<random>` (0700, held by a flock, removed at the end), so the owner's MCP servers, hooks and saved approvals stay out and no prompt stays on disk. When that home cannot be made, or would touch the owner's, the call fails with `isolation_unavailable`. See [files-outside-db.md](files-outside-db.md).
 - **Tools.** Only our MCP server, under a random name (`watchtower_<hex>`), is available; built-in MCP servers, `shell` and `write` are off. A permission request is refused and the turn fails (`tool_refused`). A call whose MCP server never did the handshake fails (`tools_not_started`), so Copilot cannot answer without our tools unnoticed.
-- **A folder** (`read_folder: folder_tools`, 2026-12-26). `SetReadFolder` gives the call one server, `watchtower mcp --read-folder`, instead of the ordinary one: the three folder tools and, with a database, Watchtower's read-only tools. Copilot does not run in the folder. At the end of the turn, before Copilot is closed, the server must still live (`acpkit.ToolServerAlive`); otherwise the turn fails as `transport` ("Watchtower's tools did not start in Copilot", "Watchtower's tools stopped during the answer"). Limits: [adding-a-harness.md](adding-a-harness.md), "Reading a folder". Tests: `internal/harness/copilot/folder_test.go`.
-- **Turn cap** (`turn_cap: counted`, AUTO-08): an `agent()` call that begins its model response 13 fails as `budget` ("stopped after 12 model turns"): its prompt is cancelled, Copilot has 2 s to answer with its tokens, then its process group ends. Without that answer the ledger row is an estimate that leaves out the tool turns (that the real Copilot tells its tokens after a cancel is unverified). A refused permission before the cap stays the reason. Copilot has no flag for it, so `acpkit.TurnLimit` counts: Copilot sends one `usage_update` ahead of each model response (as many as responses in its own event log, in ten live turns of 1.0.126 and 1.0.129), so parallel or serial tools of one response are one turn. A version that sends none is counted from the stream, with that rule's limits ([OpenCode's cap](model-provider-registry-opencode.md#the-turn-cap-of-agent)). Other calls have no cap. Tests: `TestCopilotMaxTurns` with its `_KeepsTheTokens`, `_RefusalIsNoBudget` and `_CancelIsNoBudget`, `TestTurnLimit_Markers`, the suite's `turn-cap-*` cells.
+- **A folder** (`read_folder: folder_tools`). `SetReadFolder` gives the call one server, `watchtower mcp --read-folder`, instead of the ordinary one: the three folder tools and, with a database, Watchtower's read-only tools. Copilot does not run in the folder. Limits: [adding-a-harness.md](adding-a-harness.md), "Reading a folder". Tests: `internal/harness/copilot/folder_test.go`.
+- **The folder's server must live to the end.** At the end of the turn, before Copilot is closed, the server must still live (`acpkit.ToolServerAlive`); otherwise the turn fails as `transport` ("Watchtower's tools did not start in Copilot", "Watchtower's tools stopped during the answer").
+- **Turn cap** (`turn_cap: counted`, AUTO-08), for an `agent()` call only. A call that begins model response 13 fails as `budget` ("stopped after 12 model turns"): its prompt is cancelled, Copilot has 2 s to answer with its tokens, then its process group ends. Without that answer the ledger row is an estimate that leaves out the tool turns. A permission refused before the cap stays the reason of the failure.
+- **How the turns are counted.** Copilot has no flag for a cap, so `acpkit.TurnLimit` counts. Copilot sends one `usage_update` before each model response, so several tools of one response are one turn. This matched its own event log in live turns of 1.0.126 and 1.0.129. A version that sends none is counted from the stream, with the limits of OpenCode's cap ([model-provider-registry.md](model-provider-registry.md)).
+- **Tests of the cap:** `TestCopilotMaxTurns` with its `_KeepsTheTokens`, `_RefusalIsNoBudget` and `_CancelIsNoBudget`, `TestTurnLimit_Markers`, and the conformance suite's `turn-cap-*` cells.
 - **An empty answer is an error**, and so is a crash (`transport_crashed`).
 - **Interrupt** ends the process with its group (`kill_turn`); the next turn starts a new one.
 
@@ -65,7 +68,11 @@ Every call, a chat turn included, is one new `copilot --acp` process. No Copilot
 
 ## The home and the recorded home
 
-A launch decides Copilot's home once: `COPILOT_HOME` of the process (ignored inside a Watchtower session), else the login shell's (5 s limit), else `~/.copilot`. It writes the home into the session's MCP file as `WATCHTOWER_COPILOT_HOME`, only when it is certain. That is the **recorded home**: later launches, the feed, analytics, the title and Watchman's arming look there, also after the owner changes `COPILOT_HOME`. One thing moves a session: its events file is found in the newly chosen home, which is looked in first, or, when it is in neither, in the login shell's home or `~/.copilot` (`sessionHome`, `TestCopilotRecordRules`). The name is our own because a child session would take `COPILOT_HOME` for the owner's choice. A chosen or recorded home is pinned with `COPILOT_HOME` in the launch.
+A launch decides Copilot's home once: `COPILOT_HOME` of the process (ignored inside a Watchtower session), else the login shell's (5 s limit), else `~/.copilot`. A chosen or recorded home is pinned with `COPILOT_HOME` in the launch.
+
+The home goes into the session's MCP file as `WATCHTOWER_COPILOT_HOME`, only when it is certain. That is the **recorded home**: later launches, the feed, analytics, the title and Watchman's arming look there, also after the owner changes `COPILOT_HOME`. The name is our own because a child session would take `COPILOT_HOME` for the owner's choice.
+
+One thing moves a session to another home: its events file is found there. The newly chosen home is looked in first, then the recorded one. Then, when the owner chose no home, come the login shell's home and `~/.copilot`. Found in none, the recorded one stays (`sessionHome`, `TestCopilotRecordRules`). The [plan](../superpowers/plans/2026-12-14-copilot-harness.md) has the full table of starts and resumes (Task C8).
 
 A launch creates only an unpinned `~/.copilot`. Any other missing home stays missing, because it can be a disk that is not mounted.
 
@@ -82,7 +89,11 @@ Copilot makes the folder `session-state/<id>` at startup, before any prompt. So 
 | knows no run | the events file is there, or a home could not be read | `--resume` |
 | knows no run | nowhere | `--session-id`, a new conversation |
 
-In the last case a notice, from the session's second launch on, says "Watchtower could not check for an earlier Copilot conversation of this session: …" when the expected home is missing, is a dead link or is not known. Every launch removes all copies of this sentence and of the hooks one ("Watchtower's Copilot hooks are not installed …") from the start notice, then adds the ones that hold now. A sentence's head without its ending is kept as someone else's text, also before a whole sentence. A resume that Copilot refuses ends with its own error, and the app offers **Start fresh**. Go decides in `sessionstart.resumes`, the Desktop in `TerminalCenter.mode`. The full table is in the plan (Task C8, third fix round).
+**Notices.** In the last case a notice, from the session's second launch on, says "Watchtower could not check for an earlier Copilot conversation of this session: …" when the expected home is missing, is a dead link or is not known.
+
+Every launch removes all copies of this sentence and of the hooks one ("Watchtower's Copilot hooks are not installed …") from the start notice, then adds the ones that hold now. A sentence's head without its ending is kept as someone else's text, also before a whole sentence.
+
+A resume that Copilot refuses ends with its own error, and the app offers **Start fresh**. Go decides in `sessionstart.resumes`, the Desktop in `TerminalCenter.mode`.
 
 `sessionStart` comes with the first prompt and sets the mark. `agentStop` is the first hook with a transcript path, so the Stop hook stores it (`harness.StopTranscriptReporter`).
 
@@ -100,9 +111,18 @@ The hub (phone lines) and the daemon (messages) decide by the row's state (`sess
 | Needs approval | held, `needs_approval` |
 | a turn ended | typed and submitted |
 
-A held line goes once, after the turn ends. The phone can cancel its line. A line or a message held by a live run expires after 24 h (a message's 24 h count from the start of that run when it was queued before it); a message to a stopped session waits for its next run up to 7 days (PROJ-23). If a turn or a dialog starts after the state was read, just before the paste or between the paste and the Return, the Return is withheld (`sessionline.MayReturn`) and the text stays in the prompt, never pasted again. The phone then says to press Return on the tower. A message settles as `typed_not_submitted`, and its sender is told that it was typed and not submitted. The mark and the Return rules go by `midturn_input`, so Claude and Codex are not touched.
+- A held line goes once, after the turn ends. The phone can cancel its line.
+- A line or a message held by a live run expires after 24 h. For a message queued before that run, the 24 h count from the start of the run. A message to a stopped session waits for its next run up to 7 days (PROJ-23).
+- If a turn or a dialog starts after the state was read, just before the paste or between the paste and the Return, the Return is withheld (`sessionline.MayReturn`) and the text stays in the prompt, never pasted again. The phone then says to press Return on the tower. A message settles as `typed_not_submitted`, and its sender is told that it was typed and not submitted.
+- The mark and the Return rules go by `midturn_input`, so Claude and Codex are not touched.
 
-**The chat field on the Mac and Watchman's lines** follow the same two rules in the app (`SessionControl.lineCheck` and `mayReturn`): the mark alone holds a line, and a turn or a dialog that starts before the Return leaves the text in the prompt, not reported as sent. In a session with no turn yet the queued bubble reads "Waiting: sends after a turn ends. Start one in the terminal" (`LineHold.noTurnYet`). When the session's start notice says that the hooks did not go in, no hook will report, and the bubble reads "Cannot send: the agent's hooks are missing, so Watchtower cannot see when it is free. Type in the terminal" (`LineHold.hooksMissing`, read from `terminal_sessions.start_notice`, so also after an app restart); the line is never typed and Cancel gives its text back. Later it is the usual "Queued · sends when the agent stops". So the first prompt goes in the terminal, not in the chat field or from the phone. The app keeps its held lines in memory only: they are lost when it restarts.
+**The chat field on the Mac and Watchman's lines** follow the same two rules in the app (`SessionControl.lineCheck` and `mayReturn`): the mark alone holds a line, and a turn or a dialog that starts before the Return leaves the text in the prompt, not reported as sent. The queued bubble says why a line waits:
+
+- No turn yet (`LineHold.noTurnYet`): "Waiting: sends after a turn ends. Start one in the terminal". So the first prompt goes in the terminal, not in the chat field or from the phone.
+- The session's start notice says that the hooks did not go in, so no hook will report (`LineHold.hooksMissing`, read from `terminal_sessions.start_notice`, so also after an app restart): "Cannot send: the agent's hooks are missing, so Watchtower cannot see when it is free. Type in the terminal". The line is never typed, and Cancel gives its text back.
+- Later: the usual "Queued · sends when the agent stops".
+
+The app keeps its held lines in memory only: they are lost when it restarts.
 
 **An ask's answer and a review line** do not use this gate. They follow PROJ-12 (`askanswer`, `SessionLineDelivery.swift`), which submits into a working session too. Copilot takes such a line once and steers the current turn with it (one live run, Copilot 1.0.129, the line sent while a shell command ran):
 
