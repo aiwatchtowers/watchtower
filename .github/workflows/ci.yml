@@ -1202,8 +1202,9 @@ jobs:
       # live in DerivedData's other folders and are never cached. One entry per
       # Package.resolved and no restore-keys, so a changed pin starts from
       # nothing instead of from another pin's checkouts. "mobile-spm" keeps
-      # the key out of the Desktop "spm-v2" prefix that Swift Test restores
-      # and prune-spm-cache deletes.
+      # the key out of "<os>-spm-", whose entries prune-spm-cache deletes, and
+      # so out of "<os>-spm-v2-", which Swift Test restores. A bad entry is
+      # dropped by raising v1. scripts/tests/test-mobile-ci-single-compile.sh.
       - name: Restore mobile packages
         id: mobile-packages
         uses: actions/cache/restore@v4
@@ -1226,8 +1227,8 @@ jobs:
 
       # Only after a Build that passed, and only when nothing was restored:
       # an entry never changes, and what Build resolved is what it compiled.
-      # A pull request reads main's entry; it writes its own only while main
-      # has none for its Package.resolved.
+      # A pull request or a feature branch reads main's entry; it writes its
+      # own, one per branch, only while main has none for its Package.resolved.
       - name: Save mobile packages
         if: steps.mobile-packages.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
