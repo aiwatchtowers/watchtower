@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
+	"watchtower/internal/ownerlines"
 )
 
 // CheckinOwner is what a check-in's gate knows of the owner's own lines (spec
@@ -21,15 +24,16 @@ type CheckinOwner struct {
 	// Since is when the turn began to read the lines its prompt shows; zero =
 	// not known, which refuses every act on a session.
 	Since time.Time
-	// Wrote reports whether the owner wrote in the session since then, read at
-	// the moment of the call. An error = not known: that the lines cannot be
-	// read now, or that the turn's prompt could not show them.
+	// Wrote reports whether the session holds an owner's line that the turn's
+	// prompt does not show, read at the moment of the call. An error = not
+	// known; an ownerlines.ErrGone comes with the answer for the conversations
+	// that are left.
 	Wrote func(ctx context.Context, sessionID int64, since time.Time) (bool, error)
 }
 
 var (
-	errOwnerUnread = errors.New("could not read what the owner wrote in this session; report it")
-	errOwnerWrote  = errors.New("the owner wrote in this session since this check-in began; leave it")
+	errOwnerUnread = refusedf("could not read what the owner wrote in this session; report it")
+	errOwnerWrote  = refusedf("the owner wrote in this session since this check-in began; leave it")
 )
 
 // allows refuses an act on a session the owner wrote in since the check-in
@@ -44,10 +48,30 @@ func (o CheckinOwner) allows(ctx context.Context, d *db.DB, tool string, args js
 	if session == 0 {
 		return nil
 	}
+	return o.allowsOn(ctx, d, tool, session)
+}
+
+// SessionGate is a check-in turn's Binding.SessionGate: allows for a tool on a
+// session it already has.
+func (o CheckinOwner) SessionGate(d *db.DB) func(ctx context.Context, tool string, sessionID int64) error {
+	return func(ctx context.Context, tool string, sessionID int64) error {
+		return o.allowsOn(ctx, d, tool, sessionID)
+	}
+}
+
+func (o CheckinOwner) allowsOn(ctx context.Context, d *db.DB, tool string, session int64) error {
 	if o.Since.IsZero() || o.Wrote == nil {
 		return errOwnerUnread
 	}
 	wrote, err := o.Wrote(ctx, session, o.Since)
+	if errors.Is(err, ownerlines.ErrGone) && tool == "close_session" {
+		// A transcript that is gone already does not hold the close of a
+		// finished session: the lines that are left decide.
+		var finished bool
+		if finished, err = sessionFinished(ctx, d, session); err == nil && !finished {
+			err = ownerlines.ErrGone
+		}
+	}
 	if err != nil {
 		log.Printf("orchestrator: %s in a check-in: what the owner wrote in session %d is not known (%s)", tool, session, logredact.Class(err))
 		return errOwnerUnread
@@ -56,6 +80,14 @@ func (o CheckinOwner) allows(ctx context.Context, d *db.DB, tool string, args js
 		return errOwnerWrote
 	}
 	return nil
+}
+
+func sessionFinished(ctx context.Context, d *db.DB, session int64) (finished bool, err error) {
+	err = d.QueryRowContext(ctx, `SELECT finished_at IS NOT NULL FROM terminal_sessions WHERE id = ?`, session).Scan(&finished)
+	if err != nil {
+		return false, fmt.Errorf("reading whether session #%d finished: %w", session, err)
+	}
+	return finished, nil
 }
 
 // actedSession is the session a check-in's call acts on, an ask's for
@@ -80,40 +112,47 @@ func actedSession(ctx context.Context, d *db.DB, tool string, args json.RawMessa
 	return 0, nil
 }
 
-// unreadGrant opens a check-in's stored grants: the sessions whose lines its
-// prompt could not show. A check-in has no other grants (ParseAccess).
-const unreadGrant = "owner_lines_unread:"
+// shownGrant opens a check-in's stored grants: the sessions whose owner's lines
+// its prompt shows. A check-in has no other grants (ParseAccess).
+const shownGrant = "owner_lines:"
 
-// CheckinGrants is unread as the turn's key keeps it
-// (db.OrchestratorTurnAccess.Grants), for every MCP child of the turn.
-func CheckinGrants(unread []int64) string {
-	if len(unread) == 0 {
+// CheckinGrants is shown, the number of owner's lines read for each session of
+// the turn's prompt, as the turn's key keeps it
+// (db.OrchestratorTurnAccess.Grants) for every MCP child of the turn:
+// "owner_lines:7=3,12=0".
+func CheckinGrants(shown map[int64]int) string {
+	if len(shown) == 0 {
 		return ""
 	}
-	ids := make([]string, 0, len(unread))
-	for _, id := range unread {
-		ids = append(ids, strconv.FormatInt(id, 10))
+	pairs := make([]string, 0, len(shown))
+	for _, id := range slices.Sorted(maps.Keys(shown)) {
+		pairs = append(pairs, fmt.Sprintf("%d=%d", id, shown[id]))
 	}
-	return unreadGrant + strings.Join(ids, ",")
+	return shownGrant + strings.Join(pairs, ",")
 }
 
-// CheckinUnread reads CheckinGrants back. Anything else is an error, never "all
-// were read".
-func CheckinUnread(grants string) ([]int64, error) {
+// CheckinShown reads CheckinGrants back; "" = no session was shown. Anything
+// else is an error.
+func CheckinShown(grants string) (map[int64]int, error) {
 	if grants == "" {
 		return nil, nil
 	}
-	list, ok := strings.CutPrefix(grants, unreadGrant)
+	list, ok := strings.CutPrefix(grants, shownGrant)
 	if !ok {
-		return nil, errors.New("the check-in's stored grants are not a list of unread sessions")
+		return nil, errors.New("the check-in's stored grants are not a list of sessions")
 	}
-	var unread []int64
-	for s := range strings.SplitSeq(list, ",") {
-		id, err := strconv.ParseInt(s, 10, 64)
+	shown := map[int64]int{}
+	for pair := range strings.SplitSeq(list, ",") {
+		id, lines, _ := strings.Cut(pair, "=")
+		session, err := strconv.ParseInt(id, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("the check-in's unread sessions: %w", err)
+			return nil, fmt.Errorf("the check-in's sessions: %w", err)
 		}
-		unread = append(unread, id)
+		n, err := strconv.ParseUint(lines, 10, 31)
+		if err != nil {
+			return nil, fmt.Errorf("the check-in's lines of session %d: %w", session, err)
+		}
+		shown[session] = int(n)
 	}
-	return unread, nil
+	return shown, nil
 }

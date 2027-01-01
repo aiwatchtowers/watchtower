@@ -203,6 +203,12 @@ type Binding struct {
 	// Watchman check-in turn's goal and instruction writes
 	// (orchestrator.CheckinCardOnly). Not persisted, like AskOnly.
 	CardOnly func(tool string) bool
+	// SessionGate, when set, is asked again inside a tool right before an
+	// effect on the session, past its slow steps; TurnGate asked it at the
+	// proposal. A Watchman check-in turn sets it
+	// (orchestrator.CheckinOwner.SessionGate). Never inside a transaction: it
+	// may read a transcript. Not persisted.
+	SessionGate func(ctx context.Context, tool string, sessionID int64) error
 	// ReadGate, when set, is asked before a read tool runs: an error refuses
 	// the call, and ListFor leaves the tool out. A Watchman check-in turn sets
 	// it (orchestrator.CheckinReadGate). Not persisted: an applied row is a
@@ -1768,7 +1774,7 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	call.Binding.BeforeEffect = live.BeforeEffect
 	call.Binding.Fence = live.Fence
 	call.Binding.Unattended, call.Binding.StartTurn = live.Unattended, live.StartTurn
-	call.Binding.TurnRunning = live.TurnRunning
+	call.Binding.TurnRunning, call.Binding.SessionGate = live.TurnRunning, live.SessionGate
 	// Re-scope against the stored binding: a retried or late-applied workbench
 	// row — an automation run's included, its workbench resolved from the run —
 	// must still belong to a live workbench and touch only its rows.

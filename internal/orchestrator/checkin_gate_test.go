@@ -63,6 +63,7 @@ func (fx *checkinFx) checkin() tools.Binding {
 	b := fx.goalBinding()
 	b.TurnID = checkinTurn
 	b.TurnGate = CheckinGate(a, fx.d, fx.conv, checkinTurn, fx.owner)
+	b.SessionGate = fx.owner.SessionGate(fx.d)
 	b.AdmitTx = CheckinAdmit(fx.conv, checkinTurn)
 	b.CardOnly, b.ReadGate = CheckinCardOnly(a), CheckinReadGate(a)
 	b.Unattended = true

@@ -280,7 +280,7 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, fro
 // chatToolRules. The goal's start turn, while db.WatchmanStartPending, gets
 // StartTurnRules, what its sessions answered and the tasks of its plan as well.
 // Each armed session has what the owner wrote in it, read by owner, which keeps
-// the sessions that were not read. An owner's rerun of a
+// how many lines each showed. An owner's rerun of a
 // check-in is the owner's turn and composes with ComposeCheckinRerun.
 func ComposeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, trigger int64, withTools bool,
 	activity ActivityFunc, live func(context.Context) (map[int64]bool, error), owner *CheckinOwnerLines, logf func(string, ...any)) (system, prompt string,
@@ -367,7 +367,7 @@ func composeTurn(ctx context.Context, d *db.DB, conv int64, turnID, text string,
 		return "", "", 0, db.ChatAnchor{}, fmt.Errorf("reading what the sessions answered: %w", err)
 	}
 	if start.owner != nil {
-		if start.owner.Unread, err = data.addOwnerLines(ctx, d, start.owner.Read, logf); err != nil {
+		if start.owner.Shown, err = data.addOwnerLines(ctx, d, start.owner.Read, logf); err != nil {
 			return "", "", 0, db.ChatAnchor{}, fmt.Errorf("reading what the owner wrote in the sessions: %w", err)
 		}
 	}

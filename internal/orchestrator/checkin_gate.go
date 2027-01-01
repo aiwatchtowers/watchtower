@@ -301,9 +301,14 @@ func stillActs(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) 
 	return stillIn(ctx, d, b, sessionID, goalScope)
 }
 
-// stillCloses is stillActs for close_session, by its own scope (closeScope).
+// stillCloses is stillActs for close_session, by its own scope (closeScope), and
+// then what the owner wrote: the close's own save may be the first to read a
+// line that came after the gate.
 func stillCloses(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
-	return stillIn(ctx, d, b, sessionID, closeScope(ctx))
+	if err := stillIn(ctx, d, b, sessionID, closeScope(ctx)); err != nil || !b.Unattended || b.SessionGate == nil {
+		return err
+	}
+	return b.SessionGate(ctx, "close_session", sessionID)
 }
 
 func stillIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64, scope goalScopeFunc) error {

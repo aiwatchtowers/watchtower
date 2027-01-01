@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -123,7 +124,7 @@ func TestComposeCheckin_OwnerLines(t *testing.T) {
 	}}
 	system, prompt, _, _, err := ComposeCheckin(context.Background(), d, goalChat(t, d, goal), "c1", 0, true, nil, nil, owner, t.Logf)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{unread, gone}, owner.Unread)
+	assert.Equal(t, map[int64]int{quiet: 0, wrote: 12}, owner.Shown, "every line counts, the cut ones too")
 	got := shownLines(t, prompt)
 	require.Len(t, got, 4)
 	assert.Equal(t, []ownerLine{}, got[quiet].Lines, "nothing written is said, not left out")
@@ -162,7 +163,7 @@ func TestComposeCheckin_OwnerLinesTakenBackOrEnded(t *testing.T) {
 	assert.Nil(t, got[s].Lines)
 	assert.True(t, got[s].Unread)
 	assert.Len(t, got[other].Lines, 1)
-	assert.Equal(t, []int64{s}, owner.Unread)
+	assert.Equal(t, map[int64]int{other: 1}, owner.Shown)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	owner.Read = func(ctx context.Context, _ int64) (ownerlines.Read, error) {
@@ -171,6 +172,60 @@ func TestComposeCheckin_OwnerLinesTakenBackOrEnded(t *testing.T) {
 	}
 	_, _, _, _, err = ComposeCheckin(ctx, d, conv, "c1", 0, true, nil, nil, owner, t.Logf)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+// The reads of a turn's sessions share a limit, and so do a digest's: a session
+// not reached is not read.
+func TestOwnerLines_ReadsShareALimit(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	for range 4 {
+		arm(t, d, newSession(t, d, wb, "claude", goal), "desktop")
+	}
+	conv := goalChat(t, d, goal)
+	synctest.Test(t, func(t *testing.T) {
+		var asked []int64
+		hangs := func(ctx context.Context, id int64) (ownerlines.Read, error) {
+			asked = append(asked, id)
+			if len(asked) == 1 {
+				return ownerWrote("in time")(ctx, id)
+			}
+			select {
+			case <-time.After(OwnerLinesFor * 2 / 3):
+				return ownerlines.Read{}, ownerlines.ErrUnread
+			case <-ctx.Done():
+				return ownerlines.Read{}, ctx.Err()
+			}
+		}
+		owner := &CheckinOwnerLines{Read: hangs}
+		began := time.Now()
+		_, prompt, _, _, err := ComposeCheckin(t.Context(), d, conv, "c1", 0, true, nil, nil, owner, t.Logf)
+		require.NoError(t, err)
+		assert.Equal(t, OwnerLinesFor, time.Since(began))
+		require.Len(t, asked, 3, "none starts after the limit")
+		assert.Equal(t, map[int64]int{asked[0]: 1}, owner.Shown)
+		unread := 0
+		for _, s := range shownLines(t, prompt) {
+			if s.Unread {
+				unread++
+			}
+		}
+		assert.Equal(t, 3, unread)
+
+		asked, began = nil, time.Now()
+		digestLines(t, d, goal, hangs)
+		assert.Equal(t, OwnerLinesFor, time.Since(began))
+
+		// A reader that ignores its ctx.
+		owner.Read = func(ctx context.Context, id int64) (ownerlines.Read, error) {
+			time.Sleep(OwnerLinesFor + time.Second)
+			return ownerWrote("too late")(ctx, id)
+		}
+		_, prompt, _, _, err = ComposeCheckin(t.Context(), d, conv, "c1", 0, true, nil, nil, owner, t.Logf)
+		require.NoError(t, err)
+		assert.Empty(t, owner.Shown)
+		assert.NotContains(t, prompt, "too late")
+	})
 }
 
 // The turn's words on the owner's lines: whose win, what a doubtful line may
@@ -184,8 +239,8 @@ func TestCheckinOwnerLinesRules(t *testing.T) {
 	} {
 		assert.Contains(t, checkinOwnerLinesRule, want)
 	}
-	for _, want := range []string{"every act on a session with owner_lines_unread is refused", "report it",
-		"the owner wrote in the session since this check-in began", "the next check-in reads the line"} {
+	for _, want := range []string{"make no act on a session with owner_lines_unread", "report it",
+		"they wrote in the session since this check-in began", "they wrote anything in a session whose owner_lines you were not given"} {
 		assert.Contains(t, checkinOwnerLinesToolRule, want)
 	}
 	d, wb := board(t)

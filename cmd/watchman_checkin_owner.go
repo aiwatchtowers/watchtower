@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -17,12 +18,12 @@ import (
 var checkinGateRuns func(context.Context) (map[int64]time.Time, error)
 
 // checkinOwner is what the gate of check-in turn knows of the owner's own
-// lines: the time its prompt began to read them and the sessions it could not
-// read (grants), both stored with the turn by the process that composed it, and
-// a reader for the lines since. A stored value that does not read leaves the
+// lines: the time its prompt began to read them and how many it read in each
+// session it shows (grants), both stored with the turn by the process that
+// composed it, and a reader for what came since. A stored value that does not read leaves the
 // zero CheckinOwner, which refuses every act on a session.
 func checkinOwner(database *db.DB, conversation int64, turn, grants string) orchestrator.CheckinOwner {
-	unread, err := orchestrator.CheckinUnread(grants)
+	shown, err := orchestrator.CheckinShown(grants)
 	var since time.Time
 	found := true
 	if err == nil {
@@ -38,16 +39,19 @@ func checkinOwner(database *db.DB, conversation int64, turn, grants string) orch
 	}
 	read := ownerLinesReader(database, checkinGateRuns).Session
 	return orchestrator.CheckinOwner{Since: since, Wrote: func(ctx context.Context, sessionID int64, since time.Time) (bool, error) {
-		if slices.Contains(unread, sessionID) {
-			return false, fmt.Errorf("session %d in the turn's prompt: %w", sessionID, ownerlines.ErrUnread)
-		}
 		r, err := read(ctx, sessionID)
-		if err != nil {
-			return false, err // a lost conversation too: a line in it is not known
+		if err != nil && !errors.Is(err, ownerlines.ErrGone) {
+			return false, err
+		}
+		// More lines than the prompt's read had: one that reached the transcript
+		// late may have an earlier time. A session the prompt did not show had
+		// none, so any line counts.
+		if len(r.Lines) > shown[sessionID] {
+			return true, err
 		}
 		// A transcript may hold whole seconds, so the second the turn began in
 		// counts as after it.
 		since = since.Truncate(time.Second)
-		return slices.ContainsFunc(r.Lines, func(l db.OwnerLine) bool { return !l.At.Before(since) }), nil
+		return slices.ContainsFunc(r.Lines, func(l db.OwnerLine) bool { return !l.At.Before(since) }), err
 	}}
 }

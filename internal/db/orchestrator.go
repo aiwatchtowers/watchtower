@@ -23,7 +23,7 @@ func orchestratorTime(t time.Time) string { return t.UTC().Format(time.RFC3339) 
 // starter said: Origin (orchestrator.OriginMac, OriginPhone, or anything else
 // = reads only), Grants (the phone's JSON grants) and SentAt (RFC 3339, the
 // phone's send time). A check-in's Grants are the sessions whose owner's lines
-// its prompt could not show (orchestrator.CheckinGrants). The turn's MCP child
+// its prompt shows, with their number (orchestrator.CheckinGrants). The turn's MCP child
 // reads it from the turn's row.
 // PickDropped says the chat's (or the message's) model pick was not offered
 // and the turn ran on Auto; the phone's feed marks the message with it.

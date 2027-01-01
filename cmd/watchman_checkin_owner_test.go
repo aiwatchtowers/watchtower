@@ -60,10 +60,21 @@ func (f *checkinOwnerEnv) session(t *testing.T, conv string) int64 {
 // writes appends a line the owner typed then to the transcript of conv.
 func (f *checkinOwnerEnv) writes(t *testing.T, conv, text string, at time.Time) {
 	t.Helper()
+	f.record(t, conv, at, "user", text)
+}
+
+// writesAgent appends a reply of the agent's.
+func (f *checkinOwnerEnv) writesAgent(t *testing.T, conv string, at time.Time) {
+	t.Helper()
+	f.record(t, conv, at, "assistant", []map[string]any{{"type": "text", "text": "Done."}})
+}
+
+func (f *checkinOwnerEnv) record(t *testing.T, conv string, at time.Time, role string, content any) {
+	t.Helper()
 	path := filepath.Join(os.Getenv("HOME"), ".claude", "projects", agentfiles.Slug(f.folder), conv+".jsonl")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	raw, err := json.Marshal(map[string]any{"type": "user", "uuid": "u" + strconv.FormatInt(at.UnixNano(), 10),
-		"timestamp": at.UTC().Format("2006-01-02T15:04:05.000Z"), "message": map[string]any{"role": "user", "content": text}})
+	raw, err := json.Marshal(map[string]any{"type": role, "uuid": "u" + strconv.FormatInt(at.UnixNano(), 10),
+		"timestamp": at.UTC().Format("2006-01-02T15:04:05.000Z"), "message": map[string]any{"role": role, "content": content}})
 	require.NoError(t, err)
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
@@ -79,8 +90,8 @@ func stopArgs(id int64) json.RawMessage {
 // TestWatchmanCheckin_OwnerLinesReachTheGate: the prompt is composed in one
 // process and the gate asked in another. The prompt has each session's lines or
 // the mark that they were not read; the gate refuses the acts on a session
-// unread then, also once it can be read, and on one the owner wrote in since,
-// and lets the others by. A rerun of the slot reads anew.
+// it cannot read, on one with a line the prompt did not show, and on one the
+// owner wrote in since, and lets the others by. A rerun of the slot reads anew.
 func TestWatchmanCheckin_OwnerLinesReachTheGate(t *testing.T) {
 	f := newCheckinOwnerEnv(t)
 	goal := strconv.FormatInt(f.goal, 10)
@@ -108,7 +119,7 @@ func TestWatchmanCheckin_OwnerLinesReachTheGate(t *testing.T) {
 	require.NoError(t, gate("stop_session", stopArgs(read)), "the line is in the prompt")
 	require.EqualError(t, gate("stop_session", stopArgs(lost)), checkinOwnerUnread)
 	f.writes(t, "bbbb", "keep this one open", before)
-	require.EqualError(t, gate("stop_session", stopArgs(lost)), checkinOwnerUnread, "the prompt did not show it")
+	require.EqualError(t, gate("stop_session", stopArgs(lost)), checkinOwnerWrote, "the prompt did not show it")
 	f.writes(t, "aaaa", "wait for me", time.Now())
 	require.EqualError(t, gate("stop_session", stopArgs(read)), checkinOwnerWrote)
 	require.EqualError(t, f.turnGate(t, goal, "checkin-1")("stop_session", stopArgs(read)), checkinOwnerWrote, "a second child of the turn")
@@ -144,22 +155,73 @@ func TestCheckinOwner_StoredTurn(t *testing.T) {
 		}
 		return o.Wrote(t.Context(), s, o.Since)
 	}
-	got, err := wrote("c1", "")
+	shown := orchestrator.CheckinGrants(map[int64]int{s: 1})
+	got, err := wrote("c1", shown)
 	require.NoError(t, err)
 	assert.False(t, got)
-	_, err = wrote("c2", "")
+	_, err = wrote("c2", shown)
 	require.EqualError(t, err, "no time")
 	_, err = wrote("c1", "typing")
 	require.EqualError(t, err, "no time")
-	_, err = wrote("c1", orchestrator.CheckinGrants([]int64{s}))
-	require.Error(t, err)
+	got, err = wrote("c1", "")
+	require.NoError(t, err)
+	assert.True(t, got, "the prompt did not show the session")
+	// A line that reached the transcript late, with a time from before the turn.
+	f.writes(t, "aaaa", "keep the old flag", began.Add(-2*time.Minute))
+	got, err = wrote("c1", shown)
+	require.NoError(t, err)
+	assert.True(t, got)
+	shown = orchestrator.CheckinGrants(map[int64]int{s: 2})
+	got, err = wrote("c1", shown)
+	require.NoError(t, err)
+	assert.False(t, got)
 	// A transcript may hold whole seconds: the second the turn began counts.
 	f.writes(t, "aaaa", "stop", began.Truncate(time.Second))
-	got, err = wrote("c1", "")
+	shown = orchestrator.CheckinGrants(map[int64]int{s: 3})
+	got, err = wrote("c1", shown)
 	require.NoError(t, err)
 	assert.True(t, got)
 	_, err = f.d.Exec(`UPDATE orchestrator_turns SET created_at = 'soon'`)
 	require.NoError(t, err)
-	_, err = wrote("c1", "")
+	_, err = wrote("c1", shown)
 	require.EqualError(t, err, "no time")
+}
+
+// TestWatchmanCheckin_SessionNotInThePrompt: the prompt lists neither a session
+// that finished nor one that joined the goal after it was composed. Any line of
+// the owner's in such a session refuses the acts on it, an old one too; without
+// one they pass. A finished session whose transcript is gone may be closed.
+func TestWatchmanCheckin_SessionNotInThePrompt(t *testing.T) {
+	f := newCheckinOwnerEnv(t)
+	goal := strconv.FormatInt(f.goal, 10)
+	old := time.Now().Add(-10 * time.Minute)
+	finished := func(conv string) int64 {
+		id := f.session(t, conv)
+		_, err := f.d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, old.UTC().Format(time.RFC3339), id)
+		require.NoError(t, err)
+		return id
+	}
+	kept, silent, lost := finished("aaaa"), finished("bbbb"), finished("cccc")
+	f.writes(t, "aaaa", "keep this one open", old)
+	f.writesAgent(t, "bbbb", old)
+
+	evs := runQuery(t, query(t, "", nil, ""), f.checkinArgs("checkin-1")...)
+	require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+	assert.NotContains(t, f.captured(t, "prompt.txt"), "keep this one open")
+
+	gate := f.turnGate(t, goal, "checkin-1")
+	require.EqualError(t, gate("close_session", stopArgs(kept)), checkinOwnerWrote)
+	require.NoError(t, gate("close_session", stopArgs(silent)))
+	b := f.turnBinding(t, goal, "checkin-1")
+	require.NotNil(t, b.SessionGate, "the close asks again before its effects")
+	require.EqualError(t, b.SessionGate(t.Context(), "close_session", kept), checkinOwnerWrote)
+	require.NoError(t, b.SessionGate(t.Context(), "close_session", silent))
+	require.NoError(t, gate("close_session", stopArgs(lost)), "a lost transcript does not hold the close")
+	require.EqualError(t, gate("stop_session", stopArgs(lost)), checkinOwnerUnread)
+
+	joined, quiet := f.session(t, "dddd"), f.session(t, "eeee")
+	f.writes(t, "dddd", "do not merge yet", old)
+	f.writesAgent(t, "eeee", old)
+	require.EqualError(t, gate("stop_session", stopArgs(joined)), checkinOwnerWrote)
+	require.NoError(t, gate("stop_session", stopArgs(quiet)))
 }
