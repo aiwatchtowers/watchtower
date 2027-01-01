@@ -739,12 +739,11 @@ func (s guardStop) review() (reason string, queued bool) {
 	}
 	// A check that was left to him may have his yes. It lets this call run only
 	// as the one he saw: a rewrite or an owner's action does not get here.
-	owners, err := s.read.store.TakeGuardPass(s.session, []string{s.key()}, db.GuardByOwner, s.deps.now())
+	passed, err := s.takeOwnersPass()
 	switch {
 	case err != nil:
-		s.run.warn("the owner's pass was not read: %v", err)
 		return guardPassUnread, false
-	case owners.Passed:
+	case passed:
 		return "", false
 	case state.Open != 0:
 		return fmt.Sprintf(guardChecking, state.Open), false
@@ -758,6 +757,11 @@ func (s guardStop) review() (reason string, queued bool) {
 	}
 	id, inserted, err := s.read.store.QueueGuardCheck(item, s.deps.now())
 	switch {
+	case errors.Is(err, db.ErrOwnersPassWaits): // he allowed the call meanwhile
+		if passed, err := s.takeOwnersPass(); err != nil || !passed {
+			return guardPassUnread, false
+		}
+		return "", false
 	case errors.Is(err, db.ErrTooManyChecks):
 		return guardTooManyChecks, false
 	case err != nil:
@@ -765,6 +769,15 @@ func (s guardStop) review() (reason string, queued bool) {
 		return guardCannotCheck, false
 	}
 	return fmt.Sprintf(guardChecking, id), inserted
+}
+
+// takeOwnersPass takes the owner's pass for this very call.
+func (s guardStop) takeOwnersPass() (bool, error) {
+	state, err := s.read.store.TakeGuardPass(s.session, []string{s.key()}, db.GuardByOwner, s.deps.now())
+	if err != nil {
+		s.run.warn("the owner's pass was not read: %v", err)
+	}
+	return state.Passed, err
 }
 
 // checked is the whole call, not redacted yet.

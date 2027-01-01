@@ -80,6 +80,10 @@ const WatchmanShownChoiceSQL = `CASE WHEN kind != 'guard' AND NOT ` + watchmanSe
 // last hour: nothing is queued.
 var ErrTooManyChecks = errors.New("too many checks of commands are waiting")
 
+// ErrOwnersPassWaits is a call the owner allowed since the hook looked for his
+// pass: nothing is queued, the caller takes the pass.
+var ErrOwnersPassWaits = errors.New("the owner's pass for the call waits")
+
 // GuardCall is a call the guard hook stopped. Text and Question are redacted
 // by the caller; Limit is the limit that stopped it.
 type GuardCall struct {
@@ -313,13 +317,23 @@ func (db *DB) ownerRefusedGuardCall(ctx context.Context, args []any) (*time.Time
 
 // QueueGuardCheck queues the call for Watchman. While the same call of the
 // session is still being checked its item is returned, inserted false.
-// ErrTooManyChecks past the session's limits, with nothing stored.
+// ErrTooManyChecks past the session's limits, and ErrOwnersPassWaits while an
+// unused pass of the owner's for the call is valid, with nothing stored: his yes
+// is for one run, and a check could give another.
 func (db *DB) QueueGuardCheck(c GuardCall, now time.Time) (id int64, inserted bool, err error) {
 	if c.Key == "" {
 		return 0, false, errors.New("queueing a guard check: the call has no key")
 	}
 	err = db.WithTx(func(tx *sql.Tx) error {
-		err := tx.QueryRow(`SELECT id FROM watchman_items WHERE session_id = ? AND guard_key = ? AND kind = 'guard' AND state != 'done'`,
+		var pass int64
+		err := tx.QueryRow(guardPassSQL(1), c.SessionID, c.Key, GuardByOwner, wmTime(now)).Scan(&pass)
+		if err == nil {
+			return ErrOwnersPassWaits
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		err = tx.QueryRow(`SELECT id FROM watchman_items WHERE session_id = ? AND guard_key = ? AND kind = 'guard' AND state != 'done'`,
 			c.SessionID, c.Key).Scan(&id)
 		if err == nil || !errors.Is(err, sql.ErrNoRows) {
 			return err

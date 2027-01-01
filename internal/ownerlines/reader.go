@@ -41,8 +41,9 @@ var (
 const (
 	sessionLimit = 5 * time.Second
 	saveLimit    = time.Minute
-	// liveLimit is how long a read asks for the live sessions: a host that does
-	// not answer must not use up the read's own time.
+	// liveLimit is how long a read asks for the live sessions, and with less time
+	// of its own a quarter of that: a host that does not answer must not use up the
+	// read's own time.
 	liveLimit = time.Second
 )
 
@@ -259,7 +260,7 @@ func (r *Reader) readOnce(ctx context.Context, id int64, stopped bool) (read Rea
 		}
 		now.Since = saved.Since // taken back, its lines still kept: read on
 	}
-	now.Working = now.Working && !stopped && r.mayRun(ctx, id) // after the state: a process that is down by now ended that turn
+	now.Working = now.Working && !stopped && r.mayRun(ctx, id, now.StateAt) // after the state: a process that is down by now ended that turn
 	p := pass{Reader: r, start: start, now: now, lines: lines, convs: map[string]db.OwnerConversation{}}
 	var from map[string]db.OwnerConversation
 	if saved != nil {
@@ -292,15 +293,51 @@ func (r *Reader) readOnce(ctx context.Context, id int64, stopped bool) (read Rea
 	return result(s, p.lines, start), true, nil
 }
 
-// mayRun reports whether session id's agent process may be up.
-func (r *Reader) mayRun(ctx context.Context, id int64) bool {
+// liveAnswer is the live sessions of one read of a set, asked for when the first
+// of its sessions needs them.
+type liveAnswer struct {
+	mu    sync.Mutex
+	asked time.Time
+	live  map[int64]bool
+	err   error
+}
+
+type liveAnswerKey struct{}
+
+// withOneLiveAnswer is ctx for one read of a set: the host is asked once.
+func withOneLiveAnswer(ctx context.Context) context.Context {
+	return context.WithValue(ctx, liveAnswerKey{}, &liveAnswer{})
+}
+
+// mayRun reports whether session id's agent process may be up. stateAt is the
+// time of its last report: one since the set's answer may be of a process that
+// was not up then.
+func (r *Reader) mayRun(ctx context.Context, id int64, stateAt time.Time) bool {
 	if r.live == nil {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(ctx, liveLimit)
+	set, _ := ctx.Value(liveAnswerKey{}).(*liveAnswer)
+	if set == nil {
+		live, err := r.askLive(ctx)
+		return err != nil || live[id]
+	}
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	if set.asked.IsZero() {
+		set.asked = r.now()
+		set.live, set.err = r.askLive(ctx)
+	}
+	return set.err != nil || set.live[id] || reportedAfter(stateAt, set.asked)
+}
+
+func (r *Reader) askLive(ctx context.Context) (map[int64]bool, error) {
+	limit := liveLimit
+	if end, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(end)/4)
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	live, err := r.live(ctx)
-	return err != nil || live[id]
+	return r.live(ctx)
 }
 
 // result is what a reader gets of s with lines.

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"watchtower/internal/agentfiles"
 	"watchtower/internal/db"
 )
 
@@ -89,8 +90,10 @@ func (r *Reader) Unread(ctx context.Context, p Place) (SetRead, error) {
 	return SetRead{}, unread(p.SessionID, errNotOneMoment)
 }
 
-// readSet is one try of Unread.
+// readSet is one try of Unread. What is the same for all its sessions, the live
+// ones and a folder's worktrees, is asked once.
 func (r *Reader) readSet(ctx context.Context, p Place) (SetRead, error) {
+	ctx = agentfiles.WithOneWorktreeList(withOneLiveAnswer(ctx))
 	ids, err := r.MergeSet(ctx, p)
 	if err != nil {
 		return SetRead{}, unread(p.SessionID, err)
@@ -204,7 +207,7 @@ func (s setPass) session(ctx context.Context, id int64, approved time.Time) (rea
 // it, so each round's review names the session again.
 func (s setPass) unhanded(ctx context.Context, session *db.OwnerSessionNow, saved *db.OwnerSession) bool {
 	now := *session
-	now.Working = now.Working && s.mayRun(ctx, now.SessionID)
+	now.Working = now.Working && s.mayRun(ctx, now.SessionID, now.StateAt)
 	switch {
 	case !now.Ran, savedToEnd(&now, saved):
 		return false
