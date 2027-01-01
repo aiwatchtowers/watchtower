@@ -1,6 +1,7 @@
 import Observation
 import SwiftUI
 import UIKit
+import WatchtowerInterface
 import WatchtowerKit
 import WatchtowerSync
 
@@ -18,11 +19,12 @@ enum WatchmanMergeText {
             return "Not in \(card.base) yet. Watchman could not see this merge. Settle it on your word?"
         }
         let approved = card.hasCI ? (card.pr > 0 ? "approved and green" : "approved") : "approved (this repo has no CI)"
+        let why = WatchmanMergeReason.sentence(card.reason, isTask: card.pr == 0, base: card.base)
         if card.pr > 0 {
-            return "PR #\(card.pr) is \(approved). Merging into \(card.base) is yours on this project."
+            return "PR #\(card.pr) is \(approved). \(why ?? "Merging into \(card.base) is yours on this project.")"
         }
         if card.pr == 0 {
-            return "Task \(card.title) is \(approved). Merging it into \(card.base) is yours:"
+            return "Task \(card.title) is \(approved). \(why ?? "Merging it into \(card.base) is yours:")"
         }
         // -1: the tower could not read whether a PR exists, so the line names none.
         return "\(card.title.isEmpty ? "This work" : card.title) is \(approved). Merging it into \(card.base) is yours."

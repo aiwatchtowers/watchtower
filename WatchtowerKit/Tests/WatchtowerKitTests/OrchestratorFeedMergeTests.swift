@@ -162,6 +162,22 @@ final class OrchestratorFeedMergeTests: XCTestCase {
         XCTAssertNil(try line("", ask: "settle"))
     }
 
+    /// Why the merge is the owner's is read as the tower wrote it, an unknown word too; a card without the key (an
+    /// older tower) has none.
+    func testReasonDecodes() throws {
+        func reason(_ extra: String) throws -> String {
+            let json = #"{"pr":12,"base":"main","branch":"b","title":"t""# + extra + "}"
+            return try JSONDecoder().decode(OrchestratorMerge.Card.self, from: Data(json.utf8)).reason
+        }
+        XCTAssertEqual(try reason(#","reason":"owner_wrote""#), "owner_wrote")
+        XCTAssertEqual(try reason(#","reason":"later_reason""#), "later_reason")
+        XCTAssertEqual(try reason(""), "")
+        // Only a string is a reason: `null` or another type is none, and the card still reads.
+        for other in ["null", "5", "true", #"{"kind":"owner_wrote"}"#, #"["owner_wrote"]"#] {
+            XCTAssertEqual(try? reason(#","reason":"# + other), "", other)
+        }
+    }
+
     /// One default for a card without `has_ci`, decoded or built: no CI claimed.
     func testHasCIDefaultIsOne() throws {
         let decoded = try JSONDecoder().decode(OrchestratorMerge.Card.self, from: Data(#"{"pr":1,"base":"main","branch":"b","title":"t"}"#.utf8))

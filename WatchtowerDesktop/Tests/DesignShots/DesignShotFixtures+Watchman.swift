@@ -40,6 +40,9 @@ enum WatchmanShotFixtures {
         case journalNotRunning = "journal-not-running"
         case journalNightUnsure = "journal-night-unsure"
         case journalMerge = "journal-merge"
+        /// Mockups watchman-sub-sessions 4a and 3d: merges the owner stopped with a line, and words Watchman could not read.
+        case journalOwnerWrote = "journal-owner-wrote"
+        case journalUnread = "journal-unread"
         case journalRelevance = "journal-relevance"
         case journalDrivePark = "journal-drive-park"
         case journalCommands = "journal-commands"
@@ -54,6 +57,7 @@ enum WatchmanShotFixtures {
                  .journalDrivePark, .journalCommands: NSSize(width: 1000, height: 0)
             case .journalEmpty, .journalLoading, .journalError: NSSize(width: 1000, height: 420)
             case .journalNarrow: NSSize(width: 360, height: 0)
+            case .journalOwnerWrote, .journalUnread: NSSize(width: 480, height: 0)
             case .journalCorrectSheet: NSSize(width: 480, height: 0)
             case .homeRow: NSSize(width: 420, height: 0)
             // Home's narrow column at the 900 pt two-column breakpoint: the line wraps.
@@ -88,6 +92,9 @@ enum WatchmanShotFixtures {
                 JournalShot(model: JournalFixture.model([JournalFixture.unsureNight] + JournalFixture.older))
             case .journalMerge:
                 JournalShot(model: JournalFixture.model([JournalFixture.mergeNight], merges: [JournalFixture.ownerMerge]))
+            case .journalOwnerWrote:
+                JournalShot(model: JournalFixture.model([], merges: JournalFixture.ownerWroteMerges))
+            case .journalUnread: JournalShot(model: JournalFixture.model([JournalFixture.unreadNight]))
             case .journalRelevance: JournalShot(model: JournalFixture.model([JournalFixture.relevanceNight]))
             case .journalDrivePark: JournalShot(model: JournalFixture.model([JournalFixture.drivePark]))
             case .journalCommands:
@@ -274,6 +281,26 @@ private enum JournalFixture {
         card: .init(pr: 12, prURL: "https://github.com/acme/acme-api/pull/12", base: "main",
                     branch: "feature/store-window", title: "Store window", hasCI: true, notLandedAt: nil),
         ask: "")
+    /// Merges Watchman left to the owner after a line of his: a PR, and a task under an umbrella.
+    static let ownerWroteMerges = [
+        WatchmanOwnerMerge.Card(
+            pr: 12, prURL: "https://github.com/acme/acme-api/pull/12", base: "main", branch: "feature/quiet-start",
+            title: "Quiet start", hasCI: true, notLandedAt: nil, reason: "owner_wrote"),
+        WatchmanOwnerMerge.Card(
+            pr: 0, prURL: nil, base: "feature/quiet-start", branch: "task/inbox-cleanup", title: "Inbox cleanup", hasCI: true,
+            notLandedAt: nil, reason: "owner_wrote")
+    ].enumerated().map { index, card in
+        WatchmanOwnerMerge(itemID: 1870 + Int64(index), sessionID: 4, targetID: 0, workbenchID: 1, folder: "/repo/acme-api",
+                           since: at("2026-11-17T05:10:00Z"), card: card, ask: "", workbenchName: "acme-api")
+    }
+    /// Items left to the owner because his own words in the session could not be read.
+    static let unreadNight = night("2026-11-16T12:00:00Z", waiting: [
+        item(1872, "2026-11-17T05:12:00Z", session: 4, outcome: "parked", question: "Archive or delete the old cards?",
+             parkReason: "could not read what you wrote in this session"),
+        item(1873, "2026-11-17T05:20:00Z", session: 5, kind: "review_code", outcome: "parked", question: "Review round 1: Inbox cleanup",
+             parkReason: "the conversation of “Inbox cleanup of the old cards and their archive” is gone; "
+                 + "check that you did not ask to wait")
+    ], decided: [])
     static let relevanceNight = night("2026-11-16T12:00:00Z", decided: [{ var item = relevance; item.undoable = true; return item }()])
     static let drivePark = night("2026-11-16T12:00:00Z", waiting: [driveCap], decided: [])
     /// A command the guard stopped and what became of it.
