@@ -24,6 +24,7 @@ struct WorkchatView: View {
     static let screen = ChatScreen.session
 
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.columnTab) private var columnTab
     @Environment(\.localPushScope) private var pushScope
     let replica: WorkbenchReplicaModel
@@ -46,18 +47,28 @@ struct WorkchatView: View {
         sessionID: Int64,
         store: ReplicaStore,
         requester: SessionChatRequester,
+        recordConfirm: @escaping (ActionKind, Int) -> Void,
         readingPlaces: ChatReadingPlaceStore? = nil,
         handOver: (() -> Void)? = nil
     ) {
         self.replica = replica
         self.handOver = handOver
         _readingPlaces = State(initialValue: readingPlaces)
-        _chat = State(initialValue: Self.chatModel(sessionID: sessionID, store: store, requester: requester))
+        _chat = State(initialValue: Self.chatModel(
+            sessionID: sessionID, store: store, requester: requester, recordConfirm: recordConfirm
+        ))
     }
 
     /// The session's main chat: the workchat never shows a subagent's.
-    static func chatModel(sessionID: Int64, store: ReplicaStore, requester: SessionChatRequester) -> SessionChatViewModel {
-        SessionChatViewModel(sessionID: sessionID, agentID: nil, store: store, requester: requester)
+    static func chatModel(
+        sessionID: Int64,
+        store: ReplicaStore,
+        requester: SessionChatRequester,
+        recordConfirm: @escaping (ActionKind, Int) -> Void
+    ) -> SessionChatViewModel {
+        SessionChatViewModel(
+            sessionID: sessionID, agentID: nil, store: store, requester: requester, recordConfirm: recordConfirm
+        )
     }
 
     private var sessionID: Int64 { chat.sessionID }
@@ -76,7 +87,12 @@ struct WorkchatView: View {
         let model = session.map { workchat($0, now: .now) }
         Group {
             if let session, let model {
-                content(session, model)
+                // Redraws once when a start in flight passes its limit, with no new record. `.now`, not the context's
+                // date: before that moment the explicit schedule already reports it.
+                TimelineView(.explicit([WorkchatStateCard.flipsAt(session)].compactMap { $0 })) { _ in
+                    // Built again only where the schedule can redraw it.
+                    content(session, WorkchatStateCard.flipsAt(session) == nil ? model : workchat(session, now: .now))
+                }
             } else if let row = SessionActionsModel.closeRows(sessionID: sessionID, snapshot: replica.snapshot, now: .now).last {
                 // The tower hid the record mid-close (`outcome_unknown`): its sentence, not "not found".
                 CloseWithoutSessionView(row: row, onDismiss: dismissStop)
@@ -141,9 +157,12 @@ struct WorkchatView: View {
                 .environment(\.localPushScope, push(.ask).slot)
         }
         .navigationDestination(item: env.navigation.localPush(push(.subagent), as: SessionChatRoute.self)) { route in
-            SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
-                .detailRoot(isFirst: false)
-                .environment(\.localPushScope, push(.subagent).slot)
+            SessionChatView(
+                replica: replica, route: route, store: env.store, requester: env.chatRequests,
+                recordConfirm: env.recordConfirm
+            )
+            .detailRoot(isFirst: false)
+            .environment(\.localPushScope, push(.subagent).slot)
         }
         .navigationDestination(item: env.navigation.localPush(push(.session), as: SessionRoute.self)) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
@@ -186,9 +205,17 @@ struct WorkchatView: View {
         } message: {
             Text(sendError ?? "")
         }
-        .onChange(of: lines, initial: true) { _, rows in
-            chat.noteOutgoing(rows.compactMap(SessionChatViewModel.Outgoing.init))
+        .onChange(of: readLines, initial: true) { _, read in
+            let rows = read ?? []
+            chat.noteOutgoing(rows.compactMap(SessionChatViewModel.Outgoing.init), isRead: read != nil)
             draft.keepSentImages(of: rows.map(\.id) + chat.sentLines.map(\.id))
+        }
+        // The body's "Session not found"; nil before the replica's first read, which may bring the session.
+        .onChange(of: replica.hasRead ? session == nil : nil, initial: true) { _, isMissing in
+            chat.noteSession(isMissing: isMissing)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { chat.enteredBackground() }
         }
         .onChange(of: session?.workbenchID, initial: true) { _, id in
             if let id { draft.attach(env.active?.stagedImages(workbenchID: id)) }
@@ -238,7 +265,7 @@ struct WorkchatView: View {
             permission: PermissionCardModel.card(for: session, in: replica.snapshot, access: permissions, now: now),
             mac: env.macReachability(now: now), now: now,
             sentRequestID: permissions.sentRequestID, finishDelivery: env.sessionInputs.finishDeliveries[session.id],
-            chatIsKept: chat.keptAt != nil
+            chatIsKept: chat.showsKeptEntries
         )
     }
 
@@ -251,8 +278,11 @@ struct WorkchatView: View {
     }
 
     /// The outbox rows of this session's lines.
-    private var lines: [SessionInputModel.LineRow] {
-        replica.snapshot.session(sessionID).map { input($0, now: .now).lines } ?? []
+    private var lines: [SessionInputModel.LineRow] { readLines ?? [] }
+
+    /// `lines`, or nil while the replica has no session yet: its outbox is not known to be empty then.
+    private var readLines: [SessionInputModel.LineRow]? {
+        replica.snapshot.session(sessionID).map { input($0, now: .now).lines }
     }
 
     // MARK: - Layout

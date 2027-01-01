@@ -19,6 +19,7 @@ extension HubSession {
         let hubName: @MainActor () -> String = { [weak self] in self?.displayName ?? "" }
         inbox.hubName = hubName
         watchman.start(hubName: hubName, sessionStarts: sessionStarts)
+        workbenchReplica.onSnapshot = { [weak sessionStarts] in sessionStarts?.receive(snapshot: $0) }
         notificationSettings.hubName = hubName
         notificationSettings.observe()
         inbox.observe(store: store, outbox: outbox)

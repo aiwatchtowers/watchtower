@@ -94,6 +94,14 @@ extension FakeHostedRelay {
         locked { state.faults.cutAfter[op, default: 0] += 1 }
     }
 
+    /// The sockets open now go silent: they stay open and subscribed and their ops still run, but no answer and no
+    /// event comes on them again. A later dial and HTTPS work.
+    public func silenceSockets() {
+        locked {
+            for socket in state.sockets { socket.silent = true }
+        }
+    }
+
     /// Whether `cutSocketAfterNext` armed a cut for this socket call of `op`, consumed (lock held).
     func takeCutAfter(_ op: String) -> Bool {
         guard let count = state.faults.cutAfter[op], count > 0 else { return false }

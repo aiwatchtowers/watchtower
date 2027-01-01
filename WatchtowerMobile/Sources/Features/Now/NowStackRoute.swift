@@ -70,8 +70,11 @@ struct NowStackDestination: View {
             SessionScreen(replica: replica, sessionID: id, store: env.store, requester: env.chatRequests)
                 .accessibilityIdentifier(ScreenID.session)
         case let .sessionChat(route):
-            SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
-                .accessibilityIdentifier(ScreenID.sessionChat)
+            SessionChatView(
+                replica: replica, route: route, store: env.store, requester: env.chatRequests,
+                recordConfirm: env.recordConfirm
+            )
+            .accessibilityIdentifier(ScreenID.sessionChat)
         case let .boardTarget(id):
             BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: id).accessibilityIdentifier(ScreenID.boardTarget)
         case .usage:

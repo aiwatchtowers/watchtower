@@ -112,12 +112,42 @@ type Handler func(ctx context.Context, r Request) Outcome
 // an applied action (Config.Nudge). NonIdempotentFor (nil = none) decides
 // it per action from its params (the JSON object): one kind whose verbs
 // differ, such as inbox_act; a true from it claims the action as
-// NonIdempotent does.
+// NonIdempotent does. Measure (nil = none) overrides what the latency wait
+// of an applied action matches; without it the wait matches Nudges, each
+// kind as a whole. What is nudged does not change.
 type KindOptions struct {
 	NonIdempotent, ReceivedEcho bool
 	MaxAge                      time.Duration
 	Nudges                      []string
 	NonIdempotentFor            func(params json.RawMessage) bool
+	Measure                     *Measure
+}
+
+// Measure is a kind's own latency rule: the wait matches the records of Kinds
+// that Item names, instead of the nudged kinds.
+type Measure struct {
+	Kinds []string
+	// Item is the id of the record that shows the action applied; "" from it
+	// (an action that names none) keeps no wait. A nil Item matches the kinds
+	// as a whole. It takes the whole action: the entity is not in the params.
+	Item func(a wire.ActionRequest) string
+	// NeedsWrite: only a written handling of the record closes the wait.
+	NeedsWrite bool
+}
+
+// latencyMatch is what the latency wait of an applied a matches
+// (Latency.Applied).
+func (o KindOptions) latencyMatch(a wire.ActionRequest) (kinds []string, item string, needsWrite bool) {
+	m := o.Measure
+	if m == nil {
+		return o.Nudges, "", false
+	}
+	if m.Item != nil {
+		if item = m.Item(a); item == "" {
+			return nil, "", false
+		}
+	}
+	return m.Kinds, item, m.NeedsWrite
 }
 
 // nonIdempotent reports whether a of this kind is claimed begun before its

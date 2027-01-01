@@ -241,7 +241,7 @@ final class SessionDetailWiringTests: XCTestCase {
         XCTAssertEqual(fieldNames(try XCTUnwrap(timeline.milestones.first)), ["at", "kind", "text", "textClipped", "ref"])
         XCTAssertEqual(fieldNames(session), [
             "id", "workbenchID", "title", "titleClipped", "targetID", "agent", "createdAt", "lastActiveAt", "stateAt",
-            "live", "stateKind", "stateCaption", "stateCaptionClipped", "stateTone", "stateGlyph", "isRing", "openAsks",
+            "live", "startingFlag", "stateKind", "stateCaption", "stateCaptionClipped", "stateTone", "stateGlyph", "isRing", "openAsks",
             "oldestAskID", "closedAsks", "finishSummary", "finishSummaryClipped", "agentError", "agentErrorClipped",
             "reportTargetID", "reportDone", "reportTotal", "reportMerged", "reportMergedStale", "reportPRLine",
             "reportPRLineClipped", "watchIssue", "watchHelp", "phone", "folder", "parentSessionID"

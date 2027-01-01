@@ -43,7 +43,7 @@ extension ScreenshotTourTests {
         try await poll({ Self.isHydrated(env) }, "the demo seed hydrated")
         let now = Date()
         let sealing = DemoSeed.hubTransport(inner: demo.transport, seq: DemoSeed.hubSeq(defaults: demo.defaults, now: now))
-        let probe = WorkchatView.chatModel(sessionID: 10, store: env.store, requester: env.chatRequests)
+        let probe = WorkchatView.chatModel(sessionID: 10, store: env.store, requester: env.chatRequests) { _, _ in }
         probe.appeared()
         defer { probe.disappeared() }
         func marker(_ index: Int, _ agent: WorkchatAgentsMockups.Agent, status: String) -> [String: Any] {
@@ -71,7 +71,7 @@ extension ScreenshotTourTests {
         }
         func workchat(_ name: String, sheet entries: [SessionChat.Entry]? = nil) async throws {
             try await host.capture(name, NavigationStack {
-                WorkchatView(replica: env.workbenchReplica, sessionID: 10, store: env.store, requester: env.chatRequests)
+                WorkchatView(replica: env.workbenchReplica, sessionID: 10, store: env.store, requester: env.chatRequests) { _, _ in }
             }
             .sheet(isPresented: .constant(entries != nil)) {
                 if let entries {
