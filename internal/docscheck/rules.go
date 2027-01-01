@@ -21,7 +21,7 @@ func inTestdata(f string) bool { return slices.Contains(strings.Split(f, "/"), "
 func history(f string) bool { return under(f, "docs/superpowers", "docs/research", "docs/incidents") }
 
 func leavesDocs(file, target string) bool {
-	return !strings.HasPrefix(target, "#") && !under(path.Join(path.Dir(file), target), "docs")
+	return !under(path.Join(path.Dir(file), target), "docs")
 }
 
 // Links checks that the relative links and #anchors of every document lead
@@ -95,6 +95,7 @@ func (r *Repo) anchorExists(page, fragment string) (bool, error) {
 var pathRoots = []string{
 	"cmd", "internal", "WatchtowerDesktop", "WatchtowerKit", "WatchtowerMobile", "WatchtowerInterface",
 	"WatchtowerChat", "WatchtowerChatText", "scripts", "docs", ".claude", "streamdeck",
+	".github/workflows", ".github/ISSUE_TEMPLATE", "packaging",
 }
 
 // livingDoc leaves out what is history (specs, lessons) or outside the repo's
@@ -163,11 +164,10 @@ func expand(word string) []string {
 
 // repoPath cuts a word down to the path that can be checked, or "". Of an
 // example (`internal/<pkg>/x.go`) that is the folder before the unknown part;
-// a `*` stays, to be matched.
+// a `*` or `?` stays, to be matched.
 func repoPath(word string) string {
 	word = strings.TrimPrefix(strings.TrimLeft(word, `"'([`), "./")
-	root, _, ok := strings.Cut(word, "/")
-	if !ok || !slices.Contains(pathRoots, root) {
+	if !under(word, pathRoots...) {
 		return ""
 	}
 	// path:line, path::Test, path#anchor, path.(*T), a list of paths, a quote.
@@ -183,7 +183,7 @@ func repoPath(word string) string {
 	}
 	// Of .claude/ the repo holds these; the rest (settings, worktrees, rules, the
 	// watchtower-… skills) is what the app or the owner writes in any folder.
-	if root == ".claude" && (!under(word, ".claude/skills", ".claude/agents", ".claude/commands") ||
+	if strings.HasPrefix(word, ".claude") && (!under(word, ".claude/skills", ".claude/agents", ".claude/commands") ||
 		strings.HasPrefix(word, ".claude/skills/watchtower-")) {
 		return ""
 	}
@@ -192,15 +192,15 @@ func repoPath(word string) string {
 
 var sourceExts = []string{
 	"c", "cjs", "css", "entitlements", "go", "h", "html", "icns", "js", "json", "jxa", "md", "mjs", "pbxproj", "plist", "png",
-	"py", "sh", "sql", "svg", "swift", "toml", "ts", "txt", "xcconfig", "xcodeproj", "yaml", "yml",
+	"py", "sh", "sql", "svg", "swift", "toml", "ts", "txt", "xcconfig", "xcodeproj", "xcprivacy", "yaml", "yml",
 }
 
 // pathExists also takes `path.Symbol` (internal/db.Open; a suffix that is a file
 // extension is no symbol) and a Swift module's folder, WatchtowerKit/Copy for
 // WatchtowerKit/Sources/WatchtowerKit/Copy.
 func (r *Repo) pathExists(p string) bool {
-	if strings.Contains(p, "*") {
-		re := regexp.MustCompile("^" + strings.NewReplacer(`\*\*/`, "(.*/)?", `\*\*`, ".*", `\*`, "[^/]*").Replace(regexp.QuoteMeta(p)) + "$")
+	if strings.ContainsAny(p, "*?") {
+		re := regexp.MustCompile("^" + strings.NewReplacer(`\*\*/`, "(.*/)?", `\*\*`, ".*", `\*`, "[^/]*", `\?`, "[^/]").Replace(regexp.QuoteMeta(p)) + "$")
 		return slices.ContainsFunc(slices.Collect(maps.Keys(r.known)), re.MatchString)
 	}
 	root, _, _ := strings.Cut(p, "/")
@@ -238,6 +238,9 @@ func (r *Repo) FeatureIndex() ([]Finding, error) {
 			continue
 		}
 		note := path.Join(featuresDir, l.text)
+		if !under(note, featuresDir) {
+			continue
+		}
 		switch {
 		case first[note] == 0:
 			first[note] = l.line
@@ -351,10 +354,10 @@ var (
 	// What may stand before docs/: nothing, ./ and ../, a shell variable, or
 	// this repository's own address.
 	citationRe = regexp.MustCompile(`(?:^|[^\w./-])(?:\$\w+|https://github\.com/aiwatchtowers/watchtower/(?:blob|tree|raw)/main)?/?(?:\.\.?/)*` +
-		`(docs/[\w./+-]*?[\w+-]\.(?:md|html|json|png|svg))\b(?:#([\w-]+))?`)
+		`(docs/[\w./+-]*?[\w+-]\.(?:md|html|json|png|svg))\b(?:#([^\s"'<>()\[\]\\|` + "`" + `]*[\p{L}\p{N}\p{M}_-]))?`)
 
-	slashComment = regexp.MustCompile(`(?:^|\s)(?://|/\*).*`)
-	hashComment  = regexp.MustCompile(`(?:^|\s)#.*`)
+	slashComment = regexp.MustCompile(`(?m)(?:^|\s)(?://.*|/\*(?s:.*?)\*/)`)
+	hashComment  = regexp.MustCompile(`(?m)(?:^|\s)#.*`)
 	comments     = map[string]*regexp.Regexp{
 		".go": slashComment, ".swift": slashComment, ".js": slashComment, ".cjs": slashComment, ".mjs": slashComment, ".ts": slashComment,
 		".sh": hashComment, ".py": hashComment, ".yml": hashComment, ".yaml": hashComment,
@@ -389,25 +392,30 @@ func (r *Repo) Citations() ([]Finding, error) {
 			return nil, err
 		}
 		var out []Finding
-		for i, line := range strings.Split(text, "\n") {
-			if testFile(file) {
-				comment := comments[path.Ext(file)]
-				if comment == nil {
-					break
-				}
-				line = comment.FindString(line)
+		parts := [][]int{{0, len(text)}}
+		if testFile(file) {
+			comment := comments[path.Ext(file)]
+			if comment == nil {
+				return nil, nil
 			}
-			for _, m := range citationRe.FindAllStringSubmatch(line, -1) {
+			parts = comment.FindAllStringIndex(text, -1)
+		}
+		for _, part := range parts {
+			for _, m := range citationRe.FindAllStringSubmatchIndex(text[part[0]:part[1]], -1) {
+				p, fragment := text[part[0]+m[2]:part[0]+m[3]], ""
+				if m[4] >= 0 {
+					fragment = text[part[0]+m[4] : part[0]+m[5]]
+				}
 				msg := ""
-				if ok, err := r.anchorExists(m[1], m[2]); err != nil {
+				if ok, err := r.anchorExists(p, fragment); err != nil {
 					return out, err
-				} else if !r.exists(m[1]) {
-					msg = "cites " + m[1] + ", which does not exist"
+				} else if !r.exists(p) {
+					msg = "cites " + p + ", which does not exist"
 				} else if !ok {
-					msg = fmt.Sprintf("cites %s#%s, a heading or id the page does not have", m[1], m[2])
+					msg = fmt.Sprintf("cites %s#%s, a heading or id the page does not have", p, fragment)
 				}
 				if msg != "" {
-					out = append(out, Finding{file, i + 1, m[1], msg})
+					out = append(out, Finding{file, 1 + strings.Count(text[:part[0]+m[2]], "\n"), p, msg})
 				}
 			}
 		}

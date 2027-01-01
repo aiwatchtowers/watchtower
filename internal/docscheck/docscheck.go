@@ -5,6 +5,10 @@
 // every change).
 //
 // No dependency on the product's packages, so that job compiles in seconds.
+//
+// Known limits: of `path.Symbol` only the path is verified; paths in fenced
+// code are not checked; an undefined [x][y] and a definition nothing uses are
+// not reported; srcset is not read.
 package docscheck
 
 import (
@@ -28,8 +32,8 @@ type Finding struct {
 
 func (f Finding) String() string { return fmt.Sprintf("%s:%d: %s", f.File, f.Line, f.Message) }
 
-// Exemption leaves findings out, for a reason. Target also stands for what is under
-// it. One that no longer matches anything is an error of its own.
+// Exemption leaves findings out, for a reason. A Target that ends in /... also
+// stands for everything below that folder. One that no longer matches anything is an error of its own.
 type Exemption struct {
 	File, Target, Reason string
 }
@@ -121,7 +125,8 @@ func Apply(found []Finding, exempt []Exemption) (left []Finding, stale []Exempti
 	for _, f := range found {
 		skip := false
 		for i, e := range exempt {
-			if e.File == f.File && (e.Target == f.Target || under(f.Target, e.Target)) {
+			target, tree := strings.CutSuffix(e.Target, "/...")
+			if e.File == f.File && (f.Target == target || tree && under(f.Target, target)) {
 				used[i], skip = true, true
 			}
 		}

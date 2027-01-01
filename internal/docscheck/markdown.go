@@ -35,7 +35,7 @@ type document struct {
 const endLine = "docscheck-end"
 
 var (
-	markdown     = goldmark.New(goldmark.WithExtensions(extension.Table, extension.Strikethrough))
+	markdown     = goldmark.New(goldmark.WithExtensions(extension.Table))
 	commentRe    = regexp.MustCompile(`(?s)<!--.*?(?:-->|$)`)
 	lastIndentRe = regexp.MustCompile(`(?:^|\n)([ \t>]*)((?:[-*+]|\d+[.)])[ \t]+)?[^\n]*$`)
 	tagRe        = regexp.MustCompile(`(?is)<(?:a|img|source)\b[^>]*?\s(?:href|src)\s*=\s*(?:"([^"]+)"|'([^']+)')`)
@@ -52,12 +52,8 @@ func parseMarkdown(raw string) *document {
 	lineAt := func(offset int) int { return 1 + bytes.Count(src[:offset], []byte("\n")) }
 	offset := 0 // of the last text seen: inline nodes carry no position
 	seen := map[string]int{}
-	rawHTML := func(lines *text.Segments) {
-		if lines.Len() == 0 {
-			return
-		}
-		start := lines.At(0).Start
-		tags := commentRe.ReplaceAllStringFunc(string(src[start:lines.At(lines.Len()-1).Stop]), func(c string) string {
+	rawHTML := func(start, stop int) {
+		tags := commentRe.ReplaceAllStringFunc(string(src[start:stop]), func(c string) string {
 			return strings.Repeat("\n", strings.Count(c, "\n"))
 		})
 		for _, m := range tagRe.FindAllStringSubmatchIndex(tags, -1) {
@@ -86,9 +82,10 @@ func parseMarkdown(raw string) *document {
 		case *ast.Image:
 			d.links = append(d.links, span{lineAt(firstText(n, offset)), string(n.Destination)})
 		case *ast.RawHTML:
-			rawHTML(n.Segments)
+			rawHTML(n.Segments.At(0).Start, n.Segments.At(n.Segments.Len()-1).Stop)
 		case *ast.HTMLBlock:
-			rawHTML(n.Lines())
+			// The line that ends a comment of several lines is kept apart.
+			rawHTML(offset, max(n.Lines().At(n.Lines().Len()-1).Stop, n.ClosureLine.Stop))
 		case *ast.FencedCodeBlock:
 			if end := n.Lines().Len(); end > 0 && n.Lines().At(end-1).Stop == len(src) {
 				d.openFence = lineAt(offset) - 1

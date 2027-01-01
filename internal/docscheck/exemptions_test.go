@@ -8,7 +8,7 @@ var exemptions = []Exemption{
 	{".claude/commands/release.md", "scripts/build-guide.py", "a script of the website's repository"},
 	{".claude/commands/release.md", "scripts/sync-mdm.py", "a script of the website's repository"},
 	{".claude/skills/backlog-capture/SKILL.md", "docs/backlog", "says that the folder must not exist"},
-	{".claude/skills/security-audit/import-rules.md", "internal/example", "a made-up package in the examples"},
+	{".claude/skills/security-audit/import-rules.md", "internal/example/...", "a made-up package in the examples"},
 	{"docs/appstore/iphone-listing.md", "docs/superpowers/specs/2026-12-20-account-deletion-design.md", "a document of the relay's repository"},
 	{"docs/development.md", "WatchtowerMobile/Signing.xcconfig", "the developer's own signing file, gitignored"},
 	{"docs/features/db-lock-metrics.md", "internal/x.F", "a made-up call site that shows a format"},
