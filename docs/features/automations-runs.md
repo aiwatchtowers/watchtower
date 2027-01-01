@@ -104,6 +104,7 @@ A run that waits on the owner (`ask()`, `{wait: true}`, `session()`) survives a 
 - **Replay:** the run executes its copied recipe again. Each call is checked against its record; a match returns the recorded result or error, with no backend call and no new step. `state.set` and outputs run again so that the commit buffer is rebuilt. At the waiting call the old step is adopted, and its pause timeout counts from the step's start. Recorded tokens and active time carry over; replayed calls spend nothing.
 - `agent()` and `session()` are compared by what the script asked (`Env.CallWithReplayKey`), because their step arguments hold a carved budget or a default agent that may differ after the restart.
 - **Divergence** (another call, a clock read past the record, an end before the waiting call) ends the run `failed`/`script` "the recipe ran differently after the restart"; nothing was executed, and its ask is withdrawn.
+- **Stop during a replay** puts the run back to `waiting`; the next start judges it again.
 - **Limits:** a crash during a replay ends the run `interrupted`. The state a resumed run starts from is the committed state at the resume, which another run may have changed. A CLI killed during a dry run leaves a `running` row until the daemon sweeps it, one minute after its deadline.
 
 ## Budgets
