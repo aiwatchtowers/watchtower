@@ -41,7 +41,7 @@ Code: `RememberCenter`, `RememberMarkView`.
 
 ## CLI
 
-Every write goes through `watchtower instructions` (`cmd/instructions.go`). Text comes on stdin, never in argv.
+Every write goes through `watchtower instructions` (`cmd/instructions.go`), except that `watchtower coach accept <id>` writes an accepted proposal, only on the owner's Accept ([agent-coach.md](agent-coach.md), PROJ-22). Text comes on stdin, never in argv.
 
 - `show [--workbench N] --json`: `ok`, `limit`, `global{session,procedure,chat}`, `workbench{…}` (null without the flag), `chat_lines`, `suggestions[]`.
 - `set --field session|procedure|chat [--workbench N] --stdin`; an empty text clears it.

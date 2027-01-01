@@ -15,7 +15,7 @@ Contracts: PROJ-11 and PROJ-17 in [the inventory](../inventory/workbench.md). Sp
 
 - **✕ and ⌘⌫ ask nothing** only when the agent is not working: not live, or live and finished, idle or failed (`SessionDeletePolicy.isQuick`). Every other live session and every standalone terminal asks first.
 - The row is hidden and its process stopped at once. The database is written only when the batch's 5 s Undo window ends (`PendingSessionDeletes.window`) or the app quits. **Undo** or ⌘Z brings the whole batch back untouched, not running.
-- After the window the row is marked and its worktrees are cleaned up in the background; the row goes only after that. See [workbench-cleanup-auto.md](workbench-cleanup-auto.md).
+- After the window the row is marked and its worktrees are cleaned up in the background; the row goes only after that. See "Deleting a session" in [workbench-cleanup.md](workbench-cleanup.md).
 - **At quit** the marks are written in the quit's async phase, never on the main thread, for at most 8 s, with a panel after 0.5 s.
 - A failed delete brings the row back with an error and never leaves it hidden.
 - A close from the phone also writes `terminal_sessions.delete_requested_at`, and takes back only a mark with its own stamp.
@@ -26,7 +26,6 @@ Contracts: PROJ-11 and PROJ-17 in [the inventory](../inventory/workbench.md). Sp
 - The panel then takes ⌘⌫, ↑, ↓ (the cursor never starts a session), Return, Esc (back to the terminal), ⌘Z and Tab. It works only in the key window with no sheet up.
 - **The latest action wins.** A click's request carries the keyboard event number of the click (`TerminalContainerView.keyboardEventCount`), so typing or a panel claim after the click beats it, also when the terminal appears later. A terminal covered by an ask drawer or a page screen takes nothing.
 - AppKit gotcha: the list's table makes itself first responder on a mouse-down, whatever `refusesFirstResponder` says. The key view gives the keyboard back on the next turn. A move into the list from the keyboard (Tab, Full Keyboard Access) is left alone. The chat sidebar uses the same view and rule.
-- Mouse text selection, copy and links inside a terminal are in [workbench-desktop.md](workbench-desktop.md).
 
 ## Fast switches
 

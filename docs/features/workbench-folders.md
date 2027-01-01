@@ -22,7 +22,7 @@ A workbench holds one or more equal folders, each with its own git. A session ru
 
 - MCP tools: `start_session`, `send_to_session`, `list_sessions`, `suggest_workbench_folder` (`internal/tools/workbench_sessions.go`). Errors to agents read `<code>: <sentence>`.
 - Limits: three levels below the root (`MaxSubSessionDepth`) and six live sub-sessions under one root (`MaxLiveSubSessions`). The count is not serialised between MCP processes, so it is a soft limit.
-- `finish_session` of a sub-session sends its summary to the parent. The start brief of a sub-session says so.
+- `finish_session` of a sub-session sends its summary to the parent. A repeated call sends another message. The start brief of a sub-session says so.
 - A parent whose own turn rests while a child is live reads **Sub-sessions working** and posts no "stopped" notice. An open ask, an approval or a working turn of the parent wins over it. Dual path: Go `sessionstate.Resolve`, Swift `SessionAgentStatus.effective`.
 
 ## Messages between sessions
@@ -40,10 +40,10 @@ A workbench holds one or more equal folders, each with its own git. A session ru
 
 ## Folder automations: in git or only on this Mac
 
-- `workbench folder automations --workbench N --folder F [--set git|local] [--untrack] [--push <file>…]` (`cmd/workbench_folder_automations.go`). Without a flag it only reads. Writes are refused when an AI agent runs them, and they hold the folder lock.
+- `workbench folder automations --workbench N --folder F [--set git|local] [--untrack] [--push <file>…] [--json]` (`cmd/workbench_folder_automations.go`). Without a flag it only reads. Writes are refused when an AI agent runs them, and they hold the folder lock.
 - `--set local` writes `.watchtower/automations/` into Watchtower's own block of `info/exclude`, `--set git` removes it, `--untrack` stages `git rm --cached` and never commits. The line counts for every checkout of that repository on this Mac, and it stays when the folder leaves the bench.
 - A write is refused `not_found` when the given path reaches the folder only through a link, so it never lands in a folder the owner did not name. Use the folder's id or its stored path.
-- Refusals are JSON with exit 0: `folder_removed`, `not_git`, `ignored_elsewhere`, `not_ignored`, `git_missing`, `not_applied`, `bad_args`. A bad `--push` path refuses the whole selection before any write.
+- With `--json` refusals are JSON with exit 0: `folder_removed`, `not_git`, `ignored_elsewhere`, `not_ignored`, `git_missing`, `not_applied`, `bad_args`. A bad `--push` path refuses the whole selection before any write.
 - Recipes, commits and pushes: [automations.md](automations.md).
 
 ## Desktop

@@ -18,7 +18,7 @@ A start in the home folder that needs a worktree (`sessionstart.Prepare`, under 
 - The claim runs no `claude` command, unless the main checkout's MCP registration is missing, differs or cannot be read. Then it runs one `claude mcp add`: a session without its MCP server is worse than a slow start.
 - Includes at a claim replace the spare's copies, but never a path that `HEAD` tracks (case-folded under `core.ignoreCase`) and never a folder that holds the worktree.
 - No ready spare: `CreateWorktree`.
-- A claim that fails before the move: the spare stays unlocked for the next prep, and `CreateWorktree` runs. A failed **move** is a failed create: the session starts in the folder (`TestSPARE13_ClaimErrorStartsInTheFolder`), and the marker's branch lets the next prep take the tree back.
+- A claim that fails before the move: the spare stays unlocked for the next prep, and `CreateWorktree` runs. A failed **move** is a failed create: the owner's session starts in the folder (`TestSPARE13_ClaimErrorStartsInTheFolder`), a start by Watchman fails, and the marker's branch lets the next prep take the tree back.
 
 ## Prep
 

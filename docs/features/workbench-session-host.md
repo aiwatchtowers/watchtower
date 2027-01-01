@@ -30,7 +30,8 @@ Every line that the app types (an ask's answer, the Workchat composer, a review 
 
 - The app sends the pre-check (`submit_if`), the agent's pause (`settle_ms`; 0 = the profile's `pasteSettle`), `keep_line_breaks`/`keep_format` (`SessionLineDelivery.LineKey`) and, only for the phone's `.input` lines, `hold_if_prompt_text` (PROJ-16).
 - It answers the host's `DeliverCheck` with `fresh`, `can_submit` and `answers_dialog`. The paste, the pause, the run check and the prompt state are the host's (`deliver.go`, `prompt.go`).
-- Timeout 15 s. An Error frame reads as no session, nothing typed. A connection that ends after the host took the line reads `mayBeTyped` and is shown as typed, so an answer is not also left to the brief.
+- **Paste:** timeout 15 s. An Error frame reads as no session, nothing typed. A connection that ends after the host took the line reads `mayBeTyped` and is shown as typed, so an answer is not also left to the brief.
+- **With `allow_native`:** timeout 30 s. A closed connection or no answer after the request went out reads `unknown`: it is never sent again and never shown as typed. See [workbench-native-delivery.md](workbench-native-delivery.md).
 - `no_paste_mode`: the clipboard and its hint. `held`: a held line, tried on the next state read. `DeliveryEvent`s on the pane's connection drive the bars (`pasted` clears, `left_typed` shows "press Return", `beside_text` the shared note).
 - `Deliver` under `hold_if_prompt_text` also holds with `held_dialog` when a permission dialog is up at paste time, so a line never answers a dialog that opened after the caller's state read.
 - Each state read sends `PromptHint{dialog}` when it changed (`TerminalCenter.syncPromptHints`).
@@ -51,7 +52,7 @@ The host drops a reader whose out queue (256 frames) fills, for example while th
 - Listed running: reattach. Listed exited: report its code and forget it. Not listed: gone, with the reason in the pane. A failed list or reattach is retried.
 - The pauses start over only when a drop comes 30 s (`stableAfter`) after the last Attached, so a run dropped again and again is not replayed in a tight loop.
 - 5 minutes of an outage (`reconnectGiveUp`) or the same refusal three times (`refusalsBeforeLost`) stops the retries: `.lost(reason)`. The pane shows a bar with **Reconnect** and no Restart or Start fresh.
-- Closing a disconnected run sends a non-attaching `Stop` on the control connection with the last launch (`heldLaunch`), and `settleDisconnected` lists the run for up to 10 s (`settleWait`).
+- Closing a disconnected run sends a non-attaching `Stop` on the control connection with the last launch (`heldLaunch`), and `settleDisconnected` lists the run for up to 10 s (`settleWait`). If the run is not confirmed ended by then, the session lets go with a log line, with no signal and no forget: the run may live on, and the next launch adopts it.
 - The app signals a disconnected run's pid only when the host lists that run running with that pid (`signalablePID`), so a reused pid is never hit.
 
 ## Restart attaches; other live runs of a row
@@ -93,7 +94,7 @@ A v1 host answers Hello v2 with an Error frame and gets Hello v1 on a new connec
 5. This scope's rows relaunch one by one (`WorkbenchesViewModel.relaunchAfterHostRestart`) and leave the list. A row with no conversation ends in `showResumeFailure`, never in a silent fresh start. A row whose relaunch could not be read stays (`relaunchIncomplete`).
 
 - Rows of other workspaces relaunch when that workspace launches. Settings → System → Workspace shows how many wait, with **Clear** for a workspace that is gone.
-- A list on disk with a v1 host still up means Continue was pressed: the step resumes with no notice. The reattach leaves the list's rows to the step (`runsLeftForReattach`), and the attachment sweep keeps their files.
+- A list on disk with a v1 host still up means Continue was pressed: the step resumes with no notice. The reattach leaves the list's rows to the step (`runsLeftForReattach`): an exited run of a listed row is forgotten, never adopted, so it is not taken for a natural exit and no cleanup runs on it. The attachment sweep keeps their files.
 - A failure before a stop says "Your sessions were not changed"; after it the list stays for **Retry**. An undecodable list is `listUnreadable`: kept, and **Set Aside** renames it to `.corrupt` only on the owner's press.
 - Launches are refused while the old runs stop (`launchesHeldForHostRestart`). The daemon start is not held: its hub waits for a v1 host itself; the hub's adoption awaits `hostRestart.waitUntilSettled()`.
 

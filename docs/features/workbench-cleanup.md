@@ -49,7 +49,7 @@ The first catch that fires sets `keep` and a reason (`ReasonPhrase` in Go, `Sess
 
 Per worktree: check again; SIGTERM the session's orphans (ppid 1, this user, executable inside the worktree; 5 s, never SIGKILL); unregister its `.app` bundles; check again; `git worktree remove` without `--force`. Then branches by `git update-ref -d refs/heads/<name> <checked sha>`, so a tip that moved is not deleted.
 
-- No fetch, no `--force`, no `git worktree prune`. Git runs nothing that the folder's config names.
+- No fetch, no `--force`, no `git worktree prune`. Git reads run nothing that the folder's config names. Writes nobody confirmed (the hourly pass, a Watchman check-in's close) run with the repository's hooks and fsmonitor off; the owner's Clean Up, the CLI and a workbench delete run its hooks, without fsmonitor (`gitArgv`, PROJ-18).
 - **Repository lock.** An apply takes `repo-<hash>.cleanup.lock` beside the database for each git common dir in its scope, so two workbenches over one repository wait for each other. The CLI waits at most 5 minutes; the hourly pass only tries.
 - The scope is read once and captures each folder's resolution and repository identity. A folder or repository that changed during the wait fails closed.
 - Every removal also holds the worktree lock ([workbench-worktrees.md](workbench-worktrees.md)).

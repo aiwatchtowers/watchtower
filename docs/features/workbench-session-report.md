@@ -5,7 +5,8 @@ What one agent session did: the target it works on, its tasks and pull requests,
 ## Starting a session from a target
 
 - **Work on It** starts an agent session with a first prompt: `Work on target #N using the watchtower-workbench skill.` A target with sub-targets gets `Work on group #N …` when the folder's installed skill knows that wording (`TerminalLaunch.workOnPrompt`, `skillKnowsGroups`); an old or edited skill gets the target wording. The skill's group section keys on this text, and `internal/instructions/suggest.go` and the hub's `workOnTargetPrompt` (`internal/hub/slices/sources/target.go`) repeat it: change all of them together.
-- `WorkbenchesViewModel.startForTarget` is the same path for other callers (Watchman and a phone start among them), with an own prompt, a placement and a worktree choice. A launch that did not run throws, so the caller never reports a session that is not running. The prompt and "plan first" apply to a new session only: a reopened one resumes its conversation.
+- A target's session is found by an exact `target_id`, so a group never reuses the session of one of its sub-tasks (`latestTargetSession`, Swift `TerminalSessionPolicy.sessionForTarget`).
+- `WorkbenchesViewModel.startForTarget` is the Swift launch path of a drift **Fix** and of a Watchman correction, with an own prompt, a placement and a worktree choice. A phone start does not use it: the hub starts that session in Go (`internal/hub/actions/handlers/session_start.go`). A launch that did not run throws, so the caller never reports a session that is not running. The prompt and "plan first" apply to a new session only: a reopened one resumes its conversation.
 - The prompt goes to the agent in the `WATCHTOWER_FIRST_PROMPT` environment variable, and the launch line removes it again with `env -u`, so nothing in the prompt is parsed by a shell. A prompt that starts with `-` gets a leading space, so that it is never read as a flag. Go and Swift share the cases in `internal/sessionstart/testdata/launch_cases.json`.
 
 ## Data
@@ -37,9 +38,10 @@ What one agent session did: the target it works on, its tasks and pull requests,
 ## Finishing
 
 - `finish_session` (`internal/tools/workbench_finish.go`) takes a summary of at most 600 characters and 4 lines. It needs a Watchtower terminal session. Open asks are allowed. A repeat overwrites the summary.
-- With the finish check on (see [methodology](workbench-methodology.md)) it is refused while the ticket has an open leaf, or while the session's changes have no complete AI overview for exactly that tree, base and intent. `handover_ask_id` passes both gates. A session handed to Watchman has a third gate (see [watchman.md](watchman.md)).
+- With the finish check on (see [methodology](workbench-methodology.md)) it is refused while the ticket has an open leaf, or while the session's changes have no complete AI overview for exactly that tree, base and intent. `handover_ask_id` passes both gates when the ask was filed by this session, is not withdrawn, is no folder suggestion, and names the ticket or a target under it. In a session handed to Watchman a review ask does not count either. A sub-session that inherited its target skips the leaves, not the overview. A session handed to Watchman has a third gate (see [watchman.md](watchman.md)).
 - The gates never call a model. The agent makes the overview itself with `workbench review overview --session <id>`, under the same cache key as the owner's review round; a re-run redoes only the missing chapters. On a branch of several review batches the refusal tells the agent to run it in the background. See [diff-reviewer.md](diff-reviewer.md).
-- Limits: a session that is back on the default branch has no diff, so only the leaves are checked. A session that left its own worktree for the workbench folder skips the overview gate, so the check belongs before leaving the worktree.
+- **What the overview gate judges** (`ReviewSourceIn`, the same place as a review round): the session's folder, or the committed tip of the target's task branch when the folder stands on the default branch or is detached. So with a task branch on the target, going back to the default branch does not skip it. On a branch tip a folder with uncommitted changes is refused, because the reviewer would not read them.
+- The overview gate is skipped with no git or outside a repository, with an empty diff, and for a folder place when the session left its own worktree for the workbench folder (`leftItsWorktree`). Any other git failure refuses.
 
 ## Refresh and failures
 

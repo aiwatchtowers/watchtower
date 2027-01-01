@@ -8,7 +8,7 @@ Specs: `docs/superpowers/specs/2026-10-14-session-worktrees-design.md`, `docs/su
 
 - Plain **+** and **Work on It** (`WorktreeChoice.auto`) use a worktree only when a live agent already works in the workbench folder, so parallel agents never share files. An agent in an unknown place counts as in the folder, unless its row has its own worktree.
 - The owner overrides it with **In This Folder** or **In Its Own Worktree** (New Session menu, board card).
-- When a worktree is not possible (no git, not a repository, no first commit, unreadable status), the session starts in the folder with the line "Started in the folder: <reason>", never silently.
+- When a worktree is not possible (no git, not a repository, no first commit, unreadable status), a session the owner started begins in the folder with the line "Started in the folder: <reason>", never silently. A start by Watchman has no such fallback: it fails with the reason and launches nothing (`TestPlacement_UnattendedStartFailsWithoutItsWorktree`).
 - The decision is pure: Swift `SessionStartPlacement` and Go `internal/sessionstart`.
 
 ## The start itself is Go's
@@ -25,7 +25,8 @@ Failures:
 - Refused before any row: the page's error line. A missing agent is exit 3, `agent_not_found`.
 - Go recorded a failure on the row (`agent_failed_at`, `agent_error`): the pane shows it and the row stays.
 - The row could not move into its worktree: the row is deleted, and the message names the kept worktree.
-- The row was deleted while **Starting…** (PROJ-17): it never shows, and a run that Go launched for it is stopped.
+- The row was deleted while **Starting…** (PROJ-17): it never shows, and a run that Go launched for it is stopped. A worktree that was still being made stays on disk, for **Clean Up Old Worktrees…**.
+- `workbench session start` answers as soon as the row is written; the Desktop ends the call after 30 s and shows the timeout.
 - While a row is **Starting…**, a click, Start fresh or the phone's open launches nothing. A quit at that time leaves a never-launched row that can be resumed.
 
 Other paths:

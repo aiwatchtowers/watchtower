@@ -29,8 +29,8 @@ Related: [ask-explain-chat.md](ask-explain-chat.md) ("Not clear?"), [spec-review
 
 - `ask_owner` (`internal/tools/workbench_asks.go`) validates in `internal/asks` and names the first broken rule as `field: reason`. It binds the ask to `WATCHTOWER_TERMINAL_SESSION_ID` only when that is a row of this workbench, else it returns `session_bound: false`.
 - **Limits:** title 120 runes, 30 open asks per workbench (a supersede at the cap is allowed), a review document inside the folder, `.md`, `.markdown` or `.txt`, at most 2 MiB of valid UTF-8.
-- A new round names `previous_ask_id`, of the same kind, with `changes`; an open previous ask is superseded in the same transaction. Withdrawing and filing the same title again within 7 days without that is refused.
-- A second question within 10 minutes of another open one gets a `hint` to put decisions in one ask; it is never a refusal.
+- A new round names `previous_ask_id`, of the same kind, with `changes`; an open previous ask is superseded in the same transaction. An ask of the same kind and the same normalized title as one an **agent** withdrew in this workbench in the last 7 days is refused without it; one the owner withdrew does not count.
+- A `question` ask filed within 10 minutes of another open question of the **same session** gets a `hint` to put decisions in one ask; it is never a refusal.
 - `get_ask` sets `delivered` although it is a read tool, so it writes no audit row (recorded beside DEV-06 and AGENT-06).
 - A review with questions whose `doc_type` is not `spec` or `plan` needs no verdict (`asks.VerdictOptional`).
 

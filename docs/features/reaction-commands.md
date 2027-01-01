@@ -10,9 +10,10 @@ Code: `internal/reactioncmd`, `phaseReactionCommands` in `internal/daemon/daemon
 
 1. The daemon polls `reactions.list` under each connected owner token, every cycle right after the Slack sync (`reaction_commands.interval_hours` > 0 throttles it). It skips an install with no enabled Slack account.
 2. A new reaction whose emoji is in `reaction_command_map(emoji, kind, tool, handler_id, enabled)` takes a budget slot (`maxDispatchPerRun`, 25 per run).
-3. Its row in the ledger `reaction_commands` (key `account_id, channel_id, message_ts, emoji`) is claimed as `pending` **before** anything is composed. A failed ledger write can then strand a row, but never run a command twice. A stranded row becomes `failed` "outcome unknown" after 1 hour (REACT-03).
+3. Its row in the ledger `reaction_commands` (key `account_id, channel_id, message_ts, emoji`) is claimed as `pending` **before** anything is composed. A failed ledger write can then strand a row, but never run a command twice. A row whose result is not known stays `pending` and is never retried; it becomes `failed` "outcome unknown" after 1 hour (REACT-03).
 4. One AI call (prompt `reactioncmd.command`, owner-editable) composes the tool's arguments. It runs as a `sync` run of the **Reactions** built-in automation (`reaction.compose`, slot `reactions`).
 5. `Registry.Propose` runs the action by the tool's trust; an External tool stays a pending proposal. The row is finalized.
+6. A transient failure that provably proposed nothing (the provider is down) deletes the claim, and the next poll tries again. Exception: a command that the local model fails for the third time is finalized `failed`; a local model that is not available only waits and does not count.
 
 - **First poll of an account** seeds the ledger with the reactions that are already there and dispatches nothing (`slack_accounts.reaction_commands_seeded_at`).
 - **Turned off** (`reaction_commands.enabled`, on by default; the switch is on the built-in's card): no API call at all.
@@ -23,7 +24,7 @@ Code: `internal/reactioncmd`, `phaseReactionCommands` in `internal/daemon/daemon
 
 | Emoji | Tool | Default trust |
 |---|---|---|
-| `:white_check_mark:` | `create_target` | — |
+| `:white_check_mark:` | `create_target` | `ask` (no stored row) |
 | `:ticket:` | `create_jira_issue` | External: always a proposal |
 | `:eyes:` | `create_track` | `ask` |
 | `:bulb:` | `create_idea` | `execute` |

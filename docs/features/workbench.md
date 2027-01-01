@@ -17,8 +17,8 @@ A workbench is one or more folders with a board of targets, sources, asks to the
 | [workbench-native-delivery.md](workbench-native-delivery.md) | how a line reaches an agent without typing |
 | [workbench-worktrees.md](workbench-worktrees.md) | a session in its own git worktree |
 | [workbench-spare-worktree.md](workbench-spare-worktree.md) | the worktree made ahead for a fast start |
-| [workbench-cleanup.md](workbench-cleanup.md) | what a session's cleanup removes and refuses |
-| [workbench-cleanup-auto.md](workbench-cleanup-auto.md) | cleanup after a delete, by itself, and its settings |
+| [workbench-cleanup.md](workbench-cleanup.md) | what a session's cleanup removes and refuses, and a session's delete |
+| [workbench-cleanup-auto.md](workbench-cleanup-auto.md) | the hourly cleanup and its settings |
 | [workbench-folders.md](workbench-folders.md) | several folders, sub-sessions, messages, merge |
 | [workbench-git.md](workbench-git.md) | branches, fetch, switch |
 | [workbench-code-viewer.md](workbench-code-viewer.md) | the Files editor |
@@ -52,7 +52,7 @@ Other notes: [agent-bus.md](agent-bus.md) (directory, channels, claims, wakes), 
 
 ## Sources and search
 
-- In a workbench session `search_knowledge` **boosts** the workbench's Slack channels, Jira projects and Confluence spaces (`tools.WorkbenchKnowledgeScope`); people and link sources do not affect the search. A second query runs inside that scope and is merged, so nothing outside is dropped. `workbench_scope` `only` filters, `off` ignores the sources. A source that matches nothing is named in `scope_note`. People and links are information only.
+- In a workbench session `search_knowledge` **boosts** the workbench's Slack channels, Jira projects and Confluence spaces (`tools.WorkbenchKnowledgeScope`); people and link sources do not affect the search. A second query runs inside that scope and is merged, so nothing outside is dropped. `workbench_scope` `only` filters, `off` ignores the sources. The argument is refused from a caller with no workbench or chat project, and so are `only` with no usable source and `only` with a `sources` filter that names none of slack, jira and confluence. A source that matches nothing is named in `scope_note`.
 - The brief ends with "Recent in workbench sources" (14 days) only when targets and comments were not cut. Titles there are marked as data, not instructions. While a source is kept on this Mac, a note stands in its place ([local-only-raw-data.md](local-only-raw-data.md)).
 - **Folder files (PROJ-08).** Every `.md`, `.markdown` and `.txt` file that git does not ignore is indexed as source `project_doc`, at most 2,000 newest files per folder and 2 MiB per file (`internal/workbenchdocs`, `internal/kb/source_workbench.go`). Only callers tied to that workbench can find them: its sessions, a chat bound to it, its automations.
 - A failed `git` listing keeps the old entries; it is never read as "no files". The split into chunks runs before the write transaction.

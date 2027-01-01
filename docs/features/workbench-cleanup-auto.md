@@ -67,6 +67,7 @@ Storage: `projects.worktree_cleanup` (`NULL` means `remove_merged`) and `workben
 Writers:
 
 - **CLI** `watchtower workbench worktree-cleanup <id>` with `--mode`, `--add`, `--remove`, `--on`, `--off`: one change per call, refused under an AI agent. `--disk` shows usage. A refused add exits 0 with `refused` set. The refusal texts are Go constants that the CLI, the MCP tool and the Desktop share.
+- Limit: the git reads of an add through the CLI have no deadline of their own.
 - **MCP** `set_cache_folder`: an agent may add a folder with a reason, and remove only what an agent added. It cannot change the mode or a detected kind.
 - **Desktop:** Project Setup, **Worktrees** (`ProjectSetupWorktreesSection.swift`). Every change runs the CLI verb.
 

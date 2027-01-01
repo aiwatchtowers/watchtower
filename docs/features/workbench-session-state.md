@@ -90,7 +90,8 @@ A turn can be over while subagents or background commands still run. That is not
 - Esc or Ctrl+C while no tool runs fires no hook, so a Claude row reads Working until the idle notice or the next prompt.
 - One state for the whole session: when a parallel tool or a subagent's tool ends while another permission dialog is open, Needs approval clears early.
 - A subagent is known only by `agent_id` in the hook input. Without it the event counts as the main agent's.
-- After a Stop that a Stop hook blocked, the row reads Idle until the next tool starts.
+- After a Stop that another Stop hook blocked (the owner's own, or the ask guard), the row reads Idle until the next tool starts.
+- A nested `claude --resume` that the agent runs from its shell inherits the row id and reports `resume`, as the in-session picker does, so the row moves to that conversation. Only a nested `startup` is told apart.
 - The Stop hook checks the folder's settings file for the state hooks (`devpack.HasCoreStateHooks`), not the hooks the running session loaded. So a repair in the middle of a session takes full effect only after a restart.
 - A folder without the state hooks shows no state until Repair.
 

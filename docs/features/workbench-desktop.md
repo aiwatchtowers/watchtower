@@ -14,7 +14,7 @@ How the Workbench tab is put together on the Mac: the panel and the switcher, th
 - `WorkspaceLayout` (WatchtowerCore, pure) is **the only record of what is on screen**: one pane or a split, which pane is expanded, the divider. It is stored per workbench in `projects.layout.<id>`; saved layouts depend on its encoded case names.
 - Both panes stay in the view tree while one is expanded, so a pane keeps its state.
 - Every placement of a session goes through `WorkbenchesViewModel.Placement`: `show` (panel click), `keeping` (Work on It, the Session tab), `replacing` (a pane's own picker), `inPlace` (Resume, Restart), `beside` (⌘Return in Go to…), `background`.
-- `background` is a start from elsewhere, such as the phone. It takes no switch ticket, focus or layout change; its failure is logged and never shown on the owner's page. `startForTarget` is the entry for such a start.
+- `background` is a start that must not take the page: a Watchman correction, an automation's session, the tuning session, a relaunch after a host restart. It takes no switch ticket, focus or layout change; its failure is logged and never shown on the owner's page.
 
 ## Open Folder…
 
