@@ -1,6 +1,6 @@
 # Watchman orchestrator — the project console (removed by #3058)
 
-The project console is gone: the Mac's **Watchman** tab, its chat, Now and undo, the six `orchestrator.*` tower commands, the `orchestrator_chat` hub slice and the phone's **Watchman** segment. Spec: `docs/superpowers/specs/2026-12-14-one-watchman-design.md` (owner approval ask #2622). Talk to Watchman in a session's goal chat ([watchman.md](watchman.md) "The goal's chat").
+The project console is gone: the Mac's **Watchman** tab, its chat, Now and undo, the six `orchestrator.*` tower commands, the `orchestrator_chat` hub slice and the phone's **Watchman** segment. Spec: `docs/superpowers/specs/2026-12-14-one-watchman-design.md` (owner approval ask #2622). Talk to Watchman in a session's goal chat ([watchman-chat.md](watchman-chat.md)).
 
 ## Where each part went
 
@@ -26,7 +26,7 @@ The project console is gone: the Mac's **Watchman** tab, its chat, Now and undo,
 
 The console as it was before #3058 (2026-12-12, #2731). Kept for the record; none of this code exists any more.
 
-Spec: `docs/superpowers/specs/2026-12-09-watchman-orchestrator-design.md` (approved in ask #2351). Umbrella #2729 «Вочмен v2» (`feature/watchman-v2`), beside #2730 (project settings, [watchman.md](watchman.md) "Project setup") and #2732 (the Watchman mode of a session, [watchman.md](watchman.md) "The goal's chat").
+Spec: `docs/superpowers/specs/2026-12-09-watchman-orchestrator-design.md` (approved in ask #2351). Umbrella #2729 «Вочмен v2» (`feature/watchman-v2`), beside #2730 (project settings, [watchman-settings.md](watchman-settings.md)) and #2732 (the Watchman mode of a session, [watchman-chat.md](watchman-chat.md)).
 
 ### What it is
 

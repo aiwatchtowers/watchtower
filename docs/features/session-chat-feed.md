@@ -153,7 +153,7 @@ A harness module that implements `sessionfeed.PulledFeed` (`ReadConversation`, `
 | A Desktop older than the field | `--after` | upserts by entry id as before: new entries go to the end, one that is gone stays until the chat is opened again |
 | Hub `session_chat` | whole, in process | its payload is the whole tail already, never merged |
 | iPhone | the hub's record | replaces the record |
-| Everything else in Go (Watchman, coach, spec review, Tune, record_decision, goal draft) | whole | nothing to merge; Watchman's marks: `watchman.md`, Sources |
+| Everything else in Go (Watchman, coach, spec review, Tune, record_decision, goal draft) | whole | nothing to merge; Watchman's marks: `watchman-learning.md`, Sources |
 
 **Who writes what.** The plugin is the log's one writer; the reader opens it read-only and refuses a link. The entries of one chat are changed by one flight at a time per process: callers that come while one runs share the next. The log's entries and the export's are held apart and merged for each answer, by the same ids (`inboxID`, `assistantMessageID:ordinal`, `opencode:<child session id>`); lines that arrived during an export are read before the two are compared, and win over it. Two processes read apart; each result is whole in itself.
 

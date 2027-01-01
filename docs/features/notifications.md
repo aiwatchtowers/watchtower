@@ -53,7 +53,7 @@ starts to need the owner (`targets.needs_owner_at`, stamped by `watchmanact.Chec
 opens the task. A block that is an ask has the ask's own notification and gets no second one; blocks from before the
 update send none. It is off for the iPhone until the owner turns it on, so NOTIFY-03's list of kinds that reach the
 iPhone by default is unchanged. The question is answered on the Mac in this version. See
-[watchman.md](watchman.md#blocks-that-end-by-themselves-watchmanactcheckblocks).
+[watchman-blocks.md](watchman-blocks.md).
 
 ## Storage (migration `00252_notifications.sql`)
 

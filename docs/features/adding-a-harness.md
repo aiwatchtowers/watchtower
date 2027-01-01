@@ -106,7 +106,7 @@ change beyond its capability row.
    for the owner. A fix with no such agent (the session's kind is not
    known, its row is gone, or an umbrella's final merge item) runs the
    default one: it waits with one card and starts after the switch
-   (`docs/features/watchman.md`, "One start path").
+   (`docs/features/watchman-finish.md`, "The start path").
    An agent whose flags name a file of the one session
    (its id is the app's choice, `AppSessionID`) also sets `LaunchViaCLI` and
    implements `harness.CLILauncher`: `sessionstart` and `workbench

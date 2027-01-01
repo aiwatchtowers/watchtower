@@ -65,7 +65,7 @@ The phone's Tune is the Mac panel's chat ([tuning-chat.md](tuning-chat.md)), rea
 ## Watchman chat (2026-12-10, #2732 Task 10)
 
 A session Watchman has with a goal shows the goal card and a **Chat with Watchman** row; the row opens the target's
-Watchman chat ([watchman.md](watchman.md) "The goal chat on the iPhone"), on the Tune path above: `TuneChatClient` starts it with `watchman_chat_start` (entity `terminal_session-<id>`, the
+Watchman chat ([watchman-iphone.md](watchman-iphone.md)), on the Tune path above: `TuneChatClient` starts it with `watchman_chat_start` (entity `terminal_session-<id>`, the
 session's `target_id`; grant `chat`) instead of `tune_start`, and from there `tune_turn` / `tune_feed`. `ChatSender`
 now carries the action's entity (`ChatsCenter.watchmanChat(sessionID:targetID:deviceID:)`). The sheet's body became
 `TuneChatPane`, a pane with an optional header: the Inbox's Tune sheet passes none, the Watchman chat a one-line goal header.
@@ -73,7 +73,7 @@ Composer "Message Watchman…". Tests: `WatchmanSessionScreenTests` (start param
 
 ## Watchman chat like the work chat (2026-12-15, #3014)
 
-The Watchman sheet (`InboxTuneSession` with `watchman: true`) takes what the work chat has, through the hub's Tune kinds ([watchman.md](watchman.md) "The goal chat is a tree", [go-hub.md](go-hub.md)). Voice has no button of its own: iOS keyboard dictation covers every phone chat. The console segment is being retired (ask #2622) and gets none of this.
+The Watchman sheet (`InboxTuneSession` with `watchman: true`) takes what the work chat has, through the hub's Tune kinds ([watchman-chat.md](watchman-chat.md) "Branches", [go-hub.md](go-hub.md)). Voice has no button of its own: iOS keyboard dictation covers every phone chat. The console segment is being retired (ask #2622) and gets none of this.
 
 - **Quotes and files alone.** Ask about this works as in the main chat (`ChatQuoteReply`); a message of files with no text sends (`tune_turn` accepts empty text with `attachment_ids`).
 - **Branches.** Edit (the field takes the message; **Cancel Edit** gives back the follow-up that was there), Regenerate, Previous/Next version (`tune_branch_select`; the sheet passes its conversation id), all in the message menu, and Retry on the newest failed reply only. They show only when the record says `branches: true`; an older tower shows none of them. A reply whose stop code is the provider's quota is never regenerated or retried. Edit is hidden on a message the feed clipped (`text_cut`). `running_message_id` marks the one live reply, trusted only with `branches`.

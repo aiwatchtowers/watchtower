@@ -604,7 +604,7 @@ Every route that opened `WorkchatView` now opens `SessionScreen`, which draws th
 the session's `watchman_session` record (`WatchmanSessionCenter`, one per `HubSession`, `env.watchmanSessions`), plus
 the ⋯ entry and header shield **Hand to Watchman**, the Watchman chat's ⋯ menu (without a goal, the toolbar's shield menu), the drill-ins and the hand-over sheet. A Mac with no record shows the
 workchat with no Watchman entry. The Not delivered list names the Watchman kinds ("Hand X to Watchman", "Take back X",
-"Set the goal of X"). Details in [watchman.md](watchman.md) "Mac and iPhone". Tests: `WatchmanSheetTests`,
+"Set the goal of X"). Details in [watchman-iphone-session.md](watchman-iphone-session.md). Tests: `WatchmanSheetTests`,
 `HandOverSheetTests`, `WatchmanSessionScreenTests`, `NotDeliveredModelTests`; shots `make mobile-shots SHOTS_ONLY=watchman-mode`.
 
 **The Watchman chat** (ask #3450) is its own screen behind the session screen's **Chat with Watchman** row. The field
@@ -622,14 +622,14 @@ only read. An older Mac (no echo, no `taken`) makes the phone queue as before. T
 - **Failures.** Mac closed: the message waits and runs after the start, or comes back. Failure half-way: the next
   pass or the resend under the same key repeats it. Relaunch: the phone's kept copy and the record put the bubble
   or the text back. Another phone sees a waiting message and cannot take it back.
-- **v1 limits** and the full rules: [watchman.md](watchman.md) "The goal chat on the iPhone".
+- **v1 limits** and the full rules: [watchman-iphone.md](watchman-iphone.md).
 
 Starting with Watchman (#3675): a target's **Watchman** button or **Who runs it** on New session sends
 `watchman_start` (draft: `watchman_start_draft`). The choice is always drawn; without the heartbeat's `watchman_start`
 it is off with the reason "Update Watchtower on your tower". The Kit keeps a `held` answer's `session_id` on the pending
 row; a start that did not finish stays until it is dismissed, settled or replaced by a new Watchman start of the same
 target or workbench, and Not delivered never retries one the tower answered.
-Details in [watchman.md](watchman.md) "Mac and iPhone".
+Details in [watchman-iphone-session.md](watchman-iphone-session.md).
 
 ### Phone recorder and uploader (C6, E2E9, E2E17)
 

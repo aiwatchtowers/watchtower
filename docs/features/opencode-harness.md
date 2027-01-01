@@ -371,7 +371,7 @@ The declared cells are in `conformance.go`.
   not run against OpenCode).
 - **Watchman** takes a session only once its plugin reported, and denies a tool
   the module does not know ("What the guard reads"). Its other limits are in
-  [watchman.md](watchman.md).
+  [watchman-limits.md](watchman-limits.md).
 - **State:** no idle notice; no state call after a tool; subagents have no hooks.
 - **Phone:** no permission answer and no Interrupt.
 - **The brief** is not refreshed while a session runs, and `instructions` apply to
