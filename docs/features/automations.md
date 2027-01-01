@@ -97,7 +97,7 @@ provider-reported; estimated prices belong to the leaf ledger. CLI `agent()` may
 select an alternative from known health before its child starts, records actual
 provider/model, and never retries that started loop or its proposals. Quota does
 not replay `shell`, `mcp`, outputs, sessions, asks or the whole recipe. Details:
-[provider fallback](provider-fallback.md#automation-attempt-accounting-and-agent-preflight-task-7).
+[provider fallback](provider-fallback.md#automation-attempt-accounting).
 
 ## Automation read tools (D2, D23)
 
