@@ -35,7 +35,7 @@ By now the sync has had time to write something for you.
 - **See:** the **Morning brief** row under **Today**, and its card: at most three things that are yours, each with one button. **What else happened** opens today's plan and the full read with **Needs you**, **Your day** and **What happened**.
 - **Needs:** **Morning brief** on (Automations → **Built in**), and Slack, Google, Jira, Linear or an email account connected so Watchtower knows who you are.
 
-No briefing yet? Press **Make today's brief and plan** on today's **Your day** card to build both now. Details: [Briefings](../features/briefings.md) and [Inbox](../features/inbox.md).
+No briefing yet? Press **Make today's brief and plan** on today's **Morning brief** card to build both now. Details: [Briefings](../features/briefings.md) and [Inbox](../features/inbox.md).
 
 ## Day 2: catch up after being away
 

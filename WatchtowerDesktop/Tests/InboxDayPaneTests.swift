@@ -359,7 +359,8 @@ final class InboxDayPaneTests: XCTestCase {
         for header in ["Needs you", "What happened", "Team pulse", "Coaching"] {
             XCTAssertThrowsError(try sut.inspect().find(text: header), header)
         }
-        XCTAssertEqual(try texts(sut).filter { $0 == "Your day" }.count, 1, "the card's title, no briefing section")
+        XCTAssertEqual(try texts(sut).first, "Morning brief", "the card's title")
+        XCTAssertFalse(try texts(sut).contains("Your day"), "no briefing section")
     }
 
     func testBriefingItemOpensItsLink() throws {

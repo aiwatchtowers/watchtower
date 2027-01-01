@@ -16,9 +16,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -604,6 +606,10 @@ type Registry struct {
 	hiddenSources func() []string
 	// recipeSources lists the sources a recipe may read (SetRecipeSources).
 	recipeSources func(automationID int64) []string
+	// unreadMarks holds the chats whose brainstorm mark could not be read at
+	// their last call, so a repeated failure is logged once; a Fenced copy
+	// shares it.
+	unreadMarks *sync.Map
 }
 
 // Fenced returns a copy of the registry whose decision writes ask fence
@@ -632,7 +638,7 @@ func (r *Registry) wdb() *db.DB { return r.db.WithWriteFence(r.fence) }
 
 // New creates a registry backed by d.
 func New(d *db.DB) *Registry {
-	return &Registry{db: d, tools: map[string]*Tool{}, reads: newReadBudget()}
+	return &Registry{db: d, tools: map[string]*Tool{}, reads: newReadBudget(), unreadMarks: &sync.Map{}}
 }
 
 // Register adds a tool; names are unique and write tools need a schema.
@@ -1346,8 +1352,8 @@ func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessa
 			return TrustAsk, false, nil //nolint:nilerr // an error is an answer here: the owner's Approve
 		}
 	}
-	if open, err := r.db.ChatBrainstormOpen(ctx, b.ConversationID); open || err != nil {
-		return TrustAsk, false, nil //nolint:nilerr // a mark that cannot be read counts as open
+	if r.brainstormOpen(ctx, b.ConversationID) {
+		return TrustAsk, false, nil
 	}
 	if b.AskOnly || (b.CardOnly != nil && b.CardOnly(t.Name)) {
 		return TrustAsk, false, nil
@@ -1367,6 +1373,20 @@ func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessa
 	}
 	trust, err = r.Trust(t.Name, b.Surface)
 	return trust, false, err
+}
+
+// brainstormOpen reports whether a chat's brainstorm is open; a mark that
+// cannot be read counts as open and is logged, once until it reads again.
+func (r *Registry) brainstormOpen(ctx context.Context, conversationID int64) bool {
+	open, err := r.db.ChatBrainstormOpen(ctx, conversationID)
+	if err != nil {
+		if _, logged := r.unreadMarks.LoadOrStore(conversationID, true); !logged {
+			log.Printf("tools: %v; its changes wait for Approve", err)
+		}
+		return true
+	}
+	r.unreadMarks.Delete(conversationID)
+	return open
 }
 
 // resolveAutomationTrust is the trust order on the automation surface (spec

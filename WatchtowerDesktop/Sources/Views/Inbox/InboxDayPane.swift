@@ -2,10 +2,10 @@ import SwiftUI
 import WatchtowerCore
 import WatchtowerInterface
 
-/// The Inbox's Your day card (spec §6.3, R3, R10): the day's plan on top,
+/// The Inbox's Morning brief card (spec §6.3, R3, R10): the day's plan on top,
 /// its briefing below, either half alone when the day has only that one.
 /// When the feed sends a short brief (`ShortBrief`, quiet start Task 18) the
-/// card is the Morning brief: its few lines or its sentence, then **What else
+/// card starts with its few lines or its sentence, then **What else
 /// happened**, which opens all of the above under them, unchanged.
 /// Header: **Discuss in Chat** only: in the folder model nothing pins a day
 /// card, so it has no Done (ask #607).
@@ -168,7 +168,7 @@ struct InboxDayPane: View {
                     Text(InboxListRow.briefTitle).font(.title3.weight(.semibold))
                     Text(Self.longDateLabel(card.date)).font(.callout).foregroundStyle(.secondary)
                 } else {
-                    Text("Your day").font(.headline)
+                    Text(InboxListRow.briefTitle).font(.headline)
                     Text(Self.dateLabel(card.date)).font(.caption).foregroundStyle(.secondary)
                     if let role = card.briefing?.role, !role.isEmpty {
                         Text(role).font(.caption).foregroundStyle(.secondary)

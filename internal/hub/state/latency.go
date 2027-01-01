@@ -11,10 +11,10 @@ import (
 // The latency steps (00011, RC §10): a phone action read → applied, applied
 // → the slice that shows it saved, and read → saved (the per-action total,
 // recorded together with applied_saved). 00018 (live link R7) adds a mailbox
-// event's arrival → the read it starts, and applied → the end of the first
-// cycle that handled a kind it nudged, written or not. 00024 adds the two of
-// a Watchman chat's message (transport TransportMac): the Mac took it → its
-// turn started, and that start → the first text of the reply.
+// event's arrival → the read it starts, and applied → the first handling of a
+// kind it nudged, or of the one record that shows it, written or not. 00024
+// adds the two of a Watchman chat's message (transport TransportMac): the Mac
+// took it → its turn started, and that start → the first text of the reply.
 const (
 	StepReadApplied  = "read_applied"
 	StepAppliedSaved = "applied_saved"

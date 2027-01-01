@@ -330,12 +330,13 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		w.macLoadOn = w.macLoad.On()
 	}
 	set, err := sources.All(sources.Config{
-		DB: o.DB, Store: st, Watches: watches, Sealer: h.kr, Mode: mode, Live: live,
+		DB: o.DB, Store: st, Watches: watches, Sealer: h.kr, Mode: mode, Live: live, Starting: sessionstart.Starting,
 		AssetDir: filepath.Join(o.Dir, assetDirName, transcriptAssetDir),
 		Home:     home, Away: away, Active: h.phoneLinked, View: h.sup.desktopView,
 		Activity:       o.Activity,
 		AgentEnv:       o.AgentEnv,
 		OnChatChange:   func() { h.publishSoon(slices.KindSessionChat) },
+		OnChatRead:     h.noteChatRead,
 		OnReportChange: func() { h.publishSoon(reportKinds...) },
 		OnGitChange:    func() { h.publishSoon("workbench") },
 		ReportFetch:    o.reportFetch,
@@ -445,6 +446,7 @@ func handlerDeps(o Options, st *state.Store, set *sources.Set, watches handlers.
 		Tower:      o.Tower,
 		Watchman:   o.Watchman,
 		UploadsDir: phoneUploadsDir(o),
+		Starting:   sessionstart.Starting,
 	}
 	// Typed nils stay nil interfaces.
 	if set.Sessions != nil {

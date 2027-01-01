@@ -1,7 +1,10 @@
 package tools_test
 
 import (
+	"bytes"
 	"fmt"
+	"log"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -90,6 +93,40 @@ func TestBrainstorm_MarkUnreadableAsks(t *testing.T) {
 	b.DirectApply = true
 	f.decides(t, "local_write", b, tools.TrustAsk, false, "unreadable, direct apply")
 	f.decides(t, "local_write", targetBinding(0), tools.TrustExecute, false, "no conversation, nothing to read")
+}
+
+// A mark that cannot be read is logged with the chat's id, once per chat until
+// it reads again.
+func TestBrainstorm_MarkUnreadableIsLoggedOnce(t *testing.T) {
+	f := newAutoFixture(t)
+	conv, other := f.targetChat(t, ""), f.targetChat(t, "")
+	var logged bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	lines := func(id int64) int {
+		return strings.Count(logged.String(), fmt.Sprintf("reading the brainstorm mark of chat %d: ", id))
+	}
+	rename := func(from, to string) {
+		t.Helper()
+		_, err := f.d.Exec(`ALTER TABLE chat_conversations RENAME COLUMN ` + from + ` TO ` + to)
+		require.NoError(t, err)
+	}
+
+	f.propose(t, "local_write", targetBinding(conv))
+	assert.Zero(t, lines(conv), "readable")
+	rename("brainstorm", "brainstorm_gone")
+	f.propose(t, "local_write", targetBinding(conv))
+	f.propose(t, "local_write", targetBinding(conv))
+	f.propose(t, "local_write", targetBinding(other))
+	assert.Equal(t, []int{1, 1}, []int{lines(conv), lines(other)})
+	assert.NotContains(t, logged.String(), "Brainstorm", "no title")
+
+	rename("brainstorm_gone", "brainstorm")
+	f.propose(t, "local_write", targetBinding(conv))
+	rename("brainstorm", "brainstorm_gone")
+	f.propose(t, "local_write", targetBinding(conv))
+	assert.Equal(t, 2, lines(conv), "failed again after it read")
 }
 
 // Every binding without an open mark decides as it did before the mark

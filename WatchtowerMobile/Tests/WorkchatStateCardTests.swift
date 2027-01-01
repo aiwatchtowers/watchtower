@@ -37,7 +37,10 @@ final class WorkchatStateCardTests: XCTestCase {
         try mirror(TerminalSessionState.self, DemoSeed.JSON.session(id, workbench: DemoSeed.acmeID, overrides))
     }
 
-    private func card(_ session: TerminalSessionState, _ snapshot: WorkbenchReplicaSnapshot, typing: Bool = true) -> WorkchatStateCard? {
+    private func card(
+        _ session: TerminalSessionState, _ snapshot: WorkbenchReplicaSnapshot, typing: Bool = true, at: Date? = nil
+    ) -> WorkchatStateCard? {
+        let now = at ?? self.now
         let access = PermissionAccess(grant: grant(typing: typing), requested: true)
         let input = SessionInputModel(
             session: session, snapshot: snapshot, grant: grant(typing: typing), typingRequested: true, delivered: nil, now: now,
@@ -138,6 +141,96 @@ final class WorkchatStateCardTests: XCTestCase {
             XCTAssertEqual(card.actions, [.newSession(targetID: 501)])
             XCTAssertEqual(WorkchatStateCard.Action.newSession(targetID: 501).accessibilityHint, "Starts a new session on #501 on your tower")
         }
+    }
+
+    // MARK: - A start in flight (#4097)
+
+    /// Not live, not started, the tower still launching: the record a start answered early publishes.
+    private func startingSession(_ overrides: [String: Any] = [:]) throws -> TerminalSessionState {
+        try session(15, [
+            "state_kind": "not_started", "live": false, "is_ring": true, "target_id": 501, "starting": true,
+            "created_at": DemoSeed.JSON.stamp(now)
+        ].merging(overrides) { _, new in new })
+    }
+
+    func testAStartInFlightSaysStartingWithNoAction() throws {
+        let card = try XCTUnwrap(card(try startingSession(), try snapshot()))
+
+        XCTAssertEqual(card.title, "Starting")
+        XCTAssertEqual(card.details, ["Your tower is setting the session up."])
+        XCTAssertNil(card.summary)
+        XCTAssertEqual(card.actions, [], "a second start would give a second session")
+    }
+
+    func testAStartPastTheLimitSaysToCheckTheTowerWithNoAction() throws {
+        let starting = try startingSession()
+        let late = starting.createdAt.addingTimeInterval(StartStage.recordWait + 600)
+        let card = try XCTUnwrap(card(starting, try snapshot(), at: late))
+
+        XCTAssertEqual(card.title, "Starting")
+        XCTAssertEqual(card.details, ["Your tower has not confirmed the start — check it on the tower."])
+        XCTAssertEqual(card.actions, [])
+    }
+
+    func testTheCardChangesAtTheLimitWithNoNewRecord() throws {
+        let starting = try startingSession()
+        let flip = try XCTUnwrap(WorkchatStateCard.flipsAt(starting))
+
+        XCTAssertEqual(flip, starting.createdAt.addingTimeInterval(180))
+        XCTAssertEqual(
+            card(starting, try snapshot(), at: flip.addingTimeInterval(-1))?.details,
+            ["Your tower is setting the session up."]
+        )
+        XCTAssertEqual(
+            card(starting, try snapshot(), at: flip)?.details,
+            ["Your tower has not confirmed the start — check it on the tower."]
+        )
+    }
+
+    func testOnlyAStartInFlightHasAMomentToFlipAt() throws {
+        XCTAssertNil(WorkchatStateCard.flipsAt(try startingSession(["live": true])))
+        XCTAssertNil(WorkchatStateCard.flipsAt(try startingSession(["state_kind": "failed"])))
+        XCTAssertNil(WorkchatStateCard.flipsAt(try startingSession(["starting": false])))
+    }
+
+    func testTheHeaderOfAStartInFlightSaysStarting() throws {
+        let starting = try startingSession(["state_caption": "Not running"])
+
+        for at in [now, now.addingTimeInterval(3_600)] {
+            let line = WorkchatModel.stateLine(starting, asOf: now, now: at)
+            XCTAssertEqual(line.caption, "Starting")
+            XCTAssertNil(line.time, "no age in the header either")
+        }
+    }
+
+    func testNotStartedWithoutTheFlagIsTodaysCard() throws {
+        let card = try XCTUnwrap(card(try startingSession(["starting": false]), try snapshot()))
+
+        XCTAssertEqual(card.title, "Not running")
+        XCTAssertEqual(card.actions, [.newSession(targetID: 501)])
+    }
+
+    func testAFailedStartShowsWhyAboveTodaysLine() throws {
+        let failed = try session(15, [
+            "state_kind": "failed", "live": false, "is_ring": true, "target_id": 416,
+            "agent_error": "The start did not finish — start it again"
+        ])
+        let card = try XCTUnwrap(card(failed, try snapshot()))
+
+        XCTAssertEqual(card.title, "Not running")
+        XCTAssertEqual(card.details, [
+            "The start did not finish — start it again",
+            "Its run ended on your tower. Start a new session on #416 to pick the work up."
+        ])
+        XCTAssertEqual(card.actions, [.newSession(targetID: 416)])
+    }
+
+    func testAFailedSessionWithNoReasonIsTodaysCard() throws {
+        let failed = try session(15, ["state_kind": "failed", "live": false, "target_id": 416, "agent_error": ""])
+        let card = try XCTUnwrap(card(failed, try snapshot()))
+
+        XCTAssertEqual(card.details, ["Its run ended on your tower. Start a new session on #416 to pick the work up."])
+        XCTAssertEqual(card.actions, [.newSession(targetID: 416)])
     }
 
     // MARK: - Needs approval

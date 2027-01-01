@@ -1,6 +1,6 @@
 # No briefing or day plan today
 
-The Inbox has no **Your day** card for today, or today's card has a brief but no plan, though yesterday's was there. Both halves are written once a day by the background sync, not when you open the Inbox.
+The Inbox has no **Morning brief** card for today, or today's card has a brief but no plan, though yesterday's was there. Both halves are written once a day by the background sync, not when you open the Inbox.
 
 ## What you see
 

@@ -64,6 +64,33 @@ final class WorkbenchSessionsOrderTests: XCTestCase {
         XCTAssertFalse(rows.contains(42))
     }
 
+    /// #4097: a start in flight is not ended, however long its record stays: Working, never "Older". Without the
+    /// flag, or failed, the same record groups as before.
+    func testAStartInFlightSitsWithTheWorkingSessions() throws {
+        func record(_ id: Int64, age: TimeInterval, _ overrides: [String: Any] = [:]) -> [String: Any] {
+            let stamp = DemoSeed.JSON.stamp(now.addingTimeInterval(-age))
+            return DemoSeed.JSON.session(id, workbench: DemoSeed.acmeID, [
+                "title": "Start \(id)", "state_kind": "not_started", "state_caption": "Not running", "live": false,
+                "is_ring": true, "starting": true, "created_at": stamp, "last_active_at": stamp
+            ].merging(overrides) { _, new in new })
+        }
+        let menu = try menu(extra: [
+            record(50, age: 5),
+            record(51, age: 25 * 3_600),
+            record(52, age: 5, ["starting": false]),
+            record(53, age: 25 * 3_600, ["starting": false]),
+            record(54, age: 5, ["state_kind": "failed"])
+        ])
+        func rows(_ title: String) -> [Int64] { menu.sections.first { $0.title == title }?.rows.map(\.id) ?? [] }
+
+        XCTAssertTrue(rows("Working").contains(50))
+        XCTAssertTrue(rows("Working").contains(51), "a day-old unconfirmed start is still not ended")
+        XCTAssertFalse(menu.older.contains { $0.id == 51 })
+        XCTAssertTrue(rows("Ended").contains(52))
+        XCTAssertTrue(menu.older.contains { $0.id == 53 })
+        XCTAssertTrue(rows("Ended").contains(54))
+    }
+
     /// An unknown state from a newer Mac: working while live, else ended.
     func testAnUnknownStateFallsBackOnLive() throws {
         let menu = try menu(extra: [

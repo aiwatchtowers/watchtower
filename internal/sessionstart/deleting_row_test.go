@@ -230,3 +230,14 @@ func TestADeleteRequestBetweenTheCheckAndTheLaunchStopsTheRun(t *testing.T) {
 		return !ok || info.Exited
 	})
 }
+
+// An exit reason is not worked out from a deleting row: it reads as gone.
+func TestExitedReason_DeletingRowReadsAsGone(t *testing.T) {
+	w := newWorld(t)
+	id := w.existingSession(w.target("Ship it"))
+	w.markDeleting(id)
+	code := 127
+	reason, err := w.deps().exitedReason(context.Background(), id, &code)
+	require.NoError(t, err)
+	assert.Equal(t, StartNotFinishedReason, reason)
+}

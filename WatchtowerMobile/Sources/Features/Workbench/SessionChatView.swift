@@ -13,7 +13,9 @@ struct SessionChatView: View {
     let replica: WorkbenchReplicaModel
     private let store: ReplicaStore
     private let requester: SessionChatRequester
+    private let recordConfirm: (ActionKind, Int) -> Void
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.columnTab) private var columnTab
     @Environment(\.localPushScope) private var pushScope
     @State private var viewModel: SessionChatViewModel
@@ -21,14 +23,21 @@ struct SessionChatView: View {
     @State private var showsAgents = false
     @State private var doneDisclosure = WorkchatAgents.DoneDisclosure.automatic
 
-    init(replica: WorkbenchReplicaModel, route: SessionChatRoute, store: ReplicaStore, requester: SessionChatRequester) {
+    init(
+        replica: WorkbenchReplicaModel,
+        route: SessionChatRoute,
+        store: ReplicaStore,
+        requester: SessionChatRequester,
+        recordConfirm: @escaping (ActionKind, Int) -> Void
+    ) {
         self.replica = replica
         self.store = store
         self.requester = requester
+        self.recordConfirm = recordConfirm
         self.route = route
         _viewModel = State(initialValue: SessionChatViewModel(
             sessionID: route.sessionID, agentID: route.agentID, toolUseID: route.toolUseID,
-            store: store, requester: requester
+            store: store, requester: requester, recordConfirm: recordConfirm
         ))
     }
 
@@ -64,9 +73,12 @@ struct SessionChatView: View {
         }
         .dismissesOwnPushes { env.navigation.clearLocalPush(subagentPush) }
         .navigationDestination(item: env.navigation.localPush(subagentPush, as: SessionChatRoute.self)) { route in
-            Self(replica: replica, route: route, store: store, requester: requester)
+            Self(replica: replica, route: route, store: store, requester: requester, recordConfirm: recordConfirm)
                 .detailRoot(isFirst: false)
                 .environment(\.localPushScope, subagentPush.slot)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { viewModel.enteredBackground() }
         }
         .onAppear { viewModel.appeared() }
         .onDisappear { viewModel.disappeared() }
@@ -81,7 +93,7 @@ struct SessionChatView: View {
 
     /// The chat's subagents, built once per render for the button and the sheet.
     private var agents: WorkchatAgents? {
-        viewModel.chat.map { WorkchatAgents(entries: $0.entries, sessionID: viewModel.sessionID, isKept: viewModel.keptAt != nil) }
+        viewModel.chat.map { WorkchatAgents(entries: $0.entries, sessionID: viewModel.sessionID, isKept: viewModel.showsKeptEntries) }
     }
 
     private var waiting: some View {

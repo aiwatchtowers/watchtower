@@ -310,7 +310,7 @@ func fillTaskResults(sessionDir string, entries []Entry, cache map[string][]hand
 		// the latest handback made at or before it.
 		for j := len(hbs) - 1; j >= 0; j-- {
 			if hbs[j].at.IsZero() || entries[i].At.IsZero() || !hbs[j].at.After(entries[i].At) {
-				t.Result = clipRunes(firstParagraph(hbs[j].text), maxTaskResultRunes)
+				t.Result = taskResultOf(hbs[j].text)
 				break
 			}
 		}
@@ -395,6 +395,12 @@ func firstParagraph(text string) string {
 		out = append(out, strings.TrimRight(l, "\r"))
 	}
 	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+// taskResultOf is the text a task card shows for a handback: its first
+// paragraph, cut to maxTaskResultRunes.
+func taskResultOf(text string) string {
+	return clipRunes(firstParagraph(text), maxTaskResultRunes)
 }
 
 func clipRunes(s string, n int) string {

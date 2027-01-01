@@ -123,6 +123,18 @@ package enum TrackerQueries {
         )
     }
 
+    /// The one issue of `tracker` under `key` that is not deleted; nil when
+    /// there is none, or several accounts have one — for a record that names
+    /// no account, where a guess could open another site's ticket.
+    package static func fetchOnlyLiveIssue(_ db: Database, tracker: TrackerIssue.Tracker, key: String) throws -> TrackerIssue? {
+        let live = try TrackerIssue.fetchAll(
+            db,
+            sql: "SELECT * FROM tracker_issues WHERE tracker = ? AND key = ? AND is_deleted = 0 LIMIT 2",
+            arguments: [tracker.rawValue, key]
+        )
+        return live.count == 1 ? live[0] : nil
+    }
+
     // MARK: - Epic / project progress
 
     /// Epics and projects with at least three issues: counts, done share and

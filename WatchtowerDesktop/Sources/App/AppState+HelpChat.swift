@@ -2,9 +2,12 @@ import AppKit
 import ChatUI
 import ChatWire
 import Observation
+import OSLog
 import WatchtowerChatText
 import WatchtowerCore
 import WebKit
+
+private let helpChatLog = Logger(subsystem: Constants.bundleID, category: "chat")
 
 /// The chat panel over the current tab: the work chat (⌘/, "Ask Watchtower") or the help chat ("Help").
 enum ChatPanelKind { case ask, help }
@@ -125,6 +128,7 @@ extension AppState {
             if isCurrent { helpChat.lastID = note.id } else { chatEnvironment.defaults.removeObject(forKey: key) }
         } catch {
             // Nobody knows: this question starts a new chat.
+            helpChatLog.error("reading the noted help chat \(note.id): \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -194,6 +198,7 @@ extension AppState {
             }
         } catch {
             // Nobody knows: the chat help shows goes on, else a new one.
+            helpChatLog.error("reading the help chat \(id): \(error.localizedDescription, privacy: .public)")
             guard help.isShowing(conversationID: id) else { return nil }
             return .init(id: id, updatedAt: chatEnvironment.now(), isArchived: false, hasMessages: true, isStreaming: isAnswering)
         }

@@ -311,7 +311,7 @@ func TestOpenCodeToolsServer(t *testing.T) {
 	f := scripted(t, nil)
 	t.Setenv("WT_TEST_SOCKET", "sock")
 	c := f.client(t, "", "x.db")
-	c.SetMCPArgs([]string{"--chat"})
+	c.SetMCPArgs([]string{"--chat", "--surface", "target", "--conversation", "12", "--turn", "t1"})
 	c.SetMCPEnvVars([]string{"WT_TEST_SOCKET", "WT_TEST_UNSET"})
 	_, _, err := c.QuerySync(t.Context(), "", "hi", "")
 	require.NoError(t, err)
@@ -323,7 +323,9 @@ func TestOpenCodeToolsServer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, providers.ReviewReadonly, c.InvocationProfile())
 	got := f.requests(t, "session/new")
-	assert.Contains(t, got[0], `"args":["mcp","--db-path","x.db","--chat"]`)
+	// The conversation's number is how the server finds the chat's brainstorm
+	// (TGT-BRIEF-03).
+	assert.Contains(t, got[0], `"args":["mcp","--db-path","x.db","--chat","--surface","target","--conversation","12","--turn","t1"]`)
 	assert.Contains(t, got[0], `"env":[{"name":"WT_TEST_SOCKET","value":"sock"}]`)
 	assert.Contains(t, got[1], `"mcpServers":[]`)
 

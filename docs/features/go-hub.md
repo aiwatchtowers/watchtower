@@ -35,7 +35,7 @@ One runtime (`internal/hub`, `Run`) inside the daemon joins these packages:
 | `internal/hub/actions` | The processor (ordered actions per phone by `action_seq`: hold ahead of a gap, one `resend_from` per gap (asked again once the ask is 10 minutes old and another action is read ahead of it, #1498), `skip_to`, the exactly-once ledger, `received`/final echoes, the legacy unordered path, controls, and the phone's `device-<id>` record through `link.Center.ApplyDeviceRecord`, on CloudKit's shared `RelayZone` and, since G1, in its relay mailbox with no creator check, see `relay-client.md`) and the dispatcher; the hosted relay keeps one mailbox per phone, read drain-then-read per phone as in phase 1 (a zone event reads only the mailbox it names, see Phase 4 → Relay ops per action), while the shared `RelayZone` (`actions/shared.go`) is read once per pass with every record routed to the phone its envelope's sender names (every linked phone with or without a relay id; a name naming another device than its sender is dropped as `sender_mismatch`; the hub's own records go to the phone whose key opens them; `control_queue` keyed `<zone>@<device>`, moved when a phone's mailbox changes shape; a failed phone's records wait for the next pass with the zone token held back; only a record whose own content fails is struck, and it is passed over after `MaxRecordStrikes` = 3 failures over at least `StrikeWindow` = 10 min — a store or transport error never strikes); `actions/handlers` holds every action handler (asks, board, session start/stop, session input and Interrupt, permission answers, chat/report requests, recording uploads). |
 | `internal/hub/slices` | The publisher (hash per record, debounced saves with a 60 s full diff — on the relay the debounce (150 ms, at most 1 s) is the urgent kinds' (`UrgentKinds`) only: the others are collected for a fixed 1 s from the first one marked and their changed records go out in one Save (`batch.go`), after the heartbeat, the urgent kinds and the nudged ones, at most 768 KiB each so a batch is one relay request; hashes, outcomes, retries and deletes stay per kind, a refusal that depends on what was sent (not cycle-wide, or `hub_quota`) falls back to one Save per kind in the same cycle, a kind whose last Save (its own, or a batch with it) failed with `ErrUnavailable` or `hub_quota` goes on its own after the batch until it is saved, nudged again or not (a failing heartbeat too; the urgent kinds keep their place), the longest-failed first (`Publisher.alone`), so one kind whose content always fails starves no other, records sealed under an epoch retired meanwhile are not sent, and a newly linked phone's first cycle and CloudKit are not batched; only the kinds an applied phone action nudges (`PublishNow`) skip the debounce; one that arrives while a cycle runs is taken between its kinds and saved next, not after the cycle; they are still held by the transport spacing and by a failed save's retry (the backoff, or the relay's `retry_after_s` after RATE_LIMITED, capped at `RetryRateLimitedMax` 60 s); a held kind keeps its time across the periodic full diff and Resume's full diff, which cover only the kinds not held, except that a Resume after a transport switch drops the retries (and backoffs) of the old transport, spacing holds kept; one kind's failed save does not stop the cycle (#1761): the later kinds still go and only the failed one is retried, on its own backoff (1 s doubling to 10 s, to 5 min for `record_too_large`/`unsupported_version`), while a transport- or zone-wide refusal (`unavailable`, `hub_quota`, `rate_limited`, `forbidden`, `not_vouched`, `unsupported_version`, `entitlement_inactive`; a save, a delete or a save of alert signals whose every record is refused `unavailable` in its outcome counts as such, and the failure line names the first record refused, while a write with any record done or refused for another reason skips the refused records and goes on, so a batch is judged over all its kinds' records: one refused whole ends the cycle and its kinds go on their own from then on, one that took any record leaves the refused ones as their kinds' skips, #3866), ctx, a pause and an epoch rotation still end the cycle (on the relay `hub_quota` does not, except in a newly linked phone's first cycle: a kind that does not fit must not hold back the others; there a refused kind's backoff doubles up to `RetryQuotaMax` 60 s, not 10 s, except an urgent kind's and the heartbeat's) (the kinds it never tried back off by the stopping failure's class, by the plain backoff after an epoch rotation, not at all after a pause); `last_publish_at` moves unless the cycle tried kinds and finished none —, the 900 KB guard, heartbeat), the change watch (`data_version` poll: 250 ms while a phone was in touch within the last 10 min (`ActiveWindow`), else 1 s; nudges from handlers and the session-state lane) and `slices/sources`, one source per slice kind. |
 | `internal/hub/alerts` (phase 4) | The pusher: work alerts to the paying phones over the relay's `send_alert`, at most once per (alert key, phone), with the `alert_pushes` ledger (below). |
-| `internal/hub/measure` (phase 4) | `Recorder`: content-free latency samples (read → applied → slice saved) into `latency_samples`. |
+| `internal/hub/measure` (phase 4) | `Recorder`: content-free latency samples (read → applied → slice handled) into `latency_samples`. |
 | `internal/hub/platform` | Darwin/Linux specifics: the owner-away signal, keeping the machine awake, and `PeerUID` (the unix-socket peer check of the control socket and the bridge client). |
 | `WatchtowerDesktop/Sources/CloudBridgeCore` + `WatchtowerCloudBridge` (phase 3) | `WatchtowerCloudBridge.app`, the signed `LSUIElement` helper at `Watchtower.app/Contents/Helpers/` (bundle id `com.watchtower.desktop.cloudbridge`, its own provisioning profile `WATCHTOWER_BRIDGE_PROFILE` — required by a release build, left out with a warning otherwise — checked by `scripts/check-bridge-signing.sh`): serves `--socket <hub dir>/bridge.sock` (0600, peer uid checked, Hello first, the hub's two zones only, assets read from `<hub dir>/assets` and downloads written under `<hub dir>/downloads` only, a refused frame answered `bad_request` and the connection closed, a late answer to a closed connection dropped), hand-coded frames (`BridgeFrames.swift`, pinned by `frames.json`), `BridgeTagMap` in `<hub dir>/cloudkit/bridge.db` (change tag → `tag_seq`, server change token → cursor, the `generation` minted with the file; another generation's cursor or tag is `token_expired`), the private database through the `BridgeDatabase` seam: conditional saves as `.ifServerRecordUnchanged` with the last known system fields (a conflict carries the server copy), conditional deletes checked against one read of the batch (not atomic — the hub deletes conditionally only write-once records and its own echoes), change feeds without assets (a relay record's name is its `asset_id`; `Download` fetches the asset) and failed whole when one record fails; the share code moved from the Swift hub's `ShareService` (`CloudKitZoneShares`, which `CloudKitShareService` wraps until the Swift hub goes; `EnsureShares` creates the zones first); silent pushes → `Event{pull_now}` through its own database subscription `watchtower-bridge-db-<hub_id>` (the phone's `ask-alert-<hub_id>` is never touched); exit after 10 minutes without the daemon. It links `WatchtowerSync` and GRDB only and references no sealing, opening or key type nor an entry point that reaches one (`CloudBridgeTests.testBridgeNeverOpensEnvelopes`). |
 | `internal/hub/hubtest` | Test-only: the Go phone emulator (`Phone`) and its hosted-relay store. Never imported by production code. |
@@ -101,6 +101,10 @@ Desktop's own launch path takes the same flock) from the place decision until th
 place on the row (`terminal_sessions.start_notice`, migration 00184), fails a row it could not move into its worktree
 with `Could not move the session into its worktree: …` instead of deleting it, and watches the launch 3 s for an
 exit 127 (`<agent> was not found`). The Desktop's reasons are pinned by `internal/sessionstart/testdata/desktop_contract.json`.
+The finish's budget is `sessionstart.FinishBudget` (3 min), shared with the phone's early start
+([Early session start](#early-session-start-4097)), which reports a missing binary the same way: refused before the row
+when the hub can detect it (the agents with `harness.Caps.LaunchViaCLI`), while an exit 127 after the answer is only
+on the row.
 **Migration numbers (merges of main, 2026-11-09 and 2026-11-10).** The branch's `start_notice` and `upload_id`
 migrations were first numbered 00169/00170, then 00179/00180; main took both pairs (`llm_call_attempts`/
 `daily_digest_attempt`, then `review_overview_parts`/`review_reviewer_threads`), so they are now 00184/00185. A dev
@@ -164,9 +168,11 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
 - `00022_device_notifications_off` (#2837) — `devices.notifications_off INTEGER NOT NULL DEFAULT 0`, written only from the
   phone's `device` record.
 - `00023_running_actions_session` (#3675) — nullable `running_actions.session_id`: the session an action still running
-  has started (`watchman_start`), still never its params.
+  has started (`watchman_start`; an early `session_start` too), still never its params.
 - `00024_latency_taken_steps` (#3950) — `latency_samples` also takes the steps `taken_started` and `started_text` with the
   transport `mac`: a message the Mac took from a phone for a Watchman chat, up to the first text of its reply.
+- `00025_early_starts` (#4097) — `early_starts(session_id PRIMARY KEY, started_at)`: early phone starts not yet settled
+  ([Early session start](#early-session-start-4097)).
 
 New columns hold ids, counters, timestamps and error classes only, except 00021's `devices.model`, `devices.app_version` and `pending_devices.app_version`: unsealed TEXT device labels the phone's hello and record carry (payload content stays sealed). The only plaintext the
 sidecar keeps is today's: `held_session_lines.line` (a phone line held behind the owner's draft) and the Swift
@@ -949,20 +955,19 @@ re-checked in its Task 0; the plan's Global Constraints, Decisions and Known lim
   empty entries. It also goes when the phone is unlinked, when the hub is off the relay, and while the account state is unknown (`apns_failures` null reads as "" in `hub phones`). It never expires by time, and a new
   reason replaces the old one.
 - **Latency samples** (`internal/hub/measure`, RC §10). `Recorder.Applied` for an action applied on its first read
-  (a held action measures the phone's gap, not the hub) writes `read_applied`; the first save of one of its slice
-  kinds whose read began after the apply, within `SaveWait` (60 s), writes `applied_saved` and `read_saved` together;
-  waiting applies are in memory (256 at most). Live link R7 (#1992) adds: `read_applied` is per record (the time the
-  processor reached the record, not its page, so an earlier record's handler time is left out); every sample of an
-  action carries its kind (`latency_samples.kind`); `Recorder.NudgeCycleDone`, called by the publisher at a cycle's
-  end for every kind it handled, written or not, writes `nudge_saved` (apply → that cycle's end) once per apply for
-  the first such cycle whose read of the kind began after the apply; `Recorder.EventRead` writes `event_read`
+  (a held action measures the phone's gap, not the hub) writes `read_applied`, per record: from the time the processor
+  reached the record, not its page. Every sample of an action carries its kind (`latency_samples.kind`). The publisher
+  calls `Recorder.Handled` for each kind it handled and each record of it, written or not; the first handling that
+  shows a waiting apply writes `nudge_saved` (apply → handling done) and, only when it wrote, `applied_saved` and
+  `read_saved`; then the wait is gone. Which handling shows it, the `KindOptions.Measure` rules of the two session
+  actions and the known limits are in live-link.md → R7. Waiting applies are in memory (256 at most). `Recorder.EventRead` writes `event_read`
   (`transport.Event.ArrivedAt`, stamped by each transport's `emit`, → the start of the read it triggers: the
   processor's `PassEvent` stamps it after the own-echo check, so the hub's own echoes are not timed, and only when
   that read reached the mailbox — a page, maybe empty, or the inline record it applies without a read; an event an
   earlier read already took reads nothing and gives no sample. An event the processor does not narrow to one phone's
   own mailbox — another zone, or a transport that is not an `EventPuller` — is stamped as its full pass starts). `hub diagnostics` reads both groupings in one read-only transaction; a
   sidecar not yet at 00018 gives the all-kinds rows only. An
-  apply stops waiting once it has both its save and its cycle end, or after `SaveWait`. Batched once a second, never
+  apply stops waiting once a handling closed it, or after `SaveWait` (60 s). Batched once a second, never
   inside a pass transaction; pruned once a minute to 7 days and 20 000 rows. Nothing leaves the device; the 500 ms
   line reads the relay p50 of `read_saved` (the all-kinds row).
 - **Desktop.** Settings → Mobile shows the Relay row (connection, push-off, storage-full lines) and per-phone lines
@@ -1318,7 +1323,7 @@ report milestones of `session_timeline` — still follow the state change's `sig
   takes every pending signal of both kinds (`TestABurstOfUrgentSignalsDuringAPassMakesOneFollowUpPass`). Report
   requests start passes at most once per 60 s per session (`RequestSpacing`; a refused request sends no signal); a
   chat pass reads only watches that are due (`Every` 3 s per watch), so a burst of chat requests reads nothing more.
-  A pass in flight is not interrupted: the request waits for it to end (up to its runs' timeouts, 30 s per report).
+  A report pass in flight is not interrupted: the request waits for it to end (up to its runs' timeouts, 30 s per report). A chat pass takes a newly requested feed after the read in flight ("Session chat: read order and feed cache" below).
 - **Failure modes.** The host closing mid-pass (the runner's ctx ends): the run in flight stores nothing and the
   request stays due with the network for the next pass (`TestSessionReportARequestCutByStopStaysDue`); the ended ctx
   ends the runner's loop, so signals still pending do not matter (a wait entered with ctx already ended consumes
@@ -1352,6 +1357,16 @@ report milestones of `session_timeline` — still follow the state change's `sig
   (`SessionStateChanged`) and the loop (`takeDue`/`restore`/`requestNow`) under the runner's or the cadence's mutex;
   `restore` ORs a cut run's flags back and skips a run a later pass stamped, so a request that lands during a pass is
   never lost. The wake tokens are lock-free one-slot channels.
+
+## Session chat: read order and feed cache (2026-12-31, #4098)
+
+The `session_chat` source still reads one feed at a time. A pass takes held full payloads first, then feeds no pass
+took yet, then feeds whose first read failed, then the rest; after every turn the held full payloads that became
+storable and the feeds requested mid-pass go ahead of the queue (`takeJoined`), one read per feed per pass (storing a held full payload is not a read). A main feed
+is read through `sessionagent.FeedCache`, which parses only appended bytes, and a keep-warm round beside `Run` reads
+the held feeds on about once a minute without publishing. The bounds, the drop rules and the waits that remain:
+[session-chat-feed.md](session-chat-feed.md), "Session open speed". Tests:
+`internal/hub/slices/sources/session_chat_order_test.go`, `session_chat_cache_test.go`.
 
 ## Inbox Tune from the phone (2026-12-02, #2427, ask #1997)
 
@@ -1595,7 +1610,8 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
   `applied` with `session_id`, or failed with its message — goes through `Processor.LateEcho` into the same record,
   replacing the ledger's stored `held`. A late `applied` nudges the kind's `NudgeTable` slices first, as a pass does.
   Before, the deadline answered `outcome_unknown` while the start went on, and the phone's Try again started a
-  second session.
+  second session. A phone start with `early` rarely gets that far: it answers as soon as its row is written
+  ([Early session start](#early-session-start-4097)).
 - **Early `held` with the session (`withStartedSession`, #3675).** `watchman_start` starts a session and then goes
   on, so as soon as the launch returns it stores the id in its `running_actions` row and in the begun ledger record
   (one transaction) and answers `held` `{session_id}`; every later outcome carries the id. A launch slower than the
@@ -1633,6 +1649,56 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
   final the next hub decided): the work's own echo or a later process's `outcome_unknown`, whichever comes first; the other gets
   `ErrNotDecided`. A deadline answered without a late-echo writer, or whose row cannot be stored, stays
   `outcome_unknown` as before.
+
+## Early session start (#4097)
+
+Spec: `docs/superpowers/specs/2026-12-31-early-session-start-echo-design.md`. `session_start` takes `early: true`
+(sent by the phone); without it (an older phone, `watchman_start`, the orchestrator) a start is synchronous, as
+before, and the CLI's `Begin`/`Finish` are unchanged.
+
+- **New session.** The port writes the row, calls `handlers.EarlyStart.Started` (one sidecar transaction: the
+  `early_starts` marker, and the session id in the action's `running_actions` row and begun ledger record) and answers,
+  so the phone gets `applied {session_id, stage: "starting"}`. Placement, launch and the launch watch go on under the
+  port's own context (`sessionstart.FinishBudget`), and `Finished` then deletes the marker, nudges `terminal_session`
+  and, on success, brings the window forward if asked. If `Started` fails (no sidecar) or the port is closing, the
+  start is finished before the answer. The target stays in flight until the finish ends: a second start is `conflict`.
+- **Reopen (`open_existing`).** Answered once the session host holds the launch; only the launch watch (about 3 s)
+  runs behind the answer. No marker. A session that already runs is answered at once.
+- **What `applied` means.** The session exists and its launch is under way, not that the agent runs. A refusal before
+  the row (validation, a start in flight, a missing agent binary the hub can detect before the row: that of the agents
+  with `harness.Caps.LaunchViaCLI`, which are Codex, Copilot, Antigravity and OpenCode; a missing Claude shows as exit
+  127 after the answer) is still a failed echo with no row. A failure after the answer is written on the row: the
+  agent's "was not found" line (exit 127), "Watchtower could not record the session's launch" (a run never marked),
+  "another start of this workbench is still placing" (the placement lock), "the session host is not running" or "could
+  not be read", a placement's own reason, else, for a finish that ended with an error without having launched (not
+  when another client had already launched the row), "The start did not finish — start it again" (only while the row
+  has no `agent_state`). A wait for the lock or the host that the finish's own context cut (the port's close, its
+  budget) writes none of the lock's and host's reasons, only that last line.
+- **The failure on `terminal_session`.** A session that is not live and whose failure is still its row's last state
+  (`agent_failed_at = agent_state_at`) is published `failed` with its `agent_error` (`resolveState` in
+  `internal/hub/slices/sources`), for a failed launch and for a run that exited after a failed turn. A finished
+  session, one with a later state and one with an open ask or review read as before. Only this record says so:
+  `sessionstate.Resolve` keeps hook states run-scoped (PROJ-11), and the Mac shows "Not running". `state_at` stays
+  empty, as for every session that is not live, so no work alert follows from it.
+- **`starting` on `terminal_session`.** True while this hub process holds the start in flight
+  (`sessionstart.Starting`): every new session it creates, early or synchronous, from the row's insert until the finish
+  ends. False for a reopen and for a row another process started.
+- **Marker and recovery.** `early_starts(session_id, started_at)` (sidecar 00025) says an early start has not settled.
+  A finish that could not say how it ended (`handlers.ErrStartNotSettled`: cut off, the host unreadable, the failure
+  not written, a panic) keeps it, and the attached hub settles it at once. `StartRunning` settles, in the background,
+  the starts that ended with no hub attached and every marker whose start is not in flight in this process:
+  `FailInterruptedStart`, then the marker goes. A live run (also one in an earlier session host) is left alone. With no
+  run in the host the row gets "The tower restarted before this session started". With an exited run it gets the
+  run-never-marked line, else the "was not found" line (exit 127), else "The start did not finish — start it again".
+  The write only lands on a row with no `agent_state`. An unreadable host or a failed write keeps the marker.
+- **Hub restart before the echo.** Once `Started` has saved the session id, the action answers `outcome_unknown` with it.
+- **Close.** `Port.Close` cancels the background finishes and waits at most 2 s; a finish outliving that records its
+  reason without the host.
+- **v1 limits.**
+  - A `session_stop` while the session is still being placed is not handled.
+  - A reopen has no marker: a hub stopping during its watch settles nothing.
+  - A hub dying between the row's write and `Started` leaves a plain `outcome_unknown` with no id and no marker, and
+    the row stays without a reason.
 
 ## Automation start form (2026-12, #2683)
 

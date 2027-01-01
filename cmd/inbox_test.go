@@ -591,7 +591,8 @@ func TestInbox09_GenerateHoldsWatermark(t *testing.T) {
 	assert.Equal(t, 1000.0, wm, "a manual run never moves the watermark")
 }
 
-// watchtower inbox lists the items a rule folds, marked in text and JSON.
+// watchtower inbox lists the items a rule folds, marked in text and JSON; its
+// header counts them apart from what waits.
 func TestInboxCommand_MarksFolded(t *testing.T) {
 	cleanup := setupInboxTestEnv(t)
 	defer cleanup()
@@ -613,6 +614,7 @@ func TestInboxCommand_MarksFolded(t *testing.T) {
 	}
 	assert.Regexp(t, `Folded item +\(folded\)`, run(false))
 	assert.Equal(t, 1, strings.Count(run(false), "(folded)"))
+	assert.Contains(t, run(false), "Inbox (1 pending, 1 unread, 1 folded)\n")
 	var items []struct {
 		Snippet string
 		Folded  bool

@@ -207,10 +207,40 @@ func TestGetInboxCounts(t *testing.T) {
 	err = db.MarkInboxRead(int(id2))
 	require.NoError(t, err)
 
-	pending, unread, err := db.GetInboxCounts()
+	pending, unread, folded, err := db.GetInboxCounts()
 	require.NoError(t, err)
 	assert.Equal(t, 2, pending)
 	assert.Equal(t, 1, unread) // one unread (the first one)
+	assert.Zero(t, folded)
+}
+
+// TestGetInboxCounts_FoldedDoNotWait: a pending item a rule folds is counted
+// apart, read or not (INBOX-10); one the list does not show is in no count,
+// and a calendar invite it shows is pending.
+func TestGetInboxCounts_FoldedDoNotWait(t *testing.T) {
+	db := openTestDB(t)
+	for _, ts := range []string{"1.1", "2.1", "3.1", "4.1", "5.1"} {
+		_, err := db.CreateInboxItem(InboxItem{ChannelID: "C1", MessageTS: ts, SenderUserID: "U1", TriggerType: "mention"})
+		require.NoError(t, err)
+	}
+	_, err := db.CreateInboxItem(InboxItem{ChannelID: "e1", MessageTS: "6.1", SenderUserID: "U1", TriggerType: "calendar_invite"})
+	require.NoError(t, err)
+	for _, q := range []string{
+		`UPDATE inbox_items SET rule_action = 'fold' WHERE message_ts IN ('2.1', '3.1', '4.1')`,
+		`UPDATE inbox_items SET read_at = '2026-11-01T10:00:00Z' WHERE message_ts = '3.1'`,
+		`UPDATE inbox_items SET status = 'resolved' WHERE message_ts = '4.1'`,
+		`UPDATE inbox_items SET archived_at = '2026-11-01T10:00:00Z' WHERE message_ts = '5.1'`,
+	} {
+		_, err := db.Exec(q)
+		require.NoError(t, err, q)
+	}
+	pending, unread, folded, err := db.GetInboxCounts()
+	require.NoError(t, err)
+	assert.Equal(t, []int{2, 2, 2}, []int{pending, unread, folded})
+
+	items, err := db.GetInboxItems(InboxFilter{})
+	require.NoError(t, err)
+	assert.Len(t, items, pending+folded, "the header agrees with the list")
 }
 
 func TestGetInboxItemsForBriefing(t *testing.T) {

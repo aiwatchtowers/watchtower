@@ -56,6 +56,7 @@ const (
 	sentenceMessageGone   = "This message no longer exists."
 	sentenceBadRequest    = "Watchtower couldn't apply this: the request is incomplete. Update the app."
 	sentenceMacOnly       = "Only the Mac can do this."
+	sentenceNotDesktop    = "Couldn't change the brainstorm: the owner changes it in Watchtower Desktop."
 	sentenceEmbeddedOnly  = "This chat's replies are written by its own session."
 	sentenceMainChat      = "Watchtower's chat writes this chat itself. Update the app."
 	sentenceWorkbenchGone = "This workbench no longer exists."
@@ -92,13 +93,33 @@ func refuseMainChatTx(tx *sql.Tx, conv int64) error {
 // is not one — the main chat's rows are the chat engine's alone.
 var ErrNotEmbedded = errors.New("not an embedded chat")
 
-// embeddedOnly is what chat.reply.finish, chat.message.append and
-// chat.set_brainstorm accept: the Mac (over its socket) writing an embedded
-// chat's notice, reply end or brainstorm mark — never the hub's `chat`
-// grant, and never a main chat's reply (review M3).
+// embeddedOnly is what chat.reply.finish and chat.message.append accept: the
+// Mac (over its socket) writing an embedded chat's notice or reply end —
+// never the hub's `chat` grant, and never a main chat's reply (review M3).
+// Any process of the owner's passes it: a command that lifts an Approve asks
+// desktopOnly.
 func embeddedOnly(c *tower.Ctx) error {
 	if c.Origin.Transport != "socket" {
 		return tower.Refuse(api.CodeNotPermitted, sentenceMacOnly)
+	}
+	return nil
+}
+
+// desktopOnly is what chat.set_brainstorm accepts: the signed Watchtower
+// Desktop on the socket (Origin.Desktop, the check of an AGENT-07 owner
+// gesture), so an agent in a terminal cannot end the brainstorm that holds
+// writes for the owner's Approve. The hub is refused too. Why a check failed
+// is logged: one that ran out of time is not a stranger.
+func desktopOnly(ctx context.Context, c *tower.Ctx) error {
+	if err := embeddedOnly(c); err != nil {
+		return err
+	}
+	if c.Origin.Desktop == nil {
+		return tower.Refuse(api.CodeNotPermitted, sentenceNotDesktop)
+	}
+	if err := c.Origin.Desktop(ctx); err != nil {
+		log.Printf("chat.set_brainstorm: refused, the caller is not the checked Desktop: %v", err)
+		return tower.Refuse(api.CodeNotPermitted, sentenceNotDesktop)
 	}
 	return nil
 }
@@ -396,13 +417,14 @@ func chatSelectBranch(ctx context.Context, c *tower.Ctx, q api.ChatSelectBranchR
 	})
 }
 
-// chatSetBrainstorm writes a target chat's brainstorm mark, from the Mac
-// only: ending a brainstorm lifts the Approve of a trusted tool
+// chatSetBrainstorm writes a target chat's brainstorm mark, from the signed
+// Desktop only: ending a brainstorm lifts the Approve of a trusted tool
 // (tools.Registry.resolveTrust). A chat with messages never becomes a
 // brainstorm; accepting and ending change only an open one, and on any other
 // row are done with nothing written. updated_at stays: the mark is no turn.
 func chatSetBrainstorm(ctx context.Context, c *tower.Ctx, q api.ChatSetBrainstormRequest) (api.ChatDone, error) {
-	if err := embeddedOnly(c); err != nil {
+	// Before the transaction: the check runs codesign.
+	if err := desktopOnly(ctx, c); err != nil {
 		return api.ChatDone{}, err
 	}
 	if !slices.Contains([]string{"", brainstormOpen, brainstormAccepted}, q.State) {
