@@ -412,8 +412,7 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
 - **Briefing and day plan** — the fresh-install bypass above. One briefing and
   possibly one day plan move earlier on day one; people cards run in the first
   cycle that has situations. Runs per day do not grow.
-- `docs/daemon-pipeline.md` (people first-cycle note, briefing throttling,
-  cadence table) carries the same rules.
+- How often each phase runs is in [daemon-cycle.md](daemon-cycle.md).
 
 ## Home (Desktop, P2)
 

@@ -162,7 +162,7 @@ jobs:
               - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,internal/chatengine/testdata/**,internal/hub/slices/sources/testdata/**,Makefile,scripts/mobile-*,.github/workflows/ci.yml}'
             # The guide's tests also resolve its links to the developer docs.
             guide:
-              - '{docs/guide/**,docs/features/**,docs/mcp-server.md,scripts/tests/test-ci-path-filters.sh}'
+              - '{docs/guide/**,docs/features/**,scripts/tests/test-ci-path-filters.sh}'
             deck:
               - '{streamdeck/**,internal/tower/api/testdata/MacLoadState.json,internal/db/schema.sql,WatchtowerKit/Tests/Fixtures/permissions/allow_block_cases.json,Makefile,.github/workflows/ci.yml}'
 

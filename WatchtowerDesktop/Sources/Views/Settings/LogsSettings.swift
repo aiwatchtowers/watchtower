@@ -50,7 +50,7 @@ struct LogsSettings: View {
         /// Jira sub-loggers now write through the daemon's stream too
         /// (cmd/logfile.go's `routeStdLog`/`subLogger`), so what is left is
         /// code writing to stderr directly — the pid-file cleanup warnings.
-        /// Wording mirrors the data-paths table in docs/daemon-pipeline.md
+        /// Wording mirrors the data-paths table in docs/features/daemon-cycle.md
         /// (dual-path, task 5's commit 079fde23).
         var caption: String? {
             switch self {
