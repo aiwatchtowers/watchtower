@@ -2,8 +2,8 @@ import SwiftUI
 import GRDB
 import WatchtowerCore
 
-/// The Inbox's Learned Rules (opened from the header's ⋯ in the reading
-/// pane): mutes and boosts, with an inline add form under the `+` — no sheet.
+/// The Inbox's Learned Rules (opened from the folder menu, in the
+/// reading pane): mutes and boosts, with an inline add form under the `+` — no sheet.
 struct InboxLearnedRulesView: View {
     @State private var vm: InboxLearnedRulesViewModel
     @State private var showAdd = false

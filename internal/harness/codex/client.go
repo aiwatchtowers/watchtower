@@ -95,8 +95,8 @@ func (c *Client) takeImages() []string {
 // web_search on its cached index (the main chat session only, ask #533).
 // Never "live": live opens any URL the model names, query string included,
 // from OpenAI's side, which is a page fetch — the exfiltration channel
-// WebFetch stays hidden for (chat-redesign-backends.md). Without it a run turns web
-// search off, whatever the owner's codex config says.
+// WebFetch asks the owner for (chat-redesign-backends.md). Without it a
+// run turns web search off, whatever the owner's codex config says.
 func (c *Client) SetWebSearch() { c.webSearch = true }
 
 // webSearchArg is the run's explicit web_search setting (SetWebSearch).

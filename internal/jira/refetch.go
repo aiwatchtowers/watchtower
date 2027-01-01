@@ -31,11 +31,11 @@ const refetchPageSize = 100
 // page finishes the project.
 //
 // A failed page leaves the cursor where it was. A failure the project itself
-// causes (refetchGiveUp: a 4xx other than 429, a response that does not
+// causes (refetchGiveUp: a 4xx other than 408 and 429, a response that does not
 // decode, a bad issue id, a page that does not move the cursor) would repeat
 // on every pass, so it is logged and the project's refetch is given up: its
 // issues keep their old keys until they change in Jira. Anything else — a
-// 429/5xx after the client's own retries, a network failure, a cancelled
+// 408/429/5xx after the client's own retries, a network failure, a cancelled
 // context, a database write — stops the pass and is returned for the caller
 // to log, or to abort the account on when it is accountLost; the next pass
 // resumes from the cursor.
