@@ -15,6 +15,7 @@
 ## Rules
 
 - **R1. Who queues.** Only the composer's `sendDraft`. A programmatic `send(...)` is refused while busy, as today. An edit of an old message is never queued. Blank text, a tray still loading, `holdsTurns()` and unread history refuse as today.
+  An app-written prompt (a task brief, a next-step button) is programmatic too, also when it goes through the field.
 - **R2. When.** A composer send queues when a turn is busy, when the turn is held elsewhere, or when messages already wait.
 - **R3. Order.** One message per turn, in order, and the next only after a complete reply. The head takes the collected follow-ups with it; a follow-up starts nothing by itself while messages wait.
 - **R4. A message owns its quotes and files.** They leave the composer at the press. Quotes and files of a request not yet `started` belong to that request and never join a queued message.
@@ -64,7 +65,7 @@ Tasks 1 to 3 share `EmbeddedChatEngine.swift`, so they run one after another. TD
 - Tests: the four of the table, and `testSendsDuringATurnGoOneByOneInOrder`, `testAProgrammaticSendIsStillRefusedWhileBusy`, `testAQueuedMessageLeavesTheStartingTurnsQuotesAndFiles`, `testQueuedFilesGoWithTheirMessage`, `testRemoveDiscardsTheFiles`, `testEditPutsTheMessageBackInTheField`, `testReturnedTextGoesAheadOfTheTypedText`, `testTheHeadTakesTheFollowUps`, `testAnEditIsNotQueued`, `testQueueReturnedDuringAnEditGoesIntoTheKeptDraft`, `testNothingDrainsWhileQuitting`.
 
 ### Task 2: a turn held elsewhere
-**Weight:** hard. **Depends on:** Task 1. R7.
+**Weight:** hard. **Depends on:** Task 1. R7. An idle engine with waiting messages becomes possible here: `sendHidden`, `startFirstTurnIfEmpty`, `selectBranch`, `retry`, `regenerate`, `releaseWhenIdle` and `CodeQuestionCenter.handToClaude` check only `isBusy`; each gets a decision and a test where it can jump the queue. `beginEditing`'s refusal while messages wait (R9) is proved on that idle engine.
 - Files: the engine; `InboxTuningChat.swift` and `WatchmanChat.swift` only if their follow loop needs it. `InboxTuningChat.followTurns` calls `setTurnHeldElsewhere` twice per look, the first with `held && !isStreaming`: no drain may start between the two while the turn is really held.
 - Tests: the three of the table, and `testRepeatedReleaseDrainsOnce`.
 
@@ -78,8 +79,14 @@ Tasks 1 to 3 share `EmbeddedChatEngine.swift`, so they run one after another. TD
 - Files: `EmbeddedChatView.swift`, `QueuedMessagesView.swift` (a light public row type: id, preview, is sending; the main chat and the phone keep their look), view tests.
 - Tests: `testSendWorksWhileTheAssistantAnswers`, `testTheQueueShowsWithEditAndRemove`, `testSendIsOffInAnEditDuringATurn`, `testStopShowsWithAnEmptyField`.
 
+### Task 4b: spec review threads
+**Weight:** hard. **Depends on:** Task 4. The thread has its own composer and draft (`threadDrafts`) and calls `engine.send`, so it gets neither the queue nor the screen of Task 4.
+- Files: `SpecReviewModel.swift` (`sendToThread`, `stopThread`), `SpecReviewThreadView.swift`, their tests.
+- The owner's typed message queues; the model's own sends do not. `stopThread` saves and restores `engine.draft` around `stop()`: everything the engine returns (waiting texts, a slot-queued text, in order) must move into the thread's draft, and so must what a failed turn returns.
+- Tests: `testAThreadMessageQueuesWhileTheReviewerAnswers`, `testStoppingAThreadReturnsItsQueueToTheThreadsDraft`, `testAFailedThreadTurnReturnsItsQueueToTheThreadsDraft`.
+
 ### Task 5: documents and the gate
-**Weight:** mechanical. **Depends on:** Task 4.
+**Weight:** mechanical. **Depends on:** Task 4b.
 - `docs/features/embedded-chat.md`, `watchman.md`, `unified-chat.md`, `docs/features/README.md` if its summary changes, the guide page, a changelog line for CHAT-01 in `docs/inventory/chat.md`; `go test ./docs/guide`.
 - Then the full gate once, a PR into main, merge on green.
 
