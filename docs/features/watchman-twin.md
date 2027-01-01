@@ -51,6 +51,8 @@ The twin must not continue a session that has not finished, nor decide its hando
 
 ## How an ask is decided
 
+Asks, document reviews, handovers and checks first read what the owner wrote in the session, and read it again before the answer is written. A new line or a failed read puts the item back: [watchman-owner-lines.md](watchman-owner-lines.md).
+
 1. An ask that asks for a browser grant is parked and left open, with no model call (BROWSER-04). A check that cannot be read never counts as "not a grant": the attempt fails, and the last one parks with the ask open.
 2. A `check` ask is answered with a fixed text.
 3. `watchman.AskParkedBy` reads the title, the summary and the questions. Options and the changes text are not read here.
@@ -77,7 +79,7 @@ The options are continue in a new session, park for the morning, and accept as d
 
 ## Failures
 
-- The third failed attempt parks (`MaxAttempts`). A `guard` item never parks for used-up attempts: it is refused with a line, and the owner hears of it after 5 failures in a row in one session.
+- The third failed attempt parks (`MaxAttempts`). A failed read of the owner's lines has its own waits and reason ([watchman-owner-lines.md](watchman-owner-lines.md)). A `guard` item never parks for used-up attempts: it is refused with a line, and the owner hears of it after 5 failures in a row in one session.
 - A provider refusal (limit, outage, no fallback) is retried once after 15 min (`ProviderRetry`), then parked with the provider's reason. A bad or timed-out reply is a plain failed attempt.
 - A shutdown neither parks nor spends an attempt.
 - No timeout parks a waiting item.

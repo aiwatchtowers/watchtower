@@ -8,11 +8,12 @@ The writes are `internal/watchmangoal`'s, the ones the CLI and the Mac use, with
 
 `internal/hub/slices/sources/watchman_session.go`; one per unfinished session of the `terminal_session` window, handed over or not:
 
-`{session_id, target_id, armed, since, armed_by, armed_target_id, armed_session_id, instruction, goal{target_id, text, revision, reached_at, criteria[{id, text, verdict, why, evidence, history[{at, verdict, why, by, drafted_from}]}], drafted_from, decisions[{item_id, message_id, session_id, kind, outcome, question, choice, decided_at, feedback, feedback_text, judgeable}]}, merging{value, source}, reviews{design, spec, plan}, reviews_hint, progress, journal}`
+`{session_id, target_id, armed, since, armed_by, armed_target_id, armed_session_id, umbrella_session_id, waits_for_owner, instruction, goal{target_id, text, revision, reached_at, criteria[{id, text, verdict, why, evidence, history[{at, verdict, why, by, drafted_from}]}], drafted_from, decisions[{item_id, message_id, session_id, kind, outcome, question, choice, decided_at, feedback, feedback_text, judgeable}]}, merging{value, source}, reviews{design, spec, plan}, reviews_hint, progress, journal}`
 
 - **Reviews.** Each entry is `{value, source, pre_fill}`: `value` `me` or `watchman`, `source` `project` or `default`, `pre_fill` what the sheet starts from while the project has no row. `reviews_hint` says where the pre-fill comes from, and is empty when the project stored all three.
 - **What goes back in the actions**: `target_id` (0 = none) and the goal's `revision` (0 = no goal).
 - **Armed through something else.** `armed_target_id` is set when the session is armed only through a target, which the phone cannot take back. `armed_session_id` is the session a sub-session is armed through ([watchman-sub-sessions.md](watchman-sub-sessions.md)); it is set only when the session is not armed in its own right, and the phone then offers no Take back.
+- `umbrella_session_id` is the session that shows the Watchman view of the same goal; absent on that session itself, without a goal and when not handed over. `waits_for_owner` is true when something in the session waits for the owner, else absent. Both rules: [watchman-view.md](watchman-view.md). So changes of `owner_asks`, `spec_reviews` and `permission_requests` also publish this record.
 - `instruction` is the session's own text, absent when empty. `reached_at` is set once every criterion was met and goes away with the next goal edit (`TestWatchmanSessionSlice_PublishesOnInstructionChange`, `TestWatchmanSessionSlice_GoalReached`).
 
 ### The goal's detail

@@ -19,6 +19,7 @@ This file covers the reader. The parts:
 |---|---|
 | Record rules | `internal/sessionfeed/parse.go`, `teammate.go`, `peer.go` |
 | Build, locate, cursor, tail | `internal/sessionfeed/feed.go`, `read.go`, `session.go` |
+| The owner's lines, for Watchman | `internal/sessionfeed/read_main.go`, `unread.go`, `owner_quote.go` |
 | Subagents, late data, live | `internal/sessionfeed/subagent.go`, `late.go`, `live.go`, `activity.go` |
 | Rollout agents | each harness module: `internal/harness/codex/feed_rollout.go`, `internal/harness/copilot/feed_events.go` |
 | Ledger of agent session ids | `internal/db/terminal_session_agent_sessions.go`, migration 00127 |
@@ -64,6 +65,8 @@ The Go reader is the only parser. The Desktop runs the CLI with `--json` and dec
 - That is a blank answer, or a text the harness's module names as its stand-in for an empty reply (`harness.SilentReplier`). Claude Code's is `No response requested.`, written by the CLI or by the model when a background task woke the agent and it had nothing to say.
 - Only a whole answer counts; one that contains the phrase stays.
 - The rule sits where every read ends: `readConversation`, and `FindSubagentContext` for a subagent's feed. The hub's `FeedCache` parses by itself. It keeps such entries, because one may still grow into a text, and takes them out of every read with `DropSilent`. So the Mac, the phone, the watchman and an owner-quote check see the same dialog. The cursor still passes the record.
+
+**Reading for the owner's words** (`ReadMainFrom`, `OwnerWords`, [watchman-owner-lines.md](watchman-owner-lines.md)). Watchman must not miss a line, so this read passes no record over in silence that may be the owner's: one that is too long, broken or of an unknown form becomes an owner entry with what can be read of it, and so does a line typed in a turn that the agent has not taken yet. `DoubtMark` stands before words whose author is not sure. `ErrShort` means the file is not the one the cursor was made in, and it is read from the start. The feed the owner sees keeps the rules above.
 
 **Bad input.** Unknown record types are counted in `unknown_records`, never shown. This count is noisy on real data: it is a sign of drift, not an error. An overlong line (over 8 MiB) or invalid JSON is skipped and counted in `skipped`. A last line without `\n` waits for the next read. Both counters cover only what that call read.
 

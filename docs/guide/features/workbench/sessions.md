@@ -49,17 +49,17 @@ A ring instead of a filled dot means the session is not running: blue is finishe
 
 Only sessions started in the workbench terminal report a state.
 
-After 30 minutes without news from a helper, Watchtower asks Claude Code every 30 minutes whether the session still works, and shows **Idle** on a no or after two failed checks.
+After 30 minutes without news from a helper, Watchtower asks Claude Code every 30 minutes if it still works, and shows **Idle** on a no or two failed checks.
 
 ### Where the agent works
 
-A line under the caption shows where the agent works, such as **main folder · main** or **⑂ name · branch**; on a task with a branch, **⎇ feature/login** ([details](worktrees-and-cleanup.md#what-the-session-line-shows)). A sub-session sits nested under the session that started it.
+A line under the caption shows where the agent works, such as **main folder · main** or **⑂ name · branch**; on a task with a branch, **⎇ feature/login** ([details](worktrees-and-cleanup.md#what-the-session-line-shows)). A sub-session sits nested under the session that started it. Under [Watchman](../watchman-sub-sessions.md) a goal's other sessions fold up.
 
 ### Sessions an automation opens
 
-A workbench automation can start an agent session, such as for a review round. It shows in SESSIONS titled "⚙ <name> · run #N" and starts in the background without taking the page. You can watch, type into, stop or resume it.
+A workbench automation can start an agent session, such as for a review round. It shows in SESSIONS as "⚙ <name> · run #N" and starts without taking the page. You can type into, stop or resume it.
 
-The run waits until the session finishes. If you stop it or it exits, the run goes on, knowing it stopped. If Watchtower was not open when the automation asked, the session starts the next time it is.
+The run waits until the session finishes, and goes on if you stop it or it exits. If Watchtower was not open when the automation asked, the session starts when it opens.
 
 ## Using it
 
@@ -85,7 +85,7 @@ since: 0.24.0
 action: nav:projects
 -->
 
-- **+** in the sessions panel starts a session of the default agent (hold it to pick one; ⌘T on a workbench page). It shows at once and reads **Starting…** while it is set up (and its [worktree](worktrees-and-cleanup.md) made, when it gets one).
+- **+** in the sessions panel (⌘T) starts a session of the default agent; hold it to pick one. It shows at once and reads **Starting…** while it is set up (and its [worktree](worktrees-and-cleanup.md) made, when it gets one).
 - **New Terminal** (⇧⌘T) opens a shell, not an agent: [Terminals in a workbench](terminal.md).
 - **Work on It** on a board card starts a session for that target. See [Board and targets](board-and-targets.md).
 - **Resume** continues a stopped session where it left off. **Restart** appears when one exits, **Start fresh** when it can't be resumed.
@@ -103,7 +103,7 @@ since: 0.24.0
 action: hotkey:go-to
 -->
 
-- ⌘1…⌘9 open the first nine sessions of the list.
+- ⌘1…⌘9 open the first nine sessions of the list, not folded ones.
 - **Go to…** (⌘K on the Workbench tab) searches every workbench and session by name. Type `#` and a target number to find the session on that target.
 - The workbench name at the top of the panel is a switcher with **Find workbench**. Each row shows the new agent comments on open targets, the blocked targets and how many sessions are working now; with none working, how long ago a session was last active. ⌘[ goes back to the workbench list.
 - ⌥⌘S hides and shows the sessions panel.

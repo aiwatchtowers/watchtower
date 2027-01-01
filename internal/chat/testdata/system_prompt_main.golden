@@ -280,6 +280,7 @@ Workbench
 - Watchman (features/watchman.md)
 - Watchman finishes the target (features/watchman-finish.md)
 - The session's Watchman view (features/watchman-view.md)
+- A goal's other sessions (features/watchman-sub-sessions.md)
 - Stopped commands and blocked tasks (features/watchman-blocked.md)
 
 Automations & AI

@@ -38,6 +38,8 @@ The PR is read again on every pass.
 - Then `gh pr merge --match-head-commit <approved head>`. The item's error carries `gh pr merge called #N at <time>` from that call on, so a restart settles by PR number and the call is never made twice. A merge GitHub queues waits at most 24 h, then parks.
 - The rule is read when the merge is due and again in the UPDATE that marks the call (`NoteWatchmanMergeCall`), so a choice saved meanwhile still stops it (`MergeCallRefused` → the owner's card). Reviews, fix requests and the landing check run in every mode.
 
+**What the owner wrote** is read before the merge call, before an agent is asked to merge and right before that line is typed. A line no approval has read makes the merge the owner's for that approval, whatever the rule says: "Before a merge" in [watchman-owner-lines.md](watchman-owner-lines.md).
+
 **A retargeted PR** parks: `the PR targets <base>, not <default>`, or `the PR merged into <base>, not <default>`. A merge call settled on a close or an open retarget is released for that PR only: another PR of the branch may merge, but that one, reopened or pointed back, is never merged by Watchman again (`Watchman already called merge on this PR before it was retargeted; merge it by hand`).
 
 **A deleted session**, or one being deleted, parks the item (`the task's session was deleted`) while the work is armed, before any PR is opened or fix asked for; taken back, it is superseded without a card. Only an item with a merge-call mark still owed goes on, so that merge is settled.
@@ -87,12 +89,12 @@ Background git reads run through `TwinDeps.ReadRun` (`GitRead`: no fsmonitor com
 
 ## The owner's merge card
 
-A merge that is the owner's stays one `queued` `merge` item marked by `owner_merge_since`. `owner_merge_card` is JSON: `pr` (0 = a task), `base`, `branch`, `title`, `has_ci`, `not_landed_at`, `settle_held`.
+A merge that is the owner's stays one `queued` `merge` item marked by `owner_merge_since`. `owner_merge_card` is JSON: `pr` (0 = a task), `base`, `branch`, `title`, `has_ci`, `not_landed_at`, `settle_held`, and `reason` (`owner_wrote`) when a line of the owner stopped a merge the setting leaves to Watchman.
 
 - A PR reaches the card when its CI is green, or when none reported in 30 min (`has_ci` false). A mergeability GitHub has not computed delays it up to 10 min.
 - A merge held by a goal's cap goes the same way as one held by the project: the card here, or the guard's stop for the agent's own merge. Nothing is dropped.
 - **Open PR** opens `pr_url`, which the gate stores from gh's answer (`db.OwnerMergeCard.PRURL`). The iPhone keeps only an http(s) address with a host (`WatchmanMergeCards`) and hides the button without one.
-- For a task, the sessions working on it are told once that merging into the umbrella is the owner's.
+- For a task, the sessions working on it are told once that merging into the umbrella is the owner's, or not to merge because the owner wrote after the review.
 - Each later pass (every 10 min) looks for the landing by itself, in `origin/<umbrella>` for a task, so an unpushed merge is not found.
 
 Two gestures ask for more. Both only write `owner_merge_ask`; the leased merge pass is the only code that settles.

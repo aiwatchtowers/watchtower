@@ -218,11 +218,12 @@ How each feature works now: its parts, contracts, writers, failures and limits. 
   - [Watchman: merging](watchman-merge.md): who merges, task and pull request merges, merge cards, fix requests and what happens after a failure.
   - [Watchman: one-time passes](watchman-passes.md): how a stopped call runs once with a pass, and the pinned pass for the agent's own merge.
   - [Watchman: reviews](watchman-reviews.md): the twin's review of a spec or plan and of a session's diff: input, verdicts, parks and rounds.
+  - [Watchman: what the owner wrote in a session](watchman-owner-lines.md): how the owner's lines are read and saved (`internal/ownerlines`), what they hold back, and the merge set an approval covers.
   - [Watchman: project settings](watchman-settings.md): the settings of each workbench, where they are stored, their defaults and who writes them.
   - [Watchman: stalled sessions](watchman-stall.md): how a stall is found, the ping, the restart and the park, long tool calls and restart chains.
   - [Watchman: sub-sessions](watchman-sub-sessions.md): how a parent's hand-over covers its helpers, and what one Take back releases.
   - [Watchman: wait points and the twin worker](watchman-twin.md): the `watchman_items` rows, their leases, how the twin decides and acts, and failures.
-  - [Watchman: the session view on the Mac](watchman-view.md): the view that replaces a handed session's terminal: side panel, goal chat and the plain pane without a goal.
+  - [Watchman: the session view on the Mac](watchman-view.md): the view that replaces the terminal of a goal's one session: which session that is, the line in the others, side panel, goal chat and the plain pane without a goal.
 
 ## iPhone, hub and relay
 

@@ -468,7 +468,7 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 
 ### Go packages (`internal`)
 
-172 modules, 268 packages with the nested ones: 88 at C1, 64 at C2, 64 at C3, 52 at C4. Grouped by business part; nested packages follow their parent. The number after a name is how many other `internal` packages import it, tests left out.
+173 modules, 269 packages with the nested ones: 89 at C1, 64 at C2, 64 at C3, 52 at C4. Grouped by business part; nested packages follow their parent. The number after a name is how many other `internal` packages import it, tests left out.
 
 #### Staying informed: Go
 
@@ -569,6 +569,7 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 | `gitdir` (5) | C3 | C | F | Finds the git work tree holding a directory by reading files only — a walk up for a ".git" entry, a linked work tree's "gitdir:" pointer, the HEAD file and a linked work tree's "commondir" — and never runs git. | A folder is taken for the wrong repository | - |
 | `instructions` (8) | C2 | O | W | Holds the owner-written agent instructions: the limits, the session-brief slot and the target procedure text. | Agents work under rules the owner did not write | [workbench](inventory/workbench.md) |
 | `orchestrator` (5) | C1 | O | RWFX | Holds the Watchman goal chat's session tools (start, restart, stop, message, close) and their grants, the untrusted-data fence its tool results go through, the settling of its interrupted turns, and the feed and Project setup read models. | A session or its folder is deleted by mistake, or untrusted text becomes an instruction | [agent-browser](inventory/agent-browser.md) |
+| `ownerlines` (4) | C1 | OC | W | Reads and saves what the owner wrote in the sessions Watchman covers, for its decisions, reviews and merges. | The owner's word to wait is missed and Watchman merges | [watchman](inventory/watchman.md) |
 | `peerorigin` (4) | C2 | O | - | Reads the origin Claude Code writes on a transcript record for a message that came from another session. | Another agent's words are taken as the owner's | - |
 | `plantask` (3) | C3 | C | - | Reads the tasks out of an implementation plan, a file inside one given folder. | A plan task is missed or read wrongly | - |
 | `reviewai` (2) | C3 | CD | AWF | Holds the diff reviewer's model calls: the pre-read overview and the "find repeats" lessons. | The review overview hides a risky change | [review](inventory/review.md) |

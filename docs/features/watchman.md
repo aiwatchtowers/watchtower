@@ -11,6 +11,7 @@ Contracts: WATCHMAN-01 to 10 in [docs/inventory/watchman.md](../inventory/watchm
 | [watchman-learning.md](watchman-learning.md) | sources, precedents, labels, profiles, the decision call, the backtest |
 | [watchman-arming.md](watchman-arming.md) | handing over, Take back, Undo, instructions, the sidecar, upkeep, agents that cannot be handed over |
 | [watchman-sub-sessions.md](watchman-sub-sessions.md) | what a helper of a handed session gets, released chains, its approved branch |
+| [watchman-owner-lines.md](watchman-owner-lines.md) | what the owner wrote in a session: reading, saving, and what it stops |
 | [watchman-twin.md](watchman-twin.md) | items, the worker, how an ask is decided and delivered |
 | [watchman-reviews.md](watchman-reviews.md) | document and diff reviews, park reasons |
 | [watchman-limits.md](watchman-limits.md) | the hard limits, the guard hook, git hooks, known limits and residual risks |
@@ -33,6 +34,7 @@ Contracts: WATCHMAN-01 to 10 in [docs/inventory/watchman.md](../inventory/watchm
 ## Rules that hold everywhere
 
 - **Learning never acts** (WATCHMAN-06). Acting code is in `internal/watchmanact` and runs only for work the owner handed over (WATCHMAN-04). There is one mode: armed or not.
+- **What the owner writes in a session is read before a decision for it**, and a line after the review leaves the merge to the owner ([watchman-owner-lines.md](watchman-owner-lines.md)).
 - **The owner wins every race.** Each twin write is a compare-and-set on a state the owner has not changed (WATCHMAN-02).
 - **No instruction, goal, profile or precedent lifts a hard limit**: Go checks them before and after the model (WATCHMAN-01).
 - **A parked or failed decision is always told**: to the owner in the journal, and to the agent by a line where it waits.
@@ -47,6 +49,7 @@ Contracts: WATCHMAN-01 to 10 in [docs/inventory/watchman.md](../inventory/watchm
 | `internal/watchmanact` | everything that acts: the worker, reviews, stalls, starts, merges, relevance, the judge, hooks and the sidecar |
 | `internal/watchmangoal` | goals, criteria, the hand-over, Take back, progress |
 | `internal/watchmanblock` | what holds a task |
+| `internal/ownerlines` | what the owner wrote in a covered session: the reader, the saving, the merge set |
 | `internal/askanswer` | the one writer of an ask's answer, the owner's and the twin's |
 | `internal/orchestrator` | the session tools of the goal's chat, the bounds of a check-in, the settling of interrupted actions, the read models of the phone's feed and Project setup |
 | `internal/db/watchman*.go` | the tables and their transactions |
@@ -62,10 +65,11 @@ Desktop: `WatchtowerDesktop/Sources/Services/WatchmanCenter.swift` and `Watchtow
 | `startWatchmanLearner` | at start, on a wake, each cycle | the learning backfill |
 | `phaseWatchmanAI` | each sync cycle | learns new rows; weekly profiles; launches the weekly backtest as a child process |
 | `startWatchmanTwin` | a pass at start, on a wake and each sync cycle; a light tick every 60 s | the pass: items, merges, plan holds, the drive. The tick: held lines, the owner's lines, blocks, stalls, stopped merges |
+| `runWatchmanOwnerLines` | at start, with each pass of the twin and every 60 s | saves what the owner wrote in covered sessions |
 | `runWatchmanRelevance` | on a wake and every 60 s | whether a task is still needed |
 | `startWatchmanJudge` | at start and every 60 s | whether a goal is reached |
 | `startWatchmanCheckin` | at start and every 60 s | the minute pass and the timed reports |
-| `phaseWatchmanUpkeep` | each sync cycle | prunes arming rows, rewrites the sidecar, keeps the Mac awake |
+| `phaseWatchmanUpkeep` | each sync cycle | prunes arming rows and saved owner's lines, rewrites the sidecar, keeps the Mac awake |
 | `orchestratorPhases` | each sync cycle, paused too | settles interrupted actions of a goal's chat ([watchman-chat-sessions.md](watchman-chat-sessions.md)) |
 
 Wakes reach the daemon as a SIGUSR2 or through the tower. A lost wake delays the twin's decisions, merges and starts until the next wake or sync cycle; while sync is paused no cycle comes.
@@ -78,6 +82,7 @@ Wakes reach the daemon as a SIGUSR2 or through the tower. A lost wake delays the
 | `watchman_arming`, `watchman_takebacks`, `watchman_instructions`, `watchman_gaps` | arming, sub-sessions |
 | `watchman_items` (every wait point, decision, merge and card) | twin, journal, merge |
 | `watchman_lines` (what the agent is told and the goal's timeline) | blocks, goal |
+| `watchman_owner_sessions`, `watchman_owner_lines`, `watchman_owner_reads` | owner-lines |
 | `watchman_stalls`, `watchman_long_calls` | stall |
 | `watchman_starts`, `watchman_relevance` | finish |
 | `watchman_extra_limits` | limits |

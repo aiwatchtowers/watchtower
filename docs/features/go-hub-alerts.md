@@ -43,6 +43,7 @@ Part of [go-hub.md](go-hub.md). How an alert becomes a push on the phone, which 
 - **The phone rules** (`internal/hub/notify_rule.go`, `sources.NotifyRule`). `Phone(kind, now)` is `notify.Resolve` for the phone in the Mac's local time, `Mode` the settings' `phone_mode`, and `Snapshot` both read once for a whole pass. The tables are read on every call, so a change on the Mac or the phone applies to the next alert. An unreadable store answers the defaults (deliver, mode `away`) and logs once per run.
 - **`phone_mode` `always`** skips the three away gates: the `ask_alert` slice's `awaySince`, the 30-minute departure window of `pushesWhileAway`, and the pusher's `owner_back` re-check (the `Away` of the pusher and of `Publisher.Resignal` is `modeAway`, which reads the mode at each send).
 - **A mode change is not retroactive.** The owner counts as away from the mode's first pass (`hub_meta` `notify_always_since`), so only stops that begin at or after it push. A pass in mode `away` removes the key. Back in `away` while away, still-open never-muted asks push as on a normal departure.
+- **A session's stop older than 7 days** (`WorkAlertLifetime`) is never pushed, also when the session enters the published window only now.
 - **The muted ledger.** An alert `Resolve` refuses when it would push (`paused`, `route_off`, `quiet`) is noted in `work_alerts` as `muted-<key>` (seen, never pushed) and never pushed later. `agent.chat_answer` is gated the same way in `chatPushWatch`, before `Pusher.Enqueue`. `WipeSyncState` keeps `muted-` rows.
 
 ### The notice input

@@ -17,8 +17,9 @@ A call the guard stopped can run once with a pass: Watchman's for a call he chec
 
 - A check (class `review`) is a `guard` item. At most 5 are open and 30 new an hour per session; one is decided at a time beside the twin's other work; a refusal stands for 30 minutes.
 - The answer is a line in the session: `Watchman: you may run this once within 30 minutes, exactly as before: …` or `Watchman: do not run this: …`. An answer that was not typed goes into the next stall ping, and a pass that ran out meanwhile is renewed once.
+- Before the decision and after it the check reads what the owner wrote in the session. A failed read, or an owner who keeps writing, refuses the call for the moment ([watchman-owner-lines.md](watchman-owner-lines.md)).
 - While the workbench learns, a check is refused without a model.
-- After 5 failed checks in a row in a session the owner gets one parked item, `Watchman cannot check commands: <error>`. A guard item never parks after used-up attempts otherwise: it is refused with a line.
+- After 5 failed checks in a row in a session the owner gets one parked item, `Watchman cannot check commands: <error>`. A guard item never parks after used-up attempts otherwise: it is refused with a line. It is left to the owner when a conversation of the session is gone (`LeaveGuardCheckTx`).
 - Guard answers and permission prompts sent back are not decisions: no **OK** / **Correct…**, never a precedent (WATCHMAN-03), not counted. How the journal lists them: [watchman-journal.md](watchman-journal.md).
 
 ## The agent's own prompt
@@ -27,7 +28,7 @@ A call that a pass let run can still raise the agent's permission prompt. The sa
 
 ## The owner's pass
 
-Only the owner gives it, by a press in the app or a verb in a terminal (refused under an AI agent's markers, and confirmed by the running app). Allowing one stop settles the same stop of the session with it (same call, or same pull request).
+Only the owner gives it, by a press in the app or a verb in a terminal (refused under an AI agent's markers, and confirmed by the running app). Allowing one stop settles the same stop of the session with it (same call, or same pull request). It covers a call that is the owner's and a check that Watchman left to the owner, never a rewrite. **Don't allow** stands for the same call for 30 minutes and ends Watchman's own check and unused pass of it.
 
 - **A plain call** runs once, exactly as it was.
 - **A push** (`push_refs`): the pre-push hook asks `watchman guard push-check`, which matches worktree, remote, refs and commits. It looks at the yes, runs the repository's own hook, then uses the yes up; no answer in about 5 s is a no for this run.
