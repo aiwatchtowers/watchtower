@@ -222,6 +222,23 @@ class ModuleReviewTest(unittest.TestCase):
             [app + "New/w.swift", core + "New/deep/w.swift"]])
         self.assertEqual(got["unmapped"], [app + "New", core + "New"])
 
+    def test_loose_package_root(self):
+        # The row of a package's project files must not hide a new folder in a base below it.
+        rows = (HEADER + "| `WatchtowerDesktop` (loose files) | C1 | - | - | x | y | - |\n"
+                "| `WatchtowerChat` (loose files) | C2 | - | - | x | y | - |\n\n")
+        self.setup_repo("#### Swift packages: project files\n\n" + rows, {
+            "WatchtowerDesktop/Package.swift": "\n", "WatchtowerChat/Package.swift": "\n",
+            "WatchtowerDesktop/Sources/NewTarget/v.swift": "\n",
+            "WatchtowerDesktop/Sources/Views/NewScreen/v.swift": "\n",
+            "WatchtowerChat/New/v.swift": "\n",
+        })
+        got = self.plan("c1")
+        self.assertEqual([u["files"] for u in got["units"]],
+                         [["WatchtowerDesktop/Package.swift"]])
+        self.assertEqual(got["unmapped"], [
+            "WatchtowerChat/New", "WatchtowerDesktop/Sources/NewTarget",
+            "WatchtowerDesktop/Sources/Views/NewScreen"])
+
     def test_tests_not_counted(self):
         self.setup_repo(
             "### Top level\n\n| Folder | Level | What it is |\n|---|---|---|\n"

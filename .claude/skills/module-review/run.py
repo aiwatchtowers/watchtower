@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Work list, status and validation of a module review run.
 
-  plan      turn the private module map into review units (units.json, units/)
+  plan      turn the module map (docs/modules.md) into review units (units.json, units/)
   status    list the results that are missing or invalid
   check     validate one result file
   fail      give up one role of a unit
@@ -42,6 +42,7 @@ BASES = {
     "Shared packages: chat and interface": "",
     "iPhone app": "WatchtowerMobile/Sources/",
     "iPhone app extensions": "WatchtowerMobile/",
+    "Swift packages: project files": "",
 }
 # The empty base (the repository root) comes last and catches everything else.
 KNOWN_BASES = sorted([GO_BASE] + list(BASES.values()), key=len, reverse=True)
@@ -281,13 +282,14 @@ def left_out(path):
 
 def find_owner(path, owners):
     """(module, None), or (None, the folder a module for the path has to be added in)."""
+    base = next(b for b in KNOWN_BASES if path.startswith(b))
     for p in parents(path):
         module = owners.get(p)
         if module and module["loose"] and os.path.dirname(path) != p:
-            return None, p + "/"
+            return None, max(p + "/", base, key=len)
         if module:
             return module, None
-    return None, next(b for b in KNOWN_BASES if path.startswith(b))
+    return None, base
 
 
 def assign_files(modules, tracked):
@@ -931,7 +933,7 @@ def main():
         return p
 
     p = command("plan", cmd_plan, "write units.json")
-    p.add_argument("--map", required=True, help="the private module map")
+    p.add_argument("--map", required=True, help="the module map, docs/modules.md of the worktree")
     p.add_argument("--repo", required=True, help="a checkout of the reviewed commit")
     p.add_argument("--wave", required=True, choices=["pilot", "c1", "c2", "c3", "modules"])
     p.add_argument("--module", nargs="+", action="extend", default=[], metavar="NAME",

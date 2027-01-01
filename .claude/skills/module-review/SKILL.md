@@ -26,7 +26,7 @@ State your model. If it is not Fable, stop and ask the owner to switch with `/mo
 
 ## 2. Map
 
-`<state>/modules.md` must exist. If it does not, stop and name the path. Do not invent levels.
+The map is `docs/modules.md` at the commit of the run. After step 1 below, `git cat-file -e <commit>:docs/modules.md` must pass. If it does not, stop and name the path and the commit. Do not invent levels.
 
 ## 3. Prepare
 
@@ -36,7 +36,7 @@ State your model. If it is not Fable, stop and ask the owner to switch with `/mo
 2. `umask 077; mkdir -p <state>/worktrees <run>`, then `cp <skill>/briefs.md <run>/`.
 3. Write `<run>/run.json`: `{"commit", "wave", "modules": [], "architecture": false, "worktree", "started"}`. `wave` is `pilot`, `c1`, `c2`, `c3` or `modules`; `modules` holds the names as the owner typed them; `started` is the UTC time of `<name>`.
 4. `git worktree add --detach <worktree> <commit>`
-5. `run.py plan --run <run> --map <state>/modules.md --repo <worktree> --wave <wave>`. For named modules: `--wave modules --module <name> …`, and `--architecture` if the owner asked for it.
+5. `run.py plan --run <run> --map <worktree>/docs/modules.md --repo <worktree> --wave <wave>`. For named modules: `--wave modules --module <name> …`, and `--architecture` if the owner asked for it.
 6. Write `<run>/known-security.md` (below).
 
 **Resume.** Take the newest folder in `<state>/runs` with a `run.json` and no `report.md`. Take the claim before anything else. Then do only what is missing:
