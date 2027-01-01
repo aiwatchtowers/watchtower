@@ -625,6 +625,25 @@ final class WatchmanArmingQueriesTests: XCTestCase {
         }
     }
 
+    /// An answer that is not JSON is the owner's, so the parked ask is settled; it does not fail the read for the others.
+    func testAnAnswerThatIsNotJSONIsTheOwners() throws {
+        try pool.write { db in
+            func parked(answer: String) throws -> Int64 {
+                let id = try session(db)
+                let ask = try TestDatabase.insertOwnerAsk(
+                    db, projectID: project, sessionID: id, status: "delivered", answer: answer)
+                try db.execute(sql: """
+                    INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, created_at)
+                    VALUES (?, ?, 'ask', 'ask', ?, 'done', 'parked', ?)
+                    """, arguments: [project, id, ask, Self.early])
+                return id
+            }
+            let broken = try ["Parked for the owner: {", #"{"note": "Parked for the owner: "#].map(parked)
+            let waits = try parked(answer: #"{"note": "Parked for the owner: the decision is yours"}"#)
+            XCTAssertEqual(try WatchmanArmingQueries.sessionsWaiting(db, sessions: Set(broken + [waits])), [waits])
+        }
+    }
+
     func testNoSessionsAskedForNoneWaits() throws {
         XCTAssertEqual(try pool.read { try WatchmanArmingQueries.sessionsWaiting($0, sessions: []) }, [])
     }
