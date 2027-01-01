@@ -24,6 +24,8 @@ public struct ChatComposerFieldConfig {
     public var focusRequest: UUID?
     /// Send is off whatever the field holds (the chat cannot be reached, or it is gone); the text stays.
     public var sendBlocked = false
+    /// Send is off for a moment (a file attaches): with something to send the button stays Send, not Stop.
+    public var sendPaused = false
     /// The round button is Send whenever there is something to send, even while the agent works (Stop only with
     /// nothing to send): the Workchat, whose agent takes a line mid-turn, and the AI chat and the Mac's embedded chats,
     /// which queue the message behind the running turn. false: Stop while streaming.
@@ -65,6 +67,7 @@ public struct ChatComposerFieldConfig {
         autoFocus: Bool = false,
         focusRequest: UUID? = nil,
         sendBlocked: Bool = false,
+        sendPaused: Bool = false,
         sendWhileStreaming: Bool = false,
         inlinePastes: Bool = false,
         livePastes: [Int: PasteKind] = [:],
@@ -83,6 +86,7 @@ public struct ChatComposerFieldConfig {
         self.autoFocus = autoFocus
         self.focusRequest = focusRequest
         self.sendBlocked = sendBlocked
+        self.sendPaused = sendPaused
         self.sendWhileStreaming = sendWhileStreaming
         self.inlinePastes = inlinePastes
         self.livePastes = livePastes
@@ -509,14 +513,22 @@ public struct ChatComposerField: View {
 
     /// Send's and Return's verdict (`canSend`), apart from the view.
     static func canSend(text: String, hasAttachments: Bool, config: ChatComposerFieldConfig) -> Bool {
-        guard !config.sendBlocked else { return false }
-        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !config.sendBlocked && !config.sendPaused && hasContent(text: text, hasAttachments: hasAttachments, config: config)
+    }
+
+    private static func hasContent(text: String, hasAttachments: Bool, config: ChatComposerFieldConfig) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || (hasAttachments && !config.filesNeedText) || config.hasPendingContent
     }
 
-    private var buttonMode: ComposerButtonMode {
-        ComposerButtonMode.resolve(isStreaming: isStreaming, sendWhileStreaming: config.sendWhileStreaming,
-                                   canSend: canSend, canStop: onStop != nil, stopOnlyWhenActive: config.stopOnlyWhenActive)
+    /// The round button as the field draws it.
+    var buttonMode: ComposerButtonMode {
+        let paused = config.sendPaused && !config.sendBlocked
+            && Self.hasContent(text: text, hasAttachments: !attachments.isEmpty, config: config)
+        return ComposerButtonMode.resolve(
+            isStreaming: isStreaming, sendWhileStreaming: config.sendWhileStreaming, canSend: canSend,
+            canStop: onStop != nil, stopOnlyWhenActive: config.stopOnlyWhenActive, sendPaused: paused
+        )
     }
 }
 

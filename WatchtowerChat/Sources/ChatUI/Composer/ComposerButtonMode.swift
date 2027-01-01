@@ -7,12 +7,19 @@ public enum ComposerButtonMode: Equatable {
     case stopButton(active: Bool)
 
     /// `stopOnlyWhenActive` (the phone's Tune sheet): a reply this client may not stop (the Mac's, another phone's)
-    /// shows Send, off while it runs, never a Stop that does nothing.
+    /// shows Send, off while it runs, never a Stop that does nothing. `sendPaused`: what the field holds goes in a
+    /// moment (`ChatComposerFieldConfig.sendPaused`), so the button stays Send, off, instead of turning into Stop.
     public static func resolve(
-        isStreaming: Bool, sendWhileStreaming: Bool, canSend: Bool, canStop: Bool, stopOnlyWhenActive: Bool = false
+        isStreaming: Bool,
+        sendWhileStreaming: Bool,
+        canSend: Bool,
+        canStop: Bool,
+        stopOnlyWhenActive: Bool = false,
+        sendPaused: Bool = false
     ) -> Self {
         guard isStreaming, canStop || !stopOnlyWhenActive else { return .sendButton(active: canSend) }
         if sendWhileStreaming && canSend { return .sendButton(active: true) }
+        if sendWhileStreaming && sendPaused { return .sendButton(active: false) }
         return .stopButton(active: canStop)
     }
 }

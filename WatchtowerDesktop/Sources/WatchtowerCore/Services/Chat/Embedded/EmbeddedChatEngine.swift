@@ -147,6 +147,9 @@ package final class EmbeddedChatEngine {
     /// that must tell the two apart after a restart sets it (the "Not
     /// clear?" chat, ask #1849).
     @ObservationIgnored package var onOwnerStop: ((String) -> Void)?
+    /// False: no waiting message may start a turn now, because the surface shows neither the composer nor the queue;
+    /// they come back to the composer instead. Nil: they always may. A press and the feed's Retry never ask.
+    @ObservationIgnored package var sendsWaiting: (() -> Bool)?
     /// The latest failed turn's classified failure (its code survives here,
     /// `TurnOutcome.failed` carries only the text). Set before that turn's
     /// `onTurnFinished`.
@@ -407,6 +410,13 @@ package final class EmbeddedChatEngine {
         return quotes.filter { !taken.contains($0.id) }
     }
 
+    /// The attached files the next message would take: those of the tray minus a turn's that has not started yet.
+    package var unclaimedFileIDs: [Int64] {
+        let files = attachmentTray?.sendableIDs ?? []
+        guard isQueued || isStarting, let taken = unstarted?.attachmentIDs else { return files }
+        return files.filter { !taken.contains($0) }
+    }
+
     package func removeQuote(id: UUID) {
         guard !isTakenQuote(id) else { return }
         quotes.removeAll { $0.id == id }
@@ -436,7 +446,7 @@ package final class EmbeddedChatEngine {
         // An edit of a message with files may drop its words: the CLI sends that message's files again, so they are
         // never added to `--attachment` (#3014 D7b).
         let editKeeps = edits != nil && edits == editing && editKeepsFiles
-        let files = (attachmentTray?.sendableIDs ?? []).filter { unstarted?.attachmentIDs.contains($0) != true }
+        let files = unclaimedFileIDs
         let filesOnly = !spec.filesNeedText && (!files.isEmpty || editKeeps)
         // A file still attaching or being removed would be missed or sent
         // discarded: the send waits for the tray.
@@ -593,7 +603,7 @@ package final class EmbeddedChatEngine {
     /// `send` runs it at a press; refused, every waiting message comes back to the composer.
     private func sendNextWaiting() {
         guard !isBusy, !isQuitting, !turnHeldElsewhere, let head = waiting.first else { return }
-        guard historyLoaded(), spec.willSend(head.text) else {
+        guard sendsWaiting?() ?? true, historyLoaded(), spec.willSend(head.text) else {
             returnToComposer()
             return
         }
@@ -603,6 +613,12 @@ package final class EmbeddedChatEngine {
         request.attachmentIDs = head.attachmentIDs
         request.waited = head
         start(request)
+    }
+
+    /// The surface hides its composer: what waits goes back to the draft, unsent. A running turn goes on.
+    package func returnWaiting() {
+        guard !waiting.isEmpty else { return }
+        returnToComposer()
     }
 
     /// A waiting message that lost the conversation's turn lock stays first: the surface that watches the lock sends it

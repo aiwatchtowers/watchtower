@@ -20,17 +20,22 @@ public enum ChatComposerStatus: Equatable {
 public struct ChatComposerBar<Accessory: View>: View {
     var status: ChatComposerStatus?
     var onCancelQueued: () -> Void
+    /// Set: a small Stop stands in the status line (not beside `queued`, whose Cancel is that). For a host whose Esc
+    /// is not Stop, where the round button is Send once the field has text.
+    var onStop: (() -> Void)?
     let input: ChatComposerField
     let accessory: Accessory
 
     public init(
         status: ChatComposerStatus?,
         onCancelQueued: @escaping () -> Void = {},
+        onStop: (() -> Void)? = nil,
         input: ChatComposerField,
         @ViewBuilder accessory: () -> Accessory
     ) {
         self.status = status
         self.onCancelQueued = onCancelQueued
+        self.onStop = onStop
         self.input = input
         self.accessory = accessory()
     }
@@ -77,20 +82,43 @@ public struct ChatComposerBar<Accessory: View>: View {
             }
             .padding(.horizontal, ComposerMetrics.inset)
         case .error(let message):
-            Label(message, systemImage: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(.red)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, ComposerMetrics.inset)
-                .padding(.top, Spacing.small)
+            HStack(spacing: Spacing.compact) {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                stopButton
+            }
+            .padding(.horizontal, ComposerMetrics.inset)
+            .padding(.top, Spacing.small)
         case nil:
-            EmptyView()
+            if onStop != nil {
+                HStack {
+                    Spacer()
+                    stopButton
+                }
+                .padding(.horizontal, ComposerMetrics.inset)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var stopButton: some View {
+        if let onStop {
+            Button("Stop", action: onStop)
+                .buttonStyle(.borderless)
+                .font(.caption)
         }
     }
 }
 
 extension ChatComposerBar where Accessory == EmptyView {
-    public init(status: ChatComposerStatus? = nil, onCancelQueued: @escaping () -> Void = {}, input: ChatComposerField) {
-        self.init(status: status, onCancelQueued: onCancelQueued, input: input) { EmptyView() }
+    public init(
+        status: ChatComposerStatus? = nil,
+        onCancelQueued: @escaping () -> Void = {},
+        onStop: (() -> Void)? = nil,
+        input: ChatComposerField
+    ) {
+        self.init(status: status, onCancelQueued: onCancelQueued, onStop: onStop, input: input) { EmptyView() }
     }
 }

@@ -429,6 +429,7 @@ struct EmbeddedChatComposer: View {
         return ChatComposerBar(
             status: Self.status(of: engine, hidesError: hidesError),
             onCancelQueued: { engine.cancelQueued() },
+            onStop: showsSmallStop ? { engine.stop() } : nil,
             input: ChatComposerField(
                 text: $engine.typedDraft,
                 // Waiting messages keep Stop (and Esc) in reach on an idle engine: it returns them to the field.
@@ -442,11 +443,14 @@ struct EmbeddedChatComposer: View {
                     // Quotes alone are a message (the main chat's Send rule), and so is an edit of a message with
                     // files, which keeps them (#3014 D7b).
                     hasPendingContent: !engine.visibleQuotes.isEmpty || engine.editKeepsFiles,
-                    filesNeedText: engine.spec.filesNeedText,
+                    // A file that goes with the turn not started yet still shows, but it is no content of the next one.
+                    filesNeedText: engine.spec.filesNeedText || engine.unclaimedFileIDs.isEmpty,
                     autoFocus: autoFocus,
+                    // An edit never waits in the queue.
+                    sendBlocked: Self.editMustWait(engine),
                     // A file attaching or being removed holds Send, as does a surface holding its turns (the
-                    // engine refuses both meanwhile). An edit never waits in the queue.
-                    sendBlocked: (tray?.isBusy ?? false) || engine.spec.holdsTurns() || Self.editMustWait(engine),
+                    // engine refuses both meanwhile). It stays Send: a Stop would come under the pointer.
+                    sendPaused: (tray?.isBusy ?? false) || engine.spec.holdsTurns(),
                     // As the main chat: Send whenever there is something to send, Stop only with nothing.
                     sendWhileStreaming: true,
                     chipsKey: chipsKey ?? "embedded.\(ObjectIdentifier(engine))"
@@ -467,6 +471,12 @@ struct EmbeddedChatComposer: View {
             )
         )
         .macComposerStyle()
+    }
+
+    /// Where Esc is the surface's own, a filled field would leave no way to stop: the round button is Send then. A slot
+    /// wait has its Cancel, and nothing stops a turn whose end is being written.
+    private var showsSmallStop: Bool {
+        onEscape != nil && engine.isBusy && !engine.isQueued && !engine.isFinishing
     }
 
     private static func editMustWait(_ engine: EmbeddedChatEngine) -> Bool {

@@ -20,10 +20,10 @@ final class ConnectAssistantSessionTests: XCTestCase {
 
     // MARK: - Fixtures
 
-    private func make(_ initial: ConnectHarness) -> ConnectAssistantSession {
+    private func make(_ initial: ConnectHarness, gate: EmbeddedStreamGate? = nil) -> ConnectAssistantSession {
         let session = ConnectAssistantSession(
             service: "slack", displayName: "Slack", harnesses: [browserHarness, wordsHarness], initial: initial,
-            driver: driver, aiService: ai, probe: ConnectBrowserProbe(aiService: ai), gate: EmbeddedStreamGate())
+            driver: driver, aiService: ai, probe: ConnectBrowserProbe(aiService: ai), gate: gate ?? EmbeddedStreamGate())
         addTeardownBlock { @MainActor in session.close() }
         return session
     }
@@ -604,6 +604,115 @@ final class ConnectAssistantSessionTests: XCTestCase {
                        .agent(reason: "timed out"))
         XCTAssertEqual(ConnectAssistantSession.failure(Failure(code: nil, message: "boom")), .agent(reason: "boom"))
         XCTAssertEqual(ConnectAssistantSession.failure(nil), .agent(reason: nil))
+    }
+
+    // MARK: - Words typed during a turn
+
+    private func queue(_ text: String, on session: ConnectAssistantSession) throws -> EmbeddedChatEngine {
+        let engine = try XCTUnwrap(session.engine)
+        engine.draft = text
+        XCTAssertTrue(engine.sendDraft())
+        XCTAssertEqual(engine.waiting.map(\.typed), [text])
+        return engine
+    }
+
+    private func turnBusy(_ session: ConnectAssistantSession) async throws {
+        driver.startResults = [.failure(.busy)]
+        _ = await session.handler(for: try XCTUnwrap(session.controller))(request("connect_start"))
+        XCTAssertEqual(session.state, .busy)
+    }
+
+    /// Another window holds the sign-in: the panel hides the composer, so what waited goes back to it at once.
+    func testBusyReturnsTheWaitingWords() async throws {
+        let session = make(wordsHarness)
+        _ = await startRun(session)
+        let engine = try queue("which workspace?", on: session)
+        try await turnBusy(session)
+        let returned = await metWithinTurns { engine.waiting.isEmpty }
+        XCTAssertTrue(returned)
+        XCTAssertEqual(engine.draft, "which workspace?")
+
+        // The agent's next start goes through: the composer is back, with the words.
+        _ = await session.handler(for: try XCTUnwrap(session.controller))(request("connect_start"))
+        XCTAssertTrue(session.state.acceptsQuestions)
+        XCTAssertEqual(session.engine?.draft, "which workspace?")
+    }
+
+    /// The turn ends in the same moment, before the words went back: it starts no next one.
+    func testATurnEndingWhileBusyStartsNoWaitingMessage() async throws {
+        let session = make(wordsHarness)
+        let turn = await startRun(session)
+        let engine = try queue("which workspace?", on: session)
+        ai.emit(.text("ok"), .turnComplete("ok"), .done, call: turn)
+        driver.startResults = [.failure(.busy)]
+        _ = await session.handler(for: try XCTUnwrap(session.controller))(request("connect_start"))
+        ai.finish(call: turn)
+        let ended = await metWithinTurns { !engine.isBusy && engine.waiting.isEmpty }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(ai.calls.count, turn + 1, "nobody would see that turn")
+        XCTAssertEqual(engine.draft, "which workspace?")
+    }
+
+    func testRetryKeepsTheWordsOfTheFailedRun() async throws {
+        let session = make(wordsHarness)
+        let turn = await startRun(session)
+        let old = try queue("which workspace?", on: session)
+        ai.finish(call: turn, throwing: WatchtowerAIError.exitCode(1, "boom"))
+        await untilObserved { if case .failed = session.state { true } else { false } }
+        XCTAssertEqual(old.draft, "which workspace?")
+
+        session.retry()
+        await session.prepared()
+        let engine = try XCTUnwrap(session.engine)
+        await engine.started()
+        XCTAssertFalse(engine === old)
+        XCTAssertEqual(engine.draft, "which workspace?", "in the field")
+        XCTAssertTrue(engine.waiting.isEmpty)
+        XCTAssertEqual(ai.calls.last?.prompt, ConnectAssistantSession.startPrompt, "not sent by itself")
+        XCTAssertEqual(ai.calls.count, turn + 2)
+    }
+
+    /// Through the browser pause too, where the session has no engine; Close lets them go.
+    func testStartAfterCancelKeepsTheWordsUntilClose() async throws {
+        let session = make(wordsHarness)
+        _ = await startRun(session)
+        _ = try queue("which workspace?", on: session)
+        session.cancel()
+        session.switchHarness(browserHarness)
+        let probe = ai.calls.count
+        session.start()
+        await ai.untilCalls(probe + 1)
+        answerProbe("[]", call: probe)
+        await session.prepared()
+        XCTAssertEqual(session.state, .browserMissing)
+        session.retry()
+        await ai.untilCalls(probe + 2)
+        answerProbe("[]", call: probe + 1)
+        await session.prepared()
+        session.continueWithoutBrowser()
+        await session.prepared()
+        XCTAssertEqual(session.engine?.draft, "which workspace?")
+
+        session.close()
+        session.switchHarness(wordsHarness)
+        _ = await startRun(session)
+        XCTAssertEqual(session.engine?.draft, "", "a closed panel starts afresh")
+    }
+
+    /// The run's own first message, withdrawn from a slot wait, is no words of the customer's.
+    func testTheStartPromptNeverReachesTheField() async throws {
+        let gate = EmbeddedStreamGate(limit: 1)
+        let session = make(wordsHarness, gate: gate)
+        let other = make(wordsHarness, gate: gate)
+        _ = await startRun(other)
+        session.start()
+        await session.prepared()
+        XCTAssertEqual(session.engine?.isQueued, true)
+        _ = try queue("which workspace?", on: session)
+        session.cancel()
+        session.start()
+        await session.prepared()
+        XCTAssertEqual(session.engine?.draft, "which workspace?")
     }
 
     // MARK: - Run ends

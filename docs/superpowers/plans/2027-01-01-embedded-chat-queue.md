@@ -24,7 +24,7 @@
 - **R7. Held elsewhere.** `setTurnHeldElsewhere(false)` drains on every call, with or without a transition. A queued head refused with `conversation_busy` stays at the front on a surface with a follower (`spec.compose != nil`); elsewhere it returns to the field with the banner. A direct send that loses the race behaves as today.
 - **R8. Mirror.** One `syncMirror()` writes the unsent texts (in flight before `started`, then waiting) under the chat's key, or clears the key when there are none. `started` rewrites the remainder. Quit keeps the mirror; `rekey` moves it.
 - **R9. Lifetime.** `hasPendingWork` is true while messages wait, so the engine is not swept. Nothing drains while quitting. `beginEditing` is refused while messages wait.
-- **R10. Screen.** Send works during a turn (not in an edit); `QueuedMessagesView` above the field with Edit and Remove. Stop shows with an empty field, and Esc stops. Edit puts the message back in the field; Remove discards it and its files. While messages wait on an idle engine (another process holds the turn), the actions the engine refuses are off on the screen too: Retry, Regenerate, Edit of an old message, the version switcher and "Hand to Claude" (`isTurnRunning` and `offersRetry` in `EmbeddedChatView` take `waiting` into account). A question card's submit (`sendFixedText`) is not refused in silence, and Stop can be reached.
+- **R10. Screen.** Send works during a turn (not in an edit); `QueuedMessagesView` above the field with Edit and Remove. Stop shows with an empty field, and Esc stops. A surface with its own Esc (close the panel) shows a small Stop in the status line while a turn runs, because with text in the field the round button is Send. While a file attaches or the surface holds its turns, a filled field shows Send, off, never a Stop under the pointer; a file claimed by a turn not started yet is no content of the next message. A surface that hides the composer sends nothing meanwhile (the connect assistant in `busy` and `failed`): the waiting texts go back to the draft, and the next run's field gets that draft, unsent. Edit puts the message back in the field; Remove discards it and its files. While messages wait on an idle engine (another process holds the turn), the actions the engine refuses are off on the screen too: Retry, Regenerate, Edit of an old message, the version switcher and "Hand to Claude" (`isTurnRunning` and `offersRetry` in `EmbeddedChatView` take `waiting` into account). A question card's submit (`sendFixedText`) is not refused in silence, and Stop can be reached.
 
 ## Failure paths
 
@@ -45,6 +45,8 @@
 | The texts are over one request (1 MiB) | The leading whole messages that fit are saved and the rest is logged; the queue in memory keeps all | 3, `testOnlyTheLeadingTextsThatFitAreSaved` |
 | A chat is deleted with no engine loaded | Its row is cleared by key | 3, `testClosingATabThatWasNeverOpenedClearsItsUnsentText`, `testADeletedContextWithNoEngineClearsItsRows` |
 | A crash during `rekey` | The moved row is replaced in one write, so it is never gone between two | 3, `testAForgottenKeyIsNotWrittenAgain` |
+| The connect panel stops taking questions (`busy`) with messages waiting | They go back to the draft at once; no turn starts | 4, `testBusyReturnsTheWaitingWords`, `testATurnEndingWhileBusyStartsNoWaitingMessage` |
+| Retry or Start in the connect panel makes a new engine | The old draft is in the new field, unsent; Close drops it | 4, `testRetryKeepsTheWordsOfTheFailedRun`, `testStartAfterCancelKeepsTheWordsUntilClose` |
 | A kill between the stored owner row and the clear | The text shows again as a draft (accepted) | none |
 
 **Known limits.** Files and the quotes' link to a message are lost on a restart, as today for a queued turn. A message waiting for a turn held elsewhere goes only while a view shows the chat, because only the view looks at the lock.
@@ -83,7 +85,7 @@ Tasks 1 to 3 share `EmbeddedChatEngine.swift`, so they run one after another. TD
 ### Task 4: the screen
 **Weight:** mechanical. **Depends on:** Task 3. R10.
 - Files: `EmbeddedChatView.swift`, `QueuedMessagesView.swift` (a light public row type: id, preview, is sending; the main chat and the phone keep their look), view tests.
-- Tests: `testSendWorksWhileTheAssistantAnswers`, `testTheQueueShowsWithEditAndRemove`, `testSendIsOffInAnEditDuringATurn`, `testStopShowsWithAnEmptyField`, `testActionsAreOffWhileMessagesWaitOnAnIdleEngine`, `testACardsAnswerIsNotRefusedInSilenceWhileMessagesWait`.
+- Tests: `testSendWorksWhileTheAssistantAnswers`, `testTheQueueShowsWithEditAndRemove`, `testSendIsOffInAnEditDuringATurn`, `testStopShowsWithAnEmptyField`, `testActionsAreOffWhileMessagesWaitOnAnIdleEngine`, `testACardsAnswerIsNotRefusedInSilenceWhileMessagesWait`, `testAFilledFieldKeepsAStopWhereEscIsTheSurfaces`, `testASlotWaitOffersCancelAndStop`, `testSendStaysSendWhileAFileAttaches`, `testSendStaysSendWhileTheSurfaceHoldsItsTurns`, `testAClaimedFileIsNothingToSend`, `testTheStartPromptNeverReachesTheField`.
 
 ### Task 4b: spec review threads
 **Weight:** hard. **Depends on:** Task 4. The thread has its own composer and draft (`threadDrafts`) and calls `engine.send`, so it gets neither the queue nor the screen of Task 4.

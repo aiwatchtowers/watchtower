@@ -18,16 +18,20 @@ final class EmbeddedChatQueueViewTests: XCTestCase {
     private func engine(
         store: MemoryEmbeddedChatStore? = nil,
         branches: Bool = false,
-        prompts: [ChatStarterPrompt] = []
+        prompts: [ChatStarterPrompt] = [],
+        gate: EmbeddedStreamGate? = nil,
+        filesNeedText: Bool = true,
+        holdsTurns: @escaping @MainActor () -> Bool = { false }
     ) -> EmbeddedChatEngine {
         let spec = ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: "test", contextID: UUID().uuidString, conversationID: nil),
             persistence: .memory, toolAccess: .draftOnly, ownerInstructions: false, systemPrompt: { "S" },
             // A chat branches only when it composes (`ChatSurfaceSpec.branches`).
-            compose: branches ? "watchman_goal" : nil, emptyHint: "Ask about this", starterPrompts: prompts,
-            branches: branches)
+            compose: branches ? "watchman_goal" : nil, holdsTurns: holdsTurns, emptyHint: "Ask about this",
+            starterPrompts: prompts, filesNeedText: filesNeedText, branches: branches)
         return EmbeddedChatEngine(
-            spec: spec, store: store ?? MemoryEmbeddedChatStore(), aiService: ai, gate: EmbeddedStreamGate(limit: 3))
+            spec: spec, store: store ?? MemoryEmbeddedChatStore(), aiService: ai,
+            gate: gate ?? EmbeddedStreamGate(limit: 3))
     }
 
     /// A turn that streams until the test ends it.
@@ -60,7 +64,6 @@ final class EmbeddedChatQueueViewTests: XCTestCase {
         try composer(engine).inspect().find(ChatComposerField.self).actualView()
     }
 
-    /// The round button the field draws, by the field's own rules.
     /// A row action, drawn as a titled button or as an icon one that carries the title as its label.
     private func has(_ label: String, in view: InspectableView<ViewType.ClassifiedView>) -> Bool {
         (try? view.find(ViewType.Button.self) {
@@ -69,20 +72,11 @@ final class EmbeddedChatQueueViewTests: XCTestCase {
         }) != nil
     }
 
-    /// The round button the field draws, by the field's own rules.
-    private func button(_ field: ChatComposerField) -> ComposerButtonMode {
-        ComposerButtonMode.resolve(
-            isStreaming: field.isStreaming, sendWhileStreaming: field.config.sendWhileStreaming,
-            canSend: ChatComposerField.canSend(text: field.text, hasAttachments: !field.attachments.isEmpty,
-                                               config: field.config),
-            canStop: field.onStop != nil)
-    }
-
     func testSendWorksWhileTheAssistantAnswers() async throws {
         let engine = await busyEngine()
         engine.draft = "next"
         let field = try field(engine)
-        XCTAssertEqual(button(field), .sendButton(active: true))
+        XCTAssertEqual(field.buttonMode, .sendButton(active: true))
         field.onSend()
         XCTAssertEqual(engine.waiting.map(\.typed), ["next"])
         XCTAssertEqual(engine.draft, "")
@@ -93,7 +87,7 @@ final class EmbeddedChatQueueViewTests: XCTestCase {
         let engine = engine()
         engine.setTurnHeldElsewhere(true)
         engine.draft = "next"
-        XCTAssertEqual(button(try field(engine)), .sendButton(active: true))
+        XCTAssertEqual(try field(engine).buttonMode, .sendButton(active: true))
     }
 
     func testTheQueueShowsWithEditAndRemove() async throws {
@@ -127,10 +121,10 @@ final class EmbeddedChatQueueViewTests: XCTestCase {
         engine.beginEditing(messageID: messageID)
         XCTAssertEqual(engine.editing, messageID)
         XCTAssertEqual(engine.draft, "old words")
-        XCTAssertEqual(button(try field(engine)), .sendButton(active: true), "an edit of an idle chat sends")
+        XCTAssertEqual(try field(engine).buttonMode, .sendButton(active: true), "an edit of an idle chat sends")
 
         engine.setTurnHeldElsewhere(true)
-        XCTAssertEqual(button(try field(engine)), .sendButton(active: false), "held elsewhere")
+        XCTAssertEqual(try field(engine).buttonMode, .sendButton(active: false), "held elsewhere")
 
         engine.setTurnHeldElsewhere(false)
         // A card's answer starts a turn while the edit stays open.
@@ -138,18 +132,18 @@ final class EmbeddedChatQueueViewTests: XCTestCase {
         await engine.finished()
         let field = try field(engine)
         XCTAssertFalse(ChatComposerField.canSend(text: field.text, hasAttachments: false, config: field.config))
-        XCTAssertEqual(button(field), .stopButton(active: true))
+        XCTAssertEqual(field.buttonMode, .stopButton(active: true))
     }
 
     func testStopShowsWithAnEmptyField() async throws {
         let busy = await busyEngine()
-        XCTAssertEqual(button(try field(busy)), .stopButton(active: true))
+        XCTAssertEqual(try field(busy).buttonMode, .stopButton(active: true))
 
         let engine = engine()
-        XCTAssertEqual(button(try field(engine)), .sendButton(active: false))
+        XCTAssertEqual(try field(engine).buttonMode, .sendButton(active: false))
         leaveWaitingIdle("waits", on: engine)
         let field = try field(engine)
-        XCTAssertEqual(button(field), .stopButton(active: true), "Stop returns what waits")
+        XCTAssertEqual(field.buttonMode, .stopButton(active: true), "Stop returns what waits")
         try XCTUnwrap(field.onStop)()
         XCTAssertEqual(engine.draft, "waits")
         XCTAssertTrue(engine.waiting.isEmpty)
@@ -159,6 +153,112 @@ final class EmbeddedChatQueueViewTests: XCTestCase {
         try XCTUnwrap(try self.field(engine).onEscape)()
         XCTAssertEqual(engine.draft, "by Esc")
         XCTAssertTrue(engine.waiting.isEmpty)
+    }
+
+    // MARK: - Stop on a surface with its own Esc
+
+    private func composerWithOwnEsc(_ engine: EmbeddedChatEngine, hidesError: Bool = false) -> EmbeddedChatComposer {
+        EmbeddedChatComposer(engine: engine, placeholder: "Ask", onEscape: {}, hidesError: hidesError)
+    }
+
+    func testAFilledFieldKeepsAStopWhereEscIsTheSurfaces() async throws {
+        let engine = await busyEngine()
+        engine.draft = "half a thought"
+        XCTAssertThrowsError(try composer(engine).inspect().find(button: "Stop"), "Esc stops here")
+        for hidesError in [false, true] {
+            XCTAssertNoThrow(try composerWithOwnEsc(engine, hidesError: hidesError).inspect().find(button: "Stop"))
+        }
+        let view = try composerWithOwnEsc(engine).inspect()
+        XCTAssertEqual(try view.find(ChatComposerField.self).actualView().buttonMode, .sendButton(active: true))
+
+        try view.find(button: "Stop").tap()
+        await engine.finished()
+        XCTAssertFalse(engine.isBusy)
+        XCTAssertEqual(engine.messages.last?.message.status, "partial")
+        XCTAssertEqual(engine.draft, "half a thought", "the field is left alone")
+        XCTAssertThrowsError(try composerWithOwnEsc(engine).inspect().find(button: "Stop"), "nothing runs")
+    }
+
+    // MARK: - A slot wait and files
+
+    func testASlotWaitOffersCancelAndStop() async throws {
+        let gate = EmbeddedStreamGate(limit: 1)
+        let other = engine(gate: gate)
+        other.send("first")
+        await other.finished()
+        let engine = engine(gate: gate)
+        engine.send("mine")
+        XCTAssertTrue(engine.isQueued)
+        XCTAssertEqual(try field(engine).buttonMode, .stopButton(active: true))
+        let view = try composerWithOwnEsc(engine).inspect()
+        XCTAssertNoThrow(try view.find(button: "Cancel"))
+        XCTAssertThrowsError(try view.find(button: "Stop"), "Cancel is that Stop")
+        engine.draft = "next"
+        XCTAssertEqual(try field(engine).buttonMode, .sendButton(active: true))
+        try XCTUnwrap(try field(engine).onStop)()
+        XCTAssertEqual(engine.draft, "mine\nnext")
+    }
+
+    private func fileTray(_ client: RecordingChatClient) -> ChatAttachmentTray {
+        client.answer = { op in
+            guard case .attach = op else { return nil }
+            return .applied(.attachment(id: 31))
+        }
+        return ChatAttachmentTray(client: client, conversationID: 1)
+    }
+
+    func testSendStaysSendWhileAFileAttaches() async throws {
+        let engine = await busyEngine()
+        let client = RecordingChatClient()
+        let (release, go) = AsyncStream.makeStream(of: Void.self)
+        client.beforeAnswer = { _ in for await _ in release { return } }
+        let tray = fileTray(client)
+        engine.attachmentTray = tray
+        engine.draft = "with the plan"
+        XCTAssertEqual(try field(engine).buttonMode, .sendButton(active: true))
+
+        let attaching = Task { await tray.attach(.path("/tmp/acme-plan.png")) }
+        await client.sent(1) { if case .attach = $0 { true } else { false } }
+        XCTAssertTrue(tray.isBusy)
+        XCTAssertEqual(try field(engine).buttonMode, .sendButton(active: false), "no Stop under the pointer")
+        engine.draft = ""
+        XCTAssertEqual(try field(engine).buttonMode, .stopButton(active: true))
+        engine.draft = "with the plan"
+        go.yield()
+        await attaching.value
+        XCTAssertEqual(try field(engine).buttonMode, .sendButton(active: true))
+    }
+
+    func testSendStaysSendWhileTheSurfaceHoldsItsTurns() async throws {
+        var holds = false
+        let engine = engine { holds }
+        engine.send("first")
+        await engine.finished()
+        engine.draft = "next"
+        holds = true
+        XCTAssertEqual(try field(engine).buttonMode, .sendButton(active: false))
+        engine.draft = ""
+        XCTAssertEqual(try field(engine).buttonMode, .stopButton(active: true))
+    }
+
+    /// The file of a message that waits for its slot stays in the tray till it starts: it is no content of the next one.
+    func testAClaimedFileIsNothingToSend() async throws {
+        let gate = EmbeddedStreamGate(limit: 1)
+        let other = engine(gate: gate)
+        other.send("first")
+        await other.finished()
+        let engine = engine(gate: gate, filesNeedText: false)
+        let tray = fileTray(RecordingChatClient())
+        engine.attachmentTray = tray
+        await tray.attach(.path("/tmp/acme-plan.png"))
+        XCTAssertEqual(try field(engine).buttonMode, .sendButton(active: true), "a file alone is a message here")
+
+        XCTAssertTrue(engine.sendDraft())
+        XCTAssertTrue(engine.isQueued)
+        XCTAssertEqual(tray.attachments.map(\.id), [31])
+        XCTAssertEqual(try field(engine).buttonMode, .stopButton(active: true))
+        engine.stop()
+        XCTAssertEqual(try field(engine).buttonMode, .sendButton(active: true), "its file is the field's again")
     }
 
     func testActionsAreOffWhileMessagesWaitOnAnIdleEngine() async throws {
