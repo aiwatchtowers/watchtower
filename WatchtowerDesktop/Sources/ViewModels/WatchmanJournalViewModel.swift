@@ -1078,7 +1078,10 @@ final class WatchmanJournalViewModel {
         var draft = draft
         draft.saving = false
         draft.error = error
-        if correcting?.id == draft.id { correcting = draft }
+        guard let shown = correcting, shown.id == draft.id else { return }
+        // The view it was opened over may have moved with its goal during the write.
+        draft.origin = shown.origin
+        correcting = draft
     }
 
     @discardableResult

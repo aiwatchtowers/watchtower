@@ -187,6 +187,8 @@ final class WatchmanCenter {
     @ObservationIgnored var openJournalItem: ((_ item: Int64) -> Void)?
     /// The open goal chats, one per goal; nil: the view shows no chat.
     @ObservationIgnored var chats: WatchmanChats?
+    /// The models of the Watchman views on screen.
+    let openViews = WatchmanOpenViews()
     /// The goal's fields as the owner left a sheet for Project settings; the
     /// scope's next sheet takes them. In memory only.
     @ObservationIgnored private var leftGoals: [WatchmanArmScope: WatchmanArmSheetModel] = [:]

@@ -55,7 +55,8 @@ final class WatchmanSessionViewModel {
     /// Progress runs the CLI: at most this often unless the goal moved.
     nonisolated static let progressEvery = 15
 
-    let sessionID: Int64
+    /// Another one once the goal's view moves there (`move`).
+    private(set) var sessionID: Int64
     private(set) var phase: Phase = .loading
     private(set) var snapshot: WatchmanSessionSnapshot?
     /// A reread failed while the goal was on screen.
@@ -65,6 +66,8 @@ final class WatchmanSessionViewModel {
     private(set) var progress: WatchmanProgress?
     private(set) var progressError: String?
     private(set) var progressLoading = false
+    /// The panel's long lists: kept here, so a drill-in and back, or a move, leaves them as they were.
+    var folds = WatchmanPanelFolds()
     /// The chat message "In chat ›" scrolls to.
     var focusMessage: Int64?
     /// A decision's OK refused or not saved, by item.
@@ -97,7 +100,7 @@ final class WatchmanSessionViewModel {
     @ObservationIgnored var follow: (@MainActor () async -> Void)?
     nonisolated static let followEvery = 5
 
-    @ObservationIgnored private let deps: Deps
+    @ObservationIgnored private var deps: Deps
     @ObservationIgnored private var reads = 0
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var progressInFlight = false
@@ -109,6 +112,14 @@ final class WatchmanSessionViewModel {
     init(sessionID: Int64, deps: Deps) {
         self.sessionID = sessionID
         self.deps = deps
+    }
+
+    /// The goal's view goes on in `session`: everything on screen belongs to the goal and stays. A read of the
+    /// session before it is dropped.
+    func move(to session: Int64, deps: Deps) {
+        sessionID = session
+        self.deps = deps
+        reads += 1
     }
 
     var calendar: Calendar { deps.calendar }
@@ -136,7 +147,7 @@ final class WatchmanSessionViewModel {
             if chosen == selection, opened?.id == held?.id { opened = older }
             apply(read)
         } catch {
-            guard number == reads else { return }
+            guard number == reads, !Task.isCancelled else { return }
             NSLog("WatchmanSessionViewModel: reading session %lld: %@", session, error.localizedDescription)
             if phase == .ready { stale = true } else { phase = .failed(WatchmanSessionCopy.readFailed) }
         }
@@ -146,7 +157,8 @@ final class WatchmanSessionViewModel {
     /// `interval`, Progress when the goal moved or every `progressEvery` ticks.
     func watch() async {
         await load()
-        await readProgress()
+        // After a move the view that left may still be in a read of its own, which it drops.
+        _ = await rereadProgress()
         while !Task.isCancelled {
             do { try await deps.tick(Self.interval) } catch { return }
             guard !Task.isCancelled else { return }
@@ -179,6 +191,8 @@ final class WatchmanSessionViewModel {
             let revision = panel.revision
             progressLoading = progress == nil
             let result = await deps.progress(workbench, sessionID, target)
+            // The view left the screen and the CLI was stopped: no answer about the goal, which another view may show.
+            guard !Task.isCancelled else { return }
             guard let now = self.panel, now.targetID == target, now.workbenchID == workbench, now.revision == revision
             else { continue }
             switch result {
@@ -222,6 +236,7 @@ final class WatchmanSessionViewModel {
             progressError = nil
             unsavedMerge = nil
             mergeMenu = nil
+            folds = WatchmanPanelFolds()
         }
         // Its reply was lost, but the rule was stored.
         if read.panel.mergeCap == unsavedMerge { unsavedMerge = nil }

@@ -1316,9 +1316,11 @@ final class WorkbenchesViewModel {
         }
         watchmanTasks[session] = taskID
         await revealTerminal(projectID: projectID, sessionID: session, ticket: ticket)
-        guard !layout(projectID: projectID).visiblePanes.contains(.sessionWatchman(session)) else { return }
+        // A move of the goal took it to another session; none: its view has it.
+        let holder = watchmanTasks[session] == taskID ? session : watchmanTasks.first { $0.value == taskID }?.key
+        guard let holder, !layout(projectID: projectID).visiblePanes.contains(.sessionWatchman(holder)) else { return }
         // Its panel did not open (the sessions were not read, a later press won): a later visit must not jump there.
-        if watchmanTasks[session] == taskID { watchmanTasks[session] = nil }
+        watchmanTasks[holder] = nil
         if isLatestSwitch(ticket, projectID: projectID) { showTargetOnBoard(taskID, projectID: projectID) }
     }
 

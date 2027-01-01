@@ -1,4 +1,6 @@
+import AppKit
 import GRDB
+import SwiftUI
 import WatchtowerCore
 @testable import WatchtowerDesktop
 import WatchtowerTestSupport
@@ -45,7 +47,7 @@ final class WatchmanPanesTests: XCTestCase {
     }
 
     /// `observing`: the arming is read before this returns.
-    private func page(observing: Bool = true) async throws -> Page {
+    private func page(observing: Bool = true, reply: String = "") async throws -> Page {
         let (pool, path) = try TestDatabase.createPool()
         addTeardownBlock { TestDatabase.cleanup(path: path) }
         let suite = "WatchmanPanesTests-\(UUID().uuidString)"
@@ -62,7 +64,7 @@ final class WatchmanPanesTests: XCTestCase {
         }
         let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
         let time = StepSleep()
-        let center = WatchmanCenter(runner: FakeCLIRunner()) { try await time.sleep($0) }
+        let center = WatchmanCenter(runner: FakeCLIRunner(stdout: Data(reply.utf8))) { try await time.sleep($0) }
         vm.watchman = center
         let page = Page(pool: pool, defaults: defaults, center: center, vm: vm, project: project, goal: goal,
                         first: first, second: second)
@@ -203,5 +205,204 @@ final class WatchmanPanesTests: XCTestCase {
         XCTAssertTrue(p.center.reachedSessions.isSuperset(of: nested))
         XCTAssertEqual(p.slots, [.sessionWatchman(nested[0]), .session(nested[1])])
         XCTAssertEqual(p.saved, p.slots)
+    }
+
+    // MARK: - What the owner reads in the view
+
+    nonisolated private static let progressReply = """
+        {"ok":true,"progress":{"target_id":1,"met":0,"total":1,"merged":0,"tasks":0,"running":0,"rounds_today":0,
+        "decisions":0,"corrections":0,"items":[],"timeline":[]}}
+        """
+
+    nonisolated private static func decision(_ id: Int64, in session: Int64, of goal: Int64) -> WatchmanItem {
+        let at = Date(timeIntervalSince1970: 1_796_895_600)
+        return WatchmanItem(id: id, sessionID: session, targetID: goal, outcome: "answered", question: "Ship?", choice: "Yes",
+                            rationale: "", confidence: "low", createdAt: at, decidedAt: at, feedback: "")
+    }
+
+    /// The center's reads for the view, as the app wires them; decision 5 is older than the panel's list.
+    private func wireReads(_ p: Page) {
+        let (pool, goal, first) = (p.pool, p.goal, p.first)
+        p.center.readPanel = { id in try await pool.read { try WatchmanSessionSnapshot.read($0, session: id) } }
+        p.center.readItem = { Self.decision($0, in: first, of: goal) }
+    }
+
+    /// Progress and a decision's detail stay open at a move, with nothing to load: the goal is the same.
+    func testAnOpenProgressAndDecisionGoWithTheView() async throws {
+        let p = try await page(reply: Self.progressReply)
+        wireReads(p)
+        let (goal, first, second) = (p.goal, p.first, p.second)
+        p.show(.session(first))
+        let old = WatchmanSessionView.model(p.center, session: first)
+        await old.load()
+        await old.readProgress()
+        await old.open(.decision(5))?.value
+        old.openProgress()
+        XCTAssertEqual(old.route, .decision(5))
+
+        try await p.write { try TestDatabase.setSessionTarget($0, session: second, target: goal) }
+        await untilHeld(p, [second])
+        let new = WatchmanSessionView.model(p.center, session: second)
+        XCTAssertEqual(new.sessionID, second)
+        for _ in 0..<2 {
+            XCTAssertEqual(new.phase, .ready)
+            XCTAssertTrue(new.showsProgress)
+            XCTAssertNotNil(new.progress)
+            XCTAssertEqual(new.route, .decision(5))
+            XCTAssertNotNil(new.decision(5))
+            await new.load() // the new session's own read changes none of it
+        }
+        XCTAssertEqual(new.panel?.targetID, goal)
+
+        let journal = WatchmanJournalViewModel { .init(nights: [], deciding: []) }
+        p.center.journal = { journal }
+        new.correct(try XCTUnwrap(new.decision(5)))
+        XCTAssertEqual(journal.correcting?.origin, second, "Correct… opens over the view that is there now")
+    }
+
+    /// Two goals' views change places: each takes its own model.
+    func testTwoViewsChangePlaces() async throws {
+        let p = try await page()
+        wireReads(p)
+        let (one, two) = (WatchmanSessionView.model(p.center, session: p.first), WatchmanSessionView.model(p.center, session: p.second))
+        p.center.openViews.follow([p.first: p.second, p.second: p.first]) { WatchmanSessionView.deps(p.center, session: $0) }
+        XCTAssertTrue(WatchmanSessionView.model(p.center, session: p.second) === one)
+        XCTAssertTrue(WatchmanSessionView.model(p.center, session: p.first) === two)
+        XCTAssertEqual([one.sessionID, two.sessionID], [p.second, p.first])
+    }
+
+    /// The pane on screen: SwiftUI makes the view anew for the new session over the same model, and the view that
+    /// leaves closes nothing of it.
+    func testTheViewOnScreenKeepsItsPlaceAcrossAMove() async throws {
+        let p = try await page(reply: Self.progressReply)
+        wireReads(p)
+        let (pool, goal, first, second) = (p.pool, p.goal, p.first, p.second)
+        let engines = EmbeddedChatCenter { makeSurfaceEngine($0, dbPool: pool, ai: ScriptedAIService(), gate: $1) }
+        let chats = WatchmanChats(find: { _ in 1 }, make: { target, conversation in
+            WatchmanChat(targetID: target, conversationID: conversation, dbPool: pool, center: engines, writes: .fake(pool),
+                         decide: { _, _ in nil }, lockHeld: { _ in false })
+        })
+        p.center.chats = chats
+        p.show(.session(first))
+        let root = { (id: Int64) in SessionWatchmanView(vm: p.vm, projectID: p.project, sessionID: id) }
+        let host = NSHostingView(rootView: root(first))
+        host.frame = NSRect(x: 0, y: 0, width: 900, height: 500)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        weak var shown = WatchmanSessionView.model(p.center, session: first)
+        try XCTUnwrap(shown, "the view on screen holds it").openProgress()
+        await untilObserved { shown?.progress != nil && shown?.follow != nil }
+
+        try await p.write { try TestDatabase.setSessionTarget($0, session: second, target: goal) }
+        await untilHeld(p, [second])
+        host.rootView = root(second)
+        for _ in 0..<20 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let after = WatchmanSessionView.model(p.center, session: second)
+        XCTAssertTrue(after === shown)
+        XCTAssertTrue(after.showsProgress)
+        XCTAssertNil(after.progressError)
+        XCTAssertNotNil(after.follow, "the view that left does not close the chat of the one that came")
+        XCTAssertNotNil(chats.opened(target: goal))
+    }
+
+    /// A chat is there to show at once while a view has it open, and only then.
+    func testAnOpenChatIsFoundWithoutWaiting() async throws {
+        let p = try await page()
+        let pool = p.pool
+        let engines = EmbeddedChatCenter { makeSurfaceEngine($0, dbPool: pool, ai: ScriptedAIService(), gate: $1) }
+        let chats = WatchmanChats(find: { _ in 1 }, make: { target, conversation in
+            WatchmanChat(targetID: target, conversationID: conversation, dbPool: pool, center: engines, writes: .fake(pool),
+                         decide: { _, _ in nil }, lockHeld: { _ in false })
+        })
+        XCTAssertNil(chats.opened(target: p.goal))
+        let chat = try await chats.chat(target: p.goal)
+        XCTAssertTrue(chats.opened(target: p.goal) === chat)
+        XCTAssertNil(chats.opened(target: p.goal + 1))
+    }
+
+    /// A workbench not opened in this run: its stored view goes to the new umbrella all the same.
+    func testAStoredViewOfAWorkbenchNotOpenedFollows() async throws {
+        let p = try await page()
+        let (goal, first, second) = (p.goal, p.first, p.second)
+        var stored = WorkspaceLayout.default
+        stored.primary = .sessionWatchman(first)
+        p.defaults.set(try JSONEncoder().encode(stored), forKey: WorkspaceLayout.key(workbenchID: p.project))
+
+        try await p.write { try TestDatabase.setSessionTarget($0, session: second, target: goal) }
+        await untilHeld(p, [second])
+        XCTAssertEqual(p.saved, [.sessionWatchman(second)])
+    }
+
+    /// The write of a correction fails after the view moved: the sheet is over the new view, its text in it.
+    func testACorrectionThatFailsToSaveStaysOverTheMovedView() async throws {
+        struct Broken: LocalizedError { var errorDescription: String? { "database is locked" } }
+        let p = try await page()
+        let (goal, first, second) = (p.goal, p.first, p.second)
+        let gate = HeldGate()
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.write = { _ in
+            await gate.pass()
+            throw Broken()
+        }
+        let journal = WatchmanJournalViewModel(read: { .init(nights: [], deciding: []) }, actions: actions)
+        p.center.journal = { journal }
+        p.show(.session(first))
+        journal.know([Self.decision(5, in: first, of: goal)])
+        journal.beginCorrect(5, origin: first)
+        journal.correcting?.text = "Only after the tests"
+        let sending = Task { await journal.sendCorrection() }
+        await untilObserved { journal.correcting?.saving == true }
+
+        try await p.write { try TestDatabase.setSessionTarget($0, session: second, target: goal) }
+        await untilHeld(p, [second])
+        gate.release()
+        await sending.value
+        let sheet = journal.correctSheet(of: second).wrappedValue
+        XCTAssertEqual(sheet?.text, "Only after the tests")
+        XCTAssertEqual(sheet?.error, "Couldn't save: database is locked")
+        XCTAssertNil(journal.correctSheet(of: first).wrappedValue)
+    }
+
+    /// A notice's task waits for the goal's view to open: the view that opens is the new umbrella's.
+    func testAPressedNoticesTaskGoesWithTheView() async throws {
+        let p = try await page()
+        let (goal, first, second) = (p.goal, p.first, p.second)
+        p.show(.session(first))
+        p.vm.watchmanTasks[first] = 77
+
+        try await p.write { try TestDatabase.setSessionTarget($0, session: second, target: goal) }
+        await untilHeld(p, [second])
+        XCTAssertNil(p.vm.takeWatchmanTask(sessionID: first))
+        XCTAssertEqual(p.vm.takeWatchmanTask(sessionID: second), 77)
+    }
+
+    /// The goal moves while the notice's session is being opened: no view is there to take the task, so the Board has
+    /// it, and no later visit to the new umbrella jumps to it.
+    func testANoticeWhoseGoalMovesWhileItOpensGoesToTheBoard() async throws {
+        let p = try await page()
+        let (goal, first, second, project) = (p.goal, p.first, p.second, p.project)
+        let task = try await p.pool.read {
+            try XCTUnwrap(Int64.fetchOne($0, sql: "SELECT target_id FROM terminal_sessions WHERE id = ?", arguments: [first]))
+        }
+        let gate = HeldGate()
+        let read = p.vm.readWorkbenchSessions
+        p.vm.readWorkbenchSessions = { id in
+            await gate.pass()
+            return try await read(id)
+        }
+        let opening = p.vm.reveal(WorkbenchRoute(projectID: project, pane: .task, subjectID: task))
+        await untilObserved { !p.vm.watchmanTasks.isEmpty }
+        try await p.write { try TestDatabase.setSessionTarget($0, session: second, target: goal) }
+        await untilHeld(p, [second])
+        gate.release()
+        await opening?.value
+        XCTAssertNil(p.vm.takeWatchmanTask(sessionID: second))
+        XCTAssertEqual(p.vm.boardFocus[project], task)
     }
 }
