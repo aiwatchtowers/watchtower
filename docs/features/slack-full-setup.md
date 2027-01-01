@@ -7,7 +7,7 @@ Specs: `docs/superpowers/specs/2026-11-14-slack-full-and-live-design.md` and `do
 ## Commands (`internal/slackapp`, `cmd/slack_app.go`)
 
 - **The configuration token is the first line of stdin, never argv or an env variable** (SLACKFULL-02).
-- Verbs: `slack app create`, `slack app adopt [--team T] [--app-id A] [--confirm-app-id A]`, `slack app link [--team T]`, `slack app pending --team T (--clear | --attach --app-id A --client-id C)` (no token), `slack app status`.
+- Verbs: `slack app create [--new-app]`, `slack app adopt [--team T] [--app-id A] [--confirm-app-id A] [--client-id C] [--dry-run] [--enable-pkce]`, `slack app link [--team T]`, `slack app pending --team T (--clear | --attach --app-id A --client-id C)` (no token), `slack app status`.
 - `--json` prints `{"step","state"}` for each step and one final result line. `status` prints `{"setups":[…]}` with the stages `pending_create`, `install`, `approval`, `link_missing`, `done`.
 - Every run but `status` holds `slack_app_setup.lock`; a second run answers `busy`.
 
@@ -32,7 +32,9 @@ Specs: `docs/superpowers/specs/2026-11-14-slack-full-and-live-design.md` and `do
 
 ## Adopt
 
-- The client id comes from the team's live company-app row, the App ID from that row or from `--app-id`. An App ID known only from the flag takes two runs: the first answers `confirm_app` with the app's name, the second passes `--confirm-app-id`.
+- The client id comes from the team's live company-app row, the App ID from that row or from `--app-id`. When no account on this Mac is on the app, pass `--app-id` and `--client-id` together; without both the answer is `no_app`. A `--client-id` that differs from the row's is refused.
+- An App ID known only from the flag takes two runs: the first answers `confirm_app` with the app's name, the second passes `--confirm-app-id`.
+- `--dry-run` reads the app and prints what adopt would change. It changes nothing.
 - `MergeManifest` adds our redirect and the missing user scopes, replaces `long_description` and sets `pkce_enabled`. It keeps every other field and never touches token rotation.
 - **PKCE is one-way on Slack's side** (undone only by Slack support), so adopt needs `--enable-pkce`. Without it, an app that has no PKCE is left unchanged and the answer is `needs_pkce_consent`. The Desktop passes the flag only from screens that show the PKCE sentence. Slack may ask colleagues who are already connected to allow Watchtower again.
 - The record is written only after the update succeeds.

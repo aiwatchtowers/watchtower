@@ -46,13 +46,15 @@ The hub asks once per gap (`resend_from`). A row of that gap that was refused fo
 - A lost ask or skip is asked again: `hold` writes a new `resend_from` once the last is `ResendAskAgainAfter` (10 min) old, only when it reads another action ahead of the gap, so an idle phone costs nothing.
 - `sent_at` keeps the first write's time, so a resend never restarts the 24 h rule's clock.
 
-Accepted costs: a `skip_to` costs O(gap), at the 65,536-row bound about 250 ms of the write lock. Skip rows are pruned after 8 days. A row written 23 h before a transport switch has about 1 h left after it, then is listed with Retry.
+Accepted costs: a `skip_to` costs O(gap), at the 65,536-row bound about 250 ms of the write lock. Skip rows are pruned after 8 days; a copy read after that is answered `outcome_unknown`, never `applied`. A row written 23 h before a transport switch has about 1 h left after it, then is listed with Retry.
 
 ## Stores and the first load on a route
 
 - Each route has its own `TransportStore` file per hub (`cloudkit-transport.sqlite`, `relay-transport.sqlite`; `HubPaths.transportStorePath(_:route:)`) and its own fetched-asset folder: `transport-assets` and `relay-transport-assets`. They must stay apart: a store's sweep deletes every file in its folder that its rows do not name.
 - A move resets the replica's two sync tokens (`ReplicaStore.adoptRoute`). The new route's first data pull is read as the hub's whole window: slice rows it did not return are deleted after its last page, not before. The outbox, controls, keys and alert watermark stay.
-- The hosted transport persists an unfinished first load (`InitialLoadReporting.dataLoadComplete`, also false before the first pull). While it is unfinished the replica applies batches but keeps no data token, so the sweep sees every returned row. A failed pull or a restart leaves the sweep pending for a later full load. CloudKit has no such report and counts as complete.
+- The hosted transport persists an unfinished first load (`InitialLoadReporting.dataLoadComplete`, also false before the first pull). CloudKit has no such report and counts as complete.
+- While a sweep is pending, the replica applies batches but keeps no data token until a read of a complete load returns rows; that read sweeps. So the sweep sees every returned row, and a full read that returns nothing leaves it pending.
+- A failed pull or a restart also leaves the sweep pending. When the phone builds its stack again over a store with a pending sweep, `HubSession.restartPendingLoad` calls `restartDataLoadIfIdle`: a load with pages left goes on at its cursor, a store at cursor 0 lets its first pull be the load, and a finished load starts again from the beginning. Only the data zone restarts.
 - A load whose middle page expires restarts from 0 at once. Only a `TOKEN_EXPIRED` inside a resync stalls.
 
 ### Applying page by page

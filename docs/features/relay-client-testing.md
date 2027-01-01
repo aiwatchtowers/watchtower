@@ -37,7 +37,7 @@ There is no relay CI job; these are run by hand, one at a time (they share the p
 | `make relay-interop RELAY=…` | The Go hub's own interop |
 | `make relay-interop RELAY=… KIT=1` | `GoHubInteropTests`: the built CLI as a live headless hub, with the typing and session grants |
 
-- **Needs.** Node with `npx`, `curl`, `openssl`; the Kit runs need Xcode, the hub runs Go with cgo. `npm ci` runs in `<relay>/worker` when `node_modules` is missing; nothing else is written to the relay checkout.
+- **Needs.** Node with `npx`, `curl`, `openssl`; the Kit runs need Xcode, the hub runs Go with cgo. When `<relay>/worker/node_modules` is missing, the Kit scripts (`relay-interop-kit.sh`, `relay-interop-kit-hub.sh`) run `npm ci` there; `make relay-interop`, also with `KIT=1`, stops and asks for it. Nothing else is written to the relay checkout.
 - **The stand** is `wrangler dev` in its own process group on fresh state in a temp dir, `RELAY_ENV=dev`, attestation off, a random session secret. The Kit sends `FakeAppAttest` bytes through the same register and login code.
 - **Fixed port** 8787 (`RELAY_INTEROP_PORT`): the relay checks the origin signed into `register` and `login`, so it must be known before the start. A port already held is refused.
 - **Raised limits.** `REGISTER_LIMIT` in a copied `wrangler.jsonc` (every test registers devices from one address) and the per-device ops bucket (`RELAY_OPS_PER_SECOND`, `RELAY_OPS_BURST`). With the default bucket a fast machine is refused mid-twin, the pass reads nothing and the twin ends early. `RelayStandConfigInteropTests` pins it.

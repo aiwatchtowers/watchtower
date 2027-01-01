@@ -1,6 +1,6 @@
 # Relay client: connection and transport
 
-How the phone talks to the hosted relay: one HTTPS client, one WebSocket and one transport per tower, all in `WatchtowerKit/Sources/WatchtowerHostedRelay`. Overview and the other parts: [relay-client.md](relay-client.md). Spec: `docs/superpowers/specs/2026-10-29-relay-client-design.md`; for the socket events and the wake, `docs/superpowers/specs/2026-11-18-live-link-design.md`.
+How the phone talks to the hosted relay: one HTTPS client and one WebSocket for the whole app process (`HostedRelaySession`), and one transport per tower, all in `WatchtowerKit/Sources/WatchtowerHostedRelay`. Overview and the other parts: [relay-client.md](relay-client.md). Spec: `docs/superpowers/specs/2026-10-29-relay-client-design.md`; for the socket events and the wake, `docs/superpowers/specs/2026-11-18-live-link-design.md`.
 
 The rules and the numbers are those of the Go client (`internal/hub/transport/relay`). Change both sides or neither.
 
