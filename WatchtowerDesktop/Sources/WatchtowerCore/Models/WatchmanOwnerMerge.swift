@@ -65,7 +65,8 @@ package struct WatchmanOwnerMerge: Identifiable, Equatable, Sendable {
             notLandedAt = try box.decodeIfPresent(String.self, forKey: .notLandedAt)
                 .flatMap { $0.isEmpty ? nil : AutomationDates.parse($0) ?? .distantPast }
             settleHeld = try box.decodeIfPresent(Bool.self, forKey: .settleHeld) ?? false
-            reason = try box.decodeIfPresent(String.self, forKey: .reason) ?? ""
+            // Only a string is a reason: another type must not cost the owner the card.
+            reason = (try? box.decodeIfPresent(String.self, forKey: .reason)) ?? ""
         }
 
         /// The stored JSON, or nil when it does not decode.

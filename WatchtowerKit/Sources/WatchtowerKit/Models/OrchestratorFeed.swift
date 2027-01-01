@@ -265,7 +265,8 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
             prURL = Self.webURL(try c.decodeIfPresent(String.self, forKey: .prURL))
             notLandedAt = try c.decodeIfPresent(String.self, forKey: .notLandedAt) ?? ""
             settleHeld = try c.decodeIfPresent(Bool.self, forKey: .settleHeld) ?? false
-            reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+            // Only a string is a reason: another type must not cost the owner the card.
+            reason = (try? c.decodeIfPresent(String.self, forKey: .reason)) ?? ""
         }
 
         /// Only an http(s) page with a host opens: anything else in the record is no link.

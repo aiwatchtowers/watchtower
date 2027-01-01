@@ -362,4 +362,14 @@ extension WatchmanJournalQueriesTests {
             XCTAssertEqual(checking.buttons, [])
         }
     }
+
+    /// Only a string is a reason: `null` or another type is none, and the rest of the card still reads.
+    func testReasonOfAnotherTypeIsNoReason() throws {
+        for reason in ["null", "5", "true", #"{"kind":"owner_wrote"}"#, #"["owner_wrote"]"#] {
+            let json = #"{"pr":12,"base":"main","branch":"b","title":"T","has_ci":true,"reason":"# + reason + "}"
+            let card = try XCTUnwrap(WatchmanOwnerMerge.Card.parse(json), reason)
+            XCTAssertEqual(card.reason, "", reason)
+            XCTAssertEqual(card.pr, 12, reason)
+        }
+    }
 }

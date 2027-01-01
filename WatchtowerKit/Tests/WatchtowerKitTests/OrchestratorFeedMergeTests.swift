@@ -172,6 +172,10 @@ final class OrchestratorFeedMergeTests: XCTestCase {
         XCTAssertEqual(try reason(#","reason":"owner_wrote""#), "owner_wrote")
         XCTAssertEqual(try reason(#","reason":"later_reason""#), "later_reason")
         XCTAssertEqual(try reason(""), "")
+        // Only a string is a reason: `null` or another type is none, and the card still reads.
+        for other in ["null", "5", "true", #"{"kind":"owner_wrote"}"#, #"["owner_wrote"]"#] {
+            XCTAssertEqual(try? reason(#","reason":"# + other), "", other)
+        }
     }
 
     /// One default for a card without `has_ci`, decoded or built: no CI claimed.
