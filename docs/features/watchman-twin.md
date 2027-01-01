@@ -10,7 +10,7 @@ Spec: `docs/superpowers/specs/2026-11-16-watchman-design.md` §§3, 4, 7.
 
 - `kind`: `ask`, `review_doc`, `check`, `handover`, `permission`, `review_code`, `guard`, `stall`, `merge`, `relevance`, `drive`. The last rows are written by other parts: [watchman-stall.md](watchman-stall.md), [watchman-merge.md](watchman-merge.md), [watchman-finish.md](watchman-finish.md).
 - `state`: `queued`, `deciding`, `waiting_fix`, `done`. Lease fields: `lease_until`, `attempts`, `not_before`.
-- The decision: `choice`, `rationale`, `precedent_ids`, `confidence`, `importance`, `category`, `cost_usd`. `unsure` is set on every model decision; the app shows it as a badge.
+- The decision: `choice`, `rationale`, `precedent_ids`, `confidence`, `importance`, `category`, `cost_usd`. `unsure` is 1 on every row (the default); the app shows it as a badge on a decision.
 - The question is redacted and clipped to 2048 runes.
 - The feedback columns belong to the owner's side: see "Morning feedback" in [watchman-journal.md](watchman-journal.md).
 
