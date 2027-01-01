@@ -195,12 +195,19 @@ const (
 )
 
 // refusalWords is what the owner typed when he refused the tool call whose
-// failed result is text; "" = nothing, or it is no refusal.
+// failed result is text; "" = nothing, the words are Watchtower's own, or it is
+// no refusal.
 func refusalWords(text string) string {
 	for _, form := range []string{refusedWithWords, deniedWithWords} {
-		if words, ok := strings.CutPrefix(strings.TrimSpace(text), form); ok {
-			return strings.TrimSpace(words)
+		words, ok := strings.CutPrefix(strings.TrimSpace(text), form)
+		if !ok {
+			continue
 		}
+		// Whether a hook's message is recorded in this form is not known.
+		if words = strings.TrimSpace(words); IsOwnRefusal(words) || TypedByOthers(words) {
+			return ""
+		}
+		return words
 	}
 	return ""
 }

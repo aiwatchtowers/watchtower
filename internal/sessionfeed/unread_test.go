@@ -194,6 +194,13 @@ func TestReadMainFrom_RefusedToolCall(t *testing.T) {
 		"nothing behind the marker": {[]map[string]any{result(said, true)}, nil},
 		"ordinary output":           {[]map[string]any{result(said+"no", false)}, nil},
 		"inside a failed output":    {[]map[string]any{result("exit 1\n"+said+"no", true)}, nil},
+		"denied from the phone":     {[]map[string]any{result(said+RefusedFromPhone, true)}, nil},
+		"denied at the Mac":         {[]map[string]any{result(said+RefusedAtMac, true)}, nil},
+		"denied by Watchman":        {[]map[string]any{result(denied+"The user said:\n"+RefusedByWatchman, true)}, nil},
+		"sent back by Watchman":     {[]map[string]any{result(said+RefusedSentBackPrefix+"Run the step alone.", true)}, nil},
+		"a line of Watchtower's":    {[]map[string]any{result(said+"Ask #12 answered (Q: A)", true)}, nil},
+		"ours and the owner's":      {[]map[string]any{result(said+RefusedFromPhone, true), result(said+"no", true)}, []string{"no"}},
+		"the owner quotes ours":     {[]map[string]any{result(said+"why "+RefusedFromPhone, true)}, []string{"why " + RefusedFromPhone}},
 		"another failure":           {[]map[string]any{result("the user said: no", true)}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
