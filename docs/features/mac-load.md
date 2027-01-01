@@ -1,8 +1,8 @@
-# Mac load: CPU, memory and disk (2026-12-28)
+# Mac load: CPU, memory and disk
 
 How loaded this Mac is, now and over time, on the Mac, the iPhone and the Stream Deck. The daemon measures; the others ask it. It is an indicator, not a monitoring tool: no list of processes, no alerts, no AI. Off by default.
 
-Spec: `docs/superpowers/specs/2026-12-27-mac-load-design.md`; pictures: `docs/design/mockups/mac-load/README.md`. No migration, no write to the main database, no contract of its own in `docs/inventory/`.
+Spec: [2026-12-27-mac-load-design.md](../superpowers/specs/2026-12-27-mac-load-design.md); pictures: [docs/design/mockups/mac-load](../design/mockups/mac-load/README.md). It writes nothing to the main database and has no contract of its own in `docs/inventory/`.
 
 ## Parts
 
@@ -15,7 +15,7 @@ Spec: `docs/superpowers/specs/2026-12-27-mac-load-design.md`; pictures: `docs/de
 | Tower commands | `internal/macload/commands.go`, types in `internal/tower/api/macload.go` |
 | The switch, start and stop | `cmd/mac_load_daemon.go`, started in `runSyncDaemon` |
 | Phone: hub side | `internal/hub/mac_load_timer.go`, `internal/hub/slices/sources/mac_load.go`, `internal/hub/actions/handlers/mac_load.go` |
-| Phone: app side | `WatchtowerKit/…/Models/MacLoad.swift`, `WatchtowerMobile/Sources/Features/Usage/MacLoadWatch.swift` and `MacLoadSection.swift` |
+| Phone: app side | `WatchtowerKit/Sources/WatchtowerKit/Models/MacLoad.swift`, `WatchtowerMobile/Sources/Features/Usage/MacLoadWatch.swift` and `MacLoadSection.swift` |
 | Mac app | `MacLoadModel.swift`, `MacLoadView.swift` (tab and tray line), `MacLoadSection.swift` (switch), `AppState+MacLoad.swift`, texts and chart data in `WatchtowerCore/Services/MacLoadPresentation.swift` |
 | Stream Deck | `streamdeck/com.watchtower.deck.sdPlugin/bin/load.js`, `plugin.js` (`load`), `screen.js` (`measured`, `app`) |
 
@@ -95,10 +95,13 @@ Both only read. Types and `omitempty` rules: `internal/tower/api/macload.go`.
 
 The hub's slice, its records, cadence, restart and switch are in [go-hub.md](go-hub.md) ("The Mac's load on the phone"). In short: the phone sends `mac_load_request {period}`, which counts for 2 minutes from the **phone's** `created_at`; while one counts, the hub publishes the numbers every 5 s over Relay and every 30 s over iCloud, and the asked chart every minute.
 
-- **When it asks:** at once, on a change of the period, and every minute, while the section is on screen and the app is in front (`MacLoadWatch`). An absence of up to 5 s, such as scrolling past and back, does not end a look: the minute and the count of silence go on. After a longer one it asks at once.
-- **How it is sent:** through `ActionOutbox.sendNow`, outside the ordered outbox. A request that cannot be sent is dropped, never queued and never under Not delivered; while the section is still looked at, a new one follows 5 s later, because the network is often not up yet as the app comes to the front. `holdFlushes()` and `drain()` wait for a running one, so none is written after a transport switch or a shutdown ([mobile-companion.md](mobile-companion.md)).
+- **When it asks:** at once, on a change of the period, and every minute, while the section is on screen and the app is in front (`MacLoadWatch`).
+- **A short absence:** an absence of up to 5 s, such as scrolling past and back, does not end a look: the minute and the count of silence go on. After a longer one it asks at once.
+- **How it is sent:** through `ActionOutbox.sendNow`, outside the ordered outbox. A request that cannot be sent is dropped, never queued and never under Not delivered; while the section is still looked at, a new one follows 5 s later, because the network is often not up yet as the app comes to the front.
+- **A transport switch or a shutdown:** `holdFlushes()` and `drain()` wait for a running one, so none is written after it ([mobile-companion.md](mobile-companion.md)).
 - **When the section is there:** while the heartbeat has the capability `mac_load: "on"`. It stands under the plan limits, and also when there are none or the organization's policy hides them. An older hub, a host that is no Mac and a switch that is off show no section.
-- **Status line:** `Updated just now`, `Updated 3 min ago` and so on: the age of the live numbers, never of a chart. `Your Mac is not answering.` is added when nothing new came for 30 s over Relay or 90 s over iCloud; the last numbers stay. `Waiting for your Mac…` stands there only while the phone has no record at all. With charts but no live numbers the tiles show dashes and the line is `Updated … ago` by the chart's end.
+- **Status line:** `Updated just now`, `Updated 3 min ago` and so on: the age of the live numbers, never of a chart. `Your Mac is not answering.` is added when nothing new came for 30 s over Relay or 90 s over iCloud; the last numbers stay.
+- **No record yet:** the status line is `Waiting for your Mac…` only while the phone has no record at all. With charts but no live numbers the tiles show dashes and the line is `Updated … ago` by the chart's end.
 - **Charts without live numbers** are shown, with dashes in the tiles. A period never asked for shows a spinner until its chart comes.
 - **Times under the charts** are round ones in the phone's time zone: every 15 minutes, every 6 hours, each midnight, each quarter of a year. One too near an end is left out. The last label is `now`, or the chart's own end (a time, or a date on another day) when the chart is over 3 minutes older than the live numbers.
 - `MacLoadWatch` is one per hub session, so the numbers of two Macs never mix.
@@ -107,11 +110,12 @@ The hub's slice, its records, cadence, restart and switch are in [go-hub.md](go-
 
 **CPU**, **RAM** and **SSD** on keys 27, 28 and 29, on every screen with the bottom row. CPU and SSD are orange from 70% and red from 90%; RAM takes its colour from the memory pressure: green, orange or red, and a neutral grey when the pressure is unknown; the percentage stays. SSD is the used share. A press opens **This Mac** (navigation type `mac_load`; **Plans** while the switch is off).
 
-- `load.js` asks `mac_load.get` over the daemon's socket every 2 s, beside the poll, only while one of these keys is on a drawn bottom row and the Mac is known to be unlocked. Until the daemon has answered that the switch is on, and again once it answers off, it asks about every 30 s, so the keys can take half a minute to light up after the switch is turned on. The first read is always at once when the keys appear or the Mac is unlocked. A daemon that stops answering after an "on" is still asked every 2 s. A whole read has 1 s. One connection stays open; a failed read closes it, and so does an answer of more than 64 KB without its end.
+- `load.js` asks `mac_load.get` over the daemon's socket every 2 s, beside the poll, only while one of these keys is on a drawn bottom row and the Mac is known to be unlocked. A whole read has 1 s. One connection stays open; a failed read closes it, and so does an answer of more than 64 KB without its end.
+- **How often it asks:** until the daemon has answered that the switch is on, and again once it answers off, it asks about every 30 s, so the keys can take half a minute to light up after the switch is turned on. The first read is always at once when the keys appear or the Mac is unlocked. A daemon that stops answering after an "on" is still asked every 2 s.
 - **Dark or dashes:** the keys start dark and stay dark until the daemon has once answered that the switch is on. Only after that does a missing answer show dashes. An answer that it is off, or from a daemon without the command, makes them dark again. So a deck whose owner never turned the switch on shows nothing, whatever fails.
 - **The workspace** comes from the app's preference `streamDeck.workbenchDatabase` (`defaults`), the only process a read can start: for the first read, then at most once a minute, and only after a failed read.
 
-## v1 limits
+## Limits
 
 - **A drive unplugged** while others grow more than it had counted: that one point of disk speed reads low, never high. When they grow less, the point has no speed.
 - **The first minute after a sleep** includes up to a minute from before it: the clock that measures the distance of two readings stands still while the Mac sleeps.
