@@ -125,7 +125,7 @@ session only. The command adds one space after the prompt: a short prompt that i
 only a `/word` or ends in an `@word` opens a list, and the list takes the Return
 (`TestOpenCodeLaunchRecipe`). In a session Watchman covers the prompt is no argument: the
 session host types it once the plugin has marked itself
-([adding-a-harness.md](adding-a-harness.md), "The session host watches such a
+([adding-a-harness-hook-plugin.md](adding-a-harness-hook-plugin.md), "The session host watches such a
 run"). The
 app chooses the id (`ses_` and 26 characters); `-s` continues it or creates it,
 so there is no start/resume split. No model is passed: the TUI has no flag and
@@ -168,7 +168,7 @@ the terminal. `permission-evaluate` answers only for an armed session.
 guards, permission requests and the stop guard, and appends the session's
 durable events to `events.jsonl`. A hook that hangs or fails decides nothing.
 The run marks itself (`workbench run-started`, else exit 119) and state writes
-order by time; see [adding-a-harness.md](adding-a-harness.md), "plugin of
+order by time; see [adding-a-harness-hook-plugin.md](adding-a-harness-hook-plugin.md), "plugin of
 ours". A background subagent keeps the session working while it runs
 (`TestOpenCodeIdleWithRunningChildStaysWorking`).
 

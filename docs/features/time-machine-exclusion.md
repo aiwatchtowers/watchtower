@@ -1,52 +1,50 @@
-# Watchtower data out of Time Machine (2026-10-25, board #605)
+# Watchtower data out of Time Machine
 
-- **Why.** Time Machine copied everything Watchtower writes — the database and its `-wal`, the memory vault, meeting audio, logs, key and secret files — to a backup disk that is often unencrypted, gets plugged into other Macs and stays with the person after they leave. Part of board group #595 (corporate data must not be easy to carry away). Before #603 Stage 2 this is the only thing keeping a readable copy off that disk; afterwards it still covers files outside the database, the `*.db.bak-*` copies and defence in depth.
-- **Who.** Everyone, always, no switch, no setting, no UI (owner, ask #574 Q1 (a)). Inventory: [BACKUP-01](../inventory/backup.md).
-- Design: `docs/superpowers/specs/2026-10-25-time-machine-exclusion-design.md`.
+Time Machine skips everything Watchtower writes, on every Mac, with no switch and no UI. A backup disk is often unencrypted, gets plugged into other Macs and stays with the person after they leave. For an encrypted database the exclusion is defence in depth; it also covers files outside the database and the `*.db.bak-*` copies.
 
-## Mechanism
+Contract: [BACKUP-01](../inventory/backup.md). Guide: [Watchtower stays out of Time Machine](../guide/concepts/privacy.md#watchtower-stays-out-of-time-machine). Design: [spec](../superpowers/specs/2026-10-25-time-machine-exclusion-design.md).
 
-`internal/backupexclude.Apply(dirs) []error` writes the sticky item exclusion: the extended attribute `com.apple.metadata:com_apple_backup_excludeItem` (`backupexclude.Attr`), the same one `tmutil addexclusion <path>` (no `-p`) and `NSURLIsExcludedFromBackupKey` write. On a folder it covers everything inside, files created later included. It survives a rename on the same volume and is lost when the folder is deleted and recreated, copied by a tool that drops attributes, or restored.
+## How it works
 
-- **Bytes.** The value is the binary plist `tmutil addexclusion` writes (the string `com.apple.backupd`), captured once with `xattr -px` into `internal/backupexclude/testdata/excludeitem.bin` and embedded: the test fixture is the production value.
-- **Per folder:** `filepath.EvalSymlinks` first (a symlinked data root gets the attribute on its target, never on the link); a folder that does not exist is skipped silently and never created; `unix.Getxattr`, then `unix.Setxattr` only when the value is missing or differs (an older tool's value is rewritten once). Each failing folder yields one `"<dir>: <err>"` error; the others still run.
-- **darwin only.** `backupexclude_darwin.go` holds the code; `backupexclude_other.go` is a no-op, so Linux CI builds. No cgo, no subprocess, no root. `tmutil isexcluded` is only the test oracle.
+`backupexclude.Apply(dirs)` (`internal/backupexclude/`) writes the sticky item exclusion: the extended attribute `com.apple.metadata:com_apple_backup_excludeItem` (`backupexclude.Attr`), the one `tmutil addexclusion <path>` (no `-p`) writes. On a folder it covers everything inside, files created later included. It survives a rename on the same volume. It is lost when the folder is deleted and recreated, copied by a tool that drops attributes, or restored.
+
+- **Bytes.** The value is the binary plist that `tmutil` writes (the string `com.apple.backupd`), embedded from `internal/backupexclude/testdata/excludeitem.bin`: the test fixture is the production value.
+- **Per folder.** `filepath.EvalSymlinks` runs first, so a symlinked data root gets the attribute on its target, never on the link. A missing folder is skipped silently and never created. The value is written only when it is missing or differs. Each failing folder yields one error that names it; the others still run.
+- **darwin only.** `backupexclude_darwin.go` holds the code, `backupexclude_other.go` is a no-op, so Linux builds. No cgo, subprocess or root. `tmutil isexcluded` is only the test oracle.
 
 ## Folders
 
-`cmd/backup_exclude.go` `backupDirs()` — two folders:
+`backupDirs()` in `cmd/backup_exclude.go` names two:
 
-1. `config.DataRoot()` = `~/.local/share/watchtower` — every workspace, current and future;
-2. `config.AppSupportDir()` = `~/Library/Application Support/Watchtower` — recordings, `MobileHub/`, `session-host.log`, `bin/`; `applyBackupExclusion` creates it `0700` (`fsutil.MakePrivateDir`, on macOS only) so a recording made before the daemon's first start is covered.
+1. `config.DataRoot()`, `~/.local/share/watchtower`: every workspace, current and future, with everything beside its database.
+2. `config.AppSupportDir()`, `~/Library/Application Support/Watchtower`: recordings, `MobileHub/`, `session-host.log`, `bin/`. `applyBackupExclusion` creates it `0700` (`fsutil.MakePrivateDir`), so a recording made before the daemon's first start is covered.
 
-Everything beside a workspace's database lives under the data root and is covered with it, such as `<db>.migrate.lock` and the reopen locks in `<db>.session-locks/` ([files-outside-db.md](files-outside-db.md#session-reopen-locks)).
+A new folder outside these two that holds Watchtower's data joins `backupDirs`.
 
-`transcripts.recordings_dir` is not excluded: the Desktop recorder (`MeetingRecorderCenter`) does not read it and always writes `<as>/recordings`; only the daemon's orphan cleanup scans it.
+- **`~/.config/watchtower` stays in backups on purpose**: mostly settings and workspace names, and the one thing worth restoring on a new Mac. A config that was never migrated can still hold a legacy `slack_token`.
+- **`transcripts.recordings_dir` is not excluded**: the Desktop recorder (`MeetingRecorderCenter`) does not read it and always writes to `recordings` in Application Support; only the daemon's orphan cleanup scans it. If the recorder ever honours it, its resolved target needs the exclusion.
 
-`~/.config/watchtower` stays in backups (Q2 (a)): mostly settings and workspace names (an unmigrated config can still hold a legacy `slack_token`), and the one thing worth restoring on a new Mac.
+## When it runs
 
-## Entry points
+`applyBackupExclusion()` runs at every start, because a recreated folder loses the attribute. The check costs one `getxattr` per folder. Off macOS it writes nothing and creates no folder. Hooks, MCP servers and other commands never call it.
 
-`applyBackupExclusion()` runs on every start (a no-op off macOS: nothing written, no folder created), because a recreated folder loses the attribute:
+- `watchtower workspace init`, right after it creates the workspace folder.
+- `watchtower db migrate`, before it opens the database. The Desktop runs it at every launch (`DatabaseManager.runCLIMigrations`), so there is no Swift code. Running before the open also puts the attribute back on a new Mac while the database key is still missing ([db-encryption.md](db-encryption.md)).
+- The daemon start (`runSyncDaemon`), for a CLI-only install.
 
-- `watchtower workspace init` (`initWorkspace`), right after it creates the workspace folder;
-- `watchtower db migrate` — the Desktop runs it at every launch (`DatabaseManager.runCLIMigrations`), so no Swift code is needed;
-- after a move to a new Mac (database encryption Stage 2): Migration Assistant may drop the attribute, and the first launch on the new Mac puts it back, because `db migrate` applies it before it opens the database, so also while the database key is still missing and the key screen shows ([db-encryption.md](db-encryption.md));
-- the daemon start (`runSyncDaemon`), for a CLI-only install.
+## Failures
 
-Hooks, MCP servers and other commands never call it. The check is one `getxattr` per folder.
+A failure (an exFAT or SMB data root that answers `ENOTSUP`, a folder that someone else owns) never changes the exit code. Each is written to stderr as `backup exclusion: <dir>: <err>`, once per process, and the next start tries again.
 
-**Failures** (exFAT/SMB data root answering `ENOTSUP`, a folder owned by someone else) never change the exit code. Each is written to stderr as `backup exclusion: <dir>: <err>` (each process calls it once); the next start tries again. The Desktop reads `db migrate`'s stderr only on a non-zero exit, so a launch failure stays silent there; the daemon start re-applies and logs to `daemon.log` (its stderr). Seams for tests: `backupExcludeApply`, `backupExclusionStderr`, `backupExclusionGOOS`; the cmd `TestMain` stubs the Apply seam so no cmd test writes a real attribute.
+The Desktop reads the stderr of `db migrate` only on a non-zero exit, so a failure at launch is silent there. The daemon start applies it again and its stderr goes to `daemon.log`.
 
 ## Not covered
 
-- Moving Watchtower with a Time Machine backup: a backup holds no Watchtower data, so restoring or migrating from one brings none; a move has to go Mac to Mac with Migration Assistant, and the database key then follows through a recovery phrase ([db-encryption.md](db-encryption.md)).
-- Other backup tools (Backblaze, Arq, Carbon Copy Cloner, corporate agents): some honour the flag, most keep their own lists; the guide tells the owner which two folders to exclude by hand.
-- Backups made before this change: the guide gives the deletion steps (Q3 (a)); nothing automatic. Time Machine's **Delete All Backups of "…"** exists only on HFS+ backup disks (`tmutil delete -p` is HFS-only too); an APFS backup disk (the default since macOS 11) deletes whole backups only (`sudo tmutil delete -d <disk> -t <timestamp>`, root and Full Disk Access), so the guide offers that or erasing the disk.
-- APFS local snapshots (whole-volume, on the FileVault disk, kept ≤ 24 h), UserDefaults (`cfprefsd` rewrites the plist, so an exclusion would not stick; #604 moves its content out), the Claude CLI's `~/.claude/projects`, the owner's repositories and worktrees.
+- **Moving Watchtower with a backup.** A Time Machine backup holds no Watchtower data, so restoring one brings none. Move Mac to Mac with Migration Assistant; the database key follows through a recovery phrase ([db-encryption.md](db-encryption.md)).
+- **Other backup tools** (Backblaze, Arq, Carbon Copy Cloner, corporate agents). Most keep their own lists; the guide says which folders to exclude by hand.
+- **Backups made before the exclusion.** Nothing is automatic; the guide gives the steps. **Delete All Backups of "…"** and `tmutil delete -p` exist only on HFS+ backup disks. An APFS backup disk deletes whole backups only (`sudo tmutil delete -d <disk> -t <timestamp>`, with Full Disk Access).
+- **APFS local snapshots** (whole volume, on the FileVault disk, kept for up to 24 hours), **UserDefaults** (`cfprefsd` rewrites the plist, so the attribute would not stick), the Claude CLI's `~/.claude/projects`, and the owner's repositories and worktrees.
 
-## Later
+## Tests
 
-- #608: the MDM profile adds the same folders as root-level path exclusions (they survive recreation) and covers third-party backup agents.
-- A plaintext folder #604 leaves outside these two joins `backupDirs`.
-- A configurable recordings folder must first be honoured by the recorder; then the exclusion applies to its resolved target.
+`internal/backupexclude/backupexclude_darwin_test.go` and `cmd/backup_exclude_test.go`. The seams are `backupExcludeApply`, `backupExclusionStderr` and `backupExclusionGOOS`. The `TestMain` of `cmd` stubs the Apply seam, so no `cmd` test writes a real attribute.
