@@ -57,6 +57,8 @@ Only the scanner writes these columns. Races and repeats:
 
 Tests: `TestParseClaude_InsertsBetweenCalls`, `TestParseClaude_InsertsInIncrementalRead`, `TestParseClaude_Carry`, `TestScan_CarryAcrossReadsAndSlices`, `TestApplyAgentLogBatch_ForkReplayKeepsInserts`, `TestApplyAgentLogBatch_InsertsFollowTheOwner`, `TestApplyAgentLogBatch_CarryCommitsWithOffset`, `TestResultSize_Images`.
 
+More tests: `TestParseClaude_ThinkingKeptFromRequest`, `TestParseClaude_IncrementalBaselineLaneStoresNoInserts`, `TestParseClaude_OwnerTriggerNotificationIsInsert`, `TestApplyAgentLogBatch_InsertsAndThinkingKept`, `TestEncodeDecodeInserts`, `TestMigration00004_OldRowsReadAsUnmeasured`.
+
 ## Changing the parser
 
 - Bump `ParserVersion` (now 6; Codex has its own `CodexParserVersion`, and each other importer its own). `parserVersionFor` picks it. The next scan reads every present file of that agent once from 0.

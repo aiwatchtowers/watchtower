@@ -20,7 +20,7 @@ How a harness module reaches the Desktop, the phone, the plan-usage page and the
 
 ### Setup and its time limits
 
-`setup` is `{found, path, version, install {brew_cask, npm, native}, login {argv}, auth {state, detail}}`.
+`setup` is `{found, path, version, install {brew_cask, npm, native}, login {argv}, auth {state, detail}}`. `AgentKindRegistryTests.testEveryKindHasSetup` fails until a new agent fills its setup.
 
 - `install` comes from `Setup.InstallRecipe` (null for a way the module does not offer); `login.argv` is `Setup.LoginArgv` as declared, command name first, with no binary lookup. `version` and `auth.detail` are null: nothing probes them.
 - `found`, `path` and `auth` are in the live document only: every module's `Setup.Binary` first, all at once, then one `AuthStatus` each, at once too. So both read the `Env` only and are safe to call from several goroutines.

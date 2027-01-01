@@ -40,7 +40,7 @@ Built by `agentreport.Context` from the measured sessions: every source file at 
 - **Baseline.** `baseline` is the main agent's lanes, `subagent_baseline` the others'. A lane's baseline is the context of its first API call (input, cache read, both cache writes). `tokens` is the median over the lanes, `parts` its split by part name, largest first.
 - **Tokens per byte.** A lane's own ratio is its baseline tokens / its parts' bytes. A lane without a stored call or without parts uses 2.6 bytes a token (`defaultBytesPerToken`). So figures per source are estimates, not the provider's count.
 - **Growth.** Per lane, between two calls the context grew by Δ. Δ ≤ 0 (a compaction, a clear) is skipped. Δ is explained in this order:
-  1. On a subagent's second call the late listings (`agents`, `deferred_tools`, `mcp`, `skills`) move to that lane's baseline, at most Δ: a subagent gets them only after its first call. Never for the main agent, where a listing after the start is growth.
+  1. On a subagent's second call the late listings (`agents`, `deferred_tools`, `mcp`, `skills`) move to that lane's baseline, at most Δ: a subagent gets them only after its first call. Never for the main agent, where a listing after the start is growth (`TestContext_LateBaselineCappedByGrowth`, `TestContext_MainLaneHasNoLateBaseline`).
   2. The previous call's output without its thinking: `model`.
   3. The previous thinking, when `thinking_kept`: `thinking`.
   4. Tool results and the stored `inserts`, by bytes × the lane's ratio; in proportion when they explain all of the rest, else each its own size.
