@@ -1,6 +1,6 @@
 # Home
 
-Home is the tab the app opens on: what is still getting ready, then what needs the owner now. Home makes nothing itself: no AI call and no write to the database. Every block reads existing data, and a press goes through the CLI or the tower. Part of [first-run.md](first-run.md). For the owner's view see the [guide page](../guide/features/home.md).
+Home is the tab the app opens on: what is still getting ready, then what needs the owner now. Home makes nothing itself: no AI call and no content. Every block reads existing data, and a press goes through the CLI or the tower; only Remove on [Not set up](#not-set-up) writes its mark itself (`ModuleStateStore`). Part of [first-run.md](first-run.md). For the owner's view see the [guide page](../guide/features/home.md).
 
 Specs: [first run and Home](../superpowers/specs/2026-10-14-first-run-home-design.md), [Home zones](../superpowers/specs/2026-10-19-home-zones-design.md), [Inbox redesign](../superpowers/specs/2026-11-28-inbox-redesign-design.md) §5, [Home with switches](../superpowers/specs/2026-12-06-home-switches-design.md).
 

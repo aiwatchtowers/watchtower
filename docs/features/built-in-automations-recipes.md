@@ -66,7 +66,7 @@ One run per reaction the owner places; the ledger, budget and tool routing are i
 
 ## Waiting for me
 
-One living Inbox artifact, key `waiting`: every open attention item, newest first. How the Inbox shows it (pinned in the root, native row actions, Reply, the Messages stand-in) is in [inbox-folders.md](inbox-folders.md).
+One living Inbox artifact, key `waiting`: every open attention item that no Inbox rule of the owner folds, the raised ones first, then newest first. How the Inbox shows it (pinned in the root, native row actions, Reply, the Messages stand-in) is in [inbox-folders.md](inbox-folders.md).
 
 - **Read.** `builtin.WaitingPrimitives` → `attention.waiting()` over `db.OpenInboxItems(ctx, now, 200)` (`internal/db/inbox_open.go`), the Go twin of `HomeFeedQueries.openMessageClause`: pending, actionable, not archived, a feed trigger, not snoozed past now, its Jira issue not deleted, not folded by a rule of the owner ([inbox-rules.md](inbox-rules.md)). Order is `OpenInboxOrder`: the raised items first, then `MAX(created_at, mentioned_at)`, then id.
 - **Item.** `{id, who, where, text, trigger, permalink, at, age, age_hours, count, count_label}`; who and where are worded as `HomeFeedQueries.who`/`whereText` do. The permalink is there only when it is an http(s) link that a row accepts.
