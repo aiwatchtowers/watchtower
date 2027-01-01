@@ -66,6 +66,13 @@ final class EmbeddedChatEngineFactory {
         }
     }
 
+    /// The app's quit: every reply keeps what streamed (`EmbeddedChatCenter.finishAllAsPartialForQuit`), then the
+    /// unsent texts land as they are now, so a text whose turn was stored meanwhile does not come back too.
+    func finishAllForQuit() async {
+        await center.finishAllAsPartialForQuit()
+        await draftMirror.writesSettled()
+    }
+
     /// A chat that draws its own cards reads them this often besides each step and turn end: a built-in call the
     /// gate holds is proposed a moment after its step starts, and the turn waits on it.
     static let actionFeedPoll: Duration = .seconds(5)
@@ -214,7 +221,7 @@ final class DatabaseDraftMirror: EmbeddedDraftMirror {
         }
     }
 
-    /// Returns once every write asked for so far has landed (tests).
+    /// Returns once every write asked for so far has landed (the quit, tests).
     func writesSettled() async {
         await chain.idle()
     }

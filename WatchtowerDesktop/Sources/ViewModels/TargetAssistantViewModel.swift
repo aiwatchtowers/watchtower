@@ -278,7 +278,7 @@ final class TargetAssistantViewModel {
         guard let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
         if let chat = chats[conversationID] {
             chat.stop()
-            embeddedChats?.release(chat.engine.spec.key)
+            embeddedChats?.drop(chat.engine.spec.key)
         }
         chats[conversationID] = nil
         conversations.remove(at: index)

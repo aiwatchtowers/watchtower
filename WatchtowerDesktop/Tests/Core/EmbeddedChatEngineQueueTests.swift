@@ -365,7 +365,7 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
         gate.enqueue(other) {}
         await completeReply(of: engine)
         XCTAssertTrue(engine.isQueued)
-        XCTAssertEqual(mirror.restore(for: engine.spec.key)?.hasSuffix("two"), true)
+        XCTAssertEqual(mirror.restore(for: engine.spec.key)?.hasSuffix("a passage\n\ntwo\nthree"), true)
         XCTAssertEqual(engine.visibleQuotes, [], "the head's quotes stay out of the composer")
         XCTAssertEqual(tray.files, [])
 

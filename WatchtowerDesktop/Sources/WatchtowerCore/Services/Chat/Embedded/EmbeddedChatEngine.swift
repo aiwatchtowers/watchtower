@@ -247,6 +247,12 @@ package final class EmbeddedChatEngine {
     /// The app is quitting: a turn that ends from here on (its end awaits
     /// the writer, board #670) starts no follow-up turn.
     @ObservationIgnored private var isQuitting = false
+    /// The owner text of the turn a quit kept from starting: it leads the texts that come back after the restart.
+    @ObservationIgnored private var leftAtQuit: String?
+    /// The center let go of the engine: a chat opened again has its own, which writes the mirror from then on.
+    @ObservationIgnored private var isShutDown = false
+    /// What the draft mirror holds for this chat, as this engine last wrote it.
+    @ObservationIgnored private var mirrored: String?
     /// The draft as it was when an edit began: Cancel puts it back, and so does a started edit.
     @ObservationIgnored private var draftBeforeEdit = ""
     /// The quote batch as it was when an edit began, set aside with `draftBeforeEdit`: the edit never carries the
@@ -360,7 +366,8 @@ package final class EmbeddedChatEngine {
         if let restored = draftMirror?.restore(for: spec.key) {
             // Back in the composer: from here on it is an ordinary draft.
             draft = restored
-            draftMirror?.clear(for: spec.key)
+            mirrored = restored
+            syncMirror()
         }
     }
 
@@ -519,7 +526,38 @@ package final class EmbeddedChatEngine {
     package func cancelQueued() {
         guard let request = withdrawQueued() else { return }
         returnToComposer(request)
-        draftMirror?.clear(for: spec.key)
+    }
+
+    // MARK: - Unsent texts across a restart
+
+    /// The one writer of this chat's draft mirror: the texts nothing has stored yet, in the order they go (the turn
+    /// not started, then what waits), or a clear when there are none. Called after each change is whole, never between
+    /// a message leaving `waiting` and its turn, so no write misses it.
+    private func syncMirror() {
+        guard !isShutDown else { return }
+        writeMirror([unstarted?.ownerText ?? leftAtQuit] + waiting.map(\.text))
+    }
+
+    private func writeMirror(_ texts: [String?]) {
+        let text = Self.joined(texts.compactMap { $0 })
+        guard let draftMirror, text != mirrored ?? "" else { return }
+        mirrored = text.isEmpty ? nil : text
+        if text.isEmpty { draftMirror.clear(for: spec.key) } else { draftMirror.save(text, for: spec.key) }
+    }
+
+    /// The center lets go of the engine, and the composer with it: what was not sent stays in the mirror for the
+    /// chat's next engine. A turn whose rows are being written is left out (`keepRefused` adds it if it is refused).
+    /// A deleted context keeps nothing.
+    private func leaveMirror() {
+        guard !isShutDown else { return }
+        writeMirror(isQuiet ? [] : [pending?.ownerText ?? leftAtQuit] + waiting.map(\.text))
+        isShutDown = true
+    }
+
+    /// The turn that was starting as the center let go was refused: its text goes ahead of what the mirror holds now.
+    private func keepRefused(_ request: TurnRequest) {
+        guard isShutDown, !isQuiet, let draftMirror, let text = request.ownerText, !text.isEmpty else { return }
+        draftMirror.save(Self.joined([text, draftMirror.restore(for: spec.key) ?? ""]), for: spec.key)
     }
 
     // MARK: - Waiting messages
@@ -530,6 +568,7 @@ package final class EmbeddedChatEngine {
         quotes.removeAll { quote in message.quotes.contains { $0.id == quote.id } }
         if !message.attachmentIDs.isEmpty { attachmentTray?.setAside(message.attachmentIDs) }
         waiting.append(message)
+        syncMirror()
         if !isBusy { onWaitingWhileIdle?() }
     }
 
@@ -538,12 +577,14 @@ package final class EmbeddedChatEngine {
         guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
         let message = waiting.remove(at: index)
         if !message.attachmentIDs.isEmpty { attachmentTray?.discardAside(message.attachmentIDs) }
+        syncMirror()
     }
 
     /// Takes a waiting message back into the composer, ahead of what is typed there.
     package func editWaiting(id: UUID) {
         guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
         putBack([waiting.remove(at: index)], behind: unstarted)
+        syncMirror()
     }
 
     /// Sends the first waiting message, with the follow-ups collected meanwhile. The surface's own check runs now, as
@@ -585,6 +626,7 @@ package final class EmbeddedChatEngine {
             }
         }
         putBack(messages, behind: request ?? unstarted)
+        syncMirror()
     }
 
     /// `messages` go ahead of the composer's words, quotes and files, behind the quotes and files of `unsent` (still in
@@ -638,7 +680,7 @@ package final class EmbeddedChatEngine {
     /// goes on (Stop handles it).
     package func cancelEditing() {
         guard let edit = editing else { return }
-        if pending?.editsMessageID == edit, withdrawQueued() != nil { draftMirror?.clear(for: spec.key) }
+        if pending?.editsMessageID == edit, withdrawQueued() != nil { syncMirror() }
         editing = nil
         draft = draftBeforeEdit
         draftBeforeEdit = ""
@@ -935,10 +977,10 @@ package final class EmbeddedChatEngine {
 
     /// App quit, step 1: a queued turn never starts during termination. Its
     /// owner text stays in the draft mirror and comes back after a restart.
-    /// Messages still waiting stay in `waiting`: no turn takes them any more.
+    /// Messages still waiting stay in `waiting`, and in the mirror behind it: no turn takes them any more.
     package func abandonQueuedForQuit() {
         isQuitting = true
-        _ = withdrawQueued()
+        if let text = withdrawQueued()?.ownerText { leftAtQuit = text }
     }
 
     /// App quit, step 2: a running reply keeps what streamed, as `partial`.
@@ -956,6 +998,7 @@ package final class EmbeddedChatEngine {
         defer { onTurnDropped?() }
         actionFeed?.stop()
         isQuiet = quietly
+        leaveMirror()
         cancelQueued()
         returnToComposer()
         finishAsPartial()
@@ -997,7 +1040,12 @@ package final class EmbeddedChatEngine {
     package func rekey(spec newSpec: ChatSurfaceSpec) {
         guard newSpec.key.contextType == spec.key.contextType,
               newSpec.key.conversationID == spec.key.conversationID else { return }
+        // Both keys, whatever this engine last wrote: the merge may have moved a row this engine's clear missed.
+        draftMirror?.clear(for: spec.key)
         spec = newSpec
+        draftMirror?.clear(for: spec.key)
+        mirrored = nil
+        syncMirror()
     }
 
     // MARK: - Turn lifecycle
@@ -1018,7 +1066,7 @@ package final class EmbeddedChatEngine {
         pending = request
         isQueued = true
         queuedText = request.ownerText
-        if let text = request.ownerText { draftMirror?.save(text, for: spec.key) }
+        syncMirror()
         let gate = self.gate
         gate.enqueue(request.slot) { [weak self] in
             // An engine gone without `shutdown` must not keep the slot.
@@ -1050,7 +1098,7 @@ package final class EmbeddedChatEngine {
         isQueued = true
         parked = true
         queuedText = request.ownerText
-        if let text = request.ownerText { draftMirror?.save(text, for: spec.key) }
+        syncMirror()
     }
 
     /// Takes the queued turn back out of the gate; its follow-ups return to
@@ -1088,6 +1136,7 @@ package final class EmbeddedChatEngine {
         pendingOwnerText = request.ownerText
         stopBeforeStart = false
         ownerStopBeforeStart = false
+        syncMirror()
         startTask = Task { [self] in
             await writeRowsAndStart(request, turnID: turnID, options: options)
             startTask = nil
@@ -1132,8 +1181,14 @@ package final class EmbeddedChatEngine {
             // it too, its follow-ups back to the queue.
             gate.release(request.slot)
             let kept = staysWaiting(request, after: error)
-            if let kept { waiting.insert(kept, at: 0) } else { returnToComposer(request) }
-            if request.ownerText != nil { draftMirror?.clear(for: spec.key) }  // back in the composer: an ordinary draft
+            if isQuitting { leftAtQuit = request.ownerText }
+            if let kept {
+                waiting.insert(kept, at: 0)
+                syncMirror()
+            } else {
+                returnToComposer(request)
+                keepRefused(request)
+            }
             queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
             hiddenTurnNotStarted = request.ownerText == nil && request.regeneratesReplyID == nil
             if kept != nil {
@@ -1148,7 +1203,7 @@ package final class EmbeddedChatEngine {
         starting = nil
         pendingOwnerText = nil  // the stored row replaces it in this same pass
         turnHeldElsewhere = false  // this turn has the lock
-        if request.ownerText != nil { draftMirror?.clear(for: spec.key) }
+        syncMirror()
         // An owner turn takes its files and ends the tray's last line (a
         // refused file, expired files), files or not.
         if request.ownerText != nil { attachmentTray?.turnStarted(request.attachmentIDs); dropSentQuotes(request) }
