@@ -178,7 +178,7 @@ var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Ki
 	"projects":                  {"workbench", slices.KindWatchmanSession},
 	"automations":               {"workbench"},
 	"automation_runs":           {"workbench"},
-	"targets":                   {"workbench", "workbench_target", "session_timeline", "calendar_event", slices.KindWatchmanSession},
+	"targets":                   {"workbench", "workbench_target", "terminal_session", "session_timeline", "calendar_event", slices.KindAskAlert, slices.KindWatchmanSession}, // the session window keeps what an armed target covers
 	"target_status_history":     {"workbench_target", "session_timeline", slices.KindWatchmanSession},
 	"workbench_board_columns":   {"workbench_target"},
 	"terminal_session_targets":  {"workbench_target", "session_timeline", slices.KindWatchmanSession}, // tasks under another target
@@ -187,7 +187,7 @@ var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Ki
 	"owner_asks":                {"workbench", "workbench_target", "terminal_session", "session_timeline", "owner_ask", slices.KindAskAlert, slices.KindWatchmanSession},
 	"spec_reviews":              {"workbench", "workbench_target", "terminal_session", "session_timeline", "owner_ask", slices.KindAskAlert, slices.KindWatchmanSession},
 	"permission_requests":       {"permission_request", slices.KindAskAlert, slices.KindWatchmanSession},
-	"watchman_arming":           {slices.KindWatchmanSession},
+	"watchman_arming":           {"workbench", "terminal_session", "session_timeline", slices.KindAskAlert, slices.KindWatchmanSession}, // the session window keeps covered sessions
 	"watchman_goals":            {slices.KindWatchmanSession, slices.KindAskAlert},
 	"watchman_criteria":         {slices.KindWatchmanSession},
 	"watchman_criterion_events": {slices.KindWatchmanSession},

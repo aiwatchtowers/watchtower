@@ -34,7 +34,9 @@ enum WatchmanStartBlock: Equatable {
     static func of(
         targetID: Int64?, snapshot: WorkbenchReplicaSnapshot, grant: DeviceGrant?, startsTurnedOn: Bool
     ) -> Self? {
-        if let targetID, let record = snapshot.watchmanSessions.first(where: { $0.armed && $0.targetID == targetID }) {
+        // The goal's umbrella first: that one opens the Watchman view.
+        let working = snapshot.watchmanSessions.filter { $0.armed && $0.targetID == targetID }
+        if targetID != nil, let record = working.first(where: { $0.umbrellaSessionID == 0 }) ?? working.first {
             return .working(sessionID: record.sessionID)
         }
         guard snapshot.heartbeat?.capabilities?.watchmanStartOn == true else { return .oldHub }

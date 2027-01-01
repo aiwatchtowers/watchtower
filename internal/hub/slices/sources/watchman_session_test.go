@@ -274,6 +274,60 @@ func TestWatchmanSession_Umbrella(t *testing.T) {
 	want("taken back", map[int64]int64{older: 0, younger: 0})
 }
 
+// An umbrella whose process is not up is published however many newer sessions
+// its workbench has: the goal's other sessions name it, and the phone opens the
+// goal's Watchman view from it. Nothing else joins the window: an uncovered
+// session and a finished one are cut as before.
+func TestWatchmanSession_ACoveredSessionIsNeverCut(t *testing.T) {
+	r := newWatchmanRig(t)
+	r.setGoal(0, "Tests pass")
+	old := time.Now().Add(-48 * time.Hour)
+	exec(t, r.d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, dbStamp(old), r.session)
+	plain := insertSession(t, r.d, r.bench, sessionSeed{lastActive: old})
+	finished := insertSession(t, r.d, r.bench, sessionSeed{target: &r.target, lastActive: old})
+	exec(t, r.d, `UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, armedAt, finished)
+	sub := insertSession(t, r.d, r.bench, sessionSeed{lastActive: old})
+	exec(t, r.d, `UPDATE terminal_sessions SET parent_session_id = ?, target_id = ? WHERE id = ?`, r.session, r.target, sub)
+	for range newestSessionsPerWorkbench {
+		insertSession(t, r.d, r.bench, sessionSeed{})
+	}
+	terminal := TerminalSessions(r.d, TerminalSessionOptions{})
+	check := func(when string, covered bool) {
+		t.Helper()
+		sessions, records := payloads(t, terminal), r.records()
+		extra := 0
+		if covered {
+			extra = 2
+		}
+		if len(sessions) != newestSessionsPerWorkbench+extra || len(records) != len(sessions) {
+			t.Errorf("%s: %d sessions and %d records, want %d of each", when, len(sessions), len(records), newestSessionsPerWorkbench+extra)
+		}
+		for id, want := range map[int64]bool{r.session: covered, sub: covered, plain: false, finished: false} {
+			_, recorded := records[strconv.FormatInt(id, 10)]
+			if (sessions[id] != nil) != want || recorded != want {
+				t.Errorf("%s: session %d published %v, its record %v, want %v", when, id, sessions[id] != nil, recorded, want)
+			}
+		}
+		if n := countsOf(t, r.d, terminal)[r.bench].NotRunning; n != len(sessions) {
+			t.Errorf("%s: the workbench counts %d sessions, the list has %d", when, n, len(sessions))
+		}
+	}
+	check("not handed over", false)
+	r.arm("target", r.target, armedAt, "desktop")
+	check("handed over", true)
+	if got := r.records()[strconv.FormatInt(sub, 10)].UmbrellaSessionID; got != r.session {
+		t.Errorf("the sub-session is under %d, want %d", got, r.session)
+	}
+	// Who is covered changes the window, so these tables publish its kinds.
+	for _, table := range []string{"watchman_arming", "targets"} {
+		for _, kind := range []hubslices.Kind{"workbench", "terminal_session", "session_timeline", hubslices.KindAskAlert} {
+			if !slices.Contains(ChangeTables[table], kind) {
+				t.Errorf("a change of %s does not publish %s", table, kind)
+			}
+		}
+	}
+}
+
 // The umbrella is chosen per workbench, among covered sessions with a goal: a
 // target with no goal groups nothing.
 func TestWatchmanSession_UmbrellaNeedsAGoalAndOneWorkbench(t *testing.T) {

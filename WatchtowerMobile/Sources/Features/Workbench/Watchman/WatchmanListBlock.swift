@@ -192,8 +192,8 @@ private struct WatchmanFoldLine: View {
                     .frame(minWidth: PhoneMetrics.stateMark)
                 // At the largest text sizes the two do not fit one line.
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: Spacing.compact) { words }
-                    VStack(alignment: .leading, spacing: Spacing.small) { words }
+                    HStack(spacing: Spacing.compact) { words(pillLines: 1) }
+                    VStack(alignment: .leading, spacing: Spacing.small) { words(pillLines: nil) }
                 }
                 Spacer(minLength: 0)
             }
@@ -207,9 +207,10 @@ private struct WatchmanFoldLine: View {
         .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
     }
 
-    @ViewBuilder private var words: some View {
+    @ViewBuilder
+    private func words(pillLines: Int?) -> some View {
         Text(WatchmanPhoneText.sessionsCount(count)).lineLimit(1)
-        if waiting > 0 { WatchmanWaitingPill(text: WatchmanPhoneText.waitingCount(waiting)) }
+        if waiting > 0 { WatchmanWaitingPill(text: WatchmanPhoneText.waitingCount(waiting), lines: pillLines) }
     }
 }
 
@@ -282,15 +283,22 @@ struct WatchmanStateWords: Equatable {
 /// Words that wait for the owner, on the purple panel.
 private struct WatchmanWaitingPill: View {
     let text: String
+    /// Nil: it wraps.
+    var lines: Int? = 1
+
+    /// A capsule's ends would cut into wrapped lines.
+    private var shape: AnyShape {
+        lines == 1 ? AnyShape(Capsule()) : AnyShape(RoundedRectangle(cornerRadius: Radius.container, style: .continuous))
+    }
 
     var body: some View {
         Text(text)
             .fontWeight(.semibold)
-            .lineLimit(1)
+            .lineLimit(lines)
             .foregroundStyle(SectionHeader.titleBadgeInk(on: .waitingForYou))
             .padding(.horizontal, Spacing.compact)
             .padding(.vertical, Spacing.tight)
-            .background(SectionHeader.titleBadgeFill(.waitingForYou), in: Capsule())
+            .background(SectionHeader.titleBadgeFill(.waitingForYou), in: shape)
     }
 }
 

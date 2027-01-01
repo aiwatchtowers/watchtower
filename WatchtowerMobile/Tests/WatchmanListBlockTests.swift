@@ -172,7 +172,7 @@ final class WatchmanListBlockTests: XCTestCase {
             ("another workbench", elsewhere, [record(session: elsewhere, armed: true)]),
             ("no record", 10, []),
             ("given back", 10, [record(armed: false)]),
-            ("under another one itself, while the umbrella moves", 10, [record(armed: true, umbrella: 11)])
+            ("under another one itself, while the umbrella moves", 10, [record(armed: true, umbrella: 9)])
         ]
         for (name, umbrella, records) in umbrellas {
             var snapshot = plain
@@ -185,6 +185,15 @@ final class WatchmanListBlockTests: XCTestCase {
             let listed = rows.map(\.id) + (try sectionIDs(snapshot))
             XCTAssertEqual(listed.sorted(), plain.sessions.filter { $0.workbenchID == DemoSeed.acmeID }.map(\.id).sorted(), name)
         }
+    }
+
+    /// Two records that name each other, one of them from before the umbrella moved: a row each.
+    func testSessionsThatNameEachOtherKeepTheirRows() throws {
+        var snapshot = try demoSnapshot(now: now)
+        snapshot.watchmanSessions = [record(session: 11, armed: true, umbrella: 12), record(session: 12, armed: true, umbrella: 11)]
+        let rows = try menu(snapshot).watchman
+        XCTAssertEqual(rows.map(\.id), [11, 12])
+        XCTAssertTrue(rows.allSatisfy(\.folded.isEmpty))
     }
 
     /// An older tower names no umbrella: a row a session, as before.
