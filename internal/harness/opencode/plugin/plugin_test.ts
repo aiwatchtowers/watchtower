@@ -1502,6 +1502,7 @@ test("a subagent's MCP form outlives the end of the parent's turn", async () => 
   await w.before(CHILD, "call_9", "srv_tool")
   await w.emit("form.created", mcpForm("frm_1"))
   await w.emit("session.execution.succeeded", { sessionID: OWN }, 2)
+  await w.clock.drained() // before the clock moves: the jump would time out the approval still being sent
   w.clock.advance(24 * 60 * MINUTE)
   assert.deepEqual(await lastState(), ["form.created", "approval"])
   await w.emit("form.replied", { id: "frm_1", sessionID: "global", answer: {} })
