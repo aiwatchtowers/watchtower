@@ -137,7 +137,10 @@ type linePort struct {
 	startErr   error
 	// startGate, when set, holds Start until it is closed.
 	startGate chan struct{}
-	stops     []int64
+	// duringStart, when set, runs inside each Start that is not refused (the
+	// port calls Early.Started there).
+	duringStart func(StartRequest)
+	stops       []int64
 	// launches is the launch of each StopLaunch, by stops' order.
 	launches []uint64
 	// duringStop, when set, runs once inside the next StopLaunch; a non-nil
@@ -220,9 +223,13 @@ func (p *linePort) Start(_ context.Context, r StartRequest) (StartResult, error)
 		<-gate
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.starts = append(p.starts, r)
-	return p.startRes, p.startErr
+	res, err, during := p.startRes, p.startErr, p.duringStart
+	p.mu.Unlock()
+	if err == nil && during != nil {
+		during(r)
+	}
+	return res, err
 }
 
 func (p *linePort) Stop(_ context.Context, id int64) error {

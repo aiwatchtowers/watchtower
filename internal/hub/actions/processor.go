@@ -75,10 +75,12 @@ type Config struct {
 // Latency is the processor's side of the latency samples (measure.Recorder):
 // an action of kind action applied on its first read, with the time the
 // processor reached its record, the time its outcome committed, the
-// transport and the slice kinds it nudged; and a mailbox event for a
-// phone's write, from its arrival to the start of the pass it triggers.
+// transport, the slice kinds it nudged, the one record of them that shows it
+// ("" = the kind as a whole) and whether only a written handling of it does;
+// and a mailbox event for a phone's write, from its arrival to the start of
+// the pass it triggers.
 type Latency interface {
-	Applied(transport, action string, readAt, appliedAt time.Time, kinds []string)
+	Applied(transport, action string, readAt, appliedAt time.Time, kinds []string, item string, needsWrite bool)
 	EventRead(transport string, arrivedAt, readAt time.Time)
 }
 

@@ -72,7 +72,7 @@ final class WatchmanStartHub {
         forms.reading = reading
         return Wired(
             store: store, outbox: outbox,
-            starter: .sending(through: outbox, store: store) { clock.now },
+            starter: .sending(through: outbox, store: store, now: { clock.now }, recordConfirm: { _, _ in }),
             center: WatchmanSessionCenter(store: store, outbox: outbox, now: { clock.now }, sleep: { _ in await untilCancelled() }),
             forms: forms)
     }

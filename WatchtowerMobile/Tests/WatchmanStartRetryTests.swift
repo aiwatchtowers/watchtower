@@ -156,7 +156,7 @@ final class WatchmanStartRetryTests: XCTestCase {
                 try await hub.outbox.enqueue(kind: kind, entityRecordName: entity, params: params)
             },
             remove: { _ in throw Locked() },
-            allRows: { try hub.store.pendingActions() })
+            allRows: { try hub.store.pendingActions() }, recordConfirm: { _, _ in })
         await starter.startWatchman(Hub.target, params: Hub.params)
         XCTAssertNil(starter.watchmanSendError)
         XCTAssertNotEqual(starter.watchmanAttempts[Hub.target]?.actionID, old.id)
@@ -184,7 +184,7 @@ final class WatchmanStartRetryTests: XCTestCase {
                         return try await hub.outbox.enqueue(kind: kind, entityRecordName: entity, params: params)
                     },
                     remove: { try hub.store.dismissAction(id: $0) },
-                    allRows: { try hub.store.pendingActions() })
+                    allRows: { try hub.store.pendingActions() }, recordConfirm: { _, _ in })
                 await starter.startWatchman(subject, params: Hub.params)
                 let row = try hub.row()
                 let plain = try await silent(hub, .sessionStart, subject)
@@ -239,7 +239,7 @@ final class WatchmanStartRetryTests: XCTestCase {
                         return try await hub.outbox.enqueue(kind: kind, entityRecordName: entity, params: params)
                     },
                     remove: { try hub.store.dismissAction(id: $0) },
-                    allRows: { try hub.store.pendingActions() })
+                    allRows: { try hub.store.pendingActions() }, recordConfirm: { _, _ in })
                 try await start(starter, .ordinary, subject)
                 let old = try hub.row(.sessionStart)
                 let undelivered = try await silent(hub, .watchmanStart, subject)
@@ -283,7 +283,7 @@ final class WatchmanStartRetryTests: XCTestCase {
                     allRows: {
                         if isLocked { throw Locked() }
                         return try hub.store.pendingActions()
-                    })
+                    }, recordConfirm: { _, _ in })
                 let answered = try await silent(hub, new == .watchman ? .watchmanStart : .sessionStart, subject)
                 try await hub.answer(answered, .received)
                 try await hub.answer(answered, .failed, reason: reason, message: "No")

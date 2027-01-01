@@ -26,8 +26,10 @@ recipe_has '-derivedDataPath "WatchtowerMobile/DerivedData".* -showBuildSettings
 recipe_has '-derivedDataPath "WatchtowerMobile/DerivedData"' mobile-build \
   || note_fail "mobile-build lacks -derivedDataPath WatchtowerMobile/DerivedData"
 
-recipe_has '-derivedDataPath "x"' mobile-test MOBILE_DD=x \
-  || note_fail "mobile-test MOBILE_DD=x lacks -derivedDataPath x"
+for t in mobile-test mobile-build-for-testing mobile-test-without-building; do
+  recipe_has '-derivedDataPath "x"' "$t" MOBILE_DD=x \
+    || note_fail "$t MOBILE_DD=x lacks -derivedDataPath x"
+done
 
 recipe_has '-derivedDataPath "/tmp/a b"' mobile-build MOBILE_DD='/tmp/a b' \
   || note_fail "a MOBILE_DD with a space is not quoted"

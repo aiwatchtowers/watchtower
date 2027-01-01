@@ -24,7 +24,7 @@ final class AskFormTests: XCTestCase {
         let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
         let drafts = AskDraftStore()
         let answerer = AskAnswerer.sending(through: outbox, store: store, drafts: drafts)
-        let starter = SessionStarter.sending(through: outbox, store: store)
+        let starter = SessionStarter.sending(through: outbox, store: store) { _, _ in }
         await outbox.setAppliedObserver(HubSession.appliedObserver(askAnswerer: answerer, sessionStarts: starter))
         return Fixture(store: store, outbox: outbox, drafts: drafts, answerer: answerer, starter: starter)
     }
@@ -1000,7 +1000,7 @@ final class AskFormTests: XCTestCase {
         let drafts = AskDraftStore()
         let answerer = AskAnswerer.sending(through: outbox, store: store, drafts: drafts, overlays: book)
         await outbox.setAppliedObserver(HubSession.appliedObserver(
-            askAnswerer: answerer, sessionStarts: SessionStarter.sending(through: outbox, store: store), overlays: book))
+            askAnswerer: answerer, sessionStarts: SessionStarter.sending(through: outbox, store: store) { _, _ in }, overlays: book))
         let ask = try makeAsk(140, ["kind": "check", "payload": ["checklist": [["id": "1", "text": "Open"]]]])
         let model = AskViewModel(askID: 140, drafts: drafts, answerer: answerer)
         model.setNote("All good")

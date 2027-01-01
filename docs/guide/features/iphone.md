@@ -14,8 +14,6 @@ Everything is sealed with keys exchanged at linking; iCloud holds only ciphertex
 
 An answered ask waits as **Waiting for your tower** while it sleeps. A Mac checks for requests every 30 seconds and writes a heartbeat every 15 minutes.
 
-A phone links up to four towers, each with its own data.
-
 ### What the Mac shows about each phone
 
 Settings → **Mobile** on the Mac lists each phone with how it syncs and who switched it last. A phone's row adds a line when something needs you. **Diagnostics** shows how fast the Mac handles phone actions; the timings stay on the Mac.
@@ -127,7 +125,7 @@ Three switches on the phone, under **Apps → Settings → Workbench**, also nee
 - **Type into sessions from this phone** sends a line to a running session. Until allowed, the Mac's row shows **Asks to type into sessions**. **Revoke** takes it back.
 - **Answer permission prompts from this phone** answers them; until then approvals wait at the Mac, whose row shows **Asks to answer permission prompts**.
 
-Without the typing switch, a running session's bottom bar says so, with **Turn On**. A server tower has no Settings window: the phone shows the `watchtower hub allow` command to run there.
+Without the typing switch, a running session's bottom bar says so, with **Turn On**. A server tower has no Settings window: the phone shows the `watchtower hub allow` command.
 
 ### Start a target's session
 <!-- learn
@@ -140,12 +138,12 @@ kind: tip
 since: 0.28.3
 -->
 
-From a target, the sheet shows its intent and a ready brief: press **Start session**. Editing the brief needs typing allowed.
+From a target, the sheet has a ready brief: press **Start session**. Stay and it opens: **Starting** during setup (over 3 minutes, check the tower), or why it failed. Editing it needs typing allowed.
 
 ### Read your timings
 <!-- learn: none -->
 
-**Apps → Settings → Diagnostics** shows "Action → result on screen · 7 days": your action count, how long results took (p50, p90) and the "Tower's answer" part, measured on this iPhone, sent nowhere. "Timings need an updated Watchtower on your tower." means none can be timed yet. **Battery** is here too.
+**Apps → Settings → Diagnostics** times the last 7 days, on this iPhone only: "Action → result on screen" (p50, p90, "Tower's answer"), "Tap → shown on this iPhone" (sessions, board changes, asks, automations) and "Return to the app → data read"; the last two need the first. "Timings need an updated Watchtower on your tower." means none can be timed yet. **Battery** is here too.
 
 ### Link another tower, or unlink
 <!-- learn
@@ -179,7 +177,7 @@ On the Mac, **Remove…** next to a phone unlinks it. The phone keeps what it sy
 - **Another Apple ID won't link.** "This tower can't share with another Apple ID right now" means the Mac's share failed. Show a new code.
 - **"<tower> hasn't synced for a day".** No heartbeat for a day. If the Mac changed iCloud account, link again.
 - **"<tower> removed this phone".** Its data stays readable, nothing new arrives; **Forget** deletes it and clears the row.
-- **"Your Mac has not allowed this phone to start sessions"** under **Start session**. Allow it on the Mac as above (a server tower names its `watchtower hub allow` commands).
+- **"Your Mac has not allowed this phone to start sessions"** under **Start session**. Allow it on the Mac as above.
 - **"<hub> works over Relay only".** That hub (a Linux box or a Mac without the app) needs Relay, which this version lacks; link it from its Mac app, if any.
 - **Nothing updates.** Mobile stops when you quit Watchtower, not when you close its window.
 
@@ -190,6 +188,6 @@ Not syncing? See [The iPhone is not syncing](../troubleshooting/iphone-not-synci
 - [iPhone: permission prompts and interrupts](iphone-agent-prompts.md)
 - [iPhone: work alerts](iphone-alerts.md)
 - [Foldable iPhone](iphone-foldable.md)
-- [Menu bar and updates](menu-bar-and-updates.md) keeps the Mac side running.
+- [Menu bar and updates](menu-bar-and-updates.md) keeps the Mac running.
 
 For developers: [docs/features/mobile-companion.md](../../features/mobile-companion.md)

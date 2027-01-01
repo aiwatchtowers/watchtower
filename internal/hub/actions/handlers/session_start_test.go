@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -68,6 +71,7 @@ func (le *lineEnv) stopOutcome(sid int64) actions.Outcome {
 	return le.h.sessionStartStop(context.Background(), le.action("session_stop", entityStr(sid), nil, le.device))
 }
 
+// wantStarts compares what the port was asked, Early left out (wantEarly).
 func wantStarts(t *testing.T, le *lineEnv, want ...StartRequest) {
 	t.Helper()
 	got := le.lp.startCalls()
@@ -81,6 +85,23 @@ func wantStarts(t *testing.T, le *lineEnv, want ...StartRequest) {
 	}
 }
 
+// wantEarly checks which of the port's starts were asked for early.
+func wantEarly(t *testing.T, starts []StartRequest, want ...bool) {
+	t.Helper()
+	var got []bool
+	for _, r := range starts {
+		got = append(got, r.Early != nil)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("early starts = %v, want %v", got, want)
+	}
+}
+
+func early(params map[string]any) map[string]any {
+	params["early"] = true
+	return params
+}
+
 // A start answers the started session at once.
 func TestTheStartEchoCarriesTheSessionAndStage(t *testing.T) {
 	le := startEnv(t)
@@ -92,6 +113,41 @@ func TestTheStartEchoCarriesTheSessionAndStage(t *testing.T) {
 		t.Fatalf("outcome %+v", out)
 	}
 	wantStarts(t, le, StartRequest{Workbench: le.wb, Target: &target})
+}
+
+// An early start is answered with the same echo, for a target in both modes
+// and without one.
+func TestAnEarlyStartEchoCarriesTheSessionAndStage(t *testing.T) {
+	le := startEnv(t)
+	target := le.target(le.wb, 0, "Ship it")
+
+	for _, out := range []actions.Outcome{
+		le.startOutcome(&target, early(startParams(le.wb, "new", false, nil))),
+		le.startOutcome(&target, early(startParams(le.wb, "open_existing", false, nil))),
+		le.startOutcome(nil, early(startParams(le.wb, "new", false, "Fix it"))),
+	} {
+		if out.Status != wire.StatusApplied || !maps.Equal(out.Result, map[string]any{"session_id": int64(42), "stage": "starting"}) {
+			t.Fatalf("outcome %+v", out)
+		}
+	}
+	wantStarts(t, le, StartRequest{Workbench: le.wb, Target: &target},
+		StartRequest{Workbench: le.wb, Target: &target, OpenExisting: true},
+		StartRequest{Workbench: le.wb, Brief: "Fix it"})
+	wantEarly(t, le.lp.startCalls(), true, true, true)
+}
+
+// An older phone build does not ask for it, and only a true one is asked for.
+func TestAStartWithoutEarlyStaysSynchronous(t *testing.T) {
+	le := startEnv(t)
+	target := le.target(le.wb, 0, "Ship it")
+
+	wantOutcome(t, le.startOutcome(&target, startParams(le.wb, "new", false, nil)), wire.StatusApplied, "")
+	for _, v := range []any{false, nil, "true"} {
+		params := startParams(le.wb, "new", false, nil)
+		params["early"] = v
+		wantOutcome(t, le.startOutcome(&target, params), wire.StatusApplied, "")
+	}
+	wantEarly(t, le.lp.startCalls(), false, false, false, false)
 }
 
 func TestABriefFromADeviceAllowedToTypeIsUsed(t *testing.T) {
@@ -364,7 +420,9 @@ func TestThePortsStartRefusalsAreAnswered(t *testing.T) {
 	for _, c := range cases {
 		le.lp.startErr = c.err
 		wantOutcome(t, le.startOutcome(&target, startParams(le.wb, "new", false, nil)), wire.StatusFailed, c.reason)
+		wantOutcome(t, le.startOutcome(&target, early(startParams(le.wb, "new", false, nil))), wire.StatusFailed, c.reason)
 	}
+	wantEarly(t, le.lp.startCalls(), false, true, false, true, false, true, false, true)
 }
 
 // Another open took the session at the same moment: a conflict in words that
@@ -491,6 +549,189 @@ func TestBringForwardOffStartsInTheBackground(t *testing.T) {
 	if out.Status != wire.StatusApplied || called {
 		t.Fatalf("outcome %+v, brought forward %v", out, called)
 	}
+}
+
+// earlyHubEnv is a startEnv whose hubs share one Running (one process) and
+// tell what they nudged and brought forward, by hub ("first", then "second").
+type earlyHubEnv struct {
+	*lineEnv
+	told []string
+	// startedErr is what Early.Started answered in the last start.
+	startedErr error
+}
+
+func newEarlyHubEnv(t *testing.T) *earlyHubEnv {
+	e := &earlyHubEnv{lineEnv: startEnv(t)}
+	e.running = NewRunning()
+	e.hub("first")
+	e.running.Wait() // its marker pass: tests seed markers, owed ends and hooks
+	return e
+}
+
+// hub is a hub (re)start in the same process.
+func (e *earlyHubEnv) hub(name string) {
+	e.deps = e.tell(name)
+	e.h = e.register()
+}
+
+// tell makes a hub's Deps tell what they are asked for as name's.
+func (e *earlyHubEnv) tell(name string) func(*Deps) {
+	return func(d *Deps) {
+		d.NudgeSlices = func(kinds []string) { e.told = append(e.told, name+" nudge "+strings.Join(kinds, ",")) }
+		d.BringForward = func(wb, session int64) {
+			e.told = append(e.told, fmt.Sprintf("%s forward %d/%d", name, wb-e.wb, session))
+		}
+	}
+}
+
+// startEarly is an early start whose port calls Started (a new session) or
+// not (a reopened one), and its Early.
+func (e *earlyHubEnv) startEarly(isNew, bringForward bool) *EarlyStart {
+	e.t.Helper()
+	e.lp.duringStart = func(r StartRequest) {
+		if isNew {
+			e.startedErr = r.Early.Started(42)
+		}
+	}
+	params := early(startParams(e.wb, "new", false, "Fix it"))
+	params["bring_forward"] = bringForward
+	wantOutcome(e.t, e.startOutcome(nil, params), wire.StatusApplied, "")
+	starts := e.lp.startCalls()
+	got := starts[len(starts)-1].Early
+	if got == nil {
+		e.t.Fatal("the port was not asked for an early start")
+	}
+	return got
+}
+
+// wantTold checks what the hubs were told since the last look.
+func (e *earlyHubEnv) wantTold(want ...string) {
+	e.t.Helper()
+	if !slices.Equal(e.told, want) {
+		e.t.Fatalf("the hubs were told %q, want %q", e.told, want)
+	}
+	e.told = nil
+}
+
+const (
+	nudgedFirst  = "first nudge terminal_session"
+	forwardFirst = "first forward 0/42"
+)
+
+// bring_forward follows the launch, not the answer: a session still being
+// placed is shown once it runs, any other one at the answer, and none twice.
+func TestBringForwardFollowsTheLaunch(t *testing.T) {
+	failure := errors.New("the worktree was not made")
+	unsettled := fmt.Errorf("%w: %w", ErrStartNotSettled, failure)
+	for _, c := range []struct {
+		name               string
+		isNew              bool
+		bringForward       bool
+		finish             error
+		atAnswer, atFinish []string
+	}{
+		{name: "launched after the answer", isNew: true, bringForward: true, atFinish: []string{nudgedFirst, forwardFirst}},
+		{name: "failed after the answer", isNew: true, bringForward: true, finish: failure, atFinish: []string{nudgedFirst}},
+		{name: "not settled", isNew: true, bringForward: true, finish: unsettled, atFinish: []string{nudgedFirst}},
+		{name: "reopened", bringForward: true, atAnswer: []string{forwardFirst}, atFinish: []string{nudgedFirst}},
+		{name: "not asked for", isNew: true, atFinish: []string{nudgedFirst}},
+		{name: "reopened, not asked for", atFinish: []string{nudgedFirst}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEarlyHubEnv(t)
+			got := e.startEarly(c.isNew, c.bringForward)
+			if e.startedErr != nil {
+				t.Fatalf("Started: %v", e.startedErr)
+			}
+			e.wantTold(c.atAnswer...)
+			got.Finished(42, c.finish)
+			e.wantTold(c.atFinish...)
+		})
+	}
+	// The port finishes a refused early start before it answers and never
+	// calls Finished: the session is brought forward at the answer.
+	t.Run("refused", func(t *testing.T) {
+		e := newEarlyHubEnv(t)
+		e.sidecarExec(`CREATE TRIGGER no_marker BEFORE INSERT ON early_starts BEGIN SELECT RAISE(ABORT, 'no marker'); END`)
+		e.startEarly(true, true)
+		if e.startedErr == nil {
+			t.Fatal("Started took a start whose marker was not written")
+		}
+		e.wantTold(forwardFirst)
+	})
+}
+
+// The background part may end before the port's Start returns: the session is
+// still brought forward once.
+func TestAFinishBeforeTheAnswerBringsForwardOnce(t *testing.T) {
+	e := newEarlyHubEnv(t)
+	e.lp.duringStart = func(r StartRequest) {
+		if err := r.Early.Started(42); err != nil {
+			t.Error(err)
+		}
+		r.Early.Finished(42, nil)
+	}
+	params := early(startParams(e.wb, "new", false, "Fix it"))
+	params["bring_forward"] = true
+	wantOutcome(t, e.startOutcome(nil, params), wire.StatusApplied, "")
+	e.wantTold(nudgedFirst, forwardFirst)
+}
+
+// A new session's row has to reach the phone with what the background part
+// wrote on it, so its end publishes the sessions at once.
+func TestAFinishedEarlyStartNudgesTheSessions(t *testing.T) {
+	e := newEarlyHubEnv(t)
+	got := e.startEarly(true, false)
+	e.wantTold()
+	got.Finished(42, errors.New("the worktree was not made"))
+	e.wantTold(nudgedFirst)
+}
+
+// A hub without a writer of late echoes hears the end too. One without a
+// window and a publisher has nothing to hear it with, and the end passes.
+func TestAFinishReachesAHubWithoutLateEchoes(t *testing.T) {
+	e := newEarlyHubEnv(t)
+	adjust := e.deps
+	e.deps = func(d *Deps) { adjust(d); d.LateEcho = nil }
+	e.h = e.register()
+	e.startEarly(true, true).Finished(42, nil)
+	e.wantTold(nudgedFirst, forwardFirst)
+
+	e.deps = nil
+	e.h = e.register()
+	e.startEarly(true, true).Finished(42, nil)
+	e.wantTold()
+}
+
+func TestAFinishAfterTheHubStoppedTouchesNothing(t *testing.T) {
+	e := newEarlyHubEnv(t)
+	got := e.startEarly(true, true)
+	e.h.StopRunning()
+	// The stopped hub's sidecar is closed by its runtime: whatever still goes
+	// through its dependencies fails, and shows in the log.
+	if err := e.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+
+	got.Finished(42, nil)
+
+	e.wantTold()
+	if logged.Len() != 0 || len(e.echoes.items) != 0 {
+		t.Fatalf("logged %q, late echoes %+v", logged.String(), e.echoes.items)
+	}
+}
+
+func TestAFinishAfterAHubChangeGoesThroughTheNewHub(t *testing.T) {
+	e := newEarlyHubEnv(t)
+	got := e.startEarly(true, true)
+	e.hub("second")
+
+	got.Finished(42, nil)
+
+	e.wantTold("second nudge terminal_session", "second forward 0/42")
 }
 
 // MARK: - Stop

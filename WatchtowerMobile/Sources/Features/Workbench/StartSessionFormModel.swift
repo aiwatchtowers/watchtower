@@ -76,7 +76,8 @@ struct StartSessionDraft: Equatable {
         return SessionStartParams(
             workbenchID: workbenchID, mode: mode, planFirst: planFirst, bringForward: bringForward,
             brief: sendsBrief ? brief : nil,
-            uploadIDs: grant.typingAllowed && !uploadIDs.isEmpty ? uploadIDs : nil
+            uploadIDs: grant.typingAllowed && !uploadIDs.isEmpty ? uploadIDs : nil,
+            early: true
         )
     }
 }

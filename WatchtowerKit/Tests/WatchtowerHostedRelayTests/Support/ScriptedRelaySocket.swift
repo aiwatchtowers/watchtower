@@ -202,13 +202,20 @@ final class ScriptedRelaySocket: RelaySocket, @unchecked Sendable {
         state.withLock { $0.heldAnswers.count }
     }
 
-    /// Sends every withheld answer, in the order the requests came.
-    func releaseHeldAnswers() {
+    /// Sends every withheld answer, in the order the requests came; as the error `code` when given.
+    func releaseHeldAnswers(as code: Relay_V1_ErrorCode? = nil) {
         let frames = state.withLock { state in
             defer { state.heldAnswers = [] }
             return state.heldAnswers
         }
-        for frame in frames { push(frame) }
+        for var frame in frames {
+            if let code {
+                var error = Relay_V1_Error()
+                error.code = code
+                frame.response.error = error
+            }
+            push(frame)
+        }
     }
 
     /// Request writes stuck now (`stuckWrites`).

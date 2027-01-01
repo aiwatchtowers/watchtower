@@ -1106,3 +1106,25 @@ func TestPauseDuringASaveRefusedUnavailable(t *testing.T) {
 		t.Fatalf("after the resume = %+v", rep)
 	}
 }
+
+// Item.ReadAt is not part of the published hash: a later read of the same
+// bytes saves nothing.
+func TestReadAtIsNotPartOfThePublishedHash(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	src := &fakeSource{kind: "target"}
+	it := item("1", `{"id":1}`)
+	it.ReadAt = r.clock()
+	src.set(it)
+	p := r.publisher(src)
+	if rep := r.cycle(p); rep.Saved != 1 {
+		t.Fatalf("first cycle = %+v", rep)
+	}
+	frames := len(r.tr.Frames())
+	r.advance(time.Second)
+	it = item("1", `{"id":1}`)
+	it.ReadAt = r.clock()
+	src.set(it)
+	if rep := r.cycle(p); rep.Saved != 0 || rep.Deleted != 0 || len(r.tr.Frames()) != frames {
+		t.Fatalf("a newer ReadAt alone: cycle = %+v", rep)
+	}
+}

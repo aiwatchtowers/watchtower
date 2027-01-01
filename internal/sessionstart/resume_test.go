@@ -3,6 +3,7 @@ package sessionstart
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -533,5 +534,110 @@ func TestWake_FailedLaunchKeepsFinishedAt(t *testing.T) {
 			row).Scan(&finished, &agentErr))
 		assert.Equal(t, "claude was not found", agentErr, "wake=%v", wake)
 		assert.Equal(t, wake, finished.Valid, "wake=%v: finished_at kept only by the wake", wake)
+	}
+}
+
+// An early reopen answers once the host holds the launch and watches it after
+// the answer: the target is free again, Started is not called and the row is
+// not one being started.
+func TestAnEarlyReopenAnswersBeforeTheWatch(t *testing.T) {
+	w := newWorld(t)
+	tid := w.target("Ship it")
+	row := w.existingSession(tid)
+	watching := newGate(t)
+	d := w.deps()
+	d.beforeWatchPoll = func(int64) { watching.wait() }
+	p := w.earlyPort(d)
+	calls := newEarlyCalls()
+	req := handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true, Early: calls.hooks()}
+	res, err := p.Start(t.Context(), req)
+	require.NoError(t, err)
+	assert.Equal(t, handlers.StartResult{SessionID: row, State: StateRunning}, res)
+	<-watching.at
+	w.launched(row)
+	assert.False(t, Starting(row))
+	assert.Empty(t, calls.finished)
+
+	// The session runs now: a second open is answered with no work of its own.
+	res, err = p.Start(t.Context(), req)
+	require.NoError(t, err)
+	assert.Equal(t, handlers.StartResult{SessionID: row, State: StateRunning}, res)
+
+	watching.open()
+	assert.Equal(t, finishedCall{id: row}, <-calls.finished)
+	assert.Empty(t, calls.startedIDs())
+	calls.only(t, p)
+}
+
+func TestAnEarlyReopenRefusedIsAnsweredByTheCall(t *testing.T) {
+	w := newWorld(t)
+	tid := w.target("Ship it")
+	row := w.existingSession(tid)
+	socket := w.legacyHost()
+	w.legacyRun(socket, row)
+	p := w.earlyPort(w.legacyDeps(socket))
+	calls := newEarlyCalls()
+	_, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true, Early: calls.hooks()})
+	var legacy *LegacyRunError
+	require.ErrorAs(t, err, &legacy)
+	assert.Empty(t, calls.startedIDs())
+	calls.only(t, p)
+}
+
+func TestAnEarlyReopenWritesAnExit127OnTheRow(t *testing.T) {
+	w := newWorld(t)
+	tid := w.target("Ship it")
+	row := w.existingSession(tid)
+	d := w.deps()
+	d.Shell, d.LaunchWatch = w.exit127(), time.Hour // ends with the run
+	p := w.earlyPort(d)
+	calls := newEarlyCalls()
+	res, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true, Early: calls.hooks()})
+	require.NoError(t, err)
+	assert.Equal(t, row, res.SessionID)
+	f := <-calls.finished
+	assert.Equal(t, row, f.id)
+	var missing *handlers.AgentNotFoundError
+	require.ErrorAs(t, f.err, &missing)
+	assert.Equal(t, "claude was not found", w.row(row).agentError)
+	assert.Empty(t, calls.startedIDs())
+	calls.only(t, p)
+}
+
+// A reopen whose watch did not see the launch through is not settled, and its
+// run gets no reason: Close cut the watch, or the watch panicked.
+func TestAnEarlyReopenWhoseWatchIsCutIsNotSettled(t *testing.T) {
+	for _, panics := range []bool{false, true} {
+		t.Run(fmt.Sprintf("panics=%v", panics), func(t *testing.T) {
+			w := newWorld(t)
+			tid := w.target("Ship it")
+			row := w.existingSession(tid)
+			d := w.deps()
+			d.LaunchWatch = time.Hour // ends with the cut
+			watching := make(chan struct{})
+			var closing <-chan struct{}
+			d.beforeWatchPoll = func(int64) {
+				if panics {
+					panic("private words")
+				}
+				close(watching)
+				<-closing
+			}
+			p := w.earlyPort(d)
+			closing = p.work.ctx.Done()
+			calls := newEarlyCalls()
+			_, err := p.Start(t.Context(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true, Early: calls.hooks()})
+			require.NoError(t, err)
+			if !panics {
+				<-watching
+				require.NoError(t, p.Close())
+			}
+			f := <-calls.finished
+			assert.Equal(t, row, f.id)
+			require.ErrorIs(t, f.err, handlers.ErrStartNotSettled)
+			assert.False(t, w.row(row).failed)
+			w.launched(row)
+			calls.only(t, p)
+		})
 	}
 }

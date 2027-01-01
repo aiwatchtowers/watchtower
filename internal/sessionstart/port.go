@@ -42,6 +42,10 @@ type Port struct {
 	// read never queues behind a control call.
 	prompt slot
 	closed atomic.Bool
+	// work is the early starts' background part. Close cancels it and waits
+	// for it until closeBound's channel fires (a seam for the tests).
+	work       *earlyWork
+	closeBound func() <-chan struct{}
 }
 
 // NewPort is the hub's session port (a handlers.SessionPort); client (may
@@ -50,6 +54,7 @@ func NewPort(d Deps, client *sessionhost.Client) *Port { return newPort(d, clien
 
 var _ handlers.SessionPort = (*Port)(nil)
 var _ handlers.LaunchForgetter = (*Port)(nil)
+var _ handlers.InterruptedStartFailer = (*Port)(nil)
 
 // OpenPort makes sure a host answers (starting one when none does) and
 // returns the port on a fresh delivery connection; Close it with the hub.
@@ -72,7 +77,7 @@ func newPort(d Deps, client *sessionhost.Client) *Port {
 		d.LaunchWatch = DefaultLaunchWatch
 	}
 	socket, err := d.socket()
-	p := &Port{d: d, open: map[*sessionhost.Client]struct{}{}}
+	p := &Port{d: d, open: map[*sessionhost.Client]struct{}{}, work: newEarlyWork(), closeBound: defaultCloseBound}
 	p.deliver = newSlot(socket, err, d.CLIPath, false)
 	p.deliver.c = client
 	p.control = newSlot(socket, err, d.CLIPath, false)
@@ -101,9 +106,12 @@ func (p *Port) Warm(ctx context.Context) error {
 
 // Close closes every connection, the deliveries in flight included (their
 // calls end with an error; later calls fail; a Start refuses before writing
-// a row); the hosted sessions keep running.
+// a row); the hosted sessions keep running. The background part of early
+// starts is cancelled first and given closeBound to end and record why; past
+// it, it loses its connections and records its reason without the host.
 func (p *Port) Close() error {
 	p.closed.Store(true)
+	p.work.close(p.closeBound)
 	p.openMu.Lock()
 	open := p.open
 	p.open = nil
@@ -402,13 +410,17 @@ func hostSaysNotRunning(err error) bool {
 // an unreachable host or a failed placement is an error (failed
 // write_failed), an exit 127 within the watch *handlers.AgentNotFoundError.
 // The row itself is written first, so the Desktop shows it Starting… while
-// this runs.
+// this runs. With r.Early the answer comes earlier and the rest runs in the
+// background (startEarly).
 func (p *Port) Start(ctx context.Context, r handlers.StartRequest) (handlers.StartResult, error) {
 	if p.closed.Load() {
 		return handlers.StartResult{}, errPortClosed
 	}
 	d := p.d
 	d.host = p.control.lease
+	if r.Early != nil {
+		return p.startEarly(ctx, d, r)
+	}
 	return Start(ctx, d, r)
 }
 

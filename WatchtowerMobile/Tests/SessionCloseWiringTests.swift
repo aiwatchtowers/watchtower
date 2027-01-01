@@ -21,7 +21,7 @@ final class SessionCloseWiringTests: XCTestCase {
     private func makeFixture() async throws -> Fixture {
         let store = try TestPhone.replica()
         let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
-        let starter = SessionStarter.sending(through: outbox, store: store)
+        let starter = SessionStarter.sending(through: outbox, store: store) { _, _ in }
         let answerer = AskAnswerer.sending(through: outbox, store: store, drafts: AskDraftStore())
         await outbox.setAppliedObserver(HubSession.appliedObserver(askAnswerer: answerer, sessionStarts: starter))
         return Fixture(store: store, outbox: outbox, starter: starter)
@@ -249,7 +249,7 @@ final class SessionCloseWiringTests: XCTestCase {
         let fixture = try await makeFixture()
         try await fixture.starter.close(sessionID: 13, stop: false, listWorkbenchID: 1)
         try await fixture.starter.close(sessionID: 11, stop: true, listWorkbenchID: 1)
-        let relaunched = SessionStarter.sending(through: fixture.outbox, store: fixture.store)
+        let relaunched = SessionStarter.sending(through: fixture.outbox, store: fixture.store) { _, _ in }
         let answerer = AskAnswerer.sending(through: fixture.outbox, store: fixture.store, drafts: AskDraftStore())
         await fixture.outbox.setAppliedObserver(HubSession.appliedObserver(askAnswerer: answerer, sessionStarts: relaunched))
         XCTAssertTrue(relaunched.closeAttempts.isEmpty, "a fresh starter knows no attempt")
@@ -402,7 +402,7 @@ final class SessionCloseWiringTests: XCTestCase {
         let box = StarterBox()
         let starter = SessionStarter(enqueue: { _, _, _ in
             try await box.enqueue()
-        }, remove: { _ in })
+        }, remove: { _ in }, recordConfirm: { _, _ in })
         box.starter = starter
         box.echo = closeEcho("a1", outcome: "kept")
         try await starter.close(sessionID: 13, stop: false, listWorkbenchID: 1)
@@ -424,7 +424,7 @@ final class SessionCloseWiringTests: XCTestCase {
     /// Review round 3: kept closes from two workbenches each keep their pending open; opening one leaves the other.
     func testKeptOpensFromTwoWorkbenchesBothSurvive() async throws {
         let box = StarterBox()
-        let starter = SessionStarter(enqueue: { _, _, _ in try await box.enqueue() }, remove: { _ in })
+        let starter = SessionStarter(enqueue: { _, _, _ in try await box.enqueue() }, remove: { _ in }, recordConfirm: { _, _ in })
         box.starter = starter
         box.echo = closeEcho("a1", outcome: "kept", sessionID: 13)
         try await starter.close(sessionID: 13, stop: false, listWorkbenchID: 1)
@@ -443,7 +443,7 @@ final class SessionCloseWiringTests: XCTestCase {
     /// not push a screen without the card.
     func testDismissKeptDropsThePendingOpen() async throws {
         let box = StarterBox()
-        let starter = SessionStarter(enqueue: { _, _, _ in try await box.enqueue() }, remove: { _ in })
+        let starter = SessionStarter(enqueue: { _, _, _ in try await box.enqueue() }, remove: { _ in }, recordConfirm: { _, _ in })
         box.starter = starter
         box.echo = closeEcho("a1", outcome: "kept", sessionID: 13)
         try await starter.close(sessionID: 13, stop: false, listWorkbenchID: 1)
@@ -457,7 +457,7 @@ final class SessionCloseWiringTests: XCTestCase {
     /// queued while the first is on top (pushing it would replace that screen), and opens once it is dismissed.
     func testSecondKeptResultWaitsForTheFirstScreen() async throws {
         let box = StarterBox()
-        let starter = SessionStarter(enqueue: { _, _, _ in try await box.enqueue() }, remove: { _ in })
+        let starter = SessionStarter(enqueue: { _, _, _ in try await box.enqueue() }, remove: { _ in }, recordConfirm: { _, _ in })
         box.starter = starter
         box.echo = closeEcho("a1", outcome: "kept", sessionID: 13)
         try await starter.close(sessionID: 13, stop: false, listWorkbenchID: 1)
@@ -480,7 +480,7 @@ final class SessionCloseWiringTests: XCTestCase {
     /// is shown there: it is consumed, and backing out to the list does not push it a second time.
     func testResultForTheSessionOnTopIsConsumedNotDeferred() async throws {
         let box = StarterBox()
-        let starter = SessionStarter(enqueue: { _, _, _ in try await box.enqueue() }, remove: { _ in })
+        let starter = SessionStarter(enqueue: { _, _, _ in try await box.enqueue() }, remove: { _ in }, recordConfirm: { _, _ in })
         box.starter = starter
         box.echo = closeEcho("a1", outcome: "kept", sessionID: 13)
         try await starter.close(sessionID: 13, stop: false, listWorkbenchID: 1)
