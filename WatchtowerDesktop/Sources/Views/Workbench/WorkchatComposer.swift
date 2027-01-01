@@ -14,6 +14,8 @@ struct WorkchatComposer: View {
     @Bindable var model: WorkchatModel
     /// `SessionControl.isWorking` for the session's status.
     let working: Bool
+    /// The pane's height: the field grows to `maxHeight(pane:)` of it, then scrolls.
+    var paneHeight: CGFloat = 0
     /// The field takes the keyboard as it is made.
     var autoFocus = false
     /// Each new value puts the keyboard in the field, caret at the end.
@@ -42,6 +44,7 @@ struct WorkchatComposer: View {
                 isStreaming: working,
                 config: ChatComposerFieldConfig(
                     placeholder: Self.placeholder,
+                    maxHeight: Self.maxHeight(pane: paneHeight),
                     hasPendingContent: !model.attachments.isEmpty,
                     autoFocus: autoFocus,
                     focusRequest: focusRequest,
@@ -70,6 +73,9 @@ struct WorkchatComposer: View {
             .macComposerStyle()
         }
     }
+
+    /// 40 % of the pane, as in the main chat, and never under the 120 pt every composer has.
+    static func maxHeight(pane: CGFloat) -> CGFloat { max(120, pane * 0.4) }
 
     static let placeholder = "Message the agent… (/ for commands)"
 

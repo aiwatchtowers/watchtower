@@ -28,6 +28,8 @@ action: nav:chat
 
 **Chips.** On the Mac, click a paste chip for a popover with the text and **Expand to text**, **Copy** and **Remove**. Hover a link chip for its full address with **Open**. On the iPhone, tap a chip for a sheet with the same buttons. One Backspace removes a chip whole. In Chats, ⌘Z brings it back. In a Workchat, ⌘Z after Backspace on a long-text pill brings back the label only, not the text; use the popover's **Remove** or **Expand to text** instead, whose ⌘Z does restore it. Copy or cut a selection that holds a chip and you get its full text.
 
+**A long message.** The box grows with your text (five lines in a session's chat on the iPhone, six in Chats), then scrolls and keeps the line you are writing in view. On the Mac, in Chats and the Workchat, it grows to about 40 % of the pane.
+
 **Over the limit.** In Chats, on the Mac and the iPhone, Send turns off when the message passes 32,000 characters; the Mac Workchat does not block it. The iPhone's Workchat sends a line of up to 4,000 characters (line breaks count as spaces) and does not send a longer one. If the message is over, quoted replies included, and a paste chip holds long text and the chat takes files, a line above the box offers **Attach Pasted text #N as a file**. Text you typed yourself has no such line: shorten it.
 
 ## When it's empty or wrong
