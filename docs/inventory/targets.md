@@ -48,7 +48,7 @@ The mandate rule is stated in the chat system prompt (`TargetChatViewModel.taskA
 **Why locked:** Target creation is the owner capturing their own intent; making it depend on a model call would turn an offline-safe local write into a network/CLI-availability gamble. The row-first ordering is also what makes every failure mode in spec §7 recoverable — the instruction survives as a persisted chat message on a target that already exists.
 
 **Test guards:**
-- `WatchtowerDesktop/Tests/TargetComposerLogicTests.swift` (provisional-title derivation — the mechanical-create input)
+- `WatchtowerDesktop/Tests/Core/TargetComposerLogicTests.swift` (provisional-title derivation — the mechanical-create input)
 - `WatchtowerDesktop/Tests/TargetBriefCenterTests.swift` (failure phase leaves the created row; run survives navigation)
 
 The Enter/⌘Enter → `TargetQueries.create` routing itself lives in the view layer (`CreateTargetSheet.submit`) and has no direct unit test (house convention: views are not unit-tested); the row-first ordering is code-review-guarded — keep the `TargetQueries.create` call ahead of any `TargetBriefCenter` hand-off.
@@ -68,7 +68,7 @@ The Enter/⌘Enter → `TargetQueries.create` routing itself lives in the view l
 
 **Test guards:**
 - `WatchtowerDesktop/Tests/Core/ProposedActionTests.swift` (mode leniency: absent/unknown ⇒ propose; an execute-mode action addressing another target does not auto-apply)
-- `WatchtowerDesktop/Tests/TargetActionParserTests.swift` (mode passthrough)
+- `WatchtowerDesktop/Tests/Core/TargetActionParserTests.swift` (mode passthrough)
 - `WatchtowerDesktop/Tests/TargetChatViewModelTests.swift` (propose-mode unchanged; malformed execute block not applied)
 
 **Locked since:** 2026-08-19
