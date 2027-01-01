@@ -78,6 +78,7 @@ failure/overload pass
 failure/quota pass
 failure/rate-limit pass
 feed/format-version unsupported: the session feed checks no transcript format version; adding one changes the feed (out of D7)
+feed/silent-turn pass
 feed/transcript pass
 feed/truncated-last-line pass
 feed/unknown-record pass

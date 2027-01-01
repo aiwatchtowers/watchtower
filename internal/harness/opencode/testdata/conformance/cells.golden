@@ -84,6 +84,7 @@ failure/rate-limit pass
 feed/cursor-resume pass
 feed/format-version pass
 feed/seq-gap pass
+feed/silent-turn pass
 feed/transcript pass
 feed/truncated-last-line pass
 feed/unknown-record pass
