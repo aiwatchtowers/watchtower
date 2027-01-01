@@ -9,7 +9,7 @@ Watchtower uses **goose** migrations (numbered `.sql` files), NOT PRAGMA `user_v
 
 ## Steps
 
-1. **Create the migration file** `internal/db/migrations/0000N_<name>.sql` (next number after the highest existing — currently `00003`). It is auto-discovered via `//go:embed`; no registration code. Every file needs both blocks:
+1. **Create the migration file** `internal/db/migrations/0000N_<name>.sql` (next number after the highest: `ls internal/db/migrations | tail -1`; 125 and 250 are taken by Go migrations). It is auto-discovered via `//go:embed`; no registration code. Every file needs both blocks:
    ```sql
    -- +goose Up
    ALTER TABLE targets ADD COLUMN notified_at TEXT NOT NULL DEFAULT '';
@@ -18,8 +18,7 @@ Watchtower uses **goose** migrations (numbered `.sql` files), NOT PRAGMA `user_v
    ALTER TABLE targets DROP COLUMN notified_at;
    ```
 
-2. **Changing a CHECK constraint?** SQLite has no `ALTER TABLE ... ADD CONSTRAINT`. You must recreate the table. Copy the CREATE-new/INSERT-SELECT/DROP/RENAME **structure** from `00003_catchup_review.sql` — but **not** its FK-pragma handling: `00003` uses `defer_foreign_keys` and gets away with it only because `feedback` has no `ON DELETE CASCADE` children. `00002_target_due_inbox.sql` used the same `defer_foreign_keys` and it *is* the documented antipattern below (it wiped `inbox_feedback`). Neither migration shows the correct FK handling.
-   - If the table has inbound `ON DELETE CASCADE` FKs (a parent table), wrap the whole dance in `PRAGMA foreign_keys = OFF;` / `PRAGMA foreign_keys = ON;` (issued outside any transaction) — never `defer_foreign_keys`. See the **Gotchas** entry below and `TestMigration_TableRecreationPreservesCascadeChildren` for the correct pattern.
+2. **Changing a CHECK constraint?** SQLite has no `ALTER TABLE ... ADD CONSTRAINT`. You must recreate the table. Copy the whole shape, foreign-key handling included, from `00150_builtin_automations.sql`. Do not copy `00002_target_due_inbox.sql` or `00003_catchup_review.sql`: they use `defer_foreign_keys`, and `00002` wiped `inbox_feedback` with it (see **Gotchas** and `TestMigration_TableRecreationPreservesCascadeChildren`).
    - **Run the rebuild as one transaction (required).** Start the file with `-- +goose NO TRANSACTION`; put `PRAGMA foreign_keys = OFF;` first and `PRAGMA foreign_keys = ON;` last, each as its own statement outside the transaction; put everything between them as `BEGIN IMMEDIATE;` … `COMMIT;` inside ONE `-- +goose StatementBegin` / `-- +goose StatementEnd` block, so goose sends it as one multi-statement exec. A failure part-way then leaves every table as it was. Separate `BEGIN` and `COMMIT` statements fail: the SQLCipher driver discards a connection left inside a transaction between execs (`internal/sqlcipher/wt_session.go`), which rolls it back. Reference: `00150_builtin_automations.sql`. The Down follows the same shape.
    - `CREATE TABLE x_new (...)` with the expanded CHECK → `INSERT INTO x_new SELECT ... FROM x` (filter legacy rows in the Down) → `DROP TABLE x` → `ALTER TABLE x_new RENAME TO x` → recreate ALL indexes (`CREATE INDEX IF NOT EXISTS ...`).
    - The three enums that recur: `feedback.entity_type`, `targets.source_type`, `inbox_items.trigger_type`.
@@ -44,7 +43,7 @@ Watchtower uses **goose** migrations (numbered `.sql` files), NOT PRAGMA `user_v
 - **`schema.sql` is checked at runtime, not only by the prompt.** `db.Open` compares every table `schema.sql` declares with `sqlite_master` after migrating (`internal/db/schema_drift.go`). A table that exists only in `schema.sql`, with no migration that creates it, fails `Open` with a `SchemaDriftError`. Every table in `schema.sql` must be created by a migration, under the same name.
 - **Versions 125 and 250 are Go migrations** (`internal/db/migration_00125.go`, `internal/db/migration_00250.go`, registered with goose; there is no `00125_*.sql` or `00250_*.sql`, and adding one panics with goose's "duplicate version"). They are the exceptions: 125 is a tolerant repair (#667: it adds its columns only when absent), 250 a tolerant rebuild (#2683: it keeps the always-on hub run's columns, index and triggers on `automation_runs` when they are there). Write new migrations as SQL; a Go migration is only for such a repair or a rebuild of a table the always-on hub run altered (then also name it in `carriesAOH` in `internal/db/aoh_migrations_test.go`, with the test that proves it), and it must list the tables it touches in `goMigrationTouches` so the schema-drift check (`loadMigrations` in `schema_drift.go`) sees its version and its changes.
 - **Don't bump `CurrentSchemaFormat`** (`internal/db/migrations.go`). It's the migration-*engine* version (=2, goose), not your schema version. Goose tracks applied versions in `goose_db_version` automatically.
-- **`SetMaxOpenConns(1)`** is already set in `db.go:44` — never remove it. `:memory:` gives each connection a *separate* DB, and per-connection pragmas wouldn't apply to a pool. Any new `db.Open`/`sql.Open` you add keeps this.
+- **`SetMaxOpenConns(1)`** is already set in `internal/db/db.go` — never remove it. `:memory:` gives each connection a *separate* DB, and per-connection pragmas wouldn't apply to a pool. Any new `db.Open`/`sql.Open` you add keeps this.
 - **Down must be real.** Tests replay migrations; a stub Down that loses data fails idempotence.
 - **Recreate every index** after a table-recreation, or queries silently lose their index. Partial unique indexes carry a contract, not just speed: a rebuild of `targets` must recreate `idx_targets_action_source` and a rebuild of `agent_actions` must recreate `idx_agent_actions_open_context`, each with its exact `WHERE` clause (copy them from `schema.sql`; AGENT-05, guarded by `TestAgent05_ButtonIndexesPresent`).
 - **Generated columns** (e.g. `messages.ts_unix GENERATED ALWAYS AS ...`) must be reproduced in the new table def; never INSERT into them.
@@ -52,7 +51,7 @@ Watchtower uses **goose** migrations (numbered `.sql` files), NOT PRAGMA `user_v
 - **Contract change?** If the table is covered by `docs/inventory/`, update/add a guard test in `internal/db/schema_contracts_test.go` — and if a guard would weaken, **stop and ask the owner** (per CLAUDE.md).
 
 ## Reference files
-- Engine: `internal/db/migrations.go` · existing migrations: `internal/db/migrations/00001_init.sql`, `00002_target_due_inbox.sql`, `00003_catchup_review.sql`
+- Engine: `internal/db/migrations.go` · model table rebuild: `internal/db/migrations/00150_builtin_automations.sql`
 - AI schema: `internal/db/schema.sql` (+ `schema_embed.go`) · pragmas: `internal/db/db.go`
 - Tests/guards: `internal/db/db_test.go`, `schema_contracts_test.go`, `schema_snapshot_test.go`
 

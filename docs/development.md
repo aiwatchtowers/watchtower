@@ -17,7 +17,7 @@ A package's tests take at most 90 s on CI (`COVER_BUDGET` in `scripts/coverage-g
 - The Go Coverage job names every package over it. This is a warning; `COVER_BUDGET_ENFORCE: "1"` in `ci.yml` would make it fail.
 - `go-test-budget.txt` lists the packages allowed more, each with its own limit. Make new tests cheaper instead of raising a number or adding a line, and remove a line when CI says so.
 - Seconds from the shard that also runs `cmd` are scaled down for the crowding there; the log prints both figures.
-- Check locally with `scripts/coverage-gate.sh --budget <file>`. The file is the output of `go test ./...`, or `<package> <seconds>` lines.
+- Check locally with `scripts/coverage-gate.sh --budget <file>`. The file is the output of `go test ./...`, or `<package> <seconds>` lines; other lines are ignored.
 
 ## Swift on the Mac
 
