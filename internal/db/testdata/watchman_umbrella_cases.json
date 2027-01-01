@@ -177,6 +177,106 @@
       "want": true
     },
     {
+      "name": "a parked question closed by the note as its first free answer",
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": {"kind": "question", "status": "delivered", "answer": "{\"answers\": [{\"labels\": [], \"other\": \"Parked for the owner: the decision is yours\"}]}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": true
+    },
+    {
+      "name": "a handed question closed by the note as its first free answer",
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "handed", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": {"kind": "question", "status": "delivered", "answer": "{\"answers\": [{\"labels\": [], \"other\": \"Handed to the owner: sign the release\"}]}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": true
+    },
+    {
+      "name": "a parked question closed by the note as a label of its first answer",
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": {"kind": "question", "status": "delivered", "answer": "{\"answers\": [{\"labels\": [\"Parked for the owner: the decision is yours\"], \"other\": \"\"}]}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": true
+    },
+    {
+      "name": "a handed question closed by the note as a label of its first answer",
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "handed", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": {"kind": "question", "status": "delivered", "answer": "{\"answers\": [{\"labels\": [\"Handed to the owner: sign the release\"], \"other\": \"\"}]}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": true
+    },
+    {
+      "name": "a parked question closed by the note as the second label of its first answer",
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": {"kind": "question", "status": "delivered", "answer": "{\"answers\": [{\"labels\": [\"First option\", \"Parked for the owner: the decision is yours\"], \"other\": \"\"}]}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": true
+    },
+    {
+      "name": "a handed question closed by the note in note",
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "handed", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": {"kind": "question", "status": "delivered", "answer": "{\"note\": \"Handed to the owner: sign the release\"}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": true
+    },
+    {
+      "name": "a parked question: the note's words in the second answer are the owner's",
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": {"kind": "question", "status": "delivered", "answer": "{\"answers\": [{\"labels\": [\"First option\"], \"other\": \"\"}, {\"labels\": [\"Parked for the owner: the decision is yours\"], \"other\": \"Parked for the owner: the decision is yours\"}]}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": false
+    },
+    {
+      "name": "a parked question: the note's words later in the text are the owner's",
+      "items": [
+        {"kind": "ask", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": {"kind": "question", "status": "delivered", "answer": "{\"answers\": [{\"labels\": [\"I read: Parked for the owner: the decision is yours\"], \"other\": \"I read: Parked for the owner: the decision is yours\"}], \"note\": \"I read: Parked for the owner: the decision is yours\"}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": false
+    },
+    {
+      "name": "a parked check: only its note is looked at, not an answer",
+      "items": [
+        {"kind": "check", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": {"kind": "check", "status": "delivered", "answer": "{\"answers\": [{\"labels\": [\"Parked for the owner: the decision is yours\"], \"other\": \"Parked for the owner: the decision is yours\"}]}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": false
+    },
+    {
+      "name": "a parked document review closed with the note's words: the owner's, Watchman never writes one",
+      "items": [
+        {"kind": "review_doc", "ref_kind": "ask", "state": "done", "outcome": "parked", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
+      ],
+      "ask": {"kind": "review", "status": "delivered", "answer": "{\"note\": \"Parked for the owner: the decision is yours\"}", "in_author_loop": false},
+      "permission": null,
+      "rounds": [],
+      "want": false
+    },
+    {
       "name": "a handed item",
       "items": [
         {"kind": "check", "ref_kind": "ask", "state": "done", "outcome": "handed", "feedback": "", "owner_done_at": null, "owner_merge_since": null, "error": ""}
