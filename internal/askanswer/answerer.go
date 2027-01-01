@@ -429,12 +429,24 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 		return DeliveryNoSession, false
 	}
 	line.run, line.pinned = live.Run, true
-	if s, r, fresh := ReadState(ctx, a.d.DB, line.sessionID, live, a.d.Clock()); !fresh || sessionstate.MayShowDialog(r, s) {
+	mayType := func() bool {
+		s, r, fresh := ReadState(ctx, a.d.DB, line.sessionID, live, a.d.Clock())
+		return fresh && !sessionstate.MayShowDialog(r, s)
+	}
+	if !mayType() {
 		a.hold(line)
 		return DeliveryHeld, false
 	}
-	if line.still != nil && !line.still() {
-		return DeliveryDropped, false
+	if line.still != nil {
+		if !line.still() {
+			return DeliveryDropped, false
+		}
+		// The check may read transcripts for a while, and the agent may open a
+		// dialog meanwhile: asked again, so nothing is pasted into it.
+		if !mayType() {
+			a.hold(line)
+			return DeliveryHeld, false
+		}
 	}
 	res, err := a.d.Sessions.Deliver(ctx, DeliverRequest{
 		SessionID: line.sessionID, Run: live.Run, Text: line.line, Settle: SubmitSettle,

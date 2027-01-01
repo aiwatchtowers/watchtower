@@ -44,12 +44,22 @@ func quotedTitles(titles []string) string {
 	return strings.Join(out, "")
 }
 
+// askedToWait is what a park over a session nobody can read asks of the owner.
+const askedToWait = "check that you did not ask to wait"
+
+// OwnersApprovalSettles reports whether reason parks a merge for a lost
+// conversation or a session not handed over (ownerSetLost): his own approval of
+// the branch then lets it go on (db.ApproveReviewRoundOn).
+func OwnersApprovalSettles(reason string) bool {
+	return strings.HasSuffix(reason, "; "+askedToWait) || strings.HasSuffix(reason, "; "+askedToWait+" there")
+}
+
 // goneConversations is goneConversation for one session or several.
 func goneConversations(titles []string) string {
 	if len(titles) == 1 {
 		return goneConversation(titles[0])
 	}
-	return "the conversations of " + quotedTitles(titles) + " are gone; check that you did not ask to wait"
+	return "the conversations of " + quotedTitles(titles) + " are gone; " + askedToWait
 }
 
 // notHandedOver is the park reason of a review whose work has sessions Watchman
@@ -59,7 +69,7 @@ func notHandedOver(titles []string) string {
 	if len(titles) > 1 {
 		verb = " are"
 	}
-	return quotedTitles(titles) + verb + " not handed to Watchman; check that you did not ask to wait there"
+	return quotedTitles(titles) + verb + " not handed to Watchman; " + askedToWait + " there"
 }
 
 // ownerSetLost is the reason for which read needs the owner's own approval:

@@ -1338,12 +1338,13 @@ func (j *job) finishMerged(ctx context.Context, p mergePlace, pr *PRInfo, ration
 // foundMergedRationale is the rationale of a PR found MERGED: the merge
 // commit when this item's own merge call ran (its mark survives a restart)
 // and the PR merged the approved head; the owner's when the item was waiting
-// for his merge; else mergedBySomeoneElse.
+// for his merge, or only he could make it since he wrote (its card is down while
+// CI runs again); else mergedBySomeoneElse.
 func (j *job) foundMergedRationale(ctx context.Context, p mergePlace, pr *PRInfo) string {
 	if n, ok := mergeMarkPR(j.it.Error); ok && n == pr.Number && pr.HeadOID == p.head {
 		return mergeCommit(ctx, j.t.d.Run, p.dir, pr.Number)
 	}
-	if j.it.OwnerMergeSince != nil {
+	if j.it.OwnerMergeSince != nil || j.ownerWroteStops() {
 		return db.WatchmanMergedByOwner
 	}
 	return mergedBySomeoneElse

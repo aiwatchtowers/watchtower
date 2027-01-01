@@ -614,9 +614,9 @@ func (t *Twin) umbrellaApproval(items []db.WatchmanItem) (umbrellaApproval, erro
 // it — on the session's last sent round (before any, the session): while
 // that item is open → wait. Changes asked on r (its recorded outcome: the
 // twin's request is sent on r, the owner's too) → an umbrella session
-// addresses them. Else the owner reviews r himself, or approved it
-// (Watchman merges only on its own Approve) → one card per round that it
-// waits for his decision, so the target never idles silently.
+// addresses them. Else the owner reviews r himself, or approved it with no
+// parked merge that waited for that (db.ApproveReviewRoundOn) → one card per
+// round that it waits for his decision, so the target never idles silently.
 func (t *Twin) waitVoidedApproval(ctx context.Context, a db.WatchmanArmedTarget, dir, umbrella, def string, r *db.ReviewRound) error {
 	if r.SessionID.Valid {
 		gate, err := t.d.DB.LastSentReviewRound(r.ProjectID, r.SessionID.Int64)

@@ -65,8 +65,8 @@ func QueueWatchmanMergeTx(tx *sql.Tx, it WatchmanItem) (id int64, inserted bool,
 // (attempts-1). requestedAt is stamped as fix_requested_at, which
 // DeferWatchmanItem never moves (DeferFixStartWatchmanItem stamps it for a
 // refused fix start), so the wait's deadline survives a restart. The item is
-// off the owner-merge gate: its card and gesture are dropped (served and now:
-// ownerMergeNotBefore). False when the lease is stale.
+// off the owner-merge gate: its card, but for a kept reason (leaveOwnerMerge),
+// and its gesture are dropped (served and now: ownerMergeNotBefore). False when the lease is stale.
 func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, head string, requestedAt time.Time, served OwnerMergeAsk, now time.Time) (bool, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', lease_until = NULL, attempts = MAX(attempts - 1, 0),
 			`+ownerMergeNotBefore+`, fix_reason = ?, fix_head = ?, fix_requests = fix_requests + 1, fix_requested_at = ?,

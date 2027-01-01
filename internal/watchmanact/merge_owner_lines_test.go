@@ -272,6 +272,22 @@ func TestMergeOwnerWrote_StaysForTheApproval(t *testing.T) {
 			e.wantOffGate()
 		})
 	})
+	// Its card is down while CI runs again, and only the owner could merge.
+	t.Run("the owner merges while CI runs again", func(t *testing.T) {
+		stopped(t, func(t *testing.T, e *wroteEnv) {
+			e.set(func(g *fakeGH) {
+				g.pr.Rollup = []rollupEntry{{TypeName: "CheckRun", Name: "test", Status: "IN_PROGRESS"}}
+			})
+			e.run()
+			assert.Nil(t, e.full(e.itemID).OwnerMergeSince)
+			e.set(func(g *fakeGH) { g.pr.State = "MERGED" })
+			e.advance(ciDefer)
+			e.run()
+			it := e.item(e.itemID)
+			wantOutcome(t, it, OutcomeMerged)
+			assert.Equal(t, db.WatchmanMergedByOwner, it.Rationale)
+		})
+	})
 	t.Run("a new approved round", func(t *testing.T) {
 		stopped(t, func(t *testing.T, e *wroteEnv) {
 			old := e.itemID
