@@ -92,7 +92,7 @@ Who writes `status`:
 
 ## Writes to Jira: no second copy
 
-- `create_jira_issue` and `add_jira_comment` pin a UUID `effect_key` when they are proposed and send it as the `watchtower.effect` property (`internal/jira/effect.go`). A Retry, and the hub's settle of a stranded row, find the landed write by that property ([always-on-hub.md](always-on-hub.md), section 6.3).
+- `create_jira_issue` and `add_jira_comment` pin a UUID `effect_key` when they are proposed and send it as the `watchtower.effect` property (`internal/jira/effect.go`). A Retry, and the hub's settle of a stranded row, find the landed write by that property ([always-on-hub-effects.md](always-on-hub-effects.md#settling-a-stranded-effect)).
 - `transition_jira_issue` pins the destination status id, the transition id and the issue's current status id. The values are always overwritten at propose time. Execute sends only that transition, and only while it still leads to the pinned status; otherwise it asks for a new proposal.
 - A Retry that may follow a landed attempt reads the issue first and reports `reused` when it is already there. If the issue already had that status when proposed, neither the settle nor the Retry can tell whether the write landed.
 

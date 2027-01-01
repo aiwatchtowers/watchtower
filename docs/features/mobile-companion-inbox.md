@@ -34,7 +34,7 @@ There are two **Waiting for you** sections on purpose: this one counts asks, app
 
 - Groups **Waiting for you**, **Today** and **Earlier**. Earlier is folded under another group. A card's sixth thread row and on is behind "▸ N more threads". What the hub's limit cut is a line, "N more waiting — open on the Mac".
 - The filter menu: All, Needs approval, Waiting for me, or a folder. All's number is the tab badge. `InboxRoute.folder` draws the same list with the folder fixed.
-- **Older fold.** Under All only, waiting rows Go marks `older` (more than 7 × 24 h old) fold under "▸ Older than 7 days · M", closed on each launch. They are never folded under Needs approval (APPROVAL-01), Waiting for me or a folder. The group header still counts every waiting row. Rules: [inbox-core.md](inbox-core.md), "The list on the clients".
+- **Older fold.** Under All only, waiting rows Go marks `older` (more than 7 × 24 h old) fold under "▸ Older than 7 days · M", closed on each launch. They are never folded under Needs approval (APPROVAL-01), Waiting for me or a folder. The group header still counts every waiting row. Rules: [inbox-core-clients.md](inbox-core-clients.md).
 - **Badge**: `InboxRootModel.newBadge` = the shown folders' `waiting − waitingOlder`, added to Now's count. No badge before the hub's first feed. An older tower's badge counts everything waiting.
 - A thread row draws `RefFacts.title` whole: no client parses Go's display strings.
 

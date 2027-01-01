@@ -134,7 +134,7 @@ The Watchman project console (its `orchestrator.*` commands and its chat) is gon
 - The hub still publishes the slices `orchestrator_feed` (Watchman and merge entries) and `orchestrator_setup`. `watchman.merged` stays: the Mac calls it through `screenTower`, the phone through `watchman_act`.
 - `ai query --compose orchestrator` returns `chatstore.ErrConsoleRetired`. `WorkspacePane` decodes a saved `{"console":{}}`, like any unknown pane, as Board.
 - The tables `orchestrator_now`, `orchestrator_undo`, `orchestrator_answers` and `orchestrator_turns` stay. Workbench delete and merge clean them, and `phaseOrchestratorRetention` deletes the old console chats' messages and turn keys after 14 days. `LLMPurposeNames` keeps the `orchestrator.*` rows for old usage data.
-- Not dead, despite the name: `internal/orchestrator` and `orchestrator_turns` serve the Watchman goal chats (their tools, feed and setup read models, turn keys and `SettleInterrupted`, which closes calls a dead process left `executing`). See [watchman.md](watchman.md), "The goal's chat".
+- Not dead, despite the name: `internal/orchestrator` and `orchestrator_turns` serve the Watchman goal chats (their tools, feed and setup read models, turn keys and `SettleInterrupted`, which closes calls a dead process left `executing`). See [watchman-chat.md](watchman-chat.md).
 
 ## Generator
 

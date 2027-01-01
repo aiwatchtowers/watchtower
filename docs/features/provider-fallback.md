@@ -83,7 +83,7 @@ The attempt meter (`internal/automations/attempt_meter.go`) surrounds `llm()` an
 
 - **Admission.** Each physical attempt checks the run's remaining tokens, its active time and cancellation. The input estimate is reserved across concurrent workers and released when the real usage is debited.
 - **One budget.** The preferred attempt, the reserve attempt and the single JSON-schema retry share the run's budget and one step. A refused admission makes no step of its own.
-- **What is debited.** A leaf's fresh `Input` plus `Output`. Cache reads and writes stay in the usage ledger only, as on the unrouted path ([automation budgets](automations.md#budgets)). A routed call does not also debit the aggregate.
+- **What is debited.** A leaf's fresh `Input` plus `Output`. Cache reads and writes stay in the usage ledger only, as on the unrouted path ([automation budgets](automations-runs.md#budgets)). A routed call does not also debit the aggregate.
 - **Unknown usage is never free.** A reported zero stays zero. Missing usage is estimated from the input and the partial output and marked as estimated. When no estimate is possible, the remainder is unknown and no further model call is admitted; a waiting run keeps that gate when it resumes.
 - `reported_cost_usd` sums only the cost that the provider reported.
 - **`agent()`** chooses the provider before the child starts and is never retried. A quota error during it ends the step and keeps its proposals; a later call may choose the reserve.

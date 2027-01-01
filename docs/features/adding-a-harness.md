@@ -37,7 +37,7 @@ Parts of this note:
 - `Caps()` is the source. `make gen-agents` writes `internal/sessionagent/agent_capabilities.json`, the same bytes for the Kit, and the generated Swift files. Never edit one by hand.
 - `WatchtowerKit/Tests/Fixtures/workbench/phone_caps.json` is written by hand and pinned on both sides (`TestSessionAgent_PhoneCapsMatchKitFixture`, `AgentSessionCapabilitiesTests`).
 - Declare `analytics: false` until an importer reads the agent's transcript.
-- Until its hooks map the tool calls the guard judges, set `Caps.Unguarded`: Watchman takes none of its sessions and refuses to start one (`agent_unguarded`). Antigravity has it today. What Watchman does with a request it cannot start is in [watchman.md](watchman.md), "One start path".
+- Until its hooks map the tool calls the guard judges, set `Caps.Unguarded`: Watchman takes none of its sessions and refuses to start one (`agent_unguarded`). Antigravity has it today. What Watchman does with a request it cannot start is in [watchman-finish.md](watchman-finish.md), "The start path".
 
 ### 3. Signals
 
@@ -54,7 +54,7 @@ Parts of this note:
 - For OpenCode the bracketed paste is assumed. In the capture of raw typed bytes CR submits and LF breaks the line; no bracketed paste was captured. The tests prove the bytes the host writes, not what OpenCode does with them.
 - A **native route** is optional; with none every line is pasted. Set `Caps.Session.NativeRoute` (`""`, `claude_socket` or `codex_appserver`; a new kind adds a constant in `internal/harness/sessioncaps.go`) and implement the `harness.NativeLines` facet: `LineAddressComplete` and `NewLineRoute`. Its `harness.LineRoute` has `Send(ctx, to, text)`, which returns sent, not sent or unknown, and `LateConfirmed() bool` (`internal/harness/lineroute.go`). `Register` refuses a module with only one of the capability and the facet.
 - The host finds the module by kind (`routeFor`, `internal/sessionhost/native.go`) and gives it a `Dial` that opens only a socket of the same user. The address reaches the host through `RegisterRoute` with the run's `WATCHTOWER_RUN_TOKEN` and `WATCHTOWER_RUN_HOST_SOCKET`, from the SessionStart hook (`registerRoute`, `cmd/workbench_register_route.go`) or from a wrapper like `workbench codex-run` when the hook cannot know it. The route's conversation must be the row's, or the line pastes.
-- The route's tests follow the two `line_route_test.go` files: confirmation, refusal before any byte, an unconfirmed line (`unknown`), the late confirmation. The delivery rules are in [workbench.md](workbench.md), "Native session delivery".
+- The route's tests follow the two `line_route_test.go` files: confirmation, refusal before any byte, an unconfirmed line (`unknown`), the late confirmation. The delivery rules are in [workbench-native-delivery.md](workbench-native-delivery.md).
 
 ### 5. Start and resume
 

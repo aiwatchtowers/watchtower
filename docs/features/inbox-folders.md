@@ -62,7 +62,7 @@ Built-in `needs-approval`: trigger event `approval` (built-ins only), living car
 - **The hook.** `db.SetApprovalHook` is set once a process. Every writer of an approval's state calls it after its own commit (`TestApprovalHook_EveryWriterNotifies`). `builtin.Fire` skips rows that can never be approvals, then only queues a run, or merges into the queued one, and wakes the executor. A failure is logged with ids only and never fails the state change.
 - **The sweep.** `phaseApprovalSweep` (`internal/daemon/approval_sweep.go`) first closes proposals that no longer wait on the owner (`db.CloseStaleAgentActions`: no answer for 7 days, or a Slack send to a disabled or removed workspace). Then it compares open approvals with the cards (`db.ApprovalDriftOf`) and fires one run if they differ. It is what notices a reminder that came due and a hook that could not queue.
 - **The slot rule.** `Automation.RunsAtSlot` covers sync-triggered automations only, so this built-in runs on the executor right after its wake.
-- **Drawing** is decided in Go (APPROVAL-01, [inbox-core.md](inbox-core.md#needs-approval-approval-01)): the recipe's card only while it is surely current, else the native card. Off, stopped and last-run-failed each show a note with **Turn On** or **Run History**.
+- **Drawing** is decided in Go (APPROVAL-01, [inbox-core-cards.md](inbox-core-cards.md#needs-approval-approval-01)): the recipe's card only while it is surely current, else the native card. Off, stopped and last-run-failed each show a note with **Turn On** or **Run History**.
 - Rows already approved but not finished (`approved`, `executing`) are drawn below the open ones and never counted, so a stuck one still offers **Try again**.
 
 ## Waiting for me
@@ -74,7 +74,7 @@ Built-in `waiting-for-me`: trigger `sync: waiting_for_me`, run by `phaseWaitingF
 
 ## The root and the menu on the Mac
 
-- The root also lists entries that are not automation cards (Morning brief, Track my threads, Idea finder, Messages, Watchman, thread briefs): [inbox-core.md](inbox-core.md#legacy-root-entries-spec-44).
+- The root also lists entries that are not automation cards (Morning brief, Track my threads, Idea finder, Messages, Watchman, thread briefs): [inbox-core-cards.md](inbox-core-cards.md#legacy-cards).
 - There is no folder column. **Inbox ⌄** in the list header (`InboxListSwitcher`) has the filters **All**, **Needs approval** and **Waiting for me**, the owner folders (`InboxFolderMenu` with `ownerFoldersOnly`), then **New Folder…**, **Learned Rules**, **Assistant Profile** (INBOX-05) and **Show Hidden Folders**. The pick is an `InboxListFilter`, saved in `inbox.folder`.
 - The tree, revision and routes that the menu edits come from a local read (`InboxFolderQueries`, `InboxFolderMenuModel`). Which folders show, their order and counts come from the tower's feed (`InboxTowerEntries`).
 - `InboxRoute` is `{folderID, entry}`. Old deep links still work: `briefings`, `dayPlan` and `day-plan` open the Morning brief, `tracks` and `ideas` their entry; a deleted folder opens the root.

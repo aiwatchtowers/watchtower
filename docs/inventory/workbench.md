@@ -62,7 +62,7 @@ and that line on stderr — and `mcp --project N` (a hidden flag) fails with
 the same line, binding and serving nothing. What stays is the cleanup of such a folder (resync and removal take its
 old hooks, skill, registration and exclude lines, PROJ-02/04) and the
 read-only old→new tool name map for stored `agent_actions` rows (DEV-06); see
-`docs/features/workbench.md`, "Rename".
+`docs/features/workbench.md`, 'What is still named "project"'.
 
 **Module:** `internal/db/{workbenches,workbench_comments,workbench_board}.go` +
 `internal/tools/{workbenches,workbench_targets,workbench_docs,workbench_asks,workbench_finish,workbench_images,workbench_scope,workbench_names}.go` +
