@@ -1,0 +1,217 @@
+import SwiftUI
+import ViewInspector
+import XCTest
+@testable import ChatUI
+@testable import WatchtowerDesktop
+import WatchtowerCore
+import WatchtowerTestSupport
+
+/// What an embedded chat's screen does with the engine's queue of messages sent while a turn runs.
+@MainActor
+final class EmbeddedChatQueueViewTests: XCTestCase {
+    private var ai: ScriptedAIService!
+
+    override func setUp() {
+        ai = ScriptedAIService()
+    }
+
+    private func engine(
+        store: MemoryEmbeddedChatStore? = nil,
+        branches: Bool = false,
+        prompts: [ChatStarterPrompt] = []
+    ) -> EmbeddedChatEngine {
+        let spec = ChatSurfaceSpec(
+            key: EmbeddedChatKey(contextType: "test", contextID: UUID().uuidString, conversationID: nil),
+            persistence: .memory, toolAccess: .draftOnly, ownerInstructions: false, systemPrompt: { "S" },
+            // A chat branches only when it composes (`ChatSurfaceSpec.branches`).
+            compose: branches ? "watchman_goal" : nil, emptyHint: "Ask about this", starterPrompts: prompts,
+            branches: branches)
+        return EmbeddedChatEngine(
+            spec: spec, store: store ?? MemoryEmbeddedChatStore(), aiService: ai, gate: EmbeddedStreamGate(limit: 3))
+    }
+
+    /// A turn that streams until the test ends it.
+    private func busyEngine() async -> EmbeddedChatEngine {
+        let engine = engine()
+        engine.send("first")
+        await engine.finished()
+        return engine
+    }
+
+    private func type(_ text: String, into engine: EmbeddedChatEngine) {
+        engine.draft = text
+        XCTAssertTrue(engine.sendDraft(), "the engine took \(text)")
+    }
+
+    /// Idle, not held, with a message waiting: what a lost turn lock leaves until the surface's next look.
+    private func leaveWaitingIdle(_ text: String, on engine: EmbeddedChatEngine) {
+        engine.setTurnHeldElsewhere(true)
+        type(text, into: engine)
+        engine.setTurnHeldElsewhere(false, drains: false)
+        XCTAssertFalse(engine.isBusy)
+        XCTAssertEqual(engine.waiting.map(\.typed), [text])
+    }
+
+    private func composer(_ engine: EmbeddedChatEngine) -> EmbeddedChatComposer {
+        EmbeddedChatComposer(engine: engine, placeholder: "Ask")
+    }
+
+    private func field(_ engine: EmbeddedChatEngine) throws -> ChatComposerField {
+        try composer(engine).inspect().find(ChatComposerField.self).actualView()
+    }
+
+    /// The round button the field draws, by the field's own rules.
+    /// A row action, drawn as a titled button or as an icon one that carries the title as its label.
+    private func has(_ label: String, in view: InspectableView<ViewType.ClassifiedView>) -> Bool {
+        (try? view.find(ViewType.Button.self) {
+            (try? $0.accessibilityLabel().string()) == label
+                || (try? $0.labelView().find(ViewType.Text.self).string()) == label
+        }) != nil
+    }
+
+    /// The round button the field draws, by the field's own rules.
+    private func button(_ field: ChatComposerField) -> ComposerButtonMode {
+        ComposerButtonMode.resolve(
+            isStreaming: field.isStreaming, sendWhileStreaming: field.config.sendWhileStreaming,
+            canSend: ChatComposerField.canSend(text: field.text, hasAttachments: !field.attachments.isEmpty,
+                                               config: field.config),
+            canStop: field.onStop != nil)
+    }
+
+    func testSendWorksWhileTheAssistantAnswers() async throws {
+        let engine = await busyEngine()
+        engine.draft = "next"
+        let field = try field(engine)
+        XCTAssertEqual(button(field), .sendButton(active: true))
+        field.onSend()
+        XCTAssertEqual(engine.waiting.map(\.typed), ["next"])
+        XCTAssertEqual(engine.draft, "")
+        XCTAssertEqual(ai.calls.count, 1, "it waits for the running turn")
+    }
+
+    func testSendWorksWhileAnotherDeviceHoldsTheTurn() throws {
+        let engine = engine()
+        engine.setTurnHeldElsewhere(true)
+        engine.draft = "next"
+        XCTAssertEqual(button(try field(engine)), .sendButton(active: true))
+    }
+
+    func testTheQueueShowsWithEditAndRemove() async throws {
+        let engine = await busyEngine()
+        XCTAssertThrowsError(try composer(engine).inspect().find(QueuedMessagesView.self), "nothing waits yet")
+        type("second", into: engine)
+        type("third", into: engine)
+        let view = try composer(engine).inspect()
+        XCTAssertNoThrow(try view.find(text: "second"))
+        XCTAssertNoThrow(try view.find(text: "third"))
+        XCTAssertNoThrow(try view.find(text: ChatComposerModel.queuedCaption))
+
+        try view.find(button: ChatComposerModel.editQueuedLabel).tap()
+        XCTAssertEqual(engine.draft, "second")
+        XCTAssertEqual(engine.waiting.map(\.typed), ["third"])
+
+        let after = try composer(engine).inspect()
+        let remove = try after.find(ViewType.Button.self) {
+            (try? $0.accessibilityLabel().string()) == ChatComposerModel.removeQueuedLabel
+        }
+        try remove.tap()
+        XCTAssertTrue(engine.waiting.isEmpty)
+        XCTAssertEqual(engine.draft, "second", "Remove leaves the field alone")
+    }
+
+    func testSendIsOffInAnEditDuringATurn() async throws {
+        let store = MemoryEmbeddedChatStore()
+        let messageID = try await store.append(role: "user", text: "old words")
+        let engine = engine(store: store, branches: true)
+        engine.refresh()
+        engine.beginEditing(messageID: messageID)
+        XCTAssertEqual(engine.editing, messageID)
+        XCTAssertEqual(engine.draft, "old words")
+        XCTAssertEqual(button(try field(engine)), .sendButton(active: true), "an edit of an idle chat sends")
+
+        engine.setTurnHeldElsewhere(true)
+        XCTAssertEqual(button(try field(engine)), .sendButton(active: false), "held elsewhere")
+
+        engine.setTurnHeldElsewhere(false)
+        // A card's answer starts a turn while the edit stays open.
+        engine.send("answer")
+        await engine.finished()
+        let field = try field(engine)
+        XCTAssertFalse(ChatComposerField.canSend(text: field.text, hasAttachments: false, config: field.config))
+        XCTAssertEqual(button(field), .stopButton(active: true))
+    }
+
+    func testStopShowsWithAnEmptyField() async throws {
+        let busy = await busyEngine()
+        XCTAssertEqual(button(try field(busy)), .stopButton(active: true))
+
+        let engine = engine()
+        XCTAssertEqual(button(try field(engine)), .sendButton(active: false))
+        leaveWaitingIdle("waits", on: engine)
+        let field = try field(engine)
+        XCTAssertEqual(button(field), .stopButton(active: true), "Stop returns what waits")
+        try XCTUnwrap(field.onStop)()
+        XCTAssertEqual(engine.draft, "waits")
+        XCTAssertTrue(engine.waiting.isEmpty)
+
+        engine.draft = ""
+        leaveWaitingIdle("by Esc", on: engine)
+        try XCTUnwrap(try self.field(engine).onEscape)()
+        XCTAssertEqual(engine.draft, "by Esc")
+        XCTAssertTrue(engine.waiting.isEmpty)
+    }
+
+    func testActionsAreOffWhileMessagesWaitOnAnIdleEngine() async throws {
+        let store = MemoryEmbeddedChatStore()
+        let engine = engine(store: store, branches: true)
+        engine.send("question")
+        await engine.finished()
+        ai.finish(throwing: WatchtowerAIError.exitCode(1, "boom"))
+        let done = await waitForCondition { !engine.isStreaming }
+        XCTAssertTrue(done)
+        let replyID = try XCTUnwrap(engine.messages.last?.id)
+        let feed = { EmbeddedChatFeed(engine: engine, density: .compact, accessory: { _ in EmptyView() }, openArtifact: { _ in }) }
+        XCTAssertTrue(EmbeddedChatFeed<EmptyView>.retryEnabled(engine: engine, messageID: replyID, lastAssistantID: replyID))
+        let before = try EmbeddedChatRows(engine: engine).inspect()
+        XCTAssertTrue(has("Retry", in: before))
+        XCTAssertTrue(has(ChatMessageRow.editLabel, in: before))
+        XCTAssertTrue(has(ChatMessageRow.regenerateLabel, in: before))
+        XCTAssertTrue(engine.allowsHandOff)
+
+        leaveWaitingIdle("waits", on: engine)
+        XCTAssertFalse(EmbeddedChatFeed<EmptyView>.retryEnabled(engine: engine, messageID: replyID, lastAssistantID: replyID))
+        XCTAssertFalse(engine.allowsHandOff, "Hand to Claude would leave the queued messages behind")
+        let context = feed().context(follows: false)
+        XCTAssertTrue(context.locksControls, "Edit, Regenerate and the version switcher follow this")
+        XCTAssertFalse(context.isTurnRunning, "nothing runs, so nothing says it thinks")
+        let rows = try EmbeddedChatRows(engine: engine).inspect()
+        XCTAssertFalse(has("Retry", in: rows))
+        XCTAssertFalse(has(ChatMessageRow.editLabel, in: rows))
+        XCTAssertFalse(has(ChatMessageRow.regenerateLabel, in: rows))
+    }
+
+    func testTheStarterPromptsGoWhileAMessageWaits() throws {
+        let prompt = ChatStarterPrompt(title: "What was decided?", text: "What was decided?", sendsImmediately: true)
+        let engine = engine(prompts: [prompt])
+        XCTAssertNoThrow(try EmbeddedChatRows(engine: engine).inspect().find(button: prompt.title))
+        leaveWaitingIdle("waits", on: engine)
+        XCTAssertThrowsError(try EmbeddedChatRows(engine: engine).inspect().find(button: prompt.title))
+    }
+
+    func testACardsAnswerIsNotRefusedInSilenceWhileMessagesWait() async throws {
+        let store = MemoryEmbeddedChatStore()
+        _ = try await store.append(role: "user", text: "Plan it")
+        _ = try await store.append(role: "assistant", text: """
+        ```watchtower-question
+        {"questions":[{"id":"q","question":"Ship it?","options":[{"label":"Yes"},{"label":"No"}]}]}
+        ```
+        """)
+        let engine = engine(store: store)
+        XCTAssertNoThrow(try EmbeddedChatRows(engine: engine).inspect().find(button: QuestionPartView.sendLabel))
+
+        leaveWaitingIdle("waits", on: engine)
+        let card = try EmbeddedChatRows(engine: engine).inspect().find(QuestionPartView.self)
+        XCTAssertThrowsError(try card.find(button: QuestionPartView.sendLabel), "no button whose press is dropped")
+        XCTAssertTrue(try card.find(ViewType.Button.self).isDisabled(), "the options read as off")
+    }
+}

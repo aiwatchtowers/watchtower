@@ -1,7 +1,7 @@
 /// What the composer's round button is (#2065 §5). With `sendWhileStreaming` (the Workchat; the AI chat on the Mac and
-/// the phone, whose composer queues the message behind the running turn) it is Send whenever the field holds
+/// the phone, and the Mac's embedded chats, which queue the message behind the running turn) it is Send whenever the field holds
 /// something to send, in every state, and Stop only with nothing to send while the agent works — Claude Code's own
-/// behaviour. Without it (the embedded chats) it is Stop for as long as a reply streams.
+/// behaviour. Without it, it is Stop for as long as a reply streams.
 public enum ComposerButtonMode: Equatable {
     case sendButton(active: Bool)
     case stopButton(active: Bool)

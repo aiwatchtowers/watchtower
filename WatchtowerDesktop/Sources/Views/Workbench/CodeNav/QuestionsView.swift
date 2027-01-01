@@ -117,7 +117,7 @@ private struct QuestionConversationView: View {
         // Its Delete waits for the writer: nothing more goes to it.
         let deleting = questions.isDeleting(question.conversationID)
         VStack(spacing: 0) {
-            header(busy: engine?.isBusy ?? false, deleting: deleting)
+            header(busy: engine?.isBusy ?? false, handsOff: engine?.allowsHandOff ?? true, deleting: deleting)
             Divider()
             if let engine, let chats = questions.embeddedChats {
                 EmbeddedChatView(engine: engine, density: .compact, placeholder: "Ask a follow-up…")
@@ -137,7 +137,7 @@ private struct QuestionConversationView: View {
         }
     }
 
-    private func header(busy: Bool, deleting: Bool) -> some View {
+    private func header(busy: Bool, handsOff: Bool, deleting: Bool) -> some View {
         let conversationID = question.conversationID
         let choice = questions.modelChoice(conversationID: conversationID)
         return HStack(spacing: 6) {
@@ -165,7 +165,7 @@ private struct QuestionConversationView: View {
                     Image(systemName: "terminal")
                 }
                 .keyboardShortcut(.return, modifiers: [.command, .option])
-                .disabled(busy || deleting)
+                .disabled(!handsOff || deleting)
                 .help("Hand to Session (⌥⌘↩)")
                 .accessibilityLabel("Hand to Session")
             }

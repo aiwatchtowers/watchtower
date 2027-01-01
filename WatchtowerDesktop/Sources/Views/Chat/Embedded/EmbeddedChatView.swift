@@ -174,7 +174,9 @@ struct EmbeddedChatFeed<Accessory: View> {
         )
         // A surface holding its turns (a pick being stored) answers no card and offers no Edit or Regenerate — the
         // engine would refuse them — yet runs nothing, so no stopped reply shows "Thinking…".
-        context.holdsTurns = engine.spec.holdsTurns()
+        // Messages waiting on an idle engine go first, so the engine refuses the same: locked this way, not as a
+        // running turn, which would show "Thinking…" on a stopped reply.
+        context.holdsTurns = engine.spec.holdsTurns() || !engine.waiting.isEmpty
         context.caption = { message in items[message.id].flatMap(Self.caption) }
         context.messageAccessory = { message in
             items[message.id].map { AnyView(extras(for: $0, lastAssistantID: lastAssistantID)) }
@@ -241,9 +243,10 @@ struct EmbeddedChatFeed<Accessory: View> {
         engine.canRetry && !engine.isBusy && !engine.turnHeldElsewhere && messageID == lastAssistantID
     }
 
-    /// The Retry control is live: offered and the surface holds no turns (a pick being stored).
+    /// The Retry control is live: offered, the surface holds no turns (a pick being stored) and no message waits.
     static func retryEnabled(engine: EmbeddedChatEngine, messageID: Int64, lastAssistantID: Int64?) -> Bool {
-        offersRetry(engine: engine, messageID: messageID, lastAssistantID: lastAssistantID) && !engine.spec.holdsTurns()
+        offersRetry(engine: engine, messageID: messageID, lastAssistantID: lastAssistantID)
+            && !engine.spec.holdsTurns() && engine.waiting.isEmpty
     }
 
     /// "model · time" under a row.
@@ -272,7 +275,7 @@ struct EmbeddedChatFeed<Accessory: View> {
                 } else if Self.offersRetry(engine: engine, messageID: item.id, lastAssistantID: lastAssistantID) {
                     Text(Self.notSavedLine).font(.caption).foregroundStyle(.secondary)
                     Button("Retry") { engine.retry() }.controlSize(.small)
-                        .disabled(engine.spec.holdsTurns())
+                        .disabled(!Self.retryEnabled(engine: engine, messageID: item.id, lastAssistantID: lastAssistantID))
                 } else {
                     Text(Self.stoppedLine).font(.caption).foregroundStyle(.secondary)
                 }
@@ -299,7 +302,8 @@ struct EmbeddedChatFeed<Accessory: View> {
     @ViewBuilder
     private func footer(lastAssistantID: Int64?) -> some View {
         let engine = engine
-        if showsEmptyState, engine.messages.isEmpty && !engine.isQueued && engine.pendingOwnerText == nil {
+        if showsEmptyState, engine.messages.isEmpty && !engine.isQueued && engine.pendingOwnerText == nil
+            && engine.waiting.isEmpty {
             EmbeddedChatEmptyState(hint: engine.spec.emptyHint, prompts: engine.spec.starterPrompts) { prompt in
                 if prompt.sendsImmediately {
                     engine.send(prompt.text)
@@ -356,8 +360,9 @@ private struct EmbeddedLiveRow: View {
 }
 
 /// The composer of an embedded chat: the draft lives on the engine (it
-/// survives navigation), Stop also withdraws a queued message, and a
-/// failure not tied to a message shows above the field.
+/// survives navigation), a message sent while a turn runs waits above the
+/// field, Stop also withdraws what waits, and a failure not tied to a
+/// message shows above the field.
 struct EmbeddedChatComposer: View {
     @Bindable var engine: EmbeddedChatEngine
     let placeholder: String
@@ -384,6 +389,14 @@ struct EmbeddedChatComposer: View {
             }
             if engine.editing != nil {
                 editingLine
+            }
+            if !engine.waiting.isEmpty {
+                QueuedMessagesView(
+                    messages: engine.waiting.map { .init(id: $0.id, preview: $0.preview) },
+                    caption: ChatComposerModel.queuedCaption,
+                    onEdit: { engine.editWaiting(id: $0) },
+                    onRemove: { engine.removeWaiting(id: $0) }
+                )
             }
             composerBar
             if let line = engine.builtinsNeedClaudeLine {
@@ -418,7 +431,8 @@ struct EmbeddedChatComposer: View {
             onCancelQueued: { engine.cancelQueued() },
             input: ChatComposerField(
                 text: $engine.typedDraft,
-                isStreaming: engine.isBusy,
+                // Waiting messages keep Stop (and Esc) in reach on an idle engine: it returns them to the field.
+                isStreaming: engine.isBusy || !engine.waiting.isEmpty,
                 config: ChatComposerFieldConfig(
                     placeholder: engine.visibleQuotes.isEmpty ? placeholder : ChatComposerModel.quotePlaceholder,
                     maxHeight: density.composerMaxHeight,
@@ -431,8 +445,10 @@ struct EmbeddedChatComposer: View {
                     filesNeedText: engine.spec.filesNeedText,
                     autoFocus: autoFocus,
                     // A file attaching or being removed holds Send, as does a surface holding its turns (the
-                    // engine refuses both meanwhile).
-                    sendBlocked: (tray?.isBusy ?? false) || engine.spec.holdsTurns(),
+                    // engine refuses both meanwhile). An edit never waits in the queue.
+                    sendBlocked: (tray?.isBusy ?? false) || engine.spec.holdsTurns() || Self.editMustWait(engine),
+                    // As the main chat: Send whenever there is something to send, Stop only with nothing.
+                    sendWhileStreaming: true,
                     chipsKey: chipsKey ?? "embedded.\(ObjectIdentifier(engine))"
                 ),
                 onSend: { engine.sendDraft() },
@@ -451,6 +467,10 @@ struct EmbeddedChatComposer: View {
             )
         )
         .macComposerStyle()
+    }
+
+    private static func editMustWait(_ engine: EmbeddedChatEngine) -> Bool {
+        engine.editing != nil && (engine.isBusy || engine.turnHeldElsewhere || !engine.waiting.isEmpty)
     }
 
     /// What the next turn's provider takes, once `ai models` was read (nil before: every file is offered, the
@@ -492,6 +512,11 @@ struct EmbeddedChatComposer: View {
         // The tray's line (a refused file, files that expired) when no failure of the chat itself shows.
         return (engine.bannerError ?? engine.chatAttachmentTray?.notice).map { .error($0) }
     }
+}
+
+extension EmbeddedChatEngine {
+    /// "Hand to Session" reads the stored messages: not while an answer streams or words still wait to go.
+    var allowsHandOff: Bool { !isBusy && waiting.isEmpty }
 }
 
 /// An embedded chat's empty state: what the chat is for, plus the surface's

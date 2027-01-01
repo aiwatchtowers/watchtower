@@ -741,7 +741,7 @@ final class CodeQuestionCenter {
     func handToClaude(_ question: CodeQuestionRef, beforeHanding: () -> Void = {}) {
         let engine = engine(for: question)
         // Words still waiting to go are not in the conversation yet.
-        guard let handoff, engine?.isBusy != true, engine?.waiting.isEmpty != false,
+        guard let handoff, engine?.allowsHandOff != false,
               !deletingQuestions.contains(question.conversationID) else {
             beep()
             return

@@ -25,8 +25,8 @@ public struct ChatComposerFieldConfig {
     /// Send is off whatever the field holds (the chat cannot be reached, or it is gone); the text stays.
     public var sendBlocked = false
     /// The round button is Send whenever there is something to send, even while the agent works (Stop only with
-    /// nothing to send): the Workchat, whose agent takes a line mid-turn, and the AI chat, whose composer queues the
-    /// message behind the running turn (`ChatComposerModel.queued`). false: Stop while streaming (the embedded chats).
+    /// nothing to send): the Workchat, whose agent takes a line mid-turn, and the AI chat and the Mac's embedded chats,
+    /// which queue the message behind the running turn. false: Stop while streaming.
     public var sendWhileStreaming = false
     /// A pasted image or long text goes into the field as a token (`[Image #1]`, `[Pasted text #2 +42 lines]`,
     /// `ComposerPasteRoute`) through `onInlinePaste`: the Workchat. false: an image is an attachment chip and a long
