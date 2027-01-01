@@ -58,7 +58,7 @@ Specs: `docs/superpowers/specs/2026-11-21-watchman-tuning-design.md` §2; `docs/
 
 - It is replaced by an atomic rename under a flock held from the database read on, so a later read is a later write.
 - `limits-unavailable` stands for limits that could not be written or read. When the guard cannot read the database either, it denies every tool call of an armed session. The line stays until the next sync rewrites the file.
-- A failed write leaves the rows written (`sidecar_error` in the JSON), and upkeep rewrites the file. Unknown lines are skipped.
+- **Nothing in `SyncArming` fails the change**: it runs after the commit, so the hand-over or Take back stands. `arm` and `disarm` still succeed and print a warning (`sidecar_error` in the JSON), and upkeep repairs the file and the hooks at its next cycle. Unknown lines are skipped.
 
 ## Upkeep (`phaseWatchmanUpkeep`, every cycle)
 
@@ -112,7 +112,7 @@ Every hand-over opens it: `.firstTime` (what turns on, the limits, warnings, the
 
 ### Profiles and limits
 
-The workbench's Watchman section has **Edit** and **Unpin** on a category's rules and **Remove** on the owner's limits (`WatchmanProjectSettingsSection`). Adding a limit (`watchman limits add`) and setting the sleep window are CLI only. `limits add|remove` rewrite the sidecar.
+The workbench's Watchman section has **Edit** and **Unpin** on a category's rules and **Remove** on the owner's limits (`WatchmanProjectSettingsSection`). Adding a limit (`watchman limits add`) and setting the sleep window are CLI only. `limits add|remove` rewrite the sidecar; when that fails, the change stays and a warning is shown. Adding a limit that exists changes nothing: it returns the same id and keeps who added it first (`ON CONFLICT DO NOTHING`).
 
 ## Code and tests
 

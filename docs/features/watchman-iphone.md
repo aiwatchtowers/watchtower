@@ -24,7 +24,7 @@ It runs on a store, a child's end, the hub's start and its 5 s tick, and starts 
 - **Once only**: the start reads the row again once the chat is marked as starting, and the child deletes the row in the transaction that writes the owner row (`writeOwnerRowTx`). A row that is gone or has an `error` writes nothing.
 - **Three failed starts** set "couldn't start": a silent failure, a `Start` error, a start that timed out and left nothing, an unreadable pick or hand-over. Busy, full, stopping or a running turn are not counted.
 - **Other errors before the start** (`branch_moved`, a gone or unusable file) return the message at once. Exceptions: `conversation_busy` leaves it waiting; a `turn_exists` whose turn or row cannot be settled rests the chat until the next tick; `taken_gone` and `hand_over_ended` go to another pass.
-- `ErrTuneUnlinked` deletes the phone's messages; `ErrTuneNotAllowed` returns this one.
+- **Grants** are read from the device record at the start, not when the message was sent ([watchman-chat-sessions.md](watchman-chat-sessions.md)). `ErrTuneUnlinked` deletes the phone's messages; `ErrTuneNotAllowed` (Chat is off) returns this one. An unreadable record starts nothing and counts as a failed start.
 - A check-in yields, as `conversation_busy`, to a message taken in the last 30 minutes.
 
 ## Take back, Stop, and a message that cannot run

@@ -13,8 +13,31 @@ Spec: `docs/superpowers/specs/2026-12-13-watchman-chat-session-control.md`. Over
 ## Grants and origin
 
 - A phone turn runs as `--turn-origin phone` and its writes need grants. `GoalToolGrants`: `close_session`, `watchman_agent_line`, `watchman_criterion_tasks`, `watchman_channel_post`, `create_targets`, `update_target` need Typing; `watchman_instruction_set` and `watchman_goal_set` need Permissions. `ToolGrants` for the shared tools: `message_session` and `stop_session` Typing; `start_project_session` and `restart_session` Start sessions and Typing; `answer_ask` Permissions.
-- A `stale` or unknown origin is read-only. The Mac may do everything.
+- The Mac may do everything. A write tool with no entry in either table is refused on a phone turn.
+- **The origin fails closed** (`orchestrator.ParseAccess`, `TurnOrigin`). A missing or unknown origin never means the Mac: the turn only reads. A phone turn whose grants are missing or unreadable holds none, and one unknown name spoils the whole list.
+- **Stale**: a phone turn sent more than 10 minutes before it was composed (`PhoneTurnMaxAge`), or with an unreadable send time, only reads. So does a turn whose compose time cannot be read. Up to 30 minutes of waiting on the Mac do not count ([watchman-iphone.md](watchman-iphone.md)).
+- **The hub reads the grants at the spawn** (`turnGrants`, `internal/hub/tune_runner.go`), from the device record and not from the message, so a grant revoked while the message waited is gone. Start sessions counts only with Typing. With no device reader the child gets no `--turn-grants` and only reads. An unreadable record starts no child, and neither does a phone that is no longer linked or has Chat off.
 - The origin comes from `--turn-origin`, never from the environment. `aiconsent.AgentEnvMarkers` is the one list of agent markers; the hub and the Desktop strip them from an owner turn's environment, because an app started from an agent's shell must not look like an agent.
+
+## Which process may write (`checkTurnBinding`, `cmd/mcp.go`)
+
+The chat's MCP child checks at its start that it serves its own running turn. All of this must hold:
+
+- `WATCHTOWER_ORCHESTRATOR_TURN`, which only `ai query --compose watchman_goal` sets on its child, equals `--turn`;
+- no marker of a terminal session or an automation run is in the environment;
+- the turn is the newest one of the conversation and its first message has the role `user`;
+- its reply is still `partial`, and the turn lock is held.
+
+A child that fails a check still offers its tools, but its writes are refused. Access comes from the turn's `orchestrator_turns` row. The child does not check `CLAUDECODE`, because the claude CLI sets it on every MCP server; `ai query` has already refused to start the turn under an agent. Guard test: `TestOrchestratorMCP_RefusedOutsideOwnerTurn`.
+
+A check-in asks again at each write, and then the lock must also name its turn (`checkTurnHoldsLock`): the child of a cancelled check-in can outlive it ([watchman-checkin.md](watchman-checkin.md)).
+
+## The apply lock
+
+The writes of one conversation run one after another (`lockApply`, `internal/orchestrator/tools.go`): a write of the chat's child, an Approve through the Desktop's CLI, and the daemon take the same file lock, `orchestrator-apply/<conversation>.lock` beside the database.
+
+- It is held from the claim of the action's row to its recorded outcome, so a settle never closes a write that still runs. `create_targets` and `update_target` take it on the `watchman` surface only.
+- A wait that is cancelled, or a lock that cannot be taken, claims nothing and runs nothing (`TestOrchestratorTools_ApplyLock`, `TestApply_ApplyLockSpansClaimAndOutcome`).
 
 ## Start, restart, stop
 
@@ -25,7 +48,7 @@ Spec: `docs/superpowers/specs/2026-12-13-watchman-chat-session-control.md`. Over
 
 ## Answering an ask
 
-`answer_ask` stores the answer through `internal/askanswer` and writes the `orchestrator_answers` row in the same transaction, so the learner never takes the answer as the owner's own. The ask must still be open: the first answer wins, and a later one is refused.
+`answer_ask` stores the answer through `internal/askanswer` and writes the `orchestrator_answers` row in the same transaction, so the learner never takes the answer as the owner's own. The ask must still be open: the first answer wins, and a later one is refused. The row is the proof that the chat won, not the action's status: an `executing` action may have lost to the owner, and one marked failed after a crash may have won.
 
 **A held answer.** When the session cannot take the line now, the Answerer holds it only in its own process, which ends with the turn. So the tool queues the line as a session message, and the daemon types it after the owner's line.
 
@@ -36,7 +59,7 @@ Spec: `docs/superpowers/specs/2026-12-13-watchman-chat-session-control.md`. Over
 
 A process that dies inside a call leaves its `agent_actions` row in `executing`. The daemon settles it each cycle (`SettleInterrupted`, `internal/orchestrator/settle.go`) as failed, `interrupted — result unknown`, and so does the chat's next turn.
 
-- The daemon does it only while both locks of the conversation are free: the turn lock and the apply lock. A running call or Approve holds one of them, so it is never settled under itself.
+- The daemon does it only while both locks of the conversation are free: the turn lock and the apply lock. A running call or Approve holds one of them, so it is never settled under itself. It takes the apply lock without waiting, then looks at the turn lock again: a turn that started in between owns its rows.
 - It covers only the tools of this chat that finish inside their own call. The call is never repeated by itself.
 
 ## Close
@@ -58,7 +81,7 @@ A done card carries `surface`. A `line` goes out only for surface `watchman` and
 
 The word in code and table names comes from a chat about a whole project, which the product does not have. This chat uses some of its parts; the rest is old data.
 
-- Chats with `context_type = 'orchestrator'` are shown nowhere. Once a day the daemon deletes their messages and turn keys older than 14 days (`phaseOrchestratorRetention`); action rows, and the turn keys of a goal's chat, stay. A message whose parent was deleted becomes a root, and `chat_conversations.tail_floor` (00243) marks it as one on purpose.
+- Chats with `context_type = 'orchestrator'` are shown nowhere. Once a day the daemon deletes their messages and turn keys older than 14 days (`phaseOrchestratorRetention`); action rows, and the turn keys of a goal's chat, stay. A message whose parent was deleted becomes a root, and `chat_conversations.tail_floor` (00243) marks it as one on purpose. When the chat's active leaf was deleted, the newest message left becomes the leaf.
 - `orchestrator_now` and `orchestrator_undo` have no reader. Deleting or merging a workbench drops its `orchestrator_now` row; an `orchestrator_undo` row goes with its action.
 - `ai query --compose orchestrator` is refused. The taps `orchestrator.undo`, `.confirm`, `.clear` and `.now_refresh` of an older phone answer `not_supported`. The Mac opens a saved console pane as the board.
 - In use: `orchestrator_turns`, `orchestrator_answers`, and the hub slices `orchestrator_feed` and `orchestrator_setup` ([go-hub.md](go-hub.md)).
