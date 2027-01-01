@@ -44,7 +44,7 @@ Every write is a compare-and-set on `pending`: the first wins and none reopens a
 
 A newer request of the permission-wait hook, and the row stored for a guard pass, replace ordinary rows only.
 
-**A background subagent's dialog** outlives the main agent's Stop when that Stop's `background_tasks` lists the subagent (or the one that launched it) and its turn has not ended. A StopFailure lists no tasks, so it keeps the dialog of every subagent whose turn has not ended. Either writes `waiting` and then `approval` again for a dialog past its 3 s. After a StopFailure this replaces the failed state and its error text. The dialog ends with its own result, a later Stop without that subagent, a prompt, the idle notice, SessionStart or the expiry.
+**A background subagent's dialog** outlives the main agent's Stop when that Stop's `background_tasks` lists the subagent (or the one that launched it) and its turn has not ended. A StopFailure lists no tasks, so it keeps the dialog of every subagent whose turn has not ended, or of every subagent when the turns cannot be read. Either writes `waiting` and then `approval` again for a dialog past its 3 s. After a StopFailure this replaces the failed state and its error text. The dialog ends with its own result, a later Stop without that subagent, a prompt, the idle notice, SessionStart or the expiry.
 
 **Esc.** PostToolUseFailure closes the row if it fires. If no hook fires, the idle notice (about a minute later), the next prompt, a Stop or a restart does. The longest window is the one-day expiry.
 

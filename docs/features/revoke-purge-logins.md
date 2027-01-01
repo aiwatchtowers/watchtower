@@ -30,7 +30,7 @@ Every login makes its network calls (identity, `/myself`, the viewer, the token 
 - **Jira and Linear** write the owner in the same hold right after the `ok`, so a refused connect leaves the old owner.
 - **Google's lock** is `calendar.TokenStore.Lock` (`google_token_<id>.json.lock`). The purge's delete, `google remove`, the logout and the legacy token migration take it too.
   - `google remove` and the logout change nothing without the lock, and revoke at Google only after it.
-  - The legacy migration never moves a token onto an account the purge holds.
+  - The legacy migration never moves a token onto an account the purge holds. It reads the accounts and the purge ledger in one snapshot (`db.PurgeSnapshot`), and a verify hold counts whatever the purge switch says.
 
 ## When the first check happens
 
@@ -42,7 +42,7 @@ Every login makes its network calls (identity, `/myself`, the viewer, the token 
 - The login requires the row to still exist; a `google remove` meanwhile refuses it (`account_gone`).
 - A company's or own project's grant checks in the hold that it covers every service the row syncs (`grant_too_narrow`).
 - Refused, it deletes only what it saved: the token, and the stored `google_credentials` client only when it wrote one (an account tied to a company or an own project). A legacy row keeps its stored client.
-- A new row whose login does not land is rolled back in the hold while unused. A stop while a grant waits for the lock is the `cancelled` result line.
+- A new row whose login does not land is rolled back in the hold while unused. The roll-back keeps a row that another login confirmed or gave a token, and one whose token it cannot check. Without the lock it removes only the row, no file (`rollbackNewGoogleRow`). A stop while a grant waits for the lock is the `cancelled` result line.
 
 ## What can be left behind
 

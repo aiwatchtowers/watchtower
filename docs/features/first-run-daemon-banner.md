@@ -22,7 +22,7 @@ The failure is stored on the queue (`DaemonStartQueue.failure`), so restarts mad
 
 A start that the CLI refuses while a daemon now runs is not a failure: another process started it in between (`startRefused`).
 
-Only a successful start or restart clears the failure, or a daemon that newly came up (`DaemonManager.onRunningChanged` fires on a flip only). A status poll that still sees the old daemon after a failed restart must not clear it.
+On its own the failure clears only after a successful start or restart, or when a daemon newly came up (`DaemonManager.onRunningChanged` fires on a flip only). **Dismiss** clears it too. A status poll that still sees the old daemon after a failed restart must not clear it.
 
 ### Dismiss
 

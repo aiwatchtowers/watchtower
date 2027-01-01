@@ -72,7 +72,7 @@ A launch decides Copilot's home once: `COPILOT_HOME` of the process (ignored ins
 
 The home goes into the session's MCP file as `WATCHTOWER_COPILOT_HOME`, only when it is certain. That is the **recorded home**: later launches, the feed, analytics, the title and Watchman's arming look there, also after the owner changes `COPILOT_HOME`. The name is our own because a child session would take `COPILOT_HOME` for the owner's choice.
 
-One thing moves a session to another home: its events file is found there. The newly chosen home is looked in first; when the file is in neither, the login shell's home or `~/.copilot` (`sessionHome`, `TestCopilotRecordRules`). The [plan](../superpowers/plans/2026-12-14-copilot-harness.md) has the full table of starts and resumes (Task C8).
+One thing moves a session to another home: its events file is found there. The newly chosen home is looked in first, then the recorded one. Then, when the owner chose no home, come the login shell's home and `~/.copilot`. Found in none, the recorded one stays (`sessionHome`, `TestCopilotRecordRules`). The [plan](../superpowers/plans/2026-12-14-copilot-harness.md) has the full table of starts and resumes (Task C8).
 
 A launch creates only an unpinned `~/.copilot`. Any other missing home stays missing, because it can be a disk that is not mounted.
 

@@ -68,7 +68,7 @@ A `peer` entry is another agent of the workbench speaking. Its `PeerRef` has `di
 - **In.** An owner-side line that starts with `[Message from #N “t” · f — another agent of this workbench, not the owner]` or `[Sub-session #N “t” finished · f] `. The `(Reply with send_to_session(…))` footer is dropped. A copy quoted with `> ` (what `sessionmsg` writes for a forged prefix) stays an owner line.
 - **Out.** The sender's own `send_to_session` and `start_session` calls, under any MCP server prefix, with the tool use id. A `start_session` entry takes its session id, folder and worktree from the result.
 - **A refused call** (`is_error`, or an answer that is not JSON) sets `PeerRef.error`. The card reads `not started: <reason>` or `not sent: <reason>`. A refusal read in a later pass than its call cannot be told from another tool error, so that card stays `starting`.
-- **Native delivery.** A record whose `origin` is a peer one (`internal/peerorigin`) is read whatever its `isMeta`. It becomes a `peer` entry, titled `another session` when no marker names the sender, or an `event`. It is **never** an `owner` entry, and `owner_quote` refuses a quote found only in one. An idle session gets such a line as a record and a busy one as a `queued_command`; a line in both forms is one entry.
+- **Native delivery.** A record whose `origin` is a peer one (`internal/peerorigin`) is read whatever its `isMeta`. It becomes a `peer` entry, titled `another session` when no marker names the sender, or an `event`. A native ask answer or a Watchtower line keeps its own kind, and the hand-back of the session's own subagent gives no entry. It is **never** an `owner` entry, and `owner_quote` refuses a quote found only in one. An idle session gets such a line as a record and a busy one as a `queued_command`; a line in both forms is one entry.
 - Codex gives incoming lines, and outgoing ones from the function calls of the two tools. The phone does not draw peers.
 
 The Mac draws them as cards (`PeerBubblePresentation`). The card `⏸ Message to “t” is waiting` comes from the sender's queued `session_messages` and its reason from the receiver's state. The line about a stopped daemon wins over every other reason.
@@ -121,6 +121,8 @@ The rows are written by **SQL triggers on `terminal_sessions`** (`terminal_sessi
 
 - A migration that recreates `terminal_sessions` must recreate both triggers. Otherwise the ledger stops filling without an error.
 - `internal/db/schema.sql` has the table but not the triggers, only a comment.
+
+**Parsing.** A main transcript is read in batches of 512 lines or 4 MiB. The lines of a batch are decoded in parallel and handled in file order.
 
 **Finding transcripts.** `LocateAll` takes the workbench's candidate directories (`agentfiles.CandidateDirs`, worktrees included) under `<claude dir>/projects` once per call and stats `<dir>/<id>.jsonl` for each id. It does not list directories: a repository's prefix matches every worktree, thousands of files. When several directories hold an id, the first path in sorted order wins. A symlink, or an id that is not a plain file name, is refused. A missing transcript is skipped.
 

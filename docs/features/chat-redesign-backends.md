@@ -38,11 +38,13 @@ Code: `internal/harness/codex` (`client.go`, `stream.go`, `generator.go`).
 
 - It runs Watchtower's own tool loop in the process (`agentloop.NewClient`), so its tool calls are the same visible steps.
 - Text before a tool call is shown as it arrives. A server that answers with one JSON body has each message shown whole.
-- A stream that ends with neither `[DONE]` nor a `finish_reason`, or is cut short, is a transport failure. An error inside the stream is typed by its text. A stream with no message after broken chunks, or one that ends for tool calls and holds none, is invalid output.
+- A stream that ends with neither `[DONE]` nor a `finish_reason`, or is cut short, is a transport failure. An error inside the stream is typed by its text, cut at 1 KB (`maxServerErrorText`). A stream with no message after broken chunks, or one that ends for tool calls and holds none, is invalid output.
 - A server that ignores `stream_options` sends no usage: the message has no tokens and the ledger row is an estimate.
 - `ai query` in its v1 format still gets a `reset` at each tool round. `QuerySync` is not streamed.
 
 ## A run that ends without a result
+
+On Claude a subagent's events and the internal `ToolSearch` tool never show as steps (`IsClaudeInternalTool`).
 
 These rules are the same for `claude`, `codex`, `ai query` and batch calls. An answer must never look complete when it is not.
 
@@ -54,4 +56,4 @@ These rules are the same for `claude`, `codex`, `ai query` and batch calls. An a
 
 ## Stopping a run
 
-Every Claude and Codex child starts in its own process group (`ai.ConfigureChild`). A stop interrupts the group and kills all of it 1 s later (`ai.GroupKillGrace`), its MCP servers and shells included.
+Every Claude and Codex child starts in its own process group (`ai.ConfigureChild`). A stop interrupts the group and kills all of it 1 s later (`ai.GroupKillGrace`), its MCP servers and shells included. After a stop Codex's stream still sends the failed ends of its open steps and the usage, for 1 s at most (`flushGrace`), to a reader that still takes them.

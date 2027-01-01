@@ -65,7 +65,7 @@ Guards: `TestOpenCodeFeedMergeProperties` (random chats with holes, late and dou
 
 - a minute after the chat's last read (`idleDrop`);
 - when the hub's watch of it ends (`sessionfeed.Dropper`), or the last phone is unlinked, or the hub stops;
-- over 64 MiB in the process (`maxHeld`), the one unread longest first. A single chat above the cap is never kept.
+- over 64 MiB in the process (`maxHeld`), the one unread longest first. A single chat above the cap is never kept, and while its log is not enough each whole read of it costs an export.
 
 A read after a drop is as complete. Only the paths and session ids of logs known to miss something stay for the life of the process (at most 4096), so the next open exports at once.
 
@@ -74,6 +74,9 @@ A read after a drop is as complete. Only the paths and session ids of logs known
 **Limits.**
 
 - No entry for a failed turn, no outgoing bubble for messages to other sessions, no title from the first prompt. A subagent's own subagents cannot be opened. The test-output evidence counts an OpenCode chat as unread.
+- In a row with several conversations, an earlier one is not checked again once the cursor has moved on.
+- A chat whose log is full or behind shows new entries up to a minute late.
+- A message that the log has only in part and the export cannot read counts as covered.
 - A background subagent of a killed OpenCode stays "running" until its result arrives.
 - A message taken back in OpenCode stays if the log gave it.
 - If OpenCode gives a queued prompt another id in the export, it shows twice. The recorded captures do not decide this.
@@ -97,6 +100,8 @@ Code: `internal/harness/agy/feed*.go`. The whole harness: [agy-harness.md](agy-h
 - A line over 8 MB adds "A part of this chat is too long to show here".
 
 **Subagents.** Only an answer with an `invoke_subagent` call makes a marker. A result that names a new subagent goes to the next such call that has none, so a missing or late result of another call loses nothing. The price: after a failed `invoke_subagent` call, the same text printed by another tool shows as a subagent. When it is unclear which call it was, the marker has no description; the analytics import has the same rule (`calls.missed`). The child's path is built from its conversation id, never taken from the text. A link below `brain/` is refused.
+
+A subagent's transcript that exists but cannot be read adds one "Couldn't read Antigravity's transcript" entry of its own. No later read takes it back, because nothing says which subagent it was.
 
 **Live line.** A call has no line until it ends, so the running call is the first one without a result. Calls run side by side show one after the other. When the owner declines one, the turn is over, and the others' results do not start it again (the same in `lastTurn`). `/compact` has no answer: its `CHECKPOINT` ends the turn.
 

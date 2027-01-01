@@ -51,7 +51,7 @@ The raw names `WorkspacePane.sessionChat` and `WorkspaceView.chat` are kept on p
 - Each open ask of the session stands at the end of the feed with **Open Ask**.
 - Question cards answer through `WorkchatModel.sendLine`.
 
-**A finished agent or command** (`AgentFinishedRow`) offers **Open output**. `TaskOutputFile` opens a regular file read-only in the chat's viewer (first 256 KB), else shows it in Finder. It opens only a file that, with every link followed, lies in the row's **own** conversation:
+**A finished agent or command** (`AgentFinishedRow`) offers **Open output**. `TaskOutputFile` opens a regular file read-only in the chat's viewer (first 256 KB; code with a run of 255 or more backticks shows as literal text), else shows it in Finder. It opens only a file that, with every link followed, lies in the row's **own** conversation:
 
 - its Claude Code temp folder `<base>/claude-<uid>/<project>/<session id>/`, where the base is `/tmp`, the system's temp folder or `$CLAUDE_CODE_TMPDIR` (the same bases as Go's `scratchBases`), and a command's output is in `tasks/`; or
 - its subagent transcripts under `~/.claude/projects/<project>/<session id>/subagents/`. `<project>` is the directory the feed read that conversation from (`transcript_dirs`).
@@ -88,7 +88,7 @@ A queued line's `holdReason` names why it waits:
 | `eventsLost` | Watchtower lost the agent's events, so a prompt may be up unseen. Nothing is typed until the session starts again |
 | `agentBusy` | The agent works, or turns to the line just submitted |
 | `promptHasText` | The terminal prompt holds text. The caption shows its line (`TerminalCenter.promptPreview`, display only) |
-| `noTurnYet` | No turn ended in this run and the agent takes a line only after one |
+| `noTurnYet` | No turn began in this run yet, and the agent takes a line only after one ended; the owner starts the first one in the terminal |
 | `hooksMissing` | The hooks did not go in at the start, so the line never goes |
 
 The reason comes from the try itself. A failed state read gives none. A `typed` line says to look at the terminal first when the events are lost or a tool call may be open: a Return could answer a prompt nobody here can see.
@@ -123,9 +123,12 @@ The Mac mirrors what the terminal prompt holds. It can miss a `\` that the host 
 - A token is plain text that the field draws as a pill, so the draft and undo never carry a style. It counts only while its number has a payload of that kind and the draft holds the label **once**. A typed copy makes both literal and drops the payload; the error line says "Pasted image #N appears twice — paste it again".
 - One Backspace at a token's end removes it whole. Its payload goes as soon as the token leaves the draft, so ⌘Z brings back plain text.
 - Send does nothing while a token has not landed in the field yet (`pendingPastes`). A token the field cannot insert is let go (`pasteNotInserted`), so Send is never held for it.
+- A token pasted right beside another token gets a line break between them (`PasteTokens.insertion`).
 - `typedText` and `sentPastes` keep the draft for **Cancel** and `notSent`. An image gone by send time refuses the line and keeps the draft.
 
-**Files.** Pasted images and PDFs are saved in `<workspace>/workchat-attachments/<session id>/`. Dropped, picked and Finder files keep their own path; they and a PDF are chips above the field. On send each path goes on its own line, in double quotes when it has a space, `"` or `\`. A path with a line break is refused. A paste that cannot be saved inserts nothing and shows `attachmentError`.
+**What ⌘V accepts.** `PastingTextView` adds the image types, PDF and file links to `readablePasteboardTypes`. Without that a plain text field keeps **Paste** disabled for them. PNG, JPEG, GIF and WebP go as they are; any other image, or one over the size limit, becomes a PNG, made smaller when needed (`PastedContent`).
+
+**Files.** Pasted images and PDFs are saved in `<workspace>/workchat-attachments/<session id>/`. Dropped, picked and Finder files keep their own path; they and a PDF are chips above the field. On send each path goes on its own line, in double quotes when it has a space, `"` or `\`. With at least one chip the field can be empty: the paths are then the whole line. A path with a line break is refused. A paste that cannot be saved inserts nothing and shows `attachmentError`.
 
 Saved files older than 7 days are removed at launch, after the session host reattached, except those of the sessions live then. A session that is not running at launch loses its old files even if it is resumed later.
 

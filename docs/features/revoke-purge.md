@@ -2,7 +2,7 @@
 
 When a company revokes the owner's Slack, Google, Jira or Linear access, or an install has not reached a source for 30 days, and the purge is on, the account's synced data is deleted after a notice (72 hours, or the organization's `PurgeGraceHours`) unless the owner reconnects first. **It is off by default on purpose:** unlinking an old company Slack app while swapping it for a new one looks the same as losing access and would schedule the whole workspace's history for deletion. It is on only when the owner turns it on or the organization's policy forces it.
 
-- Spec: `docs/superpowers/specs/2026-10-21-revoke-purge-design.md` (the default it describes is no longer the one in force).
+- Spec: `docs/superpowers/specs/2026-10-21-revoke-purge-design.md`. It says the purge is on by default; the default is off.
 - Contracts: PURGE-01 and PURGE-02 in [account-purge.md](../inventory/account-purge.md), with their full list of guard tests; LINEAR-03 in [linear.md](../inventory/linear.md); SLACK-01 (a removed account keeps its data on the remove itself).
 - User guide: [revoked-access.md](../guide/concepts/revoked-access.md).
 - How a login and a running purge exclude each other: [revoke-purge-logins.md](revoke-purge-logins.md).
@@ -98,16 +98,16 @@ The daemon then keeps `purgeHold`: the sync phases, the reaction poll (`reaction
 
 ### What each source deletes
 
-The code is `internal/db/account_purge_steps.go`. All sources also delete the account's inbox items with the situations whose every signal is such an item, learned rules, `history_backfill`, the local model's state in `ai_local_state` where its items name the account, its knowledge documents with their `kb_dirty` marks and `doc_links`, and its image descriptions (`media_items`). Linear has none of `history_backfill`, `ai_local_state` and `media_items`.
+The code is `internal/db/account_purge_steps.go`. All sources also delete the account's inbox items with the situations whose every signal is such an item, feedback on deleted items and situations, `history_backfill`, the local model's state in `ai_local_state` where its items name the account, its knowledge documents with their `kb_dirty` marks and `doc_links`, and its image descriptions (`media_items`). Linear has none of `history_backfill` and `media_items`; its only `ai_local_state` rows are those of its stream digests (`ideas.consolidate`).
 
-- **Slack** (namespace `<id>:`): messages, reactions, files; the account's channel digests with their documents and feedback (cross-channel digests have `channel_id ''` and stay); tracks whose every channel is the account's; user analyses, people cards and exclusions, `user_interactions`; `issue_slack_links`, reaction commands and events, reminders; `sync_state`, watch list, channel settings, user checkpoints, users, channels; the daily and considered receipts of the history backfill.
-- **Google:** `gmail_messages`; `meeting_prep_cache` of its events; calendar events and emptied calendars (events a transcript or recap references are kept and their calendars detached); Gmail stream digests.
-- **Jira:** every `jira_*` table with `account_id`; the account's Confluence `ext_comments`, `ext_documents` and `ext_sources`; Jira stream digests. An inbox item goes only when its key is the account's issue and no other account's.
+- **Slack** (namespace `<id>:`): messages, reactions, files; learned rules scoped to its channels and senders; the account's channel digests with their documents and feedback (cross-channel digests have `channel_id ''` and stay); tracks whose every channel is the account's; user analyses, people cards and exclusions, `user_interactions`; feedback on the deleted digests, decisions, tracks and analyses; `issue_slack_links`, reaction commands and events, reminders; `sync_state`, watch list, channel settings, user checkpoints, users, channels; the daily and considered receipts of the history backfill.
+- **Google:** `gmail_messages` with their extraction receipts (`ideas_extraction_windows`); learned rules in its Gmail scope; `meeting_prep_cache` of its events; calendar events and emptied calendars (events a transcript or recap references are kept and their calendars detached); Gmail stream digests.
+- **Jira:** every `jira_*` table with `account_id`; its extraction receipts; the account's Confluence `ext_comments`, `ext_documents` and `ext_sources`; Jira stream digests. An inbox item goes only when its key is the account's issue and no other account's.
 - **Linear:** every `linear_*` table with `account_id`; Linear stream digests; inbox items as for Jira.
-- On a linked host, the account's map row, which makes the runner delete the relay's copies (`aohPurgeSteps`).
+- **On a linked host** (`aohPurgeSteps`): the account's journal, packed, skipped and watermark rows and its map row. Its entries in packed directories (`handback_batch_directory`) are marked `gone`, with no key. A journal row that still shipped would bring the data back on the peer. The missing map row makes the runner delete the relay's copies.
 - The account row stays with `status = 'purged'`, `error` cleared, disabled (Google: both service flags 0) and its sync watermarks reset (`purgedAccountSQL`), so a Re-login is a first sync.
 
-**Kept on purpose.** A new table with an account column must get a step or an entry in `purgeKeptTables` (`TestPurge02_EveryAccountTableCovered`). Kept tables include `imap_messages` (IMAP is not a purge source), `account_purges`, `jira_user_map` and `linear_user_map`. AI text that mixes sources is kept: briefings, Catch-Up recaps, ideas and decisions, memory, chats, automation outputs, transcripts, and digests and tracks that span several accounts.
+**Kept on purpose.** A new table with an account column must get a step or an entry in `purgeKeptTables` (`TestPurge02_EveryAccountTableCovered`). Kept tables include `imap_messages` (IMAP is not a purge source), `account_purges`, `jira_user_map`, `linear_user_map` and `account_secrets` (the runner deletes sign-ins through their stores, under the account lock, not in a step). AI text that mixes sources is kept: briefings, Catch-Up recaps, ideas and decisions, memory, chats, automation outputs, transcripts, and digests and tracks that span several accounts.
 
 ## Slack remove
 

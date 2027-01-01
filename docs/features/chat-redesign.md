@@ -63,6 +63,7 @@ Contracts: CHAT-01..06 and LIVE-01 in [docs/inventory/chat.md](../inventory/chat
 - **Messages form a tree** through `parent_id`. Regenerate and edit add a sibling (`‹ i/n ›`). The visible thread is the path from the root to `active_leaf_message_id`, and every Go reader follows it (`db.ActiveChatPath`, `ListOwnerChatTurns`). `OwnerChatTurnExists`, which checks memory evidence, reads every branch on purpose ([docs/inventory/memory.md](../inventory/memory.md)).
 - A message has a status (`complete`, `partial`, `error`), its provider, model and tokens, and `error_code`/`error_message`.
 - `chat_conversations.read_at` becomes the time of the newest complete answer when the owner opens the chat, or when a turn ends while it is on screen. It never goes back.
+- A quick delete in the Chats panel (✕, ⌘⌫) hides the row and is sent only after 5 s (`ChatListModel.undoWindow`), so **Undo** (⌘Z) sends nothing. A refused delete brings the row back. A chat that answers or waits for an approval asks first. The panel shows pinned chats, those of the last 7 days, then the older ones folded.
 - Watchman's goal chats use the same tree with their own writer ([watchman.md](watchman.md)).
 
 ## Actions
@@ -76,7 +77,7 @@ Contracts: CHAT-01..06 and LIVE-01 in [docs/inventory/chat.md](../inventory/chat
 - A project has instructions, files and pinned sources: Jira projects, Slack channels, Confluence spaces, targets, tracks and people. `--project-id` puts them in the prompt.
 - `search_knowledge` uses the project's Slack, Jira and Confluence pins as a workbench uses its sources (`tools.chatProjectKnowledgeScope` → `kb.Scope`): hits in scope rank higher by default, `workbench_scope: only` restricts, `off` ignores, and a pin that does not resolve is named in `scope_note`. Target, track and person pins are in the prompt only. Chat projects and workbenches stay separate; they share only this mechanism.
 - On Claude the project's images and PDFs go with the first turn of every new child, within what the owner's own files leave of the 30 MB message limit. A file left out is named in the turn.
-- If that turn ends in an error the files go again once. After two `internal` failures of turns that carried them, this session gives them up and says so, so that a file the provider refuses cannot fail every turn. A rate limit, a sign-in or start failure and an outage do not count.
+- If that turn ends in an error the files go again once. After two `internal` failures of turns that carried them, this session gives them up and says so, so that a file the provider refuses cannot fail every turn. A rate limit, a sign-in or start failure and an outage do not count. A crash of the CLI on such a turn counts, unless the last three lines of its stderr name one of those causes (`crashNotFileCaused`).
 - **Changing a project** (instructions, sources, files, delete) retires the warm sessions of its chats (`Engine.ManageProject`): an idle one closes now, a busy one after its turn. The next turn starts with the new prompt and a replay. Deleting a project keeps its chats and deletes its files.
 - `@` opens a picker over people, Jira issues, channels, targets and tracks. `/` as the first character lists the enabled skills.
 
@@ -84,6 +85,7 @@ Contracts: CHAT-01..06 and LIVE-01 in [docs/inventory/chat.md](../inventory/chat
 
 - The replay holds only the newest `ReplayCapChars` (24,000) characters. Its line `[N earlier messages omitted — …]` names the tools that read the rest. Go `internal/chat/replay.go` and Swift `EmbeddedChatReplay` use the same words; the Swift one names the tools only when `ToolAccess.readsChatHistory` is true.
 - Three read tools (`internal/tools/chat_history.go`, on every chat surface) read **only the bound conversation**: `get_chat_history` (visible branch, newest page first, paging, text search), `list_chat_artifacts` and `get_chat_artifact` (any version by number, paging by character).
+- **Page limits.** `get_chat_history` gives 20 messages by default, 50 at most, and 6,000 characters of each, 30,000 at most. `get_chat_artifact` gives 20,000 characters a page, 50,000 at most. `list_chat_artifacts` gives 50 rows, `MaxListLimit` (200) at most.
 - `boundConversation` refuses a deleted conversation, a session bound to none, and the isolated threads listed there (code questions, spec review threads, Tune chats and others). A new isolated chat type belongs in that list.
 - They are registered in `buildToolRegistry` and never in `tools.ReadTools()` (DEV-01). One answer is cut to 160 KiB (`chatTextBudget`), which keeps it under the READ-01 limit.
 - Guards: `chatOnlyReadGuardCalls` (AGENT-06), `chatTableReaders` in `internal/tools/code_question_guard_test.go`, `TestBuildToolRegistry_ChatHistoryReadsOnChatsOnly`.

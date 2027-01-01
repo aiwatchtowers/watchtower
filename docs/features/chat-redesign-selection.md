@@ -28,7 +28,7 @@ Links in runs and tables pass the same gate as everywhere: `MarkdownView.inlineT
 - `ChatSelectionQuoteTracker` reads only a field editor or run view that is not editable, and ignores other windows before it touches its state.
 - Scrolling the feed, or a change of the region's or feed's frame, measures again. The chip hides when the selection leaves its region or the visible area.
 - A local monitor takes the click on the chip before the window does, because a click that the window handles ends the selection and removes the chip under the pointer. It measures first, so an old box never takes a click. Right clicks and clicks elsewhere pass.
-- **macOS 27:** SwiftUI text has no text view and sends no selection event. The monitor reads the first responder's `accessibilitySelectedText()` after a mouse-up or key-up, and the chip sits at the point where the mouse went up. Up to macOS 26 the selection is in the window's field editor.
+- **macOS 27:** SwiftUI text has no text view and sends no selection event. The monitor reads the first responder's `accessibilitySelectedText()` after a mouse-up or key-up, and the chip sits at the point where the mouse went up. A mouse-up or key-up that leaves the same text selected keeps the chip in place, and a passage that was just quoted gets no chip again until the selection changes. A wide code block scrolled sideways drops the chip once the selection's box is out of its viewport. Up to macOS 26 the selection is in the window's field editor.
 
 ## Menus and keys
 
