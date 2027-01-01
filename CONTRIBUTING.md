@@ -56,7 +56,7 @@ Before a PR:
 ```bash
 make test        # full Go suite
 make test-swift  # full Swift suite, Desktop and Kit
-make lint-all    # Go, Desktop, Kit and phone lint
+make lint-all    # all linters, generated-file and document checks
 ```
 
 With iPhone app changes, also run `make mobile-test`. Please do not delete

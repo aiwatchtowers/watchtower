@@ -26,13 +26,13 @@ Where each document lives, who it is for, and when it is removed. For what the p
 | `features/` | One note per feature: how it works now, its contracts, its limits | Yes, in the change that alters the feature | With the feature |
 | `inventory/` | Behaviour contracts and their guard tests | Yes. Only the owner approves a change to a contract | With the contract, by the owner's decision |
 | `security/` | Surfaces, accepted risks, the review workflow | Yes | When no longer true |
-| `review/` | Review rules, and the judge's log of lessons | Yes | When no longer true |
-| `design/` | The style guide; `mockups/<feature>/` that a spec links to | The guide yes, mockups no | Mockups with their spec |
+| `review/` | Review rules, and the judge's log of lessons (not needed for feature work) | Yes | When no longer true |
+| `design/` | The style guide; mockups and screenshots that a spec links to (`mockups/<feature>/`, `mobile/`, `shots/`) | The guide yes, mockups no | Mockups with their spec |
 | `legal/`, `appstore/`, `mdm/` | Texts and files that users, Apple, Google or administrators get | Yes | When no longer in use |
 | `examples/` | Files a user can copy | Yes | When no longer true |
 | `superpowers/specs/` | The design of a change on the day it was approved | No: history | Kept |
 | `superpowers/plans/` | The steps to build a spec | While the work is open | When the work is in `main` |
-| `superpowers/research/`, `research/`, `superpowers/reviews/` | What was measured or studied on a date | No: history | Kept while a living document links to it |
+| `superpowers/research/`, `research/`, `superpowers/reviews/` | What was measured or studied on a date | No: history | Kept while a living document or a spec links to it |
 | `incidents/` | What broke, why, and what was changed | No: history | Kept |
 
 ## Rules
