@@ -55,7 +55,7 @@ Kinds: creating a target (a top-level one is a card in its lane; a sub-target st
 - Writes to one field stay in tap order. The newest is shown and only the oldest is judged against the replica, so a tap back and forth does not flicker. An applied echo of a newer write also settles the older ones of the same field.
 - Priority has no time stamp. A priority changed away and back on the tower (A→B→A) is not noticed, and the card keeps the phone's value until `appliedWait`.
 - After a relaunch the book is empty. A queued status or priority row still marks its card: "Waiting for your tower · Status → Done". The card itself shows the replica's value.
-- `AOHOverlayMatcher` (`WatchtowerKit/Workspace/OverlayMatcher.swift`) owns the two 10-minute limits and applies the same rule to Inbox acts ([always-on-hub.md](always-on-hub.md)).
+- `AOHOverlayMatcher` (`WatchtowerKit/Workspace/OverlayMatcher.swift`) owns the two 10-minute limits and applies the same rule to Inbox acts ([always-on-hub-phone.md](always-on-hub-phone.md)).
 
 ## Wake (R6)
 
