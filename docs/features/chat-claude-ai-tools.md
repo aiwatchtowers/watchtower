@@ -40,8 +40,9 @@ Every `can_use_tool` request goes through `connectorpolicy.Policy.Decide` (pure,
 |---|---|
 | `Write`, `Edit`, `Read` inside the publish dir | Allow |
 | another built-in, or a file outside the publish dir | the chat's built-in table ([chat-workbench-parity.md](chat-workbench-parity.md)) |
-| `Artifact` `publish` from the publish dir; `list`, `open`, `quickstart`; `read` (its `out_dir` is rewritten into the publish dir) | Allow |
+| `Artifact` `publish` or `read` with any path outside the publish dir | Deny |
 | `Artifact` `publish` to a `url` this session did not publish, or with `force` or a pin; `pin`, `unpin`, `delete` | Ask |
+| any other `Artifact` `publish`; `list`, `open`, `quickstart`; `read` (without an `out_dir` it gets the publish dir) | Allow |
 | a connector that is switched off, or not in the account's list after one refresh; any sign-in tool | Deny |
 | a row of `overrides.go` (Claude Docs, Slack) | that row |
 | a connector tool that is `readOnly` and not `destructive` | Allow |
@@ -49,7 +50,7 @@ Every `can_use_tool` request goes through `connectorpolicy.Policy.Decide` (pure,
 
 - A connector call counts only when the request's own server is `claude.ai X` and its token matches the tool name.
 - **Claude Docs:** create, update and comment are free only inside a doc this session created (`OwnDoc`). These always ask: a share, a delete, a mention of anyone but the owner, a reply to a comment thread, a comment parent given as a bare id, a payload the policy cannot read, any other doc.
-- Allow returns the request's own input byte for byte, because an `Artifact` input carries the CLI's hash pin. Deny sends its reason to the model. A malformed request is denied.
+- Allow returns the request's own input byte for byte, because an `Artifact` input carries the CLI's hash pin. The one exception is an `Artifact` `read` without `out_dir`, where the gate fills it in (`UpdatedInput`). Deny sends its reason to the model. A malformed request is denied.
 
 ### Publish dir
 
@@ -64,7 +65,7 @@ An Ask becomes an `agent_actions` row of the tool `claude_ai_connector_call` (`E
 3. Rejected, timed out or stopped: denied. Approve and Stop race by conditional update, so exactly one wins.
 
 - **Writers:** `session_token` names the `ai session` process. Every claim, finish, cancel and expire needs it; another process of the same conversation gets `ErrNotThisSession`. `actions approve` stops at `approved`, `actions apply` refuses the tool even with `--force`, and the Desktop offers no Retry.
-- **A dead session's rows never run.** Before its first spawn a session runs `ExpireSessionCalls`. A row whose session still holds its lease is left alone, one whose lease is free is failed. When the lease cannot tell, the rows of its own conversation and other rows older than 20 minutes are failed. Texts: `session ended before approval`, or `session ended while the call ran; outcome unknown` for an executing one.
+- **A dead session's rows never run.** Before its first spawn a session runs `ExpireSessionCalls`. A row whose session still holds its lease is left alone, one whose lease is free is failed. When the lease cannot tell, the rows of its own conversation and other rows older than 20 minutes are failed. Texts: `session ended before approval`, or `session ended while the call ran; outcome unknown` for an executing one. An executing `builtin_tool_call` row gets `interrupted` instead, which is settled.
 - **"Outcome unknown" waits on the owner:** the write may have happened, so the row counts on the Inbox badge until **Dismiss** (`actions dismiss <id>`, an AGENT-07 gesture, stamps `dismissed_at`; the status stays `failed`). Every other failed call is settled and never counts.
 - A helper's call adds `Asked by: <description>` to the reason and waits on the helper's step ([unified-chat.md](unified-chat.md)).
 - The Desktop card's status lines key off Go's reason texts (`TestGate_RowReasonTextsMatchTheCard`): change both together. Approve is offered only while the live session runs that row's turn. Bulk approve skips session calls.

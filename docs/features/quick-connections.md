@@ -49,7 +49,7 @@ The in-process loop (`internal/agentloop/external.go`) loads the connections for
 - The owner's list (`connections tools <id> --allow a,b`) replaces the name rule only. It can never allow an unlisted tool or one that the server declares a write.
 - **When tools are listed:** on enable, on OAuth sign-in, on `connections tools <id> --refresh` (30 s), or at the next launch for a connection never listed (10 s). Launches retry a failed listing after an hour; `--refresh` retries at once. A cached list without `destructive_hint` counts as never listed (`ToolsStale`).
 - **Fail closed:** no list, a failed listing or no allowed tool means that the connection is not mounted, and its row gets `error` with the reason and the command to run.
-- There is no approval path for a connection's tool, in any chat: the vendor's tool loop runs it, not our registry. So writes stay impossible.
+- There is no approval path for a connection's tool, in any chat: the tool loop calls it directly, not our registry. A tool that the server declares a write is never allowed. An allowed tool is not proven read-only: see [Limits](#limits).
 
 ### Reserved names and the data fence
 
@@ -59,9 +59,10 @@ The in-process loop (`internal/agentloop/external.go`) loads the connections for
 
 ## Sign-in and secrets
 
-- `internal/mcpoauth` is a general MCP OAuth client for http connections: discovery (RFC 9728 and 8414; the metadata's `issuer` must be the one asked for), dynamic client registration or the owner's client id, PKCE, loopback ports 18541 to 18550, refresh and revoke.
+- `internal/mcpoauth` is a general MCP OAuth client for http connections: discovery (RFC 9728 and 8414; the metadata's `issuer` must be the one asked for), dynamic client registration or the owner's client id, PKCE, loopback ports 18541 to 18550 (a random one when all are busy), refresh and revoke.
 - **Before every launch (QC-04)** an expiring grant is refreshed, and the rotated tokens are saved *before* the new access token is used. A grant that cannot be refreshed leaves the connection out, with `revoked` (only a new sign-in helps) or `error` (the next launch may succeed). If the sign-in store cannot save, the refresh token is not spent.
 - **Headers only over TLS.** `netsec.RequireSecureURL` allows https, and http to a loopback host. `add` refuses other URLs before a row exists; a stored one is not mounted, nothing is sent, and its row gets a `transport: ` error that no tool change clears. This is strict by the owner's decision: a server on the LAN needs TLS or a tunnel to localhost.
+- **A CalDAV redirect** to another host, or to http on a host that is not loopback, is refused (`netsec.SecretRedirect`), because Go sends the password again on a redirect.
 - The same package guards CalDAV and IMAP sign-ins. Every refusal wraps `netsec.ErrCleartext`, and the one exemption is `netsec.allowsCleartext`, so a change is made there. The Desktop sheets repeat the rule (`ExternalConnectionTransportRule`, `CleartextRefusal`): change both sides.
 
 ## CLI

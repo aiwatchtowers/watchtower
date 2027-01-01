@@ -76,7 +76,7 @@ The shared Swift package `WatchtowerKit/`: `WatchtowerSync` (wire types, sealing
 
 ## Outbox
 
-`ActionOutbox` seals an action once, when it is enqueued, and keeps only the sealed envelope. Without a device id it refuses (`notLinked`); a locked keychain throws before anything is sent.
+`ActionOutbox` seals an action when it is enqueued and keeps only the sealed envelope. Within one epoch every retry sends the same bytes. Without a device id it refuses (`notLinked`); a locked keychain throws before anything is sent.
 
 **Ordered path.** It runs when the hub's grant carried `ordered_actions` at least once (the flag in `replica_meta` is never turned off again) and the transport is conditional. Otherwise, as in the demo, an action takes the legacy path: one save, echoes, and failure after 24 h with no echo.
 
@@ -84,7 +84,8 @@ The shared Swift package `WatchtowerKit/`: `WatchtowerSync` (wire types, sealing
 - **One chain.** Flushes, `resend_from`, Retry and the 24 h withdrawal run one after another. An enqueue asks for a flush and does not wait for it.
 - **A flush** writes controls first, then actions in order, each under its expected version, and stops at the first refusal that is not permanent. A permanent refusal lists the action as Not delivered and goes on. On a conflict the hub's final echo settles the row, and anything else is overwritten once. A flush drops nothing.
 - **Echoes.** Any echo means sent. `held` with no reason is only a gap. `applied` removes the row; `failed`, `expired` and `cancelled` settle it with the reason.
-- **`resend_from(n)`** puts sent rows from `n` back in the queue with the same bytes. If the first row still held is later than `n`, a `skip_to` goes first. The phone never skips on its own.
+- **`resend_from(n)`** (`resendFrom`) puts sent rows from `n` back in the queue. A row of the current epoch keeps its bytes. A row of an older epoch is sealed again under the current one, with the same `action_seq` and record name; one that does not open becomes Not delivered (`resealOlderEpochs`). Without a device id or a hub id it throws before anything moves (`notLinked`, `noHubID`), because the hub asks only once per gap.
+- **`skip_to`.** If the first row still held is later than `n`, a `skip_to` goes first. The phone never skips on its own.
 - **24 h with no answer.** The row's own record is deleted under the version it wrote, and the action becomes Not delivered (`no_answer`).
 - **Limits.** A copy of an older epoch at a row's name heals only through the 24 h rule, so it can stall that hub's order for a day. A withdrawn number that the hub never asks for again keeps later rows held; that needs an envelope the hub cannot open at all.
 - **Dismiss** refuses a row still queued or sent (`ReplicaStore.dismissAction`). **Retry** enqueues a new action with the same content at the end, then dismisses the old row. Screens: **Waiting to send** and **Not delivered** (`OutboxBacklog`, `NotDeliveredModel`; guide: [iphone-not-delivered.md](../guide/features/iphone-not-delivered.md)).

@@ -14,6 +14,7 @@ Code: `WatchtowerMobile/Sources/Features/Workbench/` and `Features/Asks/`.
 
 ## Sessions as the record gives them
 
+- The hub publishes at most 100 workbenches, the first ones by name (`maxWorkbenches`).
 - The dot, the ring and the caption come from the `terminal_session` record. The phone adds only an age: the time in the current state from `state_at`, or `last_active_at` for a session that is not live. `state_at` does not move when a state repeats, so it is not the time of the last tool call.
 - The merged share ("· 25 merged", "(unchecked)", "· merged not checked") is worded by the Kit's `MergedShareText`, the twin of Core's `SessionReportPresentation`, pinned by `merged_share_cases.json`.
 - `WorkbenchMenuModel.sections` has Waiting for you, Working, Ended (24 h) and a folded "N older". An open ask whose session is not listed shows on top.
@@ -65,7 +66,7 @@ Code: `WatchtowerMobile/Sources/Features/Workbench/` and `Features/Asks/`.
 
 - The action `session_close` carries `stop`: true when the owner confirmed the text for a live session. It needs the typing grant.
 - The hub refuses, and changes nothing, when the agent started working after the confirmation, when the agent does not stop in 15 s, or when another close of this row runs.
-- Then it marks the row (`delete_requested_at` with a unique stamp) and runs `sessioncleanup.ApplyClose` (10 min, 5 min for the repository lock). Nothing kept → the row is deleted, `closed`, and the Desktop gets the `session_closed` event. Anything kept → the mark is cleared and the outcome is `kept` with the reasons. A cleanup error clears the mark and refuses.
+- Then it marks the row (`delete_requested_at` with a unique stamp) and runs `sessioncleanup.ApplyClose` (10 min, 5 min for the repository lock). Nothing kept → the row is deleted, `closed`, and the Desktop gets the `session_closed` event, unless a run appeared during the cleanup or the session host cannot answer: then the row stays (`kept`). Anything kept → the mark is cleared and the outcome is `kept` with the reasons. A cleanup error clears the mark and refuses.
 - **Who wins.** Whoever deletes the row first: if the Desktop's recovery of marked rows did it, the answer is still `closed`. A Resume on the Mac takes the mark back, and the row stays as `reopened`. Resume refuses a row the phone is closing.
 - `closeGroups` (`internal/sessioncleanup/close.go`) mirrors the Desktop's `SessionAutoCleanupOutcome.evaluate`. Both read `internal/sessioncleanup/testdata/outcome_groups.json`: a new reason code needs a group in both.
 - On the Desktop, `WorkbenchesViewModel.dropClosedElsewhere` removes the row. After a dropped control connection it queues its marked rows again.

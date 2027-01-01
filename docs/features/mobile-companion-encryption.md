@@ -11,7 +11,7 @@ Code: `WatchtowerKit/Sources/WatchtowerSync/Secure/` (phone) and `internal/hub/s
 - Apple, the relay operator and a share participant see ciphertext, whether or not Advanced Data Protection is on. So does somebody who holds the Apple ID or iCloud Keychain: no key is synchronizable or backed up.
 - None of them can forge a phone action or a hub record. A swapped, replayed or rolled-back record fails authentication or is ignored as stale.
 - A photographed QR alone cannot link a phone ([linking](mobile-companion-linking.md#the-code)).
-- A phone removed on the Mac reads nothing published later. One edge: a save that `CKSyncEngine` had queued before the rotation can still land once under the old epoch. It holds only older content.
+- A phone removed on the Mac reads nothing published later. One edge: a save already on its way when the epoch rotated can still land once under the old epoch. The hub does not record it, and the next cycle publishes again under the new one.
 
 **Not covered**
 
@@ -41,7 +41,7 @@ Code: `WatchtowerKit/Sources/WatchtowerSync/Secure/` (phone) and `internal/hub/s
 
 ### Where the phone keeps them
 
-- `KeychainKeyStore`, every item `ThisDeviceOnly`, never synchronizable, always in an explicit access group.
+- `KeychainPhoneKeyStore` (the Kit's `KeychainHubKeyStore` is the hub's side), every item `ThisDeviceOnly`, never synchronizable, always in an explicit access group.
 - Secrets (the device identity and each hub's `HubLinkKeys`) are readable only while unlocked. The non-secret device id and the hub's public signing key are readable after the first unlock, so that a locked phone can verify signatures.
 - Only `AlertMaterial` (alert keys and the hub's public key, no data keys) goes to the group shared with the notification extension.
 - The app reads through one `CachingPhoneKeyStore`. It drops everything when the app resigns or the device locks, never caches a failed read, and cannot put stale keys back after a drop.
@@ -77,7 +77,9 @@ Code: `WatchtowerKit/Sources/WatchtowerSync/Secure/` (phone) and `internal/hub/s
 - **The hub** seals every record through `secure.Sealer`, the one choke point: a transport takes only a `secure.Record` or a `secure.Push`. A record that cannot be sealed is skipped alone. Slice hashes are of the plaintext, since a random nonce makes every envelope differ.
 - Staged assets are sealed files in `<hub dir>/assets`, each with a descriptor row in `slice_assets`. Mobile off and an iCloud account change remove both (`internal/hub/staged_assets.go`). A crash between file and row reads as "not staged" and is staged again.
 - **The phone writes only its mailbox** (RelayZone on iCloud): `device` records, actions and uploads, under its own key. The hub's answers come back under the same pair.
-- **The hub opens a phone record** only from a linked phone, in the current epoch or a retired one still in its 7-day grace. What opens under no key is dropped and logged, ids only, and is **never answered**: there is no key to answer with. On iCloud a daily hygiene pass deletes such records by server time, never by the sender's `modifiedAt`; the relay ages them out after 14 days.
+- **The hub opens a phone record** only from a linked phone, in the current epoch or a retired one still in its 7-day grace. What opens under no key is dropped and logged, ids only, and is **never answered**: there is no key to answer with. The relay ages its mailboxes out after 14 days; on iCloud the hygiene pass does it.
+- **Hygiene, iCloud only** (`Processor.Hygiene`), once a day: every mailbox record over 7 days old with no work left is deleted. That is decided actions, controls, stale hellos, the hub's own records and what does not open. Age is server time, never the sender's `modifiedAt`. An action not yet decided, an upload and any record at a `device` name stay. A failed run is tried again at the next call.
+- **One shared mailbox on iCloud.** All phones write one RelayZone, which the hub reads once per pass (`passShared`). A record goes to the phone whose key opens it. When a phone's record fails, that phone's later records wait for the next pass and the other phones' go on. Hellos use up the pass budget, so a flood of them spreads over passes.
 
 ### The device gate (`internal/hub/actions`)
 
@@ -91,7 +93,7 @@ Code: `WatchtowerKit/Sources/WatchtowerSync/Secure/` (phone) and `internal/hub/s
 - The exactly-once ledger keys on the wire name. The authenticated `created_at` gives the age window (7 days, 24 h for some kinds), and the ledger outlives it by a day. A `created_at` over 5 minutes ahead of the host is `expired` too (`actions.MaxClockSkew`), so a future date cannot stretch the window.
 - A per-record `(epoch, seq)` guard (`relay_seen`) ignores an older version. The same bytes again are harmless. `devices.last_seq` is only a diagnostic.
 - Uploads have no age window, since a real one can be days late. Their ledger row stays while the epoch is accepted, so a replay never finds an empty ledger.
-- **A deliberate re-send is not a replay.** The outbox seals an action once and every retry sends the stored bytes; the uploader does the same. An answer to `resend_from` writes the same envelope again, which the guard reads as the same version (`internal/hub/actions/phone_resend_test.go`).
+- **A deliberate re-send is not a replay.** Within one epoch every retry of the outbox and the uploader sends the stored bytes, and so does an answer to `resend_from`, which the guard reads as the same version (`internal/hub/actions/phone_resend_test.go`). After a rotation the answer is sealed again under the new epoch: same name and `action_seq`, a newer version.
 
 ## The locked phone
 
@@ -109,9 +111,12 @@ Code: `WatchtowerKit/Sources/WatchtowerSync/Secure/` (phone) and `internal/hub/s
 
 `FileProtection` in `WatchtowerMobile/Sources/App/`:
 
-- **After first unlock** for everything background work must reach, all ciphertext or metadata: the app group folder, each hub's replica, transport store and recordings folder, the incoming asset stash, and the hold manifest.
+- **After first unlock** for everything background work must reach, ciphertext or metadata: the app group folder, each hub's replica, transport store and recordings folder, the incoming asset stash, and the hold manifest.
 - **`completeUnlessOpen`** for plain audio, during capture and after. Plain audio stays on the phone until the tower confirms receipt; only the ciphertext beside it is sent. `received` deletes both, `failed` keeps both, the owner's discard deletes both.
-- No other plaintext is left at rest. The simulator stores no protection class: tests read what was set, and the real attributes need a signed device.
+- **Plain content that is readable after the first unlock**, all of it from chats and sending:
+  - The offline chat copy, `chat-copy.sqlite` in each hub's folder (`ChatOfflineCopy`), has chat text in the clear: opened and prefetched pages, and messages not sent yet. iOS file protection is its only guard. It goes with the link. What it keeps: [iphone-chat.md](iphone-chat.md).
+  - Images and files attached to a message are staged as plain files (`ChatAttachmentPrep.stage`) until the upload is applied or the file leaves the draft.
+- The simulator stores no protection class: tests read what was set, and the real attributes need a signed device.
 
 ## Metadata that stays visible
 

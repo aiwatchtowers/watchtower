@@ -10,7 +10,7 @@ How to build and test the phone app, sign a Mac app that can sync over iCloud, k
 
 - **Hub**: `go test ./internal/hub/...` and `go test ./cmd -run TestHub`. Canaries that no plain text leaves: `TestCanary_NoPlaintextLeavesTheHub`, `TestE2ECanary_AlertPushCarriesNoPlaintext`, `TestStatusFileHasNoContent`. `make hub-smoke` is the headless smoke test.
 - **Against the relay's local stand**: `make relay-interop RELAY=<relay checkout>` (hub and a Go phone), `make relay-interop-kit` (Kit) and `make relay-interop-kit-hub` (both), each with the same `RELAY`. The stand has no APNs, so a push answers `push_off`.
-- **Vectors**: [mobile-companion-encryption.md](mobile-companion-encryption.md), "Frozen vectors".
+- **Vectors**: [mobile-companion-encryption.md](mobile-companion-encryption.md), "Frozen vectors". `make e2e-vectors` regenerates them (its first run fails on purpose) and then verifies the new files.
 - **Phone**: `make mobile-test MOBILE_FILTER=<Class>` uninstalls the app first, because the test host shares the installed app's replica on disk. A test longer than `MOBILE_TEST_LIMIT` (120 s) fails and the run goes on.
 - **In two halves**: `make mobile-build-for-testing`, then `make mobile-test-without-building`, which compiles nothing and runs what the first left in `MOBILE_DD`, stale or not. Both find one simulator through `scripts/mobile-sim-udid.py`.
 - **Clones.** With `MOBILE_TEST_WORKERS` above 1 each clone has its own container, Keychain and storekitd, and runs only some classes. So a test must not rely on what an earlier class left. CI uses 1: on its runner only one of three clones ran tests.

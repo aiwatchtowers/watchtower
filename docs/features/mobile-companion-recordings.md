@@ -13,7 +13,7 @@ Code: `WatchtowerMobile/Sources/Features/Calendar/`, `Features/Recording/`, `Fea
 - **60 minutes paused** (`PhoneRecorderController.pauseLimit`) finish and save the capture through the normal Stop path, mark the row `auto_finished` and post a local notification. A suspended app's timer cannot fire, so the return to the foreground checks the limit too. A failed save posts its own notification (`onAutoFinishFailed`), because the owner is usually away.
 - A change of the audio route (AirPods, CarPlay) ends the capture with a notice and saves what was written.
 - The limit is 3 h (`maximumDuration`), with a notice 5 min before. Less than 1 s is thrown away.
-- Record on an event ties the capture to that event. The Calendar's microphone button records a voice note.
+- Record on an event ties the capture to that event. A voice note, tied to no event, starts with **Record a voice note** at the bottom of the Recordings list.
 - **Marks** (`phone_recording_marks`) stay on the phone and are never uploaded. The recap shows them as jump points.
 
 ## Sealing

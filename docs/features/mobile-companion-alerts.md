@@ -2,7 +2,7 @@
 
 How an alert about a stopped session, an ask or a permission request reaches the lock screen. Overview: [mobile-companion.md](mobile-companion.md). What is sent and when, channels and quiet hours: [notifications.md](notifications.md) and [go-hub.md](go-hub.md). The alert keys and the extension's Keychain copy: [mobile-companion-encryption.md](mobile-companion-encryption.md). Chat and live pushes: [iphone-chat.md](iphone-chat.md), [live-link.md](live-link.md).
 
-Three paths, one content type. All of them build the notification from the Kit's `WorkAlertContent` (title, body, thread `session-<id>` or `workbench-<id>`, `userInfo` keys in `WorkAlertContent.Key`), so a tap routes and a settled alert is swept in the same way.
+Three paths, one content type. All of them build the notification from the Kit's `WorkAlertContent` (title, body, thread `session-<id>`, `chat-<id>`, `workbench-<id>` or `notice-<category>`, `userInfo` keys in `WorkAlertContent.Key`), so a tap routes and a settled alert is swept in the same way.
 
 | The hub is reached over | Who shows the alert |
 |---|---|
@@ -25,7 +25,7 @@ Apple allows no query subscription in the shared database, so `SharedAlertPoster
 
 - It reads the stored alert envelopes (`ReplicaStore.alertEnvelopes`; the class is in the plaintext header, so rows a locked phone could not index are listed too), opens each new one with `AlertOpener` over the hub's `AlertMaterial` (readable after the first unlock) and posts it under `work-alert-<hub_id>-<key>`.
 - The first fetch of a hub posts nothing and takes every alert as seen: the hub keeps alerts for 7 days, and they must not arrive as a burst. Moving to the relay forgets the seen list for the same reason (`forgetSeen`).
-- What was seen is in `hub.<hub_id>.sharedAlerts.seen`. It is saved **before** the first post, so two fetches never post one alert twice. An entry whose record left the replica is dropped. It goes with the hub's other choices on unlink.
+- What was seen is in `hub.<hub_id>.sharedAlerts.seen`. It is saved **before** the first post, so two fetches never post one alert twice. An entry whose record left the replica is dropped. An alert whose key was already shown under another wire name counts as seen and is not posted again. It goes with the hub's other choices on unlink.
 - With the switch off nothing is posted, and what arrives meanwhile counts as seen.
 - A record that does not open is skipped, logged as a code and tried again on the next fetch.
 - It runs only when iOS lets the app fetch, so an alert can be late. Settings says so (`WorkAlertsCopy.sharedFootnote`).
@@ -33,4 +33,5 @@ Apple allows no query subscription in the shared database, so `SharedAlertPoster
 ## After the alert
 
 - After each fetch while the app is active the phone removes the alerts that are settled (`ResolvedAlerts`, `DeliveredAlertCleaner`). It reads the replica the fetch left, never the screens' snapshot, which lags. There is a 120 s grace. An absent record settles an alert only after a fetch later than the delivery.
+- A session that works again settles its stop alert only when its state is newer than the stop or a fetch came after the delivery: the replica may still hold the state that the stop ended. A notice goes by age alone, after 7 days.
 - `AppDelegate`'s two `UNUserNotificationCenterDelegate` methods are the completion-handler forms, and each completion runs on the main thread through `MainThread.run`. Do not turn them into the async forms: those complete from the cooperative pool, and UIKit's main-thread assertion then aborts the app on a tap.

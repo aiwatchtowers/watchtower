@@ -11,7 +11,7 @@ The owner can mark a recording **private**: it is transcribed on the Mac and nev
 ## Rules for code that reads recordings
 
 - **A reader whose output can reach a model skips private rows and the recaps they own.** A new reader does the same and gets a guard test.
-- The safe call is the default one. `ListMeetingTranscripts` leaves private rows out unless `IncludePrivate` is set (only the CLI `transcript list` sets it). For recaps use `GetMeetingRecapForAI` or the SQL condition `db.RecapNotPrivate`; for chat rows `db.ChatNotPrivateMeeting`.
+- The safe call is the default one. `ListMeetingTranscripts` leaves private rows out unless `IncludePrivate` is set (only the CLI `transcript list` sets it). For recaps use `GetMeetingRecapForAI` (in Swift `MeetingRecapQueries.fetchForRecordingForAI`) or the SQL condition `db.RecapNotPrivate`; for chat rows `db.ChatNotPrivateMeeting`.
 - The plain `GetMeetingRecap`, and Swift's `MeetingRecapQueries.fetch` and `fetchForRecording`, do not filter. They serve writers and the owner's own views and must never feed a prompt.
 - `meeting.TranscriptForAI` guards every generator: `recording <id> is private`, exit 1, nothing written. The save path uses it too, so a flag that lands during a save still stops the generators.
 - The recap upsert keeps a private recording's `transcript_id` whatever the writer passes, so no rewrite can strip the ownership that hides the recap. A public recording's row follows the writer: a pasted recap unlinks it. `meeting-prep recap --event-id E` refuses when a private recording owns E's recap.

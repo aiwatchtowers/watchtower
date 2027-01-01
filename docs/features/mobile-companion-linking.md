@@ -69,10 +69,10 @@ Spec: `docs/superpowers/specs/2026-12-24-pairing-choose-grants-design.md`. The c
 
 1. **Parse** (`LinkPayload.parse`). A version above 4 reads "Update Watchtower on this iPhone", one below 3 "Update Watchtower on this tower"; any other failure "This code can't be used". The code is expired only when `exp < now − 120 s` (`expiryGrace`, so a phone clock ahead of the tower's does not refuse; the hub decides).
 2. **Expired code of a linked tower.** No hello is sent and the link stays: "This code expired. This iPhone is already linked to <tower>." (`LinkFailure.expiredButLinked`). The hub would not answer a closed code, so the phone would only wait out the deadline.
-3. **Already linked** with a linked grant in the replica: the linked screen, nothing written. Without one the scan is a **re-pair**: that hub's link ends first (`endLink`), others stay untouched. So a refused or unanswered re-pair leaves no row whose keys open nothing.
-4. **Route** (`LinkRoutePolicy`): iCloud or a relay pairing slot. On a paying phone a code of an iCloud hub that offers the relay and carries `relay_switch` also takes the relay, and the hub then moves itself. On iCloud, `accountStatus` must be `.available`.
-5. **Scope.** `owner_user` equal to the phone's own record name is `private`, and the share URLs are ignored. Otherwise `shared`: `CloudKitLinkAccess.checkShares` requires exactly the zone-wide shares of this `hub_id`'s two zones owned by `owner_user`, then both are accepted. A missing URL, other shares or any failure is "This tower can't share with another Apple ID right now".
-6. **Limits, before anything is accepted or written**: a fifth hub (`LinkFailure.tooManyMacs`) and a hub id that is not a plain name (`HubPaths.isValidHubID`) are refused.
+3. **Already linked** with a linked grant in the replica: the linked screen, nothing written. Without one the scan is a **re-pair**: once the route below is usable, and before the new link writes anything, that hub's link ends (`endLink`); others stay untouched. So a refused or unanswered re-pair leaves no row whose keys open nothing.
+4. **Limit, before anything is accepted or written**: a fifth hub is refused (`LinkFailure.tooManyMacs`). A hub id that is not a plain name was already refused when the code was read (`HubPaths.isValidHubID`).
+5. **Route** (`LinkRoutePolicy`): iCloud or a relay pairing slot. On a paying phone a code of an iCloud hub that offers the relay and carries `relay_switch` also takes the relay, and the hub then moves itself. On iCloud, `accountStatus` must be `.available`.
+6. **Scope.** `owner_user` equal to the phone's own record name is `private`, and the share URLs are ignored. Otherwise `shared`: `CloudKitLinkAccess.checkShares` requires exactly the zone-wide shares of this `hub_id`'s two zones owned by `owner_user`, then both are accepted. A missing URL, other shares or any failure is "This tower can't share with another Apple ID right now".
 7. **Session and baseline.** The hub's session starts on empty files (`prepare(route:hubID:fresh:)`); an old session of that hub is removed first with its recordings held, and the new seqs start above its ceiling. Then the phone reads the keybox that exists now (the baseline), saves the `PendingLink`, and sends the hello.
 8. **Wait.** Every 2 s (`grantPollInterval`) until `exp` + 120 s, at most one code lifetime plus the grace from now. The keybox that differs from the baseline is the answer.
 
@@ -155,13 +155,13 @@ A keybox that is stored but unreadable is **never** judged: unreadable is not ab
 - **The removed phone** loses its relay keys, so the hub cannot echo to it. For 7 days (`link.RevokedLifetime`, `revoked_devices`) its keybox reads `revoked: true`, sealed to its own key.
 - **`K_meta` does not rotate**: a removed phone can still map opaque names of kinds and ids it already knows (metadata only).
 - **Keys reach the Keychain by a reconcile.** The hydrator's keybox signal fires once, so `reconcileKeyboxKeys(hubID:)` also runs after every fetch, at unlock and on a re-scan. It merges the epochs the Keychain lacks (comparing numbers, never key material) and has the stored rows opened (`LinkHost.keysMerged(hubID:)`).
-- **Hygiene.** `hello` records go after 7 days, and so does a `device` record that no longer opens. Nothing is lost: the link state lives in the sidecar.
+- **Hygiene** sweeps old `hello` records from the iCloud mailbox ([mobile-companion-encryption.md](mobile-companion-encryption.md#who-seals-and-who-accepts)). Nothing is lost: the link state lives in the sidecar.
 
 ## Decisions to keep
 
 - **Starting sessions is the tower's grant.** A phone can write a target's `intent` without typing access, so a start needs `devices.start_sessions_granted` (off by default) **and** `typing_allowed` (`startGrant`). `start_sessions_allowed` is only the phone's own opt-out and grants nothing (`link.Center.ApplyDeviceRecord`). Board writes stay ungated on purpose: the start is the gate.
 - **`typing_allowed` gates typed input, the start brief and session starts**, but not ask answers, which are their own channel under PROJ-12.
-- **One zone-wide share per zone.** Every QR reuses it, so an old QR's URL can join while a later code's public link is open; the close sweep then removes it. It opens ciphertext only. A failed close retries with backoff while `share_sweep_pending` is set.
+- **One zone-wide share per zone.** Every QR reuses it, so an old QR's URL can join while a later code's public link is open; the close sweep then removes it. It opens ciphertext only. A second phone on the same public link reads `used_code` only if its hello comes within 120 s of the close (`DefaultSweep`); after that the sweep has removed it, and its scan times out. A failed close retries with backoff while `share_sweep_pending` is set.
 
 ## Limits
 

@@ -59,14 +59,14 @@ An own project is an account tied to a `personal` bundle, or an untied one with 
 
 1. `--account N`: row N. Refused when N has another address on record (`other_login`) or another row holds the grant's address (`account_exists`). A row with no address takes any login that no other row holds.
 2. Else the row with the grant's address is tied again.
-3. Else, when Calendar was granted, a Calendar-only row that is the same login (`googleGrantCalendarRow`). It asks Google for the primary calendar's id through that row's own client and token. It never uses the `calendar_calendars` table: that keeps the first account that synced a calendar, while `is_primary` follows the last one. A row that cannot answer is skipped with a warning.
+3. Else, when the grant has an address and covers Calendar, a row with Calendar on and no address that is the same login (`googleGrantCalendarRow`). It asks Google for the primary calendar's id through that row's own client and token. It never uses the `calendar_calendars` table: that keeps the first account that synced a calendar, while `is_primary` follows the last one. A row that cannot answer is skipped with a warning, and an own-project row that the policy stops is not asked. A cancelled command ends the lookup before anything is written.
 4. Else a new row. A grant without Gmail has no address.
 
 A grant that covers fewer services than the row syncs is refused (`grant_too_narrow`), and so is a row under a purge (`purge_running`).
 
 **`--json`** ends with one line: `ok` (`account_id`, `email`, `slug`, `not_granted`), `rejected`, `network` or `cancelled`. A classified failure exits 0 with nothing stored. One exception: a purge that starts after the row's check refuses the `ok` write, and then the saved bundle and the tie stay, while the sign-in goes.
 
-**Policy `AllowOwnGoogleProject = false`** refuses the add before the secret is read, `--company` of a personal slug, a re-login and a CLI sync. The daemon does not wire the account, and skips one already wired (`Daemon.SetAccountSyncAllowed`). The row and its data stay. An account stopped at daemon start stays stopped until the next start, even if it becomes allowed. When the company list cannot be read, the account counts as stopped (POLICY-03 in [policy.md](../inventory/policy.md)).
+**Policy `AllowOwnGoogleProject = false`** refuses the add before the secret is read, `--company` of a personal slug, a re-login and a CLI sync. The daemon does not wire the account, and skips one already wired (`Daemon.SetAccountSyncAllowed`). The row and its data stay. An account stopped at daemon start stays stopped until the next start, even if it becomes allowed. When the company list cannot be read, the account is not wired either and its row shows the error; only a sign-in store that is not available now leaves the row as it is (POLICY-03 in [policy.md](../inventory/policy.md)).
 
 `company.OwnProjectWeeklyRelogin` and the Desktop's `OwnGoogleProjectModel.weeklyReloginShipped` must stay equal. Both are false: whether Google ends an unverified project's sign-in every week is not checked yet.
 
