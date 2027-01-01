@@ -1,49 +1,109 @@
-# Corporate policy through managed preferences (board #608, 2026-10-25)
+# Organization policy (MDM)
 
-A company that deploys Watchtower through its MDM forces a small set of settings with a configuration profile for the preference domain `com.watchtower.desktop`. Go and Swift read only the **forced** values, enforce them at every path, and the Desktop shows the controls they decide as **Managed by your organization**. Spec: `docs/superpowers/specs/2026-10-25-mdm-policy-design.md` (approved 2026-10-25, asks #569 and #572); inventory: `docs/inventory/policy.md` (POLICY-01..03).
+A company that installs Watchtower through its MDM can force some settings with a configuration profile for the preference domain `com.watchtower.desktop`. Go and Swift read the same forced values, every path that could break the policy refuses, and the app shows a control that the policy decides as **Managed by your organization**.
 
-## Where the policy comes from
+Contracts: POLICY-01..03 in [policy.md](../inventory/policy.md). Spec: `docs/superpowers/specs/2026-10-25-mdm-policy-design.md`. What IT needs to know is in the [guide](../guide/reference/organization-policy.md); every key with its type, default and effect is in `docs/mdm/keys.json`. This note says where each key is enforced.
 
-- A Custom Settings payload (`com.apple.ManagedClient.preferences`) for `com.watchtower.desktop`; macOS serves it through `cfprefsd` as the forced layer of the domain. Example: `docs/examples/watchtower-policy.mobileconfig`.
-- Only forced values count (`CFPreferencesAppValueIsForced`); a `defaults write` value is ignored. No profile = no policy, for every build including corp.
-- Go: `internal/policy` — `Normalize` (pure, fail closed), the helpers on a `Policy` snapshot (`p := policy.Current(); if !p.SourceAllowed(x) { return p.SourceError(x) }`), `Current()` cached 30 s, the CoreFoundation reader (`reader_darwin.go`, cgo) installed only by `main` through `policy.UseSystemReader()`. Tests set a policy with `policytest.Set`.
-- Swift: `ManagedPolicy` (twin of `Normalize`, the URL matcher written to follow `net/url`), `ManagedPolicyReader` (empty under XCTest), `ManagedPolicyCenter` on `AppState` (refresh at launch in `initialize()`, on activation, every 60 s; publishes only a change).
-- Shared fixture `internal/policy/testdata/policy_cases.json` (POLICY-02), run by `TestPolicy02_SharedFixture` and `ManagedPolicyTests`.
-- `watchtower policy show [--json]` — the effective policy, no workspace or database; pinned keys `managed`, `domain`, `keys`, `reserved_not_enforced`, `errors`. Both forms name the forced company only (never the bundle, which carries client secrets; `--json` puts the name in `keys.CompanyBundle`); the text form ends with the IT page address.
-- `watchtower policy keys [--json]` — every key (`Keys`, then `ReservedKeys`) with type, default and a one-line effect (`policy.KeyDocs`). `docs/mdm/keys.json` is its golden output (`TestPolicyKeys_JSONEqualsDocsFile`, `go test ./cmd -run TestPolicyKeys -update`): the public IT page (company setup D21) renders its key table from that file, so a new key updates the file in the same PR. The page address is `policy.ITGuideURL`, mirrored in `docs/mdm/site.json` for the Desktop, whose one copy is `ManagedPolicyHelp.itGuideURL` (**What IT can set**, linked from Settings → Privacy → Organization policy and from `SourceBlockedNotice`; `ManagedPolicyHelpTests` pins it to `site.json` and keeps it the only copy in `Sources/`); the page is https://aiwatchtowers.com/guide/mdm/ (company setup Task 31), built in the website repository from a copy of `docs/mdm/keys.json` that its `scripts/sync-mdm.py` refreshes at a pinned commit, and `TestITGuideURL_NotPlaceholder` keeps the old placeholder from coming back.
+## Rules for every key
 
-## Keys and where each is enforced
+- **Only forced values count** (`CFPreferencesAppValueIsForced`). A value written with `defaults write` changes nothing. No profile means no limits, in every build.
+- **A wrong type gives the most restrictive value** (POLICY-01). Unknown entries of a list are dropped, and a list of only unknown entries is an empty list.
+- **Refuse, never rewrite** (POLICY-03). The owner's settings, rows, tokens and data stay, and come back when the profile goes. A looser policy turns nothing on by itself; the one exception is `AllowBackgroundAI = true`.
+- **A forbidden provider fails the call.** It is never replaced with another provider.
 
-| Key | Go | Swift |
+## Reading the policy
+
+| | Go (`internal/policy`) | Swift (`WatchtowerCore`) |
 |---|---|---|
-| `AllowedSources` (`slack`, `google` = Gmail + Google Calendar, `imap` incl. Outlook, `caldav`, `jira` incl. Confluence, `linear`) | the tool client factories; the reaction poll; `applySourceGuards` wraps every runnable command of the source groups except an explicit exempt list (local reads, settings, logout/remove/disable/purge; `TestPolicyLogin_EverySourceCommandIsGuarded`); one-shot `sync`; each daemon sync phase (`sourceAllowed`, logged once per change); the backfill runner skips without a state change | Connections row lock + **Blocked by your organization** notice, Add/Connect/Re-login locked, onboarding, the sidebar **+ Connect…** row and Home's Getting ready Connect rows skip it (`PolicySourceMap`, `GettingReadyPolicy.connectable`: a row stays while one source behind it is allowed); known limit: the owner-identity card's "Connect Slack, Google, Jira, Linear or an email account" text still names every source |
-| `MobileSync` (`allowed`, `workbench_only`, `off`) | `workbench_only`: the hub registry omits the `usage` source (an `allowed`-only kind), and the hub supervisor and runtime delete the record already published (`hub.go`, `runtime.go`) | `off`: `isMobileSyncEnabled` false, a hub is disabled (stops, removes what it published), at launch with the toggle on the hub is built once to wipe; the stored toggle is kept. `workbench_only`: the phone reads the heartbeat's `inbox: policy_off` and says so on the Apps tile and the Usage screen; `SlicePublisher.allowedKinds` publishes the other kinds empty (`SliceKind.workbenchOnly`), phone recordings refused (the Go hub: `handlers.IntakeRecording` answers `failed(write_failed)` with the policy text and writes nothing; checked after the exactly-once checks, as the Swift ingest did, so a retry of an upload already received is answered `received` again) |
-| `AllowedQuickConnections` (`https://` prefixes, absolute command paths) | mount (before secrets or listing), `connections add/enable/import/oauth/tools --refresh`, `listConnectionTools`, automation `mcp()` | Add locked when none allowed, Enable locked outside the list, row line |
-| `AllowAutomationShell` | `CheckManifestPolicy` at validate/save/confirm (and again at `save_automation` apply), `shell()` throws `PolicyError` before the manifest | automation row chip **Blocked by your organization's policy** (`AutomationPolicyBlock`) |
-| `AllowedAIProviders` (`claude`, `codex`, `ollama`, `opencode`, `agy`, `copilot`; the list in `docs/mdm/keys.json` comes from the registry) | `providers.Allowed` — automation `session()` (`PolicyError`), a warm Claude session ends when a mounted Quick Connection or its claude.ai mode becomes forbidden, `cliGenerator`/`newAIClient` construct a `refusedProvider`, long-lived holders (`checkedGenerator`, `checkedAIClient`, the instruction miner) check per call, `ai session` at start and per turn, `config set`, `workbench launch-args`, `agent()` runners; never a fallback | picker shows allowed providers (a forbidden stored one marked, with the policy caption; locked only when one provider is allowed and stored), Test Connection refuses without running the CLI, agent menus drop the agent, new/resumed/fresh sessions refused |
-| `AllowClaudeAITools` | `ClaudeAIAvailability` off reason first | Settings → Profile → claude.ai tools locked off |
-| `SlackApps` | array of `{team_id, client_id}` (ids checked with the connect-input patterns; a malformed entry or a repeated `team_id` dropped, `invalid_entry`); `policy.Policy.SlackApps()`, shown by `policy show` (`keys.SlackApps`) | `ManagedPolicy.slackApps`: Connections → Slack lists **Set up by your organization** rows (minus teams already connected with that client) with a one-press **Connect** that skips the confirm ([slack-full.md](slack-full.md)); Settings → Organization policy line "Slack workspaces set up for you" |
-| `PurgeRevokedData` | `purge.Enabled` origin `policy` (PURGE-01) | Privacy switch shows and locks the forced value |
-| `PurgeGraceHours` (2026-11-23; integer 0…720, `policy.MaxPurgeGraceHours`) | `policy.PurgeGraceHours` → `purge.EffectiveGrace`: the notice for revoked and removed accounts, whatever turned the purge on (`0` = deleted after a later sync, if that sync did not prove access: `purge.NoNotice`); for the 30-day rule the warning stays 72 h before the mark (`purge.Grace`) and deletion is at the mark or this many hours after the warning, whichever is later (`purge.LeaseDue`); `accounts purges --json` reports it as `grace_hours`. A non-integer is `wrong_type`, a value out of range `unknown_value`; both are absent (the 72 h notice, the safest value) | `ManagedPolicy.purgeGraceHours`; Organization policy line "Notice before a revoked or removed account's data is deleted"; the Privacy footnote and the Remove dialogs read `grace_hours` from the CLI |
-| `AllowBackgroundAI` (#1886) | `Keyset.AllowBackgroundAI`, wrong type `false`; `aiconsent.Resolve` reads it with the owner's `ai.background_runs`: `true` stands in for an unanswered owner (no prompt) and never overrides the owner's `paused`, `false` = paused whatever the owner chose; `ai background allow` is refused before writing; every background gate and leaf `aiconsent.Check` follows it (BGAI-01, [background-ai-consent.md](background-ai-consent.md)) | Organization policy row **Background AI**; `true` is the first value that grants (POLICY-03 exception); `false` locks Settings → System → AI → Background AI (`managedByOrganization`), the onboarding step and the upgrade sheet never show, Home, the empty states and Automations show the organization lines with no button |
-| `CompanyBundle` (company setup #1887, D9; a string in the bundle's wire form, kept only when `companybundle.Parse` accepts it from MDM, else absent + `invalid_entry`) | `Policy.CompanyBundle()`: the forced overlay of `company.Store.LoadAll`/`SlugFor` (`cmd/company.go` `companyForcedBundle`); at daemon start, before anything syncs, `company.ApplyForcedChanges` compares it with `company/.forced-<slug>.seen` (else the stored bundle of that company, else nothing: a first sight marks nothing) and marks the changed vendors' accounts `error`/`company_changed_app`, then rewrites the record; the record also pins the forced company's slug. MDM never writes `company/<slug>.json` | `ManagedPolicy.companyBundle`: the Companies zone's card with **Managed by your organization** and **Connect all**; nothing connects before the press ([company-setup.md](company-setup.md)) |
-| `AllowAtlassianAPIToken`, `AllowOwnGoogleProject` (#1887, D24; booleans, default true) | `AtlassianAPITokenAllowed()`: `jira add\|login --api-token-stdin` refused before stdin is read, every API-token request refused in `internal/jira` (`ErrAPITokenForbidden`), the daemon wires no client for a token account and holds its PURGE-01 lease. `OwnGoogleProjectAllowed()`: `google add --client-id` refused before the secret is read, an own-project account's re-login and `gmail\|calendar sync` refused, the daemon skips it (`SetAccountSyncAllowed`) and holds its lease; company-bundle and shared-client accounts are untouched (`company.IsOwnProject`). Rows, tokens and data kept (POLICY-03) | `atlassianAPITokenAllowed`, `ownGoogleProjectAllowed` |
-| `AllowCloudWhenLocalUnavailable` (#1370; boolean, default true, wrong type `false`) | `Policy.CloudWhenLocalUnavailableAllowed()`: `false` makes the guard of On This Mac Only wait, its last check before a send included (`localonly.SendingForbidden`), and refuses `ai local set --when-unavailable cloud`; `ai local status` reports it as `cloud_allowed`. The saved choice is kept ([local-only-raw-data.md](local-only-raw-data.md)) | `cloud_allowed` from `ai local status`, read by `LocalOnlyStatus.sendingLock`; the menu **When the local model is unavailable** is locked on **Wait** with **Managed by your organization** |
+| Normalizes | `Normalize`, pure | `ManagedPolicy.normalize`; the URL matcher follows `net/url` by hand |
+| Reads | `reader_darwin.go` (cgo), installed only by `main` through `policy.UseSystemReader` | `ManagedPolicyReader`, empty under XCTest |
+| Keeps | `policy.Current()`, cached 30 s | `ManagedPolicyCenter` on `AppState`: read at launch, when the app becomes active and every 60 s; it publishes only a change |
 
-Reserved, read and shown only (`reserved_not_enforced`): `RequireDatabaseEncryption` (#603), `RetentionDays` (#611), `BulkReadLimits` (#606).
+Both sides run the cases of `internal/policy/testdata/policy_cases.json` (POLICY-02: `TestPolicy02_SharedFixture`, `ManagedPolicyTests`). Go tests set a policy with `policytest.Set`.
 
-## Defaults taken
+## Where each key is enforced
 
-- A policy-forbidden source is not synced and its data is kept (POLICY-03, Q2): its PURGE-01 lease is held (`purge.Rules(on, policy.SourceAllowed)`, ask #572; #1769: its live accounts get `RuleRevokedAndRemoved`, its removed ones `RuleNone`) — no lease purge is scheduled for its accounts and an open lease row is cancelled. A revoked account still follows the revoked rule.
-- `MobileSync = off` disables the hub, which deletes its zones and forgets the linked phones: loosening the policy later starts the hub again (when the owner's toggle is on), but the phone must be paired again.
-- A forbidden source's assistant tools refuse at their client factories (`jiraAccountClient` for Jira and Confluence, Linear writes, `slackSenderFactory` for `send_slack_message` and `output.slack`), and the reaction poll (`phaseReactionCommands`, `reaction-commands poll`) skips a forbidden Slack and clears the event seed stamps, so reactions placed while it was forbidden never fire later.
-- Resuming a running terminal of a forbidden agent shows it; starting its process (resume, fresh) is refused.
-- **Copilot's own organization policy (2026-12-24, #3035).** An LLM call inherits few `COPILOT_*` variables (`keptVars` in `internal/harness/copilot/isolation.go`). The Enterprise host, the proxy settings and `COPILOT_CLI_POLICY_HELPER_FAILURE_MODE` stay; the ones that widen what a call may do (`COPILOT_ALLOW_ALL`, `COPILOT_PROVIDER*`, …) go. Settings in the owner's `~/.copilot` do not reach a call: it runs in a home of its own. A call never updates the CLI (`--no-auto-update`).
+**`AllowedSources`** (`slack`, `google` with Gmail and Calendar, `imap` with Outlook, `caldav`, `jira` with Confluence, `linear`)
 
-## Manual checks
+- Commands: `applySourceGuards` wraps every runnable command of the source groups but an explicit list of exceptions (local reads, settings, log out, remove, disable, purge). `TestPolicyLogin_EverySourceCommandIsGuarded` fails for a new command that is in neither. `sync` checks too.
+- Daemon: each sync phase asks `sourceAllowed` and logs a change once. The history backfill skips and leaves its rows as they are.
+- Tools refuse in their client factories (`jiraAccountClient`, `linearWriter`, `slackSenderFactory`), which also covers an automation's Slack output.
+- The reaction poll skips a forbidden Slack and clears its start marks, so reactions set while it was forbidden never fire later.
+- Purge: a forbidden source cannot prove access, so its 30-day lease is held and an open lease row is cancelled (`purge.Rules`). An account whose access was revoked still follows the revoked rule ([revoke-purge.md](revoke-purge.md)).
+- Mac: the source's row in Connections is locked with a notice. Onboarding, **+ Connect…** and Home's Getting ready leave the source out (`PolicySourceMap`, `GettingReadyPolicy.connectable`); a row that stands for more sources stays while one of them is allowed.
 
-1. Install `docs/examples/watchtower-policy.mobileconfig` (edit the placeholders) on a test Mac.
-2. `watchtower policy show --json` → `managed: true`, the keys as set, `errors: []`.
-3. `defaults write com.watchtower.desktop AllowedSources -array` with no profile → `policy show` still says `managed: false`.
-4. Settings → System → Privacy shows **Organization policy**; a forbidden source's Connections row shows the lock.
-5. Remove the profile: within 60 s (or on the next activation) the controls unlock and the owner's settings are back.
+**`MobileSync`** (`allowed`, `workbench_only`, `off`)
+
+- `off`: the hub stops and deletes what it published, also a hub that is paused or not running (`reconcile` and `wipeStopped` in `internal/hub/hub.go`). The owner's switch (`hub_meta.enabled`) and the linked phones stay, so after the policy goes the hub starts again without new pairing. Only the owner's own switch unlinks phones.
+- `workbench_only`: the hub publishes the kinds of `sources.WorkbenchOnlyKinds` with its heartbeat and link records, and deletes the rest. The heartbeat says `inbox: policy_off`, and the phone shows that as the reason. Notifications on the phone are limited to the agents' kinds.
+- `workbench_only` refuses a phone's recording with the policy text and writes nothing. The check comes after the exactly-once checks, so a retry of an upload that was received before is answered as received.
+
+**`AllowedQuickConnections`** (`https://` prefixes and absolute command paths)
+
+- Checked before any secret is read: when a connection is mounted, in `connections add`, `enable`, `import`, `oauth` and `tools --refresh`, when its tools are listed, and in an automation's `mcp()`.
+- Mac: **Add** is locked when nothing is allowed, **Enable** for a connection outside the list.
+
+**`AllowAutomationShell`**
+
+- `CheckManifestPolicy` refuses at validate, save and confirm, and again when a proposed automation is applied. `shell()` throws `PolicyError` at run time.
+- Mac: the automation's row says that the policy blocks it (`AutomationPolicyBlock`).
+
+**`AllowedAIProviders`** (the names come from the provider registry)
+
+- One-shot calls: `cliGenerator` and `newAIClient` build a `refusedProvider`. What lives long checks at each call (`checkedGenerator`, `checkedAIClient`, the instruction miner).
+- Chats: `ai session` checks at start and at each turn. A warm session ends when the policy forbids one of its Quick Connections or its claude.ai mode.
+- Also `config set`, `workbench launch-args`, and `session()` and `agent()` of automations.
+- Mac: the picker lists the allowed providers, and a stored forbidden one with a mark. Agent menus leave a forbidden agent out. A terminal that already runs can be shown; starting its process is refused.
+
+**`AllowClaudeAITools`**: `ClaudeAIAvailability` checks it first. The switch in Settings is locked off.
+
+**`AllowBackgroundAI`**: `aiconsent.Resolve` joins it with the owner's choice. `true` answers for an owner who was not asked yet and never overrides the owner's pause. `false` pauses whatever the owner chose, and `ai background allow` is refused ([background-ai-consent.md](background-ai-consent.md)).
+
+**`AllowCloudWhenLocalUnavailable`**: `false` makes calls with ticked data wait for the local model; the last check before a send looks at it too (`localonly.SendingForbidden`). `ai local set --when-unavailable cloud` is refused. The Mac reads it as `cloud_allowed` of `ai local status` ([local-only-raw-data.md](local-only-raw-data.md)).
+
+**`PurgeRevokedData`**: `purge.Enabled` takes the forced value before the owner's.
+
+**`PurgeGraceHours`** (0 to 720)
+
+- `purge.EffectiveGrace` uses it for revoked and removed accounts, whatever turned the purge on. 0 means deleted after a later sync, if that sync did not prove access (`purge.NoNotice`).
+- For the 30-day rule the warning stays 72 h before the mark. The data goes at the mark or this many hours after the warning, whichever is later (`purge.LeaseDue`).
+- A bad value counts as absent, which is the 72 h notice.
+- The Mac takes the number for its texts from `grace_hours` of `accounts purges --json`, not from the policy.
+
+**`SlackApps`** (`team_id` and `client_id` of the company's own Slack apps): Connections offers a **Connect** with one press for each workspace that is not yet connected with that app ([slack-full.md](slack-full.md)). Nothing connects by itself.
+
+**`CompanyBundle`** (the text of a company link)
+
+- It is kept only when `companybundle.Parse` accepts it. It goes before the stored bundle of the same company and is never written to `company/<slug>.json`.
+- At daemon start, before any sync, `company.ApplyForcedChanges` compares it with the last one seen (`company/.forced-<slug>.seen`) and marks the accounts of changed apps with `company_changed_app`, so that they log in again. A first sight marks nothing.
+- The Mac shows the company with **Connect all**; nothing connects before the press ([company-setup.md](company-setup.md)).
+
+**`AllowAtlassianAPIToken`**, **`AllowOwnGoogleProject`**
+
+- `false` refuses a new token or project before the secret is read, and makes the accounts that already have one stop syncing: `internal/jira` refuses each request with a token (`ErrAPITokenForbidden`), the daemon skips an account on its own Google project (`SetAccountSyncAllowed`). Logging in again and syncing by command are refused too.
+- Their purge lease is held. Accounts of the company's or the shared Google client are not touched (`company.IsOwnProject`).
+
+**Reserved**: `RequireDatabaseEncryption`, `RetentionDays` and `BulkReadLimits` are read and shown, not enforced (`reserved_not_enforced`).
+
+## Commands and the page for IT
+
+- `watchtower policy show [--json]`: the policy in force; it needs no workspace and no database. The JSON keys `managed`, `domain`, `keys`, `reserved_not_enforced` and `errors` are fixed. It names the forced company only, never the bundle, which carries client secrets.
+- `watchtower policy keys [--json]`: every key with its type, default and effect (`policy.KeyDocs`).
+- `docs/mdm/keys.json` is the output of `policy keys --json` (`TestPolicyKeys_JSONEqualsDocsFile`). The public page for IT is built from it in the website repository. So a new key updates this file in the same PR: `go test ./cmd -run TestPolicyKeys -update`.
+- The page's address is `policy.ITGuideURL`, `docs/mdm/site.json` and `ManagedPolicyHelp.itGuideURL`. `TestITGuideURL_NotPlaceholder` and `ManagedPolicyHelpTests` keep them real and equal.
+
+## GitHub Copilot's own policy
+
+Copilot has an organization policy of its own, and a call must not widen it. A call inherits only the `COPILOT_*` variables of `keptVars` (`internal/harness/copilot/isolation.go`): the token, the Enterprise host, the proxy settings and `COPILOT_CLI_POLICY_HELPER_FAILURE_MODE`. Variables that widen what a call may do, such as `COPILOT_ALLOW_ALL`, are dropped. The call runs in a home folder of its own, so the owner's Copilot settings do not reach it, and it never updates the CLI (`--no-auto-update`).
+
+## Limits
+
+- The card that asks who the owner is still names every source, also a forbidden one (`NoOwnerEmptyState`).
+
+## Checking by hand
+
+1. Fill in the placeholders of `docs/examples/watchtower-policy.mobileconfig` and install it on a test Mac.
+2. `watchtower policy show --json` says `managed: true`, the keys as set, and no errors.
+3. Without a profile, `defaults write com.watchtower.desktop AllowedSources -array` leaves `managed: false`.
+4. Settings → System → Privacy shows **Organization policy**, and a forbidden source's row in Connections is locked.
+5. Remove the profile: within 60 s, or when the app becomes active, the controls unlock and the owner's settings are back.

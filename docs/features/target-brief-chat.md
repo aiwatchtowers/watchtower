@@ -1,8 +1,51 @@
-# Target Brief Chat (2026-08-19)
+# Target brief chat
 
-- "New target" is a **composer**, not a form (`CreateTargetSheet` rewrite): one multiline field + permanent hint caption. **Enter = brief the assistant, ⌘Enter = just create (silent, no AI call), Shift+Enter = newline**; the Extract affordance stays as a secondary control. The old title/intent/checklist/level fields are gone — precision editing lives in the target detail view. Conversions (situation/idea/track → target, "Add sub-target") reuse the composer via the unchanged `TargetPrefill` wiring.
-- **Row creation is always mechanical, local, synchronous** (TGT-BRIEF-02): provisional title = first non-empty line (`TargetComposerLogic`, testable Core type), written via `TargetQueries.create` — AI unavailability can never block or delay creating a target. Enter then hands off to `TargetBriefCenter` (`@MainActor @Observable` center on `AppState`, the `TargetExtractCenter` shape) which sends the composer text as the first owner message in the target's Discuss chat and holds the `TargetChatViewModel` until the run finishes; `TargetDetailView` adopts the center's VM for that target id (no two VMs racing one conversation). Closing mid-run aborts the stream; the persisted user message survives.
-- **Directive vs discussion, `"mode"` field:** each `watchtower-action` block gains optional `mode: "propose" | "execute"` — absent/unknown ⇒ propose (backward compatible; TGT-BRIEF-03). Execute-mode actions auto-apply through the same `TargetActionExecutor` path Approve uses (single Swift writer) — but only when they carry no `target_id` (e.g. `create_child_target`), name the chat's own target, or are a `link_target`; an execute action aimed at another target in the subtree or a parent stays a pending card awaiting Approve (`ProposedAction.autoApplies(inChatFor:)`). Auto-applied actions render as done-chips, and produce **one persisted `system` summary message — no per-action follow-up AI turns**. Propose-mode behavior is byte-for-byte unchanged. Execute exists only in the Desktop target chat; the Go track-watcher grammar (`defaultTrackRun`) stays a propose-only subset. Go is untouched.
-- **Only the final version of an action counts (2026-11-07, codex-parity final review item 2):** since `ai query --events v2` a reply keeps the text written before its tool calls. The engine hands `postTurn` the reply's text after the start of its last tool call (`ChatPostTurnInput.finalText`; a step's end is no cutoff, since a provider may close a skipped step after the final text), and `TargetActionParser.parse(reply:finalText:)` reads actions and errors from there only; the visible text still strips every block. A block written before a tool call and revised after it is applied once, in its final version (TGT-BRIEF-03), and a dropped draft is named in a `system` notice. The prompt's WHERE BLOCKS GO rule tells the model to write blocks after its last tool call.
-- Four new action kinds: `update_title`, `update_priority`, `update_due`, `update_intent`; new mutators `TargetQueries.updateText`/`updateIntent`/`updateDueDate` + matching `TargetsViewModel` mutators. (2026-08-24 adds two more Desktop-only kinds, `add_label`/`remove_label`, riding the same propose/execute rules — see the targets.md changelog.) The system prompt (`taskActionsContract`) teaches the mode rule and states the mandate rule verbatim — within a directive the assistant may modify the target and its subtree only as the directive implies (of those, only changes to the chat's own target, new children and links auto-apply — the rest wait for Approve, see above); out-of-mandate findings go to prose, never actions (TGT-BRIEF-01: directive-bound, never autonomous — no initiated turns, no mutations between owner messages, no re-runs).
-- Contracts: `docs/inventory/targets.md` (TGT-BRIEF-01..03). Design: `docs/superpowers/specs/2026-08-19-target-brief-chat-design.md`.
+A new personal target is made in a composer with one text field, not in a form. The owner writes what has to happen. The app creates the target at once, and the assistant then works the text out in the target's Discuss chat: it names the target, breaks it down and collects the data.
+
+Contracts: TGT-BRIEF-01..03 in [targets.md](../inventory/targets.md). Spec: `docs/superpowers/specs/2026-08-19-target-brief-chat-design.md`. A workbench target never opens this chat.
+
+## Creating a target
+
+- `CreateTargetSheet`: **Enter** creates the target and briefs the assistant, **⌘Enter** only creates it, with no AI call, **Shift+Enter** is a new line. **Extract** is a second way in. Exact edits are made in the target's detail view.
+- Conversions (from a message, an idea, a track, or a new sub-target) open the same composer through `TargetPrefill`. A sub-target takes its parent's level and period; any other target gets level `day` and today.
+- **Creating never depends on AI** (TGT-BRIEF-02). The title is the first non-empty line (`TargetComposerLogic.deriveTitle`), and `TargetQueries.create` writes the row before anything is handed to the assistant. Keep that order: after it every failure leaves a target that the owner can work with.
+
+## The brief queue
+
+`TargetBriefCenter` (on `AppState`) sends the composer's text as the owner's first message in the target's chat and holds the run, so it survives the closed sheet and navigation.
+
+- Briefs run one at a time, oldest first. A second Enter waits behind the first and never cuts it off. The queue has no cap.
+- The detail view and the center get the same `TargetChatViewModel` from `TargetAssistantCenter`, so two view models never race on one conversation. Known edge: that center keeps only a few chats, so with more queued briefs than that, a brief can stream into a new view model and not into the one an open chat shows.
+- A failed brief shows a banner on its own target until the owner dismisses it, and does not hold the others. When a brief never started, its text goes back into the chat's composer.
+- A target deleted while its brief waited gets no conversation and no model call.
+- **Restart:** queued texts are in memory only. Quitting or a crash drops them; the targets stay. A message that was already sent is stored.
+
+## What the assistant may change
+
+The model writes its changes as `watchtower-action` blocks (`ProposedAction`). `TargetActionParser` reads them and `TargetActionExecutor`, the only writer of this chat's blocks, applies them through the `TargetsViewModel` mutators.
+
+- **Propose is the default** (TGT-BRIEF-03). Only `"mode": "execute"` applies without **Approve**. An absent or unknown mode is a card that waits.
+- **Execute works on the chat's own target only** (`ProposedAction.autoApplies(inChatFor:)`): the block has no `target_id`, or names this target, or is a `link_target`, whose `target_id` is the other end of the link. An execute block for a sub-target or a parent waits for **Approve**, and a system message says so.
+- **Reach** (TGT-BRIEF-01): the target, its sub-targets at any depth and its parents. `TargetTreeScope` checks this when a block is applied. What the assistant finds outside goes into the reply as text. Other work items are made with the main chat's write tools, behind their own cards ([agent-actions.md](agent-actions.md)).
+- **Only in answer to the owner.** The assistant starts no turn, repeats no run and changes nothing between the owner's messages.
+- The model chooses the mode, so text injected into the target's context can make it write to this one target with no **Approve**. The owner accepted this risk (TGT-BRIEF-03).
+
+Block kinds: `update_status`, `update_notes`, `update_progress`, `update_title`, `update_intent`, `update_priority`, `update_due_date`, `update_ball_on`, `add_sub_item`, `toggle_sub_item`, `edit_sub_item`, `delete_sub_item`, `set_sub_item_due`, `create_child_target`, `link_target`, `add_label`, `remove_label`.
+
+## One change, once
+
+- A reply keeps the text it wrote before its tool calls. Actions are read only from the text after the start of the last tool call (`ChatPostTurnInput.finalText`, `TargetActionParser.parse(reply:finalText:)`), so a block that was revised after a tool call is applied once, in its last version. The end of a step is not used as the cut, because a provider may close a skipped step after the final text. The visible text drops every block, and a system message names the drafts that were left out.
+- The same block twice in one reply is one action; the execute copy wins.
+- All automatic changes of a turn make one stored system message (**Applied: … Failed: …**) and no further AI turn.
+- When the changes were applied but the reply could not be saved, **Retry** skips what the failed attempt already applied (`ProposedAction.changeKey`).
+- A malformed block is reported and never applied.
+
+## Go and Swift
+
+- `taskActionsContract` in `TargetChatViewModel` teaches the model the modes, the reach, and to write blocks after its last tool call.
+- Custom tracks propose target changes with a smaller set of blocks (`defaultTrackRun` in `internal/prompts/defaults.go`). It must stay propose-only: no `mode`, and none of the kinds for title, intent, priority, due date or labels. Go applies those proposals itself, on the owner's press (`internal/tools/track_actions.go`), not through `TargetActionExecutor`.
+
+## Code and tests
+
+- `WatchtowerDesktop/Sources/Views/Targets/CreateTargetSheet.swift`, `WatchtowerDesktop/Sources/Services/TargetBriefCenter.swift`, `WatchtowerDesktop/Sources/Services/TargetActionExecutor.swift`, `WatchtowerDesktop/Sources/ViewModels/TargetChatViewModel.swift`; the parser, the composer's logic and `ProposedAction` are in `WatchtowerCore`. The chat itself is the shared component of [embedded-chat.md](embedded-chat.md).
+- Tests: `TargetComposerLogicTests`, `TargetBriefCenterTests`, `ProposedActionTests`, `TargetActionParserTests`, `TargetActionExecutorTests`, `TargetChatViewModelTests`. The order in `CreateTargetSheet.submit` has no unit test: check it in review.
