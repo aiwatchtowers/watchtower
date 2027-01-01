@@ -8,7 +8,7 @@ How a user connects Claude Code, Codex or another client is in the [guide](../gu
 
 | Flags | For | Writes |
 |---|---|---|
-| none | Any MCP client | Nothing. The database handle is `query_only` (DEV-01). With `memory.retrieve.recall_compare` on, a second handle writes the comparison rows of `memory_recall` |
+| none | Any MCP client | Nothing. The database handle is `query_only` (DEV-01). |
 | `--targets` | An agent that manages the owner's personal targets | Proposals only: `create_personal_targets`, `update_personal_target`, `delete_personal_target`. Each waits for **Approve** (AGENT-08) |
 | `--workbench N [--agent <kind>]` | A session in a workbench folder | Workbench tools apply at once, only to workbench N, with an `agent_actions` row. Tools that act outside Watchtower, such as `send_slack_message`, stay proposals (DEV-06) |
 | `--chat --surface <surface>` | The app's own chats | Proposals, tied to a turn and a conversation. A tool whose trust is `execute` is applied at once; tools that act outside Watchtower and `AlwaysAsk` tools always ask |
@@ -16,9 +16,11 @@ How a user connects Claude Code, Codex or another client is in the [guide](../gu
 | `--connect <service>` | The connect assistant ([agent-connect.md](agent-connect.md)) | No database and no config. Calls go to the app over a socket |
 | `--read-folder <path>`, with `--folder-only` or not | A chat that reads a folder | Nothing. Adds `folder_list`, `folder_search` and `folder_read`; with `--folder-only` there is nothing else, and no database |
 
+With `memory.retrieve.recall_compare` on, `memory_recall` writes comparison rows through a second handle in every mode but an automation run.
+
 `watchtower integrate claude-code` registers the modes meant for outside clients. Do not register `--chat` or `--connect` by hand: they trust the app that starts them.
 
-Other flags: `--db-path`, `--workspace`, `--ready-file` (a file made once the client has finished its handshake).
+Other flags: `--db-path`, `--workspace`, `--ready-file` (a file made once the client has finished its handshake). The app passes more flags with `--chat`; `cmd/mcp.go` lists them.
 
 The server applies pending migrations when it opens the database, before it becomes read-only.
 
@@ -40,7 +42,8 @@ To see the tools, ask the product, not a list in a document: `watchtower tools l
 | `SetReadOnly` | In plain mode SQLite refuses a write, whatever a tool does |
 | Read budget (READ-01) | Limits how much company data one session can read, and logs it. A session is a terminal session, a chat conversation, an automation run, or else the server process ([bulk-read-limits.md](bulk-read-limits.md)) |
 | Hidden sources | Raw text of sources marked On This Mac Only is left out ([local-only-raw-data.md](local-only-raw-data.md)) |
-| Tool filter | A chat surface mounts only the tools it needs ([chat-workbench-parity.md](chat-workbench-parity.md)) |
+| Surface | A tool names the chat surfaces it is for (`Surfaces`); a narrow surface (`NarrowSurface`) gets only its own tools ([chat-workbench-parity.md](chat-workbench-parity.md)) |
+| Tool filter | `--targets` and `--surface automation` mount only the tools that the mode or the recipe admits (`WithToolFilter`) |
 
 ## Serving and stopping
 

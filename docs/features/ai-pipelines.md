@@ -48,8 +48,8 @@ Generate(ctx, systemPrompt, userMessage, sessionID string) (string, *Usage, stri
 | Constructor | For | Differs by |
 |---|---|---|
 | `cliPooledGenerator` | The daemon and the commands that run a pipeline | All of the above |
-| `cliBoundedGenerator` | Memory | No pool |
-| `cliGenerator` | A single call from a command | No pool and no time limit of its own: the user can stop it |
+| `cliBoundedGenerator` | Memory, automations, the AI review of a branch, the spec review | No pool |
+| `cliGenerator` | A single call from a command | No pool, and no time limit unless quota routing is on (then 10 minutes): the user can stop it |
 
 The coach and Watchman build their own in the daemon (`coachGeneratorFactory`, `internal/daemon/coach.go`): the time limit, quota routing and the pool (not for Watchman's twin), but no `sessions.log` and no On This Mac Only layer, because their calls read no Slack, mail or transcript text directly (the coach's hold the owner's own lines to agents and chats). Policy is checked when the generator is built and consent by the phase, not at each call.
 
@@ -82,11 +82,12 @@ Messages are read once, by the channel digests. So the amount of messages is pai
 
 **What goes into a digest**
 
-- Each channel has its own window: from the end of its last digest, or from the last message considered, whichever is later. The window has no maximum length, on purpose: a channel that was silent for weeks gets a window of weeks, because a cap would drop its undigested messages.
+- Each channel has its own window: from the end of its last digest, or from the last message considered, whichever is later. The window has no maximum length, on purpose: a channel that was silent for weeks gets a window of weeks, because a cap would drop its undigested messages. A channel that was never digested starts `sync.initial_history_days` back. After digests are turned on again no window starts before that moment (FEAT-03).
 - Muted channels and one-to-one messages are left out, and so are channels where nothing but bots wrote. A channel digested less than 30 minutes ago waits until it has `digest.min_messages` (10) new messages. Where bots wrote 90 % or more, only the people's messages are kept, with their threads and the three messages before and after each.
+- One run reads at most 500 messages of a channel (`db.DefaultTimeRangeLimit`), oldest first. The rest follows in the next run, so nothing is dropped.
 - Each message is cut at 500 characters.
 
-**How channels are grouped.** Above 200 messages a channel goes alone. From 30 to 200 they go together, up to `digest.batch_max_channels` (20). Below 30 up to three times as many go together. A group holds at most `digest.batch_max_messages` (1500), and a run makes at most 25 calls. The rest waits for the next run.
+**How channels are grouped.** Above 200 messages a channel goes alone. From 30 to 200 they go together, up to `digest.batch_max_channels` (20). Below 30 up to three times as many go together. A group holds at most `digest.batch_max_messages` (1500), and a run makes at most 25 calls. The groups with the most messages go first; the rest waits for the next run.
 
 **What a digest remembers.** With each digest the model returns a running summary, and the next digest of the channel gets it. After 7 days it is marked as outdated, after 30 days it is not used. A channel with fewer than 30 messages to digest does not get it, because it would outweigh them. `watchtower digest reset-context [channel]` clears it, for one channel or for all.
 
