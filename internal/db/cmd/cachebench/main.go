@@ -46,8 +46,8 @@ import (
 	"watchtower/internal/sqlcipher"
 )
 
-// Stage 1's modernc column (docs/features/db-encryption.md "Stage 1
-// timings"), warm medians in ms: the bar is 1.2× these.
+// Warm medians in ms of the scans on modernc.org/sqlite, the engine before
+// SQLCipher, on a 546 MB plaintext copy: the bar is 1.2× these.
 var modernc = map[string]float64{
 	"mentions": 106,
 	"linkscan": 98,
