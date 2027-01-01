@@ -80,6 +80,14 @@ package enum SessionNestingPresentation {
     /// The trailing link on a child's strip that opens its parent (§6.5).
     package static func fromParent(title: String) -> String { "↖ from “\(title)”" }
 
+    /// The strip's line of a session whose goal another session, its umbrella, shows in the Watchman view.
+    package static func withWatchman(title: String) -> String { "With Watchman · “\(title)”" }
+
+    /// A session's title in that line; its number while it has none, as an agent's message names it.
+    package static func lineName(_ session: TerminalSession) -> String {
+        session.title.allSatisfy(\.isWhitespace) ? "#\(session.id)" : session.title
+    }
+
     // MARK: - An agent message in the prompt (§6.6)
 
     /// The row's state line suffix while an agent's message may still sit

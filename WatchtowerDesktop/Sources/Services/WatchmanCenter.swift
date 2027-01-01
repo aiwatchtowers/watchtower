@@ -1520,6 +1520,10 @@ final class WatchmanCenter {
             if had != reachedByWatchman { reachedByWatchman = had }
             let before = armings
             if read != before { armings = read }
+            // The line to the session that showed the goal is gone: what stood beside it is old news.
+            for (id, state) in before ?? [:] where state.umbrella != nil && !state.ownRow && read[id]?.umbrella == nil {
+                armNotices[.session(id)] = nil
+            }
             if waiting != sessionsWaiting { sessionsWaiting = waiting }
             // A merged task or a met criterion moves only the button's count: the panes and the status stay as they are.
             let isMoved = before?.mapValues(\.withoutCounts) != read.mapValues(\.withoutCounts)

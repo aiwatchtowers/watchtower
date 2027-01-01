@@ -375,6 +375,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(GoalFoldShotFixtures.shots)
     }
 
+    /// The strip's line to the session that shows the goal (mockup watchman-sub-sessions, 2a–2c).
+    func testWithWatchmanLineShotsRender() throws {
+        try renderShots(WithWatchmanLineShotFixtures.shots)
+    }
+
     /// The Watchman spec's mockups (#1824).
     func testWatchmanShotsRender() throws {
         try renderShots(WatchmanShotFixtures.shots)

@@ -929,4 +929,321 @@ final class WorkbenchSessionStripTests: XCTestCase {
         XCTAssertEqual(vm.workchatToggleHelp(projectID: p), "")
         withExtendedLifetime(watchman) {}
     }
+
+    // MARK: - Under another session's Watchman view (spec 2026-12-31-watchman-sub-sessions-view, Part 3)
+
+    /// The goal #7 is shown by `umbrella`; `under` are its other sessions, `handed` those of them handed over themselves.
+    private func goal(
+        _ vm: WorkbenchesViewModel, umbrella: Int64, under: [Int64], handed: Set<Int64> = []
+    ) -> WatchmanCenter {
+        var armings: [Int64: WatchmanArmedState] = [:]
+        for id in [umbrella] + under {
+            armings[id] = WatchmanArmedState(
+                arming: .viaTarget(since: Self.since), ownRow: handed.contains(id), targets: [7],
+                goal: .init(met: 1, total: 3, merged: 2, tasks: 5), goalTarget: 7, umbrella: id == umbrella ? nil : umbrella
+            )
+        }
+        let center = WatchmanCenter(runner: FakeCLIRunner(), clock: { Self.since.addingTimeInterval(6 * 3600) }, armings: armings)
+        vm.watchman = center
+        return center
+    }
+
+    private static func single(_ pane: WorkspacePane) -> WorkspaceLayout {
+        var layout = WorkspaceLayout.default
+        layout.show(pane)
+        return layout
+    }
+
+    private func link(_ sut: WorkbenchSessionStrip) throws -> InspectableView<ViewType.Button> {
+        try sut.inspect().find(WithWatchmanLink.self).find(ViewType.Button.self)
+    }
+
+    /// The link's tooltip and spoken name.
+    private func group(_ sut: WorkbenchSessionStrip) throws -> InspectableView<ViewType.Group> {
+        try sut.inspect().find(WithWatchmanLink.self).find(ViewType.Group.self)
+    }
+
+    private func hasFrom(_ sut: WorkbenchSessionStrip) throws -> Bool {
+        let inspected = try sut.inspect()
+        return (try? inspected.find(SessionFromParentButton.self)) != nil
+    }
+
+    private func setParent(_ vm: WorkbenchesViewModel, _ s: Seeded, of child: Int64, to parent: Int64) async throws {
+        try await pool.write {
+            try $0.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [parent, child])
+        }
+        await vm.loadSessions(projectID: s.project.id)
+    }
+
+    /// Mockup 2a: the line in place of the Watchman button, the session's own buttons beside it.
+    func testTheLineNamesTheUmbrellaAndOpensItsWatchmanView() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let center = goal(vm, umbrella: two, under: [one])
+        vm.setLayout(Self.single(.sessionChat(one)), projectID: p)
+        let sut = strip(vm, s.project, .sessionChat(one))
+        let line = try link(sut)
+        XCTAssertNoThrow(try line.labelView().find(text: "With Watchman · “two”"))
+        XCTAssertEqual(try group(sut).help().string(), "With Watchman · “two”\nHanded over through #7 — take #7 back on its panel",
+                       "a cut title in full, and where Take back is")
+        XCTAssertThrowsError(try sut.inspect().find(WatchmanArmControl.self).find(button: "Take back"), "no Watchman button")
+        XCTAssertEqual(try toggleTitles(sut), ["Terminal", "Report"])
+
+        try line.tap()
+        await untilObserved { vm.layout(projectID: p).visiblePanes != [.sessionChat(one)] }
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionWatchman(two)])
+        withExtendedLifetime(center) {}
+    }
+
+    /// The session's own instruction still acts under the goal: the line's context menu has the button's two items for it,
+    /// and VoiceOver gets the same view as actions (a context menu itself cannot be inspected).
+    func testTheLinesContextMenuActsOnItsOwnSession() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let center = goal(vm, umbrella: two, under: [one])
+        var journals: [Int64?] = []
+        center.openJournal = { journals.append($0) }
+        for layout in [Self.single(.session(one)), Self.split(.session(one), .board)] {
+            vm.setLayout(layout, projectID: p)
+            let menu = try group(strip(vm, s.project, .session(one))).accessibilityActions()
+            let items = try menu.findAll(ViewType.Button.self).map { try $0.labelView().text().string() }
+            XCTAssertEqual(items, ["Instruction…", "Journal"])
+            try menu.find(button: "Journal").tap()
+            try menu.find(button: "Instruction…").tap()
+            await untilObserved { center.sheet != nil }
+            XCTAssertEqual(center.sheet?.scope, .session(one))
+            center.sheet = nil
+        }
+        XCTAssertEqual(journals, [one, one])
+    }
+
+    /// Mockup 2b.
+    func testInASplitTheLineIsItsIcon() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let center = goal(vm, umbrella: two, under: [one])
+        vm.setLayout(Self.split(.session(one), .board), projectID: p)
+        let sut = strip(vm, s.project, .session(one))
+        let line = try link(sut)
+        XCTAssertThrowsError(try line.labelView().find(ViewType.Text.self))
+        XCTAssertNoThrow(try line.labelView().find(ViewType.Image.self))
+        XCTAssertTrue(try group(sut).help().string().hasPrefix("With Watchman · “two”"))
+        XCTAssertEqual(try group(sut).accessibilityLabel().string(), "With Watchman · “two”")
+        withExtendedLifetime(center) {}
+    }
+
+    /// Mockup 2c: the button holds Take back, so it stays, and the line is in its menu.
+    func testASessionHandedOverItselfHasTheLineInItsMenu() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        try await setParent(vm, s, of: one, to: two)
+        let center = goal(vm, umbrella: two, under: [one], handed: [one, two])
+        vm.setLayout(Self.single(.session(one)), projectID: p)
+        let sut = strip(vm, s.project, .session(one))
+        let menu = try sut.inspect().find(WatchmanArmControl.self).find(ViewType.Menu.self)
+        let items = try menu.findAll(ViewType.Button.self).map { try $0.labelView().text().string() }
+        XCTAssertEqual(items, ["With Watchman · “two”", "Goal and criteria…", "Instruction…", "Journal", "Take back"])
+        XCTAssertThrowsError(try sut.inspect().find(WithWatchmanLink.self), "named once")
+        XCTAssertFalse(try hasFrom(sut))
+        XCTAssertEqual(try toggleTitles(sut), ["Workchat", "Report"])
+        XCTAssertNoThrow(try menu.labelView().find(text: "Watchman"))
+        XCTAssertTrue(try menu.help().string().hasPrefix("Watchman · 2/5 tasks · 6 h"), "the goal's count is the umbrella's")
+
+        try menu.find(button: "With Watchman · “two”").tap()
+        await untilObserved { vm.layout(projectID: p).visiblePanes != [.session(one)] }
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionWatchman(two)])
+        withExtendedLifetime(center) {}
+    }
+
+    /// Its mode button stays, so its Watchman button takes the place of one: the strip is as wide as before the hand-over.
+    func testASessionHandedOverUnderAnUmbrellaKeepsTheStripsWidth() async throws {
+        let (vm, s) = try await loaded()
+        let (one, two) = (s.first.id, s.second.id)
+        for isSplit in [false, true] {
+            func width() -> CGFloat {
+                let sut = WorkbenchSessionStrip(vm: vm, project: s.project, pane: .session(one), sessionID: one, isSplit: isSplit,
+                                                isExpanded: false)
+                return NSHostingController(rootView: sut.fixedSize()).sizeThatFits(in: CGSize(width: 4000, height: 100)).width
+            }
+            let free = watchman(vm, has: nil)
+            let unarmed = width()
+            let held = goal(vm, umbrella: two, under: [one], handed: [one])
+            XCTAssertEqual(width(), unarmed, accuracy: 0.5, "split \(isSplit)")
+            let listed = vm.terminalSessions[s.project.id]
+            vm.terminalSessions[s.project.id]?.removeAll { $0.id == two }
+            XCTAssertEqual(width(), unarmed, accuracy: 0.5, "the umbrella in the Undo batch, split \(isSplit)")
+            vm.terminalSessions[s.project.id] = listed
+            withExtendedLifetime((free, held)) {}
+        }
+    }
+
+    func testTheLineReplacesTheWayBackOnlyToTheSameSession() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        try await setParent(vm, s, of: one, to: two)
+        XCTAssertTrue(try hasFrom(strip(vm, s.project, .session(one))), "no Watchman: today's link")
+        let same = goal(vm, umbrella: two, under: [one])
+        XCTAssertNoThrow(try link(strip(vm, s.project, .session(one))))
+        XCTAssertFalse(try hasFrom(strip(vm, s.project, .session(one))))
+
+        let third = try await addAgent("three", vm: vm, projectID: p)
+        let other = goal(vm, umbrella: third, under: [one, two])
+        let sut = strip(vm, s.project, .session(one))
+        XCTAssertNoThrow(try link(sut).labelView().find(text: "With Watchman · “three”"))
+        XCTAssertEqual(try sut.inspect().find(button: "↖ from “two”").help().string(),
+                       "↖ from “two”\nOpen the session that started this one", "a cut title in full")
+        withExtendedLifetime((same, other)) {}
+    }
+
+    private func addAgent(_ title: String, vm: WorkbenchesViewModel, projectID: Int64) async throws -> Int64 {
+        let dir = folder.path
+        let id = try await pool.write { d in
+            try TerminalSessionQueries.create(d, .init(projectID: projectID, kind: .claude, title: title, folderPath: dir,
+                                                       agentSessionID: UUID().uuidString.lowercased())).id
+        }
+        await vm.loadSessions(projectID: projectID)
+        return id
+    }
+
+    /// The umbrella's own strip, one whose goal is not read yet, and one whose umbrella is in the Undo batch.
+    func testNoLineWithoutAnUmbrellaToOpen() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let center = goal(vm, umbrella: two, under: [one])
+        XCTAssertEqual(vm.umbrellaSession(of: one, projectID: p)?.id, two)
+        XCTAssertNil(vm.umbrellaSession(of: two, projectID: p))
+        XCTAssertThrowsError(try link(strip(vm, s.project, .sessionWatchman(two))))
+
+        vm.terminalSessions[p]?.removeAll { $0.id == two }
+        XCTAssertNil(vm.umbrellaSession(of: one, projectID: p))
+        XCTAssertNoThrow(try strip(vm, s.project, .session(one)).inspect().find(WatchmanArmControl.self), "today's button")
+
+        await vm.loadSessions(projectID: p)
+        let unread = WatchmanCenter(runner: FakeCLIRunner())
+        vm.watchman = unread
+        XCTAssertNil(vm.umbrellaSession(of: one, projectID: p))
+        XCTAssertThrowsError(try link(strip(vm, s.project, .session(one))))
+        withExtendedLifetime((center, unread)) {}
+    }
+
+    /// Wherever the umbrella's pane is, the click ends with its Watchman view uncovered on screen.
+    func testTheLineOpensTheViewOverAFileAndInASplit() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let center = goal(vm, umbrella: two, under: [one])
+        let view = WorkspacePane.sessionWatchman(two)
+        func open(_ layout: WorkspaceLayout) async -> [WorkspacePane] {
+            vm.setLayout(layout, projectID: p)
+            await vm.openUmbrella(two, of: one, projectID: p)
+            return vm.uncoveredPanes(projectID: p)
+        }
+        // A file stands in the view's place.
+        vm.setLayout(Self.split(.session(one), view), projectID: p)
+        var panes = await open(Self.split(.session(one), .files))
+        XCTAssertEqual(panes, [.session(one), view])
+        // The view is in the other half, seen or behind an expanded pane.
+        panes = await open(Self.split(view, .session(one)))
+        XCTAssertEqual(panes, [view, .session(one)])
+        var expanded = Self.split(view, .session(one))
+        expanded.toggleExpand(.session(one))
+        panes = await open(expanded)
+        XCTAssertEqual(panes, [view, .session(one)])
+        // An ask of this session covers it.
+        vm.setLayout(Self.split(view, .session(one)), projectID: p)
+        let ask = try await pool.write { try TestDatabase.insertOwnerAsk($0, projectID: p, sessionID: one, title: "Mine") }
+        await vm.asks.load(projectID: p)
+        await vm.showAsk(ask, projectID: p)
+        XCTAssertEqual(vm.coveredPane(projectID: p), view)
+        await vm.openUmbrella(two, of: one, projectID: p)
+        XCTAssertEqual(vm.uncoveredPanes(projectID: p), [view, .session(one)])
+        withExtendedLifetime(center) {}
+    }
+
+    /// The umbrella moves while the strip is on screen, and once more between the click and the open.
+    func testTheLineFollowsTheUmbrella() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let three = try await addAgent("three", vm: vm, projectID: p)
+        let before = goal(vm, umbrella: two, under: [one, three])
+        vm.setLayout(Self.single(.session(one)), projectID: p)
+        XCTAssertNoThrow(try link(strip(vm, s.project, .session(one))).labelView().find(text: "With Watchman · “two”"))
+        let after = goal(vm, umbrella: three, under: [one, two])
+        XCTAssertNoThrow(try link(strip(vm, s.project, .session(one))).labelView().find(text: "With Watchman · “three”"))
+
+        await vm.openUmbrella(two, of: one, projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionWatchman(three)])
+        withExtendedLifetime((before, after)) {}
+    }
+
+    func testAnUmbrellaDeletedBeforeTheClickOpensNothing() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let center = goal(vm, umbrella: two, under: [one])
+        vm.setLayout(Self.single(.session(one)), projectID: p)
+        try await pool.write { try $0.execute(sql: "DELETE FROM terminal_sessions WHERE id = ?", arguments: [two]) }
+        try link(strip(vm, s.project, .session(one))).tap()
+        await untilObserved { vm.sessionActionErrors[p] != nil }
+        XCTAssertEqual(vm.sessionActionErrors[p], "That session no longer exists.")
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.session(one)])
+        withExtendedLifetime(center) {}
+    }
+
+    /// The umbrella finished while the list was read and this session shows the view now: its agent is not resumed. One
+    /// taken back is live, so it opens.
+    func testAnUmbrellaFinishedBeforeTheOpenIsNotResumed() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        vm.setLayout(Self.single(.session(one)), projectID: p)
+        let center = goal(vm, umbrella: one, under: [])
+        try await pool.write {
+            try $0.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-12-09T02:00:00Z' WHERE id = ?", arguments: [two])
+        }
+        await vm.openUmbrella(two, of: one, projectID: p)
+        XCTAssertEqual(vm.sessionActionErrors[p], "That session no longer exists.")
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionWatchman(one)])
+        XCTAssertFalse(self.center.liveIDs.contains(two))
+
+        try await pool.write { try $0.execute(sql: "UPDATE terminal_sessions SET finished_at = NULL WHERE id = ?", arguments: [two]) }
+        await vm.openUmbrella(two, of: one, projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.session(two)])
+        withExtendedLifetime(center) {}
+    }
+
+    /// Review Focus 5: a long title is cut in the middle and takes no room from the buttons, the way back's too; a
+    /// blank one reads as the session's number.
+    func testALongOrEmptyUmbrellaTitleKeepsTheStripsButtons() async throws {
+        let (vm, s) = try await loaded()
+        let (p, one, two) = (s.project.id, s.first.id, s.second.id)
+        let three = try await addAgent("three", vm: vm, projectID: p)
+        try await setParent(vm, s, of: one, to: three)
+        let center = goal(vm, umbrella: two, under: [one, three])
+        func rename(_ id: Int64, _ title: String) {
+            guard let index = vm.terminalSessions[p]?.firstIndex(where: { $0.id == id }) else { return XCTFail("no session \(id)") }
+            vm.terminalSessions[p]?[index].title = title
+        }
+        let project = try await pool.write { d in
+            try d.execute(sql: "UPDATE projects SET folder_path = '/tmp/acme' WHERE id = ?", arguments: [p])
+            return try XCTUnwrap(try Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [p]))
+        }
+        func width(in room: CGFloat) -> CGFloat {
+            NSHostingController(rootView: strip(vm, project, .session(one))).sizeThatFits(in: CGSize(width: room, height: 100)).width
+        }
+        let long = { (words: String) in String(repeating: words, count: 40) }
+        let names = [("one", long("Quiet start "), long("Export reports ")),
+                     ("Inbox cleanup", "Quiet start for every workspace without the morning noise of yesterday", "Export reports to PDF")]
+        for (own, umbrella, parent) in names {
+            rename(one, own)
+            rename(two, umbrella)
+            rename(three, parent)
+            for room: CGFloat in stride(from: 480, through: 900, by: 10) {
+                XCTAssertLessThanOrEqual(width(in: room), room, own)
+            }
+        }
+        let text = try link(strip(vm, s.project, .session(one))).labelView().find(ViewType.Text.self)
+        XCTAssertEqual(try text.truncationMode(), .middle)
+
+        rename(two, " ")
+        XCTAssertNoThrow(try link(strip(vm, s.project, .session(one))).labelView().find(text: "With Watchman · “#\(two)”"))
+        withExtendedLifetime(center) {}
+    }
 }

@@ -1461,6 +1461,41 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertThrowsError(try control(h).inspect().find(button: Copy.takeBack))
     }
 
+    /// Taken back here while another session shows the goal: the button gives way to the line, and the answer stands
+    /// beside it until the line goes.
+    func testTakeBackUnderAnUmbrellaKeepsItsAnswerBesideTheLine() async throws {
+        let h = try await held()
+        let umbrella = try await h.pool.write { db -> Int64 in
+            let project = try XCTUnwrap(try Int64.fetchOne(db, sql: "SELECT project_id FROM targets WHERE id = ?",
+                                                           arguments: [h.target]))
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: h.target)
+            let umbrella = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "main", folderPath: "/tmp/acme",
+                agentSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: umbrella, target: h.target)
+            try TestDatabase.setSessionTarget(db, session: h.session, target: task)
+            try TestDatabase.armWatchman(db, "target", h.target)
+            try TestDatabase.armWatchman(db, "session", umbrella)
+            return umbrella
+        }
+        await untilObserved { h.center.armedState(sessionID: h.session).umbrella == umbrella }
+        func strip() -> WatchmanArmControl {
+            WatchmanArmControl(center: h.center, scope: .session(h.session), workbench: "acme", style: .strip,
+                               umbrella: WatchmanUmbrellaLine(words: "With Watchman · “main”") {})
+        }
+        XCTAssertNoThrow(try strip().inspect().find(button: Copy.takeBack))
+        h.runner.reply("disarm", #"{"ok":true,"taken_at":"\#(Self.takenAt)","released":[12]}"#)
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.armedState(sessionID: h.session).umbrella, umbrella)
+        XCTAssertThrowsError(try strip().inspect().find(button: Copy.takeBack))
+        XCTAssertNoThrow(try strip().inspect().find(WithWatchmanLink.self))
+        XCTAssertNoThrow(try strip().inspect().find(text: "Released with it: session 12"))
+
+        try await h.pool.write { try Self.disarmTarget($0, h.target) }
+        await untilObserved { !h.center.armedState(sessionID: h.session).isArmed }
+        XCTAssertNil(h.center.armNotice(.session(h.session)), "no old answer beside the button")
+    }
+
     /// Undo armed the session again but its guard may be missing: the strip
     /// says what the reply warns of, as after any hand-over.
     func testUndoShowsTheRepliesWarnings() async throws {

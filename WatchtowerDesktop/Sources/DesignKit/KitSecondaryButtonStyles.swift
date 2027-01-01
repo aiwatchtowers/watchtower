@@ -15,16 +15,19 @@ public struct KitSecondaryButtonStyle: ButtonStyle {
 
 /// See `KitSecondaryButtonStyle`. `label` other than the accent is for a
 /// name that opens something and reads as text (the Branch review's
-/// session title, #712): the same hover and press, in that colour.
+/// session title, #712): the same hover and press, in that colour. `truncates`
+/// lets a long name be cut where there is little room (the session strip's links).
 public struct KitQuietButtonStyle: ButtonStyle {
     let label: Color
+    let truncates: Bool
 
-    public init(label: Color = .accentColor) {
+    public init(label: Color = .accentColor, truncates: Bool = false) {
         self.label = label
+        self.truncates = truncates
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        KitSoftButton(configuration: configuration, restFill: .clear, label: label)
+        KitSoftButton(configuration: configuration, restFill: .clear, label: label, truncates: truncates)
     }
 }
 
@@ -41,6 +44,7 @@ struct KitSoftButton: View {
     let configuration: ButtonStyleConfiguration
     let restFill: Color
     let label: Color
+    var truncates = false
 
     @Environment(\.controlSize) private var controlSize
     @Environment(\.isEnabled) private var isEnabled
@@ -72,7 +76,7 @@ struct KitSoftButton: View {
             .opacity(isEnabled ? 1 : 0.5)
             .onHover { isHovered = $0 }
             .animation(Motion.toggle, value: isHovered)
-            .fixedSize()
+            .fixedSize(horizontal: !truncates, vertical: true)
     }
 }
 
