@@ -32,7 +32,7 @@ The prompt has one Go copy, and both the Mac panel and the hub run the same chil
 
 ## The phone's Tune sheet (Tasks 20c–20e)
 
-The phone runs the same chat over the hub: the hub's Tune kinds spawn the composed child above ([go-hub-tune.md](go-hub-tune.md)), and the sheet is `ChatUI` over `TuneChatClient` ([iphone-chat.md](iphone-chat.md) "Inbox Tune sheet"). The main-chat engine and `chat.sock` are not used.
+The phone runs the same chat over the hub: the hub's Tune kinds spawn the composed child above ([go-hub-tune.md](go-hub-tune.md)), and the sheet is `ChatUI` over `TuneChatClient` ([iphone-chat-tune.md](iphone-chat-tune.md)). The main-chat engine and `chat.sock` are not used.
 
 ## v1 limits
 
