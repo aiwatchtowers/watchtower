@@ -1,6 +1,6 @@
 # iPhone
 
-The Watchtower iPhone app is a window onto your tower: your Mac or server running Watchtower. It shows what waits for you, lets you act on it, and records meetings away from your desk.
+The Watchtower iPhone app is a window onto your tower: your Mac or server running Watchtower. It shows what waits for you, lets you act on it, and records meetings.
 
 ## Why use it
 
