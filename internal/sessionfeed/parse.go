@@ -124,7 +124,11 @@ type record struct {
 	IsCompact   bool            `json:"isCompactSummary"`
 	Origin      json.RawMessage `json:"origin"`
 	Attachment  json.RawMessage `json:"attachment"`
-	Message     struct {
+	// Operation and Content are a queue-operation record's (queued.go). Raw:
+	// another type may have a field of that name in any form.
+	Operation json.RawMessage `json:"operation"`
+	Content   json.RawMessage `json:"content"`
+	Message   struct {
 		ID      string          `json:"id"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
@@ -159,6 +163,8 @@ type state struct {
 	markers   map[string]int // Agent tool_use id -> index in res.Entries
 	peers     PeerTracker    // send_to_session / start_session calls and their results
 	sidechain bool           // reading a subagent file: its records are the feed
+	start     int64          // where the record that is handled starts
+	drained   bool           // a line was dequeued and the agent has not written since
 	hasTask   bool
 	handback  string
 }
@@ -178,8 +184,9 @@ func parse(r io.Reader, startOffset int64, conv string, limit int) (*Result, err
 func newState(conv string, startOffset int64, sidechain bool) *state {
 	res := &Result{Offset: startOffset, Unknown: map[string]int{}}
 	return &state{
-		res:  res,
-		conv: conv, byMsg: map[string]int{}, markers: map[string]int{}, peers: NewPeerTracker(res, conv), sidechain: sidechain,
+		drained: startOffset > 0, // not known, so a line may be one from the queue
+		res:     res,
+		conv:    conv, byMsg: map[string]int{}, markers: map[string]int{}, peers: NewPeerTracker(res, conv), sidechain: sidechain,
 	}
 }
 
@@ -249,6 +256,7 @@ func (st *state) handleBatch(batch []pendingLine) {
 		l := &batch[i]
 		start := st.res.Offset
 		st.res.Offset += l.n
+		st.start = start
 		if l.raw == nil {
 			st.res.Skipped++
 			st.res.PassOver(start, nil)
@@ -268,6 +276,7 @@ func (st *state) handle(rec record, decodeErr error) bool {
 		return false
 	}
 	at, _ := time.Parse(time.RFC3339Nano, rec.Timestamp)
+	defer st.noteQueue(rec, at, len(res.Entries))
 	switch rec.Type {
 	case "user":
 		return st.handleUser(rec, at)

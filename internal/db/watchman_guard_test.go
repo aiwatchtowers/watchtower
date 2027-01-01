@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -690,4 +691,162 @@ func TestLeaseWatchmanItem_TriedCheckGoesLast(t *testing.T) {
 	require.Equal(t, other, lease(wmGuardNow, wmAll).ID, "tried less often")
 	// Its worker died: that try counts too, and the older one is next.
 	require.Equal(t, tried, lease(wmGuardNow.Add(2*time.Minute), wmAll).ID)
+}
+
+// A refusal of the moment is not remembered: the same call is checked anew. An
+// ordinary failure is, and only the owner's typing is no failed check.
+func TestGuardOwnerRefusals(t *testing.T) {
+	for errText, tc := range map[string]struct {
+		refused bool
+		failed  int
+	}{GuardOwnerUnread: {false, 1}, GuardOwnerWriting: {false, 0}, "the model failed": {true, 1}} {
+		t.Run(errText, func(t *testing.T) {
+			d := openTestDB(t)
+			wmTestWorkbench(t, d, 1)
+			id, _, err := d.QueueGuardCheck(wmGuardCall(5, "k1"), wmGuardNow)
+			require.NoError(t, err)
+			wmGuardAnswer(t, d, id, false, WatchmanOutcome{Error: errText}, wmGuardNow)
+			state := wmTakePass(t, d, 5, GuardByWatchman, wmGuardNow.Add(time.Minute), "k1")
+			assert.Equal(t, tc.refused, state.Refused != "")
+			assert.Zero(t, state.Open)
+			require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+				n, err := d.GuardChecksFailedTx(tx, 5, "learning")
+				assert.Equal(t, tc.failed, n)
+				return err
+			}))
+		})
+	}
+}
+
+// Only what the owner does himself settles a lost conversation, not a stop the
+// agent went on without.
+func TestOwnerLinesGone_SettledByTheOwnerOnly(t *testing.T) {
+	later := wmGuardNow.Add(time.Minute)
+	for name, tc := range map[string]struct {
+		end  func(d *DB, tx *sql.Tx, id int64) error
+		want bool
+	}{
+		"waits": {func(*DB, *sql.Tx, int64) error { return nil }, false},
+		"the agent went on": {func(d *DB, tx *sql.Tx, id int64) error {
+			_, err := d.SettleGuardStopTx(tx, id, later)
+			return err
+		}, false},
+		"not allowed": {func(d *DB, tx *sql.Tx, id int64) error {
+			_, err := d.DenyGuardStopTx(tx, id, later)
+			return err
+		}, true},
+		"allowed": {func(d *DB, tx *sql.Tx, id int64) error {
+			_, err := d.AllowGuardStopTx(tx, id, "k1", later)
+			return err
+		}, true},
+		"allowed, ran out unused": {func(d *DB, tx *sql.Tx, id int64) error {
+			if _, err := d.AllowGuardStopTx(tx, id, "k1", later); err != nil {
+				return err
+			}
+			return d.ReturnGuardStopTx(tx, id, "Allow it?", later.Add(2*time.Hour))
+		}, true},
+		"allowed, then the agent went on": {func(d *DB, tx *sql.Tx, id int64) error {
+			if _, err := d.AllowGuardStopTx(tx, id, "k1", later); err != nil {
+				return err
+			}
+			_, err := d.SettleGuardStopTx(tx, id, later.Add(time.Hour))
+			return err
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			wmTestWorkbench(t, d, 1)
+			wmSession(t, d, 5, 1, "claude", nil, false)
+			id, _, err := d.QueueGuardCheck(wmGuardCall(5, "k1"), wmGuardNow)
+			require.NoError(t, err)
+			it, err := d.leaseAnyWatchmanItem(wmGuardNow, time.Minute, func(it WatchmanItem) bool { return it.ID == id })
+			require.NoError(t, err)
+			require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+				ok, err := d.LeaveGuardCheckTx(tx, id, *it.LeaseUntil, "make deploy", WatchmanOutcome{ParkReason: "it is gone", Error: OwnerLinesGone}, wmGuardNow)
+				require.True(t, ok)
+				return err
+			}))
+			left := wmGuardItem(t, d, id)
+			assert.Equal(t, []string{"parked", "it is gone", OwnerLinesGone, "Bash: make deploy", "make deploy"},
+				[]string{left.Outcome, left.ParkReason, left.Error, left.Question, left.GuardText})
+			require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return tc.end(d, tx, id) }))
+			got, err := d.OwnerLinesGoneSettled(context.Background(), 5, wmGuardNow)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// leftCheck is a check of k1 in session 5 that was left to the owner.
+func leftCheck(t *testing.T, d *DB) int64 {
+	t.Helper()
+	id, _, err := d.QueueGuardCheck(wmGuardCall(5, "k1"), wmGuardNow)
+	require.NoError(t, err)
+	it, err := d.leaseAnyWatchmanItem(wmGuardNow, time.Minute, func(it WatchmanItem) bool { return it.ID == id })
+	require.NoError(t, err)
+	require.NotNil(t, it)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		ok, err := d.LeaveGuardCheckTx(tx, id, *it.LeaseUntil, "make deploy", WatchmanOutcome{ParkReason: "it is gone", Error: OwnerLinesGone}, wmGuardNow)
+		require.True(t, ok)
+		return err
+	}))
+	return id
+}
+
+// The owner's no stands for the same call as any refusal does, and is known
+// after that. It ends what Watchman has for the call, a check being decided
+// too; so does his yes, which is for one run.
+func TestOwnersAnswerToAGuardStop_SameCall(t *testing.T) {
+	at := wmGuardNow.Add(time.Minute)
+	for name, allow := range map[string]bool{"no": false, "yes": true} {
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			wmTestWorkbench(t, d, 1)
+			stop := leftCheck(t, d)
+			var open [3]int64
+			for i, c := range []GuardCall{wmGuardCall(5, "k1"), wmGuardCall(5, "k2"), wmGuardCall(6, "k1")} {
+				var err error
+				open[i], _, err = d.QueueGuardCheck(c, at)
+				require.NoError(t, err)
+			}
+			_, err := d.leaseAnyWatchmanItem(at, time.Minute, func(it WatchmanItem) bool { return it.ID == open[0] })
+			require.NoError(t, err)
+			require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+				if allow {
+					_, err := d.AllowGuardStopTx(tx, stop, "k1", at)
+					return err
+				}
+				_, err := d.DenyGuardStopTx(tx, stop, at)
+				return err
+			}))
+			assert.Equal(t, "superseded", wmGuardItem(t, d, open[0]).Outcome)
+			assert.Empty(t, wmGuardItem(t, d, open[0]).GuardText)
+			assert.Equal(t, "queued", wmGuardItem(t, d, open[1]).State, "another call")
+			assert.Equal(t, "queued", wmGuardItem(t, d, open[2]).State, "another session")
+
+			no, err := d.OwnerRefusedGuardCall(context.Background(), 5, "k1")
+			require.NoError(t, err)
+			state := wmTakePass(t, d, 5, GuardByWatchman, at.Add(GuardPassFor-time.Minute), "k1")
+			if allow {
+				assert.Nil(t, no)
+				assert.Equal(t, GuardState{}, state)
+				return
+			}
+			require.NotNil(t, no)
+			assert.True(t, no.Equal(at))
+			assert.Equal(t, GuardState{Refused: GuardOwnerRefused}, state)
+			assert.Equal(t, GuardState{}, wmTakePass(t, d, 5, GuardByWatchman, at.Add(GuardPassFor), "k1"))
+			assert.Equal(t, GuardState{}, wmTakePass(t, d, 5, GuardByOwner, at, "k1"), "an owner's action asks him again")
+		})
+	}
+}
+
+// A pass Watchman gave before does not outlive the owner's no.
+func TestDenyGuardStop_EndsWatchmansPass(t *testing.T) {
+	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	stop := leftCheck(t, d)
+	wmGuardCheck(t, d, 5, "k1", true, "", wmGuardNow)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { _, err := d.DenyGuardStopTx(tx, stop, wmGuardNow); return err }))
+	assert.False(t, wmTakePass(t, d, 5, GuardByWatchman, wmGuardNow.Add(time.Minute), "k1").Passed)
 }

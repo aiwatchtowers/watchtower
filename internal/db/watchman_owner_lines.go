@@ -85,8 +85,10 @@ func wmParseOptTime(s string) (time.Time, error) {
 // What is saved is not lost to a later save. A deleted parent or target reads
 // as 0 in terminal_sessions, so 0 keeps the stored link, and with no target an
 // empty GoalTargets keeps the stored list; ReadTo and SavedAt never go back, Since never forward;
-// a line stays as it was first saved (saveOwnerLine).
-func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]OwnerConversation, lines []OwnerLine) (saved bool, err error) {
+// a line stays as it was first saved (saveOwnerLine). Only what was saved of a
+// line that waited in the agent's queue can be put right: the saved line of each
+// of fixed gets its text, or goes when that is "" (it was not the owner's).
+func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]OwnerConversation, lines []OwnerLine, fixed ...OwnerLine) (saved bool, err error) {
 	goals, conversations := []byte("[]"), []byte("{}")
 	if len(s.GoalTargets) > 0 {
 		goals, err = json.Marshal(s.GoalTargets)
@@ -122,6 +124,16 @@ func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]OwnerConversation, 
 			s.SessionID, s.WorkbenchID, s.Title, s.TargetID, s.ParentSessionID, string(goals), string(conversations),
 			wmNanoTime(s.Since), wmOptTime(s.ReadTo), wmOptTime(s.FirstSavedAt), wmOptTime(s.SavedAt)); err != nil {
 			return err
+		}
+		for _, l := range fixed {
+			if _, err := tx.Exec(`DELETE FROM watchman_owner_lines WHERE ?1 = '' AND session_id = ?2 AND conv = ?3 AND entry_id = ?4`,
+				l.Text, s.SessionID, l.Conv, l.EntryID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE watchman_owner_lines SET text = ? WHERE session_id = ? AND conv = ? AND entry_id = ?`,
+				l.Text, s.SessionID, l.Conv, l.EntryID); err != nil {
+				return err
+			}
 		}
 		for _, l := range lines {
 			if err := saveOwnerLine(tx, s.SessionID, l); err != nil {
@@ -236,13 +248,14 @@ const OwnerLinesGone = "owner_lines_gone"
 // ownerLinesGoneSettledSQL is the query of OwnerLinesGoneSettled: ?1 the
 // session, ?2 the time. What ends the wait of an item without the owner does not
 // count: an ask the agent withdrew or Watchman's chat answered, a prompt whose
-// hook stopped waiting.
+// hook stopped waiting, a stop the agent went on without (settleGuardStops). A
+// pass of the owner's counts also once it ran out unused.
 var ownerLinesGoneSettledSQL = `SELECT EXISTS (SELECT 1 FROM watchman_items INDEXED BY idx_watchman_items_session
 	WHERE session_id = ?1 AND state = 'done' AND outcome = 'parked' AND error = '` + OwnerLinesGone + `' AND decided_at >= ?2
-	  AND NOT ` + watchmanItemWaitsForOwnerSQL + `
+	  AND (pass_by = '` + GuardByOwner + `' OR NOT ` + watchmanItemWaitsForOwnerSQL + `
 	  AND (owner_done_at IS NOT NULL OR feedback != '' OR NOT (
 		(ref_kind = 'ask' AND EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id AND (a.status = 'withdrawn' OR ` + wmOrchestratorAnswered("a") + `)))
-		OR (ref_kind = 'permission' AND EXISTS (SELECT 1 FROM permission_requests r WHERE r.id = watchman_items.ref_id AND r.status = '` + PermissionExpired + `')))))`
+		OR (ref_kind = 'permission' AND EXISTS (SELECT 1 FROM permission_requests r WHERE r.id = watchman_items.ref_id AND r.status = '` + PermissionExpired + `'))))))`
 
 // OwnerLinesGoneSettled reports whether the owner dealt with an item of the
 // session that was left to him for a lost conversation (OwnerLinesGone) at or
