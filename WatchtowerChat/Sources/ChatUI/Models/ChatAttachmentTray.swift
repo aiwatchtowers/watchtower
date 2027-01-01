@@ -65,6 +65,11 @@ public final class ChatAttachmentTray {
 
     /// Attaches a file: the Mac passes a path, the phone a sealed upload.
     public func attach(_ source: ChatAttachSource) async {
+        _ = await upload(source)
+    }
+
+    /// Whether the engine took this file: the draft's own list may change while it uploads.
+    private func upload(_ source: ChatAttachSource) async -> Bool {
         let name: String = switch source {
         case .path(let path): URL(fileURLWithPath: path).lastPathComponent
         case .sealedUpload(let upload): upload.name
@@ -74,7 +79,7 @@ public final class ChatAttachmentTray {
         guard let conversationID = await ensureConversation() else {
             // No chat to attach to: the creation's own reason (a refused chat_new or first turn), naming the file.
             refuseImport(name, creationFailure() ?? ChatConversationModel.couldNotSend)
-            return
+            return false
         }
         let (mime, size) = Self.facts(of: source)
         do {
@@ -82,6 +87,7 @@ public final class ChatAttachmentTray {
             case .applied(.attachment(let id)):
                 attachments.append(ChatComposerAttachment(id: id, name: name, mime: mime, size: size))
                 setNotice(nil)
+                return true
             case .applied:
                 break
             case let .refused(code, message):
@@ -91,6 +97,7 @@ public final class ChatAttachmentTray {
             // The host went away before it answered: the file is not attached; nothing else failed.
             refuseImport(name, Self.attachUnreachableLine)
         }
+        return false
     }
 
     /// Drops an attachment from the draft (the engine deletes the stored file).
@@ -164,9 +171,7 @@ public final class ChatAttachmentTray {
         try fileManager.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try data.write(to: file, options: .atomic)
         try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        let before = attachments.count
-        await attach(.path(file.path))
-        return attachments.count > before
+        return await upload(.path(file.path))
     }
 
     /// The line of a paste whose temp file could not be written.
