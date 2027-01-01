@@ -776,3 +776,77 @@ func TestOwnerLinesGone_SettledByTheOwnerOnly(t *testing.T) {
 		})
 	}
 }
+
+// leftCheck is a check of k1 in session 5 that was left to the owner.
+func leftCheck(t *testing.T, d *DB) int64 {
+	t.Helper()
+	id, _, err := d.QueueGuardCheck(wmGuardCall(5, "k1"), wmGuardNow)
+	require.NoError(t, err)
+	it, err := d.leaseAnyWatchmanItem(wmGuardNow, time.Minute, func(it WatchmanItem) bool { return it.ID == id })
+	require.NoError(t, err)
+	require.NotNil(t, it)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		ok, err := d.LeaveGuardCheckTx(tx, id, *it.LeaseUntil, "make deploy", WatchmanOutcome{ParkReason: "it is gone", Error: OwnerLinesGone}, wmGuardNow)
+		require.True(t, ok)
+		return err
+	}))
+	return id
+}
+
+// The owner's no stands for the same call as any refusal does, and is known
+// after that. It ends what Watchman has for the call, a check being decided
+// too; so does his yes, which is for one run.
+func TestOwnersAnswerToAGuardStop_SameCall(t *testing.T) {
+	at := wmGuardNow.Add(time.Minute)
+	for name, allow := range map[string]bool{"no": false, "yes": true} {
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			wmTestWorkbench(t, d, 1)
+			stop := leftCheck(t, d)
+			var open [3]int64
+			for i, c := range []GuardCall{wmGuardCall(5, "k1"), wmGuardCall(5, "k2"), wmGuardCall(6, "k1")} {
+				var err error
+				open[i], _, err = d.QueueGuardCheck(c, at)
+				require.NoError(t, err)
+			}
+			_, err := d.leaseAnyWatchmanItem(at, time.Minute, func(it WatchmanItem) bool { return it.ID == open[0] })
+			require.NoError(t, err)
+			require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+				if allow {
+					_, err := d.AllowGuardStopTx(tx, stop, "k1", at)
+					return err
+				}
+				_, err := d.DenyGuardStopTx(tx, stop, at)
+				return err
+			}))
+			assert.Equal(t, "superseded", wmGuardItem(t, d, open[0]).Outcome)
+			assert.Empty(t, wmGuardItem(t, d, open[0]).GuardText)
+			assert.Equal(t, "queued", wmGuardItem(t, d, open[1]).State, "another call")
+			assert.Equal(t, "queued", wmGuardItem(t, d, open[2]).State, "another session")
+
+			no, err := d.OwnerRefusedGuardCall(context.Background(), 5, "k1")
+			require.NoError(t, err)
+			state := wmTakePass(t, d, 5, GuardByWatchman, at.Add(GuardPassFor-time.Minute), "k1")
+			if allow {
+				assert.Nil(t, no)
+				assert.Equal(t, GuardState{}, state)
+				return
+			}
+			require.NotNil(t, no)
+			assert.True(t, no.Equal(at))
+			assert.Equal(t, GuardState{Refused: GuardOwnerRefused}, state)
+			assert.Equal(t, GuardState{}, wmTakePass(t, d, 5, GuardByWatchman, at.Add(GuardPassFor), "k1"))
+			assert.Equal(t, GuardState{}, wmTakePass(t, d, 5, GuardByOwner, at, "k1"), "an owner's action asks him again")
+		})
+	}
+}
+
+// A pass Watchman gave before does not outlive the owner's no.
+func TestDenyGuardStop_EndsWatchmansPass(t *testing.T) {
+	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	stop := leftCheck(t, d)
+	wmGuardCheck(t, d, 5, "k1", true, "", wmGuardNow)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { _, err := d.DenyGuardStopTx(tx, stop, wmGuardNow); return err }))
+	assert.False(t, wmTakePass(t, d, 5, GuardByWatchman, wmGuardNow.Add(time.Minute), "k1").Passed)
+}

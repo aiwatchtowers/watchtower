@@ -29,7 +29,8 @@ func IsQueuedID(id string) bool { return strings.HasPrefix(id, queuedID) }
 type Taken struct {
 	// Queued is the line as a read gave it while it waited.
 	Queued Entry
-	// ID is the entry of Result.Entries it is now; "" = it is not the owner's.
+	// ID is the entry of Result.Entries it is now; "" = it is surely not the
+	// owner's.
 	ID string
 }
 
@@ -42,7 +43,7 @@ const (
 )
 
 // queueEvent is one step of a queued line. entry is where a taken one stands in
-// Result.Entries, -1 when it is no owner entry.
+// Result.Entries, -1 when it is surely not the owner's.
 type queueEvent struct {
 	op    queueOp
 	id    string
@@ -61,9 +62,17 @@ func (st *state) noteQueue(rec record, at time.Time, first int) {
 	case "assistant":
 		st.drained = false
 	case "queue-operation":
-		var op, text string
-		_ = json.Unmarshal(rec.Operation, &op)
-		_ = json.Unmarshal(rec.Content, &text)
+		var op string
+		var said *string
+		unread := json.Unmarshal(rec.Operation, &op) != nil
+		if err := json.Unmarshal(rec.Content, &said); unread || (op == "enqueue" && (err != nil || said == nil)) {
+			st.res.PassOver(st.start, nil) // an unknown form: passedEntries reads what it can
+			return
+		}
+		text := ""
+		if said != nil {
+			text = *said
+		}
 		switch text = strings.TrimSpace(text); {
 		case op == "dequeue":
 			st.drained = true
@@ -73,7 +82,7 @@ func (st *state) noteQueue(rec record, at time.Time, first int) {
 			st.res.queue = append(st.res.queue, queueEvent{op: queueAdd, id: queuedID + strconv.FormatInt(st.start, 10), at: at, text: text})
 		}
 	case "attachment", "user":
-		text, ok := st.takenText(rec)
+		text, others, ok := st.takenText(rec)
 		if !ok {
 			return
 		}
@@ -83,36 +92,48 @@ func (st *state) noteQueue(rec record, at time.Time, first int) {
 			if strings.HasPrefix(text, "<command-name>") { // queued as it was typed
 				ev.text = st.res.Entries[first].Text
 			}
+		} else if !others {
+			return // whose it is stays unknown, and so does the line that waits
 		}
 		st.res.queue = append(st.res.queue, ev)
 	}
 }
 
 // takenText is the text of a record that may be a line from the queue, as it
-// was queued.
-func (st *state) takenText(rec record) (string, bool) {
-	content, origin := rec.Message.Content, rec.Origin
+// was queued. others: its origin proves that the owner did not type it.
+func (st *state) takenText(rec record) (text string, others, ok bool) {
+	content, origin, mode := rec.Message.Content, rec.Origin, ""
 	if rec.Type == "attachment" {
 		var att struct {
 			Type   string          `json:"type"`
+			Mode   json.RawMessage `json:"commandMode"`
 			Origin json.RawMessage `json:"origin"`
 			Prompt json.RawMessage `json:"prompt"`
 		}
 		if json.Unmarshal(rec.Attachment, &att) != nil || att.Type != "queued_command" {
-			return "", false
+			return "", false, false
 		}
 		content, origin = att.Prompt, att.Origin
+		_ = json.Unmarshal(att.Mode, &mode) // another form is an unknown mode
 	} else if !st.drained {
-		return "", false
+		return "", false, false
 	}
 	c, _, ok := decodeUserContent(content)
-	text := strings.Join(c.texts, "\n")
+	text = strings.Join(c.texts, "\n")
 	if ok && rec.Type == "user" && peerorigin.IsPeer(origin) {
 		text, ok = peerorigin.Unwrap(origin, text)
 	}
+	var from struct {
+		Kind string `json:"kind"`
+	}
+	_ = json.Unmarshal(origin, &from) // another form is an unknown origin
+	others = peerorigin.IsPeer(origin) || mode == taskOrigin || from.Kind == taskOrigin || from.Kind == "coordinator"
 	text = strings.TrimSpace(text)
-	return text, ok && text != ""
+	return text, others, ok && text != ""
 }
+
+// taskOrigin is the origin's kind and the command mode of a task's notice.
+const taskOrigin = "task-notification"
 
 // queuedEntry is a line that waits in the queue, or was put back from there, as
 // an owner entry; false when it is surely not his. OwnerWords puts DoubtMark

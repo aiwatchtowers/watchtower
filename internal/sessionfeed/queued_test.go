@@ -51,6 +51,12 @@ func TestReadMainFrom_LineTypedInATurn(t *testing.T) {
 			[]ownerRead{{"u1", "do not merge", "05"}, {"Q1", doubt, "07"}}},
 		"typed twice, both taken": {busy + wait + queueAt("enqueue", "do not merge", "07") + takenRec("u1", "do not merge") + takenRec("u2", "do not merge"),
 			[]ownerRead{{"u1", "do not merge", "05"}, {"u2", "do not merge", "07"}}},
+		"taken in an unknown mode": {busy + wait + queuedRec("u1", nil, map[string]any{"prompt": "do not merge", "commandMode": "later"}),
+			[]ownerRead{{"Q0", doubt, "05"}}},
+		"taken from an unknown origin": {busy + wait + queuedRec("u1", nil, map[string]any{"prompt": "do not merge", "origin": map[string]any{"kind": "later"}}),
+			[]ownerRead{{"Q0", doubt, "05"}}},
+		"a task's in the turn": {busy + wait + queuedRec("u1", nil, map[string]any{"prompt": "do not merge", "origin": map[string]any{"kind": "task-notification"}}),
+			[]ownerRead{}},
 		"another session's in the turn":    {busy + peer(peerQueuedRec("p1", "do not merge")), []ownerRead{}},
 		"another session's after the turn": {busy + queueAt("enqueue", peerEnvelope("do not merge"), "05") + queueAt("dequeue", "", "06") + peerUserRec("p1", "do not merge"), []ownerRead{}},
 		"another session's, waits":         {busy + queueAt("enqueue", peerEnvelope("do not merge"), "05"), []ownerRead{}},
@@ -118,4 +124,32 @@ func TestReadMainFrom_QueuedLineTooLong(t *testing.T) {
 	res, err := ReadMainFrom(context.Background(), c, nil)
 	require.NoError(t, err)
 	assert.Len(t, ownerReads(res.Entries), 1)
+}
+
+// An enqueue in an unknown form may be the owner's.
+func TestReadMainFrom_QueuedLineInAnUnknownForm(t *testing.T) {
+	rec := func(fields string) string {
+		return `{"type":"queue-operation",` + fields + `"timestamp":"2026-10-01T10:00:05Z"}` + "\n"
+	}
+	for name, tc := range map[string]struct {
+		fields string
+		want   []string
+	}{
+		"blocks":     {`"operation":"enqueue","content":[{"type":"text","text":"do not merge"}],`, []string{DoubtMark + "do not merge"}},
+		"an object":  {`"operation":"enqueue","content":{"said":"do not merge"},`, []string{DoubtMark + unreadNote}},
+		"none":       {`"operation":"enqueue",`, []string{DoubtMark + unreadNote}},
+		"empty":      {`"operation":"enqueue","content":"",`, nil},
+		"no enqueue": {`"operation":"dequeue",`, nil},
+		"unknown op": {`"operation":{"kind":"enqueue"},"content":"do not merge",`, []string{DoubtMark + "do not merge"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ReadMainFrom(context.Background(), writeConv(t, t.TempDir(), "A", rec(tc.fields)), nil)
+			require.NoError(t, err)
+			var got []string
+			for _, r := range ownerReads(res.Entries) {
+				got = append(got, r.words)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }

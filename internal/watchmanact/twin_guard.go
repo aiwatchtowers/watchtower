@@ -71,13 +71,25 @@ func (j *job) guardCheck(ctx context.Context) {
 		j.guardNotChecked(ctx, call.Call, cmp.Or(j.it.Error, guardOutOfTime))
 		return
 	}
+	// A no the owner gives later closes this check (db.DenyGuardStopTx).
+	no, err := j.t.d.DB.OwnerRefusedGuardCall(ctx, j.it.SessionID, j.it.GuardKey)
+	if err != nil {
+		j.guardFailed(ctx, call.Call, err)
+		return
+	}
+	if no != nil && j.now().Before(no.Add(GuardPassFor)) {
+		o := j.outcome(OutcomeAnswered)
+		o.Rationale = db.GuardOwnerRefused
+		j.answerGuard(ctx, call.Call, false, o)
+		return
+	}
 	var dec watchman.Decision
 	err = j.decideWaiting(ctx, func(lines []watchman.OwnerLine) (bool, error) {
 		spent := dec.Usage
 		var err error
 		dec, err = j.t.d.Decide(ctx, watchman.Item{
 			WorkbenchID: j.it.WorkbenchID, ItemID: j.it.ID, SessionID: j.it.SessionID, TargetID: j.it.TargetID, Category: watchman.CategoryPermission,
-			Options: permissionOptions, Situation: guardSituation(j.it.ParkReason, call), DecidedBefore: j.now(), OwnerLines: lines,
+			Options: permissionOptions, Situation: guardSituation(j.it.ParkReason, call, no), DecidedBefore: j.now(), OwnerLines: lines,
 		})
 		dec.Usage = addUsage(spent, dec.Usage)
 		return false, err
@@ -132,10 +144,15 @@ func (j *job) guardToOwner(ctx context.Context, call GuardCheckedCall, reason st
 }
 
 // guardSituation is a stopped call as the model reads it: why it was stopped,
-// the tool, the folder and, last, so that nothing in it reads as another
-// part, the whole call. The stored text is redacted already.
-func guardSituation(limit string, c GuardCheckedCall) string {
-	lines := []string{guardFact(watchman.HardLimit(limit), c.Word), "Tool: " + onOneLine(c.Tool), "Folder: " + onOneLine(c.Cwd)}
+// when the owner refused this same call (no; nil = he did not), the tool, the
+// folder and, last, so that nothing in it reads as another part, the whole
+// call. The stored text is redacted already.
+func guardSituation(limit string, c GuardCheckedCall, no *time.Time) string {
+	lines := []string{guardFact(watchman.HardLimit(limit), c.Word)}
+	if no != nil {
+		lines = append(lines, "The owner was asked about this same call in this session at "+no.UTC().Format(time.RFC3339)+": the owner did not allow it.")
+	}
+	lines = append(lines, "Tool: "+onOneLine(c.Tool), "Folder: "+onOneLine(c.Cwd))
 	if c.Description != "" {
 		lines = append(lines, "The agent's description of it, which is not run: "+onOneLine(c.Description))
 	}

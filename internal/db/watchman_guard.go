@@ -38,6 +38,8 @@ const (
 	// GuardRefusedNoWhy of one he gave no reason for.
 	GuardNotChecked   = "Watchman could not check this. Do it another way."
 	GuardRefusedNoWhy = "Do it another way."
+	// GuardOwnerRefused is the reason while the owner's own no stands.
+	GuardOwnerRefused = "The owner did not allow it. Do it another way."
 
 	// GuardOwnerUnread and GuardOwnerWriting are the error of a refusal of the
 	// moment, of a check or a permission prompt: what the owner wrote in the
@@ -244,14 +246,22 @@ func guardPassSQL(n int) string {
 		AND pass_by = ? AND pass_used_at IS NULL AND pass_until > ? ORDER BY pass_until, id LIMIT 1`
 }
 
-// newestGuardState reads the newest item of a call (args: the session, then
+// newestGuardState is the owner's own no within GuardPassFor, else the newest
+// item of a call (args: the session, then
 // the keys): open, or refused within GuardPassFor; the zero state for
 // anything else, a refusal of the moment (GuardOwnerUnread) among them.
 func (db *DB) newestGuardState(args []any, now time.Time) (GuardState, error) {
+	no, err := db.ownerRefusedGuardCall(context.Background(), args)
+	if err != nil {
+		return GuardState{}, err
+	}
+	if no != nil && now.Before(no.Add(GuardPassFor)) {
+		return GuardState{Refused: GuardOwnerRefused}, nil
+	}
 	var id int64
 	var state, outcome, choice, reason, errText string
 	var decided sql.NullString
-	err := db.QueryRow(guardNewestSQL(len(args)-1), args...).Scan(&id, &state, &outcome, &choice, &reason, &errText, &decided)
+	err = db.QueryRow(guardNewestSQL(len(args)-1), args...).Scan(&id, &state, &outcome, &choice, &reason, &errText, &decided)
 	if errors.Is(err, sql.ErrNoRows) {
 		return GuardState{}, nil
 	}
@@ -272,6 +282,33 @@ func (db *DB) newestGuardState(args []any, now time.Time) (GuardState, error) {
 		reason = cmp.Or(reason, GuardNotChecked)
 	}
 	return GuardState{Refused: cmp.Or(reason, GuardRefusedNoWhy)}, nil
+}
+
+// OwnerRefusedGuardCall is when the owner said no to the call key of the
+// session; nil when he did not, or allowed it since.
+func (db *DB) OwnerRefusedGuardCall(ctx context.Context, sessionID int64, key string) (*time.Time, error) {
+	no, err := db.ownerRefusedGuardCall(ctx, []any{sessionID, key})
+	if err != nil {
+		return nil, fmt.Errorf("reading the owner's answer to a call of session %d: %w", sessionID, err)
+	}
+	return no, nil
+}
+
+// ownerRefusedGuardCall is OwnerRefusedGuardCall for args: the session, then
+// the call's keys.
+func (db *DB) ownerRefusedGuardCall(ctx context.Context, args []any) (*time.Time, error) {
+	var choice string
+	var at sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT choice, owner_done_at FROM watchman_items WHERE `+guardCallSQL(len(args)-1)+`
+		AND outcome = 'parked' AND owner_done_at IS NOT NULL AND (choice = '`+guardDeny+`' OR pass_by = '`+GuardByOwner+`')
+		ORDER BY owner_done_at DESC, id DESC LIMIT 1`, args...).Scan(&choice, &at)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && choice != guardDeny) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return wmParseNullTime(at)
 }
 
 // QueueGuardCheck queues the call for Watchman. While the same call of the

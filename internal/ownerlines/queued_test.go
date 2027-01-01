@@ -98,3 +98,16 @@ func TestSession_SameTextTypedTwiceInATurn(t *testing.T) {
 	assert.Equal(t, []string{"stop", "stop"}, f.lines())
 	assert.Equal(t, []string{"stop", "stop"}, f.lines())
 }
+
+// Nothing proves that it was another's: the saved line stays, in doubt.
+func TestSession_QueuedLineTakenInAnUnknownForm(t *testing.T) {
+	f := newFixture(t, "claude")
+	f.open(convA)
+	f.state("working")
+	f.append(convA, queueRec(t, "enqueue", "do not merge", f.tick()))
+	require.Equal(t, marked("do not merge"), f.lines())
+	f.append(convA, tookRec(t, "u1", "do not merge", "later", f.tick()))
+	assert.Equal(t, marked("do not merge"), f.lines())
+	_, saved := f.saved()
+	assert.Equal(t, marked("do not merge"), saved)
+}

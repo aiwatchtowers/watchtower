@@ -317,7 +317,8 @@ func GuardStopOpenSQL(at string) string {
 // GuardPassFor from now, on his stop itemID. key is the stop's own guard_key,
 // or for a merge the key of the pinned command, which then takes the stop's
 // place: the stopped merge never passes as it stood. The session's other open
-// stops of the same call, or of the same pull request, are settled with it.
+// stops of the same call, or of the same pull request, are settled with it, and
+// Watchman's open checks of the call are closed: a yes is for one run.
 // settled: somebody answered the stop before, and nothing is written.
 func (db *DB) AllowGuardStopTx(tx *sql.Tx, itemID int64, key string, now time.Time) (settled bool, err error) {
 	if key == "" {
@@ -347,10 +348,18 @@ func (db *DB) AllowGuardStopTx(tx *sql.Tx, itemID int64, key string, now time.Ti
 
 // DenyGuardStopTx settles the owner's stop itemID and the session's same ones
 // with no pass, and drops their text. Watchman's checks and unused passes of
-// the same pull request end with it. settled as in AllowGuardStopTx; a stop
+// the same call or pull request end with it, and the no stands for the call
+// (OwnerRefusedGuardCall), kept as the stop's choice. settled as in AllowGuardStopTx; a stop
 // whose pass is running is settled too.
 func (db *DB) DenyGuardStopTx(tx *sql.Tx, itemID int64, now time.Time) (settled bool, err error) {
-	return answerGuardStop(tx, itemID, now, true, func(*WatchmanItem) error {
+	return answerGuardStop(tx, itemID, now, true, func(it *WatchmanItem) error {
+		if _, err := tx.Exec(`UPDATE watchman_items SET choice = '`+guardDeny+`' WHERE id = ?`, itemID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE watchman_items SET pass_until = NULL WHERE session_id = ? AND guard_key = ? AND kind = 'guard'
+			AND pass_by = '`+GuardByWatchman+`' AND pass_used_at IS NULL`, it.SessionID, it.GuardKey); err != nil {
+			return err
+		}
 		if err := dropGuardMergeChecks(tx, itemID, now); err != nil {
 			return err
 		}
@@ -384,6 +393,12 @@ func answerGuardStop(tx *sql.Tx, itemID int64, now time.Time, byOwner bool, answ
 	}
 	if err := answer(it); err != nil {
 		return false, fmt.Errorf("answering the stop %d: %w", itemID, err)
+	}
+	if byOwner { // also one being decided: its lease no longer holds
+		if _, err := tx.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded', error = '', guard_text = '', decided_at = ?, lease_until = NULL
+			WHERE session_id = ? AND guard_key = ? AND kind = 'guard' AND state IN ('queued', 'deciding')`, wmTime(now), it.SessionID, it.GuardKey); err != nil {
+			return false, fmt.Errorf("closing the checks of the call of stop %d: %w", itemID, err)
+		}
 	}
 	same, args := `guard_key = ?`, []any{it.GuardKey}
 	if it.MergePR != nil && it.MergePR.Number > 0 {

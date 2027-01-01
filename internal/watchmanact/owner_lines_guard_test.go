@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -442,9 +443,18 @@ func TestPermission_ConversationGone(t *testing.T) {
 		assert.Equal(t, db.OwnerLinesGone, it.Error)
 		assert.Zero(t, e.decideCalls())
 
-		time.Sleep(time.Minute)
-		_, err = e.db.Exec(`UPDATE watchman_items SET owner_done_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), itemID)
+		// His answer to any item left for this loss settles it.
+		text, err := GuardCheckedCall{Tool: "Bash", Call: "a push"}.StoredText()
 		e.must(err)
+		stop, _, err := e.db.QueueGuardCheck(db.GuardCall{WorkbenchID: e.wb, SessionID: e.session, Key: "k", Text: text,
+			Question: "unreadable — Bash: a push", Limit: "unreadable"}, time.Now())
+		e.must(err)
+		e.run()
+		wantOutcome(t, e.item(stop), OutcomeParked)
+		time.Sleep(time.Minute)
+		res, err := DenyGuardStop(context.Background(), e.db, func(string) error { return nil }, stop, "", "", time.Now)
+		e.must(err)
+		require.False(t, res.Settled)
 		reqID, again := e.permission("Bash", "go test ./...", false)
 		e.run()
 		wantOutcome(t, e.item(again), OutcomeAnswered)
@@ -462,5 +472,50 @@ func TestPermission_HardLimitReadsNoLines(t *testing.T) {
 		wantOutcome(t, e.item(itemID), OutcomeParked)
 		assert.Equal(t, limitReason(watchman.LimitRelease), e.item(itemID).ParkReason)
 		assert.Zero(t, l.reads)
+	})
+}
+
+// The owner's no to a check that was left to him stands for the same call: no
+// new check can allow it while it does, and the model hears of it later.
+func TestGuardCheck_AfterTheOwnersNo(t *testing.T) {
+	guardLinesEnv(t, func(t *testing.T, e *guardEnv, l *typedLines) {
+		l.write("start")
+		l.lose()
+		e.agentState("waiting")
+		_, stop := e.recheck("k", "a push")
+		e.run()
+		wantOutcome(t, e.full(stop), OutcomeParked)
+		time.Sleep(time.Minute)
+		at := time.Now()
+		res, err := DenyGuardStop(context.Background(), e.db, func(string) error { return nil }, stop, "", "", time.Now)
+		e.must(err)
+		require.False(t, res.Settled)
+
+		state, _ := e.recheck("k", "a push")
+		assert.Equal(t, db.GuardOwnerRefused, state.Refused)
+		// A hook that looked right before the no queues its check after it.
+		late := stopCall(t, e.db, e.wb, e.session, "k", GuardCheckedCall{Tool: "Bash", Call: "a push"}, e.clock())
+		e.run()
+		assert.Equal(t, "deny", e.full(late).Choice)
+		assert.Equal(t, db.GuardOwnerRefused, e.full(late).Rationale)
+		assert.Zero(t, e.decideCalls())
+
+		time.Sleep(GuardPassFor)
+		state, again := e.recheck("k", "a push")
+		require.Empty(t, state.Refused)
+		e.run()
+		assert.Equal(t, "allow", e.full(again).Choice)
+		require.Equal(t, 1, e.decideCalls())
+		got := e.decided[0]
+		fact := "The owner was asked about this same call in this session at " + at.UTC().Format(time.RFC3339) + ": the owner did not allow it."
+		assert.Contains(t, got.Situation, fact)
+		assert.True(t, strings.HasPrefix(got.Situation, guardFactPrefix))
+		assert.Less(t, strings.Index(got.Situation, fact), strings.Index(got.Situation, "The whole call:"))
+		assert.Empty(t, e.ownerTexts(0), "it is no line of his")
+
+		other := e.check("another push")
+		e.run()
+		require.Equal(t, "allow", e.full(other).Choice)
+		assert.NotContains(t, e.decided[1].Situation, "did not allow")
 	})
 }
