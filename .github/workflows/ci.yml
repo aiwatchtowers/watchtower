@@ -352,8 +352,8 @@ jobs:
   # Dead links, repo paths and doc citations, the feature index and the
   # docs/README.md table (internal/docscheck). On every change, with no path
   # filter: a document breaks when the code it names moves, and code when the
-  # document it cites goes. Nothing in it needs cgo. No Go cache: this fast job would save
-  # a nearly empty one under the key the heavy Go jobs share.
+  # document it cites goes. Nothing in it needs cgo. No Go cache: this fast
+  # job would save a nearly empty one under the key the heavy Go jobs share.
   docs-check:
     name: Docs Check
     needs: gate

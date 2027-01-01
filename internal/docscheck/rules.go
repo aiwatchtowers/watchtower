@@ -354,9 +354,9 @@ var (
 	// What may stand before docs/: nothing, ./ and ../, a shell variable, or
 	// this repository's own address.
 	citationRe = regexp.MustCompile(`(?:^|[^\w./-])(?:\$\w+|https://github\.com/aiwatchtowers/watchtower/(?:blob|tree|raw)/main)?/?(?:\.\.?/)*` +
-		`(docs/[\w./+-]*?[\w+-]\.(?:md|html|json|png|svg))\b(?:#([^\s"'<>()\[\]\\|` + "`" + `]*[\p{L}\p{N}\p{M}_-]))?`)
+		`(docs/[\w./+-]*?[\w+-]\.(?:md|html|json|png|svg))\b(?:#((?:[\p{L}\p{N}\p{M}_.-]|%[0-9A-Fa-f]{2})*(?:[\p{L}\p{N}\p{M}_-]|%[0-9A-Fa-f]{2})))?`)
 
-	slashComment = regexp.MustCompile(`(?m)(?:^|\s)(?://.*|/\*(?s:.*?)\*/)`)
+	slashComment = regexp.MustCompile(`(?m)(?:^|\s)(?://|/\*).*`)
 	hashComment  = regexp.MustCompile(`(?m)(?:^|\s)#.*`)
 	comments     = map[string]*regexp.Regexp{
 		".go": slashComment, ".swift": slashComment, ".js": slashComment, ".cjs": slashComment, ".mjs": slashComment, ".ts": slashComment,

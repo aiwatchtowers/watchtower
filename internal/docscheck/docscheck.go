@@ -8,7 +8,8 @@
 //
 // Known limits: of `path.Symbol` only the path is verified; paths in fenced
 // code are not checked; an undefined [x][y] and a definition nothing uses are
-// not reported; srcset is not read.
+// not reported; srcset is not read; in a test, only the first line of a block
+// comment is.
 package docscheck
 
 import (
@@ -33,7 +34,8 @@ type Finding struct {
 func (f Finding) String() string { return fmt.Sprintf("%s:%d: %s", f.File, f.Line, f.Message) }
 
 // Exemption leaves findings out, for a reason. A Target that ends in /... also
-// stands for everything below that folder. One that no longer matches anything is an error of its own.
+// stands for everything below that folder. One that no longer matches anything
+// is an error of its own.
 type Exemption struct {
 	File, Target, Reason string
 }
