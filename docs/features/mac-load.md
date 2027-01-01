@@ -93,7 +93,7 @@ Both only read. Types and `omitempty` rules: `internal/tower/api/macload.go`.
 
 ## The iPhone
 
-The hub's slice, its records, cadence, restart and switch are in [go-hub.md](go-hub.md) ("The Mac's load on the phone"). In short: the phone sends `mac_load_request {period}`, which counts for 2 minutes from the **phone's** `created_at`; while one counts, the hub publishes the numbers every 5 s over Relay and every 30 s over iCloud, and the asked chart every minute.
+The hub's slice, its records, cadence, restart and switch are in [go-hub-actions.md](go-hub-actions.md) ("The Mac's load"). In short: the phone sends `mac_load_request {period}`, which counts for 2 minutes from the **phone's** `created_at`; while one counts, the hub publishes the numbers every 5 s over Relay and every 30 s over iCloud, and the asked chart every minute.
 
 - **When it asks:** at once, on a change of the period, and every minute, while the section is on screen and the app is in front (`MacLoadWatch`). An absence of up to 5 s, such as scrolling past and back, does not end a look: the minute and the count of silence go on. After a longer one it asks at once.
 - **How it is sent:** through `ActionOutbox.sendNow`, outside the ordered outbox. A request that cannot be sent is dropped, never queued and never under Not delivered; while the section is still looked at, a new one follows 5 s later, because the network is often not up yet as the app comes to the front. `holdFlushes()` and `drain()` wait for a running one, so none is written after a transport switch or a shutdown ([mobile-companion-kit.md](mobile-companion-kit.md)).

@@ -1,124 +1,101 @@
-# Linear connector (2026-10-15, Plan 1 of 3)
+# Linear connector
 
-Plan 1 ships the schema, the tracker-neutral views and the connector. Consumers (briefing, inbox, meeting prep, tools) are Plan 2; Desktop is Plan 3. Contracts: LINEAR-01..04 in `docs/inventory/linear.md`; the OWNER-01 Linear rung is in `docs/inventory/owner-identity.md`.
+Watchtower copies the issues of the Linear teams the owner selects into the database, next to Jira's, and the assistant can change them after an Approve. This note covers the connector: sign-in, sync, tables, tools, CLI and limits. What reads the data is in [linear-consumers.md](linear-consumers.md).
 
-## Architecture
+Specs: [integration](../superpowers/specs/2026-10-15-linear-integration-design.md), [tools](../superpowers/specs/2026-10-18-linear-automation-tools-design.md). Contracts: LINEAR-01..04 in [`docs/inventory/linear.md`](../inventory/linear.md), OWNER-01 in [`owner-identity.md`](../inventory/owner-identity.md). User guide: [Linear](../guide/features/linear.md).
 
-Connector (`internal/linear/`) → `linear_*` tables (migration 00119) → `tracker_*` views (migration 00120) over Jira and Linear. Consumers will read only `tracker_*`; connectors write the normalized columns (`status_category`, `state_changed_at`) so the views stay plain projections.
+The path of the data: `internal/linear/` → `linear_*` tables → `tracker_*` views over Jira and Linear → consumers. Connectors write the normalized columns (`status_category`, `state_changed_at`), so the views stay plain projections. Consumers read the views where one exists.
 
-## OAuth
+## Sign-in
 
-Authorization-code flow with PKCE (no client secret). The client id comes from `WATCHTOWER_LINEAR_CLIENT_ID`, else `linear.DefaultLinearClientID` (build-time `-X`, Makefile `LINEAR_ID`; release builds need `LINEAR_ID`/`WATCHTOWER_LINEAR_CLIENT_ID` in the build environment); with neither, `add`/`login` fail before opening a browser. The loopback listener tries fixed ports 18531..18535, so the Linear OAuth app must register `http://localhost:18531/callback` ... `18535`. Tokens rotate: every refresh returns a new refresh token, saved before use and single-flight across goroutines and processes (LINEAR-02); token and revoke calls time out after 30 s. The token is the account's `linear_token` sign-in, sealed in `account_secrets` (#994, [db-encryption.md](db-encryption.md#sign-ins-in-the-database-994)).
+### OAuth
 
-## Company client (2026-11-19, #1887)
+- Authorization-code flow with PKCE, no client secret. The client id comes from `WATCHTOWER_LINEAR_CLIENT_ID`, else `linear.DefaultLinearClientID` (build-time `-X`, Makefile `LINEAR_ID`). With neither, `add` and `login` fail before a browser opens. A release build needs `LINEAR_ID` or `WATCHTOWER_LINEAR_CLIENT_ID` in its environment.
+- The loopback listener tries the fixed ports 18531 to 18535. The Linear OAuth app must register `http://localhost:18531/callback` to `http://localhost:18535/callback`.
+- Tokens rotate: every refresh returns a new refresh token. It is saved before use, and only one goroutine or process refreshes at a time (LINEAR-02). Token and revoke calls time out after 30 s.
+- The token is the account's `linear_token` sign-in, sealed in `account_secrets` ([db-encryption.md](db-encryption.md)).
 
-`linear_accounts.company_slug` ties a workspace to a company bundle ([company-setup.md](company-setup.md)): `linear add --company <slug>` signs in with the bundle's client id (`resolveLinearOAuthConfigForCompany`), and the client is recorded per account as the `linear_client` sign-in (`internal/oauthclient`); refreshes resolve per account (bundle → stored client → env → baked). Our shared Linear app stays (D12; why Linear's terms allow it is under [Terms and admin need](#terms-and-admin-need-spike-s3-2026-11-18)). A refresh Linear refuses for the client is `oauthclient.ErrClientRejected` → status `error` with `invalid_client` (tied) or `unknown_client` (untied), never `revoked` (LINEAR-03). The Desktop groups workspaces by company, then **API keys** (`AccountGroup.Kind.apiKeys`: a key signs in through no app, whatever slug its row carries), then **Watchtower's Linear app**.
+### API key
 
-### Terms and admin need (spike S3, 2026-11-18)
+- `watchtower linear add --api-key` and `login --api-key` read the key from stdin; an empty key is refused.
+- The stored token carries `token_type: "api_key"`. The client sends it as a bare `Authorization` value (no `Bearer`) and never refreshes it, so it takes no refresh lock. A 401 is `ErrAuthRevoked`: the account goes `revoked` (LINEAR-03).
+- `remove` deletes the stored key and disables the account but revokes nothing at Linear: the owner revokes the key in Linear's settings.
+- `linear accounts` shows `auth`: `oauth`, `api_key`, empty with no stored token, or `error` for an unreadable one.
 
-Desk research in Linear's public documents; a sign-in as a non-admin member was not tried.
+### Company client
 
-- **No obligation we cannot meet.** There is no separate developer or app-distributor agreement, and nothing on data reporting, local storage, deletion on revoke, AI processing or app review. The [OAuth page](https://linear.app/developers/oauth-2-0-authentication) asks only for technical duties: check `state`, refresh early, handle auth failures. The [terms](https://linear.app/terms) let Linear limit, suspend or end API access at any time (§2.3).
-- **Rate limit** for an OAuth app: 5,000 requests and 2,000,000 complexity points an hour per user, then 429 with `Retry-After` ([rate limiting](https://linear.app/developers/rate-limiting)).
+`linear_accounts.company_slug` ties a workspace to a company bundle ([company-setup.md](company-setup.md)). `linear add --company <slug>` signs in with the bundle's client id (`resolveLinearOAuthConfigForCompany`). The client is recorded per account as the `linear_client` sign-in (`internal/oauthclient`), and a refresh resolves it per account: bundle, then stored client, then environment, then the built-in id.
+
+- A refresh that Linear refuses for the client itself is `oauthclient.ErrClientRejected`. The account gets status `error` with `invalid_client` (tied to a company) or `unknown_client` (not tied), never `revoked` (LINEAR-03).
+- The Desktop groups workspaces by company, then **API keys** (`AccountGroup.Kind.apiKeys`: a key signs in through no app, whatever slug its row carries), then **Watchtower's Linear app**.
+
+### Terms and admin need
+
+From Linear's public documents; a sign-in as a member who is not an admin was not tried.
+
+- **Our shared app may stay.** There is no separate developer or distributor agreement, and nothing on data reporting, local storage, deletion on revoke, AI processing or app review. The [OAuth page](https://linear.app/developers/oauth-2-0-authentication) asks only for technical duties: check `state`, refresh early, handle auth failures. The [terms](https://linear.app/terms) (§2.3) let Linear limit, suspend or end API access at any time.
+- **Rate limit** of an OAuth app: 5,000 requests and 2,000,000 complexity points an hour per user, then 429 with `Retry-After` ([rate limiting](https://linear.app/developers/rate-limiting)).
 - **Admin.** Creating an OAuth app takes an admin of the workspace that creates it, so a company's own client needs one and our shared app does not. A paid workspace can turn on [third-party app approvals](https://linear.app/docs/third-party-application-approvals): a member's sign-in then waits for an admin (`CompanyVendorGuide.adminNeeds`). Whether apps authorised before that switch keep working is not documented.
-
-## API key (2026-10-18, #694)
-
-An alternative to OAuth, for a workspace where the owner prefers a personal API key: `watchtower linear add --api-key` / `login --api-key` read the key from stdin (prompt `Linear API key: `, an empty key is refused). The stored token carries `token_type: "api_key"`; the client sends it as a bare `Authorization` value (no `Bearer`), never refreshes it (no refresh lock), and treats a 401 as `ErrAuthRevoked` (the account goes `revoked`, LINEAR-03). `add` identifies the workspace with `FetchViewerWithToken` as for OAuth. `remove` deletes the stored token and disables the account but revokes nothing at Linear: the owner revokes the key in Linear's settings. `linear accounts` shows `auth` (`oauth`|`api_key`, empty with no stored token, `error` for an unreadable or corrupt one) in text and `--json`.
 
 ## Sync
 
-`phaseLinearSync` runs every `linear.sync_interval_mins` (default 15) when `linear.enabled`, one syncer per account, errors isolated per account; `ErrAuthRevoked` marks the account `revoked` (LINEAR-03). The syncers are built once at daemon start (`wireLinearSyncers`), so an account added, disabled or removed is picked up on the daemon's next start (the Jira precedent).
+`phaseLinearSync` runs every `linear.sync_interval_mins` (default 15) when `linear.enabled`, one syncer per account, with errors isolated per account. `ErrAuthRevoked` marks the account `revoked` (LINEAR-03). `wireLinearSyncers` builds the syncers once at daemon start, so an added, disabled or removed account is picked up at the daemon's next start.
 
-- Per-team watermark in `linear_sync_state`; issues and comments are queried with `updatedAt gte since` (LINEAR-01). The watermark is the max issue `updatedAt` only; a quiet successful pass records the `since` it queried with.
-- First pass: every open issue plus issues updated within `linear.backfill_days` (default 90).
-- Pages: issues 25 per page (with nested labels 20, relations 20, history 50), comments 50, teams 50, users 100, cycles/projects 50. The client gate waits when remaining requests drop below 5 or complexity below 20000 and refuses waits over 10 minutes (`ErrRateLimited`).
-- `state_changed_at` means what Jira's `status_category_changed_at` means: the newest history entry that moved the issue to another status category (In Progress → In Review, both `started`, does not count); without one it falls back to the current category's timestamp (`startedAt`, `completedAt` or `canceledAt`).
-- Issues moved to an unselected team are reconciled by id account-wide each pass: a cheap id-only query over issues changed outside the selected teams since `linear_accounts.moved_watermark` (advanced only after a successful reconcile), then a full refetch (issues and comments) of the ids already stored. Issues of unselected teams that were never stored are not fetched; issues of a team the owner deselects keep refreshing for the same reason.
-- Archived or trashed issues are stored with `is_deleted = 1`. Issues are keyed by UUID; keys move (LINEAR-04).
-- Users are fetched each pass and mapped to Slack by email only (`db.ResolveLinearUsersByEmail`; manual mappings are untouched); Slack ids are back-filled onto issues (assignee and creator; `db.BackfillLinearSlackIDs`); comments keep their Linear author id. Comment mentions are read from the body's `suggestion_userMentions` nodes (`attrs.id`).
+- **Watermark:** one per team in `linear_sync_state`. Issues and comments are queried with `updatedAt gte since` (LINEAR-01). It is the largest issue `updatedAt` only; a quiet successful pass records the `since` it queried with.
+- **First pass:** every open issue plus the issues updated within `linear.backfill_days` (default 90).
+- **Pages:** issues 25 (with nested labels 20, relations 20, history 50), comments 50, teams 50, users 100, cycles and projects 50. The client waits when fewer than 5 requests or 20000 complexity points remain, and refuses a wait over 10 minutes (`ErrRateLimited`).
+- **`state_changed_at`** means the same as Jira's `status_category_changed_at`: the newest history entry that moved the issue to another status category. In Progress → In Review does not count (both are `started`). Without such an entry it is the current category's timestamp (`startedAt`, `completedAt` or `canceledAt`).
+- **Issues moved to an unselected team** are found by id for the whole account in each pass: an id-only query over issues changed outside the selected teams since `linear_accounts.moved_watermark`, then a full refetch (issues and comments) of the ids already stored. The watermark moves only after a successful reconcile. Issues of unselected teams that were never stored are not fetched; issues of a team the owner deselects keep refreshing for the same reason.
+- **Archived or trashed issues** are stored with `is_deleted = 1`. Issues are keyed by UUID; keys move (LINEAR-04).
+- **Users** are fetched in each pass and mapped to Slack by email only (`db.ResolveLinearUsersByEmail`; manual mappings are untouched). Slack ids are filled in on the issues' assignee and creator (`db.BackfillLinearSlackIDs`); comments keep their Linear author id. Comment mentions come from the body's `suggestion_userMentions` nodes (`attrs.id`).
 
-## Tables (00119)
+### States and labels for the write tools
 
-`linear_accounts`, `linear_teams` (selection), `linear_sync_state`, `linear_issues`, `linear_comments`, `linear_issue_history` (state and assignee changes), `linear_cycles`, `linear_projects`, `linear_relations`, `linear_user_map`.
+`linear_workflow_states` and `linear_labels` mirror each selected team's workflow states and labels. Every pass refreshes them per selected team; the first team that syncs also fetches the workspace labels, once per pass. A failure fails that team and leaves its watermark unmoved (`TestLinear01_StatesLabelsFailureHoldsWatermark`).
 
-## Views (00120)
+`Syncer.RefreshIssue` refetches one issue and its comments by id, stamps the Slack ids and moves no cursor. The write tools call it after a successful write; its failure is not fatal. Tests: `TestSyncer_MirrorsStatesAndLabelsForSelectedTeams`, `TestSyncer_WorkspaceLabelsOncePerPass`, `TestSyncer_RefreshIssueNoWatermark`, `TestSyncer_RefreshIssueStampsSlackIDs`.
 
-- `tracker_issues`: tracker, account_id, issue_id, key, project_key, title, description_text, status, status_category, status_changed_at, assignee_*, reporter_*, priority, priority_rank, points, due_date, iteration_id/name, container_kind/id/name, parent_key, labels, is_bug, is_blocked, url, created_at, updated_at, resolved_at, synced_at, is_deleted.
-- `tracker_comments` (the Linear branch shows the issue's current key, so comments follow a team move), `tracker_history` (tracker, account_id, issue key, id, field, from/to value and string, actor, changed_at), `tracker_iterations` (sprints and cycles with a derived state), `tracker_people`, `tracker_accounts` (enabled, non-removed accounts only).
+## Tables and views
 
-Read the migration for the exact column lists; the owner-open query shape is pinned by `TestTrackerIssues_OwnerOpenQueryUsesIndexes`.
+- **Tables:** `linear_accounts`, `linear_teams` (the selection), `linear_sync_state`, `linear_issues`, `linear_comments`, `linear_issue_history` (state and assignee changes), `linear_cycles`, `linear_projects`, `linear_relations`, `linear_user_map`, `linear_workflow_states`, `linear_labels`.
+- **`tracker_issues`:** one row per issue of either tracker, with the normalized status, people, priority, dates and container. `internal/db/schema.sql` has the exact columns. `TestTrackerIssues_OwnerOpenQueryUsesIndexes` pins the shape of the owner's open-issues query.
+- **`tracker_comments`, `tracker_history`:** the Linear branch shows the issue's current key, so comments and history follow a team move.
+- **`tracker_iterations`** (sprints and cycles with a derived state), **`tracker_people`**, **`tracker_accounts`** (enabled, not removed accounts only).
 
-## Mirrors for the write tools (migration 00142)
+## Tools
 
-`linear_workflow_states` and `linear_labels` hold each selected team's workflow states and labels. They are refreshed per selected team on every sync pass (the workspace labels once per pass, by the first team that syncs); a failure fails that team and leaves its watermark unmoved (guard `TestLinear01_StatesLabelsFailureHoldsWatermark`). `Syncer.RefreshIssue` refetches one issue (and its comments) by id, stamps the Slack ids (`db.BackfillLinearSlackIDs`) and moves no cursor; the write tools call it after a successful write (non-fatal). Contract note: `TestSyncer_MirrorsStatesAndLabelsForSelectedTeams`, `TestSyncer_WorkspaceLabelsOncePerPass`, `TestSyncer_RefreshIssueNoWatermark`, `TestSyncer_RefreshIssueStampsSlackIDs`.
+**Reads** (`internal/tools/linear_read.go`, from the database): `list_linear_teams` (with states and labels), `list_linear_issues` (team, state, state_type, assignee `me`, email or id, created_after, limit; newest first; no account gives an empty list), `get_linear_issue` (with comments; an earlier key resolves), `get_linear_status_history` (at most 20 keys), `list_linear_cycles` (automation surface only, like `list_jira_sprints`).
 
-## Tools (2026-10-18, #694; spec `docs/superpowers/specs/2026-10-18-linear-automation-tools-design.md`)
+**Writes** (`internal/tools/linear_write.go`) are `External`: propose, approve, apply (AGENT-03). Surfaces are main, target and automation; `create_linear_issue` also serves reactions.
 
-Reads (`internal/tools/linear_read.go`, no live call except where noted): `list_linear_teams` (with states and labels), `list_linear_issues` (team, state, state_type, assignee `me`|email|id, created_after, limit; newest first; no account gives an empty list), `get_linear_issue` (with comments; a previous key resolves), `get_linear_status_history` (at most 20 keys), `list_linear_cycles` (automation surface only, like `list_jira_sprints`).
+- `create_linear_issue`: team, title, description, labels, priority, assignee, state.
+- `add_linear_comment`, `transition_linear_issue` (state or state_type), `assign_linear_issue` (`me`, email, display name or `none`).
+- `update_linear_issue`: title, priority, `labels_add` and `labels_remove`, due_date, whole-number estimate.
 
-Writes (`internal/tools/linear_write.go`; `External`, surfaces main, target and automation, `create_linear_issue` also reaction; propose, approve, apply — AGENT-03): `create_linear_issue` (team, title, description, labels, priority, assignee, state), `add_linear_comment`, `transition_linear_issue` (state or state_type), `assign_linear_issue` (`me`, email, display name or `none`), `update_linear_issue` (title, priority, `labels_add`/`labels_remove`, due_date, whole-number estimate). Normalize pins the account, issue, team, state, assignee and label ids at propose time, resolving from the mirror first and doing one live refetch on a miss; an unknown label is refused, never created. `create_linear_issue` pins a client UUID (`issue_uuid`) and `add_linear_comment` one (`comment_uuid`, sent as the comment's `id`), so a Retry — and the always-on hub's settle of a stranded row — looks the landed issue or comment up instead of making a second one. An auth error at apply marks the account `revoked`.
+Rules of the writes:
 
-Automations: capability `linear:read|write@<TEAM>|*` (AUTO-01); issue tools are scoped by the issue's current team, a list call without `team` is the absent scope. Desktop: chat catalog entries, approval-card summary lines and the automation card's "Linear" source.
+- Normalize pins the account, issue, team, state, assignee and label ids at propose time. It resolves from the mirror first and does one live refetch on a miss. An unknown label is refused, never created.
+- `create_linear_issue` pins a client UUID (`issue_uuid`) and `add_linear_comment` one (`comment_uuid`, sent as the comment's `id`). A Retry, and the always-on hub when it settles a stranded row, looks the issue or comment up instead of making a second one.
+- An auth error at apply marks the account `revoked`.
 
-## Consumers
-
-### Core: briefing, day plan, inbox, targets (2026-10-18, #687)
-
-Briefing, day plan, inbox and targets read Linear through `tracker_*` and the Go API in `internal/db/tracker.go` (`ListTrackerIssues` with `TrackerIssueFilter`, `OwnerAssignedTrackerIssues`, `OwnerReportedActiveTrackerIssues`, `UnambiguousTrackerIssue`, `ActiveTrackerIterationStats`, `OwnerLinearIDs`, `LinearCommentsMentioning`, `LinearOwnComments`; `TrackerIssue.AsJiraIssue` feeds the shared `jira.BuildIssueContext` formatter). Every hot read is pinned by `TestTrackerConsumerQueries_UseIndexes`. Migration 00143 adds `linear` to `targets.source_type` and `day_plan_items.source_type`, and `linear_assigned` / `linear_comment_mention` to `inbox_items.trigger_type`.
-
-- **Owner identity:** `Owner.TrackerUserIDs(tracker)` — the Jira account id, or every `Owner.LinearUserIDs` (OWNER-01); without one, the Slack id through the `*_slack_id` bridge columns; with neither, nothing (never an empty key). The inbox also counts the ids `linear_user_map` maps to the owner's Slack id (`OwnerLinearIDs`, the Atlassian-id twin).
-- **Briefing** (`internal/briefing/jira.go`): each tracker's sections when its integration is enabled (`jira.enabled`, `linear.enabled`), Jira first. The Jira block is byte-identical to the pre-Linear one (`TestGatherJiraContext_JiraOutputUnchanged`). Linear: `MY LINEAR ISSUES`, `AWAITING MY INPUT (LINEAR)` (reported open issues; blocked = an incoming `blocks` relation from an open issue), `CYCLE PROGRESS` (active cycles from `tracker_iterations`), `STALE/OVERDUE LINEAR ISSUES`. The Jira feature toggles (`my_issues`, `awaiting_input`, `iteration_progress`) govern both (spec §3.5); stale/overdue are always on, as for Jira.
-- **Day plan** (`internal/dayplan`): open assigned issues of Jira (always) and Linear (when `linear.enabled`) share the prompt's issues section (the template is unchanged, so its heading still says Jira). The model names an issue item `jira`; `issueSourceType` stores it under the tracker its key belongs to (a key both trackers carry keeps the model's choice).
-- **Inbox** (`internal/inbox/linear_detector.go`): the Jira rules for Linear — see INBOX-02/09 in `docs/inventory/inbox-pulse.md`. Item `channel_id`/`sender_user_id` is the issue key, as for Jira.
-- **Targets:** `CreateTargetFromTrackerIssue` (dedup per tracker and key; priority from `priority_rank`); `SyncLinearTargetStatuses` after a clean Linear pass (`phaseLinearSync`), with `SyncJiraTargetStatuses`' rules (done → done, started → in_progress for a todo target, an ambiguous key is left alone); a moved key resolves through `previous_keys`. The targets resolver enriches `https://linear.app/<workspace>/issue/<KEY>` URLs from `tracker_issues` (the URL's workspace picks between equal keys; no live fallback) and `linear:` is a valid external ref. `watchtower targets` shows a Linear target's `[KEY Status]` badge.
-
-### Reaction commands (2026-10-18, #690)
-
-An emoji the dictionary maps to `create_jira_issue` or `create_linear_issue` (the seeded `:ticket:`) is routed before compose by `internal/reactioncmd/route.go` (in `dispatch`, so only a candidate that won a budget slot and its claim is routed): the issue keys in the reacted message, its whole thread (the lines compose also grounds on) and the channel's 200 newest synced messages are matched against `db.ReactionTrackerPrefixes`, read once per Run (Jira = `jira_sync_state` + `jira_issues.project_key`; Linear = `linear_teams.key`; both only of enabled, non-removed accounts, since a removed account keeps its rows; a prefix both own counts for neither). Only Jira keys → `create_jira_issue`; only Linear keys → `create_linear_issue`; both → the dictionary's tool (logged); none → the one connected tracker, else the dictionary's tool. A routed tool the reaction surface cannot dispatch, or any routing read error, keeps the dictionary's tool. The compose offers only the routed tracker's list — Jira projects for Jira, the selected Linear teams of enabled accounts for Linear (`db.ListReactionLinearTeams`, `KEY (account_id N)` for a key on several workspaces) — a deliberate deviation from spec §6's "available projects/teams from both" (controller ruling on PR #415): the two tools take different arguments, so the tracker is decided first and the model picks within it. The result is still a pending External proposal (REACT-04, AGENT-03). The router reads the trackers' own tables, not the Slack link table.
-
-### Knowledge: Slack links, ideas, Catch-Up, memory, search, meeting prep, dev tools (2026-10-18, #688/#689)
-
-Gating: the Jira switches govern both trackers (spec §3.5), and each tracker counts only while it is enabled. `jira.TrackerScope(cfg)` / `TrackerFeatureScope(cfg, toggle)` give the scope (`jira`, `linear`, or both) that every tracker-neutral reader passes as its tracker filter, so a switched-off tracker's stored rows never show up (Jira behaviour stays the same with Linear off). The key detector loads prefixes only for enabled trackers. Memory's Linear source runs behind `memory.sources.jira`.
-
-- **Slack links (migration 00144).** `jira_slack_links` is now `issue_slack_links` with `tracker` (`jira` | `linear`); existing rows were copied as `jira` (ids and the AUTOINCREMENT mark kept) and the per-kind identities (mention / track / decision) include `tracker`. The key detector moved to `internal/issuekey`: a key matches when its prefix is a known Jira project key (`GetKnownProjectKeys`) or a known Linear team key (`GetKnownLinearTeamKeys`: synced teams plus the team key of every stored issue); a prefix known to both writes one link per tracker. Gate: `jira.enabled || linear.enabled`, with prefixes loaded only for the enabled trackers; each tracker's prefixes reload on their own, so one tracker's failing table keeps the other's keys linking. Readers: Jira-only ones (`GetJiraIssuesFor*`, `GetJiraSlackLinksBy*`, without-Jira, the Swift `JiraQueries` twin) filter `tracker = 'jira'`; the tracks has-ticket filter and the Slack purge cover both. `GetIssueSlackLinksByKeys(tracker, keys)` takes a Linear issue's current and previous keys.
-- **Ideas.** `stream_digests.source` and `idea_mentions.source` gain `linear` (00144). `runLinearDigests` (part of `RunStreamDigests`) mines each enabled workspace's issues updated since `linear_accounts.ideas_floor` plus their new comments with the Jira stream's own render, floor and tie-drain code (IDEA-01) and the `ideas.digest_jira` prompt (v3, "Jira or Linear"); a selected team whose latest sync failed holds the floor at its last successful sync (`OldestFailingLinearTeamSync`). Refs are bare keys; the consolidator mints mentions with source `linear`. A key rendered under both a Jira and a Linear stream keeps both sources (`validRefs` holds every source per ref); the model's `source` picks one when it names one of them, else both sightings are recorded. An empty floor initializes to now (no backfill); `ideas mine --from` and the history backfill do not cover Linear (v1). Feature fast-forward stamps the Linear floors (stream digests) and memory watermarks (memory).
-- **Catch-Up.** The stream area gathers `linear` rows next to `jira` ones (named by the stored source); the prompt section reads `EMAIL / JIRA / LINEAR STREAMS`. Desktop labels the stream **Linear** with the ticket badge (`StreamDigest.sourceLabel` / `isTrackerStream`, `IdeaMention.Source.linear`).
-- **Memory.** `runLinearIngest` (Run step 2e, right after the Jira builder, no AI call) builds one episode per updated issue per workspace; watermark `linear_accounts.memory_last_extracted_ts`, alias `linearissue:<account>:<uuid>` (a team move retitles the same episode), provenance `linear:<KEY>` resolved by `linearResolver` against the current key or `previous_keys` (MEM-12), back-links to the team entity and the assignee/creator people. Project-key seeds and the Slack-id migration's exclusion set include Linear team keys.
-- **Knowledge search.** Source `linear`: one document per issue with its comments, key and anchor `linear:<account>:<key>` / `{account_id, key}`, link = the issue url; a team move re-keys the document. Workbench and chat-project scopes still cover Jira projects only.
-- **Meeting prep and people cards.** Shared-issue detection keys issues by tracker, account and key. Attendee load (`ListTrackerIssues`, open, by Slack id) and delivery stats (`GetTrackerDeliveryStats`, `GetTrackerResolvedIssuesForUser`) read `tracker_issues`; a Linear issue blocked by an open issue counts as blocked. Components stay Jira-only. The prompt sections keep their JIRA headers.
-- **`get_task_context`, `find_experts`.** Jira first (unchanged; a key both trackers carry resolves to Jira), then Linear by current or previous key (`GetLinearIssueDossier`): issue, comments, threads linked under any key, meetings, decisions (`idea_mentions` source `linear`), people; find_experts cites kind `linear` (weight 2.0) and maps commenters through `tracker_people`. No Confluence section for Linear.
-- **Tracks CLI.** List badges and the detail view show linked Linear issues under `track_linking`. The digest CLI's issue badges stay Jira-only (v1).
-- **NL→SQL.** `ai.TrackerPromptSection()` documents the `tracker_*` views and `issue_slack_links` (ask/repl, when either tracker is enabled).
+**Automations** use the capability `linear:read|write@<TEAM>|*` (AUTO-01). Issue tools are scoped by the issue's current team; a list call without `team` is the absent scope. The Desktop has the chat catalog entries, the summary lines of approval cards and the automation card's "Linear" source.
 
 ## CLI
 
-`watchtower linear add [--label] | login | accounts [--json] | enable|disable|remove <id> | teams [--json] | select|deselect <TEAM-KEY>... | sync | status`, with `--account` to pick a workspace and `--no-open`/`--app-return` on the OAuth commands. `add` revives a removed account for the same org, refuses a non-removed one and cleans up on any failure; `login` refuses a different workspace. Both identify the fresh token's workspace with an in-memory viewer request (`linear.FetchViewerWithToken`: nothing stored, no refresh); `login` saves the token only after the workspace matches. Both refresh the stored workspace name and URL key, so a renamed workspace shows its new name. `enable`/`disable`/`remove` take the id positionally; an `--account` naming a different id is refused. `remove` revokes (best effort) and deletes the token under the account's token lock, so a daemon refresh in flight cannot write it back. `sync` prints a line per account and exits non-zero when any account failed (the `jira sync` rule).
+`watchtower linear add [--label] [--api-key] [--company] | login | accounts [--json] | enable|disable|remove <id> | teams [--json] | teams select|deselect <TEAM-KEY>... | sync | status`. `--account` picks a workspace; the OAuth commands also take `--no-open` and `--app-return`.
 
-## Desktop (2026-10-18, Plan 2 lane 4, #691)
+- `add` revives a removed account of the same org, refuses one that is not removed, and cleans up on any failure. `login` refuses a different workspace.
+- Both identify the new token's workspace with an in-memory request (`linear.FetchViewerWithToken`: nothing stored, no refresh); `login` saves the token only after the workspace matches. Both refresh the stored workspace name and URL key.
+- `enable`, `disable` and `remove` take the id as an argument; an `--account` that names another id is refused.
+- `remove` revokes (best effort) and deletes the token under the account's token lock, so a daemon refresh in flight cannot write it back.
+- `sync` prints a line per account and exits non-zero when any account failed, as `jira sync` does.
 
-- **Connections → Linear** (`LinearConnectionDetail`, `LinearAccountsViewModel` on `AppState`): the list comes from `linear accounts --json` (removed accounts hidden; `auth` shown as "Signed in with Linear" / "Personal API key"), **Add Linear Workspace** (`AddLinearAccountView`, shared with onboarding) runs `linear add --app-return` (Cancel terminates it) or `linear add --api-key` with the key written to stdin, never argv. **Re-login** is `linear login --account N --app-return`, or for an API-key account a sheet that runs `login --api-key`. **Enabled** and **Remove** run `enable|disable|remove <id>`. Account changes restart the daemon (its Linear syncers are built at start; `.deferred` under onboarding). **Teams** per enabled workspace: `linear teams --json --account N`, checkboxes run `linear teams select|deselect --account N KEY` (no restart: the syncer reads the selection each pass).
-- **Onboarding:** `OnboardingConnectSource.linear` follows Jira under Tasks & Jira; `SourceConnectPrompt` treats Linear as the tracker kind (a connected Linear fills the "+ Connect … Jira" slot and offers the Tasks & Jira features).
-- **Sources and readiness:** `ConnectedSources.linear` (a non-removed `linear_accounts` row; a paused one counts, like Jira) and `SidebarSource.linear`: Inbox and Catch-Up accept Linear, `ReadinessSource.anySource` counts it. `ReadinessFeature.linear` has no switch and no `pipeline_runs` row (`phaseLinearSync` writes none), content table `linear_issues`. Home shows a Linear card only once connected (no Connect Linear row: the Jira row stays the one tracker prompt); the card's link opens Connections on Linear (`AppState.homeDestination` → `.connections`).
-- **Tracker-neutral screens** (`TrackerIssue` over `tracker_issues`, `TrackerQueries`): the weekly digest's **Epic & Project Progress** (epics and projects with ≥ 3 issues, one row per container per account) and **Active Sprints & Cycles** (`tracker_iterations` with `state = 'active'`), and the chat `@` issue search (`ChatEntitySearch.issues`; a Linear hit is `ChatEntityKind.linearIssue`, mentioned as `linear:<KEY>`). Boards stay on the Jira tables. The Desktop Blockers, Workload, Project Map and Releases tabs (the EXECUTION sidebar section) are removed.
-- **Targets and day plan:** `DayPlanItemSourceType.linear` (ticket badge; tapping opens the issue's Linear page, else Connections on Linear), `linear:` external refs pass `TargetQueries.create` (mirror of Go's `IsValidExternalRef`), and a `source_type = 'linear'` target shows a **Linear Issue** section opening the issue URL from `tracker_issues` (`TrackerQueries.fetchIssue(tracker:key:)`, `AppState.trackerIssueURL`).
-- **Wire pins:** `linear accounts --json` (8 keys incl. `auth`) and `linear teams --json` (`key`/`name`/`selected`, `[]` when empty) are pinned in `cmd/linear_test.go` and decoded by Swift `LinearAccount`/`LinearTeam`.
-- **User guide:** `docs/guide/features/linear.md`.
-- **Reactions:** the reaction dictionary picker offers `create_linear_issue`; `:ticket:` (`create_jira_issue`) reads "Create an issue" (Jira or Linear by the channel's keys) in the dictionary editor and the cheat sheet (`ReactionToolCatalog.reactionInfo`), while approval cards keep the proposed tool's own title.
+## Limits
 
-## v1 limits
-
-- Memory's mechanical issue builders (Jira and Linear alike) keep a whole-second watermark over `updated_at` and reload with a strict `>`: a run drains its own boundary second, but an issue updated in the watermark's exact second and synced only after that run is not rebuilt until it changes again. Accepted for both trackers (it mirrors `ListJiraIssuesForExtract`).
-
-- Permanently deleted Linear issues are not detected (only archived/trashed).
-- Nested history is capped at 50 per issue per pass (default order unconfirmed), labels and relations at 20.
-- The mention node name `suggestion_userMentions` (`attrs.id`) is unconfirmed against live data.
+- Permanently deleted Linear issues are not detected, only archived and trashed ones.
+- Nested history is capped at 50 per issue per pass (the default order is not confirmed), labels and relations at 20.
+- The mention node name `suggestion_userMentions` (`attrs.id`) is not confirmed against live data.
 - Slack mapping is by email only.
-- Cycle progress lists the active cycles of selected teams on enabled, non-removed accounts only.
-- The inbox's own-comment read uses `linear_comments.issue_key` as stored, the key at the comment's last sync. A comment is refetched only when it changes (the move reconcile refetches only comments updated since its bound, and a move between selected teams refetches none), so after a team move older own comments stay under the old key: they neither suppress an own-comment bump nor resolve an item under the new key.
-- An inbox item keeps the key it was minted under. After a team move, a pending `linear_assigned` item stays under the old key, and the next update under the new key can mint a second pending item; auto-resolve of the old item looks for own comments under the old key.
-- Keys carry no account, as for Jira across sites: the same key on two Linear workspaces shares the inbox dedup (one pending item per key), the own-comment cache and auto-resolve. The targets resolver tells equal keys apart by the URL's workspace; when several workspaces carry the key and none matches, it resolves nothing, and only a key that no issue carries any more falls back to `previous_keys`.
-- Desktop: no Linear rename (the CLI has no `linear rename`).
-- The write tools cannot create labels, move an issue between teams, delete issues or touch cycles, projects, estimates other than whole numbers, or relations; they act through the mirror, so a team that is not selected for sync has no states to choose from.
-- An API key is per person and has no scopes: the workspace permissions of its owner apply.
-- The OAuth app must register the five redirect URIs above; release builds need `LINEAR_ID`.
+- The write tools cannot create labels, move an issue between teams, delete issues, set a fractional estimate, or touch cycles, projects or relations. They act through the mirror, so a team that is not selected for sync has no states to choose from.
+- An API key is per person and has no scopes: its owner's workspace permissions apply.
+- The CLI has no `linear rename`, so the Desktop has none.
