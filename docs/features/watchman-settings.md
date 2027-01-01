@@ -29,7 +29,7 @@ Spec: `docs/superpowers/specs/2026-12-08-watchman-settings-design.md`.
 - `watchman settings set --workbench N [--key K (--value V [--if-unset] | --inherit)] [--set KEY=VALUE]... [--goal TEXT]`: settings, project goal or both in one transaction; prints the previous values. `--inherit` deletes the row. `--if-unset` stores only where the workbench has no value of its own, else it exits 0 and prints what stays. An owner verb, refused under an AI agent's markers.
 - `watchman.settings_set {workbench_id, key?, value?, settings?, goal?}` → `{prev}`. A key both in `settings` and in `key` is refused. `unsupported`: nothing to save, a key without a value, an unlisted key or value. `not_found`: the workbench is gone. An explicit empty `value` deletes the row.
 
-The command checks the caller itself: a socket caller must be the signed Desktop, a hub caller must hold the `permissions` grant ([tower-interface.md](tower-interface.md)). The phone sends it inside `watchman_act` ([go-hub.md](go-hub.md), "Watchman from the phone").
+The command checks the caller itself: a socket caller must be the signed Desktop, a hub caller must hold the `permissions` grant ([tower-interface.md](tower-interface.md)). The phone sends it inside `watchman_act` ([go-hub-watchman.md](go-hub-watchman.md)).
 
 ## Mac
 

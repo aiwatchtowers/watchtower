@@ -6,7 +6,7 @@ When a company revokes the owner's Slack, Google, Jira or Linear access, or an i
 - Contracts: PURGE-01 and PURGE-02 in [account-purge.md](../inventory/account-purge.md), with their full list of guard tests; LINEAR-03 in [linear.md](../inventory/linear.md); SLACK-01 (a removed account keeps its data on the remove itself).
 - User guide: [revoked-access.md](../guide/concepts/revoked-access.md).
 - How a login and a running purge exclude each other: [revoke-purge-logins.md](revoke-purge-logins.md).
-- Two hosts of one workspace: [always-on-hub.md](always-on-hub.md), "Purge across hosts".
+- Two hosts of one workspace: [always-on-hub-accounts.md](always-on-hub-accounts.md), "Purge across hosts".
 
 ## Data
 

@@ -62,7 +62,7 @@ Other notes: [agent-bus.md](agent-bus.md) (directory, channels, claims, wakes), 
 ## Briefing and automations
 
 - The daily briefing has a `=== WORKBENCHES ===` block (`internal/briefing/workbenches.go`) with work in progress, blocked, done, open asks and unread agent comments. Activity there alone is enough for a briefing. A stored prompt with another number of `%s` falls back to the default.
-- Recipes in `.watchtower/automations/` are the workbench's automations: [automations.md](automations.md), "Workbench automations". A session that a recipe opens is an ordinary session marked with `WATCHTOWER_AUTOMATION_RUN_ID`. An automation's ask wakes its run and is never delivered to a terminal.
+- Recipes in `.watchtower/automations/` are the workbench's automations: [automations-workbench.md](automations-workbench.md). A session that a recipe opens is an ordinary session marked with `WATCHTOWER_AUTOMATION_RUN_ID`. An automation's ask wakes its run and is never delivered to a terminal.
 
 ## What is still named "project"
 

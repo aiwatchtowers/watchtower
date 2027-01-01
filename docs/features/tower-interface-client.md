@@ -2,7 +2,7 @@
 
 The Swift half of the [tower interface](tower-interface.md): the client state machine every screen uses, the Mac's socket transport, the Inbox screen models that both apps share, and how the Mac's Inbox reads and writes through the tower.
 
-Spec: `docs/superpowers/specs/2026-11-15-mobile-inbox-design.md` §5, §7. The phone's transport (`HubTransport`) and screens are in [mobile-companion.md](mobile-companion.md), "Inbox".
+Spec: `docs/superpowers/specs/2026-11-15-mobile-inbox-design.md` §5, §7. The phone's transport (`HubTransport`) and screens are in [mobile-companion-inbox.md](mobile-companion-inbox.md).
 
 ## TowerClient
 
@@ -58,7 +58,7 @@ A hello has 2.5 s (unanswered counts as down), a read 10 s and a write 130 s, ab
 - `InboxHiddenRows`: the optimistic hide. Only an `ok` hides. A hidden key is forgotten when a feed leaves it out (a closed ref counts as left out) and shows again after two feeds still hold it.
 - `InboxMacFolderRows` and `InboxMacFeedStatus`: the Mac folder list's row texts and the line above a list that is not current.
 
-`api.CardAutomation.Inputs` is an automation's start form and `api.ActParams.Input` its values: `inbox.act` `run_now` passes them to `queueRun`, which validates them like `automations run --input`. Without them a form with a required field and no default is refused with a sentence that tells the owner to update the iPhone app. The Mac's Run Now goes through `AutomationRunLauncher`. See [automations.md](automations.md), "Start form".
+`api.CardAutomation.Inputs` is an automation's start form and `api.ActParams.Input` its values: `inbox.act` `run_now` passes them to `queueRun`, which validates them like `automations run --input`. Without them a form with a required field and no default is refused with a sentence that tells the owner to update the iPhone app. The Mac's Run Now goes through `AutomationRunLauncher`. See [automations-desktop.md](automations-desktop.md), "Start form".
 
 ## The Mac's Inbox
 

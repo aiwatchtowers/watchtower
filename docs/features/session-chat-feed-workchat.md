@@ -35,7 +35,7 @@ The raw names `WorkspacePane.sessionChat` and `WorkspaceView.chat` are kept on p
 - Nothing is read while the window is hidden, minimised or covered. When it comes back after a skipped read, the feed is read at once (`screenChanged`, `ForegroundRefreshGate`).
 - Stores are kept per session (`WorkbenchesViewModel.feedStore(sessionID:)`), at most 8, the least recently shown dropped first, one on screen never. A kept store off screen runs no CLI. A reopened pane paints its entries at once and reads after the cursor. A session open in a pane and in Branch review shares one store.
 - The first read is `--tail 60`. `WorkchatOpenTrace` signposts each open (category `WorkchatOpen`).
-- The pane opens where the reader left it, else at the end ([unified-chat.md](unified-chat.md), "A chat opens where it was left").
+- The pane opens where the reader left it, else at the end ([unified-chat-reading-place.md](unified-chat-reading-place.md)).
 
 **Earlier messages.** Scrolling to the top reads `--before <first entry> --tail 60`. `pageEarlier` reads up to 20 pages that add no dialog, then shows the button **Load earlier messages**.
 

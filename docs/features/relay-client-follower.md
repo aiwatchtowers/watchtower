@@ -69,13 +69,13 @@ A pull reads up to 500 records per page and, after a night away, many pages. To 
 
 ## The heartbeat copy in the mailbox
 
-The data zone's `heartbeat` is saved last, so after a long absence it sits at the tail of the pull. The hub therefore also upserts one sealed `heartbeat` record (`updated_at`, optional `first_load`) into each relay phone's mailbox ([go-hub.md](go-hub.md), "Heartbeat copy"). Spec: `docs/superpowers/specs/2026-12-09-relay-heartbeat-first-design.md`.
+The data zone's `heartbeat` is saved last, so after a long absence it sits at the tail of the pull. The hub therefore also upserts one sealed `heartbeat` record (`updated_at`, optional `first_load`) into each relay phone's mailbox ([go-hub-publishing.md](go-hub-publishing.md), "Heartbeat copy in the mailbox"). Spec: `docs/superpowers/specs/2026-12-09-relay-heartbeat-first-design.md`.
 
 - `SecureTransport` opens it only as hub to phone. A plaintext one or one sealed the other way is dropped and reported. It is found by its wire name before opening, because every sealed relay record carries the outer kind `wt`.
 - A copy in an epoch the phone does not hold is dropped. It never parks the feed and never counts toward `epochGone`, so it never requeues actions.
 - `RelayFeed.route`, and the mid-pull `RelayFeed.peekHeartbeat` (which moves no token), call `ReplicaStore.noteMailboxHeartbeat`. The newest stamp is kept in the meta row `mailbox_heartbeat_at`, and the `heartbeat` kind version is bumped in the same transaction. The phone never deletes the record.
 - A stamp more than 2 min ahead of the phone's clock is refused (`mailboxStampFutureLimit`): such a Mac is seen only through the data zone.
-- **First-load hint** (`first_load: {link, epoch, ready, kinds?, missing?}`, sent by a hub with the capability): kept apart from the stamp in `first_load_hint` (`noteFirstLoadHint`). A hint with another link's nonce is ignored while a mark exists, a higher epoch replaces it whole, and within an epoch `ready` is final. A hint never creates a mark. The end rules are in [mobile-companion.md](mobile-companion.md), "First sync".
+- **First-load hint** (`first_load: {link, epoch, ready, kinds?, missing?}`, sent by a hub with the capability): kept apart from the stamp in `first_load_hint` (`noteFirstLoadHint`). A hint with another link's nonce is ignored while a mark exists, a higher epoch replaces it whole, and within an epoch `ready` is final. A hint never creates a mark. The end rules are in [mobile-companion-phone.md](mobile-companion-phone.md), "First load after linking".
 
 ### Two stamps
 

@@ -96,7 +96,7 @@ The iPhone's messenger look ([iphone-chat.md](iphone-chat.md)) lives in the shar
 
 ## Watchman chats on ChatUI
 
-The Mac's Watchman goal chat and the phone's Watchman chat screen use the shared composer and feed ([watchman.md](watchman.md), "The goal chat is a tree").
+The Mac's Watchman goal chat and the phone's Watchman chat screen use the shared composer and feed ([watchman-chat.md](watchman-chat.md), "Branches").
 
 - `ChatSurfaceSpec.holdsTurns` (the Mac's engine): a turn started while the pick is being stored is parked, and `engine.turnsReleased()` starts it. `ChatFeedContext.holdsTurns` then locks Edit, Regenerate, the switcher and question cards through `locksControls` and hides "Thinking…".
 - `ChatSurfaceSpec.pinnedProvider` outranks the running reply's route. The Mac's Retry offer (`EmbeddedChatView.offersRetry`) is split from the live control (`retryEnabled`).

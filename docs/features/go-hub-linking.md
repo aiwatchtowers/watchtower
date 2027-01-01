@@ -7,7 +7,7 @@ The steps: the hub issues a code (QR), the phone writes a hello, both show a fou
 ## Which code `hub pair` issues
 
 - **It follows the active transport.** With CloudKit active and a bridge that can share (`hubRuntime.cloudKitCodes`) it is a CloudKit code (`link.Center.IssueCloudKitFor`): the container, the Mac's iCloud user, the share URLs and the relay identity. Its `transports` name `relay` only when the host has one, so a paying phone is never sent to a relay that is not there. On the relay and on a headless host it is a relay code. So a phone always links where the hub publishes.
-- **Every code carries `relay_switch: true`**: this Mac moves itself to Relay once a paying phone links over a pairing slot. A phone takes an iCloud Mac's code over Relay only when it has that field ([relay-client.md](relay-client.md), "The link route rule").
+- **Every code carries `relay_switch: true`**: this Mac moves itself to Relay once a paying phone links over a pairing slot. A phone takes an iCloud Mac's code over Relay only when it has that field ([relay-client-linking.md](relay-client-linking.md), "The link route rule").
 - **A refusal issues nothing** and answers `no_icloud` (no account, restricted, or no entitlement), `icloud_unreachable` (could not be read just now, try again), `icloud_changed`, `hub_off` or `failed`. The CLI words it (`hubAnswerError`) and Settings → Mobile shows its last stderr line.
 - The share calls run outside the supervisor's `hubMu`; a stop cancels and waits for them.
 

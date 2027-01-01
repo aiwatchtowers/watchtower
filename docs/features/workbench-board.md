@@ -32,7 +32,7 @@ Contracts: PROJ-05, PROJ-06, PROJ-09, PROJ-15 and PROJ-19 in [the inventory](../
 - On a board where `blocked` is hidden, the agent keeps the status the brief names and sends the field with it, then `blocked: null` when it goes on. `blocked: null` counts alone or beside `status` or `column`. Beside only other fields it changes nothing, and on a target that would stay `blocked` it is refused.
 - A status change empties the step (trigger `targets_clear_block`, mirrored in `internal/db/target_blocks.go`; change both).
 - An identical repeat keeps the block's times, and so does the same step with a new `why`. Two repeats start anew: a wait outside with no `until` after Watchman's question, and any step after the owner answered an ask on the target.
-- Watchman never closes a held target (`db.TargetHeldSQL`). What the owner sees is in [watchman.md](watchman.md#what-holds-a-task-internalwatchmanblock).
+- Watchman never closes a held target (`db.TargetHeldSQL`). What the owner sees is in [watchman-blocks.md](watchman-blocks.md).
 
 ## Columns (PROJ-19)
 

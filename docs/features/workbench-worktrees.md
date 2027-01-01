@@ -32,7 +32,7 @@ Failures:
 Other paths:
 
 - **Swift launch** (`startForTarget`) is used by a drift **Fix** and by a Watchman correction that opens a new session; it follows the same rules.
-- **Phone starts** go through the hub's `sessionstart.Port`, which may answer before the placement ends. See [go-hub.md](go-hub.md), "Early session start".
+- **Phone starts** go through the hub's `sessionstart.Port`, which may answer before the placement ends. See [go-hub-actions.md](go-hub-actions.md), "Early session start".
 - Codex turn ends are read from its rollout, so a Go launch of Codex asks the host to watch it (`sessionstart.watchSpec`, the twin of `TerminalCenter.watchSpec`).
 
 ### The start notice

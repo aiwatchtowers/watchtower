@@ -25,7 +25,7 @@ A helper is a short sub-agent of one answer in the main chat. This note says how
 - `internal/chat/asked_by.go`. A `can_use_tool` request of a helper carries its `agent_id`, the `task_id` of `task_started`. The gate adds `Asked by: <description>` as the last line of the approval row's `reason` (one plain line, at most 120 characters; `Asked by: a helper` for an unnamed id).
 - The model wrote that text, so it goes in no log, no decision and no Allow always rule.
 - The wait is `helper_tool_wait` on the helper's step. The gate and the reader of the CLI's lines race, so the helper is also found by the call's id, and a nameless waiting step of the answer moves to the helper when its own `helper_tool_start` comes (`takeWaitTx`). A call that waited and whose line never came starts when its result comes. A call of an earlier answer's helper is named `a helper` and gives no wait.
-- **The `waiting` mark** is set by `Apply`, and for `browser_request`, which the gate never sees, by the chat's MCP server on a step that is still open (`db.MarkChatHelperStepWaiting`; [agent-browser.md](agent-browser.md), "Who asked"). It is cleared by the step's or helper's end, the answer's end and the next start of the engine, so an end always wins.
+- **The `waiting` mark** is set by `Apply`, and for `browser_request`, which the gate never sees, by the chat's MCP server on a step that is still open (`db.MarkChatHelperStepWaiting`; [agent-browser-request.md](agent-browser-request.md), "Who asked"). It is cleared by the step's or helper's end, the answer's end and the next start of the engine, so an end always wins.
 
 ## Rows another process settles
 

@@ -37,7 +37,7 @@ Code: `InboxTuneSheet.swift`, `InboxTuneSession.swift`, `TuneChatClient.swift` a
 
 ## Watchman chat
 
-A session that Watchman has with a goal shows the goal card and the row **Chat with Watchman**. The row opens the target's chat ([watchman.md](watchman.md) "The goal chat on the iPhone"). `TuneChatClient` starts it with `watchman_chat_start` instead of `tune_start` (entity `terminal_session-<id>`, the session's `target_id`, grant `chat`) and goes on with `tune_turn` and `tune_feed`. The pane has a one-line goal header; the Inbox's Tune sheet passes none.
+A session that Watchman has with a goal shows the goal card and the row **Chat with Watchman**. The row opens the target's chat ([watchman-iphone.md](watchman-iphone.md)). `TuneChatClient` starts it with `watchman_chat_start` instead of `tune_start` (entity `terminal_session-<id>`, the session's `target_id`, grant `chat`) and goes on with `tune_turn` and `tune_feed`. The pane has a one-line goal header; the Inbox's Tune sheet passes none.
 
 The Watchman sheet (`InboxTuneSession` with `watchman: true`) has more than the Inbox's:
 

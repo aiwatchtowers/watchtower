@@ -37,7 +37,7 @@ A handler may still refuse for the lease on its own. An approve or retry whose t
 ## Who may call
 
 - `Origin` is set by the transport, never by the request: `Transport` (`socket` or `hub`), the device, `Grants` and `Desktop`.
-- `Call` does **not** enforce `Spec.Grant`. A command that must hold a hub caller to a grant checks `Origin.Grants` itself and refuses a hub caller passed without grants. `watchman.settings_set` and `watchman.merged` do so for `permissions` (`not_permitted`; [watchman.md](watchman.md), "Project setup").
+- `Call` does **not** enforce `Spec.Grant`. A command that must hold a hub caller to a grant checks `Origin.Grants` itself and refuses a hub caller passed without grants. `watchman.settings_set` and `watchman.merged` do so for `permissions` (`not_permitted`; [watchman-settings.md](watchman-settings.md)).
 - Owner gestures on `inbox.act` (Approve, Retry, Dismiss, a Reply or target press, `reply_propose`) are accepted on the socket only from the signed Desktop (AGENT-07, `ownerconfirm.VerifyDesktopPeer`, as `chat.sock` checks its peer). The server reads the peer's audit token again on every gesture and keeps the verdict per token, so a process that exec'd after it connected, or one that inherited the descriptor, is checked anew.
 - A daemon built without a team signature refuses these gestures with `not_permitted` unless it runs with `WATCHTOWER_DEV_TRUST_UNSIGNED_DESKTOP=1`. Even then the Desktop must carry its identifier (an ad-hoc signature, not a bare `swift build` binary).
 
@@ -65,7 +65,7 @@ A handler may still refuse for the lease on its own. An approve or retry whose t
 - `api.WriteParams.PressID` (`press_id`, optional) names one tap across the Mac and the always-on host; `request_id` names one delivery to one host.
 - It is read only on a hub call of a `Spec.Replicated` command that sets `PressKeyFor`, and not on a local one.
 - The press is recorded in `owner_presses`, a table the always-on journal ships. A repeat answers the stored result or `unknown`; a press id that names another command, target or verb is refused `unsupported`.
-- A replicated non-idempotent hub call checks the writer lease again inside its begin transaction. Full rules: [always-on-hub.md](always-on-hub.md), "Owner presses".
+- A replicated non-idempotent hub call checks the writer lease again inside its begin transaction. Full rules: [always-on-hub-owner-actions.md](always-on-hub-owner-actions.md).
 
 ### Prune
 

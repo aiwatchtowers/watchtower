@@ -17,8 +17,8 @@ Related notes:
 
 - [live-link.md](live-link.md): the whole live link, phone to hub.
 - [iphone-chat.md](iphone-chat.md): chat is relay-only. The heartbeat says `capabilities.chat: "on"` only on the relay, and only an explicit `"on"` shows the Chats tab.
-- [session-chat-feed.md](session-chat-feed.md), "Session open speed": `ChatAnswerChase`, the one caller of `pull(only:overHTTPS:)`.
-- [mobile-companion.md](mobile-companion.md), "Transport seam": the protocols both transports implement.
+- [session-chat-feed-speed.md](session-chat-feed-speed.md): `ChatAnswerChase`, the one caller of `pull(only:overHTTPS:)`.
+- [mobile-companion-kit.md](mobile-companion-kit.md): the protocols both transports implement.
 
 ## Kit targets
 

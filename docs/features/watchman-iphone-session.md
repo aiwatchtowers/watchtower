@@ -1,6 +1,6 @@
 # Watchman — a handed session on the iPhone
 
-The session screen, the hand-over, the start with Watchman, progress and judging decisions on the iPhone. Part of [watchman.md](watchman.md). The goal's chat there: [watchman-iphone.md](watchman-iphone.md). Settings: [watchman-settings.md](watchman-settings.md). Wire formats: [go-hub.md](go-hub.md), "Watchman from the phone". Guide: [iphone-watchman.md](../guide/features/iphone-watchman.md).
+The session screen, the hand-over, the start with Watchman, progress and judging decisions on the iPhone. Part of [watchman.md](watchman.md). The goal's chat there: [watchman-iphone.md](watchman-iphone.md). Settings: [watchman-settings.md](watchman-settings.md). Wire formats: [go-hub-watchman.md](go-hub-watchman.md). Guide: [iphone-watchman.md](../guide/features/iphone-watchman.md).
 
 Specs: `docs/superpowers/specs/2026-12-26-phone-watchman-design.md`, `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` §5.6.
 

@@ -14,7 +14,7 @@ Part of [go-hub.md](go-hub.md). The phone's Tune sheet runs on the Mac panel's o
   - A resend while the same turn's child still runs never starts a second one (`ErrTuneTurnRunning`): `already: true`, or `outcome_unknown` ("still starting").
 - **A `watchman_goal` send** is different: the Mac stores it in `chat_taken_turns` and answers `applied` with `owner_message_id` 0.
   - A text send is stored at once, without a child. So is one with files when the chat is not free at the first check. A send with files that looked free is started, and is stored only after `Tune.Start` answered full or `conversation_busy`.
-  - It is refused `conversation_busy` when five messages already wait, or their texts leave no room in the byte budget ([watchman.md](watchman.md), "The goal chat on the iPhone").
+  - It is refused `conversation_busy` when five messages already wait, or their texts leave no room in the byte budget ([watchman-iphone.md](watchman-iphone.md)).
 - **`tune_turn` modes**: optional `mode` `send` (default), `edit` or `regenerate`, with `message_id`; `watchman_goal` only. A regenerate carries no text and no files. `TuneArgv` maps them to `--edit <id>` and `--regenerate <id>`. An off-branch message, or a branch select that lands before the child's start (`stale_retry`, `branch_moved`), is `conflict`. A regenerate's turn is found by its reply row, whose parent is the owner's message.
 - **`tune_branch_select {conversation_id, message_id}`**: `watchman_goal` only, else `not_found`. `chatstore.SelectEmbeddedBranch` moves the leaf to the newest leaf under the message. It is a set, so a replay answers applied again. It nudges `tune_feed`.
 - **`tune_cancel {conversation_id, turn_id}`** sends SIGTERM to the hub's own child of that turn, and only from the phone that sent it; the reply ends partial.
@@ -52,7 +52,7 @@ The heartbeat's `capabilities.inbox_tune` is `on` from a hub that serves the Tun
 ## Limits
 
 - Each device stops only its own turns. There is no push for a reply that ends after the sheet closed.
-- A revoke of one device works as in the main chat: one data key, records published while any phone holds `chat`, actions gated per device. More in [tuning-chat.md](tuning-chat.md), "v1 limits".
+- A revoke of one device works as in the main chat: one data key, records published while any phone holds `chat`, actions gated per device. More in [tuning-chat.md](tuning-chat.md), "Limits".
 - LIVE-01: the hub's Tune readers (`tuneChatFolder`, `newestTuneChat`, `tuneTurnOwner`, `chatengine`'s `tuneWindowTx` and `tuneProposalsTx`) are in `displayOnlyReadersAt` beside the composed turn's: Tune chats carry no Slack connector.
 
 ## Tests

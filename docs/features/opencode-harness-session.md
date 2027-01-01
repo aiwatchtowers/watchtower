@@ -8,7 +8,7 @@ How Watchtower starts an OpenCode session, what its plugin reports, what the gua
 - The app chooses the id (`ses_` and 26 characters). `-s` continues it or creates it, so there is no start/resume split. No model is passed: the TUI has no flag and keeps the session's last one.
 - `--standalone` keeps the session's environment away from OpenCode's machine-wide background service.
 - One space is added after the prompt: a short prompt that is only a `/word` or ends in an `@word` opens a list, and the list takes the Return (`TestOpenCodeLaunchRecipe`).
-- In a session that Watchman covers the prompt is no argument. The session host types it once the plugin has marked itself ([adding-a-harness.md](adding-a-harness.md), "The session host watches such a run").
+- In a session that Watchman covers the prompt is no argument. The session host types it once the plugin has marked itself ([adding-a-harness-hook-plugin.md](adding-a-harness-hook-plugin.md), "The session host watches such a run").
 
 ## The session folder
 
@@ -27,7 +27,7 @@ How Watchtower starts an OpenCode session, what its plugin reports, what the gua
 ## The plugin
 
 - It is the only signal source; there are no shell hooks. It runs `watchtower workbench hook --agent opencode <hook>` for turn state, the tool guards, permission requests and the stop guard, and appends the session's durable events to `events.jsonl` (at most 64 MiB). A hook that hangs or fails decides nothing.
-- The run marks itself (`workbench run-started`, else exit 119), and state writes order by time ([adding-a-harness.md](adding-a-harness.md), "plugin of ours").
+- The run marks itself (`workbench run-started`, else exit 119), and state writes order by time ([adding-a-harness-hook-plugin.md](adding-a-harness-hook-plugin.md), "The hook plugin").
 - A background subagent keeps the session working while it runs (`TestOpenCodeIdleWithRunningChildStaysWorking`).
 - **Events lost:** when the event stream is gone for good the row reads **Working · not watched**, and every line, Return and Esc of Watchtower's is held until a new run (`TestOpenCodeLostStreamHoldsEveryLine`, `TestOpenCodeLostStreamHoldsThePhoneLine`). A plugin that did not load leaves the run with no state.
 - **Typing:** Return submits, a line feed breaks the line, backspace is exact. Lines wait until idle: `MidturnInput` without `Elicitation`, because no capture proves that every form reaches the plugin.

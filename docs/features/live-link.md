@@ -31,7 +31,7 @@ Each tower has its own set of zones over the phone's one socket. A CloudKit towe
 - Mailbox events run on their own goroutine (`eventLane` in `internal/hub/runtime.go`), not behind the backstop pass, link upkeep and housekeeping. It also updates the relay's reachability from each event, in arrival order.
 - Locks are per mailbox (`boxLock`) and per control queue (`flushLock`). `Processor.mu` is held only while a page's records are applied.
 - A pass publishes the slices it changed (`PublishNow`) before it writes the echoes, and a running publish cycle takes a `PublishNow` between two kinds. Echoes go to the mailbox zone and slices to the data zone, so they are always separate saves.
-- The lock order and limits are in [go-hub.md](go-hub.md), "Mailbox events on their own lane".
+- The lock order and limits are in [go-hub-mailbox.md](go-hub-mailbox.md), "The event lane".
 
 ## The pending overlay on the phone (R5)
 

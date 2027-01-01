@@ -68,7 +68,7 @@ Spec: [2026-12-31-early-session-start-echo-design.md](../superpowers/specs/2026-
 
 - Each `workbenchAutomation` in the `workbench` slice carries `inputs`, the recipe's `automations.inputs_json` array as is (`[]` for none, a built-in or a watch recipe). A runnable automation whose forms would pass 256 KiB in one workbench record publishes no form and reads state `form_on_mac` (an older phone shows its unknown state as "Open on the tower").
 - **`automation_run` param `input`** (a JSON object, omitted when absent). `applyAutomationRun` validates it with `automations.ValidateInput` when the hub applies the action, an offline one too. A recipe with a form never returns the already-active run: a run with input is never coalesced (AUTO-09, `TestAutomationRunWithInputQueuesWhileOneIsActive`).
-- No `input` where a required field has no default is `conflict` ("This automation now needs its start form — refresh and try again, or update Watchtower on the iPhone"). Values the form no longer takes are `invalid_params` with the validator's message. More in [automations.md](automations.md), "Start form".
+- No `input` where a required field has no default is `conflict` ("This automation now needs its start form — refresh and try again, or update Watchtower on the iPhone"). Values the form no longer takes are `invalid_params` with the validator's message. More in [automations-desktop.md](automations-desktop.md), "Start form".
 
 ## Phone recordings on the Mac
 

@@ -55,7 +55,7 @@ Spec: `docs/superpowers/specs/2026-12-13-agent-bus-design.md`. Contracts: PROJ-2
 
 **Send.** `send_to_session` and `workbench message send` also queue for a stopped session. The answer is `delivering` (it runs), `waking` (it will be resumed) or `waiting_for_next_run` with the reason. Refused: `self`, `not_same_workbench`, `not_found`, `folder_gone`. The owner's chat and a goal chat's line never wake: they are refused `not_running`, and a queued one fails so when its receiver stops.
 
-**To a running session.** The line goes through the line gate, at most once. When the run has its own input channel, a peer's message, a finish or failure line and the deliverer's own notice go there and nothing is typed, so the owner's draft does not hold them. The owner's chat line, every line of a goal chat and any other kind are always pasted (`goesNative`; "Native session delivery" in [workbench.md](workbench.md)).
+**To a running session.** The line goes through the line gate, at most once. When the run has its own input channel, a peer's message, a finish or failure line and the deliverer's own notice go there and nothing is typed, so the owner's draft does not hold them. The owner's chat line, every line of a goal chat and any other kind are always pasted (`goesNative`; [workbench-native-delivery.md](workbench-native-delivery.md)).
 
 - One goroutine per recipient: a slow session does not hold the others, and the order for one recipient stays.
 - A line the channel took but could not confirm ends `unknown` and is never sent again, also after a restart. The sender is told that it may have arrived.

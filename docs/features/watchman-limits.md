@@ -52,7 +52,7 @@ Hard limits are the actions only the owner may take: a merge, a release, a force
 - **Fails closed while armed** (`unreadable`): input it cannot read, owner's limits it cannot read, a sidecar that exists but cannot be read, a panic.
 - **Budgets** inside the hook's 5 s: the database reads 500 ms, each lock wait 500 ms, the branch read 500 ms. After the database budget the sidecar decides with its `limit` lines: nothing is journalled and no pass is looked up. An armed target or an unreadable sidecar then arms every session, except one of an `Unguarded` kind, which only its own `session` line arms.
 - **A call that changes several files** (`harness.Event.Files`: OpenCode's `patch`, Codex's `apply_patch`) is judged once for each file (`judgeCall`). The strictest answer is the whole call's (rewrite, then the owner's, then Watchman's), with one refusal and one item that names the files that did not pass. A yes covers the whole call.
-- **OpenCode** gets the same decision from its plugin's `tool-before` through the generic hook. Its tools are read in the limits' own words (`internal/harness/opencode/normalize.go`; table in [opencode-harness.md](opencode-harness.md), "What the guard reads"). A tool or input the module does not know is `unreadable`.
+- **OpenCode** gets the same decision from its plugin's `tool-before` through the generic hook. Its tools are read in the limits' own words (`internal/harness/opencode/normalize.go`; table in [opencode-harness-session.md](opencode-harness-session.md), "What the guard reads"). A tool or input the module does not know is `unreadable`.
 
 ### Codex's `apply_patch`
 

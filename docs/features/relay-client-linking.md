@@ -40,7 +40,7 @@ All are `KeyAccess.afterFirstUnlock`, data-protection keychain, never synchroniz
 
 ### The hub is on iCloud
 
-The code offers Relay (`offersRelay`) when its relay identity is coherent, its `transports` lists `relay`, and it carries `relay_switch: true` (`LinkPayload.relaySwitch`: only a Mac that moves itself to Relay after a slot pairing sends it; see "A Relay link moves a CloudKit Mac to Relay" in [go-hub.md](go-hub.md)). Then, in order:
+The code offers Relay (`offersRelay`) when its relay identity is coherent, its `transports` lists `relay`, and it carries `relay_switch: true` (`LinkPayload.relaySwitch`: only a Mac that moves itself to Relay after a slot pairing sends it; see "A Relay link moves a CloudKit Mac to Relay" in [go-hub-linking.md](go-hub-linking.md)). Then, in order:
 
 1. Neither route offered: `.refuse(.refused)`.
 2. No Relay offer, or the relay not `.available`: `.cloudKit`.

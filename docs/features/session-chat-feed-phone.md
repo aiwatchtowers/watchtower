@@ -44,7 +44,7 @@ Record `session_chat-<session id>`, or `session_chat-<session id>-<agent id>` fo
 `WorkchatView` over the pure `WorkchatModel` is the session's screen: the header with one state line, the entries, the phone's own lines, the permission card, the open asks, and the composer. The report and timeline are in the actions menu.
 
 - **Waiting:** "Asking your tower…", after 60 s "Your tower has not sent this chat yet. Is it awake?".
-- **Opens at the newest entry**, also when the record lands late or a tail grows into the full chat. `BubbleFeed` draws the items newest first ([unified-chat.md](unified-chat.md), "Feeds laid out from the newest end").
+- **Opens at the newest entry**, also when the record lands late or a tail grows into the full chat. `BubbleFeed` draws the items newest first ([unified-chat-feed.md](unified-chat-feed.md)).
 - The phone keeps its reading place per session. With a place older than the tail it waits for the whole chat and opens there, unless the reader typed. A place older than the newest 300 entries opens at the end.
 - A reader further up is never pulled down by a line that goes by itself or by a turn he did not start.
 - **Agents:** no rows in the feed. The toolbar's button shows the working count, or "✓ N" when only finished ones remain, and opens the agents sheet. A row opens the subagent's own read-only chat. A marker without `tool_use_id` or `agent_id` has no link. Only markers inside the payload are known. A Codex session never shows the button, because its markers live only in the feed's `subagents` list.

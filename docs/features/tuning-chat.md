@@ -76,7 +76,7 @@ The prompt has one copy, in Go. The Mac panel and the hub start the same child.
 
 ## The phone's sheet
 
-- The hub's Tune kinds start the composed child ([go-hub.md](go-hub.md) "Inbox Tune from the phone"). The sheet is `ChatUI` over `TuneChatClient` ([iphone-chat.md](iphone-chat.md) "Inbox Tune sheet"). The main-chat engine and `chat.sock` are not used.
+- The hub's Tune kinds start the composed child ([go-hub-tune.md](go-hub-tune.md)). The sheet is `ChatUI` over `TuneChatClient` ([iphone-chat-tune.md](iphone-chat-tune.md) "Inbox Tune sheet"). The main-chat engine and `chat.sock` are not used.
 - A sheet reopened while its send is on the way holds Send (`ChatsCenter.hold`). When the send applies, the coordinator settles the kept draft (`ChatDraftStore.settle`): the sent text leaves, as the whole draft or as its first part, and text typed after it stays. A draft whose sent part was edited no longer matches and stays whole.
 - The sheet's field follows the kept draft (`InboxTuneSession.draftChanged`; every edit is kept first). `testReopenAfterAnInFlightSendHoldsAndNeverDuplicates` covers the untouched field; text typed after the reopen has no test of its own.
 - The main chat's reopen limit does not apply to Tune.

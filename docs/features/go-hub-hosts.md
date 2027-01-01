@@ -88,7 +88,7 @@ On Linux `sessionhost.Ensure` starts the host as the transient unit `watchtower-
 
 | Piece | macOS | Linux |
 |---|---|---|
-| Session host socket (`sessionhost.DefaultSocket`) | the per-user `confstr(_CS_DARWIN_USER_TEMP_DIR)` folder, never TMPDIR (Swift twin `SessionHostPaths.hostSocketPath`, pinned by `testdata/paths.json`); an earlier host's socket is asked too, see [workbench.md](workbench.md) "Earlier hosts" | `/run/user/<uid>` when it is a real folder of the uid with mode 0700, else `<data root>/.run` (created 0700 and checked through one `O_NOFOLLOW` descriptor; anything wrong is `run_dir_unusable`). From the uid alone: no `XDG_RUNTIME_DIR`, never `/tmp` |
+| Session host socket (`sessionhost.DefaultSocket`) | the per-user `confstr(_CS_DARWIN_USER_TEMP_DIR)` folder, never TMPDIR (Swift twin `SessionHostPaths.hostSocketPath`, pinned by `testdata/paths.json`); an earlier host's socket is asked too, see [workbench-session-host.md](workbench-session-host.md) "Earlier hosts" | `/run/user/<uid>` when it is a real folder of the uid with mode 0700, else `<data root>/.run` (created 0700 and checked through one `O_NOFOLLOW` descriptor; anything wrong is `run_dir_unusable`). From the uid alone: no `XDG_RUNTIME_DIR`, never `/tmp` |
 | `config.AppSupportDir` | `~/Library/Application Support/Watchtower` | `<data root>/.support` |
 | Peer check of the control socket (`platform/peer_*.go`) | `LOCAL_PEERCRED` | `SO_PEERCRED`; a failed read closes the connection (`TestControlSocketClosesWhenPeerCredentialsFail`) |
 | `internal/policy` | MDM managed preferences | no reader, so no restriction (POLICY-01) |

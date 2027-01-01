@@ -25,7 +25,7 @@ Specs: `docs/superpowers/specs/2026-11-21-watchman-tuning-design.md` §2; `docs/
 
 **The heartbeat.** Only a run its session host watches gets it (`sessionhost.RunWatched`, the run's token in `WATCHTOWER_RUN_WATCHED`), so a session under an older host is refused (`TestWatchmanRefusesARunItsHostDoesNotWatch`). Each run clears the mark before its agent starts (`workbench run-started`, `db.StartHookPluginRun`), and a hook stamped before that start sets nothing.
 
-**The host stops a covered session** whose plugin stays silent or whose guard is lost, and types its first prompt only after the plugin marked itself ([adding-a-harness.md](adding-a-harness.md), "The session host watches such a run"). After such a stop:
+**The host stops a covered session** whose plugin stays silent or whose guard is lost, and types its first prompt only after the plugin marked itself ([adding-a-harness-hook-plugin.md](adding-a-harness-hook-plugin.md), "The session host watches such a run"). After such a stop:
 
 - Watchman does not start the session again, and no next task starts on its armed target (`db.WatchmanDriveHeld`, asked by the drive and in the start's claim).
 - The hold ends when a session under the target was started since and ran, when the owner marks the item done or judges it, or when he takes the target back and hands it over again. Deleting the session that ended the hold brings it back.

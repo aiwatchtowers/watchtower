@@ -2,7 +2,7 @@
 
 On the iPhone the goal's chat has its own screen, and a message sent while a turn runs waits on the Mac instead of being refused. The Mac's chat and the Inbox Tune chat do not work this way.
 
-Overview: [watchman.md](watchman.md). The chat: [watchman-chat.md](watchman-chat.md). Transport: [go-hub.md](go-hub.md), "Inbox Tune from the phone". Contract CHAT-01. Guide: [iphone-watchman.md](../guide/features/iphone-watchman.md). Spec: `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` Part 6.
+Overview: [watchman.md](watchman.md). The chat: [watchman-chat.md](watchman-chat.md). Transport: [go-hub-tune.md](go-hub-tune.md). Contract CHAT-01. Guide: [iphone-watchman.md](../guide/features/iphone-watchman.md). Spec: `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` Part 6.
 
 ## The screen
 
