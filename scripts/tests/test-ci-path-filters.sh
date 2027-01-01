@@ -194,7 +194,8 @@ fi
 # whose repo-shaped paths are test data, not reads of the repo: reviewmap
 # classifies diff paths; devpack looks for a path inside skill text; the
 # others build the same names in a temp folder or pass one as a flag value.
-GO_DATA_ONLY='^(internal/reviewmap/|internal/devpack/workbench_flow_skill_test\.go|internal/specreview/inputs_test\.go|internal/planusage/nocredentials_test\.go|internal/watchman/source_git_test\.go|cmd/(workbench_test|workbench_resync_test|memory_test)\.go)'
+# docscheck does read every document, in a job no filter skips (checked below).
+GO_DATA_ONLY='^(internal/reviewmap/|internal/docscheck/|internal/devpack/workbench_flow_skill_test\.go|internal/specreview/inputs_test\.go|internal/planusage/nocredentials_test\.go|internal/watchman/source_git_test\.go|cmd/(workbench_test|workbench_resync_test|memory_test)\.go)'
 { git grep -HE '"[^"]*Watchtower(Desktop|Kit|Mobile|Chat|ChatText)|"(\.\./)*docs[/"]' -- '*_test.go' ':!docs/**' || true; } | grep -vE "$GO_DATA_ONLY" \
     | awk '{
         line = $0; sub(/^[^:]*:/, "", line)
@@ -265,6 +266,17 @@ for pkg in $({ git grep -l '"watchtower/docs/guide"' -- '*.go' ':!docs/**' || tr
         *) note_fail "$pkg imports docs/guide but Guide Check does not test it — add ./$pkg/ to its go test line" ;;
     esac
 done
+
+# internal/docscheck reads the whole tree, so Docs Check must run whatever the
+# change is: no filter's answer in its condition.
+docs_guard() { # docs_guard <ci.yml>
+    awk '/^  [a-z-]+:$/ { on = ($0 == "  docs-check:") } on' "$1" > "$WORK_DIR/docs-job"
+    grep -qxF '        run: make docs-check' "$WORK_DIR/docs-job" \
+        && grep -qxF "    if: needs.gate.outputs.run == 'true' && github.event_name != 'schedule'" "$WORK_DIR/docs-job"
+}
+if docs_guard "$CI"; then echo "ok: Docs Check runs on every change"; else note_fail "the docs-check job no longer runs make docs-check on every change"; fi
+sed "/^  docs-check:/,/^    if:/ s/^    if: .*/& \&\& needs.gate.outputs.guide == 'true'/" "$CI" > "$WORK_DIR/mutant.yml"
+if docs_guard "$WORK_DIR/mutant.yml"; then note_fail "a path filter on Docs Check went unnoticed"; else echo "ok: a path filter on Docs Check is caught"; fi
 
 # 4. The Stream Deck's tests and the guide's links → anywhere.
 # leaving <tree>: from "<file>:<relative path>" lines, the repo paths outside
@@ -348,7 +360,6 @@ inner_mutant 'internal/tower/api/testdata/MacLoadState.json' deck
 inner_mutant 'internal/db/schema.sql' deck
 inner_mutant 'WatchtowerKit/Tests/Fixtures/permissions/allow_block_cases.json' deck
 inner_mutant 'docs/features/**' guide
-inner_mutant 'docs/mcp-server.md' guide
 
 # The guide links above are checked on a guide-only change only when Guide
 # Check runs this script, and on a change of the script itself.

@@ -56,7 +56,7 @@ Open a workbench's **Analytics** (analytics must be on for it). From the top:
 
 Home shows the newest suggestion as **Coach suggests**, with the change itself, **Accept**, **Decline** and **Open in Analytics**. A change longer than four lines shows its first four and offers only **Open in Analytics** and **Decline**, so you never accept a change you cannot see whole.
 
-Your repeated directions to agents and chats come through the coach too. Settings → System → Workbench and a workbench's **Project Setup…** have a line pointing to Analytics instead of their own suggestion list.
+Your repeated directions to agents and chats come through the coach too. Settings → Profile → Instructions and a workbench's **Project Setup…** have a line pointing to Analytics instead of their own suggestion list.
 
 ## Using it
 
@@ -69,7 +69,7 @@ watchtower coach rollback 12
 watchtower coach run --dry-run
 ```
 
-- `status` shows corrections, hours and cost per task, your share of active time, findings per spec review and comments per diff review, for the last 14 days against the 14 before; `--days N` (1 to 90) picks another length, and `--agent claude`, `codex`, `opencode` or `copilot` counts one agent's sessions.
+- `status` shows corrections, hours and cost per task, your share of active time, findings per spec review and comments per diff review, for the last 14 days against the 14 before; `--days N` (1 to 90) picks another length, and `--agent claude`, `codex`, `opencode`, `copilot` or `agy` counts one agent's sessions.
 - `proposals` and `run` show each suggestion's change: removed lines with `-`, added ones with `+`.
 - `accept` applies a suggestion; `accept 12 --stdin` takes your own edited text from standard input instead (empty input is refused). If the text changed since the suggestion was made, it is marked superseded and nothing is written.
 - `rollback` undoes an accepted edit. If you changed the place since, it prints the difference and needs `--force`.

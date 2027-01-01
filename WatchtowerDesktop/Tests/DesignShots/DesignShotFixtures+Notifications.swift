@@ -9,8 +9,7 @@ import WatchtowerTestSupport
 
 /// The Notifications screen's fixture: Go's `notifications.get` answer as
 /// the shipped catalog gives it (titles and captions of
-/// `internal/notify/catalog.go`, the defaults of the plan's Global
-/// Constraints), plus the screen's shots on it. `NotificationsViewModelTests`
+/// `internal/notify/catalog.go`, the shipped defaults), plus the screen's shots on it. `NotificationsViewModelTests`
 /// reads the same state.
 @MainActor
 enum NotificationsShotFixtures {

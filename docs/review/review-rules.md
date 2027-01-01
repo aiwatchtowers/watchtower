@@ -22,13 +22,13 @@ reviewer should be able to point at code and say pass/fail). Cite the PR or less
 
 - New backend code lives in `internal/<domain>/`; cross-cutting seams go through interfaces (`ai.Provider`, `digest.Generator`) so they stay mockable in tests. (seed)
 - Desktop code follows Models → Queries → ViewModels (`@MainActor`, `@Observable`) → Views; UI reads SQLite through GRDB `ValueObservation`, never raw SQL in a View. (seed)
-- A daemon pipeline phase added/reordered must preserve the documented phase order (detectors → classifier → AI prioritize → … → unsnooze); do not insert a phase that depends on later output. (seed, see CLAUDE.md Inbox Pulse)
+- A daemon pipeline phase added/reordered must preserve the documented phase order (detectors → classifier → AI prioritize → … → unsnooze); do not insert a phase that depends on later output. (seed)
 
 ## 2. Architecture decision correctness
 
 - Do not add a speculative export (function, type, interface, CLI flag) with no caller in the same change; defer it until something needs it. (seed)
 - Reuse the existing pipeline/table for a domain instead of spinning up a parallel one; extend `digest.Generator` / the existing detector rather than duplicating the flow. (seed)
-- Never force a full Slack sync on first run — search/incremental sync handles a fresh DB; full sync on a large workspace takes hours. (seed, CLAUDE.md Sync Architecture)
+- Never force a full Slack sync on first run — search/incremental sync handles a fresh DB; full sync on a large workspace takes hours. (seed)
 
 ## 3. Code style
 
@@ -57,8 +57,8 @@ reviewer should be able to point at code and say pass/fail). Cite the PR or less
 
 ## 7. Test quality + race risk
 
-- `:memory:` SQLite DBs must set `SetMaxOpenConns(1)` — otherwise a transaction opens a fresh, empty connection and the test false-greens or panics. (seed, CLAUDE.md)
-- Tests needing a custom `conversations.history` handler use `baseMux()`, not `defaultMux()` — Go 1.25 panics on duplicate `HandleFunc` registration. (seed, CLAUDE.md)
+- `:memory:` SQLite DBs must set `SetMaxOpenConns(1)` — otherwise a transaction opens a fresh, empty connection and the test false-greens or panics. (seed)
+- Tests needing a custom `conversations.history` handler use `baseMux()`, not `defaultMux()` — Go 1.25 panics on duplicate `HandleFunc` registration. (seed)
 - The AI generator is mocked in tests; a test must never shell out to the real `claude`/`codex` CLI. (seed)
 - `docs/inventory/` guard tests (`Test<Module>NN_`) are load-bearing: do NOT weaken their assertions, rename them out of the convention, or split them into weaker tests. A change that needs to is **stop-and-ask-the-owner**. (seed, CLAUDE.md Behavior Inventory)
 - New behaviour gets a `-race`-clean test; a data race that only appears under `-t race` is a blocker, not a flake. (seed)

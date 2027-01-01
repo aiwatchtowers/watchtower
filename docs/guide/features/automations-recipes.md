@@ -60,7 +60,7 @@ An event trigger runs the recipe after a sync brings something new. For example,
 
 Every `where` key must match; a value matches, ignoring case, exactly or as a wildcard such as `PAY-*` (a `*` stops at `/`). Leave `where` out to match every event of the type. `where` only filters; the recipe still needs permissions for what it reads.
 
-The reaction event carries the account, channel id, message timestamp (`message_ts`) and emoji name without colons (`alarm_clock`), never the message; reading it needs `slack:read@*` or `tool:list_messages`. It fires once per message and emoji, only for messages posted after the recipe first sees your account; removing and re-adding a reaction does nothing. It needs **Reaction commands** on (Settings, Features). A reaction noticed just before Watchtower stops is lost, not replayed.
+The reaction event carries the account, channel id, message timestamp (`message_ts`) and emoji name without colons (`alarm_clock`), never the message; reading it needs `slack:read@*` or `tool:list_messages`. It fires once per message and emoji, only for messages posted after the recipe first sees your account; removing and re-adding a reaction does nothing. It needs **Reactions** on (**Automations → Built in**). A reaction noticed just before Watchtower stops is lost, not replayed.
 
 A recipe runs at most once per sync cycle, however many events matched; it gets up to 100, and `trigger.truncated` is true when there were more. A source's first sync, its backfill and your own Slack messages never fire one. In **Form**, **On an event** picks the type; write a `where` filter in the recipe text, or ask the assistant in **Chat**.
 

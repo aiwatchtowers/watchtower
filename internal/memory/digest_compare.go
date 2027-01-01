@@ -510,6 +510,6 @@ func RenderCompareReport(cs CompareStats, generatedAt time.Time) string {
 
 	// Hand-review pointer.
 	b.WriteString("## Hand-review protocol\n\n")
-	b.WriteString("See Section 5 of `docs/specs/memory-final-validation-task.md` for the go/no-go criteria. For N random channels above, read the legacy digest and the memory render side by side and grade the render's quality ≥ legacy; confirm every memory `key_messages` ts resolves. The switch off legacy is gated on this hand-review.\n")
+	b.WriteString("See Section 5 of `docs/superpowers/specs/memory-final-validation-task.md` for the go/no-go criteria. For N random channels above, read the legacy digest and the memory render side by side and grade the render's quality ≥ legacy; confirm every memory `key_messages` ts resolves. The switch off legacy is gated on this hand-review.\n")
 	return b.String()
 }

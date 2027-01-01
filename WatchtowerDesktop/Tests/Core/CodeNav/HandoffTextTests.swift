@@ -1,7 +1,7 @@
 import XCTest
 @testable import WatchtowerCore
 
-/// What "Hand to Claude Code" types into a session (spec 2026-10-02 §9.5):
+/// What "Hand to Session" types into a session (spec 2026-10-02 §9.5):
 /// one header line, the question(s), the answer text and `path:line`
 /// references — never a file body.
 final class HandoffTextTests: XCTestCase {

@@ -24,7 +24,7 @@ The Inbox badge counts what has waited on you less than 7 days, as Watchtower's 
 ## Using it
 
 - **⌘B** folds the menu into an icon rail and back; there each section is one icon with its tabs.
-- Right-click a tab for **Hide**; it moves to the section's **HIDDEN** list, where **Show** brings it back.
+- Right-click a tab in FOCUS or INSIGHTS for **Hide**; it moves to the section's **HIDDEN** list, where **Show** brings it back.
 - Until Slack, mail and Jira are connected, a quiet **+ Connect …** line at the bottom names what is missing, unless your company forbids it, and opens **Connections**. **×** hides it for good.
 
 ## When it's empty or wrong

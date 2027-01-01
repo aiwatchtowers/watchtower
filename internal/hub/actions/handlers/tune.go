@@ -104,7 +104,7 @@ var (
 	// after an unknown answer); no second child is started.
 	ErrTuneTurnRunning = errors.New("handlers: this Tune turn's child still runs")
 	// ErrTuneNotAllowed: the turn's device has Chat off at the spawn (a
-	// phone turn of the orchestrator chat); no child.
+	// phone turn of a Watchman chat); no child.
 	ErrTuneNotAllowed = errors.New("handlers: this device may no longer chat")
 	// ErrTuneUnlinked: the turn's device is no longer linked at the spawn;
 	// no child.
@@ -115,7 +115,7 @@ var (
 // conversation's context (an Inbox Tune chat's id is the folder it was started
 // in, a Watchman chat's its target), its turn id, the
 // owner's words (stdin only, never argv: CHAT-04) and the phone that sent
-// it (only that phone may stop it). An orchestrator turn also carries when
+// it (only that phone may stop it). A Watchman turn also carries when
 // the phone sent it (SentAt: a turn queued over ten minutes reads only) and
 // the grants the runner read from the device record right before the spawn
 // (Grants, orchestrator.ParseAccess names; "" = unreadable, so no
