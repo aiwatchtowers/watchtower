@@ -96,7 +96,7 @@ goals are `workCommunication`, `tasksAndJira`, `meetings`, `development`.
 Work communication, one Google card for Work communication or Meetings,
 Jira and then Linear for Tasks & Jira (the Linear sheet, `AddLinearAccountView`,
 is Settings' own: browser sign-in or an API key on stdin, see
-`docs/features/linear.md` § Desktop). The Jira sheet (`AddJiraAccountView`, shared with
+`docs/features/linear-consumers.md` § Desktop). The Jira sheet (`AddJiraAccountView`, shared with
 Settings) turns into a board step after a successful connect (#572):
 `JiraBoardChoiceView` fetches the boards of the site the connect added
 (every enabled site when it added none, `JiraBoardPicker.sites`) with `jira
