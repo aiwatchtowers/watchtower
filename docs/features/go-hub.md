@@ -861,8 +861,11 @@ privacy page says so.
 - **Automated (Task 25 Step 1), on `feature/go-hub`:** `make test`, `make lint-all`, `make kit-test`,
   `make mobile-test` (777 tests) and `make relay-interop` (5/5, relay at the pinned `VERSION`) pass. `make test-swift`
   passes class by class after two test-isolation fixes (#646: a pair test reset the inherited `--config` flag; #648:
-  `HubDesktopEventsTests` wrote layouts to the runner's defaults). The Task 20 `/dev/entitlement` scenarios move to
-  Task 27 with the rest of the switch.
+  `HubDesktopEventsTests` wrote layouts to the runner's defaults). The `/dev/entitlement` fallback and the switch in
+  both directions were covered later on the relay's local stand, with CloudKit faked (`TestInterop_KitPhoneFollowsASwitch`,
+  [relay-client.md](relay-client.md)).
+- **No record of a run on real devices** (Tasks 26 and 27): ordered actions with a forced gap over real CloudKit, and a
+  transport switch there and back with real phones. Only fakes and the local stand are known to cover them.
 - **Manual (Step 2, M1–M5 + the no-iCloud pause):** not run. The owner closed the check ask (#972) as not a priority
   now; the default taken is to run them on the owner's Mac before `feature/go-hub` merges into main. Until then
   adoption on a real Mac, the downgrade guard and the bridge with Desktop quit are covered by tests only.

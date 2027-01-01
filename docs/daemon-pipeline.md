@@ -186,7 +186,7 @@ Transforms each channel's message stream into a structured digest. This is the *
 
 ### Channel Selection and Grouping
 
-1. Channels with new messages since last digest (watermark empty → from `initial_history_days` back)
+1. Channels with new messages since their own last digest (no digest yet → from `initial_history_days` back). The window has no maximum length, on purpose: a channel that was silent for weeks gets a window of weeks, because a cap would drop its undigested messages. `digest generate --since` overrides the window of every channel alike
 2. Muted channels are excluded
 3. **1:1 DMs** are excluded — private conversations aren't needed in digests. Group DMs are kept (often contain team discussions)
 4. **Bot-heavy channels** (≥90% messages from bots): if there are no human messages — skipped. If a human responded — only their messages + context are extracted:
