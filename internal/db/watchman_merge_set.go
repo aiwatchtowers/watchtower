@@ -284,6 +284,17 @@ func (db *DB) OwnerApprovals(ctx context.Context, workbenchID int64, folderRoot,
 	return read, owner, nil
 }
 
+// OwnersApproval reports whether the approval of round is the owner's own, by
+// OwnerApprovals' rule.
+func (db *DB) OwnersApproval(ctx context.Context, round int64) (bool, error) {
+	var twins bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_items WHERE kind = 'review_code' AND outcome <> 'owner_first' AND round_id = ?)`,
+		round).Scan(&twins); err != nil {
+		return false, fmt.Errorf("reading who approved review round %d: %w", round, err)
+	}
+	return !twins, nil
+}
+
 // ApproveReviewRoundOn is ApproveReviewRound by the owner, who read every
 // session of branch up to now: the approval says so in its own transaction
 // (OwnerApprovals). branch "" = not known, nothing is noted.

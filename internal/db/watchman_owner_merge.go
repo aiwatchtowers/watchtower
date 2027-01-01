@@ -30,7 +30,8 @@ import (
 //     does not outlive its card's place (NoteWatchmanOwnerMerge).
 //   - a write that leaves the item elsewhere (a defer, a fix wait, the call
 //     mark, any end of the item) drops the marker, the card and any gesture in
-//     the same UPDATE (dropOwnerMerge); a gesture made during that pass still
+//     the same UPDATE (dropOwnerMerge; of an item that goes on leaveOwnerMerge,
+//     which keeps the card's reason); a gesture made during that pass still
 //     makes the next one run at once (ownerMergeNotBefore), which looks at the
 //     PR or the umbrella again. A pass that judged nothing (a release, a failed
 //     attempt) keeps all four.
@@ -68,7 +69,9 @@ const (
 // request's page as gh reports it ("" for a task merge, or a card stamped
 // before it was kept): the owner's Open PR, hidden without it. SettleHeld says
 // a pending "Settle anyway" waits because the umbrella's repository could not
-// be read (NoteWatchmanSettleHeld); the next stamp of the card drops it.
+// be read (NoteWatchmanSettleHeld); the next stamp of the card drops it. Reason
+// is why the merge is his when the setting alone would leave it to Watchman
+// (OwnerMergeWrote); "" = the setting, also in a card from before the field.
 type OwnerMergeCard struct {
 	PR          int    `json:"pr"`
 	PRURL       string `json:"pr_url,omitempty"`
@@ -78,7 +81,12 @@ type OwnerMergeCard struct {
 	HasCI       bool   `json:"has_ci"`
 	NotLandedAt string `json:"not_landed_at,omitempty"`
 	SettleHeld  bool   `json:"settle_held,omitempty"`
+	Reason      string `json:"reason,omitempty"`
 }
+
+// OwnerMergeWrote is the OwnerMergeCard.Reason of a merge the owner wrote
+// before: a line of his that no approval of the branch has read.
+const OwnerMergeWrote = "owner_wrote"
 
 // ownerMergeToken is a gesture's owner_merge_ask_at: its time, then 8 random
 // bytes in hex, so two writes at one clock value still differ. Only equality
@@ -105,9 +113,19 @@ const clearServedAsk = `owner_merge_ask = CASE WHEN ` + ownerMergeAskIs + ` THEN
 // time. Its arguments are served.Ask, served.At, wmTime(now), wmTime(notBefore).
 const ownerMergeNotBefore = `not_before = CASE WHEN owner_merge_ask IS NOT NULL AND NOT ` + ownerMergeAskIs + ` THEN ? ELSE ? END`
 
-// dropOwnerMerge takes an item off the owner-merge gate; every write that
-// leaves the item elsewhere carries it.
+// dropOwnerMerge takes an item off the owner-merge gate for good: it ends, or
+// its merge is called.
 const dropOwnerMerge = `owner_merge_since = NULL, owner_merge_card = NULL, owner_merge_ask = NULL, owner_merge_ask_at = NULL`
+
+// leaveOwnerMerge takes an item that goes on off the gate: as dropOwnerMerge,
+// but a card whose reason is OwnerMergeWrote leaves that reason behind
+// (keepMergeReason), with no marker, so nobody shows it.
+const leaveOwnerMerge = `owner_merge_since = NULL, ` + keepMergeReason + `, owner_merge_ask = NULL, owner_merge_ask_at = NULL`
+
+// keepMergeReason empties the card but for a reason that stands for as long as
+// the item's approval does.
+const keepMergeReason = `owner_merge_card = CASE WHEN json_valid(owner_merge_card) THEN
+	CASE WHEN json_extract(owner_merge_card, '$.reason') = '` + OwnerMergeWrote + `' THEN json_object('reason', '` + OwnerMergeWrote + `') END ELSE NULL END`
 
 // watchmanLeaseHeld is the WHERE clause of a lease-guarded item write; its two
 // arguments are the item id and wmTime(lease).

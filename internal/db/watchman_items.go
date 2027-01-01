@@ -796,7 +796,7 @@ func (db *DB) DeferWatchmanItem(id int64, lease, notBefore time.Time, costUSD fl
 	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL,
 			attempts = CASE WHEN ? THEN 0 ELSE MAX(attempts - 1, 0) END,
 			`+ownerMergeNotBefore+`, cost_usd = cost_usd + ?, moves = COALESCE(moves, 0) + ?,
-			`+dropOwnerMerge+`
+			`+leaveOwnerMerge+`
 		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, fresh, served.Ask, served.At, wmTime(now), wmTime(notBefore), costUSD, move, id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("deferring watchman item %d: %w", id, err)
