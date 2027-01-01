@@ -25,6 +25,9 @@ type OwnerSessionNow struct {
 	Reported bool
 	// Working: a turn is running, one that waits for an approval included.
 	Working bool
+	// StartedForHim: an agent, an automation or Watchman started the session, so
+	// its first prompt may not be the owner's. What that prompt was is not kept.
+	StartedForHim bool
 	// Current is the agent's own id of the session's current conversation.
 	Current string
 	// StateAt is the agent's last report; zero = none.
@@ -90,6 +93,11 @@ func (db *DB) ownerSessionNow(ctx context.Context, id int64) (*OwnerSessionNow, 
 		} else if err != nil {
 			return nil, err
 		}
+	}
+	if err := db.QueryRowContext(ctx, `SELECT parent_session_id IS NOT NULL OR automation_run_id IS NOT NULL
+			OR EXISTS (SELECT 1 FROM watchman_starts s WHERE s.session_id = ts.id)
+		FROM terminal_sessions ts WHERE ts.id = ?`, id).Scan(&n.StartedForHim); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
 	}
 	if n.GoalTargets, err = goalsOver(ctx, db, ts.TargetID); err != nil {
 		return nil, err

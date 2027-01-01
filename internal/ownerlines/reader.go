@@ -427,7 +427,11 @@ func (p *pass) take(conv string, res *sessionfeed.Result, onward bool) {
 		}
 	}
 	upgraded := p.taken(conv, res)
-	for _, l := range Filter(res.Entries, p.now.Since) {
+	first := ""
+	if !onward || !p.readSince.IsZero() { // read from its start
+		first = p.firstPrompt(conv, res.Entries)
+	}
+	for _, l := range doubted(Filter(res.Entries, p.now.Since), first) {
 		l.Conv = conv
 		if !upgraded[l.EntryID] && !p.has(l) && !p.wasQueued(l) {
 			if l.At.IsZero() {
@@ -441,6 +445,44 @@ func (p *pass) take(conv string, res *sessionfeed.Result, onward bool) {
 		Cursor: sessionfeed.Cursor{Conv: conv, Offset: res.Offset, Mark: res.Mark}.String(),
 		ReadAt: p.start, Complete: !current || !p.now.Working, Current: current, GoneAt: goneAt, Another: !goneAt.IsZero(),
 	}
+}
+
+// firstPrompt is the id of the entry that may be the prompt the session was
+// started with by somebody else, "" = none: the one that opens the session's
+// first conversation, of which entries is the start, under the owner's name. A
+// conversation after a /clear has none, and neither has a restart that goes on in
+// the same one. Nobody keeps that prompt's text, so nothing tells it from words the
+// owner typed first: it is never dropped, only doubted.
+func (p *pass) firstPrompt(conv string, entries []sessionfeed.Entry) string {
+	if !p.now.StartedForHim {
+		return ""
+	}
+	seen, known := p.firstSeen[conv]
+	for other, at := range p.firstSeen {
+		if other != conv && (!known || !at.After(seen)) {
+			return ""
+		}
+	}
+	for _, e := range entries {
+		switch e.Kind {
+		case sessionfeed.KindOwner:
+			return e.ID
+		case sessionfeed.KindBrief, sessionfeed.KindEvent, sessionfeed.KindSeparator: // may come before it
+		default:
+			return "" // a prompt known to be another's, or a turn that it began
+		}
+	}
+	return ""
+}
+
+// doubted puts sessionfeed.DoubtMark before the line of entry id.
+func doubted(lines []db.OwnerLine, id string) []db.OwnerLine {
+	for i := range lines {
+		if id != "" && lines[i].EntryID == id && !strings.HasPrefix(lines[i].Text, sessionfeed.DoubtMark) {
+			lines[i].Text = sessionfeed.DoubtMark + lines[i].Text
+		}
+	}
+	return lines
 }
 
 // taken puts right the saved lines that waited in the agent's queue when they
@@ -519,7 +561,7 @@ func (p *pass) isBack(conv string, rec db.OwnerConversation, res *sessionfeed.Re
 	if onward {
 		return true
 	}
-	there := Filter(res.Entries, time.Time{})
+	there := doubted(Filter(res.Entries, time.Time{}), p.firstPrompt(conv, res.Entries))
 	saved := false
 	for _, l := range p.lines {
 		if l.Conv != conv || isQueued(l) {
@@ -541,10 +583,11 @@ func (p *pass) isBack(conv string, rec db.OwnerConversation, res *sessionfeed.Re
 }
 
 // has reports whether l is there already: the same text at the same time, or
-// for a line with no time the same entry.
+// for a line with no time the same entry. One in doubt is there also as the
+// owner's: a first prompt that was read on from an empty start (firstPrompt).
 func (p *pass) has(l db.OwnerLine) bool {
 	return slices.ContainsFunc(p.lines, func(o db.OwnerLine) bool {
-		if o.Text != l.Text {
+		if o.Text != l.Text && sessionfeed.DoubtMark+o.Text != l.Text {
 			return false
 		}
 		if !l.At.IsZero() {

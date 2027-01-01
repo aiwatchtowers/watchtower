@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchman"
 	"watchtower/internal/workbenchfolders"
 )
@@ -82,7 +83,7 @@ const (
 	// longer armed.
 	startTakenBack    = "Next session not started: Watchman was taken back"
 	startFailedPrefix = "starting the next session: "
-	handoverBriefHead = "The previous session on this target handed its work over to a new session:\n\n"
+	handoverBriefHead = sessionfeed.WatchmanPrefix + "The previous session on this target handed its work over to a new session:\n\n"
 )
 
 // limitReasons are the park reasons of the hard limits: the ask-text table's

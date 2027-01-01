@@ -52,7 +52,8 @@ const (
 // umbrellaBrief is the first prompt of a session that brings umbrella to an
 // approved head (spec ruling: never merge a tip the twin did not approve);
 // the session starts with umbrella checked out; def is the repository's
-// default branch.
+// default branch. A change of the text goes into instructions.appStartPrompts
+// too, by which it is known not to be the owner's.
 func umbrellaBrief(target int64, umbrella, def string) string {
 	return fmt.Sprintf("Bring the umbrella of #%d to %s. You are on its branch %s: pull it from origin, merge %s in if needed, run the gate, push %s, finish the session.",
 		target, def, umbrella, def, umbrella)
