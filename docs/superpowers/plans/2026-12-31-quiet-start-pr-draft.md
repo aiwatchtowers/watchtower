@@ -47,11 +47,11 @@ Left for later, all with an always-on host or minor: a brief line made on the ot
 ## How tested
 
 - Full local gate before the last fixes: green. `make lint-all`, leak check, script tests, all Go packages with coverage, Go race, the Desktop suite with the Kit, strict pool, Swift UI tests, the iPhone suite, the Stream Deck plugin.
-- After it only an iPhone demo file, one Go test file and one spec line changed: their tests and lints, and then the whole CI on the branch, green. <!-- link the CI run of the PR's commit -->
+- After it only an iPhone demo file, two Go test files and one spec line changed: their tests and lints, and then the whole CI on the branch, green. <!-- link the CI run of the PR's commit -->
 - Screens: the main quiet-start screens of the Mac were looked at as rendered pictures over sample data, not in a running app. <!-- simulator, rehearsal -->
 - **Not checked live:**
   - Dictating by voice into a target's Intent. Tests cover a phrase still being composed there when the theme changes, and the save when the tab changes or the page closes (`ComposedTextRedrawTests`), and which field dictation writes to (`DictationTargetTests`). No test speaks into it.
-  - Antigravity in a brainstorm chat. Tests cover the two ends: it starts our tools with the chat's number (`TestAgyChatUsesOurTools`), and a tool call from a chat whose brainstorm is open waits for Approve, even for a trusted tool (`TestBrainstorm_StandingTrustWaitsForApprove`, the same for every provider). No single test goes from Antigravity to the waiting Approve, and the step between, the `mcp` command reading the chat's number, has no test of its own for a target's chat.
+  - Antigravity in a brainstorm chat. Tests cover each step: Antigravity starts our tools with the chat's number (`TestAgyChatUsesOurTools`); the `mcp` command finds the chat by that number (`TestMCPChat_BrainstormWaitsForApproveByTheConversationFlag`); and a tool call from a chat whose brainstorm is open waits for Approve, even for a trusted tool (`TestBrainstorm_StandingTrustWaitsForApprove`, the same for every provider). No single test goes from Antigravity itself to the waiting Approve.
 - **Only CI can run these** (no Docker on the Mac used): Go Build (Linux), Go (linux/arm64), Go Test and Go Lint on Ubuntu, Swift with CI's Xcode.
 - **CI does not run these on a PR**, so they ran locally, before the last fixes: Go race, Swift UI tests.
 - `BrowserCommandFrameTests.testFrameMountedInTheMiddleOfALongTextGetsNoKey` fails intermittently; the code under test is unchanged from main; tracked separately.
