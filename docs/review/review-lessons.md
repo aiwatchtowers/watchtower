@@ -2,8 +2,8 @@
 
 Soft-calibration log for `debate-review`. The judge appends ONE dated block per run (Step 4
 reflection); the operator later fills the `outcome:` line after the real human review / merge
-(`debate-review --outcome <PR#>`). **Observations, not binding rules** — every review agent
-reads this as calibration. When a lesson proves out, the operator promotes it into
+(`debate-review --outcome <PR#>`). **Observations, not binding rules.** The judge reads the last
+~10 blocks; `style-guardian` searches the file for known false positives. When a lesson proves out, the operator promotes it into
 `docs/review/review-rules.md` under the matching dimension and marks it `[promoted]` here.
 
 Entry format:
