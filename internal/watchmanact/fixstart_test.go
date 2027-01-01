@@ -94,7 +94,7 @@ func (e *fixStartEnv) wantParked(want string) {
 func TestMerge_FixRequestStartsSessionWhenNoneLive(t *testing.T) {
 	e := newFixStartEnv(t)
 	e.run()
-	require.Equal(t, []string{conflictLine("main") + " " + fixSuffix("task/export")}, e.briefs)
+	require.Equal(t, []string{fixLine(conflictLine("main"), "task/export")}, e.briefs)
 	assert.Empty(t, e.lines(), "no line goes to a session that is gone")
 	it := e.full(e.itemID)
 	assert.Equal(t, "waiting_fix", it.State)

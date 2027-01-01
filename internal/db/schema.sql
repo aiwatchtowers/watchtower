@@ -2987,6 +2987,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     hook_plugin_at    TEXT, -- when the plugin that runs this agent's hooks first reported in the current run with its pre-tool guard, agent_state_at format; NULL = not in this run; the Desktop only clears it at Start fresh and puts it back when that is undone (00271)
     held_prompt       TEXT, -- the first prompt a held start waits with; NULL = none (00271)
     target_inherited  INTEGER NOT NULL DEFAULT 0, -- where target_id comes from: 0 = never inherited (a launch for a target, or none); 1 = the target of the parent session, given to a helper Watchman covers; 2 = set or cleared on purpose, never touched by the Watchman pass (Go only, 00287)
+    start_prompt_sha256 TEXT, -- SHA-256 of the prompt the session was started with when an agent, an automation or the Watchman chat wrote it, never the text itself; NULL = the owner wrote it, there was none, or it was not recorded (Go only, 00290)
     CHECK (title != '' AND folder_path != '')
 );
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);
@@ -4370,7 +4371,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     fix_requested_at TEXT,  -- merge: when the latest fix was requested; the 6 h wait counts from it (WaitFixWatchmanItem; a refused fix start restarts it per PR head)
     workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time from its session (a final item: its target); NULL = the home folder
     owner_merge_since TEXT,  -- merge: stopped at the owner-merge gate since (00223); NULL = not waiting on the owner
-    owner_merge_card  TEXT,  -- merge: the owner-merge card's facts, JSON {pr, base, branch, title, has_ci, not_landed_at}; cleared with the marker
+    owner_merge_card  TEXT,  -- merge: the owner-merge card's facts, JSON {pr, base, branch, title, has_ci, not_landed_at, reason}; cleared with the marker, but for the reason 'owner_wrote', which an item that goes on keeps
     owner_merge_ask   TEXT CHECK (owner_merge_ask IN ('check','settle')),  -- merge: the owner's gesture on the card: 'check' (I merged it) | 'settle' (Settle anyway) | NULL
     owner_merge_ask_at TEXT,  -- merge: the gesture's token, UTC time + '#' + random hex (unique per write, equality only); a pass clears the gesture only when it still is the token it read
     guard_key     TEXT NOT NULL DEFAULT '',  -- guard: the stopped call's key, one open check per session and key (00259); '' = none

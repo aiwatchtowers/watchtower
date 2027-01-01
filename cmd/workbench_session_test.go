@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness/opencode/opencodetest"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionhost/sessionhosttest"
 	"watchtower/internal/sessionstart"
@@ -66,6 +67,7 @@ func runSession(t *testing.T, args ...string) (string, error) {
 	sessionFlagAgent, sessionFlagPlace, sessionFlagJSON = "", "auto", false
 	sessionFlagTitle, sessionFlagAutomationRun, sessionFlagBriefStdin = "", 0, false
 	sessionFlagFolder, sessionFlagParent, sessionFlagTargetInherited = "", 0, false
+	sessionFlagAgentBrief = false
 	return out, err
 }
 
@@ -227,6 +229,39 @@ func TestWorkbenchSessionStartTitleRunAndBriefFromStdin(t *testing.T) {
 		Scan(&title, &stored))
 	assert.Equal(t, "Nightly sweep", title)
 	assert.Equal(t, run, stored)
+	assert.Equal(t, sessionfeed.PromptHash("sweep the board"), startPromptHash(t, database, sid))
+}
+
+func startPromptHash(t *testing.T, database *db.DB, id int64) string {
+	t.Helper()
+	var hash sql.NullString
+	require.NoError(t, database.QueryRow(`SELECT start_prompt_sha256 FROM terminal_sessions WHERE id = ?`, id).Scan(&hash))
+	return hash.String
+}
+
+// The row keeps the hash of a brief an agent wrote, and nothing of one the
+// owner wrote.
+func TestWorkbenchSessionStart_KeepsTheHashOfAnAgentsBrief(t *testing.T) {
+	database := writeActionsConfig(t)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	sessionHostForTest(t)
+	spawnedFinishes(t)
+	t.Cleanup(func() { rootCmd.SetIn(nil) })
+	start := func(args ...string) string {
+		t.Helper()
+		rootCmd.SetIn(strings.NewReader("add the filters\n"))
+		out, err := runSession(t, append([]string{"start", "--workbench", strconv.FormatInt(wb, 10), "--agent", "claude", "--json"}, args...)...)
+		require.NoError(t, err, out)
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(out), &m), out)
+		return startPromptHash(t, database, int64(m["session_id"].(float64)))
+	}
+	assert.Equal(t, sessionfeed.PromptHash("add the filters"), start("--brief-stdin", "--agent-brief"))
+	assert.Empty(t, start("--brief-stdin"), "the owner's own start")
+
+	_, err = runSession(t, "start", "--workbench", strconv.FormatInt(wb, 10), "--agent-brief")
+	require.ErrorContains(t, err, "--agent-brief needs --brief-stdin")
 }
 
 // A finish reads its brief from stdin with --brief-stdin.

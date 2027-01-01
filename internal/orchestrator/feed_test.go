@@ -272,3 +272,18 @@ func TestOrchestratorFeed_GuardHidesTheCommand(t *testing.T) {
 	assert.Equal(t, id, it.ID)
 	assert.Equal(t, []string{"release — Bash", "Command refused", ""}, []string{it.Question, it.Choice, it.Rationale})
 }
+
+// Why a merge waits for him reaches every reader of the feed.
+func TestOrchestratorFeed_MergeCardSaysHeWrote(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	s := newSession(t, d, wb, "Build billing", 0)
+	arm(t, d, "session", s)
+	id := newMergeItem(t, d, wb, s, at(0, 8, 0, 0), at(0, 10, 0, 0))
+	exec(t, d, `UPDATE watchman_items SET owner_merge_card = json_set(owner_merge_card, '$.reason', 'owner_wrote') WHERE id = ?`, id)
+	entries, err := Feed(context.Background(), d, wb, time.Time{})
+	require.NoError(t, err)
+	last := entries[len(entries)-1]
+	require.NotNil(t, last.Merge)
+	assert.Equal(t, db.OwnerMergeWrote, last.Merge.Card.Reason)
+}

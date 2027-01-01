@@ -685,7 +685,8 @@ func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
 	case owner:
 		// A branch gone from here has not moved: the owner may delete it once
 		// he merged it.
-		j.stopForOwner(ctx, p, nil)
+		j.stopForOwner(ctx, p, nil, "")
+	case j.stopsForOwnerWrote(ctx, p, nil):
 	case !here:
 		j.fail(ctx, fmt.Errorf("reading the head of %s: no such local branch", p.branch))
 	default:
@@ -874,62 +875,77 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		j.deferFor(relevanceDefer) // the relevance pass judges the task first
 		return
 	}
-	// The arming once more, right before the merge (WATCHMAN-04).
-	owed, park, err := j.mergeOwed(ctx)
-	switch {
-	case err != nil:
-		j.fail(ctx, err)
+	if !j.stillToMerge(ctx, p) {
 		return
-	case park != "":
-		j.park(ctx, park)
-		return
-	case !owed:
-		j.finishMerge(ctx, p, j.supersede(), "")
-		return
-	}
-	// The session's target too: bound to another meanwhile, the work may go
-	// into another branch. The next pass reads the place anew.
-	if now, err := db.HelperTarget(ctx, j.t.d.DB, j.it.SessionID, j.it.TargetID); err != nil {
-		j.fail(ctx, err)
-		return
-	} else if now != j.it.TargetID {
-		j.release()
-		return
-	}
-	// And the owner's word on the task, right before the merge too.
-	if park, err := j.t.ownerWord(ctx, j.it, p); err != nil {
-		j.fail(ctx, err)
-		return
-	} else if park != "" {
-		j.park(ctx, park)
-		return
-	}
-	// The umbrella's leaves once more: the GitHub reads and the relevance
-	// wait above take time, and a leaf reopened meanwhile keeps the
-	// umbrella out of main.
-	if p.mergeCase() == caseUmbrella {
-		open, err := j.unfinishedBesidesMine(ctx, p)
-		if err != nil {
-			j.fail(ctx, err)
-			return
-		}
-		if open > 0 {
-			j.finishMerge(ctx, p, j.outcome(OutcomeDeferredToEnd), intoUmbrella)
-			return
-		}
 	}
 	owner, ok := j.ownerMerges()
 	switch {
 	case !ok:
 		return
 	case owner:
-		j.stopPRForOwner(ctx, p, pr)
+		j.stopPRForOwner(ctx, p, pr, "")
 		return
 	case state == CINone: // the setting changed since the CI check
 		j.park(ctx, reasonNoCI)
 		return
 	}
+	// What the owner wrote since the approval, in any session of the work. The
+	// read may take a while, so all of the above is asked once more behind it; the
+	// setting and the arming also as the call is marked.
+	if j.stopsForOwnerWrote(ctx, p, pr) || !j.stillToMerge(ctx, p) {
+		return
+	}
 	j.callMerge(ctx, p, pr)
+}
+
+// stillToMerge is asked right before the merge: the GitHub reads, the wait for
+// the relevance pass and the read of the owner's lines take time. False: the item
+// was settled.
+func (j *job) stillToMerge(ctx context.Context, p mergePlace) bool {
+	// The arming once more (WATCHMAN-04).
+	owed, park, err := j.mergeOwed(ctx)
+	switch {
+	case err != nil:
+		j.fail(ctx, err)
+		return false
+	case park != "":
+		j.park(ctx, park)
+		return false
+	case !owed:
+		j.finishMerge(ctx, p, j.supersede(), "")
+		return false
+	}
+	// The session's target too: bound to another meanwhile, the work may go
+	// into another branch. The next pass reads the place anew.
+	if now, err := db.HelperTarget(ctx, j.t.d.DB, j.it.SessionID, j.it.TargetID); err != nil {
+		j.fail(ctx, err)
+		return false
+	} else if now != j.it.TargetID {
+		j.release()
+		return false
+	}
+	// And the owner's word on the task.
+	if park, err := j.t.ownerWord(ctx, j.it, p); err != nil {
+		j.fail(ctx, err)
+		return false
+	} else if park != "" {
+		j.park(ctx, park)
+		return false
+	}
+	// The umbrella's leaves: one reopened meanwhile keeps the umbrella out of
+	// main.
+	if p.mergeCase() == caseUmbrella {
+		open, err := j.unfinishedBesidesMine(ctx, p)
+		if err != nil {
+			j.fail(ctx, err)
+			return false
+		}
+		if open > 0 {
+			j.finishMerge(ctx, p, j.outcome(OutcomeDeferredToEnd), intoUmbrella)
+			return false
+		}
+	}
+	return true
 }
 
 // callMerge marks the item and merges pr on the approved head, the last step
@@ -942,7 +958,7 @@ func (j *job) callMerge(ctx context.Context, p mergePlace, pr *PRInfo) {
 	mark := mergeMark(pr.Number, j.now())
 	marked, err := j.t.d.DB.NoteWatchmanMergeCall(j.it.ID, j.lease, mark, p.mergeCase().allowedModes())
 	if err == nil && marked == db.MergeCallRefused {
-		j.stopPRForOwner(ctx, p, pr)
+		j.stopPRForOwner(ctx, p, pr, "")
 		return
 	}
 	if err == nil && marked == db.MergeCallTakenBack {
@@ -1322,12 +1338,13 @@ func (j *job) finishMerged(ctx context.Context, p mergePlace, pr *PRInfo, ration
 // foundMergedRationale is the rationale of a PR found MERGED: the merge
 // commit when this item's own merge call ran (its mark survives a restart)
 // and the PR merged the approved head; the owner's when the item was waiting
-// for his merge; else mergedBySomeoneElse.
+// for his merge, or only he could make it since he wrote (its card is down while
+// CI runs again); else mergedBySomeoneElse.
 func (j *job) foundMergedRationale(ctx context.Context, p mergePlace, pr *PRInfo) string {
 	if n, ok := mergeMarkPR(j.it.Error); ok && n == pr.Number && pr.HeadOID == p.head {
 		return mergeCommit(ctx, j.t.d.Run, p.dir, pr.Number)
 	}
-	if j.it.OwnerMergeSince != nil {
+	if j.it.OwnerMergeSince != nil || j.ownerWroteStops() {
 		return db.WatchmanMergedByOwner
 	}
 	return mergedBySomeoneElse
@@ -1407,12 +1424,15 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 	}
 	if isMergeRequest(j.it.FixReason) {
 		// Neither parked nor asked again while the setting cannot be read; one
-		// that became the owner's during this pass is judged by the next.
+		// that became the owner's by it during this pass is judged by the next.
 		switch owner, ok := j.ownerMerges(); {
 		case !ok:
 			return
 		case owner:
 			j.release()
+			return
+		}
+		if j.stopsForOwnerWrote(ctx, p, nil) {
 			return
 		}
 	}
@@ -1658,6 +1678,13 @@ func (t *Twin) deliverFix(ctx context.Context, j *job, p mergePlace, session int
 		log.Printf("watchman twin: item %d: the fix line may have been typed; waiting on it", j.it.ID)
 		return fixTyped
 	case res == askanswer.DeliveryDropped:
+		if j.parent.Err() != nil {
+			// The worker stops, which may have cut the read of the owner's lines:
+			// fixDropped ends with it, and the note would read as a typed line.
+			if _, err := t.d.DB.UnnoteFixRequestWatchmanItem(j.it.ID, j.lease, &at); err != nil {
+				log.Printf("watchman twin: item %d: taking back the fix request: %v", j.it.ID, err)
+			}
+		}
 		j.release()
 		return fixSettled
 	}
@@ -1756,14 +1783,16 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 }
 
 // startFixSession starts a fix session on the item's target for reason, in
-// the item's place, of the item's agent (fixAgent). A session that is to make
+// the item's place, of the item's agent (fixAgent). Its first prompt is fixLine,
+// as in a live session: without that prefix it would read as the owner's words in
+// a session of the work, and stop this very merge. A session that is to make
 // the merge is started only while the merge is still Watchman's
 // (mergeStillOurs).
 func (t *Twin) startFixSession(ctx context.Context, j *job, p mergePlace, reason string) (bool, error) {
 	r := StartReq{WorkbenchID: j.it.WorkbenchID, TargetID: j.it.TargetID, ItemID: j.it.ID,
-		Cause: db.WatchmanStartFix, Brief: reason + " " + fixSuffix(p.branch), CapCause: reason, FailPark: fixParkPrefix + reason}
+		Cause: db.WatchmanStartFix, Brief: fixLine(reason, p.branch), CapCause: reason, FailPark: fixParkPrefix + reason}
 	if isMergeRequest(reason) {
-		r.Wanted = j.mergeStillOurs
+		r.Wanted = func() bool { return j.mergeStillOurs(ctx) }
 	}
 	// The agent comes first: canStart asks whether it may be started at all.
 	if err := t.fixAgent(j.it, &r); err != nil {

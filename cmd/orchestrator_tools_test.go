@@ -28,6 +28,7 @@ func TestStartRequest_CarriesTheParent(t *testing.T) {
 	require.NotNil(t, req.Target)
 	assert.EqualValues(t, 9, *req.Target)
 	assert.Equal(t, "go", req.Brief)
+	assert.True(t, req.BriefByOthers, "the chat's model wrote it")
 	assert.Equal(t, "codex", req.Agent)
 	assert.EqualValues(t, 3, req.FolderID)
 	assert.EqualValues(t, 11, req.ParentSessionID)

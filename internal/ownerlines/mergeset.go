@@ -54,13 +54,43 @@ type SetRead struct {
 	Gone, NotHanded []string
 }
 
+// oneMoment is how long a read of a set may take and still count as made at one
+// moment; setTries is how often it is made for that.
+const (
+	oneMoment = time.Second
+	setTries  = 3
+)
+
+// errNotOneMoment comes with ErrUnread for a set that took longer than oneMoment
+// each time.
+var errNotOneMoment = errors.New("the sessions could not be read at one moment")
+
 // Unread reads every session of p's set and returns what no approval of the
-// branch has read, within a minute. Any failed read is an ErrUnread for the
-// whole set. A lost conversation is no error here, settled for other decisions
-// or not.
+// branch has read, within a minute or ctx's own shorter time. Any failed read is
+// an ErrUnread for the whole set. A lost conversation is no error here, settled
+// for other decisions or not.
+//
+// The owner may write into a session already read while the others are. So a
+// read that took longer than oneMoment is made again, from where the last one
+// ended, and one that never gets under it is a failed read.
 func (r *Reader) Unread(ctx context.Context, p Place) (SetRead, error) {
 	ctx, cancel := context.WithTimeout(ctx, setLimit)
 	defer cancel()
+	for range setTries {
+		start := r.now()
+		read, err := r.readSet(ctx, p)
+		if err != nil {
+			return SetRead{}, err
+		}
+		if r.now().Sub(start) <= oneMoment {
+			return read, nil
+		}
+	}
+	return SetRead{}, unread(p.SessionID, errNotOneMoment)
+}
+
+// readSet is one try of Unread.
+func (r *Reader) readSet(ctx context.Context, p Place) (SetRead, error) {
 	ids, err := r.MergeSet(ctx, p)
 	if err != nil {
 		return SetRead{}, unread(p.SessionID, err)

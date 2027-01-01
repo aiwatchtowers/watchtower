@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/reviewdiff"
 	"watchtower/internal/reviewmap"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmanact"
 )
 
 // workbenchReviewBudget bounds a review command's git work; a var for tests.
@@ -483,7 +484,12 @@ func runWorkbenchReviewApprove(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	ok, err := database.ApproveReviewRoundOn(p.ID, reviewFlagRound, reviewFlagResolve, approvedBranch(cmd.Context(), database, reviewFlagRound))
+	branch, clean := approvedBranch(cmd.Context(), database, reviewFlagRound)
+	settles := watchmanact.OwnersApprovalSettles
+	if !clean {
+		settles = nil
+	}
+	ok, err := database.ApproveReviewRoundOn(p.ID, reviewFlagRound, reviewFlagResolve, branch, settles)
 	if err != nil {
 		return failReview(cmd, err)
 	}
@@ -510,8 +516,10 @@ const approvedBranchLimit = 5 * time.Second
 // approvedBranch is the branch whose work round id shows: the round's own, or
 // the one its folder has checked out while its head is still the round's. ""
 // when it cannot be told: the approval stands without it, and Watchman then
-// reads the sessions of the branch again before it merges.
-func approvedBranch(ctx context.Context, database *db.DB, id int64) string {
+// reads the sessions of the branch again before it merges. clean: the round shows
+// exactly its head, so a merge of the head lands what was approved; false also
+// when that cannot be told.
+func approvedBranch(ctx context.Context, database *db.DB, id int64) (branch string, clean bool) {
 	ctx, cancel := context.WithTimeout(ctx, approvedBranchLimit)
 	defer cancel()
 	branch, err := func() (string, error) {
@@ -519,10 +527,19 @@ func approvedBranch(ctx context.Context, database *db.DB, id int64) string {
 		if err != nil || r == nil {
 			return "", err
 		}
-		if r.Branch != "" || r.HeadSHA == "" {
+		if r.HeadSHA == "" {
 			return r.Branch, nil
 		}
 		repo, err := reviewdiff.Open(r.FolderRoot, nil)
+		if err == nil {
+			var same error
+			if clean, same = repo.SameTree(ctx, r.HeadSHA, r.TreeSHA); same != nil {
+				log.Printf("review round %d: its head's tree was not read: %s", id, logredact.Class(same))
+			}
+		}
+		if r.Branch != "" {
+			return r.Branch, nil
+		}
 		if err != nil {
 			return "", err
 		}
@@ -538,7 +555,7 @@ func approvedBranch(ctx context.Context, database *db.DB, id int64) string {
 	}()
 	if err != nil {
 		log.Printf("review round %d: the branch of the approval is not known: %s", id, logredact.Class(err))
-		return ""
+		return "", false
 	}
-	return branch
+	return branch, clean
 }

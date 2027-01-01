@@ -40,9 +40,13 @@ type (
 // folder); ParentSessionID the session starting it as a sub-session (0 =
 // none; multi-folder workbench, spec 2026-11-18 §6.4–6.5).
 type StartRequest struct {
-	Workbench               int64
-	Target                  *int64
-	Agent, Place, Brief     string
+	Workbench           int64
+	Target              *int64
+	Agent, Place, Brief string
+	// BriefByOthers: somebody else than the owner wrote Brief (an agent, an
+	// automation, the Watchman chat). The row keeps the first prompt's hash then,
+	// so nobody takes it for the owner's words.
+	BriefByOthers           bool
 	Title                   string
 	AutomationRunID         int64
 	PlanFirst, OpenExisting bool

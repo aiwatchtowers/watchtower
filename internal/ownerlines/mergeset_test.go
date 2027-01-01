@@ -413,6 +413,52 @@ func TestUnread_AFailedReadFailsTheSet(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnread, "a session not reached is not an empty one")
 }
 
+// A line typed into a session already read, while the others are read: the read
+// took long, so it is made again.
+func TestUnread_ALineWhileTheOthersAreRead(t *testing.T) {
+	// Each read of the second session takes d; during runs in the first one.
+	setup := func(t *testing.T, d time.Duration, during func(f *fixture)) *fixture {
+		f := setFixture(t, "claude")
+		f.place(8, 2, 0)
+		f.say(7, convA, "start with the parser")
+		f.say(8, convB, "and the docs")
+		first := true
+		f.src.fail = func(_ context.Context, conv string) error {
+			if conv == convB {
+				f.clock = f.clock.Add(d)
+				if first {
+					first = false
+					during(f)
+				}
+			}
+			return nil
+		}
+		return f
+	}
+	writes := func(f *fixture) { f.say(7, convA, wait) }
+
+	// Slow once, then quick.
+	f := setup(t, 0, func(f *fixture) {
+		f.clock = f.clock.Add(2 * time.Second)
+		writes(f)
+	})
+	read, err := f.r.Unread(context.Background(), umbrellaPlace)
+	require.NoError(t, err)
+	assert.Contains(t, setTexts(read), wait)
+
+	// Slow each time: nobody knows.
+	f = setup(t, 2*time.Second, func(*fixture) {})
+	read, err = f.r.Unread(context.Background(), umbrellaPlace)
+	require.ErrorIs(t, err, ErrUnread)
+	assert.Empty(t, read.Lines)
+	assert.Len(t, f.src.reads[convB], setTries)
+
+	// Quick: one read is enough.
+	f = setup(t, time.Second, func(*fixture) {})
+	f.unread(umbrellaPlace)
+	assert.Len(t, f.src.reads[convB], 1)
+}
+
 func TestUnread_GoneIsSettledByTheOwnersApprovalOnly(t *testing.T) {
 	for _, kind := range []string{"claude", "codex"} {
 		t.Run(kind, func(t *testing.T) {

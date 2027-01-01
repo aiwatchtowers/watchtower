@@ -44,12 +44,22 @@ func quotedTitles(titles []string) string {
 	return strings.Join(out, "")
 }
 
+// askedToWait is what a park over a session nobody can read asks of the owner.
+const askedToWait = "check that you did not ask to wait"
+
+// OwnersApprovalSettles reports whether reason parks a merge for a lost
+// conversation or a session not handed over (ownerSetLost): his own approval of
+// the branch then lets it go on (db.ApproveReviewRoundOn).
+func OwnersApprovalSettles(reason string) bool {
+	return strings.HasSuffix(reason, "; "+askedToWait) || strings.HasSuffix(reason, "; "+askedToWait+" there")
+}
+
 // goneConversations is goneConversation for one session or several.
 func goneConversations(titles []string) string {
 	if len(titles) == 1 {
 		return goneConversation(titles[0])
 	}
-	return "the conversations of " + quotedTitles(titles) + " are gone; check that you did not ask to wait"
+	return "the conversations of " + quotedTitles(titles) + " are gone; " + askedToWait
 }
 
 // notHandedOver is the park reason of a review whose work has sessions Watchman
@@ -59,12 +69,12 @@ func notHandedOver(titles []string) string {
 	if len(titles) > 1 {
 		verb = " are"
 	}
-	return quotedTitles(titles) + verb + " not handed to Watchman; check that you did not ask to wait there"
+	return quotedTitles(titles) + verb + " not handed to Watchman; " + askedToWait + " there"
 }
 
-// ownerSetPark is the reason for which read leaves the review to the owner; ""
-// = none.
-func ownerSetPark(read ownerlines.SetRead) string {
+// ownerSetLost is the reason for which read needs the owner's own approval:
+// sessions whose lines nobody can read; "" = none.
+func ownerSetLost(read ownerlines.SetRead) string {
 	var reasons []string
 	if len(read.Gone) > 0 {
 		reasons = append(reasons, goneConversations(read.Gone))
@@ -72,8 +82,14 @@ func ownerSetPark(read ownerlines.SetRead) string {
 	if len(read.NotHanded) > 0 {
 		reasons = append(reasons, notHandedOver(read.NotHanded))
 	}
-	if len(reasons) > 0 {
-		return strings.Join(reasons, "; ")
+	return strings.Join(reasons, "; ")
+}
+
+// ownerSetPark is the reason for which read leaves the review to the owner; ""
+// = none.
+func ownerSetPark(read ownerlines.SetRead) string {
+	if reason := ownerSetLost(read); reason != "" {
+		return reason
 	}
 	size := 0
 	for _, l := range read.Lines {
@@ -88,14 +104,22 @@ func ownerSetPark(read ownerlines.SetRead) string {
 // BranchTargets lists the targets that carry branch of the repository in dir
 // (ownerlines.Place.UmbrellaTargets), for every step before a merge. None for
 // the default branch: it is no umbrella (umbrellaIn), and all work lands in it.
-// It asks the local git only, and only when a target has the branch; with no
-// answer main and master count as the default.
-func BranchTargets(ctx context.Context, d *db.DB, read RunFunc, dir, branch string) ([]int64, error) {
+// def is the host's default branch, from a caller that knows it. Without it the
+// local git alone is asked, and only when a target has the branch: a stale
+// origin/HEAD then names the wrong one, and with no answer main and master count
+// as the default.
+func BranchTargets(ctx context.Context, d *db.DB, read RunFunc, dir, branch string, def ...string) ([]int64, error) {
 	ids, err := d.TargetsCarrying(ctx, branch)
 	if err != nil || len(ids) == 0 {
 		return nil, err
 	}
 	branch = strings.TrimSpace(branch)
+	if len(def) > 0 {
+		if slices.Contains(def, branch) {
+			return nil, nil
+		}
+		return ids, nil
+	}
 	isDefault := branch == "main" || branch == "master"
 	if out, err := read(ctx, dir, "git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
 		if def := strings.TrimPrefix(strings.TrimSpace(string(out)), "origin/"); def != "" {
