@@ -140,6 +140,9 @@ package final class EmbeddedChatEngine {
     /// (Stop, the quit, a shutdown), or the center let the engine go. No
     /// `onTurnFinished` follows for it; a waiter for the next outcome ends here.
     @ObservationIgnored package var onTurnDropped: (() -> Void)?
+    /// A message was queued with no turn running here: no turn's end sends it, so each surface that watches the
+    /// conversation's lock looks now and keeps looking.
+    @ObservationIgnored package var onWaitingWhileIdle: (() -> Void)?
     /// A new owner message is on disk (text, conversation id, message id), for
     /// a database chat whose spec carries the owner's instructions; remember
     /// in place hangs here. Never awaited: it cannot delay the turn.
@@ -527,6 +530,7 @@ package final class EmbeddedChatEngine {
         quotes.removeAll { quote in message.quotes.contains { $0.id == quote.id } }
         if !message.attachmentIDs.isEmpty { attachmentTray?.setAside(message.attachmentIDs) }
         waiting.append(message)
+        if !isBusy { onWaitingWhileIdle?() }
     }
 
     /// Drops a waiting message, its files included.

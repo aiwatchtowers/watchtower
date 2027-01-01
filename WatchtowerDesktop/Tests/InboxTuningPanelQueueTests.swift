@@ -90,4 +90,31 @@ extension InboxTuningPanelTests {
         XCTAssertTrue(chat.engine.isStreaming)
         XCTAssertEqual(chat.engine.waiting, [])
     }
+
+    /// Another panel saw the phone's turn and closed: the message queued here still gets a look, with no watch event.
+    func testAMessageQueuedAfterAnotherPanelsLookIsSentByThisPanel() async throws {
+        let ai = ScriptedAIService()
+        let center = center(ai)
+        let backstop = HandOpenedSleeps()
+        let chat = try await chat(ai, center: center, backstop: backstop)
+        let lock = try TestTurnLock(dbPath: dbPath, conversationID: chat.conversationID)
+        try phoneTurn(chat.conversationID, ask: "From the phone", reply: "Half")
+        let other = try await self.chat(ai, center: center)
+        XCTAssertTrue(other.engine === chat.engine)
+        XCTAssertTrue(other.foreignTurn)
+        other.close()
+        XCTAssertFalse(chat.backstopRunning)
+
+        press("From the Mac", in: chat)
+        XCTAssertEqual(chat.engine.waiting.map(\.typed), ["From the Mac"])
+        XCTAssertTrue(chat.backstopRunning)
+        guard chat.backstopRunning else { return }
+        lock.release()
+        await backstop.untilCalled(1)
+        backstop.open()
+        await ai.untilCalls(1)
+        await chat.engine.started()
+        XCTAssertEqual(ai.calls.map { $0.persist?.ownerText }, ["From the Mac"])
+        XCTAssertEqual(chat.engine.waiting, [])
+    }
 }

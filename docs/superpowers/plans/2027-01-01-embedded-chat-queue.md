@@ -24,7 +24,7 @@
 - **R7. Held elsewhere.** `setTurnHeldElsewhere(false)` drains on every call, with or without a transition. A queued head refused with `conversation_busy` stays at the front on a surface with a follower (`spec.compose != nil`); elsewhere it returns to the field with the banner. A direct send that loses the race behaves as today.
 - **R8. Mirror.** One `syncMirror()` writes the unsent texts (in flight before `started`, then waiting) under the chat's key, or clears the key when there are none. `started` rewrites the remainder. Quit keeps the mirror; `rekey` moves it.
 - **R9. Lifetime.** `hasPendingWork` is true while messages wait, so the engine is not swept. Nothing drains while quitting. `beginEditing` is refused while messages wait.
-- **R10. Screen.** Send works during a turn (not in an edit); `QueuedMessagesView` above the field with Edit and Remove. Stop shows with an empty field, and Esc stops. Edit puts the message back in the field; Remove discards it and its files.
+- **R10. Screen.** Send works during a turn (not in an edit); `QueuedMessagesView` above the field with Edit and Remove. Stop shows with an empty field, and Esc stops. Edit puts the message back in the field; Remove discards it and its files. While messages wait on an idle engine (another process holds the turn), the actions the engine refuses are off on the screen too: Retry, Regenerate, Edit of an old message, the version switcher and "Hand to Claude" (`isTurnRunning` and `offersRetry` in `EmbeddedChatView` take `waiting` into account). A question card's submit (`sendFixedText`) is not refused in silence, and Stop can be reached.
 
 ## Failure paths
 
@@ -77,7 +77,7 @@ Tasks 1 to 3 share `EmbeddedChatEngine.swift`, so they run one after another. TD
 ### Task 4: the screen
 **Weight:** mechanical. **Depends on:** Task 3. R10.
 - Files: `EmbeddedChatView.swift`, `QueuedMessagesView.swift` (a light public row type: id, preview, is sending; the main chat and the phone keep their look), view tests.
-- Tests: `testSendWorksWhileTheAssistantAnswers`, `testTheQueueShowsWithEditAndRemove`, `testSendIsOffInAnEditDuringATurn`, `testStopShowsWithAnEmptyField`.
+- Tests: `testSendWorksWhileTheAssistantAnswers`, `testTheQueueShowsWithEditAndRemove`, `testSendIsOffInAnEditDuringATurn`, `testStopShowsWithAnEmptyField`, `testActionsAreOffWhileMessagesWaitOnAnIdleEngine`, `testACardsAnswerIsNotRefusedInSilenceWhileMessagesWait`.
 
 ### Task 4b: spec review threads
 **Weight:** hard. **Depends on:** Task 4. The thread has its own composer and draft (`threadDrafts`) and calls `engine.send`, so it gets neither the queue nor the screen of Task 4.
