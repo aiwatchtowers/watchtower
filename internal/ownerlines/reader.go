@@ -209,7 +209,14 @@ func (r *Reader) read(ctx context.Context, id int64, stopped bool) (Read, error)
 		if !done {
 			continue
 		}
-		if !read.GoneAt.IsZero() && !settled(read) {
+		if read.GoneAt.IsZero() {
+			return read, nil
+		}
+		over, err := r.settled(ctx, read)
+		switch {
+		case err != nil:
+			return Read{SessionID: id}, unread(id, err)
+		case !over:
 			return read, fmt.Errorf("session %d: %w", id, ErrGone)
 		}
 		return read, nil
@@ -217,10 +224,15 @@ func (r *Reader) read(ctx context.Context, id int64, stopped bool) (Read, error)
 }
 
 // settled reports whether the lost conversation of read stops nothing any
-// more: the owner wrote in the session after it was found gone. His answer to
-// an item that was left to him for it belongs here too.
-func settled(read Read) bool {
-	return slices.ContainsFunc(read.Lines, func(l db.OwnerLine) bool { return l.At.After(read.GoneAt) })
+// more: after it was found gone the owner wrote in the session, or dealt with an
+// item that was left to him for it. A line that may not be his settles nothing.
+func (r *Reader) settled(ctx context.Context, read Read) (bool, error) {
+	if slices.ContainsFunc(read.Lines, func(l db.OwnerLine) bool {
+		return l.At.After(read.GoneAt) && !strings.HasPrefix(l.Text, sessionfeed.DoubtMark)
+	}) {
+		return true, nil
+	}
+	return r.db.OwnerLinesGoneSettled(ctx, read.SessionID, read.GoneAt) //nolint:wrapcheck // names the read
 }
 
 // readOnce is one try of read; done is false when the saved rows changed under

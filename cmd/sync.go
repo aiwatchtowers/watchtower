@@ -1726,8 +1726,7 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (cl
 	// check to pass an agent the start refuses, a refused fix would restart its
 	// deadline on every pass.
 	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, port.CheckWatchmanStart, watchmanSessionFeed(database),
-		sessionActivity(database, log.Writer()))
-	d.SetWatchmanOwnerLines(ownerLinesReader(database, port.Runs))
+		sessionActivity(database, log.Writer()), ownerLinesReader(database, port.Runs))
 	d.SetWatchmanJudge(watchmanJudgeDeps(cfg, database))
 	d.SetWatchmanCheckin(watchmanCheckinDeps(cfg, database))
 	return func() { _ = port.Close() }

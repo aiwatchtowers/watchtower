@@ -229,6 +229,33 @@ func (db *DB) ownerSessionSaved(id int64) (*OwnerSession, []OwnerLine, error) {
 	return &s, lines, rows.Err()
 }
 
+// OwnerLinesGone is watchman_items.error of an item left to the owner because a
+// conversation of its session is gone, with what he wrote there.
+const OwnerLinesGone = "owner_lines_gone"
+
+// ownerLinesGoneSettledSQL is the query of OwnerLinesGoneSettled: ?1 the
+// session, ?2 the time. What ends the wait of an item without the owner does not
+// count: an ask the agent withdrew or Watchman's chat answered, a prompt whose
+// hook stopped waiting.
+var ownerLinesGoneSettledSQL = `SELECT EXISTS (SELECT 1 FROM watchman_items INDEXED BY idx_watchman_items_session
+	WHERE session_id = ?1 AND state = 'done' AND outcome = 'parked' AND error = '` + OwnerLinesGone + `' AND decided_at >= ?2
+	  AND NOT ` + watchmanItemWaitsForOwnerSQL + `
+	  AND (owner_done_at IS NOT NULL OR feedback != '' OR NOT (
+		(ref_kind = 'ask' AND EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id AND (a.status = 'withdrawn' OR ` + wmOrchestratorAnswered("a") + `)))
+		OR (ref_kind = 'permission' AND EXISTS (SELECT 1 FROM permission_requests r WHERE r.id = watchman_items.ref_id AND r.status = '` + PermissionExpired + `')))))`
+
+// OwnerLinesGoneSettled reports whether the owner dealt with an item of the
+// session that was left to him for a lost conversation (OwnerLinesGone) at or
+// after goneAt: it waited for him and no longer does
+// (watchmanItemWaitsForOwnerSQL).
+func (db *DB) OwnerLinesGoneSettled(ctx context.Context, sessionID int64, goneAt time.Time) (bool, error) {
+	var settled bool
+	if err := db.QueryRowContext(ctx, ownerLinesGoneSettledSQL, sessionID, wmTime(goneAt)).Scan(&settled); err != nil {
+		return false, fmt.Errorf("reading whether the owner dealt with the lost conversation of session %d: %w", sessionID, err)
+	}
+	return settled, nil
+}
+
 // SaveOwnerReadsTx records, in the transaction of roundID's approval, up to
 // when it had read each session of its set.
 func SaveOwnerReadsTx(tx *sql.Tx, roundID, workbenchID int64, folderRoot, branch string, readTo map[int64]time.Time) error {

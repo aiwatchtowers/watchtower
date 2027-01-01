@@ -38,7 +38,7 @@ func TestWatchmanOwnerLines_SavesBesideTheTwin(t *testing.T) {
 		d.watchmanTwin = &fakeTwin{}
 		d.consent = func() aiconsent.State { return aiconsent.State{} }
 		lines := &fakeLines{}
-		d.SetWatchmanOwnerLines(lines)
+		d.watchmanLines = lines
 		stop := d.startWatchmanTwin(context.Background())
 		synctest.Wait()
 		n := lines.runs.Load()
@@ -64,7 +64,7 @@ func TestWatchmanOwnerLines_ASaveDoesNotBlockTheTwin(t *testing.T) {
 		d.watchmanTwin = twin
 		lines := &fakeLines{}
 		lines.block.Store(true)
-		d.SetWatchmanOwnerLines(lines)
+		d.watchmanLines = lines
 		stop := d.startWatchmanTwin(context.Background())
 		for range 3 {
 			d.nudgeWatchmanTwin()
