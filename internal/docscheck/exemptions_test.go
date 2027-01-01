@@ -6,7 +6,6 @@ package docscheck
 var exemptions = []Exemption{
 	{"docs/development.md", "WatchtowerMobile/Signing.xcconfig", "the developer's own signing file, gitignored"},
 	{"docs/features/db-lock-metrics.md", "internal/x.F", "a made-up call site that shows a format"},
-	{"docs/README.md", "docs/superpowers/mockups", "one stray mockup that no document links to; it goes to docs/design/mockups/ or away"},
 	{"WatchtowerChatText/Sources/WatchtowerChatText/CodeLineLinks.swift", "docs/plan.md", "an example of a link in a reply"},
 	{"WatchtowerMobile/Sources/App/DemoSeed+Workbench.swift", "docs/plans/ask-guard-v2.md", "demo data"},
 	{"internal/devpack/workbenchguide/watchtower-workbench.md", "docs/plans/feature-x.md", "an example of a plan in the user's repository"},
