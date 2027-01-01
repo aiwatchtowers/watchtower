@@ -119,7 +119,27 @@ type turnItem struct {
 	p   db.WatchmanPrecedent
 }
 
-// Next returns owner turns newer than the cursor's hi mark first (oldest of
+// Next returns the turns at cursor (turnsAt) the learner does not know yet. A
+// session read again offers its learned and refused turns once more: they keep
+// what they have and cost no labelling. So a batch can be empty while the
+// cursor moves.
+func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, cursor string, limit int) ([]db.WatchmanPrecedent, string, bool, error) {
+	offered, next, done, err := s.turnsAt(ctx, d, workbenchID, cursor, limit)
+	if err != nil || len(offered) == 0 {
+		return offered, next, done, err
+	}
+	keys := make([]string, len(offered))
+	for i, p := range offered {
+		keys[i] = p.SourceKey
+	}
+	known, err := d.WatchmanKnownKeys(workbenchID, s.Name(), keys)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("watchman turn source: %w", err)
+	}
+	return slices.DeleteFunc(offered, func(p db.WatchmanPrecedent) bool { return known[p.SourceKey] }), next, done, nil
+}
+
+// turnsAt returns owner turns newer than the cursor's hi mark first (oldest of
 // them first, so hi moves without gaps), then older than its lo mark,
 // newest first. The cursor is "<hi sid>:<hi idx>|<lo sid>:<lo idx>"; the lo
 // mark is "end" (turnBackfillDone) once the backfill has drained, so a done
@@ -139,7 +159,7 @@ type turnItem struct {
 // run until it is idle past turnReadGrace, then it is given up as an
 // unreadable one is. Given up, it is still read once a run while it is the
 // workbench's newest session with turns or marks.
-func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, cursor string, limit int) ([]db.WatchmanPrecedent, string, bool, error) {
+func (s turnSource) turnsAt(ctx context.Context, d *db.DB, workbenchID int64, cursor string, limit int) ([]db.WatchmanPrecedent, string, bool, error) {
 	hi, lo, loDone, has, marks, err := parseTurnCursor(cursor)
 	if err != nil {
 		return nil, "", false, err

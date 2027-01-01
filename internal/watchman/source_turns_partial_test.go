@@ -318,3 +318,50 @@ func TestTurnSource_RepeatedAndUnusableIDs(t *testing.T) {
 		}
 	}
 }
+
+// A session read again (an old mark) labels only the turns the learner does
+// not know: a learned one keeps its category, a refused one is not counted
+// again.
+func TestTurnSource_ReadAgainLabelsOnlyNewTurns(t *testing.T) {
+	r := newTurnRig(t)
+	s := r.session("claude", "a1", time.Hour, append(exchange("u1", 0), exchange("u2", 2)...)...)
+	src := TurnSource(func(rs db.RecentWorkbenchSession) ([]sessionfeed.Entry, error) { return r.feeds[rs.ID], nil }).(turnSource)
+	src.now = func() time.Time { return r.now }
+	learn := func(l *fakeLabeler) LearnStats {
+		t.Helper()
+		st, err := Learn(context.Background(), r.d, r.wb, LearnOptions{Sources: []Source{src}, Labeler: l, BatchSize: 1, Now: src.now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	// The first turn offered (the newest) is learned, the other one refused.
+	first := &fakeLabeler{reply: func(_ int, items []LabelItem) ([]Label, error) {
+		if strings.Contains(items[0].Choice, "u2") {
+			return repeatLabels("tests", wmBool(true), wmBool(false), len(items)), nil
+		}
+		return repeatLabels("no such category", nil, nil, len(items)), nil
+	}}
+	if st := learn(first); st.Written != 1 || st.Unlabelled != 1 {
+		t.Fatalf("first: %+v", st)
+	}
+
+	tx, err := r.d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.SetWatchmanCursor(tx, r.wb, "turn", fmt.Sprintf("%d:9|end", s)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	r.feeds[s] = append(r.feeds[s], exchange("u3", 4)...)
+	again := &fakeLabeler{label: "finish"}
+	if st := learn(again); st.Written != 1 || st.Unlabelled != 0 {
+		t.Fatalf("read again: %+v", st)
+	}
+	if len(again.got) != 1 || !strings.Contains(again.got[0].Choice, "u3") {
+		t.Fatalf("labelled %+v, want the new turn alone", again.got)
+	}
+}
