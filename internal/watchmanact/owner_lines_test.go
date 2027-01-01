@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/ownerlines"
+	"watchtower/internal/providers"
 	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchman"
 )
@@ -114,6 +115,7 @@ const goneReason = "the conversation of “New session” is gone; check that yo
 func TestOwnerLines_Words(t *testing.T) {
 	assert.Equal(t, "could not read what you wrote in this session", reasonOwnerUnread)
 	assert.Equal(t, goneReason, goneConversation("New session"))
+	assert.NotContains(t, goneConversation("deploy password=hunter2hunter2"), "hunter2", "the title is redacted")
 }
 
 func TestTwin_DecidesWithTheOwnersLines(t *testing.T) {
@@ -251,15 +253,19 @@ func TestTwin_OwnerLinesReadFails(t *testing.T) {
 // Failures of the read and of the model count together; the third parks with
 // its own reason.
 func TestTwin_OwnerLinesReadFailsAmongOthers(t *testing.T) {
-	const read, model = "read", "model"
+	const read, model, refused = "read", "model", "refused"
+	const unusable = "could not decide this in 3 attempts: watchman: unusable reply"
+	refusal := &providers.Failure{Category: providers.Quota}
 	for _, tc := range []struct {
 		order [MaxAttempts]string
 		want  string
 	}{
 		{[MaxAttempts]string{model, model, read}, reasonOwnerUnread},
-		{[MaxAttempts]string{read, read, model}, "could not decide this in 3 attempts: watchman: unusable reply"},
+		{[MaxAttempts]string{read, read, model}, unusable},
 		{[MaxAttempts]string{read, model, read}, reasonOwnerUnread},
-		{[MaxAttempts]string{model, read, model}, "could not decide this in 3 attempts: watchman: unusable reply"},
+		{[MaxAttempts]string{model, read, model}, unusable},
+		{[MaxAttempts]string{read, read, refused}, refusedPrefix + refusal.Error()},
+		{[MaxAttempts]string{refused, read, refused}, refusedPrefix + refusal.Error()},
 	} {
 		t.Run(strings.Join(tc.order[:], " "), func(t *testing.T) {
 			linesEnv(t, func(t *testing.T, e *twinEnv, l *typedLines) {
@@ -271,6 +277,9 @@ func TestTwin_OwnerLinesReadFailsAmongOthers(t *testing.T) {
 					return nil
 				}
 				e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+					if tc.order[attempt] == refused {
+						return watchman.Decision{}, refusal
+					}
 					return watchman.Decision{}, errors.New("watchman: unusable reply")
 				}
 				askID, itemID := e.question("Which store?")
@@ -280,11 +289,13 @@ func TestTwin_OwnerLinesReadFailsAmongOthers(t *testing.T) {
 						break
 					}
 					wait, text := time.Duration(0), "watchman: unusable reply"
-					if tc.order[attempt] == read {
+					switch {
+					case tc.order[attempt] == refused:
+						wait, text = ProviderRetry, refusedPrefix+refusal.Error()
+					case tc.order[attempt] == read && attempt == 1 && tc.order[0] == read:
+						wait, text = 5*time.Minute, reasonOwnerUnread
+					case tc.order[attempt] == read:
 						wait, text = 30*time.Second, reasonOwnerUnread
-						if attempt == 1 && tc.order[0] == read {
-							wait = 5 * time.Minute
-						}
 					}
 					e.wantQueued(itemID, attempt+1, text, time.Now().Add(wait))
 					time.Sleep(wait)
@@ -293,6 +304,94 @@ func TestTwin_OwnerLinesReadFailsAmongOthers(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A review the owner keeps for himself is left to him as a park leaves it: its
+// ask open, the session told why; his own answer and a loop that opened again
+// come first.
+func TestTwin_ReviewHandedBackToTheOwner(t *testing.T) {
+	handed := func() watchman.Decision {
+		d := docDecision(ReviewApprove)
+		d.Handoff, d.Rationale = watchman.HandoffOwnerOnly, "He wrote:\n\"wait, I will review this spec myself\""
+		return d
+	}
+	setup := func(t *testing.T, meanwhile func(e *twinEnv, askID int64), check func(t *testing.T, e *twinEnv, askID, itemID int64)) {
+		linesEnv(t, func(t *testing.T, e *twinEnv, l *typedLines) {
+			l.write("wait, I will review this spec myself")
+			askID, itemID := e.reviewAsk(planDoc)
+			e.specReview(askID, "done", "", specResult(t))
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				meanwhile(e, askID)
+				return handed(), nil
+			}
+			e.run()
+			check(t, e, askID, itemID)
+		})
+	}
+	wantHanded := func(t *testing.T, e *twinEnv, askID, itemID int64) {
+		it := e.item(itemID)
+		wantOutcome(t, it, OutcomeHanded)
+		assert.Empty(t, it.ParkReason)
+		assert.Equal(t, handed().Rationale, it.Rationale)
+		status, _ := e.askAnswer(askID)
+		assert.Equal(t, "open", status)
+		assert.Empty(t, e.marks(askID))
+		assert.Equal(t, []string{docParkLine(askID, `He wrote: "wait, I will review this spec myself"`)}, e.lines())
+	}
+	t.Run("the session is told", func(t *testing.T) {
+		setup(t, func(*twinEnv, int64) {}, wantHanded)
+	})
+	t.Run("the owner answered first", func(t *testing.T) {
+		setup(t, func(e *twinEnv, askID int64) {
+			_, err := e.db.Exec(`UPDATE owner_asks SET status = 'answered', answer = '{"verdict":"approved"}' WHERE id = ?`, askID)
+			e.must(err)
+		}, func(t *testing.T, e *twinEnv, _, itemID int64) {
+			wantOutcome(t, e.item(itemID), OutcomeOwnerFirst)
+			assert.Empty(t, e.lines())
+		})
+	})
+	t.Run("the loop opened again", func(t *testing.T) {
+		setup(t, func(e *twinEnv, askID int64) { e.specReview(askID, "done", "author", specResult(t)) },
+			func(t *testing.T, e *twinEnv, askID, itemID int64) {
+				e.wantQueued(itemID, 0, "", time.Now().Add(ReleaseBackoff))
+				assert.Empty(t, e.lines())
+				e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return handed(), nil }
+				e.specReview(askID, "done", "", specResult(t))
+				time.Sleep(ReleaseBackoff)
+				e.run()
+				wantHanded(t, e, askID, itemID)
+			})
+	})
+}
+
+// A check is answered without the model: a session the owner wrote in is told
+// that his words come first, any other gets the text alone.
+func TestTwin_CheckAfterAnOwnerLine(t *testing.T) {
+	linesEnv(t, func(t *testing.T, e *twinEnv, l *typedLines) {
+		note := func() string {
+			askID, itemID := e.fileAsk(asks.KindCheck, "Check the export", `{"checklist":[{"id":"c1","text":"The export opens"}]}`, "check")
+			e.run()
+			wantOutcome(t, e.item(itemID), OutcomeAnswered)
+			_, answer := e.askAnswer(askID)
+			return answer.Note
+		}
+		assert.Equal(t, "The owner is away — verify what you can yourself (tests, screenshots, make desktop-shots) and continue", note())
+		l.write("wait with the export")
+		assert.Equal(t, "The owner is away — verify what you can yourself (tests, screenshots, make desktop-shots) and continue."+
+			" What the owner wrote in this session comes first: if they said to wait with this, wait.", note())
+		assert.Zero(t, e.decideCalls())
+
+		l.before = func(n int) error {
+			if n%2 == 0 { // the read before the apply
+				l.write("one more thing")
+			}
+			return nil
+		}
+		l.reads = 0
+		_, itemID := e.fileAsk(asks.KindCheck, "Check the import", `{"checklist":[{"id":"c1","text":"The import opens"}]}`, "check")
+		e.run()
+		e.wantQueued(itemID, 0, "", time.Now().Add(time.Minute))
+	})
 }
 
 // A last attempt that died after two failed reads parks with their reason.

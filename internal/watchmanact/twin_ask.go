@@ -36,6 +36,9 @@ const (
 	HandedPrefix = db.WatchmanHandedPrefix
 	// CheckAnswerText answers a check the twin cannot run.
 	CheckAnswerText = "The owner is away — verify what you can yourself (tests, screenshots, make desktop-shots) and continue"
+	// checkOwnerWrote follows it in a session the owner wrote in since its
+	// hand-over.
+	checkOwnerWrote = ". What the owner wrote in this session comes first: if they said to wait with this, wait."
 	// LearningReason parks a permission prompt of a workbench Watchman is
 	// still learning; its other items wait queued (RunOnce).
 	LearningReason = "Watchman is still learning this workbench"
@@ -184,12 +187,19 @@ func (t *Twin) handle(ctx context.Context, it db.WatchmanItem) {
 	}
 	switch it.Kind {
 	case "check":
-		// No decision, so nothing weighs the lines; but a session that cannot be
-		// read is not told to go on.
-		if _, ok := j.ownerLines(ctx); !ok {
+		// No model weighs the owner's lines here: the agent is told to.
+		lines, ok := j.ownerLines(ctx)
+		if !ok {
 			return
 		}
-		j.answerText(ctx, p, CheckAnswerText, j.outcome(OutcomeAnswered))
+		text := CheckAnswerText
+		if len(lines) > 0 {
+			text += checkOwnerWrote
+		}
+		if !j.ownerQuietSince(ctx) {
+			return
+		}
+		j.answerText(ctx, p, text, j.outcome(OutcomeAnswered))
 	case "review_doc":
 		j.decideReviewDoc(ctx, p)
 	case "handover":
@@ -438,11 +448,26 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact
 		return false
 	}
 	if dec.Handoff == watchman.HandoffOwnerOnly {
-		o := j.outcome(OutcomeHanded)
-		j.answerText(ctx, p, HandedPrefix+watchman.Clip(strings.TrimSpace(dec.Rationale), errorTextLimit), o)
+		j.handBack(ctx, p, dec)
 		return false
 	}
 	return true
+}
+
+// handBack leaves the step to the owner: the ask is answered with what he must
+// do. A document review takes no text answer, so it is left as park leaves it:
+// its ask open and its session told, the item released while its loop runs.
+func (j *job) handBack(ctx context.Context, p asks.Payload, dec watchman.Decision) {
+	o := j.outcome(OutcomeHanded)
+	if j.it.Kind != "review_doc" {
+		j.answerText(ctx, p, HandedPrefix+watchman.Clip(strings.TrimSpace(dec.Rationale), errorTextLimit), o)
+		return
+	}
+	if j.loopReopened() {
+		j.release()
+		return
+	}
+	j.finishParked(ctx, o)
 }
 
 // labelParks runs the light-tier check on text and parks when it says so,
@@ -468,13 +493,13 @@ func (j *job) labelParks(ctx context.Context, text string) bool {
 }
 
 // decideFailed handles a Decide error: a provider refusal is retried once
-// after ProviderRetry, then parked with the provider's reason; anything
-// else is a failed attempt.
+// after ProviderRetry, then parked with the provider's reason, as is one of the
+// MaxAttempts-th attempt; anything else is a failed attempt.
 func (j *job) decideFailed(ctx context.Context, err error) {
 	var f *providers.Failure
 	if ctx.Err() == nil && errors.As(err, &f) && providerRefused(f) {
 		reason := refusedPrefix + watchman.Clip(f.Error(), errorTextLimit)
-		if strings.HasPrefix(j.it.Error, refusedPrefix) {
+		if strings.HasPrefix(j.it.Error, refusedPrefix) || j.it.Attempts >= MaxAttempts {
 			j.park(ctx, reason)
 			return
 		}

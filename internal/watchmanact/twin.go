@@ -1,6 +1,7 @@
 package watchmanact
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -629,7 +630,8 @@ func (j *job) finishAlone(o db.WatchmanOutcome) bool {
 	return err == nil
 }
 
-// finishParked finishes the item with the park o without an answer, in a
+// finishParked finishes the item with o, a park or a document review handed
+// back (handBack), without an answer, in a
 // transaction that first checks the review is still the twin's
 // (parkStillOwnTx), and settles it (parkSettled): once finished, a review's
 // session is told (tellReviewPark).
@@ -691,7 +693,11 @@ func (j *job) parkStillOwnTx(tx *sql.Tx) error {
 func (j *job) parkSettled(ctx context.Context, err error, o db.WatchmanOutcome) {
 	switch {
 	case err == nil:
-		j.tellReviewPark(ctx, o.ParkReason)
+		reason := o.ParkReason
+		if o.Outcome == OutcomeHanded {
+			reason = cmp.Or(watchman.OneLine(o.Rationale, errorTextLimit), "only they can decide it")
+		}
+		j.tellReviewPark(ctx, reason)
 	case errors.Is(err, errAskClosed):
 		j.lostRace(o)
 	case errors.Is(err, errReviewKeyMoved):
