@@ -40,7 +40,7 @@ func ownerTurnRunning(state string) bool { return state == "working" || state ==
 func ownerSinceCTE(only string) string {
 	return armedTargetsCTE(watchmanArmingTable) + `, ` + coveredCTE(watchmanArmingTable) + `,
 	chain(session_id, id, project_id) AS (
-		SELECT id, id, project_id FROM covered ` + only + `
+		SELECT id AS session_id, id, project_id FROM covered ` + only + `
 		UNION
 		SELECT chain.session_id, covered.id, covered.project_id FROM chain JOIN terminal_sessions c ON c.id = chain.id AND c.` + NotDeletingSQL + `
 		JOIN covered ON covered.id = c.parent_session_id AND covered.project_id = chain.project_id
