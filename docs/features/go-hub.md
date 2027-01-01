@@ -972,7 +972,7 @@ re-checked in its Task 0; the plan's Global Constraints, Decisions and Known lim
   (mailbox full, free phone on a relay hub, not applied on this Mac's side, notifications not set up / last alert sent
   to relay) from `hub status|phones --json` (`MobileHubCLI`, `MobileSettingsModel+Indicators.swift`), and
   **Diagnostics**, a read-only sheet over `hub diagnostics --days 7 --json` (`MobileDiagnosticsModel`). The strings
-  and their tones are in mobile-companion.md → Hub → Desktop over the hub.
+  and their tones are in mobile-companion-hub.md → Settings → Mobile on the Mac.
 
 ### Relay ops per action (ask #976)
 
@@ -1205,7 +1205,7 @@ never shown.
   the transport). `Publisher.StuckSince` keeps it per kind (`slices/stuck.go`) until an attempt goes through whole; an
   epoch rotation's abort counts neither way, and a source's `ErrKeepPublished` is no failure. The heartbeat restamps at
   once when the value changes. `last_publish_at` keeps its meaning (moves when any kind finished). The phone's use of
-  it is in [mobile-companion.md](mobile-companion.md) ("The data's age").
+  it is in [mobile-companion-phone.md](mobile-companion-phone.md) ("The data's age").
 - **The heartbeat's stamp does not wait** (#3865). The heartbeat is the first kind of `publishOrder`, ahead of the
   urgent kinds, so no other kind's slow read or save delays its stamp; it is not one of `UrgentKinds`, and a newly
   linked phone's cycle still publishes the urgent kinds before it (`fillOrder`). Its accounts read of the main database

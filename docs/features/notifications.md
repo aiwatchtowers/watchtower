@@ -136,7 +136,7 @@ as `PhoneCount.unknown`). The Mac uses the count for a caption only.
 ## The hub (phone side)
 
 Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
-[mobile-companion.md](mobile-companion.md) ("Work alerts and pushes").
+[mobile-companion-alerts.md](mobile-companion-alerts.md).
 
 - **The rule object.** `internal/hub/notify_rule.go` (`notifyRule`, the `sources.NotifyRule` interface: `Phone`,
   `Mode`, `Snapshot`) reads the tables on every call (a pass takes one `Snapshot`); quiet hours in the Mac's time

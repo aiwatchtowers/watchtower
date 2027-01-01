@@ -147,7 +147,7 @@ read first, then the rest, concurrently. Details: [relay-client.md](relay-client
     publish cycle ends (and the wait can expire if that save keeps failing).
 - **Phone** (replica): `latency_wake` (`wake_ms`, became active → every zone read, one row per activation) and
   `latency_confirm` (`confirm_ms`, tap → shown, per action kind), next to `answer_ms`/`result_ms`; also in the log.
-  Settings → Diagnostics shows them (mobile-companion.md, Measurements); the rows stay on the phone.
+  Settings → Diagnostics shows them (mobile-companion-phone.md, "Diagnostics"); the rows stay on the phone.
   - For board changes, ask answers and automation runs `confirm_ms` ends at the `applied` echo, not at the render.
   - With two hubs one return writes two wake rows (one per hub), so "returns" counts it twice.
 - The relay's external probe on staging (spec R7, Task 2) was dropped by the owner; relay latency is judged from the
