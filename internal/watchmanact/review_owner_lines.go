@@ -1,0 +1,176 @@
+package watchmanact
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"watchtower/internal/db"
+	"watchtower/internal/ownerlines"
+	"watchtower/internal/watchman"
+)
+
+// What the owner wrote in every session a review's approval lets through to a
+// merge (spec 2026-12-31-watchman-sub-sessions-view, Part 4 "The merge"): read
+// whole before the decision, and again right before the Approve, whose
+// transaction saves what was read. The times and attempts of a failed read and
+// of a new line are those of every item (owner_lines.go).
+
+const (
+	// reviewLinesLimit is how many characters of the owner's lines a review
+	// reads; with more, a word to wait could drown in them.
+	reviewLinesLimit     = 40_000
+	reasonOwnerWroteMuch = "you wrote more in these sessions than Watchman can read before a merge"
+	// reasonTitles is how many sessions a park reason names.
+	reasonTitles = 5
+)
+
+// quotedTitles lists titles for a park reason.
+func quotedTitles(titles []string) string {
+	var out []string
+	for _, t := range titles[:min(len(titles), reasonTitles)] {
+		out = append(out, "“"+watchman.OneLine(t, goneTitleLimit)+"”")
+	}
+	if more := len(titles) - len(out); more > 0 {
+		out = append(out, fmt.Sprintf("%d more", more))
+	}
+	if last := len(out) - 1; last > 0 {
+		return strings.Join(out[:last], ", ") + " and " + out[last]
+	}
+	return strings.Join(out, "")
+}
+
+// goneConversations is goneConversation for one session or several.
+func goneConversations(titles []string) string {
+	if len(titles) == 1 {
+		return goneConversation(titles[0])
+	}
+	return "the conversations of " + quotedTitles(titles) + " are gone; check that you did not ask to wait"
+}
+
+// notHandedOver is the park reason of a review whose work has sessions Watchman
+// does not cover.
+func notHandedOver(titles []string) string {
+	verb := " is"
+	if len(titles) > 1 {
+		verb = " are"
+	}
+	return quotedTitles(titles) + verb + " not handed to Watchman; check that you did not ask to wait there"
+}
+
+// ownerSetPark is the reason for which read leaves the review to the owner; ""
+// = none.
+func ownerSetPark(read ownerlines.SetRead) string {
+	var reasons []string
+	if len(read.Gone) > 0 {
+		reasons = append(reasons, goneConversations(read.Gone))
+	}
+	if len(read.NotHanded) > 0 {
+		reasons = append(reasons, notHandedOver(read.NotHanded))
+	}
+	if len(reasons) > 0 {
+		return strings.Join(reasons, "; ")
+	}
+	size := 0
+	for _, l := range read.Lines {
+		size += utf8.RuneCountInString(l.Text)
+	}
+	if size > reviewLinesLimit {
+		return reasonOwnerWroteMuch
+	}
+	return ""
+}
+
+// branchPlace is place's branch for the reader of the owner's lines.
+func (j *job) branchPlace(ctx context.Context, round *db.ReviewRound, place ReviewPlace) (ownerlines.Place, error) {
+	target, err := workTarget(j.t.d.DB, j.it.SessionID, j.it.TargetID)
+	if err != nil {
+		return ownerlines.Place{}, err
+	}
+	umbrella, err := j.t.d.DB.TargetCarrying(ctx, target, place.Branch)
+	if err != nil {
+		return ownerlines.Place{}, err
+	}
+	return ownerlines.Place{WorkbenchID: j.it.WorkbenchID, SessionID: j.it.SessionID, TargetID: target, UmbrellaTarget: umbrella,
+		FolderRoot: round.FolderRoot, Branch: strings.TrimSpace(place.Branch)}, nil
+}
+
+// readOwnerSet reads what no approval of the branch has read; false: it could
+// not be read, or leaves the review to the owner, and the item was settled.
+func (j *job) readOwnerSet(ctx context.Context, round *db.ReviewRound, place ReviewPlace) (ownerlines.SetRead, bool) {
+	if j.t.d.OwnerLines == nil {
+		return ownerlines.SetRead{}, true
+	}
+	of, err := j.branchPlace(ctx, round, place)
+	var read ownerlines.SetRead
+	if err == nil {
+		read, err = j.t.d.OwnerLines.Unread(ctx, of)
+	}
+	if err != nil {
+		j.ownerUnread(ctx, err)
+		return ownerlines.SetRead{}, false
+	}
+	if reason := ownerSetPark(read); reason != "" {
+		j.forgetDecision()
+		j.parkReview(ctx, round, place, reason)
+		return ownerlines.SetRead{}, false
+	}
+	return read, true
+}
+
+// ownerSetLines is readOwnerSet for the model; the read is kept for
+// ownerSetQuiet.
+func (j *job) ownerSetLines(ctx context.Context, round *db.ReviewRound, place ReviewPlace) ([]watchman.OwnerLine, bool) {
+	read, ok := j.readOwnerSet(ctx, round, place)
+	if !ok {
+		return nil, false
+	}
+	j.ownerSet = read
+	var out []watchman.OwnerLine
+	for _, l := range read.Lines {
+		out = append(out, watchman.OwnerLine{At: l.At.UTC(), Session: watchman.Redact(l.Title), Text: l.Text})
+	}
+	return out, true
+}
+
+// ownerSetQuiet is asked right before the Approve: the owner wrote nothing in
+// any session of the work since the decision's read. j.ownerSet is then the new
+// read, for saveOwnerSetTx. Otherwise the item was put back or settled.
+func (j *job) ownerSetQuiet(ctx context.Context, round *db.ReviewRound, place ReviewPlace) bool {
+	again, ok := j.readOwnerSet(ctx, round, place)
+	if !ok {
+		return false
+	}
+	var newest time.Time
+	wrote := false
+	for _, l := range again.Lines {
+		if slices.ContainsFunc(j.ownerSet.Lines, func(o ownerlines.SetLine) bool {
+			return o.SessionID == l.SessionID && o.At.Equal(l.At) && o.Text == l.Text
+		}) {
+			continue
+		}
+		wrote = true
+		if l.At.After(newest) {
+			newest = l.At
+		}
+	}
+	if wrote {
+		j.holdForOwner(newest)
+		return false
+	}
+	j.ownerSet = again
+	return true
+}
+
+// saveOwnerSetTx records in the Approve's transaction what the review read.
+func (j *job) saveOwnerSetTx(tx *sql.Tx, round *db.ReviewRound, place ReviewPlace) error {
+	branch := strings.TrimSpace(place.Branch)
+	if branch == "" { // no branch: no later review can tell it is the same work
+		return nil
+	}
+	return db.SaveOwnerReadsTx(tx, round.ID, j.it.WorkbenchID, round.FolderRoot, branch, j.ownerSet.ReadTo)
+}

@@ -484,8 +484,8 @@ func ownerLinks(ctx context.Context, q Querier, query string) (map[int64]int64, 
 
 // ownerPlaces reads a query's rows of a session id and its place; a row whose
 // goals do not parse goes to unreadable.
-func ownerPlaces(ctx context.Context, q Querier, query string, unreadable map[int64]error) (map[int64]ownerPlace, error) {
-	rows, err := q.QueryContext(ctx, query)
+func ownerPlaces(ctx context.Context, q Querier, query string, unreadable map[int64]error, args ...any) (map[int64]ownerPlace, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

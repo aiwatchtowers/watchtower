@@ -1,0 +1,302 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+)
+
+// The sessions whose owner's lines a review before a merge reads, and the merge
+// itself (spec 2026-12-31-watchman-sub-sessions-view, Part 4 "The merge").
+
+// MergeSetOf is a branch: of session SessionID (0 = none), or of the umbrella
+// target UmbrellaTarget (0 = a task's branch), or both.
+type MergeSetOf struct {
+	WorkbenchID, SessionID, UmbrellaTarget int64
+	Branch                                 string
+}
+
+// WatchmanMergeSet lists the sessions whose work lands with the branch of, by
+// id, finished, closed, deleted and deleting ones too: its session; of an
+// umbrella every session on its target or under it, whatever goal it has; the
+// sessions started to fix or merge the branch; the helpers whose approved work
+// waits for one of these; and of each of them its sub-sessions, and the session
+// Watchman restarted as it. A deleted one is known by its saved row.
+func WatchmanMergeSet(ctx context.Context, db *DB, of MergeSetOf) ([]int64, error) {
+	ids, err := db.watchmanMergeSet(ctx, of)
+	if err != nil {
+		return nil, fmt.Errorf("listing the sessions of branch %s: %w", of.Branch, err)
+	}
+	return ids, nil
+}
+
+func (db *DB) watchmanMergeSet(ctx context.Context, of MergeSetOf) ([]int64, error) {
+	places, err := db.mergeSetPlaces(ctx, of.WorkbenchID)
+	if err != nil {
+		return nil, err
+	}
+	// links are from a session to one that is in the set when it is.
+	links := map[int64][]int64{}
+	for id, p := range places {
+		links[p.parent] = append(links[p.parent], id)
+	}
+	replaced, err := ownerPairs(ctx, db, `SELECT session_id, replaces_session_id FROM watchman_starts WHERE session_id <> 0 AND replaces_session_id <> 0
+		UNION SELECT replaced_by_session_id, ref_id FROM watchman_arming WHERE scope = 'session' AND replaced_by_session_id <> 0`)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range replaced {
+		links[p[0]] = append(links[p[0]], p[1])
+	}
+	waiting, err := db.WaitingHelperMerges(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range waiting {
+		if mark, ok := ReadHelperMergeWaits(it.Error); ok && it.WorkbenchID == of.WorkbenchID {
+			links[mark.Parent] = append(links[mark.Parent], it.SessionID)
+		}
+	}
+
+	todo := []int64{of.SessionID}
+	if of.Branch != "" {
+		fixes, err := ownerPairs(ctx, db, `SELECT s.session_id, 0 FROM watchman_starts s JOIN watchman_items i ON i.id = s.item_id
+			WHERE s.cause = '`+WatchmanStartFix+`' AND s.session_id <> 0 AND i.kind = 'merge' AND i.workbench_id = ? AND TRIM(i.question) = ?`,
+			of.WorkbenchID, of.Branch)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range fixes {
+			todo = append(todo, f[0])
+		}
+	}
+	if of.UmbrellaTarget != 0 {
+		parents, err := ownerLinks(ctx, db, `SELECT id, COALESCE(parent_id, 0) FROM targets`)
+		if err != nil {
+			return nil, err
+		}
+		for id, p := range places {
+			if p.onUmbrella(of.UmbrellaTarget, parents) {
+				todo = append(todo, id)
+			}
+		}
+	}
+	// A session of which nothing is left still leads to the others.
+	in := map[int64]bool{0: true}
+	for len(todo) > 0 {
+		id := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if !in[id] {
+			in[id] = true
+			todo = append(todo, links[id]...)
+		}
+	}
+	maps.DeleteFunc(in, func(id int64, _ bool) bool {
+		_, known := places[id]
+		return !known
+	})
+	return slices.Sorted(maps.Keys(in)), nil
+}
+
+// mergeSetPlace is where a session stands. unreadable: the goals saved with it
+// do not parse.
+type mergeSetPlace struct {
+	ownerPlace
+	unreadable bool
+}
+
+// onUmbrella reports whether the session is on target umbrella or under it, by
+// the board as it is now (parents). With its own target deleted the goals saved
+// with it tell: one at or under the umbrella; or the nearest one above it, as
+// nobody knows then on which side of the umbrella the target was.
+func (p mergeSetPlace) onUmbrella(umbrella int64, parents map[int64]int64) bool {
+	under := func(target, top int64) bool {
+		for seen := map[int64]bool{0: true}; !seen[target]; target = parents[target] {
+			if target == top {
+				return true
+			}
+			seen[target] = true
+		}
+		return false
+	}
+	if p.target == 0 {
+		return false
+	}
+	if _, there := parents[p.target]; there {
+		return under(p.target, umbrella)
+	}
+	return p.unreadable || slices.ContainsFunc(p.goals, func(goal int64) bool { return under(goal, umbrella) }) ||
+		(len(p.goals) > 0 && under(umbrella, p.goals[0]))
+}
+
+// mergeSetPlaces reads the agent sessions of a workbench by id, deleting and
+// deleted ones too. What a live row lost with its target or its parent comes
+// from its saved one.
+func (db *DB) mergeSetPlaces(ctx context.Context, workbenchID int64) (map[int64]mergeSetPlace, error) {
+	saved := map[int64]mergeSetPlace{}
+	rows, err := db.QueryContext(ctx, `SELECT session_id, target_id, parent_session_id, goal_targets FROM watchman_owner_sessions WHERE workbench_id = ?`, workbenchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var p mergeSetPlace
+		var goals string
+		if err := rows.Scan(&id, &p.target, &p.parent, &goals); err != nil {
+			return nil, err
+		}
+		p.unreadable = json.Unmarshal([]byte(goals), &p.goals) != nil
+		saved[id] = p
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	ids, err := db.WorkbenchSessionIDs(ctx, workbenchID)
+	if err != nil {
+		return nil, err
+	}
+	live, err := ownerPlaces(ctx, db, `SELECT id, COALESCE(target_id, 0), COALESCE(parent_session_id, 0), '[]' FROM terminal_sessions
+		WHERE project_id = ? AND `+NotDeletingSQL+` AND kind <> 'shell'`, map[int64]error{}, workbenchID)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if _, ok := live[id]; ok {
+			continue
+		}
+		s, err := db.GetTerminalSession(id) // a shell, or being deleted
+		if errors.Is(err, ErrTerminalSessionNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if s.Kind != "shell" {
+			live[id] = ownerPlace{target: s.TargetID, parent: s.ParentSessionID.Int64}
+		}
+	}
+	out := saved
+	for id, now := range live {
+		p := saved[id]
+		if now.target != 0 {
+			p.target = now.target
+		}
+		if now.parent != 0 {
+			p.parent = now.parent
+		}
+		out[id] = p
+	}
+	return out, nil
+}
+
+// ownerPairs reads a query's rows of two ids.
+func ownerPairs(ctx context.Context, q Querier, query string, args ...any) ([][2]int64, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out [][2]int64
+	for rows.Next() {
+		var p [2]int64
+		if err := rows.Scan(&p[0], &p[1]); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// TargetCarrying is the nearest target at or above start whose branch is
+// branch; 0 = none.
+func (db *DB) TargetCarrying(ctx context.Context, start int64, branch string) (int64, error) {
+	if branch = strings.TrimSpace(branch); start == 0 || branch == "" {
+		return 0, nil
+	}
+	var id int64
+	err := db.QueryRowContext(ctx, watchmanUpCTE+` SELECT up.id FROM up JOIN targets t ON t.id = up.id
+		WHERE TRIM(t.branch) = ? ORDER BY up.depth LIMIT 1`, start, branch).Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("reading the target that carries branch %s: %w", branch, err)
+	}
+	return id, nil
+}
+
+// OwnerApprovals is up to when the approvals of a branch have read each
+// session, and up to when the owner's own approvals of it cover every one; zero
+// = none does. A folder root is one checkout: an approval made in another one
+// does not count.
+func (db *DB) OwnerApprovals(ctx context.Context, workbenchID int64, folderRoot, branch string) (read map[int64]time.Time, owner time.Time, err error) {
+	read = map[int64]time.Time{}
+	if branch == "" { // a detached HEAD: nothing tells which work it was
+		return read, owner, nil
+	}
+	rows, err := db.QueryContext(ctx, `WITH mine AS MATERIALIZED (
+			SELECT round_id, session_id, read_to FROM watchman_owner_reads WHERE workbench_id = ? AND folder_root = ? AND branch = ?
+		), twins AS MATERIALIZED (
+			SELECT round_id FROM watchman_items WHERE kind = 'review_code' AND outcome <> 'owner_first' AND round_id IN (SELECT round_id FROM mine)
+		) SELECT session_id, read_to, round_id IN (SELECT round_id FROM twins) FROM mine`, workbenchID, folderRoot, branch)
+	if err != nil {
+		return nil, owner, fmt.Errorf("reading the approvals of branch %s: %w", branch, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var session int64
+		var raw string
+		var twins bool
+		if err := rows.Scan(&session, &raw, &twins); err != nil {
+			return nil, owner, fmt.Errorf("reading the approvals of branch %s: %w", branch, err)
+		}
+		to, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return nil, owner, fmt.Errorf("reading the approvals of branch %s: %w", branch, err)
+		}
+		switch {
+		case !twins && to.After(owner):
+			owner = to
+		case twins && to.After(read[session]):
+			read[session] = to
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, owner, fmt.Errorf("reading the approvals of branch %s: %w", branch, err)
+	}
+	return read, owner, nil
+}
+
+// ApproveReviewRoundOn is ApproveReviewRound by the owner, who read every
+// session of branch up to now: the approval says so in its own transaction
+// (OwnerApprovals). branch "" = not known, nothing is noted.
+func (db *DB) ApproveReviewRoundOn(projectID, id int64, resolveOpen bool, branch string) (ok bool, err error) {
+	err = db.WithTx(func(tx *sql.Tx) error {
+		if ok, err = db.ApproveReviewRoundTx(tx, projectID, id, resolveOpen); err != nil {
+			return err
+		}
+		if !ok {
+			return errNothingWritten
+		}
+		if branch == "" {
+			return nil
+		}
+		r, err := db.ReviewRoundTx(tx, id)
+		if err != nil {
+			return err
+		}
+		at, err := time.Parse(time.RFC3339, r.SentAt.String)
+		if err != nil {
+			return fmt.Errorf("approving review round %d: %w", id, err)
+		}
+		return SaveOwnerReadsTx(tx, id, projectID, r.FolderRoot, branch, map[int64]time.Time{r.SessionID.Int64: at})
+	})
+	if errors.Is(err, errNothingWritten) {
+		return false, nil
+	}
+	return ok && err == nil, err
+}
