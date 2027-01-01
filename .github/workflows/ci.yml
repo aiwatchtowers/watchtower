@@ -1195,6 +1195,21 @@ jobs:
         with:
           xcode-version: "26.4.1"
 
+      # The clones and checkouts of the pinned packages, and SQLCipher's
+      # released xcframework, that Build otherwise fetches each time (31-122 s
+      # over 16 runs). Sources only: the build products and module caches
+      # live in DerivedData's other folders and are never cached. One entry per
+      # Package.resolved and no restore-keys, so a changed pin starts from
+      # nothing instead of from another pin's checkouts. "mobile-spm" keeps
+      # the key out of the Desktop "spm-v2" prefix that Swift Test restores
+      # and prune-spm-cache deletes.
+      - name: Restore mobile packages
+        id: mobile-packages
+        uses: actions/cache/restore@v4
+        with:
+          path: WatchtowerMobile/DerivedData/SourcePackages
+          key: ${{ runner.os }}-mobile-spm-v1-${{ hashFiles('WatchtowerMobile/WatchtowerMobile.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
       # One compile for both steps: Build leaves the test products (app,
       # extensions, test bundle) that Test runs without compiling. Signed to run
       # locally with StoreKitTesting.entitlements, which needs no team or
@@ -1206,6 +1221,17 @@ jobs:
       - name: Build
         timeout-minutes: 20
         run: make mobile-build-for-testing SIM="$SIM"
+
+      # Only after a Build that passed, and only when nothing was restored:
+      # an entry never changes, and what Build resolved is what it compiled.
+      # A pull request reads main's entry; it writes its own only while main
+      # has none for its Package.resolved.
+      - name: Save mobile packages
+        if: steps.mobile-packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: WatchtowerMobile/DerivedData/SourcePackages
+          key: ${{ steps.mobile-packages.outputs.cache-primary-key }}
 
       # One stream, the Makefile's default. With 3 clones on this 3-core runner
       # only the first clone ran tests (PR #1397: 1292 of 3836 tests in 25 min,
