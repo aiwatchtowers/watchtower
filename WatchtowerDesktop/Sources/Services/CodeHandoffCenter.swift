@@ -40,7 +40,7 @@ struct CodeHandoffSessionChoice: Identifiable, Equatable {
 /// Open Quickly to a workbench agent session (Claude Code or Codex) — "ask"
 /// answers in place, "delegate" goes to the agent. A request opens the page's sheet; its Send is the
 /// owner's confirmation. A running session gets the text pasted
-/// (`TerminalCenter.submitPrompt`) and submitted only when it waits idle at
+/// (`TerminalCenter.deliver`) and submitted only when it waits idle at
 /// its prompt and its prompt holds nothing not sent, such as an ask's
 /// answer left typed (ruling R52, board #380; else the owner presses
 /// Return), a new one starts with it as

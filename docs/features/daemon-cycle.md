@@ -105,6 +105,11 @@ All in the workspace folder (`cfg.WorkspaceDir()`), `~/.local/share/watchtower/<
 
 Most AI phases also write a `pipeline_runs` row (`trackedPipelineRun`): status, counts, tokens. The daily rollup does not; its failures are only in the log. [report-a-problem.md](report-a-problem.md) says what a problem report reads, and [files-outside-db.md](files-outside-db.md) says what these files may contain.
 
+**Loggers.** Two rules keep the daemon's lines out of `daemon.log`, which cannot be rotated while it runs:
+
+- `routeStdLog` (`cmd/logfile.go`) points Go's default logger at `watchtower.log`. Only the daemon calls it; other commands keep that output on the terminal.
+- A Jira component with a `SetLogger` writes to stderr until it gets a logger, so `cmd/sync.go` must pass the daemon's logger to each one it builds. `TestSyncWiring_EveryJiraComponentGetsTheDaemonLogger` (`cmd/sync_loggers_test.go`) checks it.
+
 ## Limits
 
 - A slow phase delays the ones after it. An AI call is cut off after 10 minutes (`digest.DaemonAICallTimeout`).

@@ -77,8 +77,9 @@ With iPhone app changes, also run `make mobile-test`. Please do not delete
 | `docs/design/desktop-style-guide.md` | style guide for new Desktop screens |
 
 Read the relevant `docs/features/` note before changing an area.
-[CLAUDE.md](CLAUDE.md) is the full developer index (it also guides AI coding
-agents working in this repo).
+Every document is listed in [docs/README.md](docs/README.md). The working rules are
+in [CLAUDE.md](CLAUDE.md) (it also guides AI coding agents), the build and test
+details in [docs/development.md](docs/development.md).
 
 ### Behavior contracts
 

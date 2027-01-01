@@ -12,7 +12,7 @@ import ChatUI
 /// manager still feeds the digest/tracks/briefing/catch-up prompts
 /// (`ListLearnedRulesByPipeline`) and the assistant profile editor still
 /// feeds Catch-Up compose and the idea chat, so they keep their door here:
-/// the root's ⋯ in the folder menu opens them in the reading pane (R7).
+/// the folder menu's footer opens them in the reading pane (R7).
 /// Reads `appState.actionStripViewModel` (AppState-owned so it survives
 /// navigation, the `SlackAccountsViewModel` house pattern), re-`refresh()`es
 /// on every appear — cross-process daemon/CLI writes don't fire
@@ -239,7 +239,7 @@ struct ActionStripActionsView: View {
     /// Connections, as Briefings and Day Plan did.
     var onOpenConnections: () -> Void = {}
     var ownerKnown = true
-    /// Learned Rules' database and Assistant Profile's view model (the ⋯ menu).
+    /// Learned Rules' database and Assistant Profile's view model (folder menu).
     var learnedRulesDB: DatabasePool?
     var profile: SecretaryProfileViewModel?
     /// The track card's view model and a custom track's controls.

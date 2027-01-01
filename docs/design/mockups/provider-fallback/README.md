@@ -1,39 +1,30 @@
-# Provider fallback — макеты для review
+# Provider fallback: pictures
 
-Макеты v1 для target #1480; routing ещё не реализован. Ask #937 согласовал направление, sticky recovery, сохранение закрепления старых чатов и безопасные границы первого этапа. Спецификация одобрена в ask #939, план реализации — в ask #940.
+The states of the provider fallback panels in Settings and in the chat. **Spec:** [provider-fallback-design](../../../superpowers/specs/2026-11-02-provider-fallback-design.md).
 
-**Spec:** [provider-fallback-design](../../../superpowers/specs/2026-11-02-provider-fallback-design.md).
+The data is made up, and 14:30 is the fixture's time. The scenes are registered in `DesignShotCatalog` through `ProviderFallbackShotFixtures.shots`. Texts and states are in `ProviderFallbackPreview`, its tests in `ProviderFallbackPreviewTests`.
 
-22 сцены зарегистрированы в `DesignShotCatalog` через `ProviderFallbackShotFixtures.shots`. Copy/states — `ProviderFallbackPreview`; semantic tests — `ProviderFallbackPreviewTests`. Панели показывают новые fallback-состояния и summaries существующих model/path controls; существующие editors Settings вне кадра. Данные фиктивные, 14:30 — время fixture.
+To render them again: `make desktop-shots DESKTOP_SHOTS=docs/design/mockups/provider-fallback`. It renders the whole catalog; only the `provider-fallback-*` files belong here.
 
-## Узкие панели
+## Narrow panels
 
-Settings, обе квоты исчерпаны: обещано сохранение исходных данных, не универсальный replay jobs.
+Settings, both quotas used up. It promises that the source data is kept, not that every job is repeated.
 
 ![Settings light](provider-fallback-bothLimited-narrow-light.png)
 ![Settings dark](provider-fallback-bothLimited-narrow-dark.png)
 
-Chat после начала работы: ход остановится; кнопка открывает actions, не повторяет prompt.
+The chat, when the limit comes after the turn began. The turn stops; the button opens the actions and does not repeat the prompt.
 
 ![Chat light](provider-fallback-stopped-narrow-light.png)
 ![Chat dark](provider-fallback-stopped-narrow-dark.png)
 
-## Восстановление — решение ask #937
+## Recovery
 
-**Одобрено владельцем в ask #937 (recovery):** фон возвращается на preferred, текущий chat остаётся на reserve до явной смены.
+Background work returns to the preferred provider. The current chat stays on the reserve until the owner changes it.
 
-![Proposed recovery](provider-fallback-recovered-codex-light.png)
+![Recovery](provider-fallback-recovered-codex-light.png)
 
-## Проверка и воспроизведение
-
-- Получены 44 настоящих SwiftUI PNG: 22 состояния/варианта в light и dark.
-- Проверены глазами обе темы узкого Settings и Chat, recovery Codex и busy loading: тексты и кнопки помещаются, разделителей строк нет, используются semantic Tone и indeterminate busy.
-- 8 semantic XCTest проверок passed, включая все states и оба направления. Запуск — минимальный временный SwiftPM package с копиями этих Core source/test файлов; product runtime не запускался.
-- Render — focused standalone AppKit harness из той же зарегистрированной scene factory, с read-only compiled DesignKit/WatchtowerDesign. Это не запуск полного приложения или всего `DesignShotCatalog.all`.
-- В worktree отсутствовал Desktop `.build`; холодный ML build не выполнялся. Первый standalone test build упёрся в sandbox при generate-dSYM; повтор с `-debug-info-format none` прошёл. Готовые PNG и semantic checks не заблокированы.
-- Каноническое воспроизведение с готовым Desktop build: `make desktop-shots DESKTOP_SHOTS=docs/design/mockups/provider-fallback`. Команда рендерит весь каталог; эта галерея использует только `provider-fallback-*`. Scenes не запускают CLI/модель и не записывают настройки.
-
-## Все состояния
+## All states
 
 | Scene | Light | Dark |
 |---|---|---|
