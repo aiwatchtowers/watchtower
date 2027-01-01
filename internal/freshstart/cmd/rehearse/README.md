@@ -31,10 +31,10 @@ An agent's own build is for the tests only and is never signed.
 Build, right before signing. The line first checks that the checkout is at the commit and holds nothing else, ignored files included:
 
 ```bash
-C=<commit>; D="${HOME:?}/watchtower-rehearsal/src"; B="${HOME:?}/watchtower-rehearsal/built"; S=internal/freshstart/cmd/rehearse; P="$B/Watchtower Rehearse.app/Contents"; [ "$(git -C "$D" rev-parse HEAD)" = "$C" ] && [ -z "$(git -C "$D" status --porcelain --ignored 2>&1)" ] && cd "$D" && rm -rf "$B" && mkdir -p "$P/MacOS" "$P/Resources" && cp "$S/Info.plist" "$P/" && cp "$S/run.sh" "$S/rehearse.sb" "$P/Resources/" && GOENV=off GOFLAGS= GOWORK=off GOARCH=arm64 CGO_ENABLED=1 go build -buildvcs=true -trimpath -ldflags "-s -w" -o "$P/MacOS/watchtower-rehearse" "./$S" && echo BUILT
+C=<commit>; D="${HOME:?}/watchtower-rehearsal/src"; B="${HOME:?}/watchtower-rehearsal/built"; S=internal/freshstart/cmd/rehearse; P="$B/Watchtower Rehearse.app/Contents"; [ "$(git -C "$D" rev-parse HEAD)" = "$C" ] && [ -z "$(git -C "$D" status --porcelain --ignored 2>&1)" ] && cd "$D" && rm -rf "$B" && mkdir -p "$P/MacOS" "$P/Resources" && cp "$S/Info.plist" "$P/" && cp "$S/run.sh" "$S/rehearse.sb" "$P/Resources/" && GOENV=off GOTOOLCHAIN=go1.26.9 GOFLAGS= GOWORK=off GOARCH=arm64 CGO_ENABLED=1 go build -buildvcs=true -trimpath -ldflags "-s -w" -o "$P/MacOS/watchtower-rehearse" "./$S" && echo BUILT
 ```
 
-`GOENV=off` leaves out what `go env -w` has kept: it could change what is compiled, and the stamp would not show it. `-buildvcs=true` stamps the commit, and whether the checkout was changed, into the binary, or the build fails. `-trimpath` and a linked worktree do not hide the stamp. No build tags: with `osusergo` the account's home would come from `$HOME`.
+`GOTOOLCHAIN` is the version CI and the tests use. `GOENV=off` leaves out what `go env -w` has kept: it could change what is compiled, and the stamp would not show it. `-buildvcs=true` stamps the commit, and whether the checkout was changed, into the binary, or the build fails. `-trimpath` and a linked worktree do not hide the stamp. No build tags: with `osusergo` the account's home would come from `$HOME`.
 
 Sign. The line first compares the script with the commit, from outside it. To fill in: the commit and the path of the app's provisioning profile; a third argument of `sign.sh` names the signing identity when the Mac has more than one Developer ID Application.
 
