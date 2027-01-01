@@ -25,7 +25,7 @@ Designs: [the chat](../superpowers/specs/2026-11-24-ask-explain-chat-design.md) 
 
 - One line outside the fence names the item, such as "question 2 of the ask below".
 - Inside the fence, as untrusted data, is the whole ask: title, summary, changes since the last round, "Look at" items, questions with options or steps with hints, and the target's title and intent. The fence is longer than any run of backticks inside.
-- Rules: answer in the ask's language, explain but never decide or pick, the folder is read only.
+- Rules: answer in the ask's language, explain but never decide or pick, the folder is read only. The rule on changes follows the turn's tools (`AskExplainPrompt.changeRule`): with tools, change nothing unless the owner asks; without, never change anything.
 - The hidden request `AskExplainPrompt.firstTurn` goes with the first turn only. The session's transcript is not sent; the ask's summary is what the agent said about the question.
 
 **The folder it reads** (`AskExplainSurface.readFolder`, looked up at each open): the folder the filing session was started in, else the ask's `doc_folder_id`, else the home folder.
