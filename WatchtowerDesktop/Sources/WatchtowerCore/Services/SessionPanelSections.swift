@@ -166,10 +166,14 @@ package struct SessionPanelSections: Equatable, Sendable {
         }
         groupSessions.sort { finishedFirst($0, $1, statuses: statuses) }
         // Sub-sessions under their parent within each list; a child of a
-        // parent in the group stays at the top of the main list, one of a
-        // session in a goal's fold stands under that goal's umbrella.
+        // parent in the group stays at the top of the main list, unless an
+        // umbrella is above it (`umbrellaAbove`).
+        var groupParents: [Int64: Int64] = [:]
+        for session in groupSessions { groupParents[session.id] = session.parentSessionID }
         var parents: [Int64: Int64] = [:]
-        for session in mainSessions { parents[session.id] = session.parentSessionID.flatMap { foldedUnder[$0] } }
+        for session in mainSessions {
+            parents[session.id] = umbrellaAbove(session, heads: heads, foldedUnder: foldedUnder, groupParents: groupParents)
+        }
         let nestedMain = SessionNestingPresentation.nest(mainSessions, parents: parents)
         let nestedGroup = SessionNestingPresentation.nest(groupSessions)
         let isOpen = { (umbrella: Int64) in goals[umbrella].map(openGoals.contains) ?? false }
@@ -200,6 +204,23 @@ package struct SessionPanelSections: Equatable, Sendable {
             main: mainRows, finished: expanded ? groupRows : [], finishedCount: groupRows.count,
             pinned: pinned, expanded: expanded, groupRows: groupRows, folds: folds
         )
+    }
+
+    /// The umbrella a main-list row stands under when its parent is not in
+    /// the main list: up through the sessions of the finished group to one in
+    /// a goal's fold (its umbrella) or to an umbrella itself. nil when the
+    /// way ends before that, or goes round.
+    private static func umbrellaAbove(
+        _ session: TerminalSession, heads: Set<Int64>, foldedUnder: [Int64: Int64], groupParents: [Int64: Int64]
+    ) -> Int64? {
+        var seen: Set<Int64> = []
+        var next = session.parentSessionID
+        while let id = next, seen.insert(id).inserted {
+            if let umbrella = foldedUnder[id] { return umbrella }
+            if heads.contains(id) { return id }
+            next = groupParents[id]
+        }
+        return nil
     }
 
     /// Whether a row folds into the group. Its real section decides, except

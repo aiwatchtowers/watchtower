@@ -341,6 +341,50 @@ final class SessionPanelSectionsTests: XCTestCase {
         }
     }
 
+    /// 2 finished in the fold and 5 still works under it: 5 stays under the umbrella, before and after the arming is read
+    /// again, with a fold (3 works) and without one.
+    func testAWorkingChildOfASessionThatFinishedInTheFoldStaysUnderTheUmbrella() {
+        for umbrellas: [Int64: Int64] in [[2: 1, 3: 1], [3: 1], [:]] {
+            let result = goal(statuses: [finished(2)], umbrellas: umbrellas, goals: [1: 70, 3: 70], expanded: true,
+                              ids: [1, 2, 4, 5] + (umbrellas.isEmpty ? [] : [3]), parents: [2: 1, 3: 1, 5: 2], saved: [5, 4, 1, 2, 3])
+            XCTAssertEqual(result.main.map(\.id), [4, 1, 5], "\(umbrellas)")
+            XCTAssertEqual(result.main.map(\.depth), [0, 0, 1])
+            XCTAssertEqual(result.finished.map(\.id), [2])
+        }
+    }
+
+    /// The same with 5 the umbrella of a goal inside the first one: its fold goes with it.
+    func testANestedGoalOfASessionThatFinishedInTheFoldStaysUnderTheUmbrella() {
+        let result = goal(
+            statuses: [finished(2)], umbrellas: [3: 1, 6: 5], goals: [1: 70, 3: 70, 5: 80, 6: 80], openGoals: [80],
+            ids: [1, 2, 3, 4, 5, 6], parents: [2: 1, 3: 1, 5: 2, 6: 5], saved: [5, 6, 4, 1, 2, 3])
+        XCTAssertEqual(result.main.map(\.id), [4, 1, 5])
+        XCTAssertEqual(result.main.map(\.depth), [0, 0, 1])
+        XCTAssertEqual(result.folds[5]?.rows.map(\.depth), [2])
+        XCTAssertEqual(result.visibleOrder, [4, 1, 5, 6])
+    }
+
+    /// 6 works under 5, which finished under 2. 2 finished under the umbrella, or still works in its fold.
+    func testFinishedSessionsInARowLeadUpToTheUmbrella() {
+        for (ended, umbrellas) in [([2, 5], [3: 1]), ([5], [2: 1, 3: 1])] as [([Int64], [Int64: Int64])] {
+            let result = goal(statuses: ended.map { finished($0) }, umbrellas: umbrellas, expanded: true,
+                              ids: [1, 2, 3, 4, 5, 6], parents: [2: 1, 3: 1, 5: 2, 6: 5], saved: [6, 5, 4, 1, 2, 3])
+            XCTAssertEqual(result.main.map(\.id), [4, 1, 6], "\(ended)")
+            XCTAssertEqual(result.main.map(\.depth), [0, 0, 1])
+            XCTAssertEqual(Set(result.finished.map(\.id)), Set(ended))
+        }
+    }
+
+    /// As today: a working child of a finished session stands at the top when no umbrella is above it, a loop included.
+    func testAChildOfAFinishedSessionWithNoUmbrellaStandsAtTheTop() {
+        for parents: [Int64: Int64] in [[3: 1, 5: 2], [3: 1, 5: 2, 2: 6, 6: 2]] {
+            let result = goal(statuses: [finished(2), finished(6)], umbrellas: [3: 1], ids: [1, 2, 3, 4, 5, 6],
+                              parents: parents, saved: [5, 4, 1, 2, 3, 6])
+            XCTAssertEqual(result.main.map(\.id), [5, 4, 1])
+            XCTAssertEqual(result.main.map(\.depth), [0, 0, 0])
+        }
+    }
+
     /// 5 is a sub-session of the folded 2 and the umbrella of a goal inside the first one, with 6 under it.
     func testANestedGoalOfAFoldedSessionGoesWithItsFold() {
         for openGoals: Set<Int64> in [[], [70], [80], [70, 80]] {
