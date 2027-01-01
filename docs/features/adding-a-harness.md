@@ -349,7 +349,10 @@ change beyond its capability row.
    sign-in without a run), `ScreenRelay` (its screen starts behind
    `workbench <verb>`; hooks ask `Active`), `GatedChild` (the PATH of a chat
    child the permission gate answers for; required with `Caps.LLM.ChatGate`), `UserMCP` (its CLI registers MCP
-   servers for the user), `CoachFolders` (a `Coach` whose files are plain
+   servers for the user), `SilentReplier` (its transcript holds a fixed text
+   where the agent ended a turn with nothing to say: name the text, and the
+   feed shows no such answer; look for one in real transcripts of a session
+   that a background task woke), `CoachFolders` (a `Coach` whose files are plain
    `AGENTS.md` and `skills/<name>/SKILL.md` in its own folders: name them (and,
    with `CoachUserFile`, an owner's file that is not `AGENTS.md`), and
    the coach's and the tuning session's destinations need no code of their
@@ -665,7 +668,9 @@ module, because three of the modules build no clients of their own
 (`llmclient.Builder`); the transport suite pins the golden. Around it the suite runs typed
 failures from recorded output (`failure/<kind>`, through the module's
 `ReplayFailure`), the session feed on a recorded transcript (`feed/…`:
-whole, cut mid-line, an unknown record; `feed/format-version` is a gap
+whole, cut mid-line, an unknown record, and `feed/silent-turn`: the last
+answer made blank, or one of the module's `SilentReplies`, leaves no entry;
+`feed/format-version` is a gap
 every module whose transcript `internal/sessionfeed` parses declares, since
 that feed has no transcript format version and an "unsupported format"
 entry would be a visible change outside phase 0; a module that reads its
