@@ -88,7 +88,7 @@ A model never writes. A write tool records a proposal, the owner approves it, an
 
 - What waits on the owner is `db.AwaitingOwnerClause` in Go and `AgentActionQueries.awaitingOwnerClause` in Swift. **Change both** (APPROVAL-01).
 - **Reject of a failed row** (`failed → rejected`) is allowed while the failure waits on a Retry, and keeps its error. It is an owner gesture; the open path for a pending row is `Registry.RejectPending`. Not for a NoRetry tool, a session-applied call or a settled row.
-- **Settled failure:** `failed` with `dismissed_at`. Apply refuses it and no transition moves it. A tool raises it with `tools.Permanent`; only `send_slack_message` does, when its workspace is disabled, removed or gone. If an earlier attempt may have posted, the row stays retryable, so that a Retry looks for the landed message.
+- **Settled failure:** `failed` with `dismissed_at`. Apply refuses it and no transition moves it. A tool raises it with `tools.Permanent` when no Retry can help, for example a Slack workspace that is disabled, removed or gone, or a Watchman call whose subject changed. A Slack send whose earlier attempt may have posted stays retryable, so that a Retry looks for the landed message.
 - **Sweep:** `phaseApprovalSweep` runs `db.CloseStaleAgentActions`. It settles Slack sends to a workspace that is gone, and rows that waited 7 days (`ApprovalMaxWait`), at most 500 per statement and cycle.
   - It leaves rows of an automation run that is not over, and session-applied calls.
   - It uses the settled failure, not `rejected`: that is the owner's own decision.
