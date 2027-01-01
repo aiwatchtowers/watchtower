@@ -75,7 +75,7 @@ After **is gone** or **is not handed to Watchman**, your approval lets the branc
 - **"“…” is not handed to Watchman; check that you did not ask to wait there"**: a session of this work is not Watchman's, so it did not read it. Approve yourself, or hand the session over.
 - **"could not read what you wrote in this session"**: three tries failed. Decide it yourself.
 - **"you wrote more in these sessions than Watchman can read before a merge"**: review and merge it yourself.
-- **The iPhone shows no card for a review of an agent's changes left to you**, whatever the reason: look in **Inbox → Watchman** on the Mac. A document left to you stays open in **Asks** on both. A question Watchman closed for you is under **Answered and delivered** there, with its reason.
+- **The iPhone shows no card for a review of an agent's changes left to you**, whatever the reason: look in **Inbox → Watchman** on the Mac. A document left to you stays open in **Asks** on both. On the iPhone, a question Watchman closed for you is under **N closed** at the bottom of the workbench; open it to read the reason.
 - **"could not save what you wrote in this session"**: Watchman did not close the session, so your words are not lost. Close it yourself when you don't need them.
 - **The agent reads "try again in a minute"**: you were writing, or your lines could not be read at that moment. The agent repeats the command; you need do nothing.
 - **Your approval did not start the merge**: the work had uncommitted changes, or you pressed **Mark done** on its card: merge it yourself. Or its parent session still works on the same branch and lands it.
