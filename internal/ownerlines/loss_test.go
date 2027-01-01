@@ -330,3 +330,23 @@ func TestSession_WaitEndsWithItsContext(t *testing.T) {
 		synctest.Wait()
 	})
 }
+
+// A session host that takes the question and does not answer: a turn may run,
+// and the read has time left.
+func TestSession_LiveDoesNotAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t, "claude")
+		f.r = New(f.d, f.src, func(ctx context.Context) (map[int64]bool, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, func() time.Time { return f.clock })
+		f.open(convA)
+		f.state("working")
+		f.append(convA, f.record("u1", wait, f.clock))
+		start := time.Now()
+		assert.Equal(t, []string{wait}, f.lines())
+		assert.Equal(t, time.Second, time.Since(start))
+		saved, _ := f.saved()
+		assert.False(t, saved.Conversations[convA].Complete, "a turn may run")
+	})
+}

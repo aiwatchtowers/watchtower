@@ -41,6 +41,9 @@ var (
 const (
 	sessionLimit = 5 * time.Second
 	saveLimit    = time.Minute
+	// liveLimit is how long a read asks for the live sessions: a host that does
+	// not answer must not use up the read's own time.
+	liveLimit = time.Second
 )
 
 // Source is where a session's conversations are read.
@@ -282,6 +285,8 @@ func (r *Reader) mayRun(ctx context.Context, id int64) bool {
 	if r.live == nil {
 		return true
 	}
+	ctx, cancel := context.WithTimeout(ctx, liveLimit)
+	defer cancel()
 	live, err := r.live(ctx)
 	return err != nil || live[id]
 }

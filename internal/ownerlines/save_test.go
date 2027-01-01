@@ -186,3 +186,21 @@ func TestSaveDue_StopsWithItsContext(t *testing.T) {
 	f.src.fail = nil
 	assert.Equal(t, 1, f.saveDue(), "a stop is no failure to wait after")
 }
+
+// Handed over from an earlier time than its lines were read with, by a target
+// above it: the whole re-read is a save's, not the next Session's.
+func TestSaveDue_HandedOverEarlier(t *testing.T) {
+	both(t, func(t *testing.T, f *fixture) {
+		f.open(convA)
+		f.turn(convA, wait)
+		f.handOver(f.tick())
+		f.turn(convA, "go on")
+		require.Equal(t, 1, f.saveDue())
+		require.Zero(t, f.saveDue())
+		f.handOver(handedOver)
+		assert.NotZero(t, f.saveDue())
+		_, saved := f.saved()
+		assert.Equal(t, []string{wait, "go on"}, saved)
+		assert.Zero(t, f.saveDue(), "once")
+	})
+}

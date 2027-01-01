@@ -59,7 +59,8 @@ func (r *Reader) SaveForClose(ctx context.Context, id int64, stopped bool) error
 }
 
 // SaveDue saves every session Watchman covers whose turn ended, that finished,
-// or whose transcript changed since its last save; with a running turn only
+// that is handed over from an earlier time by now, or whose transcript changed
+// since its last save; with a running turn only
 // when the transcript grew by growth; the first time in this process all of
 // them. One that fails does not stop the others; the error names the sessions
 // and the kinds of the failures only (FILES-01).
@@ -102,6 +103,8 @@ func (r *Reader) isDue(ctx context.Context, s db.OwnerSaveState) bool {
 		return !r.now().Before(note.failed.Add(retryAfter)) || reportedAfter(s.StateAt, note.failed)
 	case !note.saved, s.SavedAt.IsZero(), reportedAfter(s.FinishedAt, s.SavedAt):
 		return true
+	case !s.HandedOver.IsZero() && s.HandedOver.Before(s.Since):
+		return true // handed over from an earlier time: every conversation is read again
 	case s.Working:
 		return r.grew(ctx, s, growth)
 	}

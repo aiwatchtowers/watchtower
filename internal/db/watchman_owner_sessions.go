@@ -34,22 +34,26 @@ type OwnerSessionNow struct {
 // ownerTurnRunning reports whether agent_state state is a running turn.
 func ownerTurnRunning(state string) bool { return state == "working" || state == "approval" }
 
-// ownerSinceSQL is the earliest hand-over of session ?1: of the session or a
-// covered one above it, or of a target at or above theirs. NULL = not covered.
-func ownerSinceSQL() string {
+// ownerSinceCTE opens a query with since(session_id, handed_over): the earliest
+// hand-over of each covered session, of it or a covered one above it, or of a
+// target at or above theirs. only narrows it to some of the covered sessions.
+func ownerSinceCTE(only string) string {
 	return armedTargetsCTE(watchmanArmingTable) + `, ` + coveredCTE(watchmanArmingTable) + `,
-	chain(id, project_id) AS (
-		SELECT id, project_id FROM covered WHERE id = ?1
+	chain(session_id, id, project_id) AS (
+		SELECT id, id, project_id FROM covered ` + only + `
 		UNION
-		SELECT covered.id, covered.project_id FROM chain JOIN terminal_sessions c ON c.id = chain.id AND c.` + NotDeletingSQL + `
+		SELECT chain.session_id, covered.id, covered.project_id FROM chain JOIN terminal_sessions c ON c.id = chain.id AND c.` + NotDeletingSQL + `
 		JOIN covered ON covered.id = c.parent_session_id AND covered.project_id = chain.project_id
-	), above(id) AS (
-		SELECT ts.target_id FROM chain JOIN terminal_sessions ts ON ts.id = chain.id AND ts.` + NotDeletingSQL + ` WHERE ts.target_id IS NOT NULL
+	), above(session_id, id) AS (
+		SELECT chain.session_id, ts.target_id FROM chain JOIN terminal_sessions ts ON ts.id = chain.id AND ts.` + NotDeletingSQL + ` WHERE ts.target_id IS NOT NULL
 		UNION
-		SELECT t.parent_id FROM above JOIN targets t ON t.id = above.id WHERE t.parent_id IS NOT NULL
-	)
-	SELECT MIN(armed_at) FROM ` + watchmanArmingTable + `
-	WHERE (scope = 'session' AND ref_id IN (SELECT id FROM chain)) OR (scope = 'target' AND ref_id IN (SELECT id FROM above))`
+		SELECT above.session_id, t.parent_id FROM above JOIN targets t ON t.id = above.id WHERE t.parent_id IS NOT NULL
+	), since(session_id, handed_over) AS (
+		SELECT over.session_id, MIN(arming.armed_at)
+		FROM (SELECT session_id, id, 'session' AS scope FROM chain UNION ALL SELECT session_id, id, 'target' FROM above) over
+		JOIN ` + watchmanArmingTable + ` arming ON arming.scope = over.scope AND arming.ref_id = over.id
+		GROUP BY over.session_id
+	)`
 }
 
 // OwnerSessionNow reads session id; nil when its row is gone. A session that
@@ -91,7 +95,7 @@ func (db *DB) ownerSessionNow(ctx context.Context, id int64) (*OwnerSessionNow, 
 		return nil, err
 	}
 	var since sql.NullString
-	if err := db.QueryRowContext(ctx, ownerSinceSQL(), id).Scan(&since); err != nil {
+	if err := db.QueryRowContext(ctx, ownerSinceCTE(`WHERE id = ?1`)+` SELECT MIN(handed_over) FROM since`, id).Scan(&since); err != nil {
 		return nil, err
 	}
 	if n.Since, err = wmParseOptTime(since.String); err != nil {
@@ -128,15 +132,19 @@ type OwnerSaveState struct {
 	SavedAt             time.Time // zero = not saved yet
 	// Unfinished: the current conversation was read while a turn ran in it.
 	Unfinished bool
+	// HandedOver is the hand-over as it is now (OwnerSessionNow.Since), Since
+	// the one its lines were read with; zero = not saved yet.
+	HandedOver, Since time.Time
 }
 
 // OwnerSaveStates lists every session Watchman covers, finished ones too, by
 // id.
 func (db *DB) OwnerSaveStates(ctx context.Context) ([]OwnerSaveState, error) {
-	rows, err := db.QueryContext(ctx, armedTargetsCTE(watchmanArmingTable)+`, `+coveredCTE(watchmanArmingTable)+`
+	rows, err := db.QueryContext(ctx, ownerSinceCTE("")+`
 		SELECT ts.id, COALESCE(ts.agent_state, ''), COALESCE(ts.agent_state_at, ''), COALESCE(ts.finished_at, ''), COALESCE(ts.agent_session_id, ''),
-			COALESCE(s.saved_at, ''), COALESCE(s.conversations, '{}')
+			COALESCE(s.saved_at, ''), COALESCE(s.conversations, '{}'), COALESCE(since.handed_over, ''), COALESCE(s.since, '')
 		FROM (SELECT DISTINCT id FROM covered) c JOIN terminal_sessions ts ON ts.id = c.id AND ts.`+NotDeletingSQL+`
+		LEFT JOIN since ON since.session_id = ts.id
 		LEFT JOIN watchman_owner_sessions s ON s.session_id = ts.id ORDER BY ts.id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing the sessions whose owner's lines are kept: %w", err)
@@ -145,8 +153,8 @@ func (db *DB) OwnerSaveStates(ctx context.Context) ([]OwnerSaveState, error) {
 	var out []OwnerSaveState
 	for rows.Next() {
 		var s OwnerSaveState
-		var state, stateAt, finishedAt, savedAt, conversations string
-		if err := rows.Scan(&s.SessionID, &state, &stateAt, &finishedAt, &s.Current, &savedAt, &conversations); err != nil {
+		var state, stateAt, finishedAt, savedAt, conversations, handedOver, since string
+		if err := rows.Scan(&s.SessionID, &state, &stateAt, &finishedAt, &s.Current, &savedAt, &conversations, &handedOver, &since); err != nil {
 			return nil, fmt.Errorf("listing the sessions whose owner's lines are kept: %w", err)
 		}
 		s.Working = ownerTurnRunning(state)
@@ -155,6 +163,8 @@ func (db *DB) OwnerSaveStates(ctx context.Context) ([]OwnerSaveState, error) {
 		s.StateAt, _ = wmParseOptTime(stateAt)
 		s.FinishedAt, _ = wmParseOptTime(finishedAt)
 		s.SavedAt, _ = wmParseOptTime(savedAt)
+		s.HandedOver, _ = wmParseOptTime(handedOver)
+		s.Since, _ = wmParseOptTime(since)
 		var convs map[string]OwnerConversation
 		if json.Unmarshal([]byte(conversations), &convs) != nil {
 			s.SavedAt = time.Time{}
