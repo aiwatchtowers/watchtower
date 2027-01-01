@@ -1,5 +1,5 @@
 // Package chatartifact changes a chat artifact by passages: the pure half of
-// the artifact_edit tool (docs/features/chat-redesign.md). It knows nothing of
+// the artifact_edit tool (docs/features/chat-redesign-artifacts.md). It knows nothing of
 // the database.
 package chatartifact
 
