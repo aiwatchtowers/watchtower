@@ -236,7 +236,7 @@ Each key failure has one sentence, the same for every command (`cmd/dbkey_errors
 - **Inbox mentions and linkscan** keep no new state: they already read only rows past a persisted watermark (the inbox watermark by stored time, the linkscan rowid cursor), so the bench times those incremental cycles (`mentions-cycle`, `linkscan-cycle`), not a whole-table `LIKE`. Tests pin that a run in steps equals one pass over the same final data, and pin today's limits: an edit that adds a mention or a Confluence link to a message already past the watermark is not picked up.
 - **Channel stats** (Go `GetChannelStats`, Desktop `ChannelStatsQueries.fetchAll`) read no message text for the counts: the partial covering index `idx_messages_channel_user_live` on `messages(channel_id, user_id, ts) WHERE is_deleted = 0` (migration 00245) gives `COUNT(*)` and the latest time per channel and author, the latest time being the `ts_unix` expression over `ts` (an index holding the generated `ts_unix` cannot be covering). Mentions take `messages_fts MATCH 'text:"<raw id>"'` as a superset (unicode61 splits `<@ID>` and `<@ID|` into the token `ID`; SEARCHIDX-01 keys it by rowid) and apply the old `LIKE` tests to those candidates only. **Fallback:** the old `LIKE` over every live row when the search index cannot be trusted — `messagesSearchPending` (Go) / `MessagesSearchState.pending` (Swift, pinned to Go by shared cases: `fts_rebuild_pending` set or `messages_fts_legacy` still present), on the Desktop a database with no `messages_fts` table, or a raw owner id that is not one `[A-Za-z0-9]+` token. Same rows, same order as before; the Desktop's SQL lives in `internal/db/testdata/channel_stats_desktop*.sql`, which the bench runs and a Swift test pins byte for byte.
 
-Verdict: the bar is met for all four shapes (inbox mentions cycle, linkscan cycle, Desktop `fetchAll`, Go `GetChannelStats`) on both seeds. The Desktop query has the thinnest margin, so the release check re-measures it on a copy of a real install (board #1286).
+Verdict: the bar is met for all four shapes (inbox mentions cycle, linkscan cycle, Desktop `fetchAll`, Go `GetChannelStats`) on both seeds. The Desktop query has the thinnest margin, so the release check re-measures it on a copy of a real install (board #1286). If it misses there, the miss blocks the release, not the merged code, and the fallback, planned with the owner, is a per-`(channel_id, user_id)` aggregate table kept by triggers on `messages` plus a mention table: more write cost and a reset path.
 
 ### The CLI helper bundle and the store
 
@@ -328,7 +328,17 @@ All of them are used by Stage 3 ([below](#stage-3--existing-installs-as-built-bo
 
 ## Stage 2 manual checks
 
-Task 18 runs G7 (notarization and `spctl` with the symlinked `Contents/MacOS/watchtower`), G8 (the standalone `Watchtower CLI.app` from the CLI zip on a Mac without the app), G9 (the recovery phrase after Migration Assistant, Mac to Mac) and the by-eye checks of the new screens on a signed scratch build, in scratch workspaces only (`--workspace stage2-check-<n>`), never the live database. Their keys stay in the access group (no prune in v1); the key ids are on the board.
+The checks are G7 (notarization and `spctl` with the symlinked `Contents/MacOS/watchtower`), G8 (the standalone `Watchtower CLI.app` from the CLI zip on a Mac without the app), G9 (the recovery phrase after Migration Assistant, Mac to Mac) and the by-eye checks of the new screens on a signed scratch build, in scratch workspaces only (`--workspace stage2-check-<n>`), never the live database. Their keys stay in the access group (no prune in v1); the key ids are on the board.
+
+**G9 steps (open; needs two Macs, a second macOS account is only a dry run):**
+
+1. Old Mac: three scratch workspaces, each with a recovery phrase; the first has a connected test account, and its phrase is made and then replaced. Note whether the data folder carries `com.apple.metadata:com_apple_backup_excludeItem` (`xattr -p`).
+2. Migration Assistant, Mac to Mac, with the user account and the applications.
+3. New Mac, first workspace, in the app: with `dbkey.recovery` moved away the key screen says there is no recovery file; put back, **Check Again** offers the phrase. The replaced phrase and a mistyped one are refused and the text stays; the right one opens the data, the daemon syncs the test account with the sign-in that travelled, and no system dialog shows. `db key status` says "restored on this Mac" in the CLI too, and the Home card stays hidden.
+4. The exclusion attribute is there after the first launch; note whether Migration Assistant had dropped it.
+5. Second workspace: `db key recovery unlock` in a terminal, then the app opens it. Third: **Start fresh** sets the databases, `dbkey.json` and `dbkey.recovery` aside as `.unreadable-<date>`, deletes nothing, and `db key status` lists the old key as "set aside here".
+
+G8 needs a Mac that never had the app, so run it in a throwaway account on the new Mac before step 2. One more by-eye check: on an encrypted copy of a large database the Desktop's inbox and search screens feel no slower than on the plaintext one.
 
 G9 also answers whether the phone keeps working after Migration Assistant (the hub identity moves with the data) and what happens when both Macs run the hub.
 

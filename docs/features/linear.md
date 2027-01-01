@@ -12,7 +12,15 @@ Authorization-code flow with PKCE (no client secret). The client id comes from `
 
 ## Company client (2026-11-19, #1887)
 
-`linear_accounts.company_slug` ties a workspace to a company bundle ([company-setup.md](company-setup.md)): `linear add --company <slug>` signs in with the bundle's client id (`resolveLinearOAuthConfigForCompany`), and the client is recorded per account as the `linear_client` sign-in (`internal/oauthclient`); refreshes resolve per account (bundle → stored client → env → baked). Our shared Linear app stays (D12). A refresh Linear refuses for the client is `oauthclient.ErrClientRejected` → status `error` with `invalid_client` (tied) or `unknown_client` (untied), never `revoked` (LINEAR-03). The Desktop groups workspaces by company, then **API keys** (`AccountGroup.Kind.apiKeys`: a key signs in through no app, whatever slug its row carries), then **Watchtower's Linear app**.
+`linear_accounts.company_slug` ties a workspace to a company bundle ([company-setup.md](company-setup.md)): `linear add --company <slug>` signs in with the bundle's client id (`resolveLinearOAuthConfigForCompany`), and the client is recorded per account as the `linear_client` sign-in (`internal/oauthclient`); refreshes resolve per account (bundle → stored client → env → baked). Our shared Linear app stays (D12; why Linear's terms allow it is under [Terms and admin need](#terms-and-admin-need-spike-s3-2026-11-18)). A refresh Linear refuses for the client is `oauthclient.ErrClientRejected` → status `error` with `invalid_client` (tied) or `unknown_client` (untied), never `revoked` (LINEAR-03). The Desktop groups workspaces by company, then **API keys** (`AccountGroup.Kind.apiKeys`: a key signs in through no app, whatever slug its row carries), then **Watchtower's Linear app**.
+
+### Terms and admin need (spike S3, 2026-11-18)
+
+Desk research in Linear's public documents; a sign-in as a non-admin member was not tried.
+
+- **No obligation we cannot meet.** There is no separate developer or app-distributor agreement, and nothing on data reporting, local storage, deletion on revoke, AI processing or app review. The [OAuth page](https://linear.app/developers/oauth-2-0-authentication) asks only for technical duties: check `state`, refresh early, handle auth failures. The [terms](https://linear.app/terms) let Linear limit, suspend or end API access at any time (§2.3).
+- **Rate limit** for an OAuth app: 5,000 requests and 2,000,000 complexity points an hour per user, then 429 with `Retry-After` ([rate limiting](https://linear.app/developers/rate-limiting)).
+- **Admin.** Creating an OAuth app takes an admin of the workspace that creates it, so a company's own client needs one and our shared app does not. A paid workspace can turn on [third-party app approvals](https://linear.app/docs/third-party-application-approvals): a member's sign-in then waits for an admin (`CompanyVendorGuide.adminNeeds`). Whether apps authorised before that switch keep working is not documented.
 
 ## API key (2026-10-18, #694)
 
