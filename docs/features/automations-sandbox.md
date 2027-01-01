@@ -6,7 +6,7 @@ How a recipe's script runs: the goja runtime, its hardening, the limits at its e
 
 - One fresh goja runtime per run. Code: `internal/automations/sandbox*.go`, `preparse.go`.
 - **Globals:** the SDK, a read-only `trigger` and the ECMAScript builtins.
-- `trigger` is `{kind, run_id, scheduled_for?, catch_up?, button?, input?, events?, truncated, dry_run}`. `input` holds the [start form](automations-desktop.md#start-form) values. `events` is there only on an event run, or on a dry run whose row carries an event payload.
+- `trigger` is `{kind, run_id, scheduled_for?, catch_up?, button?, input?, events?, reply?, truncated, dry_run}`. `input` holds the [start form](automations-desktop.md#start-form) values. `events` is there only on an event run, or on a dry run whose row carries an event payload. `reply` is `{output_id, action, value, data, card}` and is there only on a run started by a Reply button ([automations-inbox.md](automations-inbox.md)).
 - **Not there** (AUTO-07): `require`, `console`, timers, promises, `async`/`await` (`PreParse` fails the recipe with "the script API is synchronous" and the script line), `eval`, `Function`. Every function prototype's `.constructor` throws `EvalError`. A script that breaks out of its wrapper function is a parse error.
 - **No BigInt.** Its `**` and `<<` build a result of any size in one native step that no wrapper can reach. The compiler refuses a BigInt literal (`bigIntRefusal` walks the parsed program); the lockdown deletes `BigInt`, `BigInt64Array`, `BigUint64Array` and the BigInt methods of `DataView`.
 - `Date.now()`, `new Date()` and `Math.random` are recorded or seeded so that a run can be replayed: [Resume after a restart](automations-runs.md#resume-after-a-restart).

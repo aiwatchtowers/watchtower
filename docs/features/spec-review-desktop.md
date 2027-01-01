@@ -26,9 +26,11 @@ The Mac app's side of [spec review](spec-review.md): the findings screen in the 
 | A point of the short version | Discuss |
 | Disputed after a loop | Reviewer is right, Author is right, Discuss |
 | Not answered by the author | Fix, Skip, Discuss |
+| Fixed by the author | Reopen, Discuss |
 
+- In the chapters of a review after an author loop (`model.isLoop`), a finding or concern card takes only Fix and Discuss, and a check to verify has no buttons. An As agreed card keeps its two. The last three rows are the loop's own cards (`SpecReviewLoopView`).
 - **Disputed** is `disputed`, or `unsettled` after a `disagree`. **Not answered by the author** is `unsettled` with no reply, or with a fix nobody checked.
-- **Fixed by the author** lists findings resolved after a `fixed` reply, each with **Reopen**. A finding resolved after the author's `disagree` fixed nothing and is in neither list.
+- **Fixed by the author** lists findings resolved after a `fixed` reply. A finding resolved after the author's `disagree` fixed nothing and is in neither list.
 - After a seeded loop the owner's own items read "Your item — fixed by the author" or "Your item — still open".
 
 ### Chapter text

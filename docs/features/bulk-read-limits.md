@@ -9,7 +9,7 @@ Contracts: READ-01 and READ-02 in `docs/inventory/agent-actions.md`, AUTO-08 in 
 - `tools.Tool.CompanyData` marks the read tools that return synced source content or what was made from it: messages, email, calendar, Jira, Linear, knowledge, transcripts, digests, tracks, people cards, memory, ideas, briefings and so on.
 - Every other read tool is in `unmarkedReadTools` (`internal/tools/company_data.go`) with a reason: the owner's own board, asks, reviews, recipes, listings of names only.
 - `tools.UndecidedReadTools` is the guard. It runs over the package's list (`TestRead01_EveryReadToolDecided`) and over the registries cmd mounts (`TestRead01_BuildRegistryReadToolsDecided`), so a new read tool must be decided.
-- The same guard asks each `CompanyData` tool what it does while the owner keeps Slack, Email or Meetings on this Mac (`Tool.RawText`, `internal/tools/rawtext.go`): `RawRefuse`, `RawFilter`, or `RawProcessed` with a reason in `processedReadTools`. The setting is read for every call (`keptRawSources`, `cmd/raw_sources.go`). The rules are in [local-only-raw-data.md](local-only-raw-data.md).
+- The same guard asks each `CompanyData` tool what it does while the owner keeps Slack, Email or Meetings on this Mac (`Tool.RawText`, `internal/tools/rawtext.go`): `RawRefuse`, `RawFilter`, or `RawProcessed` with a reason in `processedReadTools`. The setting is read for every call (`keptRawSources`, `cmd/raw_sources.go`). `watchtower mcp` always applies it; `watchtower tools call` only under an AI agent's marker, so the owner's own terminal gets the text. The rules are in [local-only-raw-data.md](local-only-raw-data.md).
 
 ## The gate
 

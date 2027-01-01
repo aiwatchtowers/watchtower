@@ -130,6 +130,7 @@ They exclude each other; `--tools` other than `chat` on a `chat_gate` provider i
 - Unsaved buffers are indexed from disk. One jump bar and one Files pane per workbench. Back or Forward to a deleted or renamed file goes nowhere useful.
 - ⌃6 is taken from the workbench terminal (vim's Ctrl-^).
 - Codex's read-only sandbox can read outside the folder, so a question can raise a macOS privacy prompt in Watchtower's name; the owner accepted this.
+- Codex also reads the `.codex/config.toml` of a folder it trusts, and Watchtower passes no flag against it. Watchtower's own flags win for the sandbox, approvals, web search, MCP servers and the features it sets; any other key of that file applies to the question.
 - Open Quickly's ⌥⌘↩ hands over the typed query, not an answer card already on screen.
 - SwiftTerm underlines on ⌘-hover every path its regex finds, also one outside the folder that then opens nothing, and does not underline a quoted path with a space that a click does open.
 - Only checked by hand: chords the web view does not use reaching the SwiftUI menu, and typing in the ⌃6 filter inside the `NSMenu`.

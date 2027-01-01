@@ -114,7 +114,7 @@ The run may do only what `permissions` lists (AUTO-01). Code: `internal/automati
 | `automation_pushes` | recipes waiting for main | confirmation and delete; `automations push` |
 
 - A slug is unique per scope and workbench over the owner's rows; a built-in keeps its own id.
-- A queued run absorbs a second request for the same automation (a partial unique index), except a Reply and a run with start-form input. One event run per automation and sync cycle is unique too.
+- A queued run absorbs a second request of the same trigger for the same automation (a partial unique index), except a Reply and a run with start-form input. One event run per automation and sync cycle is unique too.
 - Run status: `queued`, `running`, `waiting`, `succeeded`, `failed`, `budget_exceeded`, `timed_out`, `cancelled`, `expired`. What each end does: [automations-runs.md](automations-runs.md#how-a-run-ends).
 
 ## CLI
@@ -125,14 +125,14 @@ The run may do only what `permissions` lists (AUTO-01). Code: `internal/automati
 |---|---|
 | `list`, `show`, `runs`, `steps`, `outputs` | read only. `show` takes a slug first, then an id. It carries `widening`, `changes`, `grants`, `auto_tools` and `llm_auto_writes` (writes that run without a card in a recipe that also calls a model) |
 | `validate <file>` | writes nothing. `-` reads stdin with `--slug`; `--against <id>` compares with a saved automation. With `--json` a parse error is `ok: false`, exit 0 |
-| `rescan` | indexes the personal folder, or one workbench with `--workbench` |
+| `rescan` | indexes the personal folder; with `--workbench` also every live folder of that workbench |
 | `run <id>` | **queues only** (AUTO-09) and wakes the daemon; without a daemon the run starts when it does, exit 0. `--rerun-of`, `--input`, and `--since` for a watch recipe |
 | `dry-run <id>`, `dry-run --file` | runs in the CLI process on a `dry_run` row; the file must be in a recipe folder. The hash its check saw is pinned: a recipe changed before the claim cancels the run (`ErrRecipeChanged`) |
 | `preview --stdin` | dry-runs unsaved text and writes no row |
 | `save --file` | atomic write into a recipe folder, rescan, then confirm with `--confirm-hash`. `--expect-content-hash` refuses when the file changed (`""` = must not exist) |
 | `confirm --hash` | `--content-hash` refuses a text other than the one reviewed |
 | `enable`, `disable`, `cancel` | `enable` restarts the schedule from now |
-| `delete` | refused while a run is active (`ErrAutomationActive`). Removes the file only when it is a regular file in its own recipe folder; refused when the file holds a text the index has not read |
+| `delete` | refused while a run is active (`ErrAutomationActive`). Removes the file only when it is a regular file in its own recipe folder; refused when the file holds a text the index has not read. With `--content-hash` the automation is deleted only while it still holds the text the owner saw; the check is in the deletion itself |
 | `auto <id> <tool> on --hash`, `off` | auto grants ([automations-tools.md](automations-tools.md#trust-and-auto-grants)) |
 | `reset`, `upgrade-builtins` | built-ins ([built-in-automations.md](built-in-automations.md)) |
 | `reply` | presses a card's button or sends a Reply |

@@ -12,7 +12,7 @@ The database is encrypted, so everything Watchtower writes beside it is the read
 - **Two-view errors** (`internal/logredact`). `logredact.Errorf` with `logredact.Text(s)` arguments builds an error whose `Error()` shows each text only as `<N bytes, shape, sha256:…>`, so every log line, `%v` and wrapper is safe by default. `logredact.Full(err)` gives the whole text. An excerpt would not do: a short body would pass through whole.
 - `Full` is for the places where the owner reads an error (`pipeline_runs.error`, account status, history backfill `last_error`, chat error events, `--progress-json`, the CLI's last stderr line but not the detached daemon's, which is `daemon.log`) and for the classifiers that match a provider's words.
 - It covers CLI stderr and result envelopes, HTTP bodies, Slack sync and the pipelines. New code that wraps foreign text must use it.
-- **Guards:** `go test ./internal/… -run TestFILES01`. `internal/logcanary` puts a canary into every synced field and fails when one reaches the log writer.
+- **Guards:** `go test ./internal/... ./cmd -run TestFILES01`. `internal/logcanary` puts a canary into every synced field and fails when one reaches the log writer.
 - **Size:** `watchtower.log` and `sessions.log` rotate at 20 MiB to one `.1` file. The detached daemon points its stderr at `watchtower.log`; `daemon.log` gets only what comes before that and is checked at each start.
 
 ## Prompts reach a CLI over pipes

@@ -71,7 +71,7 @@ Every state change is conditional, so a race has one winner:
 1. The reviewer finishes a round. The Desktop types one line into the author's session: `Spec review of ask #N, round R: K findings to address …` (`asks.SpecReviewLine`, Swift twin, shared fixtures in `internal/asks/testdata/spec_review_lines`).
 2. The author reads the open items with the workbench tool `get_spec_review` (keys `ask_id`, `round`, `max_rounds`, `loop`, `status`, `reason`, `items`, `hint`).
 3. The author files the document again with `previous_ask_id`, `changes` and `review_replies` (`[{key, reply: fixed|disagree, note}]`). `disagree` needs a note of at most 500 runes. An unknown key is refused.
-4. `NextRound` folds the reviewer's verdicts (`resolved`, `disputed`, `still_open`) and the replies into the next `open_items` and `ledger`. A missing verdict leaves the item open. A missing reply counts as `fixed` in the ledger but is never progress.
+4. `NextRound` folds the reviewer's verdicts (`resolved`, `disputed`, `open`) and the replies into the next `open_items` and `ledger`. A missing verdict leaves the item open. A missing reply counts as `fixed` in the ledger but is never progress.
 5. The loop ends, `loop` becomes `owner` and the ask appears.
 
 Replies are refused, not dropped, when the new ask will not loop or when the owner already has the previous review ("the owner has this review now — wait for their answer"). The hidden ask is open for its author: `get_ask` and `list_asks` return it with `spec_loop`, and the Stop ask guard counts it.
@@ -92,8 +92,8 @@ An early exit goes through `Reveal`. A done row uses its own `open_items`; a fai
 
 `internal/specreview/drift.go` applies to loop rounds under `LoopRulesOpen` only. `NewRefs` is the set of sources (owner lines, answered asks, comments) newer than the previous ask.
 
-- From round 2 a new finding that is not a blocker is dropped when its where-quote lies wholly in paragraphs that did not change since the previous ask ("on unchanged text"). A quote over several paragraphs counts as changed. A finding whose source quote is in `NewRefs` passes: a document that contradicts what the owner just said is news.
-- A new finding with no where-quote passes only as a blocker or with a source in `NewRefs`.
+- From round 2, and already in round 1 of a loop that follows the owner's **Request changes**, a new finding that is not a blocker is dropped when its where-quote lies wholly in paragraphs that did not change since the previous ask ("on unchanged text"). A quote over several paragraphs counts as changed. A finding whose source quote is in `NewRefs` passes: a document that contradicts what the owner just said is news.
+- A new finding with no where-quote passes only as a blocker or with a source in `NewRefs`. A check has no where-quote: it passes when its chapter has a changed paragraph.
 - From round 3 a new finding below `major` is dropped, one with no severity included ("minor finding after round 2").
 - A finding on the closed list is dropped ("already decided"), also when it is a reworded repeat: same kind and same where-quote. An agreement's status is part of its kind, so dismissing an **As agreed** card never hides a later difference on the same passage.
 - The baseline is the previous ask's whole snapshot. Only the prompt's copy is trimmed.

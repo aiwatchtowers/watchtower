@@ -1,6 +1,6 @@
 # Workbench automations
 
-A workbench automation is a recipe in the workbench's main folder, `<folder>/.watchtower/automations/<slug>.md`. It may use three calls that a personal one may not: `shell()`, `session()` and `ask()`. Overview: [automations.md](automations.md).
+A workbench automation is a recipe at `.watchtower/automations/<slug>.md` in any folder of the workbench; the app saves new ones in the main folder. It may use three calls that a personal one may not: `shell()`, `session()` and `ask()`. Overview: [automations.md](automations.md).
 
 Specs: `docs/superpowers/specs/2026-10-14-automations-design.md` §6.1, §13, §15 and `docs/superpowers/specs/2026-12-27-automations-autocommit-design.md`. Contracts: AUTO-09, AUTO-12, AUTO-13, AUTO-14 ([inventory](../inventory/automations.md)); PROJ-02, PROJ-03, PROJ-11, PROJ-12, PROJ-13, PROJ-25 ([inventory](../inventory/workbench.md)).
 
@@ -8,7 +8,7 @@ Specs: `docs/superpowers/specs/2026-10-14-automations-design.md` §6.1, §13, §
 
 - The daemon's scheduler rescans every workbench whose folder is not privacy-protected (`fsutil.PrivacyProtected`). It **never stats a protected folder**, because that would raise a macOS permission prompt (`TestScheduler_NeverStatsProtectedWorkbench`).
 - A recipe path that goes through a symlink (the folder, an ancestor, `.watchtower` or `automations`) is skipped after `lstat` only (`fsutil.NoSymlinkComponents`), since it could lead into a protected folder (`TestScheduler_NeverFollowsALinkIntoAProtectedFolder`, `TestScheduler_NeverFollowsAnAncestorLink`).
-- The Desktop indexes the rest: each workbench page that opens runs `automations rescan --workbench N`, and so does a change under `.watchtower/automations/` of the main folder (one rescan per second, one at a time per workbench). Nothing runs before a features load succeeded; the request is remembered. Tests: `WorkbenchAutomationRescanTests`.
+- The Desktop indexes the rest: each workbench page that opens runs `automations rescan --workbench N`, and so does a change under `.watchtower/automations/` of the main folder (one rescan once the changes settle for a second, one at a time per workbench). Nothing runs before a features load succeeded; the request is remembered. Tests: `WorkbenchAutomationRescanTests`.
 - `approval_hash` carries the workbench id, so a confirmation does not move to another workbench. A recipe that arrives with `git pull` is indexed unconfirmed (`TestRescan_WorkbenchRecipeNeedsConfirmation`).
 
 ## `shell(cmd)`

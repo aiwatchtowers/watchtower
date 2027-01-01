@@ -13,7 +13,7 @@ Specs: `docs/superpowers/specs/2026-10-14-automations-design.md` §11, `docs/sup
 
 ## `draft_automation`
 
-`internal/automations/authoring/draft.go`. A read tool on every chat surface, not in `tools.ReadTools()` (DEV-01). It writes no automation row (`TestDraftAutomation_WritesNothing`).
+`internal/automations/authoring/draft.go`. A read tool on every chat surface except the narrow Watchman goal chat (`tools.AllChatSurfaces`; "every chat surface" below means the same), not in `tools.ReadTools()` (DEV-01). It writes no automation row (`TestDraftAutomation_WritesNothing`).
 
 - Args: `recipe_text`, optional `slug` (the parse uses the placeholder `draft` without one), optional `workbench_id`.
 - A parse error returns `{ok:false, errors, …}` with no model call.
@@ -55,7 +55,7 @@ Specs: `docs/superpowers/specs/2026-10-14-automations-design.md` §11, `docs/sup
 ## CLI calls behind the panel
 
 - `validate <file> --against <id>` takes the scope and the confirmed permissions from that automation and returns `widening` (never null). It is refused together with a non-zero `--workbench`. A hand-added permission stays widening after a rename in the form (`TestAutomationsCLI_ValidateAgainstWidensFromConfirmedPermissions`).
-- `validate --json` also returns `changes`, `changes_known` and `fields`: every hashed field of the validated bytes. Without `fields` the app refuses to save, because it cannot list what it would confirm.
+- `validate --json` also returns `changes`, `changes_known` and `fields`: the hashed fields outside the manifest (trigger, missed, budget, concurrency, artifacts, inputs). Permissions, outputs and scope are keys of their own, and the script is in the text. Without `fields` the app refuses to save, because it cannot list what it would confirm.
 - `save --expect-content-hash <sha>` is checked after `--confirm-hash` and before any write. A different current hash exits 1 with "not saved: the recipe changed on disk since you opened it". An empty value means the file must not exist.
 - `show --json` returns `changes` (`{field, old, new}`, in `ApprovalFields` order, values always strings, `script` without text), `changes_known`, `changed_by` (`"assistant"` only when an applied `save_automation` pinned the current hash), `changed_at`, `inputs` and `auto_tools` (`{tool, always_asks}`, the write tools the manifest admits). `changes_known` is false when no confirmed text can be proved, also after a change of the hash format (`TestAutomationsCLI_ShowChangesUnknownAfterRehash`, `TestAutomationsCLI_ShowAutoTools`).
 - `install-template --render --json` writes nothing and returns each file's `slug`, `text` and `validate`. Its hash equals the installed copy's (`TestInstallTemplate_RenderHashMatchesInstall`).

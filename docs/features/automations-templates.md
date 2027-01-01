@@ -54,7 +54,7 @@ The script keeps the ids it has summed up, not a time mark: a time mark skips ma
 
 ## Limits
 
-- `pr-review-rounds` moves `last_round` at the end of every successful run, also past a pull request whose review did not finish: it is not visited again until it is updated. It declares `llm:light` and does not use it.
+- `pr-review-rounds` moves `last_round` only after a round that leaves no pull request behind. One past the 10-session cap, or whose session did not start, ended `error` or was `not_watched`, is left for the next round. Reviewed ones are marked in the state's `reviewed`, so the review's own comments do not bring them back. It declares `llm:light` and does not use it.
 - `on-reaction` finds the text only among the channel's latest 200 messages; else the card names the channel id and has no link.
 
 ## Tests

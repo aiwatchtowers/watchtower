@@ -9,7 +9,7 @@ How the feed is built and drawn: [inbox-core.md](inbox-core.md). Cards and their
 - `inbox_folders`: `kind` (`root`, `approvals`, `owner`), `parent_id`, unique `slug`, `title`, `icon`, `position`, `hidden`. A partial unique index keeps one root and one Needs approval.
 - `inbox_folder_state`: one row with the tree's `revision`.
 - `inbox_folder_routes`: one folder an automation; gone with the automation.
-- `automation_outputs.folder_id`: a folder the recipe itself named for one card; NULL when that folder is deleted in any way.
+- `automation_outputs.folder_id`: a folder the recipe itself named for one card. A folder delete moves it to the parent; the foreign key sets NULL only when the row is removed some other way.
 - The view `inbox_artifact_folders` gives each card its folder: its own, else the route, else the root.
 
 Folders hold no source data, so an account purge and source deletions do not touch them.
