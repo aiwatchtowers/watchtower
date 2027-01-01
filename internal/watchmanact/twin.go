@@ -514,6 +514,9 @@ type job struct {
 	// ownerRead is what the owner had written when the item was decided
 	// (ownerLines).
 	ownerRead ownerlines.Read
+	// ownerSet is the same for a review of code: of every session of the work
+	// (ownerSetLines).
+	ownerSet ownerlines.SetRead
 }
 
 func (j *job) now() time.Time { return j.t.d.Clock() }

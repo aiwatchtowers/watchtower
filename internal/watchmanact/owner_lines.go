@@ -21,8 +21,9 @@ import (
 // decision. A failed read is a failed attempt, never "no lines"; a conversation
 // that is gone leaves the item to the owner at once. These rules are for the
 // items no agent stands and waits for: a check of a command and a permission
-// prompt have their own (owner_wait.go), a review of code and a merge do not
-// read the lines.
+// prompt have their own (owner_wait.go), and a merge does not use them. A review
+// of code reads more than its own session, by the same times and attempts
+// (review_owner_lines.go).
 
 const (
 	reasonOwnerUnread = "could not read what you wrote in this session"

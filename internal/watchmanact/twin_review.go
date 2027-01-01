@@ -465,6 +465,10 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 		j.park(ctx, reasonOwnerRoundOpen)
 		return
 	}
+	lines, ok := j.ownerSetLines(ctx, round, place)
+	if !ok {
+		return
+	}
 	// The fact is redacted like the situation it used to sit in; the model
 	// reads it, the label call and the precedent search never do.
 	fact := watchman.Redact(contractFact(place))
@@ -472,6 +476,7 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, TargetID: it.TargetID, Category: watchman.CategoryReviewCode,
 		Options: withOwner(ReviewOptions, fact), Contract: fact != "", Fact: fact,
 		Situation: watchman.Redact(reviewSituation(it.Question, t.goalNotMet(ctx, it.TargetID), place)), DecidedBefore: j.now(),
+		OwnerLines: lines,
 	})
 	if err != nil {
 		j.decideFailed(ctx, err)
@@ -669,7 +674,8 @@ func reviewSituation(summary, notMet string, place ReviewPlace) string {
 // leaves both or neither. A helper working on its parent's branch queues none
 // while that parent works (sharesParentBranch): the branch is the parent's to
 // merge, with what it has not finished yet. A sub-session Watchman has through
-// its parent only queues none on any branch.
+// its parent only queues none on any branch. What the owner wrote in any session
+// of the work since the decision drops it (ownerSetQuiet).
 func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place ReviewPlace) {
 	park, why := protectedPlace(place)
 	if park == "" {
@@ -707,6 +713,9 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		j.fail(ctx, err)
 		return
 	}
+	if !j.ownerSetQuiet(ctx, round, place) {
+		return
+	}
 	o := j.outcome(OutcomeApproved)
 	o.RoundID = round.ID
 	waits := false
@@ -720,6 +729,9 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		}
 		if !ok {
 			return errRoundClosed
+		}
+		if err := j.saveOwnerSetTx(tx, round, place); err != nil {
+			return err
 		}
 		if mark, err := j.leftToParentTx(ctx, tx, place.Branch); err != nil {
 			return err

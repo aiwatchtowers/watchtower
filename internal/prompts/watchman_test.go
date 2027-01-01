@@ -281,6 +281,22 @@ func TestWatchmanDecidePrompt_V10OwnerLines(t *testing.T) {
 	}
 }
 
+// TestWatchmanDecidePrompt_V10ReviewCodeWaits pins v10's rule for the review
+// whose approval lets the work be merged: a word to wait in any session it
+// covers leaves it to the owner, and a doubtful line takes none back.
+func TestWatchmanDecidePrompt_V10ReviewCodeWaits(t *testing.T) {
+	d := Defaults[WatchmanDecide]
+	for _, want := range []string{
+		`In a "review_code" item "owner_lines" come from every session whose work the approval lets through to a merge`,
+		"When his words in any of them say to wait or not to merge, and no later line of any session takes that back, do not approve",
+		`"rationale" quotes the line and names its session`,
+		"A line marked as possibly not his takes nothing back",
+		`or, in a "review_code" item, when a line in any session says to wait or not to merge`,
+	} {
+		assert.Contains(t, d, want)
+	}
+}
+
 // TestWatchmanRelevancePromptRegistered pins watchman.relevance into all four
 // registration surfaces: verbatim text, the three verdicts, the commits the
 // verdict rests on, "current" when unsure and the data fence. One template

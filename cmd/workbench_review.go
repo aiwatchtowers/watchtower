@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/reviewdiff"
 	"watchtower/internal/reviewmap"
 	"watchtower/internal/tools"
@@ -481,7 +483,7 @@ func runWorkbenchReviewApprove(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	ok, err := database.ApproveReviewRound(p.ID, reviewFlagRound, reviewFlagResolve)
+	ok, err := database.ApproveReviewRoundOn(p.ID, reviewFlagRound, reviewFlagResolve, approvedBranch(cmd.Context(), database, reviewFlagRound))
 	if err != nil {
 		return failReview(cmd, err)
 	}
@@ -500,4 +502,43 @@ func approveConfirmDetail(round int64, resolveOpen bool) string {
 		detail += "\nIts open comments are resolved with it."
 	}
 	return detail
+}
+
+// approvedBranchLimit bounds the git reads of approvedBranch.
+const approvedBranchLimit = 5 * time.Second
+
+// approvedBranch is the branch whose work round id shows: the round's own, or
+// the one its folder has checked out while its head is still the round's. ""
+// when it cannot be told: the approval stands without it, and Watchman then
+// reads the sessions of the branch again before it merges.
+func approvedBranch(ctx context.Context, database *db.DB, id int64) string {
+	ctx, cancel := context.WithTimeout(ctx, approvedBranchLimit)
+	defer cancel()
+	branch, err := func() (string, error) {
+		r, err := database.ReviewRoundByID(id)
+		if err != nil || r == nil {
+			return "", err
+		}
+		if r.Branch != "" || r.HeadSHA == "" {
+			return r.Branch, nil
+		}
+		repo, err := reviewdiff.Open(r.FolderRoot, nil)
+		if err != nil {
+			return "", err
+		}
+		branch, err := repo.HeadBranch(ctx)
+		if err != nil {
+			return "", err
+		}
+		// The head is read last: a branch switched in between shows here.
+		if head, err := repo.HeadCommit(ctx); err != nil || head != r.HeadSHA {
+			return "", err
+		}
+		return branch, nil
+	}()
+	if err != nil {
+		log.Printf("review round %d: the branch of the approval is not known: %s", id, logredact.Class(err))
+		return ""
+	}
+	return branch
 }
