@@ -802,8 +802,8 @@ func testSyncOutwaitsTheLimit(t *testing.T) {
 // TestFreshStart_TimeOf200k logs how long a large database with texts of an
 // ordinary length takes, on a Mac alone, on one linked to an always-on host,
 // and on a linked one whose sync writes the whole time: the wait for the lock
-// and the time under it. The limit is lifted, and with it the 5 s the sync
-// waits for the lock, so a slow machine is a number in the log and not a
+// and the time under it. The limit is lifted, and with it the 5 s each of
+// the two waits for the lock, so a slow machine is a number in the log and not a
 // failure; testSyncOutwaitsTheLimit holds the two to each other.
 func TestFreshStart_TimeOf200k(t *testing.T) {
 	if testing.Short() {
@@ -834,6 +834,7 @@ func TestFreshStart_TimeOf200k(t *testing.T) {
 			}
 			stopSync := func() (int, time.Duration) { return 0, 0 }
 			if c.syncing {
+				require.NoError(t, d.SetBusyTimeout(lifted))
 				stopSync = syncPages(t, path, lifted)
 			}
 			var locked time.Time
