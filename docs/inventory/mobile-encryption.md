@@ -118,7 +118,7 @@ The last test uses the real Keychain and is skipped in a build without the Keych
 
 **Status:** Enforced
 
-**Observable:** Each sender numbers its records, and while a phone stays linked the numbers never repeat, also after a restart. If the storage gives back an older version of a record that the reader has already seen, or brings back a deleted one, the reader ignores it. The same record delivered twice is harmless. A new link starts with new keys, so the numbers may start again: [Sequence numbers](../features/mobile-companion-encryption.md#sequence-numbers).
+**Observable:** Each sender numbers its records, and while a phone stays linked the numbers never repeat, also after a restart. If the storage gives back an older version of a record that the reader has already seen, or brings back a deleted record at its last version or an older one, the reader ignores it. A newer version of a deleted record is accepted. The same record delivered twice is harmless. A new link starts with new keys, so the numbers may start again: [Sequence numbers](../features/mobile-companion-encryption.md#sequence-numbers).
 
 **Why locked:** Without it, a broken or hostile storage could bring back an answered ask or an old state of a target, and the owner would act on it.
 
@@ -314,4 +314,5 @@ The age and clock tests read the limits from the code, so they do not notice a c
 
 ## Changelog
 
+- 2027-01-01 (final review, #4182; owner approval: ask #3563): **E2E7** text only: a deleted record is refused at its last version or below; a newer version is accepted, as the guard test checks; no guard relaxed.
 - 2027-01-01: file created. E2E1–E2E18 write down existing rules; no code or test changed. Twelve are Enforced. Six are Partial (E2E1, E2E11, E2E14, E2E15, E2E17, E2E18): each names what the code does not do yet or what no test checks. The numbers come from the encryption work of 2026-10, and the linking note already named E2E4, E2E13, E2E14 and E2E16. Approved by the owner on 2027-01-01.
