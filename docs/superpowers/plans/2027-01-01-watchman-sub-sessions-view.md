@@ -48,7 +48,7 @@
 | P5 | Approvals made before the update have no stored read, so their lines count from the hand-over. At worst each branch approved and not yet merged at the update goes to the owner once, one card a branch | no guess about what an old review saw |
 | P6 | A line is saved whole. The review before a merge gets it whole, within its 40,000 characters. Only an ordinary decision shortens a line over 4,000 characters, in the middle: its first and last 2,000 stay, with `… [cut] …` between. A single line over 40,000 is saved as its first and last 20,001 characters: still over the review's limit, so that review goes to the owner | a pasted log must hide neither the sentence before it nor the one after it |
 | P7 | Saved lines are not pruned while any Take back can still be undone (`WatchmanTakebackKeep`, 38 s) | for a closed session they are the only copy |
-| P8 | A conversation that is gone goes to the owner once. It is settled by an approval that covers its session (merges) or by any answer or line of the owner in that session after it was found gone (other decisions) | it never comes back; without this a session with one lost old conversation would send every later decision to the owner |
+| P8 | A conversation that is gone (`ErrGone`) is not a failed read: a new try cannot help. Every kind of item is left to the owner at once, command checks and permission prompts included, with the reason `the conversation of “<title>” is gone; check that you did not ask to wait`. It is settled by the owner's first act after that: a line in that session, his answer to any item left for this reason, or an approval that covers the session. Until then other items of the session are left to him too | it never comes back; a refusal “try again in a minute” would stop the agent for good, and without settling every later decision would go to the owner |
 
 ## Review Focus
 
@@ -78,7 +78,7 @@
 |---|---|
 | A (Go view, then phone) | 1 → 6 → 7 |
 | B (Mac view) | 1 → 2 → 3 → 4 → 5 |
-| C (owner's lines) | 8 → 9 → 10 → 11 → 12 → 13 → 14 → 15; 16 after 9 |
+| C (owner's lines) | 8 → 9 → 10 (also after 1) → 11 → 12 → 13 → 14 → 15; 16 after 9 |
 | End | 17 after all, 18 last |
 
 Lanes may run in parallel (at most 3). Tasks 15 (card text on both apps) and 5 or 7 touch different files.
@@ -244,14 +244,14 @@ Lanes may run in parallel (at most 3). Tasks 15 (card text on both apps) and 5 o
 
 `ErrGone` comes with the lines of the other conversations, which are read and saved as usual. A line copied into a resumed conversation (same time and text) is returned once. A session that never ran → empty, no error. A close saves first: `ErrUnread` → `CloseRefusal{Why: "could not save what you wrote in this session"}`; `ErrGone` → `gone_at` is saved with the other conversations' lines and the close goes on.
 
-- [ ] **Step 1:** Reader tests: the read-result table of Part 4, one test a row; a blocked reader ends at 5 s with `ErrUnread`; `TestSession_ReadsOnlyTheNewBytes`: after a save, the source gets each conversation's saved cursor, not nil (Review Focus 1); `TestSession_BackToAnEarlierConversation`: A, then B, then A again with “do not merge yet” in it → the line is returned, and again when B goes on after it; `TestSession_OneOfSeveralConversationsMissing`: A with “do not merge yet” and B, A's file removed: A never saved → `ErrGone` with B's lines; A saved to the end → its line is returned; A saved, then a turn in it, then removed → `ErrGone`; both for A first and A last, through the real `AllConversations` of Claude and Codex; `TestSession_ConversationThatNeverStarted`: a conversation cleared before its first message → no lines, no error; the same one from before the first save → `ErrGone` once; `TestSession_GoneIsSettled`: after the owner's next line in the session the error is not returned again, and a second conversation found gone later returns it again; `TestSession_UnreadableCompressedRollout`: a corrupt one and a too large one, each as the only and as the earlier conversation → `ErrUnread`, never “no lines”; `TestSession_CursorEqualsWholeRead`: for each agent's transcript fixture, cut after every record, the lines read in two parts equal the lines of one whole read, and the same for a session of three conversations read after every step of A → B → A; a compacted or replaced transcript is read whole with no doubled line; `Newest` keeps the end of a long line.
+- [ ] **Step 1:** Reader tests: the read-result table of Part 4, one test a row; a blocked reader ends at 5 s with `ErrUnread`; `TestSession_ReadsOnlyTheNewBytes`: after a save, the source gets each conversation's saved cursor, not nil (Review Focus 1); `TestSession_BackToAnEarlierConversation`: A, then B, then A again with “do not merge yet” in it → the line is returned, and again when B goes on after it; `TestSession_OneOfSeveralConversationsMissing`: A with “do not merge yet” and B, A's file removed: A never saved → `ErrGone` with B's lines; A saved to the end → its line is returned; A saved, then a turn in it, then removed → `ErrGone`; both for A first and A last, through the real `AllConversations` of Claude and Codex; `TestSession_ConversationThatNeverStarted`: a conversation cleared before its first message → no lines, no error; the same one from before the first save → `ErrGone` once; `TestSession_GoneIsSettled`: after the owner's next line in the session, or his answer to an item left for it (Task 10 adds that case), the error is not returned again, and a second conversation found gone later returns it again; `TestSession_UnreadableCompressedRollout`: a corrupt one and a too large one, each as the only and as the earlier conversation → `ErrUnread`, never “no lines”; `TestSession_CursorEqualsWholeRead`: for each agent's transcript fixture, cut after every record, the lines read in two parts equal the lines of one whole read, and the same for a session of three conversations read after every step of A → B → A; a compacted or replaced transcript is read whole with no doubled line; `Newest` keeps the end of a long line.
 - [ ] **Step 2:** Save tests: at a turn's end, at the finish, at 1 MB of growth in a running turn, first pass after the update; one session's failure does not stop the others; the twin's loop is not blocked while a save runs.
 - [ ] **Step 3:** Close tests (`close_merged_test.go`, `tools_close` tests): rows "The lines cannot be saved before a close" and "Watchman closed a task's session…".
 - [ ] **Step 4:** `go test ./internal/sessionfeed ./internal/ownerlines` and `go test ./internal/watchmanact ./internal/orchestrator ./internal/daemon -run 'Owner|Close|Save'` red, implement, green. Commit `feat(watchman): keep the owner's lines past a closed session`.
 
 ### Task 10: The twin reads the lines: asks, documents, handovers, checks
 
-**Depends on:** Task 9
+**Depends on:** Tasks 1, 9
 
 **Files:** create `internal/watchmanact/owner_lines.go` and its test; modify `internal/watchman/decide.go` (`Item`, `decideInput`), `internal/prompts/defaults.go` (`WatchmanDecide` text and version), `internal/watchmanact/twin.go` (`TwinDeps`, `LiveDecide`), `twin_ask.go` (`decide`, `decideFailed`, `park`), `internal/daemon/watchman_twin.go`; tests `decide_test.go`, `internal/prompts/watchman_test.go`, `twin_test.go`.
 
@@ -260,11 +260,13 @@ Lanes may run in parallel (at most 3). Tasks 15 (card text on both apps) and 5 o
 - `TwinDeps.OwnerLines *ownerlines.Reader`; nil reads none (the backtest and old tests)
 - `func (j *job) ownerLines(ctx context.Context) ([]watchman.OwnerLine, bool)` — false: the item was settled
 - `func (j *job) ownerWroteSince(ctx context.Context, read ownerlines.Read) (newest time.Time, wrote, ok bool)`
+- `const db.OwnerLinesGone = "owner_lines_gone"`, written to `watchman_items.error` of an item left for `ErrGone`
+- In `internal/db/watchman_owner_lines.go`: `func (db *DB) OwnerLinesGoneSettled(ctx context.Context, sessionID int64, goneAt time.Time) (bool, error)` — true when an item of the session with that `error`, decided at or after `goneAt`, was settled by the owner: it waited for him and no longer does by Task 1's rule, and it was not withdrawn, superseded or dropped. `Reader.Session` calls it, and looks for an owner's line after `gone_at`, before it returns `ErrGone`
 - `func (j *job) holdForOwner(newest time.Time)` — back to the queue until `newest + 60 s`, no attempt spent, through `ReleaseWatchmanItem`
 
-**Notes:** `decideFailed` queues again at once today; a read failure needs its own waits (30 s, then 5 min) and its own park reason. The re-read stands right before each apply, outside the transaction.
+**Notes:** `decideFailed` queues again at once today; a read failure needs its own waits (30 s, then 5 min) and its own park reason. `ErrGone` parks at once, with no attempt and no wait (P8). The re-read stands right before each apply, outside the transaction.
 
-- [ ] **Step 1:** Tests, from "Failures and races": *The feed read fails* (the mixes too), *The feed read hangs*, *The daemon dies between the read and the apply*, *The owner writes while the model decides*, *The owner writes after the decision was applied*. Plus `TestWATCHMAN01_OwnerLineDoesNotLiftAHardLimit` (new guard) and a prompt test that `owner_lines` is named as the owner's words that win, the newest first.
+- [ ] **Step 1:** Tests, from "Failures and races": *The feed read fails* (the mixes too), *The feed read hangs*, *The daemon dies between the read and the apply*, *The owner writes while the model decides*, *The owner writes after the decision was applied*. Plus, for a gone conversation: an ask is parked on the first try with the reason above; a second ask before the owner acts is parked too; `TestGoneIsSettledByTheOwnersAnswer`, one case each for an answered ask, a parked check allowed once, a permission prompt answered, an item marked done → the next ask is decided; an ask the agent withdrew and an item superseded settle nothing. Plus `TestWATCHMAN01_OwnerLineDoesNotLiftAHardLimit` (new guard) and a prompt test that `owner_lines` is named as the owner's words that win, the newest first.
 - [ ] **Step 2:** `go test ./internal/watchman ./internal/watchmanact ./internal/prompts` red, implement, green. Check the prompt on both providers as the `add-ai-prompt` skill says.
 - [ ] **Step 3:** Commit `feat(watchman): decide with what the owner wrote in the session`.
 
@@ -274,9 +276,9 @@ Lanes may run in parallel (at most 3). Tasks 15 (card text on both apps) and 5 o
 
 **Files:** modify `internal/watchmanact/twin_guard.go`, `twin_permission.go`, `internal/db/watchman_guard.go` (`newestGuardState`, `AnswerGuardCheckTx`); tests `twin_guard_test.go`, `twin_permission_test.go`, `internal/db` guard tests.
 
-**Interfaces — produces:** `AnswerGuardCheckTx` takes `o.Error` = `db.GuardOwnerUnread` or `db.GuardOwnerWriting` (new constants); `newestGuardState` does not return such a refusal as `Refused`. The failure streak counts the first and not the second.
+**Interfaces — produces:** `AnswerGuardCheckTx` takes `o.Error` = `db.GuardOwnerUnread` or `db.GuardOwnerWriting` (new constants); `newestGuardState` does not return such a refusal as `Refused`. The failure streak counts the first and not the second. `ErrGone` gives neither refusal: the check is left to the owner as one a hard limit stopped is today (his card with Allow once, the same line to the agent), a permission prompt stays his (P8).
 
-- [ ] **Step 1:** Tests: the three guard and permission rows of "Failures and races", word for word; a hard limit and learning still park or refuse as today; a request the owner answers first stays his.
+- [ ] **Step 1:** Tests: the three guard and permission rows of "Failures and races", word for word; a gone conversation → the first check makes the owner's card at once, with its reason and no “try again in a minute”, and the failure streak does not count it; after Allow once the next check is decided; the same for a permission prompt; a hard limit and learning still park or refuse as today; a request the owner answers first stays his.
 - [ ] **Step 2:** `go test ./internal/watchmanact ./internal/db -run 'Guard|Permission'` red, implement, green. Commit `feat(watchman): a waiting agent is refused, not parked, when the lines cannot be read`.
 
 ### Task 12: The review before a merge reads the whole set
