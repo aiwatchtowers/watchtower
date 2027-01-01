@@ -154,6 +154,6 @@ Rules for owner state:
 
 ## Limits
 
-- A row that leaves its `Where` by an update is not logged. The peer's copy of a recording turned private is withdrawn in another way: see [the vault copy and private flip](always-on-hub-seed.md).
+- A row that leaves its `Where` by an update is not logged. The peer's copy of a recording turned private is withdrawn in another way: see [a recording turned private](always-on-hub-seed.md#a-recording-turned-private).
 - A cascade delete of a child whose parent's `Where` no longer holds is not logged; the receiver cascades itself.
 - A 900 KB seq holds the write lock well under 200 ms (`TestAOHApplyHoldsWriteLockUnder200ms`); keep row work inside Apply cheap.
