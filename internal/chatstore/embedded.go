@@ -212,8 +212,8 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 			et.OwnerID = trigger
 		}
 		// A keyed check-in records its key with its access (the daemon's
-		// `watchman` origin) once, at the slot's first run: a rerun reuses
-		// the trigger's turn id, whose key the first run recorded.
+		// `watchman` origin) at the slot's first run: a rerun reuses the
+		// trigger's turn id and renews that key.
 		if ct != nil {
 			if err := keyCheckinTurnTx(tx, conv, turnID, trigger, ct.access, s.orchestratorTurnTime()); err != nil {
 				return nil, err
@@ -975,13 +975,17 @@ func keyGoalRerunTx(tx *sql.Tx, conv int64, turnID string, owner int64, access d
 }
 
 // keyCheckinTurnTx records a Watchman check-in turn's key (#3048 §6) under
-// its trigger row unless the slot's first run already did: the slot's
-// reruns share the trigger's turn id.
+// its trigger row. The slot's reruns share the trigger's turn id: they renew
+// the key the first run recorded, with the time and the unread sessions of
+// their own prompt.
 func keyCheckinTurnTx(tx *sql.Tx, conv int64, turnID string, trigger int64, access db.OrchestratorTurnAccess,
 	at time.Time) error {
 	_, found, err := db.OrchestratorTurn(tx, conv, turnID)
-	if err != nil || found {
+	if err != nil {
 		return err
+	}
+	if found {
+		return db.RenewOrchestratorTurnTx(tx, turnID, conv, access, at)
 	}
 	return db.InsertOrchestratorTurnTx(tx, turnID, conv, trigger, access, at)
 }

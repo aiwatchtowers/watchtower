@@ -61,6 +61,9 @@ type checkinHost struct {
 	starts func(context.Context) (map[int64]time.Time, error)
 	// replies reads what the sessions answered; nil = no reply is read.
 	replies func(*db.DB) watchmangoal.RepliesFunc
+	// lines reads what the owner wrote in the sessions; nil = every session is
+	// unread.
+	lines watchmangoal.OwnerLinesFunc
 }
 
 // checkinOwnerAskFence opens the reply's owner-ask block (§5).
@@ -683,7 +686,8 @@ func boundedRuns[T any](ctx context.Context, read func(context.Context) (map[int
 }
 
 // watchmanCheckinHost is the daemon's checkinHost, with exe as the child.
-func watchmanCheckinHost(cfg *config.Config, exe string, provider func() string) checkinHost {
+func watchmanCheckinHost(cfg *config.Config, database *db.DB, exe string, provider func() string) checkinHost {
+	starts := func(ctx context.Context) (map[int64]time.Time, error) { return checkinRunStarts(ctx, cfg) }
 	return checkinHost{
 		spawn:     execCheckinSpawner(exe, cfg.ActiveWorkspace, flagConfig, cfg.DBPath(), checkinKillGrace),
 		withTools: func() bool { return providers.RunsChild(provider()) },
@@ -691,8 +695,9 @@ func watchmanCheckinHost(cfg *config.Config, exe string, provider func() string)
 		logf:      log.Printf,
 		pr:        readCheckinPR,
 		live:      func(ctx context.Context) (map[int64]bool, error) { return checkinRuns(ctx, cfg) },
-		starts:    func(ctx context.Context) (map[int64]time.Time, error) { return checkinRunStarts(ctx, cfg) },
+		starts:    starts,
 		replies:   sessionReplyList,
+		lines:     ownerLinesReader(database, starts).Session,
 	}
 }
 
@@ -706,7 +711,7 @@ func watchmanCheckinDeps(cfg *config.Config, database *db.DB) daemon.CheckinDeps
 		log.Printf("watchman check-in: off, the watchtower binary was not found: %v", err)
 		return daemon.CheckinDeps{}
 	}
-	h := watchmanCheckinHost(cfg, exe, daemonProvider(cfg, log.Default()))
+	h := watchmanCheckinHost(cfg, database, exe, daemonProvider(cfg, log.Default()))
 	return daemon.CheckinDeps{
 		Run: func(ctx context.Context, c db.WatchmanCheckinClaim) (daemon.CheckinResult, error) {
 			return runCheckin(ctx, database, h, c)

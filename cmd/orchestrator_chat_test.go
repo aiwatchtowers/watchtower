@@ -325,6 +325,12 @@ func TestOrchestratorTurn_ResendAfterClear(t *testing.T) {
 // the turn runs.
 func (e *composeEnv) turnGate(t *testing.T, target, turn string) func(string, json.RawMessage) error {
 	t.Helper()
+	return e.turnBinding(t, target, turn).TurnGate
+}
+
+// turnBinding is the binding of the turn's MCP child, as turnGate takes it.
+func (e *composeEnv) turnBinding(t *testing.T, target, turn string) tools.Binding {
+	t.Helper()
 	resetMCPFlags(t)
 	resetMCPChatBindingFlags(t)
 	_, err := e.d.Exec(`UPDATE chat_messages SET status = 'partial' WHERE conversation_id = ? AND turn_id = ? AND role = 'assistant'`,
@@ -339,7 +345,7 @@ func (e *composeEnv) turnGate(t *testing.T, target, turn string) func(string, js
 	b, err := checkedChatBinding(e.d, turn, nil)
 	require.NoError(t, err)
 	require.NotNil(t, b.TurnGate)
-	return b.TurnGate
+	return b
 }
 
 // phoneTurnArgs are a phone turn's access flags with every grant, sent at sent.

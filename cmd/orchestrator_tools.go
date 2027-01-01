@@ -105,9 +105,12 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 
 // ownerLinesReader reads and keeps what the owner wrote in the sessions
 // Watchman covers. runs is the session port's list: it only dials a host that
-// runs.
+// runs. nil = which sessions run is not known.
 func ownerLinesReader(database *db.DB, runs func(context.Context) (map[int64]time.Time, error)) *ownerlines.Reader {
-	live := func(ctx context.Context) (map[int64]bool, error) { return sessioncleanup.LiveRows(runs(ctx)) }
+	var live ownerlines.Live
+	if runs != nil {
+		live = func(ctx context.Context) (map[int64]bool, error) { return sessioncleanup.LiveRows(runs(ctx)) }
+	}
 	return ownerlines.New(database, ownerlines.NewSource(database, sessionFeedEnv()), live, time.Now)
 }
 

@@ -88,7 +88,8 @@ type checkinHead struct{ dir, branch, head string }
 
 // checkinDigest is the digest of what a check-in of goal targetID would read
 // at now: its data block without anything that only gets older
-// (watchmangoal.CheckinDigestData), and for each armed session its branch's
+// (watchmangoal.CheckinDigestData), what the owner wrote in each armed session
+// in it, and for each armed session its branch's
 // HEAD commit, its PR line, and the hash and time of its last_reply. Two equal
 // digests mean that nothing happened in between.
 //
@@ -114,7 +115,7 @@ func checkinDigest(ctx context.Context, d *db.DB, h checkinHost, targetID int64,
 		}
 		activity = sessionActivity(d, log.Writer()).OfRuns(runs)
 	}
-	data, sessions, err := watchmangoal.CheckinDigestData(ctx, d, targetID, now, activity, h.live)
+	data, sessions, err := watchmangoal.CheckinDigestData(ctx, d, targetID, now, activity, h.live, h.lines)
 	if err != nil {
 		return "", err
 	}

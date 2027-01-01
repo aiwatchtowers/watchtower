@@ -352,7 +352,7 @@ func TestCheckinDigestData_ActivityOutOfTimeIsAnError(t *testing.T) {
 		_, _, err := CheckinDigestData(context.Background(), d, goal, testNow, func(ctx context.Context, _ int64) Activity {
 			<-ctx.Done()
 			return Activity{}
-		}, func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil })
+		}, func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil }, nil)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 }

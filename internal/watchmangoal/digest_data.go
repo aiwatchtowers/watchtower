@@ -49,9 +49,11 @@ type digestSession struct {
 // parked row, so its end is an event with no row written. nil = the row says it.
 // live is the sessions the session host runs, as in Compose: a process that
 // died writes no row. Without its answer there is no digest.
+// lines reads what the owner wrote in each armed session, after the snapshot; a
+// session it cannot read has one fixed mark (addOwnerLines).
 // ErrNotAGoalChat for a target that is gone.
 func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Time, activity ActivityFunc,
-	live func(context.Context) (map[int64]bool, error)) (body []byte, sessions []int64, err error) {
+	live func(context.Context) (map[int64]bool, error), lines OwnerLinesFunc) (body []byte, sessions []int64, err error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading the goal of target %d: %w", target, err)
@@ -134,6 +136,9 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 	}
 	if err := data.settleStalled(ctx, activity, func(session, target int64) bool { return isOnTarget(ctx, d, session, target) }); err != nil {
 		return nil, nil, fmt.Errorf("reading what the parked sessions of target %d do: %w", target, err)
+	}
+	if _, err := data.addOwnerLines(ctx, d, lines, nil); err != nil {
+		return nil, nil, fmt.Errorf("reading what the owner wrote in the sessions of target %d: %w", target, err)
 	}
 	tree := make([]digestSession, 0, len(data.tree))
 	for _, s := range data.tree {
