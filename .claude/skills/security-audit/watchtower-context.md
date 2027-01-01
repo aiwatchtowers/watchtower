@@ -82,7 +82,7 @@ existing control are in `docs/security/surfaces.md` in the target. In brief:
   environments, argv injection into `claude`/`codex`/`git`, PTYs and the session host,
   git over untrusted repositories, path traversal in worktree cleanup and merge
   (POLICY-*, AUTO-07, AUTO-13, PROJ-18).
-- **`network-ssrf`** — link and media fetching (`internal/media/webfetch`, `linkrule`),
+- **`network-ssrf`** — link and media fetching (`internal/media`, `internal/media/linkrule`),
   redirects, DNS rebinding, MCP OAuth discovery, TLS for credentialed clients
   (KB-04, `internal/netsec`).
 - **`data-lifecycle`** — revoked-access purge, source deletions and edits, private
