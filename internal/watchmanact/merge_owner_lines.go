@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
@@ -26,15 +27,15 @@ import (
 // attempt of the merge (fail), whose last one parks with these words.
 var errOwnerUnread = errors.New(reasonOwnerUnread)
 
-// ownerApprovalNeeded is the error of a merge that only an approval by the owner
+// OwnerApprovalNeeded is the error of a merge that only an approval by the owner
 // lets go on; its text is the park reason.
-type ownerApprovalNeeded struct{ reason string }
+type OwnerApprovalNeeded struct{ Reason string }
 
-func (e *ownerApprovalNeeded) Error() string { return e.reason }
+func (e *OwnerApprovalNeeded) Error() string { return e.Reason }
 
 // ownerWrote reports whether the owner wrote, in any session whose work lands
 // with the item's branch, a line that no approval of the branch has read. The
-// error is errOwnerUnread, or an ownerApprovalNeeded for a session that lost a
+// error is errOwnerUnread, or an OwnerApprovalNeeded for a session that lost a
 // conversation or that Watchman does not cover. It reads transcripts, for up to
 // the set's own minute: never call it inside a transaction, and look again after
 // it at what may have changed meanwhile.
@@ -54,7 +55,7 @@ func (j *job) ownerWrote(ctx context.Context) (wrote bool, err error) {
 	// His own approval of this very round settles these, whatever is known of
 	// the time of their last turn.
 	if reason := ownerSetLost(read); reason != "" && !owners {
-		return false, &ownerApprovalNeeded{reason}
+		return false, &OwnerApprovalNeeded{reason}
 	}
 	return len(read.Lines) > 0, nil
 }
@@ -86,15 +87,70 @@ func (j *job) approvedPlace(ctx context.Context) (of ownerlines.Place, owners bo
 	return of, owners, err
 }
 
+// OwnerWroteBeforeMerge is ownerWrote for the merge of pr that session runner
+// runs itself, which may have no approval to count from
+// (ownerlines.Reader.SinceMergeMoment). Its sessions are those of pr's branch and
+// runner. The daemon asks before it gives a pass, the guard hook before the pass
+// is taken. It runs no git but the reader's own.
+func OwnerWroteBeforeMerge(ctx context.Context, d *db.DB, lines *ownerlines.Reader, runner int64, pr db.GuardPR) (bool, error) {
+	session, err := d.GetTerminalSession(runner)
+	if err != nil {
+		return false, fmt.Errorf("reading session %d: %w", runner, err)
+	}
+	of := ownerlines.Place{WorkbenchID: session.WorkbenchID.Int64, Branch: strings.TrimSpace(pr.Branch), PR: pr}
+	round, err := d.NewestApproval(ctx, of.WorkbenchID, of.Branch, pr.Folder)
+	if err != nil {
+		return false, err
+	}
+	owners := false
+	if round != nil {
+		of.FolderRoot, of.SessionID = round.FolderRoot, round.SessionID.Int64
+		// The pull request still is what he approved.
+		if round.HeadSHA != "" && round.HeadSHA == pr.Head {
+			if owners, err = d.OwnersApproval(ctx, round.ID); err != nil {
+				return false, err
+			}
+		}
+	}
+	// The default branch is known, so no git is asked for it.
+	if of.UmbrellaTargets, err = BranchTargets(ctx, d, nil, "", of.Branch, pr.Default); err != nil {
+		return false, err
+	}
+	wrote, err := lines.SinceMergeMoment(ctx, of, runner)
+	var lost *ownerlines.LostError
+	if errors.As(err, &lost) {
+		if owners {
+			return wrote, nil
+		}
+		return false, &OwnerApprovalNeeded{ownerSetLost(ownerlines.SetRead{Gone: lost.Gone, NotHanded: lost.NotHanded})}
+	}
+	return wrote, err
+}
+
+// MergeLeftToOwner is why an answer of OwnerWroteBeforeMerge leaves the merge to
+// the owner, "" when it does not; failed: it could not be told.
+func MergeLeftToOwner(wrote bool, err error) (why string, failed error) {
+	var needed *OwnerApprovalNeeded
+	switch {
+	case errors.As(err, &needed):
+		return needed.Reason, nil
+	case err != nil:
+		return "", err
+	case wrote:
+		return "the owner wrote in this session after the last review", nil
+	}
+	return "", nil
+}
+
 // stopsForOwnerWrote settles the item when the owner wrote after the approval, or
 // when that is not known, and reports that it did. pr nil = a task into its
 // umbrella.
 func (j *job) stopsForOwnerWrote(ctx context.Context, p mergePlace, pr *PRInfo) bool {
 	wrote, err := j.ownerWrote(ctx)
-	var needed *ownerApprovalNeeded
+	var needed *OwnerApprovalNeeded
 	switch {
 	case errors.As(err, &needed):
-		j.park(ctx, needed.reason)
+		j.park(ctx, needed.Reason)
 	case err != nil:
 		j.fail(ctx, err)
 	case !wrote:

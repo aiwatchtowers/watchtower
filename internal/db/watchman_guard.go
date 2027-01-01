@@ -112,10 +112,15 @@ type GuardPR struct {
 	// Base is the branch it merges into and Default the repository's default
 	// branch, both as last read; BaseMoved and HeadMoved:
 	// what Moved is about; they stay until the owner answers.
+	// Branch is the branch that is merged, as read with them.
+	Branch    string `json:"branch,omitempty"`
 	Base      string `json:"base,omitempty"`
 	Default   string `json:"default,omitempty"`
 	BaseMoved bool   `json:"base_moved,omitempty"`
 	HeadMoved bool   `json:"head_moved,omitempty"`
+	// Folder is the workbench folder of Repo, 0 = not known. The item has it in
+	// workbench_folder_id.
+	Folder int64 `json:"-"`
 }
 
 // GuardState is what TakeGuardPass found for a call.

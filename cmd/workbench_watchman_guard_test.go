@@ -572,6 +572,16 @@ func (s blockedGuardStore) ParkWatchmanGuard(db.WatchmanItem, time.Time) error {
 	return nil
 }
 
+func (s blockedGuardStore) MergeGuardPass(context.Context, int64, string, time.Time) (int64, db.GuardPR, error) {
+	<-s.release
+	return 0, db.GuardPR{}, nil
+}
+
+func (s blockedGuardStore) WithdrawMergePass(int64, string, time.Time) (bool, error) {
+	<-s.release
+	return false, nil
+}
+
 func (s blockedGuardStore) TakeGuardPass(int64, []string, string, time.Time) (db.GuardState, error) {
 	<-s.release
 	return db.GuardState{}, nil

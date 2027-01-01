@@ -36,6 +36,9 @@ const (
 	// watchmanGuardRefsWait bounds the read of what an owner's stopped push
 	// or merge would do; past it a push goes back to the agent.
 	watchmanGuardRefsWait = time.Second
+	// watchmanGuardLinesWait bounds the read of what the owner wrote before a
+	// merge takes its pass, all its sessions together.
+	watchmanGuardLinesWait = time.Second
 	// watchmanGuardLineRunes caps one denial's line in the journal, so a
 	// few fit the item's question.
 	watchmanGuardLineRunes = 400
@@ -99,6 +102,8 @@ type watchmanGuardStore interface {
 	WatchmanMergeRuleFor(ctx context.Context, workbenchID, sessionID, targetID int64) (db.WatchmanMergeRule, error)
 	TakeGuardPass(sessionID int64, keys []string, by string, now time.Time) (db.GuardState, error)
 	TakeMergeGuardPass(ctx context.Context, workbenchID, sessionID, targetID int64, key string, now time.Time) (db.GuardState, error)
+	MergeGuardPass(ctx context.Context, sessionID int64, key string, now time.Time) (id int64, pr db.GuardPR, err error)
+	WithdrawMergePass(itemID int64, reason string, now time.Time) (bool, error)
 	RetakePushPass(sessionID int64, keys []string, push string, now time.Time) (bool, error)
 	QueueGuardCheck(c db.GuardCall, now time.Time) (id int64, inserted bool, err error)
 	RecordGuardRewrite(c db.GuardCall, now time.Time) error
@@ -122,19 +127,38 @@ type watchmanGuardDeps struct {
 	// plainPush is push for a call whose text shows no owner's action.
 	plainPush func(ctx context.Context, dir string, r watchman.PermissionAsk) (*db.GuardPush, error)
 	merge     func(ctx context.Context, dir string, r watchman.PermissionAsk) (*db.GuardPR, error)
+	// ownerWrote reports whether the owner wrote, in a session whose work the
+	// merge of pr lands or in sessionID that runs it, since the last moment that
+	// settled it (watchmanact.OwnerWroteBeforeMerge). Asked after open.
+	ownerWrote func(ctx context.Context, sessionID int64, pr db.GuardPR) (bool, error)
 	// wake tells the daemon about a new check, wakeMerge about a stopped
 	// merge whose pull request it has to read.
 	wake, wakeMerge func()
 }
 
 func defaultWatchmanGuardDeps() watchmanGuardDeps {
+	var ownerWrote func(ctx context.Context, sessionID int64, pr db.GuardPR) (bool, error) // on the database open opened
 	return watchmanGuardDeps{
 		open: func() (watchmanGuardStore, error) {
 			cfg, err := loadWorkbenchCLIConfig()
 			if err != nil {
 				return nil, err
 			}
-			return db.OpenExistingRW(cfg.DBPath(), watchmanGuardBusy)
+			d, err := db.OpenExistingRW(cfg.DBPath(), watchmanGuardBusy)
+			if err != nil {
+				return nil, err
+			}
+			ownerWrote = func(ctx context.Context, sessionID int64, pr db.GuardPR) (bool, error) {
+				lines := ownerLinesReader(d, func(ctx context.Context) (map[int64]time.Time, error) { return checkinRunStarts(ctx, cfg) })
+				return watchmanact.OwnerWroteBeforeMerge(ctx, d, lines, sessionID, pr)
+			}
+			return d, nil
+		},
+		ownerWrote: func(ctx context.Context, sessionID int64, pr db.GuardPR) (bool, error) {
+			if ownerWrote == nil {
+				return false, errors.New("the database is not open")
+			}
+			return ownerWrote(ctx, sessionID, pr)
 		},
 		sidecar: func() (watchmanact.Sidecar, error) {
 			cfg, err := loadWorkbenchCLIConfig()
@@ -639,7 +663,19 @@ func onlyMainRef(v watchman.Verdict) bool {
 // have been fixed since. False: the merge rule was narrowed after
 // watchmansMerge read it, the pass is left unused and the call is the owner's.
 func (s guardStop) mergeByWatchman(pr *db.GuardPR) bool {
-	if s.command != "" {
+	pass, his, err := s.watchmansPass()
+	if err != nil {
+		s.run.warn("Watchman's pass was not read: %v", err)
+		s.run.deny(guardCannotCheck)
+		return true
+	}
+	if pass != 0 {
+		var denied bool
+		if pass, denied = s.withdrawForOwnersLine(pass, his); denied {
+			return true
+		}
+	}
+	if pass != 0 {
 		state, err := s.read.store.TakeMergeGuardPass(context.Background(), s.read.session.WorkbenchID, s.session, s.read.session.TargetID,
 			mergeGuardKey(s.command), s.deps.now())
 		switch {
@@ -655,7 +691,6 @@ func (s guardStop) mergeByWatchman(pr *db.GuardPR) bool {
 	}
 	c := s.item()
 	c.Key, c.MergePR = mergeCheckKey(pr), pr
-	var err error
 	if c.Text, err = s.stopText(); err != nil {
 		s.run.warn("the check was not queued: %v", err)
 		s.run.deny(guardCannotCheck)
@@ -675,6 +710,71 @@ func (s guardStop) mergeByWatchman(pr *db.GuardPR) bool {
 		s.deps.wake()
 	}
 	return true
+}
+
+// watchmansPass is Watchman's pass for this very merge, and its pull request as
+// he read it; 0 = none.
+func (s guardStop) watchmansPass() (int64, db.GuardPR, error) {
+	if s.command == "" {
+		return 0, db.GuardPR{}, nil
+	}
+	return s.read.store.MergeGuardPass(context.Background(), s.session, mergeGuardKey(s.command), s.deps.now())
+}
+
+// withdrawForOwnersLine denies the merge of pr, which has the pass, when the
+// owner wrote after the review: the pass becomes his stop. Lines that cannot be
+// read leave the pass as it is, for the same command in a minute. left is the
+// pass when he wrote nothing; 0 when he did and another call took or ended it
+// meanwhile, so nothing but a new check can let this one run.
+func (s guardStop) withdrawForOwnersLine(pass int64, pr db.GuardPR) (left int64, denied bool) {
+	why, err := watchmanact.MergeLeftToOwner(s.ownerWrote(pr))
+	if err != nil {
+		s.run.warn("the owner's lines were not read: %s", logredact.Full(err))
+		s.run.deny(watchmanact.MergeUnreadLine)
+		return pass, true
+	}
+	if why == "" {
+		return pass, false
+	}
+	withdrawn, err := s.read.store.WithdrawMergePass(pass, why, s.deps.now())
+	if err != nil {
+		s.run.warn("the pass was not withdrawn: %v", err)
+		s.run.deny(watchmanact.MergeUnreadLine)
+		return pass, true
+	}
+	if withdrawn {
+		s.run.deny(watchmanact.MergeWaitsLine(pr, why))
+		s.deps.wakeMerge()
+	}
+	return 0, withdrawn
+}
+
+// ownerWrote is deps.ownerWrote, given up on after watchmanGuardLinesWait: a
+// disk or a lock that hangs does not see the context.
+func (s guardStop) ownerWrote(pr db.GuardPR) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), watchmanGuardLinesWait)
+	defer cancel()
+	type answer struct {
+		wrote bool
+		err   error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		var a answer
+		defer func() {
+			if p := recover(); p != nil {
+				a = answer{err: fmt.Errorf("panic: %v", p)}
+			}
+			answers <- a
+		}()
+		a.wrote, a.err = s.deps.ownerWrote(ctx, s.session, pr)
+	}()
+	select {
+	case a := <-answers:
+		return a.wrote, a.err
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
 }
 
 // sendBack denies a call of class rewrite.

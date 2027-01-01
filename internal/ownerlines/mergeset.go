@@ -3,6 +3,7 @@ package ownerlines
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -28,6 +29,43 @@ type Place struct {
 	// FolderRoot is the checkout of the branch's review rounds: approvals count
 	// by it and Branch.
 	FolderRoot, Branch string
+	// PR is the pull request that merges Branch, for SinceMergeMoment.
+	PR db.GuardPR
+}
+
+// LostError is the sessions whose lines nobody can read, as SetRead has them:
+// the merge needs the owner's own approval.
+type LostError struct{ Gone, NotHanded []string }
+
+func (e *LostError) Error() string {
+	return fmt.Sprintf("%d sessions lost a conversation, %d are not handed over", len(e.Gone), len(e.NotHanded))
+}
+
+// SinceMergeMoment reports whether the owner wrote, in a session of p's set or
+// in session runner, which runs the merge of p.PR, since the last of: the
+// session's hand-over, the last approval of the branch that read the session,
+// the last merge of the branch that landed, his last yes to a merge of it. It
+// reads as Unread does, within ctx. An ErrUnread says nothing; with a LostError
+// wrote is still right for the sessions that were read.
+func (r *Reader) SinceMergeMoment(ctx context.Context, p Place, runner int64) (wrote bool, err error) {
+	settled, err := r.db.MergeSettledAt(ctx, p.WorkbenchID, p.PR)
+	if err != nil {
+		return false, unread(runner, err)
+	}
+	if p.SessionID == 0 {
+		p.SessionID = runner
+	}
+	read, err := r.unreadBy(ctx, p, runner)
+	if err != nil {
+		return false, err
+	}
+	// A line in the second of a moment came after it.
+	settled = settled.Truncate(time.Second)
+	wrote = slices.ContainsFunc(read.Lines, func(l SetLine) bool { return !l.At.Before(settled) })
+	if len(read.Gone)+len(read.NotHanded) > 0 {
+		return wrote, &LostError{Gone: read.Gone, NotHanded: read.NotHanded}
+	}
+	return wrote, nil
 }
 
 // MergeSet lists the sessions whose owner's lines count before p's branch is
@@ -75,11 +113,16 @@ var errNotOneMoment = errors.New("the sessions could not be read at one moment")
 // read that took longer than oneMoment is made again, from where the last one
 // ended, and one that never gets under it is a failed read.
 func (r *Reader) Unread(ctx context.Context, p Place) (SetRead, error) {
+	return r.unreadBy(ctx, p, p.SessionID)
+}
+
+// unreadBy is Unread of p's set and session runner.
+func (r *Reader) unreadBy(ctx context.Context, p Place, runner int64) (SetRead, error) {
 	ctx, cancel := context.WithTimeout(ctx, setLimit)
 	defer cancel()
 	for range setTries {
 		start := r.now()
-		read, err := r.readSet(ctx, p)
+		read, err := r.readSet(ctx, p, runner)
 		if err != nil {
 			return SetRead{}, err
 		}
@@ -90,13 +133,16 @@ func (r *Reader) Unread(ctx context.Context, p Place) (SetRead, error) {
 	return SetRead{}, unread(p.SessionID, errNotOneMoment)
 }
 
-// readSet is one try of Unread. What is the same for all its sessions, the live
+// readSet is one try of unreadBy. What is the same for all its sessions, the live
 // ones and a folder's worktrees, is asked once.
-func (r *Reader) readSet(ctx context.Context, p Place) (SetRead, error) {
+func (r *Reader) readSet(ctx context.Context, p Place, runner int64) (SetRead, error) {
 	ctx = agentfiles.WithOneWorktreeList(withOneLiveAnswer(ctx))
 	ids, err := r.MergeSet(ctx, p)
 	if err != nil {
 		return SetRead{}, unread(p.SessionID, err)
+	}
+	if runner != p.SessionID && !slices.Contains(ids, runner) {
+		ids = append(ids, runner)
 	}
 	approved, owner, err := r.db.OwnerApprovals(ctx, p.WorkbenchID, p.FolderRoot, p.Branch)
 	if err != nil {
