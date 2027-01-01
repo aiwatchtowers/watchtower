@@ -204,7 +204,7 @@ cached read keeps what is shown).
 `--round`) snapshots the session's folder as it stands and opens no round; an empty diff answers ok
 with no overview and no model call. It caches under the same (tree, base, intent hash) key, so the
 Desktop round on that tree reads it without a second call. `finish_session` reads that cache to
-check the session's work (PROJ-14, `docs/features/workbench.md`).
+check the session's work (PROJ-14, `docs/features/workbench-session-report.md`).
 
 A model call in flight (Make overview, Retry, or Deep's own) is never cancelled by a
 refresh, an Undo or a mode switch (`generationID`); only opening another round drops it.

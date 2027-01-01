@@ -469,7 +469,7 @@ var askGuardGeneratorFactory = func(cfg *config.Config) digest.Generator {
 // classifyAskGuard asks the light-tier model for the verdict on message,
 // within askGuardModelBudget. The system prompt is the embedded v5 text, not
 // a prompt-store entry: PROJ-13 pins it (a documented exception to the
-// DB-backed prompts rule, docs/features/workbench.md).
+// DB-backed prompts rule, docs/features/workbench-asks.md).
 func classifyAskGuard(parent context.Context, gen digest.Generator, message string) (askGuardVerdict, error) {
 	ctx, cancel := context.WithTimeout(parent, askGuardModelBudget)
 	defer cancel()

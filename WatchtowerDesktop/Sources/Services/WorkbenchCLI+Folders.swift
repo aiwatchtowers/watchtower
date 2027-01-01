@@ -292,7 +292,7 @@ extension FolderAutomations {
 /// `workbench folder automations` refused the call (`ok: false`, exit 0).
 struct FolderAutomationsRefusal: LocalizedError, Equatable {
     /// The raw code, e.g. `not_found`, `not_git`, `ignored_elsewhere`,
-    /// `not_ignored`, `not_applied`; the full list is in docs/features/workbench.md.
+    /// `not_ignored`, `not_applied`; the full list is in docs/features/workbench-folders.md.
     let code: String
     let error: String
 
