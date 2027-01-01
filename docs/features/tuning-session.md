@@ -1,6 +1,6 @@
 # Tuning session — Tune opens a workbench session that tunes prompts, skills and agent instructions (2026-11-28, board #2425)
 
-Spec: `docs/superpowers/specs/2026-11-28-tuning-as-workbench-session-design.md` (approved in ask #1884). It replaces the sandboxed tuning chat of `docs/superpowers/specs/2026-11-03-tuning-chat-design.md` (board #1517; approved in ask #1112, scope cut in ask #1164, workbench repository files in ask #1165, plan `docs/superpowers/plans/2026-11-08-tuning-chat.md`). Builds on the agent coach (`docs/features/agent-coach.md`, COACH-01), agent analytics (`docs/features/agent-analytics.md`, AGENTLOG-01..07), the LLM usage ledger (`docs/features/llm-usage-ledger.md`) and the workbench (`docs/features/workbench.md`, DEV-06). `Dnn` tags name the old spec's decision list (§8); `D1`..`D7` the new spec's.
+Spec: `docs/superpowers/specs/2026-11-28-tuning-as-workbench-session-design.md` (approved in ask #1884). It replaces the sandboxed tuning chat of `docs/superpowers/specs/2026-11-03-tuning-chat-design.md` (board #1517; approved in ask #1112, scope cut in ask #1164, workbench repository files in ask #1165). Builds on the agent coach (`docs/features/agent-coach.md`, COACH-01), agent analytics (`docs/features/agent-analytics.md`, AGENTLOG-01..07), the LLM usage ledger (`docs/features/llm-usage-ledger.md`) and the workbench (`docs/features/workbench.md`, DEV-06). `Dnn` tags name the old spec's decision list (§8); `D1`..`D7` the new spec's.
 
 ## What it is
 

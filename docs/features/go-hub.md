@@ -4,7 +4,7 @@ The phone hub rewritten in Go and run by the daemon: it links phones, applies th
 slices on change and starts, types into and stops workbench sessions through `watchtower session-host`. In phase 1 it
 runs **only** in a separate `hubtest-*` test workspace behind environment variables. Phase 2 runs it live on headless
 hosts — Linux and a Mac without the app ("Phase 2 — headless hosts" below). Phase 3 moves the Mac onto it ("Phase 3 —
-the Mac on the Go hub" below) and deletes the Swift hub that lived in the Desktop: since go hub plan 3 Task 24 the Go
+the Mac on the Go hub" below) and deletes the Swift hub that lived in the Desktop: since phase 3 the Go
 hub is the only hub. Phase 4 adds pushes over the relay, the Desktop's Relay indicators and hub-side latency samples
 ("Phase 4 — pushes, indicators, measurements" below). The phone-facing map of all of it is
 [mobile-companion.md](mobile-companion.md).
@@ -13,11 +13,8 @@ hub is the only hub. Phase 4 adds pushes over the relay, the Desktop's Relay ind
   (approved, ask #819). Phone ↔ hub protocol:
   [`docs/superpowers/specs/2026-10-31-hub-phone-protocol-design.md`](../superpowers/specs/2026-10-31-hub-phone-protocol-design.md)
   (approved, ask #834).
-- Plans: phase 1 [1a](../superpowers/plans/2026-10-31-go-hub-phase-1.md) and
-  [1b](../superpowers/plans/2026-10-31-go-hub-phase-1b.md); phase 2 — headless hosts
-  ([`2026-10-31-go-hub-phase-2.md`](../superpowers/plans/2026-10-31-go-hub-phase-2.md), approved ask #838); phase 3 —
-  the Mac on the Go hub ([`2026-10-31-go-hub-phase-3.md`](../superpowers/plans/2026-10-31-go-hub-phase-3.md), approved
-  ask #856); phase 4 — pushes and measurements ([`2026-10-31-go-hub-phase-4.md`](../superpowers/plans/2026-10-31-go-hub-phase-4.md);
+- Phases: 1 — the hub core; 2 — headless hosts (plan approved in ask #838); 3 — the Mac on the Go hub
+  (plan approved in ask #856); 4 — pushes and measurements ([`2026-10-31-go-hub-phase-4.md`](../superpowers/plans/2026-10-31-go-hub-phase-4.md);
   owner decisions ask #864, review asks #866/#872/#875/#877, answers #966/#968/#970).
 - Board: umbrella #1284, phase 1 #1285.
 
@@ -230,19 +227,19 @@ checked against the code named).
 
 An idle hub (one linked phone, a file database, production cadences: 1 s idle `data_version` poll, 5 s state-lane
 backstop, 30 s mailbox pass, no writes) used **0.068 % CPU** — 205 ms of CPU over 300 s from `getrusage`, measured for
-5 minutes after a 10 s settle (plan 1b Task 10).
+5 minutes after a 10 s settle.
 
 ## Deviations from the spec
 
 Recorded for the owner; each was a review ruling during phase 1.
 
 1. **The bare probe is applied.** A `probe` action without a `nonce` is applied (its result names the hub); the Swift
-   hub failed it `invalid_params`. A phone or a test can check the lane with a bare action (plan 1a Task 10).
+   hub failed it `invalid_params`. A phone or a test can check the lane with a bare action.
 2. **Quota and entitlement controls stay queued.** An echo or control the relay refuses for a lapsed entitlement, a
    quota or an outdated protocol waits in `control_queue` and is retried each pass; only a record too large or a
    forbidden mailbox is dropped. The relay sim's rule 7a drops them; the entitlement case is revisited in phase 3
    (sim rule 16).
-3. **The Desktop→hub inputs arrive in phase 3.** Since plan 3 Task 5 the control socket takes:
+3. **The Desktop→hub inputs arrive in phase 3.** Since phase 3 the control socket takes:
    - `desktop_view`: `hidden` (session ids in the Desktop's PROJ-17 Undo batch: not published, not alerted, no
      window slot, never reopened by an `open_existing` start) and `display_over` (`[{id, run, reported_at}]`, the background counts the Desktop shows over,
      #411; a count reads Stopped only while the row still holds that run start — null = not live — and that
@@ -320,12 +317,11 @@ Recorded for the owner; each was a review ruling during phase 1.
 
 ## Phase 2 — headless hosts
 
-Plan [`2026-10-31-go-hub-phase-2.md`](../superpowers/plans/2026-10-31-go-hub-phase-2.md) (approved ask #838; owner
-rulings asks #827, #881, #883). The hub leaves the test workspace for real data on a **headless host**: Linux
+Plan approved in ask #838; owner rulings asks #827, #881, #883. The hub leaves the test workspace for real data on a **headless host**: Linux
 (arm64, amd64) or a Mac with only the CLI. Guide: [`docs/guide/features/headless-host.md`](../guide/features/headless-host.md).
 
 - **Live mode beside the test mode.** `hub.Resolve(cfg, db, probe)` is the daemon's only entry: `WATCHTOWER_HUB_DIR`
-  set → Plan 1a's test mode, unchanged; else `hostkind.Detect` — Linux is always headless; a Mac is a desktop host when
+  set → phase 1's test mode, unchanged; else `hostkind.Detect` — Linux is always headless; a Mac is a desktop host when
   `/Applications` or `~/Applications` holds `Watchtower.app` with bundle id `com.watchtower.desktop`, or
   `config.AppSupportDir()/MobileHub` exists. A desktop host stays off with reason `desktop_host` and nothing under the
   hub dir or `MobileHub/` is created, opened or read (existence checks only). The check runs once, at hub start
@@ -423,7 +419,7 @@ rulings asks #827, #881, #883). The hub leaves the test workspace for real data 
   `watchtower-session-host` (`systemd-run --user --collect --quiet --property=UMask=0077`, `--setenv` of `PATH` and the
   socket override only), never a detached child; a failure is `ErrNoUserManager` with class `no_user_bus` |
   `not_found` | `exit_<code>`, and `session start` fails "the session host is not running: no systemd user manager
-  (<class>)". darwin keeps Plan 1b's detached spawn (the LaunchAgent sets `AbandonProcessGroup`).
+  (<class>)". darwin keeps phase 1's detached spawn (the LaunchAgent sets `AbandonProcessGroup`).
 - **`watchtower service install|uninstall|status`** (`internal/service`): systemd user unit `watchtower.service`
   (`ExecStart=<exe> sync --daemon`, `Restart=on-failure`, `UMask=0077`, only `PATH`) or the LaunchAgent
   `com.watchtower.daemon` (stdout/stderr `/dev/null`, `gui/<uid>` else `user/<uid>`); goldens in
@@ -483,8 +479,7 @@ rulings asks #827, #881, #883). The hub leaves the test workspace for real data 
 
 ## Phase 3 — the Mac on the Go hub
 
-Plan [`2026-10-31-go-hub-phase-3.md`](../superpowers/plans/2026-10-31-go-hub-phase-3.md) (approved ask #856; owner
-decisions asks #843, #851, #956; the plan's Global Constraints are the contract).
+Plan approved in ask #856; owner decisions asks #843, #851, #956. The rules below are the contract.
 
 - **Desktop live mode.** On a desktop host the daemon runs the hub in `<config.DataRoot()>/.hub` (0700, files 0600).
   Never two hubs: it starts on real data only once adoption finished (`hub_meta.adopted_at`) or when the Mac had no
@@ -866,8 +861,11 @@ privacy page says so.
 - **Automated (Task 25 Step 1), on `feature/go-hub`:** `make test`, `make lint-all`, `make kit-test`,
   `make mobile-test` (777 tests) and `make relay-interop` (5/5, relay at the pinned `VERSION`) pass. `make test-swift`
   passes class by class after two test-isolation fixes (#646: a pair test reset the inherited `--config` flag; #648:
-  `HubDesktopEventsTests` wrote layouts to the runner's defaults). The Task 20 `/dev/entitlement` scenarios move to
-  Task 27 with the rest of the switch.
+  `HubDesktopEventsTests` wrote layouts to the runner's defaults). The `/dev/entitlement` fallback and the switch in
+  both directions were covered later on the relay's local stand, with CloudKit faked (`TestInterop_KitPhoneFollowsASwitch`,
+  [relay-client.md](relay-client.md)).
+- **No record of a run on real devices** (Tasks 26 and 27): ordered actions with a forced gap over real CloudKit, and a
+  transport switch there and back with real phones. Only fakes and the local stand are known to cover them.
 - **Manual (Step 2, M1–M5 + the no-iCloud pause):** not run. The owner closed the check ask (#972) as not a priority
   now; the default taken is to run them on the owner's Mac before `feature/go-hub` merges into main. Until then
   adoption on a real Mac, the downgrade guard and the bridge with Desktop quit are covered by tests only.

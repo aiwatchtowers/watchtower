@@ -1961,8 +1961,7 @@ private actor RefusingTransport: ConditionalTransport {
     }
 }
 
-/// Static mocks of the unified chat's new phone parts (#1822 T0), from the tokens the chat cards use. The exact copy is
-/// the plan's Global Constraints.
+/// Static mocks of the unified chat's new phone parts (#1822 T0), from the tokens the chat cards use.
 /// The unified chat's part frames: `ChatUI`'s real cards on a page, in the phone's style.
 @MainActor
 private enum UnifiedChatParts {

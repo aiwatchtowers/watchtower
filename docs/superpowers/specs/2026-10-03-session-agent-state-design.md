@@ -1,8 +1,7 @@
-# Session agent state from Claude Code hooks: working / waiting for you / needs approval — spec + plan
+# Session agent state from Claude Code hooks: working / waiting for you / needs approval — design
 
 **Target:** board #312. The owner's decisions of 2026-10-03 are the business spec; this file pins the technical decisions and contracts, it does not re-decide them. Decision 3 goes beyond the three events the owner named; the owner approved it on 2026-10-03 (Q1 → A), together with the PROJ-04 rewording and PROJ-11. Everything is fixed.
-**Branch:** `feature/session-agent-state`, off `origin/main`. One PR feature → main at the end.
-**Delivery:** two lanes, in order inside each. Go lane T1 → T2 → T3; Swift lane T4 → T5 → T6, starting after T1 is merged into the branch (the Swift test schema comes from T1) and T3 (the `state_hooks` key). T7 (docs, inventory) last. Inner loop per task only (`go test ./internal/<pkg>`, `go test ./cmd -run '<names>'`, `make test-swift FILTER=…`, `make lint-diff`); the full gate runs once before the PR.
+**Status:** built and in `main`. This is the design as approved that day; what the product does now is in `docs/features/workbench.md`. It was written as one "spec + plan" file, and its task steps are in git history.
 
 ## Facts that shaped the design
 
@@ -18,7 +17,7 @@
 - Migrations end at `00096` on main; `origin/feature/onboarding-v2` already holds `00097_slack_account_roster_synced_at.sql`.
 - Inventory `docs/inventory/workbench.md`: PROJ-02 (delete/remove takes our hook entries away), PROJ-04 (the install adds "exactly one `SessionStart` entry and one `Stop` entry"; malformed → byte-identical), PROJ-07 (the Stop hook's stdout/exit contract), PROJ-10 (`hasLiveClaudeSession`).
 
-## Decisions (fixed for this plan)
+## Decisions
 
 1. **States.** Stored `agent_state` ∈ `working`, `waiting`, `approval` (NULL = never reported). Shown only for a running session: `working` → green dot, caption "working"; `waiting` → orange dot, "waiting for you"; `approval` → orange dot, "needs approval"; running with no trusted state → green dot, no caption (today). Not running → hollow dot, "not started · <age>" (today).
 2. **Event mapping** (one Go function, `cmd`): `UserPromptSubmit` → `working`; `Stop` → `waiting` unless that same Stop run blocks the stop (drift found, decision 5) — then no write; `Notification` with `notification_type` `permission_prompt` or `elicitation_dialog` → `approval`, `idle_prompt` → `waiting`, any other type or a missing one → no-op; any other `hook_event_name` → no-op.
@@ -46,61 +45,20 @@
 - **Status JSON:** `integrate status --json` adds `state_hooks: bool`; resync's `hooks_added` also turns true when a state entry was added.
 - **Push payload:** `type "project"`, `projectId`, `pane "terminal"`, `subjectId` = `terminal_sessions.id`; identifier `workbench-session-<id>`.
 
-## Tasks
-
-Each task: commit on `feature/session-agent-state`; its own checks green; `make lint-diff` clean; self-review against `docs/review/review-rules.md` (§§ 7–9 and the Swift section for T4–T6) before hand-back.
-
-### T1 — Go: migration and DB writer
-- Files: `internal/db/migrations/00098_terminal_session_agent_state.sql`, `internal/db/schema.sql` (both columns + comment "written by the workbench hooks only"), `internal/db/terminal_sessions.go` (`TerminalSession` gains `AgentState`, `AgentStateAt`; `GetTerminalSession` reads them; `SetTerminalAgentState`), regenerated `internal/db/testdata/*.golden` and `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` (`go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`). Follow `.claude/skills/add-migration`.
-- Produces: the columns and the writer of the Contracts. Consumes: nothing. Depends on: none.
-- Tests (`go test ./internal/db`): up/down/up idempotent; the CHECK refuses `'idle'`; writer — writes on a matching row; refuses another workbench's row, a `shell` row, a mismatched `claude_session_id`, an older `at` than stored, the same state (row and `agent_state_at` unchanged); `onlyFrom="approval"` writes from `approval` and not from `waiting`/NULL; the timestamp round-trips in the fixed format.
-
-### T2 — Go: `workbench session-state` and the Stop half
-- Depends on: T1.
-- Files: new `cmd/workbench_session_state.go` (+ `_test.go`): the command, `agentStateFor(event, notificationType string) (state, onlyFrom string, ok bool)` (decision 2/3), `recordAgentState(stdin payload, workbenchID, now)` (decision 6, the `recordTerminalSessionID` shape); `cmd/workbench_check.go` (`stopHookInput` gains `SessionID`; `runStopHook` records per decision 5).
-- Produces: the hook command of the Contracts. Consumes: `db.SetTerminalAgentState`.
-- Tests (`go test ./cmd -run 'TestSessionState|TestProj07_'`): the mapping table, every row incl. unknown event, unknown and missing `notification_type`; no env → no stdin read, no DB open, exit 0; stdout empty and exit 0 on every path — valid write, bad env, bad JSON, stdin never closed (deadline), missing config, deleted row, panic; a nested-session payload (other `session_id`) writes nothing; Stop: no drift → `waiting` written and stdout empty; drift → the block JSON byte-identical to today and no state write; `stop_hook_active` with env → `waiting`, without env → no DB open; the three existing `TestProj07_StopHook*` guards pass unchanged. Tests that spawn processes reap them (CLAUDE.md).
-
-### T3 — Go: install, remove, status, resync
-- Depends on: none (command name fixed in decision 4); run after T2 in the lane.
-- Files: `internal/devpack/workbench_settings.go` (`hookSpec` gains `async`; new specs; `eventGroupsOf` validates the new events; empty `legacySubcommand` matches nothing), `internal/devpack/workbench.go` (`installWorkbenchHooks`, `RemoveWorkbench`, `StatusWorkbench.StateHooks`), `cmd/integrate_workbench.go` (`state_hooks`), `cmd/workbench_resync.go` (`hooks_added`).
-- Tests (`go test ./internal/devpack`, `go test ./cmd -run 'TestProj02_|TestIntegrate|TestWorkbenchResync'`): install twice → one entry per event with `async: true`; an owner's own `UserPromptSubmit`/`Notification` hooks and keys kept byte-exact; a malformed `hooks.UserPromptSubmit` or `hooks.Notification` leaves the file byte-identical and is reported once; remove takes every new entry away and keeps the owner's; `TestProj02_RemoveProjectLeavesNothingInstalled` and `TestProj02_ProjectDeleteLeavesNoHookOfTheProject` cover the new entries (strengthened, not weakened); a legacy folder resync adds the new entries and replaces the legacy ones; status reports `state_hooks` false with one entry missing; resync on a folder from before this change reports `hooks_added: true`, a second resync false.
-
-### T4 — Core: status model, query, presentation, notice policy
-- Depends on: T1 (Swift test schema).
-- Files: new `WatchtowerCore/Models/SessionAgentStatus.swift` (stored state enum, row from `fetchAgentStates`, `effective`), `WatchtowerCore/Database/Queries/TerminalSessionQueries.swift` (`fetchAgentStates`), `WatchtowerCore/Services/SessionSwitcherPresentation.swift` (decision 11 states and captions), new `WatchtowerCore/Services/SessionAgentNoticePolicy.swift` (decision 12, pure).
-- Tests (`make test-swift FILTER='SessionAgentStatusTests|SessionSwitcherPresentationTests|TerminalSessionQueriesTests|SessionAgentNoticePolicyTests'`, in `Tests/Core`): `effective` — not live → notStarted whatever is stored; live + state older than `startedAt` → running; live + newer → each state; NULL → running; the UTC parse of `…789Z` incl. a non-UTC process time zone; query returns only the asked ids, the workbench name, NULL columns as nil; presentation captions per state, running/working keep no age caption, shortcuts and matching unchanged; policy — into waiting / approval notifies once, repeat poll with the same `at` silent, waiting → approval notifies again, back to working → withdraw, not live → withdraw, first sight of a session already waiting notifies, a standalone or unknown workbench row never notifies.
-
-### T5 — Desktop: TerminalCenter start time, the center, the dots, Repair
-- Depends on: T4, T3.
-- Files: `Services/TerminalCenter.swift` (`startedAt`, kept per run, cleared on `forget`; `liveClaudeIDs`), new `Services/SessionAgentStateCenter.swift` (decision 10; seams: poll interval, clock, DB reader), `App/AppState.swift` (`initWorkbenches` builds and starts it, handed to the VM), `ViewModels/WorkbenchesViewModel+Panel.swift` (`sessionState(_:)`), `Views/Workbench/WorkbenchSessionsPanel.swift` (`SessionLiveDot(state:)`, row caption), `SessionSwitcherButton.swift`, `SessionSwitcherPopover.swift`, `GoToPalette.swift`, `Services/WorkbenchCLI.swift` (`stateHooks`, Repair), `Views/Workbench/WorkbenchPageView.swift` (install line).
-- Tests (`make test-swift FILTER='SessionAgentStateCenterTests|TerminalCenterTests|WorkbenchCLITests|WorkbenchesViewModelSessionsTests|WorkbenchHeaderSwitcherTests|WorkbenchGoToPaletteTests'`): center — no live claude session → no DB read; a hook-style write from a second connection is published within one tick; an unchanged read does not reassign `statuses`; a state written before Restart is ignored after it (decision 9 end to end through `TerminalCenter` with a fake process); exit → status gone; the center lives on AppState and keeps polling with the Workbench tab not shown (start → navigate away → state change still published); `startedAt` set on start and replaced on relaunch; `state_hooks` absent → no Repair, false → Repair; view (ViewInspector) — panel row shows "waiting for you" with an orange dot for a live waiting session and "not started · 5m" for a dead one.
-- Manual check in the brief: a real workbench session — prompt → "working", end of turn → "waiting for you", a Bash permission prompt → "needs approval", grant → "working" (Q1), all within ~1 s in the panel, the switcher popover and ⌘K.
-
-### T6 — Desktop: notification and click routing
-- Depends on: T5.
-- Files: `Services/SessionAgentStateCenter.swift` (feeds `SessionAgentNoticePolicy`, app-active seam defaulting to `NSApp.isActive`, the shared `sending` rule), `Services/NotificationService.swift` (`sendSessionAgentNotice`, `withdraw`), `ViewModels/WorkbenchesViewModel.swift` (`reveal`/`revealTerminal` honour `subjectID`, decision 13).
-- Tests (`make test-swift FILTER='SessionAgentStateCenterTests|NotificationRouteTests|NotificationDelegateTests|WorkbenchesViewModelTests'`): transition with the app inactive → one notice with the Contracts payload; app active → none, and the transition is not replayed when the app later deactivates; toggle off or quiet hours → none; repeat hooks → one notice; withdraw on working; the delegate routes `pane terminal` + `subjectId` to that session (drilled, shown), an unknown id to the live-else-latest one; the forwarded payload keeps `subjectId`.
-- Manual check: banner appears with Watchtower in the background, click lands on that workbench and session.
-
-### T7 — Docs and inventory
-- Depends on: T2, T3, T6, (owner approvals given 2026-10-03).
-- Files: `docs/features/workbench.md` (new bullet; replace the "no waiting state" v1 limit with decision 15), `docs/app-guide.md` (Workbench sessions: dots, captions, notification), `docs/inventory/workbench.md` (PROJ-02/04 wording widened to the new entries, PROJ-07 note on the state write, PROJ-11 (approved), Changelog line). The owner approved the PROJ-04 rewording and PROJ-11 on 2026-10-03.
-
 ## Inventory impact
 
-- **PROJ-02** — strengthened: remove/delete also take the new entries away; its two hook guards extended (T3).
+- **PROJ-02** — strengthened: remove/delete also take the new entries away; its two hook guards extended.
 - **PROJ-04** — widened, not weakened: "adds exactly one `SessionStart` entry and one `Stop` entry" becomes one entry per event we own (`SessionStart`, `Stop`, `UserPromptSubmit`, `Notification`, `PostToolUse`, `StopFailure`); malformed new events count as a malformed file. Owner approved 2026-10-03.
 - **PROJ-07** — semantics and guards unchanged; the Stop hook now also records the session state when `WATCHTOWER_TERMINAL_SESSION_ID` is set (decision 5); new tests, no relaxed assertion.
 - **PROJ-10** — untouched (`hasLiveClaudeSession` is not changed). PROJ-01/03/05/06/08/09 — not touched.
-- **PROJ-11 (owner approved 2026-10-03) — session state hooks never steer Claude Code and never show a stale state.** Observable: `workbench session-state` and the Stop hook's state write never print to stdout, never exit non-zero, never block or delay a prompt (async entries), do nothing without `WATCHTOWER_TERMINAL_SESSION_ID`, write only workbench N's `claude` row whose stored `claude_session_id` equals the payload's, never replace a newer state with an older one; the Desktop shows a stored state only for the process run it was written in, and announces each transition into waiting/approval at most once, only while the app is inactive. Why: a status hook that injected text into the agent, blocked a prompt, or showed "waiting" for a dead session would be worse than none. Guards: `cmd/workbench_session_state_test.go::TestProj11_HookNeverWritesStdoutAndExitsZero`, `::TestProj11_NestedSessionNeverMovesTheRow`, `internal/db/terminal_sessions_test.go::TestProj11_OlderEventNeverOverwritesANewerState`, `Tests/Core/SessionAgentStatusTests.swift::testProj11_StateFromAnEarlierRunIsIgnored`, `Tests/Core/SessionAgentNoticePolicyTests.swift::testProj11_OneNoticePerTransition`. (Implementers name these tests so; T7 adds the inventory entry.)
+- **PROJ-11 (owner approved 2026-10-03) — session state hooks never steer Claude Code and never show a stale state.** Observable: `workbench session-state` and the Stop hook's state write never print to stdout, never exit non-zero, never block or delay a prompt (async entries), do nothing without `WATCHTOWER_TERMINAL_SESSION_ID`, write only workbench N's `claude` row whose stored `claude_session_id` equals the payload's, never replace a newer state with an older one; the Desktop shows a stored state only for the process run it was written in, and announces each transition into waiting/approval at most once, only while the app is inactive. Why: a status hook that injected text into the agent, blocked a prompt, or showed "waiting" for a dead session would be worse than none. Guards: `cmd/workbench_session_state_test.go::TestProj11_HookNeverWritesStdoutAndExitsZero`, `::TestProj11_NestedSessionNeverMovesTheRow`, `internal/db/terminal_sessions_test.go::TestProj11_OlderEventNeverOverwritesANewerState`, `Tests/Core/SessionAgentStatusTests.swift::testProj11_StateFromAnEarlierRunIsIgnored`, `Tests/Core/SessionAgentNoticePolicyTests.swift::testProj11_OneNoticePerTransition`.
 
 ## Risks and assumptions
 
 - **Payload drift.** Field names are from the hooks reference as of 2026-10-03; the parser reads four fields, ignores the rest, and treats anything missing as a no-op, so a rename degrades to "running" — never an error. `notification_type` is newer than the Notification event; an older Claude Code that omits it yields no `approval`.
 - **`async` on an older Claude Code** that does not know the key: assumed ignored (the hook then runs synchronously, ≤ ~100 ms, still bounded by `timeout: 5`). If an old version rejected the settings file instead, the owner would see a settings error — the manual check runs on the owner's current version.
 - **Cost of `PostToolUse` (Q1):** one short `watchtower` process per tool call (binary start + `db.Open`, read-only in the common case), async, so it never delays the agent; on a loaded machine it is still extra CPU per tool call.
-- **AskUserQuestion / plan-mode prompts** — whether they raise `permission_prompt`, `elicitation_dialog` or nothing is undocumented; if nothing, such a wait shows "working" until Stop. Checked in T5's manual run and recorded.
+- **AskUserQuestion / plan-mode prompts** — whether they raise `permission_prompt`, `elicitation_dialog` or nothing is undocumented; if nothing, such a wait shows "working" until Stop. To be checked in a manual run and recorded.
 - **Clock:** Go and Swift read the same machine clock; the trust rule compares a hook time with the Desktop's start time, so a backwards clock jump between them could hide one state until the next event (accepted).
 
 ## Owner answers (2026-10-03)

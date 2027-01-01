@@ -1,6 +1,6 @@
 # Embedded assistant chats — shared component (2026-10-01)
 
-Spec: `docs/superpowers/specs/2026-10-01-shared-chat-component-design.md`. Plan: `docs/superpowers/plans/2026-10-01-shared-chat-component.md`. Board: #168.
+Spec: `docs/superpowers/specs/2026-10-01-shared-chat-component-design.md`. Board: #168.
 
 Every assistant chat outside the main AI Chat (target, track, idea/decision, meeting, calendar/email setup) runs on one engine and one view built from the main chat's pieces. The backend is one `watchtower ai query --events v2` per turn through `WatchtowerAIService.stream`: the main chat's protocol-v2 events, decoded by the same `ChatEvent.parse` (2026-11-05). The warm `ai session` process and `ChatSessionPool` remain main-chat only.
 

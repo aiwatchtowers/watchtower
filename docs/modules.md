@@ -358,7 +358,7 @@ A part has the level of its most critical submodule.
 | Submodule | Level | Data | What it does | Read more |
 |---|---|---|---|---|
 | Database | C1 | SMPDO | SQLite schema, migrations, lock metrics. | [db-lock-metrics](features/db-lock-metrics.md), [db-compact](features/db-compact.md) |
-| Daemon | C2 | MO | The cycle that syncs sources and runs pipelines. | [daemon-pipeline](daemon-pipeline.md) |
+| Daemon | C2 | MO | The cycle that syncs sources and runs pipelines. | [daemon-cycle](features/daemon-cycle.md) |
 | Tower interface | C1 | O | Typed commands every client uses to reach the data. | [tower-interface](features/tower-interface.md) |
 | Design system | C4 | - | Components and tokens for Mac and iPhone. | [desktop-style-guide](design/desktop-style-guide.md) |
 

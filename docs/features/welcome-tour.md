@@ -1,6 +1,6 @@
 # Welcome tour
 
-One screen over the main window that answers three questions: what is inside Watchtower and how it fits (Explore), where it runs (Where it runs), and how the modules work together (See it work together). Spec: [`docs/superpowers/specs/2026-12-10-welcome-tour-design.md`](../superpowers/specs/2026-12-10-welcome-tour-design.md); plan: [`docs/superpowers/plans/2026-12-12-welcome-tour.md`](../superpowers/plans/2026-12-12-welcome-tour.md). User guide: [`docs/guide/features/welcome-tour.md`](../guide/features/welcome-tour.md).
+One screen over the main window that answers three questions: what is inside Watchtower and how it fits (Explore), where it runs (Where it runs), and how the modules work together (See it work together). Spec: [`docs/superpowers/specs/2026-12-10-welcome-tour-design.md`](../superpowers/specs/2026-12-10-welcome-tour-design.md). User guide: [`docs/guide/features/welcome-tour.md`](../guide/features/welcome-tour.md).
 
 Swift only: no Go side, no Go↔Swift dual path, no migration. The tour writes nothing but its dismissed flag.
 

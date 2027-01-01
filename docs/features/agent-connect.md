@@ -1,6 +1,6 @@
 # Connect with an agent — Claude or Codex sets up every connector (2026-11-21, #2133)
 
-Spec: [`docs/superpowers/specs/2026-11-21-agent-connect-design.md`](../superpowers/specs/2026-11-21-agent-connect-design.md). Plan: [`docs/superpowers/plans/2026-11-21-agent-connect.md`](../superpowers/plans/2026-11-21-agent-connect.md). Guide: [`docs/guide/features/connect-with-an-agent.md`](../guide/features/connect-with-an-agent.md) and the playbooks in `docs/guide/connect/`.
+Spec: [`docs/superpowers/specs/2026-11-21-agent-connect-design.md`](../superpowers/specs/2026-11-21-agent-connect-design.md). Guide: [`docs/guide/features/connect-with-an-agent.md`](../guide/features/connect-with-an-agent.md) and the playbooks in `docs/guide/connect/`.
 
 A **Connect with <harness>** button beside today's connect controls opens the *connect assistant*: a chat panel that runs one connector's playbook on the customer's own Claude or Codex. The agent drives the Desktop's existing connect flows through a small set of connect tools; with Claude in Chrome it also does the vendor-console clicks. It is another path beside today's screens, not a replacement (ask #1702): **Set up by hand** always opens the manual screen.
 
@@ -45,7 +45,7 @@ Entry points include the company setup wizard's header (#1149): **Set up with <h
 
 - **Readiness = the CLI is found**, not signed in: no cached signed-in result exists and `ai test` costs a model request. A not-signed-in CLI fails the first turn into the error state with **Retry** / **Set up by hand**.
 - **No agent Reconnect.** The attention banner keeps today's **Reconnect** only; no driver can re-sign an existing account (a plain connect adds a new one, and a Google custom client or scopes would be lost). Follow-up: a reconnect intent per driver, then the banner button returns.
-- **Codex is words only.** S3 failed: `codex exec` gets no Chrome from the CLI (the bundled `chrome@openai-bundled` plugin is installed only by the Codex desktop app). Plan Task 7 (Codex browser) was dropped; re-check when the CLI ships the bundled marketplace.
+- **Codex is words only.** S3 failed: `codex exec` gets no Chrome from the CLI (the bundled `chrome@openai-bundled` plugin is installed only by the Codex desktop app). The Codex browser route was dropped; re-check when the CLI ships the bundled marketplace.
 - **The non-empty `list_connected_browsers` shape is unverified** (the live matrix observes it); `mode(fromResult:)` reads it defensively.
 - **A `connect_wait` that runs out its step budget** (15 min / 20 calls) cancels the driver flow, so **Retry** finds a free slot. Closing the panel or quitting does not cancel the flow (§8). Own Google project has no cancel: after a timeout, Retry is `busy` until `google add` ends on its own.
 - **Slack connect flow has no attempt counter.** A paste/link attempt that ends and is replaced within one watcher hop can be attributed to the wrong attempt.
@@ -57,7 +57,7 @@ Entry points include the company setup wizard's header (#1149): **Set up with <h
 
 ## Live matrix
 
-**Pending (2026-11-21): not run on this branch.** It needs vendor sandbox accounts and Claude in Chrome connected, and it creates real apps and projects in vendor consoles, so it is not unattended agent work. The Codex + browser column is omitted: plan Task 7 was dropped (S3 failed). Each cell checks: connected (or the expected failure stage), no pasted secret in the chat or in `~/Library/Logs`, and the confirm cards where required. It must also confirm what the repo cannot verify: the vendor labels and console paths the playbooks name (Atlassian's and Microsoft's accept buttons, the Google Cloud console and Entra menu paths), Microsoft accepting the `http://127.0.0.1:<port>/callback` redirect added through the app manifest (`company-microsoft.md` steps 3 and its AADSTS50011 entry), and Atlassian's single callback URL versus the wizard's plural "callback URLs" copy (a mismatch that predates this feature; backlog #2173).
+**Pending (2026-11-21): not run on this branch.** It needs vendor sandbox accounts and Claude in Chrome connected, and it creates real apps and projects in vendor consoles, so it is not unattended agent work. The Codex + browser column is omitted: `codex exec` gets no Chrome from the CLI (S3 above). Each cell checks: connected (or the expected failure stage), no pasted secret in the chat or in `~/Library/Logs`, and the confirm cards where required. It must also confirm what the repo cannot verify: the vendor labels and console paths the playbooks name (Atlassian's and Microsoft's accept buttons, the Google Cloud console and Entra menu paths), Microsoft accepting the `http://127.0.0.1:<port>/callback` redirect added through the app manifest (`company-microsoft.md` steps 3 and its AADSTS50011 entry), and Atlassian's single callback URL versus the wizard's plural "callback URLs" copy (a mismatch that predates this feature; backlog #2173).
 
 | Playbook | Claude + extension | Claude words | Codex words |
 |---|---|---|---|

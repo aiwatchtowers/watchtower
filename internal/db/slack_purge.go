@@ -75,8 +75,7 @@ func (db *DB) ClearSlackData() error {
 		`DELETE FROM meeting_prep_cache`,
 
 		// Slack sync watermarks; the Gmail watermark stays. Per-account
-		// search_last_date now lives on slack_accounts — untouched here (see
-		// docs/superpowers/plans/2026-07-31-slack-multi-account.md).
+		// search_last_date now lives on slack_accounts — untouched here.
 		`UPDATE workspace SET synced_at = NULL,
 			inbox_last_processed_ts = 0, compose_last_run_ts = 0`,
 	}

@@ -82,7 +82,7 @@ Messages are read once, by the channel digests. So the amount of messages is pai
 
 **What goes into a digest**
 
-- Each channel has its own window: from the end of its last digest, or from the last message considered, whichever is later.
+- Each channel has its own window: from the end of its last digest, or from the last message considered, whichever is later. The window has no maximum length, on purpose: a channel that was silent for weeks gets a window of weeks, because a cap would drop its undigested messages.
 - Muted channels and one-to-one messages are left out, and so are channels where nothing but bots wrote. A channel digested less than 30 minutes ago waits until it has `digest.min_messages` (10) new messages. Where bots wrote 90 % or more, only the people's messages are kept, with their threads and the three messages before and after each.
 - Each message is cut at 500 characters.
 

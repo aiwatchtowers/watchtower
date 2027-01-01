@@ -1,6 +1,6 @@
 # Database encryption (board #603)
 
-Design: `docs/superpowers/specs/2026-10-21-db-encryption-design.md` (approved 2026-10-21, ask #483, Q1–Q4 = (a); Stage 2 questions O1–O9, ask #1227). Plans: Stage 1 `docs/superpowers/plans/2026-10-21-db-encryption-stage1.md`, Stage 2 `docs/superpowers/plans/2026-12-12-db-encryption-stage2.md`. Stage 3 (one-time encryption of existing installs, #1279) `docs/superpowers/plans/2026-12-14-db-encryption-stage3.md` (questions O11–O16 and refinements R1–R13, ask #1282).
+Design: `docs/superpowers/specs/2026-10-21-db-encryption-design.md` (approved 2026-10-21, ask #483, Q1–Q4 = (a); Stage 2 questions O1–O9, ask #1227). Stage 3 (one-time encryption of existing installs, #1279): questions O11–O16 and refinements R1–R13 (spec §12.2, §13), ask #1282.
 
 **New workspaces are encrypted, and an existing install is encrypted once, at the first launch of the app after the update ([Stage 3](#stage-3--existing-installs-as-built-board-1279)).** Stage 1 swapped the engine. Stage 2 adds the key: on macOS a new workspace's `watchtower.db` and `agentlog.db` are created encrypted with one per-workspace key bound to this Mac (a Secure Enclave key wraps it in the Keychain), or with a `dev` key file in an unsigned build. A file's header decides how it opens, for each new connection. Stage 3's launch step (`db encrypt`) exports a plaintext file to an encrypted copy, verifies it and swaps it in; a Mac without the app runs `watchtower db encrypt` by hand. Since #994 Linux and unsigned builds encrypt too, with a `dev` key file beside the database (on Linux the background sync encrypts an existing plaintext one at its start), and account sign-ins live sealed inside the database ([below](#sign-ins-in-the-database-994)). `sqlite3` cannot read an encrypted file: inspect one with `watchtower db shell` ([below](#watchtower-db-shell)). The phone and the hub sidecar stay unkeyed.
 
@@ -156,13 +156,13 @@ Open after that run: **G2** (a read while the screen is locked), **G3 with the S
 | G2 | The helper CLI's detached `loop` (`get` every 5 s) while the owner locked the screen with ⌃⌘Q for about three minutes | 34 reads with `console_locked: true`, osstatus 0 each, the same SHA-256, at most 63 ms; no dialog after unlocking |
 | G6 | Reverse of G3: after `cleanup`, the helper CLI runs `se-create` and `wrap`; `Probe.app` runs `get` three times | osstatus 0 each, the app's SHA-256 equals the CLI's, about 20 ms; no dialog |
 
-So G1–G6 pass under our team's profile, and Stage 2 code is unparked. G7 (notarization with a symlinked `Contents/MacOS/watchtower`), G8 (the standalone `Watchtower CLI.app`) and G9 (the recovery phrase after Migration Assistant) need Stage 2's real bundles and are manual checks in the Stage 2 plan. The probe and its Keychain items were removed afterwards.
+So G1–G6 pass under our team's profile, and Stage 2 code is unparked. G7 (notarization with a symlinked `Contents/MacOS/watchtower`), G8 (the standalone `Watchtower CLI.app`) and G9 (the recovery phrase after Migration Assistant) need Stage 2's real bundles and are manual checks. The probe and its Keychain items were removed afterwards.
 
 G5, partial (an agent run of the probe's unsigned ad-hoc build, 2026-10-21): without the keychain-access-groups entitlement a write fails at once with `errSecMissingEntitlement` (-34018) and a read returns `errSecItemNotFound` (-25300) — the same code as a key that really is gone. No item was created and no dialog appeared. So Stage 2 checks the entitlement directly at launch and never treats a not-found read as key loss on its own.
 
 ## Stage 2 — the key (as built, board #1278)
 
-Spec §5, §7, §8; plan `docs/superpowers/plans/2026-12-12-db-encryption-stage2.md` (its "Decisions fixed by this plan" refine the spec in two places, both now in the spec: the header rule and the pending sidecar). No goose migration: the key lives in files and the Keychain.
+Spec §5, §7, §8 (the header rule and the pending sidecar included). No goose migration: the key lives in files and the Keychain.
 
 ### `internal/dbkey`: kinds, items, files
 
@@ -236,7 +236,7 @@ Each key failure has one sentence, the same for every command (`cmd/dbkey_errors
 - **Inbox mentions and linkscan** keep no new state: they already read only rows past a persisted watermark (the inbox watermark by stored time, the linkscan rowid cursor), so the bench times those incremental cycles (`mentions-cycle`, `linkscan-cycle`), not a whole-table `LIKE`. Tests pin that a run in steps equals one pass over the same final data, and pin today's limits: an edit that adds a mention or a Confluence link to a message already past the watermark is not picked up.
 - **Channel stats** (Go `GetChannelStats`, Desktop `ChannelStatsQueries.fetchAll`) read no message text for the counts: the partial covering index `idx_messages_channel_user_live` on `messages(channel_id, user_id, ts) WHERE is_deleted = 0` (migration 00245) gives `COUNT(*)` and the latest time per channel and author, the latest time being the `ts_unix` expression over `ts` (an index holding the generated `ts_unix` cannot be covering). Mentions take `messages_fts MATCH 'text:"<raw id>"'` as a superset (unicode61 splits `<@ID>` and `<@ID|` into the token `ID`; SEARCHIDX-01 keys it by rowid) and apply the old `LIKE` tests to those candidates only. **Fallback:** the old `LIKE` over every live row when the search index cannot be trusted — `messagesSearchPending` (Go) / `MessagesSearchState.pending` (Swift, pinned to Go by shared cases: `fts_rebuild_pending` set or `messages_fts_legacy` still present), on the Desktop a database with no `messages_fts` table, or a raw owner id that is not one `[A-Za-z0-9]+` token. Same rows, same order as before; the Desktop's SQL lives in `internal/db/testdata/channel_stats_desktop*.sql`, which the bench runs and a Swift test pins byte for byte.
 
-Verdict: the bar is met for all four shapes (inbox mentions cycle, linkscan cycle, Desktop `fetchAll`, Go `GetChannelStats`) on both seeds. The Desktop query has the thinnest margin, so the release check re-measures it on a copy of a real install (board #1286).
+Verdict: the bar is met for all four shapes (inbox mentions cycle, linkscan cycle, Desktop `fetchAll`, Go `GetChannelStats`) on both seeds. The Desktop query has the thinnest margin, so the release check re-measures it on a copy of a real install (board #1286). If it misses there, the miss blocks the release, not the merged code, and the fallback, planned with the owner, is a per-`(channel_id, user_id)` aggregate table kept by triggers on `messages` plus a mention table: more write cost and a reset path.
 
 ### The CLI helper bundle and the store
 
@@ -328,7 +328,17 @@ All of them are used by Stage 3 ([below](#stage-3--existing-installs-as-built-bo
 
 ## Stage 2 manual checks
 
-Task 18 runs G7 (notarization and `spctl` with the symlinked `Contents/MacOS/watchtower`), G8 (the standalone `Watchtower CLI.app` from the CLI zip on a Mac without the app), G9 (the recovery phrase after Migration Assistant, Mac to Mac) and the by-eye checks of the new screens on a signed scratch build, in scratch workspaces only (`--workspace stage2-check-<n>`), never the live database. Their keys stay in the access group (no prune in v1); the key ids are on the board.
+The checks are G7 (notarization and `spctl` with the symlinked `Contents/MacOS/watchtower`), G8 (the standalone `Watchtower CLI.app` from the CLI zip on a Mac without the app), G9 (the recovery phrase after Migration Assistant, Mac to Mac) and the by-eye checks of the new screens on a signed scratch build, in scratch workspaces only (`--workspace stage2-check-<n>`), never the live database. Their keys stay in the access group (no prune in v1); the key ids are on the board.
+
+**G9 steps (open; needs two Macs, a second macOS account is only a dry run):**
+
+1. Old Mac: three scratch workspaces, each with a recovery phrase; the first has a connected test account, and its phrase is made and then replaced. Note whether the data folder carries `com.apple.metadata:com_apple_backup_excludeItem` (`xattr -p`).
+2. Migration Assistant, Mac to Mac, with the user account and the applications.
+3. New Mac, first workspace, in the app: with `dbkey.recovery` moved away the key screen says there is no recovery file; put back, **Check Again** offers the phrase. The replaced phrase and a mistyped one are refused and the text stays; the right one opens the data, the daemon syncs the test account with the sign-in that travelled, and no system dialog shows. `db key status` says "restored on this Mac" in the CLI too, and the Home card stays hidden.
+4. The exclusion attribute is there after the first launch; note whether Migration Assistant had dropped it.
+5. Second workspace: `db key recovery unlock` in a terminal, then the app opens it. Third: **Start fresh** sets the databases, `dbkey.json` and `dbkey.recovery` aside as `.unreadable-<date>`, deletes nothing, and `db key status` lists the old key as "set aside here".
+
+G8 needs a Mac that never had the app, so run it in a throwaway account on the new Mac before step 2. One more by-eye check: on an encrypted copy of a large database the Desktop's inbox and search screens feel no slower than on the plaintext one.
 
 G9 also answers whether the phone keeps working after Migration Assistant (the hub identity moves with the data) and what happens when both Macs run the hub.
 
@@ -343,7 +353,7 @@ The owner's half (G2 with the screen locked, a second macOS account, the new scr
 
 ## Stage 3 — existing installs (as built, board #1279)
 
-Spec §6 (with R1–R13), §8.1's Stage 3 additions, §9; plan `docs/superpowers/plans/2026-12-14-db-encryption-stage3.md`. The owner approved the revised spec with no comments (ask #1282): O11–O16 are (a). No goose migration: the failure counter lives in `db_maintenance` (`encrypt_failures`, `encrypt_failures_version`), the rest in files.
+Spec §6 (with R1–R13), §8.1's Stage 3 additions, §9. The owner approved the revised spec with no comments (ask #1282): O11–O16 are (a). No goose migration: the failure counter lives in `db_maintenance` (`encrypt_failures`, `encrypt_failures_version`), the rest in files.
 
 **Ordering (hard):** the launch step (the Desktop running `db encrypt` in `migrateCompactOpen`, and the done notice) reaches no release before #1286 (incremental scans and a channel-stats rewrite, ≤ 1.2× plaintext at the 64 MiB cache) is merged. Stage 2 and Stage 3 reach main in one umbrella PR (ask #1266), so that PR waits for #1286.
 
@@ -405,7 +415,7 @@ The rollback rows apply to the manual command and the Mac app's step, not to the
 
 `db encrypt [--check | --if-due] [--force] [--json]` and `db encrypt --restore-plaintext [--json]` (`cmd/db_encrypt.go`). It skips the root's schema upgrade and holds no handle on the database of its own. `--check` writes nothing and takes neither `--if-due` nor `--force`; `--if-due` runs only when the check says due; `--force` runs while the daemon runs and after the cap. Not refused under an agent (`TestDBEncrypt_NotRefusedUnderAgent`); `--restore-plaintext` is.
 
-- **Exits** (Decision 10): 0 encrypted, `not_due`, `restored` (and `no_keychain`, which only older CLI answers carry); 1 any error (export, verify, swap, key errors, `orphan_temp`, two plaintext files (D13; `--check` fails the same way), `restore_unfinished`, `gave_up`); 2 `disk`; 3 `daemon_running`; 4 `interrupted`; 5 `in_use`; 6 `busy`; 7 `unsupported_fs`.
+- **Exits**: 0 encrypted, `not_due`, `restored` (and `no_keychain`, which only older CLI answers carry); 1 any error (export, verify, swap, key errors, `orphan_temp`, two plaintext files (D13; `--check` fails the same way), `restore_unfinished`, `gave_up`); 2 `disk`; 3 `daemon_running`; 4 `interrupted`; 5 `in_use`; 6 `busy`; 7 `unsupported_fs`.
 - **`--check --json`** (one line): `due`, `reason` (`plaintext`, `leftover` or empty), `files`, `db_bytes`, `wal_bytes`, `free_disk_bytes`, `needs_disk_bytes`, `disk_ok`, `skipped` (`gave_up`, `restored` or empty; `no_keychain` from older CLIs), `failures`, `swapped`, `restore_offered` (swapped and the key fails permanently for every swapped file, the same proof without the lock). A `--check` that fails (a workspace or state it cannot read) prints a result-shaped line instead, `{"encrypted":false,"error":"…"}`, exit 1 (golden `check_failed.json`).
 - **A run with `--json`**: a `{"phase":"encrypt"}` line before the first export, then the result as the **last** stdout line on every outcome: `encrypted`, `files`, `key_id`, `skipped`, `reason`, `error` (the failure's sentence: a key error's §5.4 sentence, else the error), `bytes`, `duration_ms`, `failures`, `gave_up` (this run's failure reached the cap), `plaintext_copies` (`name`, `bytes`).
 - **`--restore-plaintext --json`**: `{"restored":true,"files":[…],"set_aside":[…]}`, or `{"restored":false,"error":"<code>","message":"…"}` (with `files`/`set_aside` when a resumed restore set something aside before it stopped). Codes and exits: `not_needed`, `key_works`, `key_unavailable`, `copy_damaged`, `orphan_temp`, `restore_unfinished`, `refused_under_agent`, `failed` → 1; `daemon_running` → 3; `in_use` → 5; `busy` → 6.
@@ -454,7 +464,7 @@ The rollback rows apply to the manual command and the Mac app's step, not to the
 
 ### Release check
 
-Task 13 (one run on a read-only copy of a real install) and Task 16 (the manual checks) moved to the release check of the build that carries the launch step (Decision 15, ask #1262). Results go to the board, never here; no live numbers, no team id. On scratch workspaces only (`--workspace stage3-check-<n>`):
+One run on a read-only copy of a real install and the manual checks moved to the release check of the build that carries the launch step (ask #1262). Results go to the board, never here; no live numbers, no team id. On scratch workspaces only (`--workspace stage3-check-<n>`):
 
 - one `db encrypt` on a copy of a real install: time, bytes, the copy verifies, and the hot scans against #1286's bar;
 - first launch on a plaintext workspace: the splash, the app opens with the data, `db key status` says bound to this Mac, no system dialog;

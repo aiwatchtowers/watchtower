@@ -1,6 +1,6 @@
 # Source deletions and edits (2026-10-17, board #640)
 
-A message, mail, comment or Jira issue deleted or edited at its source disappears or updates in Watchtower's raw tables, full-text search and the knowledge index. Design: `docs/superpowers/specs/2026-10-17-source-deletions-design.md`; plan: `docs/superpowers/plans/2026-10-17-source-deletions.md`. Contracts: SRCDEL-01..03 in `docs/inventory/source-deletions.md`. Phase 3 (2026-10-21, board #674, plan `docs/superpowers/plans/2026-10-21-jira-deleted-issues.md`) adds deleted and moved Jira issues.
+A message, mail, comment or Jira issue deleted or edited at its source disappears or updates in Watchtower's raw tables, full-text search and the knowledge index. Design: `docs/superpowers/specs/2026-10-17-source-deletions-design.md`. Contracts: SRCDEL-01..03 in `docs/inventory/source-deletions.md`. Phase 3 (2026-10-21, board #674) adds deleted and moved Jira issues.
 
 ## What each source detects, and when
 
@@ -42,7 +42,7 @@ Migration 00139 adds `kb_dirty(source, key, gen)` and AFTER triggers: `messages_
 - The Slack live diff and the sweep run only after a completed live search; a rate-limited or incomplete search skips both for that cycle.
 - A Slack day whose widened query needs more than 10 pages (about 1000 searchable messages, fewer for the day itself) is skipped by the sweep and logged; the live window is not capped.
 - A mail moved out of the synced IMAP folder counts as deleted.
-- A Slack channel the listing returned nothing from in the range is never judged, so a channel the token can no longer search (left, archived, access lost) keeps its rows: losing access is not deletion (owner ruling F7, ask #363). The same rule means that deleting every message a channel has in a checked range (the live window, or the sweep's widened query of about three days) is not detected.
+- A Slack channel the listing returned nothing from in the range is never judged, so a channel the token can no longer search (left, archived, access lost) keeps its rows: losing access is not deletion (owner ruling, ask #363). The same rule means that deleting every message a channel has in a checked range (the live window, or the sweep's widened query of about three days) is not detected.
 - AI-derived text (digests, memory, ideas, briefings) is left as is. Only raw rows, FTS and the KB follow the source.
 - A Slack message that search never indexes keeps its row until a full sync heals it; a Slack bot post is never tombstoned.
 - `BackfillSearch` passes no listing and never tombstones (`TestBackfillSearch_NeverTombstones`).

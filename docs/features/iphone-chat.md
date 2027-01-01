@@ -1,6 +1,6 @@
 # AI chat on the iPhone, over the relay (2026-11-15, board #1791)
 
-Spec: `docs/superpowers/specs/2026-11-15-iphone-chat-design.md` (approved; owner decisions in ask #1340, §13 lists what changed in the code). Plan: `docs/superpowers/plans/2026-11-15-iphone-chat.md`. Guide: `docs/guide/features/iphone-chat.md`. Contracts: CHAT-01/02/03/05 and LIVE-01 amended in `docs/inventory/chat.md`. Protocol: `docs/superpowers/specs/2026-10-31-hub-phone-protocol-design.md` §6.2, §7.2, §9.
+Spec: `docs/superpowers/specs/2026-11-15-iphone-chat-design.md` (approved; owner decisions in ask #1340, §13 lists what changed in the code). Guide: `docs/guide/features/iphone-chat.md`. Contracts: CHAT-01/02/03/05 and LIVE-01 amended in `docs/inventory/chat.md`. Protocol: `docs/superpowers/specs/2026-10-31-hub-phone-protocol-design.md` §6.2, §7.2, §9.
 
 The phone gets a **Chats** tab: the same conversations as the Mac's AI Chat (list, search, pin/rename/delete with Undo, the whole history by paging, branches, regenerate, edit, attachments, quote-reply, approvals, artifacts, sources), a turn started on the phone runs on the Mac through the Go hub, and a turn started on the Mac streams to the phone. Relay only: on iCloud the capability is off.
 

@@ -199,7 +199,7 @@ Built by `agentreport.Trouble` from the sessions with the v2 facts (`facts_sessi
 - **Unfinished subagents** (`unfinished_subagents`): subagents whose meta says `finished: false` and whose session ended over an hour (`UnfinishedAfter`) before the report; a meta without the flag (most of them) is unknown, never counted.
 - **Rate limits** (`rate_limited`): `api_error` rows with status 429.
 
-**`lead` (board #1120, Plan 2 Task 2):** `context`, `skills` and `trouble` each carry `lead`, one plain sentence in `digest.language` (`agentreport/lead.go`, keys `lead.*` in `i18n.go`) built only from the block's counts, baseline part names, error classes and tool names; `""` when the block has no data (`facts_sessions` 0, nothing listed, no failures or denials). Keys are only added; the pinned key lists above gain `lead` in these three blocks.
+**`lead` (board #1120):** `context`, `skills` and `trouble` each carry `lead`, one plain sentence in `digest.language` (`agentreport/lead.go`, keys `lead.*` in `i18n.go`) built only from the block's counts, baseline part names, error classes and tool names; `""` when the block has no data (`facts_sessions` 0, nothing listed, no failures or denials). Keys are only added; the pinned key lists above gain `lead` in these three blocks.
 
 ## `watchtower agents report`
 
@@ -249,7 +249,7 @@ A session's row (in `sessions` and in `--session`'s `session`) may carry `report
 - Paged reads of one file (`Read` with offset/limit) count as repeated reads: the parser does not store the read range, so C3 cannot tell them from re-reads (see "v1 limits (#709)").
 - "Waiting for you" is capped at 30 min per wait; everything past it is `away` and outside active time. Parallelism is per session only: several sessions in one folder and machine load are not measured.
 
-## Codex rollouts (G8, ask #507 decision D, plan 2026-11-05-llm-transport-independence Task G8)
+## Codex rollouts (G8, ask #507 decision D)
 
 Codex Workbench sessions are imported beside Claude Code ones, so the report, the Analytics pane and the coach's metrics cover them (spec S9).
 
@@ -300,7 +300,7 @@ OpenCode keeps its chats in a database of its own, which Watchtower never opens.
 
 Limits: only conversations of a Watchtower terminal row are read; the Context and Skills blocks do not measure them; a failed model answer stores no `api_error` row; the export shapes of a failed tool and an interrupted turn were never captured and are read after the events' shapes; the ledger keeps no visits, so the tail of a conversation resumed inside one TUI and left again for one already seen can be missed; a conversation replaced earlier is exported once more when its row gets another new one; when the scans of two workbenches claim one conversation not stored yet at the same moment, no row is doubled, but a target may be relative to the other workbench's folder; when one conversation is open in two rows and the row of its last turn is closed, a sub-agent still at work is taken as over, and its tail is stored only after the parent's next idle.
 
-## Antigravity sessions (#3033, plan 2026-12-14-agy-harness Task A1)
+## Antigravity sessions (#3033)
 
 agy keeps one JSONL transcript per conversation, so its module implements `agentlog.SessionLogs`, like Copilot's; the importer is `internal/harness/agy/analytics.go`. Only a conversation that an `agy` row of the workbench has or had is read: the chats of Watchtower's own AI calls (ACP) have no such row and never count here, as the usage ledger already counts them. The file is that conversation's `transcript_full.jsonl` in agy's home, found by its id and never through a symlink. A path stored in the row is not followed: one that passed the checks would be the same file. The whole harness: [agy-harness.md](agy-harness.md).
 

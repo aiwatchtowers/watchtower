@@ -2,7 +2,7 @@
 
 **Spec:** [2026-11-18-live-link-design.md](../superpowers/specs/2026-11-18-live-link-design.md) (approved, ask #1535).
 **Research:** [2026-11-18-relay-latency-research.md](../superpowers/specs/2026-11-18-relay-latency-research.md).
-**Plan:** [2026-11-18-live-link.md](../superpowers/plans/2026-11-18-live-link.md). Umbrella branch `feature/live-link`.
+Umbrella branch `feature/live-link`.
 
 ## What it is
 

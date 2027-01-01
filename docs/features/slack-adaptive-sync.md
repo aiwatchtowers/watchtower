@@ -1,6 +1,6 @@
 # Slack adaptive sync and Stop syncing (2026-11-15, #1709)
 
-Spec `docs/superpowers/specs/2026-11-14-slack-full-and-live-design.md` §2 (D16, ask #1337), plan `docs/superpowers/plans/2026-11-15-slack-adaptive-sync.md`, decisions accepted in ask #1350. Every Slack account keeps one blanket `search.messages after:D` per run (`internal/sync/search_sync.go`) and syncs everything the user can see. Around it: a retry chain through rate limits, a per-tier self-balancing request rate, a resumable search, mentions first while behind, a per-account cadence, ingestion-ordered Inbox detection and a per-channel **Stop syncing**. Every account behaves the same; there is no corp/public split.
+Spec `docs/superpowers/specs/2026-11-14-slack-full-and-live-design.md` §2 (D16, ask #1337), decisions accepted in ask #1350. Every Slack account keeps one blanket `search.messages after:D` per run (`internal/sync/search_sync.go`) and syncs everything the user can see. Around it: a retry chain through rate limits, a per-tier self-balancing request rate, a resumable search, mentions first while behind, a per-account cadence, ingestion-ordered Inbox detection and a per-channel **Stop syncing**. Every account behaves the same; there is no corp/public split.
 
 ## The client: retry chain and AIMD rate (`internal/slack/ratelimit.go`, `client.go`)
 

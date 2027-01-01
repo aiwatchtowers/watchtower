@@ -6,8 +6,7 @@ iPhone on or off), and a few **global rules** sit on top: pause per device, quie
 edits everything, a phone edits the iPhone column and the global rules.
 
 - Spec: `docs/superpowers/specs/2026-12-20-notifications-module-design.md` (approved, ask #1324).
-- Plan: `docs/superpowers/plans/2026-12-20-notifications-module.md` (approved, ask #1328); its "Deviations from spec"
-  section is the source of the mechanisms below.
+- Plan approved in ask #1328. Where the mechanisms below differ from the spec, this note is right.
 - Layout: `docs/design/mockups/notifications/README.md` (approved, ask #1321).
 - Inventory: [docs/inventory/notifications.md](../inventory/notifications.md) (NOTIFY-01…04).
 - User guide: [docs/guide/features/notifications.md](../guide/features/notifications.md).
@@ -128,7 +127,7 @@ Refusal sentences are English and name the cause ("Couldn't change this notifica
 "Couldn't save quiet hours: the start and end are the same.", …). Concurrent writes from the Mac and a phone: last
 write wins; both screens follow the watch.
 
-**`linked_phones` and `phone_limited_to_agents`** come from the hub (plan deviation 4, 8): the tower process has no
+**`linked_phones` and `phone_limited_to_agents`** come from the hub: the tower process has no
 phone table, so the hub sets `PhoneCounter` (the sidecar's linked devices) and `PhoneScope` (`true` under MobileSync
 `workbench_only`) while it runs; a stopped hub reads 0 and `false`. A count that fails is unknown, not 0:
 `PhoneCounter.Count()` returns `(n, ok)` and `notifications.get` then leaves `linked_phones` out (the Mac reads that
@@ -177,7 +176,7 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   generation.
 - **`notification_settings` slice** (one record `notification_settings-tower`, the `notifications.get` result read
   through `Tower.Call` as the hub) and **`notifications_act` action** (`{command, params}`, lists `set_route`,
-  `set_category`, `set_settings`, grant `permissions`): the phone's read and write path (plan deviation 2). The
+  `set_category`, `set_settings`, grant `permissions`): the phone's read and write path. The
   record's `linked_phones` refreshes on a settings change or a hub restart.
 
 ## The Mac app
@@ -190,7 +189,7 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   inactive) stays on top of the gate. `sendTrackNotification` and `sendTrackUpdateNotification` are removed.
 - **`NotificationRoutesStore`** (`WatchtowerCore/Services/Notifications/NotificationRoutesStore.swift`) reads the two
   tables with GRDB and re-reads on every `notifications.watch` change event and on a 60 s backstop, which also reads
-  `linked_phones` through `notifications.get` (plan deviation 3: GRDB observation never sees the daemon's writes).
+  `linked_phones` through `notifications.get` (GRDB observation never sees the daemon's writes).
   Until a read succeeds, and when one fails, it decides with the last good state, at first the catalog defaults: an
   unreadable store never silences the Mac (failure logged once per run of failures). `waitUntilLoaded(timeout:)`
   returns once a read applied or the import overlay is set: the launch's update check waits there (10 s, then decides
@@ -204,7 +203,7 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   carries the zone too, so a fresh install stamps at once. The app wires the
   importer (first, so its overlay is in place before the store's first read), the store and the emitter through one
   call, `NotificationRoutesLauncher.start`; a second start stops the previous importer.
-- **Emit at detection** (plan deviations 12, 13). Every phone-capable, non-hub-native notice is emitted once, when the
+- **Emit at detection**. Every phone-capable, non-hub-native notice is emitted once, when the
   Mac first detects it, whatever the Mac decided: key = the notice's `request.identifier`, deeplink from the kind
   (`NotificationKind.deeplink`: `tab:calendar`, `tab:inbox`, `tab:automations`, `tab:home`). Centers that hand a notice
   to the phone without posting it on the Mac (`DigestWatcher`, `MeetingReminderCenter` for the reminder and the
@@ -237,7 +236,7 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   from `calendar.reminderMinutes`), one `set_route` (Mac off) per old switch that is off (`projects.notifications` →
   every Mac-capable `agent.*` kind), then `set_settings {mark_imported}`. The old Pause maps to `paused_mac` only;
   `paused_phone` stays off. The phone's `notifications.workAlerts` is not imported. Until the import lands the gate
-  decides with an overlay built from the same mapping (plan deviation 10), so the first launch neither drops nor adds a
+  decides with an overlay built from the same mapping, so the first launch neither drops nor adds a
   notice. A failed attempt retries **within the session** (backoff 5 s doubling to 60 s) and again at the next launch;
   the writes are upserts. A failed first database read moves the read into the retry loop; nothing is written until a
   read succeeds (importing over an unknown state could undo the owner's edits), and a good read that finds
@@ -247,8 +246,8 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   import. The overlay is cleared only after the routes store's re-read succeeds; a failed re-read keeps it and the next
   attempt (which writes nothing) tries again. A failed read is logged once per run of failures. The old keys
   stay until a later release.
-- **The screen.** `SidebarDestination.notifications` (icon `bell`), last in `toolItems` after MCP Server (plan
-  deviation 1), built from DesignKit per the layout: a General card (Pause all notifications with the Mac-only
+- **The screen.** `SidebarDestination.notifications` (icon `bell`), last in `toolItems` after MCP Server,
+  built from DesignKit per the layout: a General card (Pause all notifications with the Mac-only
   caption "Paused on this Mac only. Turn off, then on, to pause everywhere.", Quiet hours with "In this Mac's time.",
   Send to iPhone **When I'm away from this Mac** / **Always** with the linked-phone caption and the emit-failure line,
   Remind before a meeting, Send Test Notification) and one card per category with **Mac** and **iPhone** chips per row
@@ -265,10 +264,9 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
 - **Kit.** `WorkAlertPayload.Event` gains `notice` (with `kindID`, `category`, `deeplink` decoded if present); an older
   app shows the generic fallback text. `WorkAlertContent` threads a notice as `notice-<category>`. `AlertDestination`
   gains `.notice(hubID:deeplink:)` (`NotificationRouter.swift`).
-- **Deeplinks map to the phone's tabs** (plan deviation 11): `tab:calendar` → Calendar, `tab:inbox` → Inbox,
+- **Deeplinks map to the phone's tabs**: `tab:calendar` → Calendar, `tab:inbox` → Inbox,
   `tab:automations` → Workbench, `tab:home`, empty or unknown → Inbox; each opens the tab at its root.
-- **Clean-up.** `DeliveredAlertCleaner` (`NotificationRouter.swift`) removes a delivered `ntc-` notice by age, 7 days
-  (plan deviation 9).
+- **Clean-up.** `DeliveredAlertCleaner` (`NotificationRouter.swift`) removes a delivered `ntc-` notice by age, 7 days.
 - **Settings → Notifications** (`WatchtowerMobile/Sources/Features/Settings/NotificationsSettingsView.swift` over the
   Kit's `NotificationSettingsModel` and `NotificationSettingsReader`, which read the `notification_settings` record and
   write through `notifications_act`):
