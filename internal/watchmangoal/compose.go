@@ -206,8 +206,12 @@ type sessionData struct {
 	// LastReply is what its agent wrote last (addLastReplies); nil when
 	// nothing can be read.
 	LastReply *Reply `json:"last_reply,omitempty"`
-	target    int64
-	mark      stallMark
+	// OwnerLines are what the owner wrote in it (addOwnerLines), in a check-in
+	// only: [] = nothing, left out when not read, as OwnerLinesUnread says.
+	OwnerLines       []ownerLine `json:"owner_lines,omitzero"`
+	OwnerLinesUnread bool        `json:"owner_lines_unread,omitempty"`
+	target           int64
+	mark             stallMark
 }
 
 // throughParentMark says what Watchman may do with a session it has only
@@ -274,10 +278,12 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, fro
 // text db.CheckinTriggerText), and with tools the rules say what a check-in
 // may do on its own (checkinToolRules), never the owner turn's
 // chatToolRules. The goal's start turn, while db.WatchmanStartPending, gets
-// StartTurnRules, what its sessions answered and the tasks of its plan as well. An owner's rerun of a
+// StartTurnRules, what its sessions answered and the tasks of its plan as well.
+// Each armed session has what the owner wrote in it, read by owner, which keeps
+// the sessions that were not read. An owner's rerun of a
 // check-in is the owner's turn and composes with ComposeCheckinRerun.
 func ComposeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, trigger int64, withTools bool,
-	activity ActivityFunc, live func(context.Context) (map[int64]bool, error), logf func(string, ...any)) (system, prompt string,
+	activity ActivityFunc, live func(context.Context) (map[int64]bool, error), owner *CheckinOwnerLines, logf func(string, ...any)) (system, prompt string,
 	workbench int64, anchor db.ChatAnchor, err error) {
 	ref, err := ContextID(ctx, d, conv)
 	if err != nil {
@@ -296,15 +302,23 @@ func ComposeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 			return "", "", 0, db.ChatAnchor{}, err
 		}
 	}
-	rules, startRules := chatNoToolRules, startTurnNoToolRules
+	rules, startRules, ownerRules := chatNoToolRules, startTurnNoToolRules, checkinOwnerLinesRule
 	if withTools {
-		rules, startRules = checkinToolRules, StartTurnRules
+		rules, startRules, ownerRules = checkinToolRules, StartTurnRules, checkinOwnerLinesRule+" "+checkinOwnerLinesToolRule
 	}
+	if owner == nil {
+		owner = &CheckinOwnerLines{}
+	}
+	start.owner = owner
 	if system, prompt, workbench, anchor, err = composeTurn(ctx, d, conv, turnID, db.CheckinTriggerText, trigger, false, rules, false, start,
-		time.Now(), activity, live, logf); err != nil || !starting {
+		time.Now(), activity, live, logf); err != nil {
 		return system, prompt, workbench, anchor, err
 	}
-	return system + "\n\n" + startRules, prompt, workbench, anchor, nil
+	system += "\n\n" + ownerRules
+	if starting {
+		system += "\n\n" + startRules
+	}
+	return system, prompt, workbench, anchor, nil
 }
 
 // ComposeCheckinRerun is Compose for the owner's Retry or Regenerate of a
@@ -333,7 +347,7 @@ func composeWorkbenchAt(ctx context.Context, d *db.DB, conv int64, turnID, text 
 // composeTurn composes a goal chat's turn; questions says whether the
 // question card contract goes into the system prompt (an owner turn: yes;
 // a check-in turn: no, its ask is the owner-ask fence). start is what only the
-// start turn's data holds.
+// start turn's data holds, and the reader of a check-in's owner lines.
 func composeTurn(ctx context.Context, d *db.DB, conv int64, turnID, text string, from int64, retry bool, toolRules string, questions bool, start startData,
 	now time.Time, activity ActivityFunc, live func(context.Context) (map[int64]bool, error), logf func(string, ...any)) (system,
 	prompt string, workbench int64, anchor db.ChatAnchor, err error) {
@@ -351,6 +365,11 @@ func composeTurn(ctx context.Context, d *db.DB, conv int64, turnID, text string,
 	}
 	if err := data.addLastReplies(ctx, d, logf); err != nil {
 		return "", "", 0, db.ChatAnchor{}, fmt.Errorf("reading what the sessions answered: %w", err)
+	}
+	if start.owner != nil {
+		if start.owner.Unread, err = data.addOwnerLines(ctx, d, start.owner.Read, logf); err != nil {
+			return "", "", 0, db.ChatAnchor{}, fmt.Errorf("reading what the owner wrote in the sessions: %w", err)
+		}
 	}
 	var running map[int64]bool
 	liveErr := errors.New("no session host")

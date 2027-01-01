@@ -584,7 +584,7 @@ func TestCheckinRuns_EndsWithItsCaller(t *testing.T) {
 // that hangs up is an error; hostRuns would say that nothing runs.
 func TestWatchmanCheckinHost_ReadsTheSessionHost(t *testing.T) {
 	serveSessionHost(t, hangUp)
-	h := watchmanCheckinHost(&config.Config{ActiveWorkspace: "acme"}, "/usr/bin/false", func() string { return "claude" })
+	h := watchmanCheckinHost(&config.Config{ActiveWorkspace: "acme"}, db.OpenTestDB(t), "/usr/bin/false", func() string { return "claude" })
 	require.NotNil(t, h.live)
 	_, err := h.live(context.Background())
 	require.Error(t, err)

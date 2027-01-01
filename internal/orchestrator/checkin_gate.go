@@ -61,9 +61,12 @@ var ErrCheckinBudget = errors.New("budget of this check-in is spent")
 // CheckinGate is a check-in turn's Binding.TurnGate, WatchmanTurnGate's
 // counterpart for origin watchman: the turn's list (Allows), then its budget,
 // counted from the turn's own rows so a second MCP child of the turn shares
-// it, then one write per tool and subject (checkinOncePerSubject). A refused,
-// rejected or failed write is not counted. Rows that cannot be read refuse.
-func CheckinGate(a Access, d *db.DB, conversationID int64, turnID string) func(tool string, args json.RawMessage) error {
+// it, then one write per tool and subject (checkinOncePerSubject), then what the
+// owner wrote in the session it acts on (CheckinOwner): last, as it reads a
+// transcript, and so that a rerun's call still gets its stored result. A
+// refused, rejected or failed write is not counted. Rows that cannot be read
+// refuse.
+func CheckinGate(a Access, d *db.DB, conversationID int64, turnID string, owner CheckinOwner) func(tool string, args json.RawMessage) error {
 	return func(tool string, args json.RawMessage) error {
 		if err := a.Allows(tool, args); err != nil {
 			return err
@@ -72,7 +75,10 @@ func CheckinGate(a Access, d *db.DB, conversationID int64, turnID string) func(t
 		if err != nil {
 			return err //nolint:wrapcheck // names the turn
 		}
-		return checkinLimits(rows, 0, tool, args)
+		if err := checkinLimits(rows, 0, tool, args); err != nil {
+			return err
+		}
+		return owner.allows(context.Background(), d, tool, args)
 	}
 }
 

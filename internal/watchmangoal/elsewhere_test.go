@@ -331,7 +331,7 @@ func TestElsewhere_InTheTurnsDataAndTheDigest(t *testing.T) {
 	}
 	digest := func() string {
 		body, _, err := CheckinDigestData(context.Background(), d, goal, testNow, nil,
-			func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil })
+			func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil }, nil)
 		require.NoError(t, err)
 		return string(body)
 	}

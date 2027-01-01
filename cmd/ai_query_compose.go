@@ -80,6 +80,10 @@ var checkinGoal int64
 // the turn lock (chatstore.CheckinTrigger); 0 = the turn writes it.
 var checkinTrigger int64
 
+// checkinUnread is the sessions whose owner's lines the composed check-in could
+// not read (watchmangoal.CheckinOwnerLines.Unread); its key keeps them.
+var checkinUnread []int64
+
 // aiFlagTaken is --taken: the turn is a phone's message the Mac took
 // (chat_taken_turns, by --turn). It runs on the row's own model pick, and
 // the message's write deletes the row (chatstore.WithTakenTurn).
@@ -110,8 +114,14 @@ func turnFlagsRefused() error {
 
 // orchestratorTurnAccess is the access `ai query --persist --compose
 // watchman_goal` stores with its turn's key, where its MCP child reads it.
+// A check-in takes no --turn-grants: its own are the sessions its prompt could
+// not show the owner's lines of.
 func orchestratorTurnAccess() db.OrchestratorTurnAccess {
-	return db.OrchestratorTurnAccess{Origin: aiFlagTurnOrigin, Grants: aiFlagTurnGrants, SentAt: aiFlagTurnSentAt, PickDropped: composedPickDropped}
+	grants := aiFlagTurnGrants
+	if aiFlagCheckin != "" {
+		grants = orchestrator.CheckinGrants(checkinUnread)
+	}
+	return db.OrchestratorTurnAccess{Origin: aiFlagTurnOrigin, Grants: grants, SentAt: aiFlagTurnSentAt, PickDropped: composedPickDropped}
 }
 
 // composeLive is the session host's view a goal chat turn's prompt reads
@@ -132,7 +142,8 @@ var composeReplies func(*db.DB) func(context.Context, int64, time.Time) (string,
 
 // orchestratorTurnClock is the one clock reading a goal chat turn's age is
 // judged on: the turn's row records it as created_at (beginQueryPersist),
-// and the MCP child judges the stored access at that time. Zero until a
+// and the MCP child judges the stored access at that time. A check-in's is the
+// time before its owner lines were read (composeCheckin). Zero until a
 // goal chat turn is composed.
 var orchestratorTurnClock time.Time
 
@@ -215,9 +226,13 @@ func pinGoalTurn(withTools bool, workbench int64) {
 // replies stay out) or from the leaf (0, the slot's first run), and the
 // system prompt gets the check-in section with the digest since the slot's
 // last report. ownerRerun: an owner's Retry or Regenerate, whose prompt asks
-// in plain text (nothing files the owner-ask fence on that path).
+// in plain text (nothing files the owner-ask fence on that path). The daemon's
+// run also reads what the owner wrote in the sessions; its key records the time
+// before that read, so a line that comes during the compose counts as written
+// after it (orchestrator.CheckinOwner).
 func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, trigger, goal int64, slot time.Time, withTools, ownerRerun bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
+	began := orchestratorTurnNow()
 	section, err := watchmangoal.CheckinSection(ctx, d, goal, slot, withTools, ownerRerun)
 	if err != nil {
 		return "", "", fmt.Errorf("check-in: %w", err)
@@ -227,6 +242,7 @@ func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 	var workbench int64
 	var anchor db.ChatAnchor
 	activity := liveActivity(ctx, d, os.Stderr, composeStarts)
+	owner := &watchmangoal.CheckinOwnerLines{Read: ownerLinesReader(d, composeStarts).Session}
 	if ownerRerun {
 		system, prompt, workbench, anchor, err = watchmangoal.ComposeCheckinRerun(ctx, d, conv, turnID, trigger,
 			withTools, activity, composeLive, logf)
@@ -235,13 +251,16 @@ func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 			watchmangoal.SessionReplyText = composeReplies(d)
 		}
 		system, prompt, workbench, anchor, err = watchmangoal.ComposeCheckin(ctx, d, conv, turnID, trigger, withTools,
-			activity, composeLive, logf)
+			activity, composeLive, owner, logf)
 	}
 	if err != nil {
 		return "", "", err
 	}
 	composedAnchor = anchor
 	pinGoalTurn(withTools, workbench)
+	if !ownerRerun {
+		orchestratorTurnClock, checkinUnread = began, owner.Unread
+	}
 	return system + "\n\n" + section, prompt, nil
 }
 
@@ -525,7 +544,7 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 // composeLocked is beginCompose's work under the lock: the turn-id dedupe
 // (a second child for one key waits on the first) and the prompts.
 func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text string) (*composedTurn, error) {
-	composedAnchor, composedFormFrom, checkinTrigger = db.ChatAnchor{}, 0, 0
+	composedAnchor, composedFormFrom, checkinTrigger, checkinUnread = db.ChatAnchor{}, 0, 0, nil
 	if aiFlagCheckin != "" {
 		// A message the owner waits with goes first; the daemon defers the
 		// slot, as when a reply runs.

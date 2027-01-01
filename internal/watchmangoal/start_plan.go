@@ -35,8 +35,10 @@ const (
 	planFileCut    = "This file is too long: only its start was read, and later tasks are missing here and in the count."
 )
 
-// startData is what only the start turn's data holds.
+// startData is what only the start turn's data holds; owner is every
+// check-in's.
 type startData struct {
+	owner  *CheckinOwnerLines
 	reply  string
 	unread []int64 // the asked sessions whose text was not read, or only in part
 	plan   *planData

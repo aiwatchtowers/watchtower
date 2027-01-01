@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -403,6 +404,7 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 	if mcpFlagSurface == tools.AutomationSurface || mcpFlagAutomationRun != 0 || mcpFlagAutomationTools != nil {
 		return mcpAutomationOptions(cfg, database)
 	}
+	checkinGateRuns = func(ctx context.Context) (map[int64]time.Time, error) { return checkinRunStarts(ctx, cfg) }
 	binding, err := checkedChatBinding(database, turn, turnFunc)
 	if err != nil {
 		return nil, err
@@ -443,8 +445,10 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 			// A check-in acts inside its bounds (spec
 			// 2026-12-29-watchman-manager §2.2): its list and budget (read
 			// again as each write's row is inserted), some tools as cards,
-			// no knowledge reads, armed sessions only.
-			binding.TurnGate = orchestrator.CheckinGate(access, database, binding.ConversationID, turn)
+			// no knowledge reads, armed sessions only, none the owner wrote
+			// in since its prompt was composed.
+			binding.TurnGate = orchestrator.CheckinGate(access, database, binding.ConversationID, turn,
+				checkinOwner(database, binding.ConversationID, turn, grants))
 			binding.AdmitTx = orchestrator.CheckinAdmit(binding.ConversationID, turn)
 			binding.CardOnly, binding.ReadGate = orchestrator.CheckinCardOnly(access), orchestrator.CheckinReadGate(access)
 			binding.Unattended = true

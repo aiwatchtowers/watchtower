@@ -62,7 +62,7 @@ func startEnv(t *testing.T) (d *db.DB, wb, goal, session, conv int64) {
 
 func checkinPrompt(t *testing.T, d *db.DB, conv int64, withTools bool) (system string, data goalData) {
 	t.Helper()
-	system, prompt, _, _, err := ComposeCheckin(context.Background(), d, conv, "c1", 0, withTools, nil, nil, t.Logf)
+	system, prompt, _, _, err := ComposeCheckin(context.Background(), d, conv, "c1", 0, withTools, nil, nil, nil, t.Logf)
 	require.NoError(t, err)
 	return system, dataOf(t, prompt)
 }
@@ -256,7 +256,7 @@ func TestStartTurn_SessionReplyIsBounded(t *testing.T) {
 		return strings.Repeat("x", 5000), nil
 	})
 	var logged []string
-	_, prompt, _, _, err := ComposeCheckin(context.Background(), d, conv, "c1", 0, true, nil, nil,
+	_, prompt, _, _, err := ComposeCheckin(context.Background(), d, conv, "c1", 0, true, nil, nil, nil,
 		func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
 	require.NoError(t, err)
 	reply := dataOf(t, prompt).SessionReply
@@ -313,7 +313,7 @@ func TestStartTurn_ReadsShareALimit(t *testing.T) {
 	}
 	replies(t, nil)
 	compose := func(ctx context.Context) (system string, data goalData, err error) {
-		system, prompt, _, _, err := ComposeCheckin(ctx, d, conv, "c1", 0, true, nil, nil, t.Logf)
+		system, prompt, _, _, err := ComposeCheckin(ctx, d, conv, "c1", 0, true, nil, nil, nil, t.Logf)
 		if err == nil {
 			data = dataOf(t, prompt)
 		}
@@ -366,7 +366,7 @@ func TestStartTurn_SessionPartlyRead(t *testing.T) {
 	for _, text := range []string{"Done means the export ships.", ""} {
 		SessionReplyText = func(context.Context, int64, time.Time) (string, bool, error) { return text, true, nil }
 		var logged []string
-		system, prompt, _, _, err := ComposeCheckin(t.Context(), d, conv, "c1", 0, true, nil, nil,
+		system, prompt, _, _, err := ComposeCheckin(t.Context(), d, conv, "c1", 0, true, nil, nil, nil,
 			func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
 		require.NoError(t, err)
 		data := dataOf(t, prompt)

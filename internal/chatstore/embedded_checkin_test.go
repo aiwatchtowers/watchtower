@@ -2,6 +2,7 @@ package chatstore
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -68,7 +69,7 @@ func TestEmbeddedTurn_CheckinWritesKeyedTriggerOnce(t *testing.T) {
 // TestEmbeddedTurn_CheckinKeyedOnce: a keyed check-in (the daemon's
 // `--turn-origin watchman` compose, #3048 §6) records its turn key with its
 // access under the trigger at the slot's first run, so its session tools act
-// with the Mac's grants; a rerun of the slot, which reuses the turn id, keeps
+// with the Mac's grants; a rerun of the slot, which reuses the turn id, renews
 // that key and records no second one.
 func TestEmbeddedTurn_CheckinKeyedOnce(t *testing.T) {
 	ctx := context.Background()
@@ -86,11 +87,52 @@ func TestEmbeddedTurn_CheckinKeyedOnce(t *testing.T) {
 	require.NoError(t, run.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
 
 	again, err := s.BeginOrchestratorTurn(ctx, conv, nil, "c1", "claude", access)
-	require.NoError(t, err, "the rerun keeps the first run's key")
+	require.NoError(t, err, "the rerun renews the first run's key")
 	require.NoError(t, again.Finalize("complete", nil))
 	var keys int
 	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = ?`, conv).Scan(&keys))
 	assert.Equal(t, 1, keys)
+}
+
+// TestEmbeddedTurn_CheckinRerunRenewsItsKey: a rerun of the slot reads the
+// owner's lines anew, so its key holds its own time and unread sessions, still
+// under the trigger; another turn's key stays.
+func TestEmbeddedTurn_CheckinRerunRenewsItsKey(t *testing.T) {
+	ctx := context.Background()
+	d, _, _ := newStore(t)
+	conv, _ := goalChatWithFile(t, d)
+	first := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
+	run := func(at time.Time, unread string) {
+		t.Helper()
+		s := New(d, db.ChatLeaseDesktop, "", WithCheckin(db.CheckinTriggerKey(7, checkinSlot)), WithOrchestratorTurnTime(at))
+		et, err := s.BeginOrchestratorTurn(ctx, conv, nil, "c1", "claude", db.OrchestratorTurnAccess{Origin: "watchman", Grants: unread})
+		require.NoError(t, err)
+		require.NoError(t, et.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
+	}
+	key := func(turn string) (db.OrchestratorTurnRecord, time.Time) {
+		t.Helper()
+		rec, found, err := db.OrchestratorTurn(d, conv, turn)
+		require.NoError(t, err)
+		require.True(t, found)
+		at, _, err := db.OrchestratorTurnRecordedAt(d, conv, turn)
+		require.NoError(t, err)
+		return rec, at
+	}
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		return db.InsertOrchestratorTurnTx(tx, "o1", conv, 1, db.OrchestratorTurnAccess{Origin: "mac"}, first)
+	}))
+	run(first, "owner_lines_unread:7")
+	rec, at := key("c1")
+	assert.Equal(t, "owner_lines_unread:7", rec.Access.Grants)
+	assert.Equal(t, first, at)
+	run(first.Add(time.Minute), "")
+	again, at := key("c1")
+	assert.Equal(t, rec.OwnerMessageID, again.OwnerMessageID)
+	assert.Equal(t, db.OrchestratorTurnAccess{Origin: "watchman"}, again.Access)
+	assert.Equal(t, first.Add(time.Minute), at)
+	other, at := key("o1")
+	assert.Equal(t, "mac", other.Access.Origin)
+	assert.Equal(t, first, at)
 }
 
 // TestEmbeddedTurn_CheckinRefusals: a check-in is a Watchman goal chat's turn
