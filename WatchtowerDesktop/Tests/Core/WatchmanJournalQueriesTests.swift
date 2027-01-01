@@ -195,8 +195,28 @@ final class WatchmanJournalQueriesTests: XCTestCase {
         XCTAssertEqual(night.waiting.first?.parkReason, "the PR was closed")
         XCTAssertEqual(night.decided.map(\.question), ["parked, seen", "answered"])
         XCTAssertEqual(night.pending.map(\.question), ["deciding"])
-        let live = try queue.read { try WatchmanJournalQueries.liveDeciding($0) }
-        XCTAssertEqual(live.map(\.question), ["deciding"])
+    }
+
+    /// The busy line: the rule of Go's `db.CountDecidingWatchmanItems`, a
+    /// deciding item whose lease still runs, its last second included. An
+    /// expired one is nobody's work: Watchman stopped in the middle of it.
+    func testLiveDecidingLeavesOutAnExpiredLease() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let wb = try TestDatabase.insertWorkbench(db)
+            for (question, state, lease) in [
+                ("runs", "deciding", "2026-11-16T01:50:00Z"), ("last second", "deciding", "2026-11-16T01:45:00Z"),
+                ("expired", "deciding", "2026-11-16T01:44:59Z"), ("no lease", "deciding", nil),
+                ("queued", "queued", "2026-11-16T01:50:00Z")
+            ] {
+                let id = try item(db, workbench: wb, created: "2026-11-16T01:40:00Z", state: state, outcome: "",
+                                  question: question)
+                try db.execute(sql: "UPDATE watchman_items SET lease_until = ? WHERE id = ?", arguments: [lease, id])
+            }
+        }
+        let now = date("2026-11-16T01:45:00Z")
+        let live = try queue.read { try WatchmanJournalQueries.liveDeciding($0, now: now) }
+        XCTAssertEqual(live.map(\.question), ["runs", "last second"])
     }
 
     /// What the row of a stopped command needs to be answered in the journal (#1397).
@@ -491,5 +511,69 @@ final class WatchmanJournalQueriesTests: XCTestCase {
         XCTAssertEqual(Set(WatchmanJournalQueries.observedTables),
                        ["watchman_items", "watchman_gaps", "owner_asks", "terminal_sessions", "targets", "target_status_history",
                         "watchman_relevance"])
+    }
+
+    /// Go's `ofOwnerChat`: the owner's decisions said in the Watchman chat, of the goal or of a task under it, in the
+    /// list and in its count; a session's own decision, another goal's and another workbench's are none.
+    func testDecisionsSaidInTheChat() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let wb = try TestDatabase.insertWorkbench(db)
+            let elsewhere = try TestDatabase.insertWorkbench(db, name: "acme-web", folder: "/tmp/acme-web")
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: wb)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: wb, parentID: goal)
+            let other = try TestDatabase.insertWorkbenchTarget(db, projectID: wb)
+            let dropped = try TestDatabase.insertWorkbenchTarget(db, projectID: wb, status: "dismissed", parentID: goal)
+            let underDropped = try TestDatabase.insertWorkbenchTarget(db, projectID: wb, parentID: dropped)
+            let foreign = try TestDatabase.insertWorkbenchTarget(db, projectID: elsewhere, parentID: goal)
+            let underForeign = try TestDatabase.insertWorkbenchTarget(db, projectID: wb, parentID: foreign)
+            let mine = try session(db, workbench: wb, target: goal)
+            try item(db, workbench: wb, created: "2026-11-16T01:00:00Z", question: "watchman's", session: mine)
+            let chat = "Said in the Watchman chat"
+            func decide(
+                _ text: String,
+                _ at: String,
+                workbench: Int64,
+                target: Int64,
+                session: Int64? = nil,
+                by: String = "owner",
+                why: String = chat
+            ) throws {
+                try db.execute(sql: """
+                    INSERT INTO session_decisions (workbench_id, session_id, target_id, decided_by, decision, why,
+                        owner_quote, created_at) VALUES (?, ?, ?, ?, ?, ?, 'my words', ?)
+                    """, arguments: [workbench, session, target, by, text, why, at])
+            }
+            try decide("first", "2026-11-16T01:01:00Z", workbench: wb, target: goal)
+            try decide("on a task", "2026-11-16T01:02:00Z", workbench: wb, target: task)
+            try decide("another goal", "2026-11-16T01:03:00Z", workbench: wb, target: other)
+            try decide("another workbench", "2026-11-16T01:04:00Z", workbench: elsewhere, target: goal)
+            try decide("in a session", "2026-11-16T01:05:00Z", workbench: wb, target: goal, session: mine)
+            try decide("its session is gone", "2026-11-16T01:06:00Z", workbench: wb, target: goal, why: "a reason")
+            try decide("an agent's", "2026-11-16T01:07:00Z", workbench: wb, target: goal, by: "agent")
+            try decide("dismissed", "2026-11-16T01:08:00Z", workbench: wb, target: dropped)
+            try decide("under a dismissed one", "2026-11-16T01:09:00Z", workbench: wb, target: underDropped)
+            try decide("another workbench's target", "2026-11-16T01:10:00Z", workbench: wb, target: foreign)
+            try decide("under that one", "2026-11-16T01:11:00Z", workbench: wb, target: underForeign)
+            let read = try WatchmanJournalQueries.decisions(db, target: goal, session: mine, workbench: wb)
+            XCTAssertEqual(read.owner.map(\.decision), ["on a task", "first"], "Go counts the same targets")
+            XCTAssertEqual(read.owner.first?.ownerQuote, "my words")
+            XCTAssertEqual(read.items.map(\.question), ["watchman's"])
+            XCTAssertEqual([read.total, read.new], [3, 1], "yours are in the total, never new to you")
+            XCTAssertEqual(try WatchmanJournalQueries.decisions(db, target: goal, session: mine, workbench: nil).owner,
+                           [], "a goal on no workbench")
+        }
+    }
+
+    /// The words Go writes for a decision said in the chat are the ones the query looks for.
+    func testOwnerChatWordsAreGos() throws {
+        let file = "internal/db/session_decisions.go"
+        var folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        while folder.path != "/", !FileManager.default.fileExists(atPath: folder.appendingPathComponent(file).path) {
+            folder.deleteLastPathComponent()
+        }
+        let source = try String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8)
+        let words = try XCTUnwrap(source.firstMatch(of: #/const OwnerChatDecisionWhy = "([^"]*)"/#)?.1)
+        XCTAssertEqual(SessionDecisionQueries.ownerChatWhy, String(words))
     }
 }

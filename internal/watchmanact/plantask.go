@@ -2,57 +2,20 @@ package watchmanact
 
 import (
 	"regexp"
-	"strconv"
 	"strings"
+
+	"watchtower/internal/plantask"
 )
 
 // A leaf made from a plan names its plan file and task in its intent
 // ("<path> — Task <n>"); the relevance check reads that task's text and the
 // paths its **Files** block names (spec 2026-12-01-watchman-autofinish §3).
 
-// planRefRe matches "<path>.md — Task <n>" (an em dash, an en dash or a
-// hyphen; the path may be backticked).
-var planRefRe = regexp.MustCompile("`?([^\\s`]+\\.md)`?\\s*(?:—|–|-)\\s*Task\\s+(\\d+)")
-
 // planRef reads the plan file and the task number an intent names.
-func planRef(intent string) (path string, task int, ok bool) {
-	m := planRefRe.FindStringSubmatch(intent)
-	if m == nil {
-		return "", 0, false
-	}
-	n, err := strconv.Atoi(m[2])
-	if err != nil || n <= 0 {
-		return "", 0, false
-	}
-	return m[1], n, true
-}
+func planRef(intent string) (path string, task int, ok bool) { return plantask.Ref(intent) }
 
-// planTaskBlock is the text of "### Task <n>:" in planText, up to the next
-// heading of the same or a higher level or a "---" rule; "" when the plan
-// has no such task.
-func planTaskBlock(planText string, task int) string {
-	head := "### Task " + strconv.Itoa(task) + ":"
-	lines := strings.Split(planText, "\n")
-	start := -1
-	for i, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), head) {
-			start = i
-			break
-		}
-	}
-	if start < 0 {
-		return ""
-	}
-	end := len(lines)
-	for i := start + 1; i < len(lines); i++ {
-		l := strings.TrimSpace(lines[i])
-		if l == "---" || strings.HasPrefix(l, "### ") || strings.HasPrefix(l, "## ") || strings.HasPrefix(l, "# ") {
-			end = i
-			break
-		}
-	}
-	return strings.TrimSpace(strings.Join(lines[start:end], "\n"))
-}
+// planTaskBlock is the text of task in planText; "" when the plan has none.
+func planTaskBlock(planText string, task int) string { return plantask.Block(planText, task) }
 
 // planTaskPaths are the backticked paths of task's **Files** block in
 // planText: the "**Files:**" line itself, with or without a verb ("**Files:**

@@ -26,6 +26,7 @@ import (
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
+	"watchtower/internal/diagnostics"
 	"watchtower/internal/fsutil"
 	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/orchestrator"
@@ -434,12 +435,70 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 			origin, grants = ownerTurnOrigin(database, binding.ConversationID, turn, access), access.Grants
 		}
 		access := orchestrator.ParseAccess(origin, grants)
-		// A check-in (#3048 D4) files only the proposals the gate lets
-		// through, each as a card, whatever the owner's trust.
-		binding.TurnGate, binding.AskOnly = orchestrator.WatchmanTurnGate(access), access.AsksOnly()
+		if access.Origin == orchestrator.OriginWatchman {
+			access.StartTurn = startTurnWrites(database, binding.ContextID)
+		}
+		binding.TurnGate = orchestrator.WatchmanTurnGate(access)
+		if access.Origin == orchestrator.OriginWatchman {
+			// A check-in acts inside its bounds (spec
+			// 2026-12-29-watchman-manager §2.2): its list and budget (read
+			// again as each write's row is inserted), some tools as cards,
+			// no knowledge reads, armed sessions only.
+			binding.TurnGate = orchestrator.CheckinGate(access, database, binding.ConversationID, turn)
+			binding.AdmitTx = orchestrator.CheckinAdmit(binding.ConversationID, turn)
+			binding.CardOnly, binding.ReadGate = orchestrator.CheckinCardOnly(access), orchestrator.CheckinReadGate(access)
+			binding.Unattended = true
+			binding.StartTurn = startTurnMovesGroups(database, binding.ContextID)
+		}
+		surface, conversation := binding.Surface, binding.ConversationID
+		binding.TurnRunning = func() error {
+			if _, err := checkTurnBinding(database, surface, conversation, turn, os.Getenv); err != nil {
+				return err
+			}
+			return checkTurnHoldsLock(database, conversation, turn)
+		}
 	}
 	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return binding, nil
+}
+
+// startTurnMovesGroups reports whether a check-in of goal (its context id) is
+// the goal's start turn, which moves a clean group of tasks under the goal with
+// no card (tools.Binding.StartTurn). Unlike startTurnWrites it stays yes once
+// the goal was rewritten. An unreadable answer is no: the move then files a
+// card.
+func startTurnMovesGroups(database *db.DB, goal string) bool {
+	id, err := strconv.ParseInt(goal, 10, 64)
+	if err != nil {
+		return false
+	}
+	pending, err := database.WatchmanStartPending(context.Background(), id)
+	if err != nil {
+		fmt.Fprintf(mcpStderr, "watchtower: goal %d: whether this is its start turn is not known (%s); a group of tasks moves with a card\n",
+			id, diagnostics.ErrorClass(err.Error()))
+		return false
+	}
+	return pending
+}
+
+// startTurnWrites reports whether a check-in of goal (its context id) may
+// write the goal at once: it is the start turn and none wrote it before. An
+// unreadable answer is no: the write then files a card.
+func startTurnWrites(database *db.DB, goal string) bool {
+	id, err := strconv.ParseInt(goal, 10, 64)
+	if err != nil {
+		return false
+	}
+	pending, err := database.WatchmanStartPending(context.Background(), id)
+	if err == nil && pending {
+		pending, err = db.WatchmanStartMayWriteGoal(context.Background(), database, id)
+	}
+	if err != nil {
+		fmt.Fprintf(mcpStderr, "watchtower: goal %d: whether this is its start turn is not known (%s); a new goal is filed as a card\n",
+			id, diagnostics.ErrorClass(err.Error()))
+		return false
+	}
+	return pending
 }
 
 // ownerTurnOrigin is the origin a checked owner turn writes with: the
@@ -591,11 +650,7 @@ func checkTurnBinding(database *db.DB, surface string, conversation int64, turn 
 	if !inFlight {
 		return refuse("turn %q has no reply in flight", turn)
 	}
-	var file string
-	if err := database.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
-		return refuse("reading the database file: %w", err)
-	}
-	lockPath, err := chatstore.TurnLockPathFor(file, conversation)
+	lockPath, err := turnLockPath(ctx, database, conversation)
 	if err != nil {
 		return refuse("%w", err)
 	}
@@ -607,6 +662,35 @@ func checkTurnBinding(database *db.DB, surface string, conversation int64, turn 
 		return refuse("turn %q is not running", turn)
 	}
 	return rec.Access, nil
+}
+
+// turnLockPath is the turn lock file of conversation in database's folder.
+func turnLockPath(ctx context.Context, database *db.DB, conversation int64) (string, error) {
+	var file string
+	if err := database.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
+		return "", fmt.Errorf("reading the database file: %w", err)
+	}
+	return chatstore.TurnLockPathFor(file, conversation)
+}
+
+// checkTurnHoldsLock refuses unless the turn lock names turn as its holder.
+// checkTurnBinding sees only that the lock is held: a child left by a crashed
+// turn passes it while the next turn holds the lock and has no row yet. A
+// live turn always passes: `ai query` writes the name before it starts the
+// provider, whose child this is (beginCompose).
+func checkTurnHoldsLock(database *db.DB, conversation int64, turn string) error {
+	lockPath, err := turnLockPath(context.Background(), database, conversation)
+	if err != nil {
+		return err
+	}
+	holder, err := chatstore.TurnLockHolder(lockPath)
+	if err != nil {
+		return err
+	}
+	if holder != turn {
+		return fmt.Errorf("turn %q does not hold the turn lock", turn)
+	}
+	return nil
 }
 
 // checkNarrowContext checks a chat binding against the stored conversation.

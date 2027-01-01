@@ -53,6 +53,7 @@ final class DuoLinkGuardTests: XCTestCase {
         "Features/Chats/ChatOfflineCopy.swift",
         "Features/Chats/ChatScreenSight.swift",
         "Features/Chats/ChatSendCoordinator.swift",
+        "Features/Chats/ChatTakenMessages.swift",
         "Features/Chats/ChatWireKitConformances.swift",
         "Features/Chats/ChatsCenter.swift",
         "Features/Chats/ChatsGateModel.swift",
@@ -71,6 +72,7 @@ final class DuoLinkGuardTests: XCTestCase {
         "Features/Inbox/InboxReplySheet.swift",
         "Features/Inbox/InboxShortBrief.swift",
         "Features/Inbox/InboxSwipeActions.swift",
+        "Features/Inbox/InboxTuneSession+Waiting.swift",
         "Features/Inbox/InboxTuneSession.swift",
         "Features/Inbox/InboxTuneSheet.swift",
         "Features/Inbox/TuneChatClient.swift",
@@ -116,13 +118,16 @@ final class DuoLinkGuardTests: XCTestCase {
         "Features/Workbench/Watchman/SessionScreen.swift",
         "Features/Workbench/Watchman/WatchmanChatClient.swift",
         "Features/Workbench/Watchman/WatchmanChatParts.swift",
+        "Features/Workbench/Watchman/WatchmanChatScreen.swift",
         "Features/Workbench/Watchman/WatchmanChatView.swift",
         "Features/Workbench/Watchman/WatchmanDecisionViews.swift",
         "Features/Workbench/Watchman/WatchmanDetailView.swift",
         "Features/Workbench/Watchman/WatchmanGoalSheet.swift",
         "Features/Workbench/Watchman/WatchmanLines.swift",
         "Features/Workbench/Watchman/WatchmanPhoneText.swift",
+        "Features/Workbench/Watchman/WatchmanProgressRows.swift",
         "Features/Workbench/Watchman/WatchmanSessionCenter.swift",
+        "Features/Workbench/Watchman/WatchmanSessionOverview.swift",
         "Features/Workbench/Watchman/WatchmanSessionPanel.swift",
         "Features/Workbench/Watchman/WatchmanStartFields.swift",
         "Features/Workbench/Watchman/WatchmanStartModel.swift",
@@ -159,14 +164,27 @@ final class DuoLinkGuardTests: XCTestCase {
         }
     }
 
-    /// A list-column screen pushes nothing of its own (iPhone Duo spec §4): a `navigationDestination(item:)` or
-    /// `(isPresented:)` there would push into the list column instead of the detail. Its pushes go on the tab's path.
+    /// A list-column screen pushes nothing of its own (iPhone Duo spec §4): a `navigationDestination(item:)`
+    /// there would push into the list column instead of the detail. Its pushes go on the tab's path.
     func testListColumnFilesHaveNoLocalPushes() throws {
         for file in Self.listColumnFiles {
             let source = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
             for push in ["navigationDestination(item:", "navigationDestination(isPresented:"] {
                 XCTAssertFalse(source.contains(push), "\(file) sits in a list column: push on the tab's path, not \(push)")
             }
+        }
+    }
+
+    /// A session's Report pushed with `navigationDestination(isPresented:)` was laid out thousands of times inside one
+    /// commit and held the main thread for up to minutes (#4134); with `(item:)` it is laid out a few times.
+    /// Only for the tabs in two columns (`TabColumns`: Inbox, Chats, Workbench). The flag pushes of the subscription page
+    /// (`MacsView`, `MacDetailView` in Settings, `WelcomeView` in onboarding) sit in one plain stack at every width.
+    func testNoScreenOfTheColumnTabsIsPushedByAFlag() throws {
+        let flagPush = #"navigationDestination\(\s*isPresented:"#
+        XCTAssertNotNil("navigationDestination(\n    isPresented: $shows)".range(of: flagPush, options: .regularExpression))
+        for file in Self.listColumnFiles + Self.detailOnlyFiles {
+            let source = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertNil(source.range(of: flagPush, options: .regularExpression), "\(file): push with navigationDestination(item:)")
         }
     }
 

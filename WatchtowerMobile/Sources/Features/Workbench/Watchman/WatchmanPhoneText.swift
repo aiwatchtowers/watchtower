@@ -1,4 +1,6 @@
+import ChatWire
 import Foundation
+import WatchtowerInterface
 import WatchtowerKit
 
 /// The Watchman mode's words on the phone (watchman-mode mockup 7); the sheet's own sentences are the Kit's
@@ -39,6 +41,9 @@ enum WatchmanPhoneText {
     static func throughTarget(_ target: Int64) -> String {
         "Watchman has this session through target #\(target), but not with this goal."
     }
+    static func throughSession(_ session: Int64) -> String {
+        "Watchman has this session through session \(session), but not with this goal."
+    }
     static let sessionOver = "That session is over. Your goal and criteria are saved here."
     static let startNew = "Start with a new session"
     static let tryAgain = "Try again"
@@ -66,7 +71,7 @@ enum WatchmanPhoneText {
     static let reload = "Reload"
     static let add = "Add"
     static let remove = "Remove"
-    static let doneWhen = "Done when"
+    static let doneWhen = WatchmanGoalProgress.doneWhen
     static let goal = "Goal"
     static let criterionPlaceholder = "What must be true"
     static let instructionTitle = "Instruction"
@@ -92,32 +97,20 @@ enum WatchmanPhoneText {
     static let watchmanAccessibility = "Watchman"
     static let withWatchman = "With Watchman"
     static let latestInJournal = "Latest in the journal"
+    static let chatWithWatchman = "Chat with Watchman"
     static let chatHint = "Ask Watchman, correct it, or change the goal.\nIt answers the agent for you."
     static let goalReached = "Goal reached"
     static let stateWorking = "Working"
+    /// Not the Mac's "needs you": the payload does not say whether the owner is needed.
+    static let blocked = "blocked"
     static let waitingForYou = "Waiting for you"
     static let needsApproval = "Needs approval"
 
     static func handOverTitle(_ session: Int64) -> String { "Hand #\(session) to Watchman?" }
 
-    static func criteria(met: Int, total: Int) -> String { "\(met)/\(total)" }
-
-    static func tasks(merged: Int, total: Int) -> String { "\(merged)/\(total) tasks" }
-
     static func criteriaOf(met: Int, total: Int) -> String { "\(met) of \(total) criteria" }
 
-    static func tasksOf(merged: Int, total: Int) -> String { "\(merged) of \(total) tasks" }
-
-    /// The criteria bar's value for VoiceOver: "2 of 5 criteria met, 1 not met, 2 open".
-    static func criteriaValue(_ criteria: [WatchmanSession.Criterion]) -> String {
-        let met = criteria.filter { $0.verdict == .met }.count
-        let notMet = criteria.filter { $0.verdict == .notMet }.count
-        let open = criteria.count - met - notMet
-        var parts = ["\(criteriaOf(met: met, total: criteria.count)) met"]
-        if notMet > 0 { parts.append("\(notMet) not met") }
-        if open > 0 { parts.append("\(open) open") }
-        return parts.joined(separator: ", ")
-    }
+    static func tasksOf(merged: Int, total: Int) -> String { WatchmanGoalProgress.tasksCount(merged: merged, total: total) }
 
     static func tasksValue(merged: Int, total: Int) -> String { "\(tasksOf(merged: merged, total: total)) merged" }
 
@@ -132,29 +125,22 @@ enum WatchmanPhoneText {
         " · \(at.formatted(date: .omitted, time: .shortened))" + (isDecision ? " · decided" : "")
     }
 
-    static func working(_ since: Date?, criteria: String, tasks: String, now: Date) -> String {
-        let parts = [since.map { "Working \(duration(now.timeIntervalSince($0)))" }, "criteria \(criteria)", tasks]
-        return parts.compactMap { $0 }.joined(separator: " · ")
-    }
-
     static func duration(_ seconds: TimeInterval) -> String {
         let minutes = max(0, Int(seconds) / 60)
         return minutes >= 60 ? "\(minutes / 60) h \(minutes % 60) m" : "\(minutes) m"
     }
 
     static func stage(_ item: WatchmanProgress.Item) -> String {
-        if item.blocked { return "waits" }
+        // Merged wins over blocked, as on the Mac.
+        if item.blocked, item.stage != .merged { return blocked }
         switch item.stage {
-        case .review: return reviewRound(item)
-        case .code: return "coding"
-        case .plan: return "planning"
-        case .merged: return "merged"
+        case .review: return WatchmanGoalProgress.Stage.review.word
+        case .code: return WatchmanGoalProgress.Stage.coding.word
+        case .plan: return WatchmanGoalProgress.Stage.planned.word
+        case .merged: return WatchmanGoalProgress.Stage.merged.word
         default: return item.stage.rawValue
         }
     }
-
-    /// "review 3": the review round the task is in, or came back from.
-    static func reviewRound(_ item: WatchmanProgress.Item) -> String { "review \(max(1, item.rounds.count))" }
 
     static func verdict(_ verdict: WatchmanSession.Verdict) -> String {
         switch verdict {
@@ -250,4 +236,32 @@ enum WatchmanPhoneText {
     }
 
     static func draftedFrom(_ target: Int64) -> String { "drafted from #\(target)" }
+
+    // MARK: - A chat message the Mac has taken
+
+    /// Under the oldest waiting message while Watchman's own check holds the chat.
+    static let finishingCheck = "Watchman is finishing a check. It answers you next."
+    static let onlyRead = "This message waited too long, so Watchman only read it. Send it again if it still counts."
+    static let pickDropped = "The model you picked is not available now. Watchman answered with Auto."
+    static let attachAgain = "Attach the files again."
+    /// The bubble of a waiting message that is files alone.
+    static let filesOnly = "Files"
+    /// On the session's screen, once, for a message that came back while its chat was closed.
+    static let messageReturned = "Watchman did not get your waiting message. Its text is kept in his chat."
+    /// The same for files alone: there is no text to keep.
+    static let messageReturnedFiles = "Watchman did not get your waiting files. Attach them again in his chat."
+
+    /// Over the field, for a message that came back: `reason` is the Mac's word for it.
+    /// Only a reason it knows is shown: "couldn't start" says nothing more, and another text may be a raw error.
+    static func couldNotStart(_ reason: String, hadFiles: Bool) -> String {
+        let aboutFiles = ["a file is gone", "a file can't be used"].contains(reason)
+        let known = aboutFiles || ["taken back", "goal reached", "chat is off for this phone"].contains(reason)
+        let line = known ? "Watchman couldn't start this message: \(reason)." : "Watchman couldn't start this message."
+        return hadFiles || aboutFiles ? line + " " + attachAgain : line
+    }
+
+    /// The lines under an owner message the Mac started late or with another model, in the order they are drawn.
+    static func notes(under message: ChatFeed.Message) -> [String] {
+        [message.readOnly ? onlyRead : nil, message.pickDropped ? pickDropped : nil].compactMap(\.self)
+    }
 }

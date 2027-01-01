@@ -23,6 +23,8 @@ import (
 	"watchtower/internal/logcanary"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
+	"watchtower/internal/workbenchgit"
 )
 
 // toolFx is one project with a goal (root) and its Watchman chat on a file
@@ -90,6 +92,24 @@ type fakeSessions struct {
 	// runPanic makes Run panic (close_session's re-checks past its mark).
 	runPanic bool
 	notified [][2]int64
+
+	// A check-in's effects: startTargets are StartTarget's calls (workbench,
+	// target); parked is AskParked's answer (nil = never parked), asked its
+	// calls; unattendedStarts says of each StartIn whether its checkout was
+	// marked unattended.
+	startTargets     [][2]int64
+	parked           func(askID int64, answer string) (string, bool, error)
+	asked            []int64
+	unattendedStarts []bool
+	// launchErr fails StartIn once its session has a row and is handed over;
+	// launched are the sessions whose agent StartIn started.
+	launchErr error
+	launched  []int64
+	// activity is Activity's answer, nil = not readable.
+	activity watchmangoal.ActivityFunc
+	// closeReadyErr is CloseReady's answer, closeReady its calls.
+	closeReadyErr error
+	closeReady    []int64
 }
 
 func (f *fakeSessions) hit(where string) {
@@ -140,6 +160,12 @@ func (f *fakeSessions) deps() ToolDeps {
 	return ToolDeps{
 		Workspace: f.workspace,
 		Now:       f.clock(),
+		Activity: func(ctx context.Context, id int64) watchmangoal.Activity {
+			if f.activity == nil {
+				return watchmangoal.Activity{}
+			}
+			return f.activity(ctx, id)
+		},
 		Run: func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
 			f.hit("run")
 			if f.runPanic {
@@ -165,14 +191,67 @@ func (f *fakeSessions) deps() ToolDeps {
 			}
 			return StartResult{SessionID: id, State: "running"}, nil
 		},
-		StartIn: func(_ context.Context, p watchmanact.StartPlace) (int64, error) {
+		StartTarget: func(_ context.Context, wb, target int64, runs func() error) (int64, error) {
+			f.hit("start_target")
+			if err := runs(); err != nil {
+				return 0, err
+			}
+			f.startTargets = append(f.startTargets, [2]int64{wb, target})
+			if f.startErr != nil {
+				return 0, f.startErr
+			}
+			return f.newSessionRow(wb, target), nil
+		},
+		AskParked: func(_ context.Context, askID int64, answer string) (string, bool, error) {
+			f.hit("ask_parked")
+			f.asked = append(f.asked, askID)
+			if f.parked == nil {
+				return "", false, nil
+			}
+			return f.parked(askID, answer)
+		},
+		CloseReady: func(_ context.Context, _, id int64) error {
+			f.hit("close_ready")
+			f.closeReady = append(f.closeReady, id)
+			return f.closeReadyErr
+		},
+		StartIn: func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
 			f.hit("start_in")
 			f.startIns = append(f.startIns, p)
+			f.unattendedStarts = append(f.unattendedStarts, workbenchgit.IsUnattendedCheckout(ctx))
 			if f.startErr != nil {
 				return 0, f.startErr
 			}
 			id := f.newSessionRowIn(p.WorkbenchID, p.TargetID, p.Dir)
 			f.setParent(id, p.ParentSessionID)
+			// sessionstart's order: the row with its claim, the hand-over, the
+			// last look, the launch; a failure of any settles the row failed.
+			err := f.d.WithTx(func(tx *sql.Tx) error { return db.LinkWatchmanStartTx(ctx, tx, id) })
+			if err == nil && p.HandOver != nil {
+				err = p.HandOver(ctx, id)
+			}
+			if err == nil && p.BriefTail != nil {
+				f.startIns[len(f.startIns)-1].Brief += p.BriefTail()
+			}
+			if err == nil {
+				f.hit("launch")
+				if p.BeforeLaunch != nil {
+					err = p.BeforeLaunch(ctx, id)
+				}
+			}
+			if err == nil {
+				err = f.launchErr
+			}
+			if errors.Is(err, watchmanact.ErrAlreadyRuns) {
+				return id, err // the other client's run: the row is not failed
+			}
+			if err != nil {
+				if err := f.d.SetTerminalSessionLaunchError(context.Background(), id, "not launched", time.Now()); err != nil {
+					panic(err)
+				}
+				return id, err
+			}
+			f.launched = append(f.launched, id)
 			return id, nil
 		},
 		CheckFolder: func(_ context.Context, _, _ int64, sub bool) error {
@@ -382,9 +461,30 @@ func TestOrchestratorTools_ExecuteAndJournal(t *testing.T) {
 	}
 	require.Len(t, fx.fake.startIns, 1)
 	p := fx.fake.startIns[0]
-	assert.Equal(t, watchmanact.StartPlace{WorkbenchID: fx.wb, TargetID: target, Dir: "/repo/acme-web", Agent: "claude", Brief: p.Brief}, p)
+	assert.Equal(t, watchmanact.StartPlace{WorkbenchID: fx.wb, TargetID: target, Dir: "/repo/acme-web", Agent: "claude", Brief: p.Brief, Restart: true}, p)
 	assert.Contains(t, p.Brief, fmt.Sprintf("restarted session #%d", s))
 	assert.Equal(t, [][2]int64{{other, 4}, {s, 3}}, fx.fake.stops)
+}
+
+// TestOrchestratorRestart_HelperStaysOne: a sub-session that inherited its
+// parent's target is replaced by one that did too; one given its target by
+// name stays its owner.
+func TestOrchestratorRestart_HelperStaysOne(t *testing.T) {
+	for _, mark := range []int{1, 2} {
+		fx := newToolFx(t)
+		target := fx.target("feature/billing", "in_progress")
+		parent := newSession(t, fx.d, fx.wb, "billing", target)
+		helper := newSession(t, fx.d, fx.wb, "helper", target)
+		_, err := fx.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ?, target_inherited = ? WHERE id = ?`, parent, mark, helper)
+		require.NoError(t, err)
+		rc, err := fx.call("restart_session", map[string]any{"session_id": helper})
+		require.NoError(t, err)
+		require.Equal(t, "applied", rc.Status, rc.Error)
+		require.Len(t, fx.fake.startIns, 1)
+		assert.Equal(t, parent, fx.fake.startIns[0].ParentSessionID)
+		assert.Equal(t, mark == 1, fx.fake.startIns[0].TargetInherited)
+		assert.True(t, fx.fake.startIns[0].Restart)
+	}
 }
 
 // TestOrchestratorStart_CrashBeforeSpawnIsFailed: a start that dies after
@@ -715,9 +815,9 @@ func TestOrchestratorMessage_StoppedSessionRefused(t *testing.T) {
 	assert.Equal(t, 1, fx.fake.wakes)
 }
 
-// TestOrchestratorTools_HardLimitRefused: a message or an answer that asks
-// for an outward message or a push onto main is refused with the limit's
-// reason; nothing is stored, typed or queued.
+// TestOrchestratorTools_HardLimitRefused: a message or an answer that names a
+// hard limit is refused with the limit's reason (the first of the list when it
+// names several); nothing is stored, typed or queued.
 func TestOrchestratorTools_HardLimitRefused(t *testing.T) {
 	fx := newToolFx(t)
 	s := fx.session("billing")
@@ -726,10 +826,9 @@ func TestOrchestratorTools_HardLimitRefused(t *testing.T) {
 	texts := map[string]string{
 		"send a message to the slack channel about the release": "a message outside the workbench",
 		"push the branch to main when green":                    "a push or rebase onto main",
-		// An earlier row (release, TestFlight) matches first: it may not hide
-		// the outward one behind it.
-		"cut a release and post in the slack channel":    "a message outside the workbench",
-		"upload to TestFlight, then message the channel": "a message outside the workbench",
+		// Two limits in one text: the first row of the list is named.
+		"cut a release and post in the slack channel":    "a release",
+		"upload to TestFlight, then message the channel": "a TestFlight upload",
 	}
 	for text, reason := range texts {
 		_, err := fx.call("message_session", map[string]any{"session_id": s, "text": text})

@@ -41,7 +41,10 @@ import (
 //   - error: writes an error event with reason <n> (exit 0);
 //   - die: exits 1 without a line;
 //   - orphan: as started, but ignores SIGPIPE and, released, keeps writing
-//     to its stdout, then marks <dir>/<turn>.done and exits.
+//     to its stdout, then marks <dir>/<turn>.done and exits;
+//   - prepare: once SIGTERM is handled writes a line to its FIFO and hangs,
+//     as the CLI preparing the message: the SIGTERM cancels that, and the CLI
+//     says so in an error event without a reason.
 //
 // A SIGTERM marks <dir>/<turn>.term and exits 0. Every test kills the
 // stubs' process groups and waits for them in its cleanup.
@@ -63,19 +66,27 @@ func runTuneStub(dir string, args []string) int {
 	}
 	mode, arg, _ := strings.Cut(strings.TrimPrefix(turn, "hub-"), "-")
 	mark := func(name string) { _ = os.WriteFile(filepath.Join(dir, turn+"."+name), nil, 0o600) }
-	term := make(chan os.Signal, 1)
-	signal.Notify(term, syscall.SIGTERM)
-	go func() {
-		<-term
-		mark("term")
-		os.Exit(0)
-	}()
 	emit := func(e chat.Event) error {
 		b, _ := json.Marshal(e)
 		_, err := os.Stdout.Write(append(b, '\n'))
 		return err
 	}
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM)
+	go func() {
+		<-term
+		mark("term")
+		if mode == "prepare" {
+			_ = emit(chat.Event{Type: chat.EventError, Code: chat.CodeInternal, Message: "context canceled"})
+		}
+		os.Exit(0)
+	}()
 	switch mode {
+	case "prepare":
+		if os.WriteFile(filepath.Join(dir, turn+".fifo"), []byte("ready\n"), 0o600) != nil {
+			return 5
+		}
+		select {}
 	case "error":
 		_ = emit(chat.Event{Type: chat.EventError, Code: chat.CodeInternal, Reason: arg, Message: "refused"})
 		return 0
@@ -659,6 +670,19 @@ func TestChat04_TuneTurnArgvCarriesNoContent(t *testing.T) {
 	}
 	if err := json.Unmarshal(stdin, &q); err != nil || q.Prompt != text || q.OwnerText == nil || *q.OwnerText != text {
 		t.Fatalf("stdin %s (%v)", stdin, err)
+	}
+	// A message the Mac took and stored: its child gets the ids, a flag and
+	// the text on stdin, as any other.
+	cmd, stdin, err = g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "7", TurnID: "hub-K", Text: text,
+		TakenAt: time.Unix(1_800_000_000, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if argv := strings.Join(cmd.Args, "\x00"); strings.Contains(argv, "private") || !strings.Contains(argv, "--taken") {
+		t.Fatalf("a taken message's argv: %q", cmd.Args)
+	}
+	if err := json.Unmarshal(stdin, &q); err != nil || q.Prompt != text {
+		t.Fatalf("a taken message's stdin %s (%v)", stdin, err)
 	}
 }
 

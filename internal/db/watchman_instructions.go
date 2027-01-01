@@ -139,29 +139,36 @@ func (db *DB) WatchmanSessionInstructionTexts() (map[int64]string, error) {
 // sessionID (the oldest-armed one whose subtree holds the session's ticket,
 // as WatchmanSessionsUnderArmedTargets picks; "" when none covers it or it
 // has no text) and the session's own text. A session being deleted reads
-// no target text (PROJ-17).
+// no target text (PROJ-17). For a session covered through its parent both
+// come from its covering session, and its own text is added after them.
 func (db *DB) WatchmanSessionInstructions(sessionID int64) (target, session string, err error) {
+	var own string
 	err = db.QueryRow(`
 		WITH RECURSIVE sub(root, id) AS (
 			SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
 			UNION
 			SELECT sub.root, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
-		),
+		), `+coveredCTE(watchmanArmingTable)+`,
+		at(id) AS (SELECT COALESCE((SELECT via FROM covered WHERE id = ?1), ?1)),
 		cover AS (
 			SELECT sub.root AS root FROM terminal_sessions ts
 			JOIN sub ON ts.target_id = sub.id
 			JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
-			WHERE ts.id = ?1 AND ts.`+NotDeletingSQL+`
+			WHERE ts.id = (SELECT id FROM at) AND ts.`+NotDeletingSQL+`
 			ORDER BY a.armed_at, sub.root LIMIT 1
 		)
 		SELECT
 			COALESCE((SELECT i.text FROM watchman_instructions i JOIN cover ON i.scope = 'target' AND i.ref_id = cover.root), ''),
+			COALESCE((SELECT text FROM watchman_instructions WHERE scope = 'session' AND ref_id = (SELECT id FROM at) AND ref_id <> ?1), ''),
 			COALESCE((SELECT text FROM watchman_instructions WHERE scope = 'session' AND ref_id = ?1), '')`,
-		sessionID).Scan(&target, &session)
+		sessionID).Scan(&target, &session, &own)
 	if err != nil {
 		return "", "", fmt.Errorf("reading watchman instructions of session %d: %w", sessionID, err)
 	}
-	return target, session, nil
+	if session != "" && own != "" {
+		return target, session + "\n" + own, nil
+	}
+	return target, session + own, nil
 }
 
 // WatchmanProjectInstruction is the project goal of sessionID: the

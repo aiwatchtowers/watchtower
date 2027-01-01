@@ -32,6 +32,11 @@ struct ChatOutgoingSend: Codable, Equatable, Sendable {
     let createdAt: Date
     /// An Inbox Tune send (`tune_turn`); absent on a main-chat send and on a row an older build kept.
     var tune: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    /// The newest owner message the phone had when a Tune send went (`ChatProvisionalTurn.ownerMessageFloor`).
+    var ownerMessageFloor: Int64?
+    /// The turn ids of the returned messages whose text the field held when it went (`ChatTakenMessages`): applied, they
+    /// are used; given back after a relaunch, the draft holds them again.
+    var returned: [String]? // swiftlint:disable:this discouraged_optional_collection
 }
 
 /// One chat as the phone holds it offline: the last feed it decoded and every page under it.
@@ -84,6 +89,14 @@ final class ChatOfflineCopy: @unchecked Sendable {
                 CREATE TABLE IF NOT EXISTS chat_draft_files (
                     conversation_id INTEGER PRIMARY KEY,
                     body BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_taken (
+                    turn_id TEXT PRIMARY KEY,
+                    body BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_watchman (
+                    session_id INTEGER PRIMARY KEY,
+                    conversation_id INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS chat_copy_pages (
                     conversation_id INTEGER NOT NULL,
@@ -195,6 +208,48 @@ final class ChatOfflineCopy: @unchecked Sendable {
             }
         }
         return (sends, undecodable)
+    }
+
+    // MARK: The messages the Mac took (`ChatTakenMessages`)
+
+    func saveTaken(_ row: ChatTakenRow) throws {
+        let body = try JSONEncoder().encode(row)
+        try queue.write { db in
+            try db.execute(sql: "INSERT OR REPLACE INTO chat_taken (turn_id, body) VALUES (?, ?)", arguments: [row.turnID, body])
+        }
+    }
+
+    func deleteTaken(_ turnID: String) throws {
+        try queue.write { db in try db.execute(sql: "DELETE FROM chat_taken WHERE turn_id = ?", arguments: [turnID]) }
+    }
+
+    /// Every kept row; one that no longer decodes is logged by its key and skipped (the Mac's list still names it).
+    func takenRows() throws -> [ChatTakenRow] {
+        try queue.read { db in try Row.fetchAll(db, sql: "SELECT turn_id, body FROM chat_taken") }.compactMap { row in
+            do {
+                return try JSONDecoder().decode(ChatTakenRow.self, from: row["body"] as Data)
+            } catch {
+                let key: String = row["turn_id"]
+                Self.logger.error("""
+                    taken message unreadable, skipped: \(String(describing: type(of: error)), privacy: .public) \
+                    key \(key, privacy: .public)
+                    """)
+                return nil
+            }
+        }
+    }
+
+    func saveWatchmanChat(session: Int64, conversation: Int64) throws {
+        try queue.write { db in
+            try db.execute(sql: "INSERT OR REPLACE INTO chat_watchman (session_id, conversation_id) VALUES (?, ?)",
+                           arguments: [session, conversation])
+        }
+    }
+
+    /// The Watchman chat of each session, by session id.
+    func watchmanChats() throws -> [Int64: Int64] {
+        let rows = try queue.read { db in try Row.fetchAll(db, sql: "SELECT session_id, conversation_id FROM chat_watchman") }
+        return rows.reduce(into: [:]) { $0[$1["session_id"]] = $1["conversation_id"] }
     }
 
     // MARK: The drafts' files (#3015)

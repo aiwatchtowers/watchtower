@@ -15,6 +15,8 @@ package struct WatchmanReachedReport: Equatable, Sendable {
     package init(note: String, handedAt: Date?, reachedAt: Date, state: WatchmanArmedState) {
         if !state.isArmed {
             headline = "the session is yours again"
+        } else if state.targets.isEmpty, !state.ownRow, let through = state.through {
+            headline = "still handed over through session \(through.session): take it back there, or give it a new goal"
         } else if state.targets.isEmpty {
             headline = "the session is still handed over to Watchman: take it back, or give it a new goal"
         } else {

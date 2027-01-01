@@ -187,6 +187,9 @@ func (db *DB) PromoteSubItemToChild(parentID int64, idx int, overrides PromoteOv
 	if err != nil {
 		return 0, fmt.Errorf("getting child id: %w", err)
 	}
+	if err := markGoalsDueOnParents(tx, sql.NullInt64{Int64: parentID, Valid: true}); err != nil {
+		return 0, err
+	}
 
 	// Remove the promoted sub-item from the parent's sub_items JSON.
 	remaining := make([]promoteSubItem, 0, len(items)-1)

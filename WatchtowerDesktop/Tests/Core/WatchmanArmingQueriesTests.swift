@@ -63,7 +63,7 @@ final class WatchmanArmingQueriesTests: XCTestCase {
             _ = try session(db, target: task)
             try TestDatabase.armWatchman(db, "session", id, at: Self.early)
             XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db), [
-                id: WatchmanArmedState(arming: .direct(since: date(Self.early)), ownRow: true, goal: .init(met: 1, total: 2))
+                id: WatchmanArmedState(arming: .direct(since: date(Self.early)), ownRow: true, goal: .init(met: 1, total: 2, tasks: 1))
             ])
             XCTAssertEqual(try WatchmanArmingQueries.session(db, showing: task), id)
         }
@@ -87,9 +87,136 @@ final class WatchmanArmingQueriesTests: XCTestCase {
             let states = try WatchmanArmingQueries.armedSessions(db)
             func covered(ownRow: Bool) -> WatchmanArmedState {
                 .init(arming: .viaTarget(since: date(Self.early)), ownRow: ownRow, targets: [top, group],
-                      goal: .init(met: 1, total: 2))
+                      goal: .init(met: 1, total: 2, tasks: 1))
             }
             XCTAssertEqual(states, [id: covered(ownRow: false), own: covered(ownRow: true)])
+        }
+    }
+
+    /// Go's rule for the goal's tasks: the leaves under it on its workbench. A dismissed target counts for nothing,
+    /// neither does what is under it, and a target whose children are all dismissed is a leaf.
+    func testTheGoalsTasksAreItsLeaves() throws {
+        try pool.write { db in
+            func target(_ parent: Int64?, _ status: String = "todo", project other: Int64? = nil) throws -> Int64 {
+                try TestDatabase.insertWorkbenchTarget(db, projectID: other ?? project, status: status, parentID: parent)
+            }
+            let goal = try target(nil)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["met"])
+            _ = try target(goal, "done")
+            let group = try target(goal)
+            _ = try target(group, "done")
+            _ = try target(group, "in_progress")
+            let emptied = try target(goal)
+            _ = try target(emptied, "dismissed")
+            // The rollup trigger dismissed the parent with its only child; the owner takes it back.
+            try db.execute(sql: "UPDATE targets SET status = 'todo' WHERE id = ?", arguments: [emptied])
+            let dismissed = try target(goal, "dismissed")
+            _ = try target(dismissed, "done")
+            _ = try target(goal, "done", project: TestDatabase.insertWorkbench(db, name: "other", folder: "/tmp/other"))
+            let id = try session(db, target: goal)
+            try TestDatabase.armWatchman(db, "session", id, at: Self.early)
+            XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db)[id]?.goal, .init(met: 1, total: 1, merged: 2, tasks: 4))
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-09T04:00:00Z' WHERE target_id = ?", arguments: [goal])
+            XCTAssertEqual(
+                try WatchmanArmingQueries.armedSessions(db)[id]?.goal, .init(met: 1, total: 1, merged: 2, tasks: 4, isReached: true))
+        }
+    }
+
+    private func child(_ db: Database, of parent: Int64, target: Int64? = nil, kind: TerminalSession.Kind = .claude) throws -> Int64 {
+        let id = try session(db, target: target, kind: kind)
+        try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [parent, id])
+        return id
+    }
+
+    /// The deciding row of a sub-session (Go's `coveredCTE`): its own row,
+    /// then its own armed target, then the nearest session above held in its
+    /// own right, at any depth.
+    func testSubSessionTakesTheNearestCover() throws {
+        try pool.write { db in
+            let group = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let elsewhere = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.armWatchman(db, "target", group, at: Self.early)
+            let main = try session(db)
+            try TestDatabase.armWatchman(db, "session", main, at: Self.late)
+            // An unarmed target of its own changes nothing.
+            let sub = try child(db, of: main, target: elsewhere)
+            let deep = try child(db, of: sub)
+            let underTarget = try child(db, of: sub, target: group)
+            let ofThat = try child(db, of: underTarget)
+            let own = try child(db, of: sub)
+            try TestDatabase.armWatchman(db, "session", own, at: Self.early)
+            let ofOwn = try child(db, of: own)
+
+            let states = try WatchmanArmingQueries.armedSessions(db)
+            func through(_ session: Int64, _ targets: [Int64] = [], since: String) -> WatchmanArmedState {
+                .init(arming: .viaSession(since: date(since)), through: .init(session: session, targets: targets))
+            }
+            XCTAssertEqual(states, [
+                main: .init(arming: .direct(since: date(Self.late)), ownRow: true),
+                sub: through(main, since: Self.late),
+                deep: through(main, since: Self.late),
+                underTarget: .init(arming: .viaTarget(since: date(Self.early)), targets: [group]),
+                ofThat: through(underTarget, [group], since: Self.early),
+                own: .init(arming: .direct(since: date(Self.early)), ownRow: true, through: .init(session: main)),
+                ofOwn: through(own, since: Self.early)
+            ])
+        }
+    }
+
+    /// The same target as its parent: its goal shows, as through a target.
+    func testSubSessionShowsTheGoalOfItsTarget() throws {
+        try pool.write { db in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["met", "open"])
+            let main = try session(db, target: goal)
+            try TestDatabase.armWatchman(db, "session", main)
+            let sub = try child(db, of: main, target: goal)
+            XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db)[sub]?.goal, .init(met: 1, total: 2))
+        }
+    }
+
+    /// Nothing covers a sub-session on another workbench, a shell, one under
+    /// a parent being deleted or one that finished; a parent that finished
+    /// covers still, its armed target alone too.
+    func testSubSessionCoverEndsWhereGoEndsIt() throws {
+        try pool.write { db in
+            let group = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let main = try session(db)
+            try TestDatabase.armWatchman(db, "session", main)
+            let other = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme-other")
+            let moved = try child(db, of: main)
+            try db.execute(sql: "UPDATE terminal_sessions SET project_id = ? WHERE id = ?", arguments: [other, moved])
+            let ofMoved = try child(db, of: moved)
+            let shell = try child(db, of: main, kind: .shell)
+            let finished = try child(db, of: main)
+            try db.execute(sql: "UPDATE terminal_sessions SET finished_at = ? WHERE id = ?", arguments: [Self.late, finished])
+            let ofFinished = try child(db, of: finished)
+            var held = Set(try WatchmanArmingQueries.armedSessions(db).keys)
+            XCTAssertEqual(held, [main, ofFinished])
+            XCTAssertFalse(held.contains(ofMoved) || held.contains(shell))
+
+            try db.execute(sql: "DELETE FROM watchman_arming")
+            XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db), [:])
+            // Covered by its target alone and finished: the only live one is its sub-session.
+            try TestDatabase.armWatchman(db, "target", group)
+            try TestDatabase.setSessionTarget(db, session: finished, target: group)
+            held = Set(try WatchmanArmingQueries.armedSessions(db).keys)
+            XCTAssertEqual(held, [ofFinished])
+
+            try setDeleting(db, [finished], at: Self.late)
+            XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db), [:])
+        }
+    }
+
+    /// Two sessions that are each other's parent end the walk.
+    func testSubSessionsInALoopEndTheWalk() throws {
+        try pool.write { db in
+            let one = try session(db)
+            let two = try child(db, of: one)
+            try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [two, one])
+            XCTAssertEqual(try WatchmanArmingQueries.armedSessions(db), [:])
+            try TestDatabase.armWatchman(db, "session", one)
+            XCTAssertEqual(Set(try WatchmanArmingQueries.armedSessions(db).keys), [one, two])
         }
     }
 

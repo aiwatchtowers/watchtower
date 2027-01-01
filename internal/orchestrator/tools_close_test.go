@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
@@ -116,6 +117,14 @@ func TestClose_LostTheMark(t *testing.T) {
 	mark, gone := fx.mark(fx.in)
 	require.False(t, gone)
 	assert.Equal(t, theirs, mark, "the other close's mark stays")
+	// Typed, so a check-in that loses the mark right after its look gets no card.
+	b := fx.goalBinding()
+	by := closeBy{wb: b.WorkbenchID, goal: b.GoalTargetID, unattended: b.Unattended,
+		still:   func(ctx context.Context) error { return stillCloses(ctx, fx.d, b, fx.in) },
+		covered: func(ctx context.Context, tx *sql.Tx) error { return closeScope(ctx)(tx, b, fx.in) }}
+	_, err := finishClose(context.Background(), fx.d, fx.fake.deps(), by, fx.in, true)
+	var verr *tools.ValidationError
+	require.ErrorAs(t, err, &verr)
 
 	// A parent with a stopped sub-session is never marked by this close, so
 	// another close's claim refuses it before its unmarked cleanup.
@@ -321,7 +330,9 @@ func TestClose_ParentWithKeptChildKeepsRowThenCloses(t *testing.T) {
 	exec(t, fx.d, `UPDATE terminal_sessions SET delete_requested_at = 'x' WHERE id = ?`, child)
 	rc = fx.closeOn(fx.in)
 	require.Equal(t, "applied", rc.Status, rc.Error)
-	assert.Contains(t, resultOf(t, rc).Line, "kept the row")
+	assert.Equal(t, fmt.Sprintf("#%d was not running; kept the row: sub-sessions #%d still exist; removed the worktree and the branch", fx.in, child),
+		resultOf(t, rc).Line, "it had stopped before this close")
+	assert.Zero(t, resultOf(t, rc).Stopped)
 
 	assert.Equal(t, []string{"", ""}, markAtCleanup, "never marked")
 

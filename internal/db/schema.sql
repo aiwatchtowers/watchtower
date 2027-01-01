@@ -443,7 +443,7 @@ CREATE TABLE IF NOT EXISTS targets (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- workbench targets: the folder the work is in; NULL = the home folder; a removed folder is told apart by its row's removed_at (00209)
     host                TEXT NOT NULL DEFAULT '',  -- AOH: writer host id, '' = this host's own row (aoh 00004)
     origin_id           INTEGER,                   -- AOH: the row's id on its writer host; NULL = local (aoh 00004)
-    -- workbench targets: what holds the task (00259, times UTC ISO-8601); trigger targets_clear_block empties all nine on a status change
+    -- workbench targets: what holds the task (00259, times UTC ISO-8601); trigger targets_clear_block empties all ten on a status change
     blocked_who         TEXT NOT NULL DEFAULT '' CHECK (blocked_who IN ('','owner','task','outside')),  -- who can unblock it; '' = no stored block
     blocked_on          INTEGER,                   -- 'task': the targets id it waits for, no FK
     blocked_step        TEXT NOT NULL DEFAULT '',  -- the step that unblocks it
@@ -453,6 +453,8 @@ CREATE TABLE IF NOT EXISTS targets (
     blocked_asked_at    TEXT,                      -- when Watchman asked the agent about it
     needs_owner_at      TEXT,                      -- since when the task needs the owner
     needs_owner_text    TEXT NOT NULL DEFAULT '',  -- the text the owner's notification shows
+    blocked_by_plan     INTEGER NOT NULL DEFAULT 0,  -- 1 = the hold came from a "Depends on:" line of the task's plan (00282)
+    blocked_plan_line   TEXT NOT NULL DEFAULT '',  -- that line: plan, task, what it depends on; kept with blocked_by_plan 0 = the owner released the task from it, '* ' and an intent = from the one that intent's plan task has at the next look (00282)
     CHECK(status != 'in_review' OR project_id IS NOT NULL)  -- in_review exists only on a project board (00086)
 );
 CREATE INDEX IF NOT EXISTS idx_targets_level       ON targets(level);
@@ -486,9 +488,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_action_source ON targets(source_id
 -- target's workbench and current status aborts with 'board column does not
 -- match the target'; a status or project_id change that leaves the column's
 -- category sets board_column_id = NULL (no status history row).
--- Trigger targets_clear_block (00259): a status change empties the nine
+-- Trigger targets_clear_block (00259, 00282): a status change empties the ten
 -- blocked_* / needs_owner_* columns (no status history row), so a writer of
--- both sets the status first, the block in a later statement.
+-- both sets the status first, the block in a later statement. blocked_plan_line
+-- is the owner's release: his move of the card out of a plan's hold keeps it,
+-- out of any other block makes it '* ' and the intent; the end of a plan's
+-- hold by anybody else, or by a snooze, empties it.
 
 -- Status history of project targets (00086, PROJ-06): one row per status
 -- transition and one at creation (from_status NULL), written by the triggers
@@ -543,7 +548,7 @@ CREATE TABLE IF NOT EXISTS track_events (
                     CHECK(action_status IN ('none','pending','applied','dismissed')),
     read_at         TEXT,
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    source_permalink TEXT NOT NULL DEFAULT '' -- the message link of the Inbox item the event came from, kept when the fresh start deletes that item; '' = read the item's own (00278)
+    source_permalink TEXT NOT NULL DEFAULT '' -- the message link of the Inbox item the event came from, kept when the fresh start deletes that item; '' = read the item's own (00290)
 );
 CREATE INDEX IF NOT EXISTS idx_track_events_track ON track_events(track_id, created_at DESC);
 
@@ -595,9 +600,9 @@ CREATE TABLE IF NOT EXISTS inbox_items (
     mentions        TEXT NOT NULL DEFAULT '[]', -- channel-level Slack items: JSON [{ts,sender,trigger,text,permalink}] of the folded messages, oldest first, the 20 newest
     mentions_earlier INTEGER NOT NULL DEFAULT 0, -- older folded messages that fell off the 20-entry list
     mentioned_at    TEXT NOT NULL DEFAULT '', -- when a fold last added a message ('' = never); Catch-Up windows use MAX(created_at, mentioned_at)
-    rule_action     TEXT NOT NULL DEFAULT '', -- what the owner's inbox_rules decide for this item: '' = no rule, 'top' or 'fold'; Go writes it in the transaction that writes the item or the rules (00278)
-    rule_key        TEXT NOT NULL DEFAULT '', -- inbox_rules.rule_key of the rule that decided rule_action; '' = none (00278)
-    unlisted_messages TEXT NOT NULL DEFAULT '', -- what rule matching needs about the item's messages that mentions does not list: JSON [{sender,kind}], each pair once (a thread item: every message; a channel item: those that fell off the list); '' = written before 00278; a pair with both values empty = messages nobody knows any more; no text, no screen reads it
+    rule_action     TEXT NOT NULL DEFAULT '', -- what the owner's inbox_rules decide for this item: '' = no rule, 'top' or 'fold'; Go writes it in the transaction that writes the item or the rules (00290)
+    rule_key        TEXT NOT NULL DEFAULT '', -- inbox_rules.rule_key of the rule that decided rule_action; '' = none (00290)
+    unlisted_messages TEXT NOT NULL DEFAULT '', -- what rule matching needs about the item's messages that mentions does not list: JSON [{sender,kind}], each pair once (a thread item: every message; a channel item: those that fell off the list); '' = written before 00290; a pair with both values empty = messages nobody knows any more; no text, no screen reads it
     UNIQUE(channel_id, message_ts)
 );
 CREATE INDEX IF NOT EXISTS idx_inbox_items_status ON inbox_items(status);
@@ -622,7 +627,7 @@ CREATE TABLE IF NOT EXISTS inbox_learned_rules (
 );
 CREATE INDEX IF NOT EXISTS idx_inbox_learned_rules_scope ON inbox_learned_rules(rule_type, scope_key);
 
--- Quiet start (00278). inbox_rules: the owner's Inbox rules, written by the
+-- Quiet start (00290). inbox_rules: the owner's Inbox rules, written by the
 -- Inbox setup and by Learned Rules, at most 20. A rule matches an item when
 -- every non-empty array matches, any value of an array being enough; a rule
 -- with all four arrays empty is refused. 'top' beats 'fold'; among equals the
@@ -642,7 +647,7 @@ CREATE TABLE IF NOT EXISTS inbox_rules (
 );
 
 -- inbox_setup: the Inbox setup and the one-time fresh start, one row
--- (00278). The migration inserts it with state 'new', and fresh_start
+-- (00290). The migration inserts it with state 'new', and fresh_start
 -- 'pending' when the database already held an Inbox to clear (an inbox item,
 -- a brief, an automation card of kind inbox, or an owner folder), else
 -- 'none'. The fresh start is a daemon step in one transaction, never a
@@ -660,7 +665,7 @@ CREATE TABLE IF NOT EXISTS inbox_setup (
 
 -- inbox_fresh_seen: what was already stored when the fresh start ran, one
 -- short row per record, so a detector can tell an old record from a new one
--- where a time cannot (00278). A second condition next to the Inbox
+-- where a time cannot (00290). A second condition next to the Inbox
 -- watermark, never instead of it. Written once by the fresh start and never
 -- cleaned up, except with their account: an account purge and the delete of a
 -- Google, mail or calendar account remove its rows.
@@ -2626,7 +2631,7 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     routing_reason         TEXT NOT NULL DEFAULT '',
     live_slack_since       INTEGER,                             -- chat_messages.id of the first Live Slack turn; NULL = never (00188)
     tail_floor             INTEGER,                             -- newest chat_messages.id when the retention sweep last ran: a row at or below it with no parent is a root on purpose, not an older binary's unlinked tail; NULL = none (00238)
-    brainstorm             TEXT NOT NULL DEFAULT '' CHECK (brainstorm IN ('', 'open', 'accepted')) -- the brainstorm mark of a new target's chat: 'open' while its proposals wait for the owner, 'accepted' after the first one was accepted; '' = not a brainstorm (00278)
+    brainstorm             TEXT NOT NULL DEFAULT '' CHECK (brainstorm IN ('', 'open', 'accepted')) -- the brainstorm mark of a new target's chat: 'open' while its proposals wait for the owner, 'accepted' after the first one was accepted; '' = not a brainstorm (00290)
 );
 CREATE INDEX IF NOT EXISTS idx_chat_conversations_project ON chat_conversations(project_id);
 
@@ -3037,6 +3042,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, -- read-only alias of agent_session_id for binaries built before 00262 (an adopted session host's watch); never read or written by current code (00262)
     hook_plugin_at    TEXT, -- when the plugin that runs this agent's hooks first reported in the current run with its pre-tool guard, agent_state_at format; NULL = not in this run; the Desktop only clears it at Start fresh and puts it back when that is undone (00271)
     held_prompt       TEXT, -- the first prompt a held start waits with; NULL = none (00271)
+    target_inherited  INTEGER NOT NULL DEFAULT 0, -- where target_id comes from: 0 = never inherited (a launch for a target, or none); 1 = the target of the parent session, given to a helper Watchman covers; 2 = set or cleared on purpose, never touched by the Watchman pass (Go only, 00287)
     CHECK (title != '' AND folder_path != '')
 );
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);
@@ -3092,7 +3098,11 @@ CREATE INDEX IF NOT EXISTS idx_owner_asks_session ON owner_asks(session_id);
 -- indexed and never leaves the Mac. goal_target_id (00234): a Watchman goal
 -- chat's line, typed only while the receiver is still the goal's — handed
 -- over when goal_armed = 1, else in the goal's session tree; NULL for every
--- other sender.
+-- other sender. hold_reason (00283): why a queued row is held now (agent_busy,
+-- needs_approval, prompt_has_text, …); '' = nothing holds it. Its only writer
+-- is the deliverer, when the hold changes; delivery or failure clears it.
+-- failed_at (00283): when the row failed, set by the update that fails it;
+-- NULL = it did not fail, or it failed before 00283.
 CREATE TABLE IF NOT EXISTS session_messages (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     workbench_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -3107,7 +3117,9 @@ CREATE TABLE IF NOT EXISTS session_messages (
     prompt_cleared_at TEXT,
     goal_target_id    INTEGER,
     goal_armed        INTEGER NOT NULL DEFAULT 0,
-    notice            INTEGER NOT NULL DEFAULT 0 -- 1 = the deliverer's notice to a sender: never wakes (00236)
+    notice            INTEGER NOT NULL DEFAULT 0, -- 1 = the deliverer's notice to a sender: never wakes (00236)
+    hold_reason       TEXT NOT NULL DEFAULT '',
+    failed_at         TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_session_messages_state ON session_messages(state);
 CREATE INDEX IF NOT EXISTS idx_session_messages_to ON session_messages(to_session_id, state);
@@ -4366,6 +4378,7 @@ CREATE TABLE IF NOT EXISTS watchman_arming (
     ref_id   INTEGER NOT NULL,            -- session or target id
     armed_at TEXT NOT NULL,               -- RFC 3339 UTC
     armed_by TEXT NOT NULL,               -- desktop | cli | phone | orchestrator | watchman
+    replaced_by_session_id INTEGER NOT NULL DEFAULT 0,  -- the session a check-in restarted this one as; 0 = none (00288)
     UNIQUE (scope, ref_id)
 );
 
@@ -4537,7 +4550,7 @@ CREATE TABLE IF NOT EXISTS watchman_goals (
     goal           TEXT NOT NULL,              -- trimmed, 1..500 runes
     revision       INTEGER NOT NULL DEFAULT 1, -- bumped by every owner write of goal or criteria
     updated_at     TEXT NOT NULL,              -- RFC 3339 UTC, as every time here unless noted
-    updated_by     TEXT NOT NULL CHECK (updated_by IN ('owner_ui','owner_chat','owner_phone','orchestrator')),
+    updated_by     TEXT NOT NULL CHECK (updated_by IN ('owner_ui','owner_chat','owner_phone','orchestrator','watchman_start')), -- watchman_start = the start turn (00281)
     judge_due_at   TEXT,                       -- set by a trigger (spec §5); NULL = nothing to judge
     judge_failures INTEGER NOT NULL DEFAULT 0, -- reset to 0 by a successful run
     judge_runs_day TEXT,                       -- local date of the counter below
@@ -4550,7 +4563,14 @@ CREATE TABLE IF NOT EXISTS watchman_goals (
     checkin_at     TEXT,                       -- the last check-in's digest time: at most when its turn read the digest (where the next digest starts, the push's stamp); the next due counts from the reply instead
     checkin_ask_id INTEGER,                    -- owner_asks id the last check-in filed, no FK; NULL when none
     checkin_reply_id INTEGER,                  -- chat_messages id of the last check-in's reply, no FK (the push reads it)
-    checkin_armed_at TEXT                      -- the handover the due time belongs to: the arming target row's armed_at, 'sessions' when only rows below arm it; NULL = not armed
+    checkin_armed_at TEXT,                     -- the handover the due time belongs to: the arming target row's armed_at, 'sessions:' and the hand-over's time when only rows below arm it; NULL = not armed
+    checkin_digest  TEXT NOT NULL DEFAULT '',  -- SHA-256 of what the last check-in read (00280); '' = none yet
+    checkin_pr_seen TEXT NOT NULL DEFAULT '',  -- JSON {session id: "state|CI|review decision|comment count"}, the last PR line read of each armed session (00280)
+    start_done_at   TEXT NOT NULL DEFAULT '',  -- when the start turn (the first check-in) had its reply (00281); '' = still ahead: that turn may write the goal and the criteria once
+    start_wrote_at  TEXT NOT NULL DEFAULT '',  -- when a start turn rewrote the goal (00281); '' = none did; no owner write clears it: that rewrite happens once
+    start_tasks_state TEXT NOT NULL DEFAULT '' CHECK (start_tasks_state IN ('','reminded','closed')), -- a goal without tasks after the start turn: '' = not looked at, reminded = the sessions were asked once, closed = settled
+    plan_finished INTEGER NOT NULL DEFAULT 0,  -- 1 = the judge's last run found every task finished, by the merge mode (00284)
+    merge_cap TEXT NOT NULL DEFAULT '' CHECK (merge_cap IN ('', 'umbrella', 'off')) -- the goal's own merge rule (00286): '' = as the project; what is in force is the narrower of it and the project's auto_merge (db.WatchmanMergeRuleOn)
 );
 
 CREATE TABLE IF NOT EXISTS watchman_criteria (
@@ -4562,14 +4582,35 @@ CREATE TABLE IF NOT EXISTS watchman_criteria (
     why       TEXT NOT NULL DEFAULT '',
     evidence  TEXT NOT NULL DEFAULT '[]',      -- JSON [{kind: commit|test|file|review|target, ref, label}]
     judged_at TEXT,
+    uncheckable INTEGER NOT NULL DEFAULT 0,      -- 1 = the judge found that no commit, test, file, review or target could settle it (00284); the verdict stays open
+    rewrite_card_rev INTEGER NOT NULL DEFAULT 0, -- the goal revision a card with a new wording was filed for (00284); 0 = none
     UNIQUE (target_id, pos)
 );
+
+-- The tasks a criterion waits for (00284): the goal chat's
+-- watchman_criterion_tasks replaces them, a criterion whose text changes loses
+-- them (it is a new row).
+CREATE TABLE IF NOT EXISTS watchman_criterion_tasks (
+    criterion_id INTEGER NOT NULL REFERENCES watchman_criteria(id) ON DELETE CASCADE,
+    target_id    INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+    PRIMARY KEY (criterion_id, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_watchman_criterion_tasks_target ON watchman_criterion_tasks(target_id);
 
 -- The last revision of a goal taken away (00227): a goal set again on the
 -- target starts above it, so a holder of the old revision is stale.
 CREATE TABLE IF NOT EXISTS watchman_cleared_goals (
     target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
     revision  INTEGER NOT NULL
+);
+
+-- The long call of a session Watchman was told about (00283): one row per
+-- session, its open tool call by start time. card_at = when the owner got a
+-- card about that call; NULL = none. The daemon is its only writer.
+CREATE TABLE IF NOT EXISTS watchman_long_calls (
+    session_id      INTEGER PRIMARY KEY REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    call_started_at TEXT NOT NULL,
+    card_at         TEXT
 );
 
 -- Append-only: a criterion's History and the timeline. No FK: the daemon's
@@ -4582,7 +4623,7 @@ CREATE TABLE IF NOT EXISTS watchman_criterion_events (
     verdict      TEXT NOT NULL,
     why          TEXT NOT NULL DEFAULT '',
     evidence     TEXT NOT NULL DEFAULT '[]',
-    by           TEXT NOT NULL CHECK (by IN ('judge','owner_edit'))
+    by           TEXT NOT NULL CHECK (by IN ('judge','owner_edit','watchman_start')) -- watchman_start = the start turn's rewrite (00281)
 );
 CREATE INDEX IF NOT EXISTS watchman_criterion_events_target ON watchman_criterion_events(target_id, at);
 
@@ -4592,7 +4633,8 @@ CREATE TABLE IF NOT EXISTS watchman_takebacks (
     scope      TEXT NOT NULL,                  -- the deleted watchman_arming row
     ref_id     INTEGER NOT NULL,
     armed_by   TEXT NOT NULL,
-    taken_at   TEXT NOT NULL                   -- UTC, fixed-width nanoseconds (sorts as text)
+    taken_at   TEXT NOT NULL,                  -- UTC, fixed-width nanoseconds (sorts as text)
+    replaced   TEXT NOT NULL DEFAULT '[]'      -- JSON: the removed rows of the sessions this one replaced (00288)
 );
 
 -- The trigger below runs for every deleted target.
@@ -4653,9 +4695,28 @@ CREATE TABLE IF NOT EXISTS orchestrator_turns (
     -- phone's send time; a phone turn older than ten minutes reads only).
     origin            TEXT NOT NULL DEFAULT '',
     grants            TEXT NOT NULL DEFAULT '',
-    sent_at           TEXT NOT NULL DEFAULT ''
+    sent_at           TEXT NOT NULL DEFAULT '',
+    pick_dropped      INTEGER NOT NULL DEFAULT 0 CHECK (pick_dropped IN (0, 1)) -- 1 = the stored model pick was not offered; the turn ran on Auto
 );
 CREATE INDEX IF NOT EXISTS idx_orchestrator_turns_created ON orchestrator_turns(created_at);
+
+-- The messages of a Watchman goal chat the Mac took from a phone and has not
+-- started yet (00289). turn_id is hub-<client_key>; the message's own turn
+-- deletes the row in the transaction that writes the owner's message.
+CREATE TABLE IF NOT EXISTS chat_taken_turns (
+    turn_id         TEXT PRIMARY KEY,
+    conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+    device          TEXT NOT NULL,              -- the phone that sent it
+    text            TEXT NOT NULL,
+    attachment_ids  TEXT NOT NULL DEFAULT '[]', -- JSON array of chat_attachments ids
+    provider        TEXT,                       -- the pick it was sent with; NULL = Auto
+    model           TEXT,
+    sent_at         TEXT NOT NULL,              -- the phone's send time
+    taken_at        TEXT NOT NULL,              -- fixed-width UTC, so it compares as text
+    attempts        INTEGER NOT NULL DEFAULT 0, -- failed starts
+    error           TEXT NOT NULL DEFAULT ''    -- '' while it waits; else why it will not run
+);
+CREATE INDEX IF NOT EXISTS idx_chat_taken_turns_conversation ON chat_taken_turns(conversation_id);
 
 -- Who answered an ask from the project's Watchman chat (00226): written in
 -- the answer's own compare-and-set transaction, so a row means the chat's
@@ -4751,9 +4812,12 @@ CREATE TABLE IF NOT EXISTS channel_posts (
     channel         TEXT NOT NULL,
     from_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
     text            TEXT NOT NULL,
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    from_watchman   INTEGER NOT NULL DEFAULT 0, -- 1 = a goal's Watchman wrote it (from_session_id NULL)
+    watchman_goal_id INTEGER REFERENCES targets(id) ON DELETE SET NULL -- that goal; only its own reads skip the post
 );
 CREATE INDEX IF NOT EXISTS idx_channel_posts_channel ON channel_posts(workbench_id, channel, id);
+CREATE INDEX IF NOT EXISTS idx_channel_posts_watchman_goal ON channel_posts(watchman_goal_id);
 
 CREATE TABLE IF NOT EXISTS channel_cursors (
     session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
@@ -4761,6 +4825,19 @@ CREATE TABLE IF NOT EXISTS channel_cursors (
     last_id    INTEGER NOT NULL,
     PRIMARY KEY (session_id, channel)
 );
+
+-- Where a goal's Watchman chat has read each channel (00278): its own cursor,
+-- never a session's. Written by the goal's Watchman turn
+-- (agentbus.ReadForGoal); a workbench merge rewinds and moves it. It counts
+-- only while the goal is on workbench_id.
+CREATE TABLE IF NOT EXISTS watchman_channel_cursors (
+    goal_target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+    channel        TEXT NOT NULL,
+    workbench_id   INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    last_id        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (goal_target_id, channel)
+);
+CREATE INDEX IF NOT EXISTS idx_watchman_channel_cursors_workbench ON watchman_channel_cursors(workbench_id);
 
 CREATE TABLE IF NOT EXISTS session_claims (
     workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -5161,7 +5238,7 @@ CREATE TABLE IF NOT EXISTS automation_pushes (
     updated_at      TEXT NOT NULL
 );
 
--- module_state: which modules the owner has used or removed (00278). A row
+-- module_state: which modules the owner has used or removed (00290). A row
 -- per module id: workbench, watchman, meetings, catch-up, digests, people,
 -- memory, statistics, tracks, morning-brief, idea-finder, track-my-threads.
 -- The migration sets set_up_at for every module that already had output;

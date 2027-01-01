@@ -3,6 +3,8 @@ package cmd
 import (
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -40,6 +42,88 @@ func subTarget(t *testing.T, d *db.DB, wb, parent int64) int64 {
 	_, err := d.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, parent, id)
 	require.NoError(t, err)
 	return id
+}
+
+// Handing a target over with a plain arm holds its tasks on their plan at once,
+// as a hand-over card does (spec 2026-12-29-watchman-manager §4.4); a plan that
+// cannot be read never fails the arm.
+func TestWatchmanArmTarget_HoldsTasksOnTheirPlan(t *testing.T) {
+	for _, readable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("readable %v", readable), func(t *testing.T) {
+			wb, _ := watchmanFixture(t)
+			root := goalTarget(t, wb)
+			var path string
+			d := openAgentsTestMain(t, &path)
+			folder := t.TempDir()
+			_, err := d.Exec(`UPDATE workbench_folders SET folder_path = ? WHERE workbench_id = ?`, folder, wb)
+			require.NoError(t, err)
+			if readable {
+				require.NoError(t, os.WriteFile(filepath.Join(folder, "plan.md"),
+					[]byte("### Task 1: A\n\nDepends on: none\n\n### Task 2: B\n\nDepends on: Task 1\n"), 0o600))
+			}
+			first, second := subTarget(t, d, wb, root), subTarget(t, d, wb, root)
+			for i, id := range []int64{first, second} {
+				_, err := d.Exec(`UPDATE targets SET status = 'todo', intent = ? WHERE id = ?`, fmt.Sprintf("plan.md — Task %d", i+1), id)
+				require.NoError(t, err)
+			}
+
+			_, out, err := armCLI(t, "arm", "--target", strconv.FormatInt(root, 10), "--json")
+			require.NoError(t, err, out)
+
+			var on int64
+			require.NoError(t, d.QueryRow(`SELECT COALESCE(blocked_on, 0) FROM targets WHERE id = ? AND blocked_by_plan = ?`, second, readable).Scan(&on))
+			var want int64
+			if readable {
+				want = first
+			}
+			assert.Equal(t, want, on)
+		})
+	}
+}
+
+// A task handed over alone, under a goal that is not, waits for the unfinished
+// task beside it; one the owner released from that line stays free.
+func TestWatchmanArmTarget_HoldsATaskArmedAlone(t *testing.T) {
+	for _, released := range []bool{false, true} {
+		t.Run(fmt.Sprintf("released %v", released), func(t *testing.T) {
+			wb, _ := watchmanFixture(t)
+			root := goalTarget(t, wb)
+			var path string
+			d := openAgentsTestMain(t, &path)
+			folder := t.TempDir()
+			_, err := d.Exec(`UPDATE workbench_folders SET folder_path = ? WHERE workbench_id = ?`, folder, wb)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(folder, "plan.md"),
+				[]byte("### Task 1: A\n\nDepends on: none\n\n### Task 2: B\n\nDepends on: Task 1\n"), 0o600))
+			first, second := subTarget(t, d, wb, root), goalTarget(t, wb) // no target is handed over without a goal
+			for i, id := range []int64{first, second} {
+				_, err := d.Exec(`UPDATE targets SET parent_id = ?, status = 'todo', intent = ? WHERE id = ?`, root, fmt.Sprintf("plan.md — Task %d", i+1), id)
+				require.NoError(t, err)
+			}
+			state := func() (status string, on int64) {
+				require.NoError(t, d.QueryRow(`SELECT status, COALESCE(blocked_on, 0) FROM targets WHERE id = ?`, second).Scan(&status, &on))
+				return status, on
+			}
+			arm := func() {
+				_, out, err := armCLI(t, "arm", "--target", strconv.FormatInt(second, 10), "--json")
+				require.NoError(t, err, out)
+			}
+
+			arm()
+			status, on := state()
+			assert.Equal(t, "blocked", status)
+			assert.Equal(t, first, on)
+			if !released {
+				return
+			}
+			_, err = d.Exec(`UPDATE targets SET status = 'todo', status_actor = 'owner' WHERE id = ?`, second)
+			require.NoError(t, err)
+			arm()
+			status, on = state()
+			assert.Equal(t, "todo", status)
+			assert.Zero(t, on)
+		})
+	}
 }
 
 // The target's sessions are checked again in the arm's write transaction.

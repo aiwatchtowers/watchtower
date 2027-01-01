@@ -19,15 +19,46 @@ public enum WatchmanAutoMerge: String, CaseIterable, Hashable, Sendable {
 /// How often Watchman reports on a handed-over goal in its chat (`checkin_every`), in the menu's order.
 public enum WatchmanCheckinEvery: String, CaseIterable, Codable, Hashable, Sendable {
     case off
+    case m15 = "15m"
+    case m30 = "30m"
     case every1h = "1h"
     case every2h = "2h"
     case every3h = "3h"
     case every4h = "4h"
     case every6h = "6h"
 
-    /// A value this build does not know reads as `off`, as the tower reads it.
+    /// The value of a project that set none.
+    public static let unset: Self = .m30
+
+    /// A value this build does not know (a newer tower's) reads as off, the strictest, as in Go.
     init(wire: String) {
         self = Self(rawValue: wire) ?? .off
+    }
+
+    /// The short name: "30 min", "2 h", or "Off".
+    public var pill: String {
+        switch self {
+        case .off: "Off"
+        case .m15, .m30: "\(rawValue.dropLast()) min"
+        default: "\(rawValue.dropLast()) h"
+        }
+    }
+}
+
+/// How many sessions of one goal may run when Watchman starts another (`parallel_sessions`).
+public enum WatchmanParallelSessions: String, CaseIterable, Codable, Hashable, Sendable {
+    case one = "1"
+    case two = "2"
+    case three = "3"
+    case four = "4"
+    case five = "5"
+    case six = "6"
+
+    public static let unset: Self = .three
+
+    /// A value this build does not know reads as 1, the strictest, as in Go.
+    init(wire: String) {
+        self = Self(rawValue: wire) ?? .one
     }
 }
 
@@ -64,6 +95,11 @@ public struct WatchmanSetup: Equatable, Sendable {
     public var checkinEvery: WatchmanCheckinEvery?
     /// The project saved its own report interval.
     public var isProjectCheckin: Bool
+    /// The sessions-at-once value in force; nil from a tower whose record does not carry it (an older one, which
+    /// neither holds nor saves the number).
+    public var parallelSessions: WatchmanParallelSessions?
+    /// The project saved its own sessions-at-once value.
+    public var isProjectSessions: Bool
 
     public init(
         goal: String = "",
@@ -76,7 +112,9 @@ public struct WatchmanSetup: Equatable, Sendable {
         learningLine: String = "",
         reviews: WatchmanReviews? = nil,
         checkinEvery: WatchmanCheckinEvery? = nil,
-        isProjectCheckin: Bool = false
+        isProjectCheckin: Bool = false,
+        parallelSessions: WatchmanParallelSessions? = nil,
+        isProjectSessions: Bool = false
     ) {
         self.goal = goal
         self.autoMerge = autoMerge
@@ -89,6 +127,8 @@ public struct WatchmanSetup: Equatable, Sendable {
         self.reviews = reviews
         self.checkinEvery = checkinEvery
         self.isProjectCheckin = isProjectCheckin
+        self.parallelSessions = parallelSessions
+        self.isProjectSessions = isProjectSessions
     }
 
     /// The project's own merge value; nil while the default is in force.
@@ -96,6 +136,9 @@ public struct WatchmanSetup: Equatable, Sendable {
 
     /// The project's own report interval; nil while the default is in force or the record does not carry it.
     var ownCheckin: WatchmanCheckinEvery? { isProjectCheckin ? checkinEvery : nil }
+
+    /// The project's own sessions-at-once value; nil while the default is in force.
+    var ownSessions: WatchmanParallelSessions? { isProjectSessions ? parallelSessions : nil }
 
     /// Throws when the record has no merge setting to show: a guessed one would misstate what Watchman may do.
     public static func decode(payload: Data) throws -> Self {
@@ -113,7 +156,9 @@ public struct WatchmanSetup: Equatable, Sendable {
             learningLine: wire.watchman.learningLine ?? "",
             reviews: wire.reviews,
             checkinEvery: wire.watchman.settings.checkinEvery.map { WatchmanCheckinEvery(wire: $0.value) },
-            isProjectCheckin: wire.watchman.settings.checkinEvery?.source == "project"
+            isProjectCheckin: wire.watchman.settings.checkinEvery?.source == "project",
+            parallelSessions: wire.watchman.settings.parallelSessions.map { WatchmanParallelSessions(wire: $0.value) },
+            isProjectSessions: wire.watchman.settings.parallelSessions?.source == "project"
         )
     }
 
@@ -137,6 +182,7 @@ public struct WatchmanSetup: Equatable, Sendable {
             let reviewSpec: Setting?
             let reviewPlan: Setting?
             let checkinEvery: Setting?
+            let parallelSessions: Setting?
         }
 
         struct ReviewPreFill: Decodable {
@@ -179,8 +225,8 @@ public protocol WatchmanSetupReading: AnyObject {
 }
 
 /// `watchman_act` carrying `watchman.settings_set`. A nil `goal` leaves the goal alone; "" clears it. `settings`
-/// carries who approves and the report interval, only the keys being saved, all in the same transaction as the merge
-/// value and the goal.
+/// carries who approves, the report interval and sessions at once, only the keys being saved, all in the same
+/// transaction as the merge value and the goal.
 public struct WatchmanSettingsSetParams: ActionParams {
     public static let actionKind = ActionKind.watchmanAct
     public static let commandName = "watchman.settings_set"
@@ -211,13 +257,19 @@ public struct WatchmanSettingsSetParams: ActionParams {
         public let reviewSpec: WatchmanReviewer?
         public let reviewPlan: WatchmanReviewer?
         public let checkinEvery: WatchmanCheckinEvery?
+        public let parallelSessions: WatchmanParallelSessions?
 
-        init?(_ reviews: [WatchmanReviewDoc: WatchmanReviewer], checkinEvery: WatchmanCheckinEvery?) {
-            guard !reviews.isEmpty || checkinEvery != nil else { return nil }
+        init?(
+            _ reviews: [WatchmanReviewDoc: WatchmanReviewer],
+            checkinEvery: WatchmanCheckinEvery?,
+            parallelSessions: WatchmanParallelSessions?
+        ) {
+            guard !reviews.isEmpty || checkinEvery != nil || parallelSessions != nil else { return nil }
             reviewDesign = reviews[.design]
             reviewSpec = reviews[.spec]
             reviewPlan = reviews[.plan]
             self.checkinEvery = checkinEvery
+            self.parallelSessions = parallelSessions
         }
 
         var reviews: [WatchmanReviewDoc: WatchmanReviewer] {
@@ -231,13 +283,14 @@ public struct WatchmanSettingsSetParams: ActionParams {
         autoMerge: WatchmanAutoMerge?,
         reviews: [WatchmanReviewDoc: WatchmanReviewer] = [:],
         checkinEvery: WatchmanCheckinEvery? = nil,
+        parallelSessions: WatchmanParallelSessions? = nil,
         goal: String?
     ) {
         command = Self.commandName
         params = Params(
             requestID: requestID, workbenchID: workbenchID,
             key: autoMerge == nil ? nil : Self.autoMergeKey, value: autoMerge?.rawValue, goal: goal,
-            settings: Settings(reviews, checkinEvery: checkinEvery)
+            settings: Settings(reviews, checkinEvery: checkinEvery, parallelSessions: parallelSessions)
         )
     }
 
@@ -255,4 +308,6 @@ public struct WatchmanSettingsSetParams: ActionParams {
     var reviews: [WatchmanReviewDoc: WatchmanReviewer] { params.settings?.reviews ?? [:] }
 
     var checkinEvery: WatchmanCheckinEvery? { params.settings?.checkinEvery }
+
+    var parallelSessions: WatchmanParallelSessions? { params.settings?.parallelSessions }
 }

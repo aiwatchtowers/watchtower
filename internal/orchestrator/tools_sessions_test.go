@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -256,6 +257,24 @@ func TestStartFromGoal_SubSessionLimits(t *testing.T) {
 	fx.refusedOnGoal("start_project_session", map[string]any{"prompt": "go"}, want)
 	fx.refusedOnGoal("start_project_session", map[string]any{"prompt": "go", "parent_session_id": s1}, want)
 	assert.Empty(t, fx.fake.starts)
+}
+
+// TestOwnerChatStart_NotRefusedByTheLimit: the owner's own start from the
+// chat is not one of Watchman's: past parallel_sessions live sessions it
+// starts, and it leaves no claim that would count in the daily cap.
+func TestOwnerChatStart_NotRefusedByTheLimit(t *testing.T) {
+	fx := newGoalFx(t)
+	_, err := db.SetWatchmanProjectSetting(fx.d, fx.wb, "parallel_sessions", "1", time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	target := fx.childTarget("feature/billing-ui")
+	for range 2 {
+		rc, err := fx.callGoal(fx.reg, "start_project_session", map[string]any{"target_id": target})
+		appliedOn(t, rc, err, "a start at the limit")
+	}
+	assert.Len(t, fx.fake.starts, 2)
+	var claims int
+	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM watchman_starts`).Scan(&claims))
+	assert.Zero(t, claims)
 }
 
 // TestStartFromGoal_RootGoneUnderLock: the parent is read again under the

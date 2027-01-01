@@ -212,3 +212,51 @@ func TestMigration00018_KeepsRowsAndAcceptsNewSteps(t *testing.T) {
 		t.Fatalf("index latency_samples_at present = %d %v", idx, err)
 	}
 }
+
+// The two steps of a message the Mac took are stored on the transport mac;
+// a step or a transport outside the enums still is not, and the Down keeps
+// the other rows with their kind.
+func TestLatency_TakenSteps(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "hub")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(1_800_000_010, 0)
+	if err := s.AddLatencySamples([]LatencySample{
+		{At: at, Transport: TransportMac, Step: StepTakenStarted, Kind: "tune_turn", MS: 15},
+		{At: at, Transport: TransportMac, Step: StepStartedText, Kind: "tune_turn", MS: 40},
+		{At: at, Transport: "relay", Step: StepNudgeSaved, Kind: "board_target_create", MS: 7},
+	}); err != nil {
+		t.Fatalf("the taken steps: %v", err)
+	}
+	for _, x := range []LatencySample{{At: at, Transport: TransportMac, Step: "taken_text"}, {At: at, Transport: "phone", Step: StepTakenStarted}} {
+		if err := s.AddLatencySamples([]LatencySample{x}); err == nil {
+			t.Fatalf("%+v was stored", x)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite3", filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	migrations, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := goose.NewProvider(goose.DialectSQLite3, raw, migrations, goose.WithDisableGlobalRegistry(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.DownTo(context.Background(), 23); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	var kind string
+	if err := raw.QueryRow(`SELECT count(*), max(kind) FROM latency_samples`).Scan(&n, &kind); err != nil || n != 1 || kind != "board_target_create" {
+		t.Fatalf("after the Down: %d rows, kind %q, %v", n, kind, err)
+	}
+}

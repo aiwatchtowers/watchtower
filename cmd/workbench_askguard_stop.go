@@ -779,13 +779,12 @@ var askGuardSidecarPath = func() string {
 }
 
 // askGuardSessionArmed reports whether session rowID is handed to Watchman,
-// directly or through a target: the database first (WatchmanItemArmed with
-// no target walks the session's own ticket up; the arming row is
-// authoritative, a stale sidecar line is not), and only when that read fails
-// the sidecar's `session <id>` line. ok is false when neither could be read,
-// and the caller keeps today's presence.
+// directly, through a target or through its parent session: the database first
+// (WatchmanItemCovered; the arming row is authoritative, a stale sidecar line
+// is not), and only when that read fails the sidecar's `session <id>` line. ok
+// is false when neither could be read, and the caller keeps today's presence.
 func askGuardSessionArmed(database *db.DB, rowID int64, sidecar string) (armed, ok bool) {
-	if armed, err := database.WatchmanItemArmed(rowID, 0); err == nil {
+	if armed, err := database.WatchmanItemCovered(rowID, 0); err == nil {
 		return armed, true
 	}
 	if sidecar == "" {

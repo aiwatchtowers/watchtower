@@ -22,8 +22,9 @@ package enum WatchmanSetupFixtures {
         reviews: [WatchmanReviewDoc: WatchmanReviewer] = allWatchman,
         reviewPreFill: [WatchmanReviewDoc: WatchmanReviewer] = mockupReviews,
         reviewHint: String? = nil,
-        checkinEvery: String = "2h",
-        checkinSource: String = "default"
+        checkinEvery: String = "30m",
+        checkinSource: String = "default",
+        parallelSessions: String = "3"
     ) -> String {
         let learning = learningLine.map { #", "learning_line": "\#($0)""# } ?? ""
         let docs = WatchmanReviewDoc.allCases
@@ -33,7 +34,9 @@ package enum WatchmanSetupFixtures {
         let why = reviewHint ?? (reviews.count == docs.count ? "" : reviewLastHint)
         return """
             {"workbench_id": \(workbench), "auto_merge": "\(autoMerge)", "checkin_every": "\(checkinEvery)",
-             "sources": {"auto_merge": "\(source)", \(sources.joined(separator: ", ")), "checkin_every": "\(checkinSource)"},
+             "parallel_sessions": "\(parallelSessions)",
+             "sources": {"auto_merge": "\(source)", \(sources.joined(separator: ", ")), "checkin_every": "\(checkinSource)",
+                         "parallel_sessions": "default"},
              "last_saved": {"auto_merge": ""}, "armed": false,
              "pre_fill": {"auto_merge": "\(preFill)", "hint": ""},
              "reviews": {\(inForce.joined(separator: ", "))},
@@ -47,10 +50,11 @@ package enum WatchmanSetupFixtures {
         goal: String = "",
         limits: [WatchmanProjectLimit] = [limit],
         reviews: [WatchmanReviewDoc: WatchmanReviewer] = allWatchman,
-        checkinEvery: String? = nil
+        checkinEvery: String? = nil,
+        parallelSessions: String? = nil
     ) -> WatchmanProjectRows {
         WatchmanProjectRows(name: name, autoMerge: autoMerge, goal: goal, limits: limits, reviews: reviews,
-                            checkinEvery: checkinEvery)
+                            checkinEvery: checkinEvery, parallelSessions: parallelSessions)
     }
 
     package static let limit = WatchmanProjectLimit(

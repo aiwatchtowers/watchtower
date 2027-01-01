@@ -846,6 +846,8 @@ var Tables = map[string]TableSpec{
 			"blocked_asked_at",    // workbench block: when Watchman asked the agent
 			"needs_owner_at",      // workbench block: since when it needs the owner
 			"needs_owner_text",    // workbench block: the notification's text
+			"blocked_by_plan",     // workbench block: the hold came from a plan's "Depends on:" line
+			"blocked_plan_line",   // workbench block: that line
 		},
 		Fill: map[string]string{
 			"project_id":          "NULL",

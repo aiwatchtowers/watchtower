@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"reflect"
+	"maps"
 	"time"
 
 	"watchtower/internal/db"
@@ -204,6 +204,7 @@ func (r *judgeRun) fail() error {
 type judgeMark struct {
 	verdict, why string
 	evidence     []watchmangoal.Evidence
+	uncheckable  bool
 }
 
 // judge makes the run's slow part, outside any transaction: the reads, the
@@ -230,7 +231,7 @@ func (r *judgeRun) judge(ctx context.Context) (map[int64]judgeMark, planState, e
 		if _, again := marks[c.ID]; again || !known[c.ID] {
 			continue
 		}
-		if c.Verdict != verdictMet && c.Verdict != verdictNotMet && c.Verdict != verdictOpen {
+		if !c.uncheckable() && c.Verdict != verdictMet && c.Verdict != verdictNotMet && c.Verdict != verdictOpen {
 			continue
 		}
 		marks[c.ID] = r.check(ctx, facts, c)
@@ -257,7 +258,11 @@ type judgedCriterion struct {
 	Verdict  string                  `json:"verdict"`
 	Why      string                  `json:"why"`
 	Evidence []watchmangoal.Evidence `json:"evidence"`
+	// Checkable is false when nothing could settle the text; no answer is yes.
+	Checkable *bool `json:"checkable,omitempty"`
 }
+
+func (c judgedCriterion) uncheckable() bool { return c.Checkable != nil && !*c.Checkable }
 
 // ask makes the one model call. Every text in facts comes from agents,
 // commits or the owner: it goes in as data behind the fence.
@@ -292,6 +297,10 @@ func (r *judgeRun) ask(ctx context.Context, facts *judgeFacts) (judgeReply, erro
 // open. An "open" keeps the references that do.
 func (r *judgeRun) check(ctx context.Context, facts *judgeFacts, c judgedCriterion) judgeMark {
 	m := judgeMark{verdict: c.Verdict, why: watchman.OneLine(c.Why, judgeWhyMax), evidence: []watchmangoal.Evidence{}}
+	if c.uncheckable() {
+		m.verdict, m.uncheckable = verdictOpen, true
+		return m
+	}
 	refs := c.Evidence
 	missing := c.Verdict == verdictMet && len(refs) == 0
 	if len(refs) > judgeRefsMax {
@@ -330,9 +339,10 @@ func (r *judgeRun) settle(ctx context.Context, marks map[int64]judgeMark, plan p
 	}
 	reached := false
 	err := r.DB.WithTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE watchman_goals SET judge_failures = 0, judged_at = ?1,
+		res, err := tx.Exec(`UPDATE watchman_goals SET judge_failures = 0, judged_at = ?1, plan_finished = ?5,
 				judge_due_at = CASE WHEN judge_due_at = ?2 THEN NULL ELSE judge_due_at END
-			WHERE target_id = ?3 AND revision = ?4 AND reached_at IS NULL`, judgeStamp(r.started), r.claim, r.goal.TargetID, r.goal.Revision)
+			WHERE target_id = ?3 AND revision = ?4 AND reached_at IS NULL`, judgeStamp(r.started), r.claim, r.goal.TargetID, r.goal.Revision,
+			plan.finished)
 		if err != nil {
 			return fmt.Errorf("writing the run: %w", err)
 		}
@@ -358,20 +368,19 @@ func (r *judgeRun) settle(ctx context.Context, marks map[int64]judgeMark, plan p
 	return nil
 }
 
-// writeVerdict stores m on criterion c, with an event when it changed.
+// writeVerdict stores m on criterion c, with an event when the verdict or the
+// set of its references changes; a reworded why or label only updates the row.
 func (r *judgeRun) writeVerdict(tx *sql.Tx, c watchmangoal.Criterion, m judgeMark) error {
 	evidence, err := json.Marshal(m.evidence)
 	if err != nil {
 		return fmt.Errorf("encoding the evidence of criterion %d: %w", c.ID, err)
 	}
 	at := judgeStamp(r.started)
-	if _, err := tx.Exec(`UPDATE watchman_criteria SET verdict = ?, why = ?, evidence = ?, judged_at = ? WHERE id = ? AND target_id = ?`,
-		m.verdict, m.why, string(evidence), at, c.ID, r.goal.TargetID); err != nil {
+	if _, err := tx.Exec(`UPDATE watchman_criteria SET verdict = ?, why = ?, evidence = ?, judged_at = ?, uncheckable = ? WHERE id = ? AND target_id = ?`,
+		m.verdict, m.why, string(evidence), at, m.uncheckable, c.ID, r.goal.TargetID); err != nil {
 		return fmt.Errorf("writing the verdict on criterion %d: %w", c.ID, err)
 	}
-	same := c.Verdict == m.verdict && c.Why == m.why && len(c.Evidence) == len(m.evidence) &&
-		(len(m.evidence) == 0 || reflect.DeepEqual(c.Evidence, m.evidence))
-	if same {
+	if c.Verdict == m.verdict && maps.Equal(refSet(c.Evidence), refSet(m.evidence)) {
 		return nil
 	}
 	if _, err := tx.Exec(`INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, why, evidence, by)
@@ -379,4 +388,14 @@ func (r *judgeRun) writeVerdict(tx *sql.Tx, c watchmangoal.Criterion, m judgeMar
 		return fmt.Errorf("recording the verdict on criterion %d: %w", c.ID, err)
 	}
 	return nil
+}
+
+// refSet is what the references point at, without their labels, order or
+// repeats.
+func refSet(evidence []watchmangoal.Evidence) map[watchmangoal.Evidence]bool {
+	set := map[watchmangoal.Evidence]bool{}
+	for _, e := range evidence {
+		set[watchmangoal.Evidence{Kind: e.Kind, Ref: e.Ref}] = true
+	}
+	return set
 }

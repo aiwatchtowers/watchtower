@@ -10,6 +10,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionstate"
+	"watchtower/internal/watchmangoal"
 )
 
 // The stall watch (spec 2026-11-21-watchman-tuning §4b): an armed session
@@ -49,9 +50,12 @@ func GitHead(run func(ctx context.Context, dir, name string, args ...string) ([]
 // stallMemo is what the stall watch remembers of a session between ticks,
 // in memory only (a restart forgets it, which at worst pings sooner or logs
 // once more): a host read failing (logged once per streak), the sub-session
-// timing, and when a parked session's HEAD was last read.
+// timing, when a parked session's HEAD was last read, and since when its
+// replacement could not be prepared.
 type stallMemo struct {
-	hostFailing bool
+	// hostDownAt is the first of the ticks in a row that could not read the
+	// session's run from the host (zero = the last one could).
+	hostDownAt time.Time
 	// heldFailing: the read of the held handover's open asks failed on the
 	// last tick that read it (logged once per streak).
 	heldFailing bool
@@ -60,6 +64,14 @@ type stallMemo struct {
 	childLive  bool
 	childrenAt time.Time
 	headAt     time.Time
+	// restartFailing is the first of the ticks in a row that could not
+	// prepare the owed replacement of the stopped session (deferReplacement),
+	// moved on by the time the host could not be read, when nothing was tried.
+	restartFailing time.Time
+	// restartUnclaimed: this process owes the stopped session a replacement and
+	// has claimed no start for it, so a restart claim that is there is another
+	// writer's, a check-in's (reconcileRestart).
+	restartUnclaimed bool
 }
 
 func (t *Twin) memo(id int64) *stallMemo {
@@ -112,6 +124,7 @@ func (t *Twin) CheckStalls(ctx context.Context) {
 		}
 		t.checkStall(ctx, s)
 	}
+	t.checkLongCalls(ctx, sessions)
 }
 
 // liveChildren is Row.LiveChildren for session id from the session host
@@ -155,16 +168,24 @@ func (t *Twin) liveChildren(ctx context.Context, id int64) (int, error) {
 func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 	id := s.SessionID
 	memo := t.memo(id)
+	now := t.d.Clock()
+	if !t.aiAllowed() { // no restart is tried, whether or not the host answers
+		memo.restartFailing = time.Time{}
+	}
 	live, ok, err := t.d.Live(ctx, id)
 	if err != nil {
-		if !memo.hostFailing {
+		if memo.hostDownAt.IsZero() {
 			log.Printf("watchman stall: session %d not read from the host", id)
+			memo.hostDownAt = now
 		}
-		memo.hostFailing = true
 		return
 	}
-	memo.hostFailing = false
-	now := t.d.Clock()
+	if !memo.hostDownAt.IsZero() {
+		if !memo.restartFailing.IsZero() {
+			memo.restartFailing = memo.restartFailing.Add(now.Sub(memo.hostDownAt))
+		}
+		memo.hostDownAt = time.Time{}
+	}
 	if t.reconcileRestart(ctx, s, live, ok, now) { // a restart the daemon left half done
 		return
 	}
@@ -190,18 +211,8 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 		memo.headAt = now
 	}
 	if st != nil {
-		progress := asks > st.AsksSeen || (head != "" && st.Head != "" && head != st.Head)
-		if !progress && parked {
-			if progress, err = t.d.DB.WatchmanStallItemDone(id); err != nil {
-				log.Printf("watchman stall: %v", err)
-				return
-			}
-		}
-		if progress {
-			if !t.resetStall(st, head, asks) {
-				return
-			}
-			parked = false
+		if parked, ok = t.takeProgress(st, parked, head, asks); !ok {
+			return
 		}
 	}
 
@@ -245,6 +256,7 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 		if err := t.d.DB.MarkWatchmanGoalsDueAtIdle(ctx, s.TargetID, stoppedAt, now); err != nil {
 			log.Printf("watchman stall: %v", err)
 		}
+		t.pullFirstCheckin(ctx, id, s.TargetID, stoppedAt, now)
 	}
 	if now.Sub(stoppedAt) < StallAfter || parked {
 		return
@@ -284,6 +296,28 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 			t.parkStall(s, st, StallStuckReason, now)
 		}
 	}
+}
+
+// takeProgress is checkStall's step 1 for a session with a stall row: an ask or
+// a HEAD the row did not see, or for a parked one its item marked done, resets
+// the row. stillParked is parked after that; ok is false when a read or the
+// reset failed, which ends the tick.
+func (t *Twin) takeProgress(st *db.WatchmanStallRow, parked bool, head string, asks int) (stillParked, ok bool) {
+	progress := asks > st.AsksSeen || (head != "" && st.Head != "" && head != st.Head)
+	if !progress && parked {
+		var err error
+		if progress, err = t.d.DB.WatchmanStallItemDone(st.SessionID); err != nil {
+			log.Printf("watchman stall: %v", err)
+			return parked, false
+		}
+	}
+	if progress {
+		if !t.resetStall(st, head, asks) {
+			return parked, false
+		}
+		parked = false
+	}
+	return parked, true
 }
 
 // dropHeldHandoverAsks takes the open asks of the session's handovers held
@@ -422,4 +456,17 @@ func (t *Twin) readHead(ctx context.Context, s db.ArmedSession) string {
 		return ""
 	}
 	return head
+}
+
+// pullFirstCheckin has the start turn run now, not at the end of its five
+// minutes, once the session read the hand-over's questions and stopped. A
+// failure is logged: the check-in then runs at its time.
+func (t *Twin) pullFirstCheckin(ctx context.Context, session, target int64, stoppedAt, now time.Time) {
+	answered, err := t.d.DB.WatchmanStopEndsInterview(ctx, session, target, stoppedAt, watchmangoal.HandoverMessage)
+	if err == nil && answered {
+		err = t.d.DB.PullWatchmanFirstCheckin(ctx, target, now)
+	}
+	if err != nil {
+		log.Printf("watchman stall: %v", err)
+	}
 }

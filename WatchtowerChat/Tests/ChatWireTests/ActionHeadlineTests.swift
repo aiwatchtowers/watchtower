@@ -70,6 +70,35 @@ final class ActionHeadlineTests: XCTestCase {
         XCTAssertEqual(ActionHeadline.headline(for: close, proposal: nil, home: nil), "Close a session")
     }
 
+    /// Watchman's channel post shows its channel and its whole text, as Go's `inboxfeed.watchmanLines` does.
+    func testWatchmanChannelPostShowsItsChannelAndText() {
+        XCTAssertEqual(ActionToolCatalog.title(for: "watchman_channel_post"), "Post in a channel")
+        let post = ChatAgentAction(id: 5, tool: "watchman_channel_post",
+                                   argsJSON: #"{"channel":"target:12","text":"Use the shared helper","reason":"r"}"#)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: post), ["In channel target:12:", "Use the shared helper"])
+    }
+
+    /// The owner's decision shows what is recorded, as Go's `inboxfeed.watchmanLines` does, and not the
+    /// model's `owner_quote`: nothing has checked it against the owner's message when the card is drawn.
+    func testWatchmanDecisionShowsTheDecisionOnly() {
+        XCTAssertEqual(ActionToolCatalog.title(for: "watchman_decision_record"), "Record your decision")
+        let decision = ChatAgentAction(id: 5, tool: "watchman_decision_record",
+                                       argsJSON: #"{"decision":"Keep task 8","owner_quote":"do all, keep T8","reason":"r"}"#)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: decision), ["Keep task 8"])
+    }
+
+    /// A criterion's tasks show as Go's `inboxfeed.watchmanLines` shows them.
+    func testWatchmanCriterionTasksShowTheTasks() {
+        XCTAssertEqual(ActionToolCatalog.title(for: "watchman_criterion_tasks"), "Set a criterion's tasks")
+        func lines(_ ids: String) -> [String] {
+            ActionSummaryLines.summaryLines(for: ChatAgentAction(
+                id: 5, tool: "watchman_criterion_tasks",
+                argsJSON: #"{"criterion":2,"revision":3,"target_ids":\#(ids),"reason":"r"}"#))
+        }
+        XCTAssertEqual(lines("[14,15]"), ["Criterion 2 waits for:", "#14, #15"])
+        XCTAssertEqual(lines("[]"), ["Criterion 2 waits for no task"])
+    }
+
     func testSettledAndFailure() {
         for status in ["applied", "rejected", "failed"] {
             XCTAssertTrue(ActionHeadline.isSettled(ChatAgentAction(id: 1, tool: "create_target", status: status)), status)

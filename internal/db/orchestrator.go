@@ -23,8 +23,11 @@ func orchestratorTime(t time.Time) string { return t.UTC().Format(time.RFC3339) 
 // starter said: Origin (orchestrator.OriginMac, OriginPhone, or anything else
 // = reads only), Grants (the phone's JSON grants) and SentAt (RFC 3339, the
 // phone's send time). The turn's MCP child reads it from the turn's row.
+// PickDropped says the chat's (or the message's) model pick was not offered
+// and the turn ran on Auto; the phone's feed marks the message with it.
 type OrchestratorTurnAccess struct {
 	Origin, Grants, SentAt string
+	PickDropped            bool
 }
 
 // OrchestratorTurnRecord is one orchestrator_turns row.
@@ -40,9 +43,9 @@ type OrchestratorTurnRecord struct {
 // ten minutes old keep its grants. The pruning compares it as a time
 // (julianday), never as a string: "…:00.5Z" sorts before "…:00Z".
 func InsertOrchestratorTurnTx(tx *sql.Tx, turnID string, conv, ownerMessageID int64, access OrchestratorTurnAccess, at time.Time) error {
-	if _, err := tx.Exec(`INSERT INTO orchestrator_turns (turn_id, conversation_id, owner_message_id, created_at, origin, grants, sent_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, turnID, conv, ownerMessageID, at.UTC().Format(time.RFC3339Nano),
-		access.Origin, access.Grants, access.SentAt); err != nil {
+	if _, err := tx.Exec(`INSERT INTO orchestrator_turns (turn_id, conversation_id, owner_message_id, created_at, origin, grants, sent_at, pick_dropped)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, turnID, conv, ownerMessageID, at.UTC().Format(time.RFC3339Nano),
+		access.Origin, access.Grants, access.SentAt, access.PickDropped); err != nil {
 		return fmt.Errorf("recording orchestrator turn %q: %w", turnID, err)
 	}
 	return nil
@@ -51,8 +54,8 @@ func InsertOrchestratorTurnTx(tx *sql.Tx, turnID string, conv, ownerMessageID in
 // OrchestratorTurn finds turn turnID of conversation conv.
 func OrchestratorTurn(q Querier, conv int64, turnID string) (OrchestratorTurnRecord, bool, error) {
 	var r OrchestratorTurnRecord
-	err := q.QueryRowContext(context.Background(), `SELECT owner_message_id, origin, grants, sent_at FROM orchestrator_turns
-		WHERE conversation_id = ? AND turn_id = ?`, conv, turnID).Scan(&r.OwnerMessageID, &r.Access.Origin, &r.Access.Grants, &r.Access.SentAt)
+	err := q.QueryRowContext(context.Background(), `SELECT owner_message_id, origin, grants, sent_at, pick_dropped FROM orchestrator_turns
+		WHERE conversation_id = ? AND turn_id = ?`, conv, turnID).Scan(&r.OwnerMessageID, &r.Access.Origin, &r.Access.Grants, &r.Access.SentAt, &r.Access.PickDropped)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OrchestratorTurnRecord{}, false, nil
 	}

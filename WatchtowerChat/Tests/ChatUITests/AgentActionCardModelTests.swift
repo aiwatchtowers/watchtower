@@ -192,6 +192,40 @@ final class AgentActionCardModelTests: XCTestCase {
         XCTAssertEqual(AgentActionCard.statusLabel(for: action(), sessionHolds: false), "Awaiting your approval")
     }
 
+    /// The card of a line to an agent says what became of the line (#3950), in the card and in the "Worked" row; every
+    /// other card, with the field or without it, shows its status word.
+    func testLineToAnAgentShowsItsState() {
+        func labels(_ tool: String, _ status: String, _ state: String) -> [String] {
+            let card = ChatAgentAction(id: 7, tool: tool, argsJSON: "{}", surface: "watchman", status: status, stateText: state)
+            return [AgentActionCard.statusLabel(for: card, sessionHolds: false),
+                    ActionRow.status(for: card, proposal: nil, sessionHolds: false)]
+        }
+        for state in ["waiting: the agent is busy", "delivered 12:31", "not delivered: the session is closed"] {
+            XCTAssertEqual(labels("watchman_agent_line", "applied", state), [state, state])
+            XCTAssertEqual(labels("create_target", "applied", state), ["Done", "Done"])
+        }
+        XCTAssertEqual(labels("watchman_agent_line", "applied", ""), ["Done", "Done"], "its row is gone, or an older engine")
+        XCTAssertEqual(labels("watchman_agent_line", "rejected", "waiting"), ["Rejected", "Rejected"])
+        XCTAssertEqual(labels("create_target", "applied", ""), ["Done", "Done"])
+    }
+
+    /// The icon follows the line: an arrow while it waits, never the green check of "Done"; it waits for the agent, so
+    /// not in the tone of the owner's turn.
+    func testLineToAnAgentIconFollowsItsState() {
+        let cases: [(ChatAgentAction.LineKind, ChatApprovalHeader.Kind, String)] = [
+            (.waiting, .neutral, "arrow.right"), (.done, .done, "checkmark.circle"), (.failed, .failed, "xmark.octagon")
+        ]
+        let card = ChatAgentAction(id: 7, tool: "watchman_agent_line", argsJSON: "{}", status: "applied")
+        for (line, kind, icon) in cases {
+            let shown = card.withLine(text: "state", kind: line)
+            XCTAssertEqual(AgentActionCard.headerKind(for: shown), kind)
+            XCTAssertEqual(ActionRow.kind(for: shown, proposal: nil), kind)
+            XCTAssertEqual(AgentActionCard.lineIcon(for: shown), icon)
+        }
+        XCTAssertNil(AgentActionCard.lineIcon(for: card), "its row is gone: the card's own icon")
+        XCTAssertEqual(AgentActionCard.headerKind(for: card), .done)
+    }
+
     /// The gesture error hides once the row settles or says the same; a `tracks start` failure outlives the row.
     func testGestureErrorRule() {
         let busy = ChatApprovalState(showsButtons: true, canAnswer: true, line: nil, gestureError: "SQLITE_BUSY",

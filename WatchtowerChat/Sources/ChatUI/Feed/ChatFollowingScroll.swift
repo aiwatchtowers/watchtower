@@ -9,6 +9,9 @@ import WatchtowerDesign
 /// turn the reader did not start here leaves one above the end in place.
 struct ChatFollowingScroll: View {
     static let jumpLabel = "Jump to latest"
+    /// The strip the way down stands in where the style asks for one (`ChatUIStyle.jumpButtonInStrip`): a touch target high.
+    static let jumpStripHeight: CGFloat = 44
+    private static let jumpCircle: CGFloat = 36
     static let loadingEarlierLabel = "Loading earlier messages…"
 
     let rows: [ChatFeedLayout.Row]
@@ -24,6 +27,7 @@ struct ChatFollowingScroll: View {
     @State private var earlierRowVisible = false
     @Environment(\.chatFeedBlankHooks) private var blankHooks
     @Environment(\.chatPlaceClock) private var placeClock
+    @Environment(\.chatUIStyle) private var style
     @State private var activations = 0
     private static let bottomID = "chat-feed-bottom"
     private static let scrollSpace = "chat-feed-scroll"
@@ -277,7 +281,7 @@ struct ChatFollowingScroll: View {
                     guard box.tracker.lastMetrics != nil else { return }
                     box.place.whenSettled { measure(distance: box.distance, viewportHeight: viewport.size.height, proxy: proxy) }
                 }
-                .overlay(alignment: .bottom) { jumpButton(proxy: proxy) }
+                .overlay(alignment: .bottom) { if !style.jumpButtonInStrip { jumpButton(proxy: proxy) } }
                 // One handler for switch, focus, turn start and new row, whatever order separate ones would fire in.
                 .onChange(of: state, initial: true) { old, new in update(from: old, to: new, proxy: proxy) }
                 .onChange(of: sends) { old, new in followSend(from: old, to: new, proxy: proxy) }
@@ -294,6 +298,9 @@ struct ChatFollowingScroll: View {
                     }
                 }
             }
+            // The strip's own space: the feed ends above it.
+            .padding(.bottom, showsJumpStrip ? Self.jumpStripHeight : 0)
+            .overlay(alignment: .bottom) { if showsJumpStrip { jumpStrip(proxy: proxy) } }
         }
     }
 
@@ -582,7 +589,7 @@ struct ChatFollowingScroll: View {
                 pending: box.blankCheck != nil, canRepair: box.blankBudget.canRepair
             ))
         }
-        box.blankBudget.observe(blank: blank, at: .now)
+        box.blankBudget.observe(blank: blank, at: FeedClock.instant)
         guard blank else {
             box.blankCheck?.cancel()
             box.blankCheck = nil
@@ -591,7 +598,7 @@ struct ChatFollowingScroll: View {
         guard box.blankCheck == nil, box.blankBudget.canRepair else { return }
         let hooks = blankHooks
         box.blankCheck = Task { @MainActor in
-            try? await Task.sleep(for: hooks?.delay ?? Self.blankRepairDelay)
+            await FeedClock.sleep(for: hooks?.delay ?? Self.blankRepairDelay)
             // A cancelled check may already have a successor in `blankCheck`: leave its handle alone.
             guard !Task.isCancelled else { return }
             box.blankCheck = nil
@@ -618,13 +625,7 @@ struct ChatFollowingScroll: View {
     @ViewBuilder
     private func jumpButton(proxy: ScrollViewProxy) -> some View {
         if !isFollowing {
-            Button {
-                readerDid(.jumped)
-                box.tracker.repinToLatest()
-                sync()
-                // A little longer than the animation.
-                withAnimation(Motion.panel) { jumpToEnd(proxy, lasting: 0.3) }
-            } label: {
+            Button { jumpToLatest(proxy) } label: {
                 Label(Self.jumpLabel, systemImage: "arrow.down")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white)
@@ -636,6 +637,36 @@ struct ChatFollowingScroll: View {
             .buttonStyle(.plain)
             .padding(.bottom, Spacing.cozy)
         }
+    }
+
+    /// The same way down in space of its own under the feed (`ChatUIStyle.jumpButtonInStrip`). The strip changes the
+    /// feed's height alone: the distance to the end, and with it `isFollowing`, stays as it was.
+    private func jumpStrip(proxy: ScrollViewProxy) -> some View {
+        Button { jumpToLatest(proxy) } label: {
+            Image(systemName: "arrow.down")
+                .font(.body.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: Self.jumpCircle, height: Self.jumpCircle)
+                .background(Fill.card, in: Circle())
+                .overlay { Circle().strokeBorder(.separator, lineWidth: 0.5) }
+                .frame(width: Self.jumpStripHeight, height: Self.jumpStripHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Self.jumpLabel)
+        .padding(.trailing, Spacing.regular)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .frame(height: Self.jumpStripHeight)
+    }
+
+    private var showsJumpStrip: Bool { style.jumpButtonInStrip && !isFollowing }
+
+    private func jumpToLatest(_ proxy: ScrollViewProxy) {
+        readerDid(.jumped)
+        box.tracker.repinToLatest()
+        sync()
+        // A little longer than the animation.
+        withAnimation(Motion.panel) { jumpToEnd(proxy, lasting: 0.3) }
     }
 
     private struct ContentFrameKey: PreferenceKey {

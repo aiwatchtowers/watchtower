@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 )
 
 // WatchmanTwin is the twin worker the daemon drives (watchmanact.Twin).
@@ -28,10 +29,15 @@ type WatchmanTwin interface {
 	// the leaf starts, the owed sweeps (spec 2026-12-01-watchman-autofinish
 	// §3), bounded per pass; one pass at a time.
 	RelevancePass(ctx context.Context)
+	// HoldPlanTasks sets the missing holds from the plans' "Depends on:"
+	// lines (spec 2026-12-29-watchman-manager §4.4) and returns the intent of
+	// each task it judged; Drive follows it and starts no other task of a
+	// plan, so one that waits for another is not started.
+	HoldPlanTasks(ctx context.Context) (checked map[int64]string)
 	// Drive is the drive step (spec 2026-12-01-watchman-autofinish §4):
 	// the next session of an armed target, its umbrella's final merge and
 	// "Target #N finished".
-	Drive(ctx context.Context)
+	Drive(ctx context.Context, checked map[int64]string)
 	// ReadGuardPRs reads the pull requests of the owner's stopped merges
 	// that are due, in the background (Wait waits for it).
 	ReadGuardPRs(ctx context.Context)
@@ -40,6 +46,21 @@ type WatchmanTwin interface {
 	// CheckBlocks ends the blocks of tasks whose reason is gone, asks the
 	// agents about the others and stamps those that need the owner.
 	CheckBlocks(ctx context.Context)
+	// CloseMerged closes the armed sessions whose work is done and merged
+	// (spec 2026-12-29-watchman-manager §4.6) and returns how many.
+	CloseMerged(ctx context.Context) (closed int, err error)
+	// SettleCloses ends the closes a dead process left half-way: their
+	// sessions are shown again, or said closed.
+	SettleCloses(ctx context.Context)
+}
+
+// sessionCloser is watchmanact.TwinDeps.CloseSession.
+type sessionCloser = func(ctx context.Context, r watchmanact.CloseRequest) error
+
+// SetWatchmanClose wires the close of a session after its merge. Call it
+// before SetWatchmanTwin.
+func (d *Daemon) SetWatchmanClose(closeSession sessionCloser) {
+	d.watchmanClose = closeSession
 }
 
 // watchmanStallTick is how often the twin worker checks the armed sessions
@@ -59,13 +80,15 @@ const watchmanRelevanceTick = 60 * time.Second
 // through gh (GHPRBase). live reads a session's live run from the same
 // session port the Answerer delivers through (the stall watch; nil = off).
 // checkAgent refuses an agent Watchman may not start (TwinDeps.CheckAgent).
+// activity reads the tool call a session has open (the long-call pass; nil = off).
 func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
 	start func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error),
 	stop func(ctx context.Context, sessionID int64, launch uint64) error,
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
 	checkAgent func(ctx context.Context, agent string) error,
-	feed func(ctx context.Context, sessionID int64, n int) ([]string, error)) {
-	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, checkAgent, feed))
+	feed func(ctx context.Context, sessionID int64, n int) ([]string, error),
+	activity watchmangoal.ActivityFunc) {
+	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, checkAgent, feed, activity))
 }
 
 // watchmanTwinDeps is SetWatchmanTwin's wiring, apart from the Twin it feeds
@@ -75,7 +98,8 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 	stop func(ctx context.Context, sessionID int64, launch uint64) error,
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
 	checkAgent func(ctx context.Context, agent string) error,
-	feed func(ctx context.Context, sessionID int64, n int) ([]string, error)) watchmanact.TwinDeps {
+	feed func(ctx context.Context, sessionID int64, n int) ([]string, error),
+	activity watchmangoal.ActivityFunc) watchmanact.TwinDeps {
 	return watchmanact.TwinDeps{
 		DB:       d.db,
 		Answerer: a,
@@ -89,6 +113,7 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 		},
 		StartSession:   start,
 		StopSession:    stop,
+		CloseSession:   d.watchmanClose,
 		StartSessionIn: startIn,
 		CheckAgent:     checkAgent,
 		AIAllowed: func() bool {
@@ -98,9 +123,10 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 			}
 			return read().Allowed()
 		},
-		Feed: feed,
-		LiveForTarget: func(ctx context.Context, targetID, except int64) (int64, bool, error) {
-			return liveOnTarget(ctx, d.db, live, targetID, except)
+		Feed:     feed,
+		Activity: activity,
+		LiveForTarget: func(ctx context.Context, root, except int64) ([]int64, error) {
+			return liveOnTarget(ctx, d.db, live, root, except)
 		},
 		ReviewPlace:    watchmanact.LiveReviewPlace(d.db),
 		PRBase:         watchmanact.GHPRBase(watchmanact.ExecRun),
@@ -115,13 +141,12 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 	}
 }
 
-// liveOnTarget is the start path's one-live-session-per-target check
-// (TwinDeps.LiveForTarget): a session bound to targetID or anywhere in its
-// subtree, armed or not, other than except, whose run the session host still
-// holds and has not seen exit (watchmanact.TargetLive; nil live = none is
-// live).
+// liveOnTarget is the start path's live count (TwinDeps.LiveForTarget): the
+// sessions bound to targetID or anywhere in its subtree, armed or not, other
+// than except, whose run the session host still holds and has not seen exit
+// (watchmanact.TargetLive; nil live = none is live).
 func liveOnTarget(ctx context.Context, database *db.DB, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
-	targetID, except int64) (int64, bool, error) {
+	targetID, except int64) ([]int64, error) {
 	return watchmanact.TargetLive(ctx, database, live, targetID, except)
 }
 
@@ -272,17 +297,24 @@ func (d *Daemon) nudgeWatchmanTwin() {
 	}
 }
 
-// phaseWatchmanTwin is one pass of the twin worker: queue the wait points of
+// phaseWatchmanTwin is one pass of the twin worker: bind the helpers of
+// covered sessions to their parents' targets (BindArmedChildren; first, so
+// that the scan sees them as covered), queue the wait points of
 // armed sessions no writer queued (spec §7), retry the twin's held lines,
-// lease what may decide now, then drive the armed targets. Each pass binds the current routing (as a
-// cycle does), so a routing reload reaches the next decisions. Logs carry
-// counts, never text.
+// lease what may decide now, then hold the tasks that wait by their plan,
+// drive the armed targets and close the sessions whose work is merged. Each pass binds the current routing (as a cycle
+// does), so a routing reload reaches the next decisions. Logs carry counts,
+// never text.
 func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
 	if d.routingJob != nil {
 		ctx, _ = d.routingJob(ctx, ctx)
+	}
+	// A failure is made up for by the next pass.
+	if _, err := d.db.BindArmedChildren(ctx); err != nil {
+		d.logger.Printf("watchman twin: %v", err)
 	}
 	if n, err := d.db.ScanWatchmanWaitPoints(time.Now(), watchman.ItemQuestion); err != nil {
 		d.logger.Printf("watchman twin: scanning wait points: %v", err)
@@ -294,6 +326,7 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	d.watchmanTwin.DeliverLines(ctx)
 	d.watchmanTwin.CheckBlocks(ctx)
 	d.watchmanTwin.ReadGuardPRs(ctx)
+	d.watchmanTwin.SettleCloses(ctx)
 	// Deciding is background AI (BGAI-01): while it is paused the items stay
 	// queued, as in Off or Away, and the next allowed pass takes them. The
 	// reader is called directly (not consentNow, whose log state belongs to
@@ -309,6 +342,15 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	if n := d.watchmanTwin.RunOnce(admitted); n > 0 {
 		d.logger.Printf("watchman twin: deciding %d items", n)
 	}
-	// Starting a session is background AI too: only on an allowed pass.
-	d.watchmanTwin.Drive(admitted)
+	// Starting a session is background AI too: only on an allowed pass. The
+	// holds come right before it, in this one loop.
+	checked := d.watchmanTwin.HoldPlanTasks(admitted)
+	d.watchmanTwin.Drive(admitted, checked)
+	n, err := d.watchmanTwin.CloseMerged(admitted)
+	if n > 0 {
+		d.logger.Printf("watchman twin: closed %d sessions after their merge", n)
+	}
+	if err != nil && ctx.Err() == nil {
+		d.logger.Printf("watchman twin: closing merged sessions: %T", err)
+	}
 }

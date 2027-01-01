@@ -32,6 +32,12 @@ const (
 	// RunNotMarkedReason is agent_error when the run was over without having
 	// marked itself on the row: its agent never started.
 	RunNotMarkedReason = "Watchtower could not record the session's launch"
+	// HandOverFailedReason is agent_error when the start's hand-over
+	// (WithHandOver) failed: its agent was never launched.
+	HandOverFailedReason = "the session could not be handed over"
+	// LaunchCheckFailedReason is agent_error when the start's last look
+	// (WithLaunchCheck) refused it: its agent was never launched.
+	LaunchCheckFailedReason = "the session may not start for Watchman any more"
 )
 
 // ErrRunNotMarked is the launcher's answer for that run.

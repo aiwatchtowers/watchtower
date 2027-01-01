@@ -44,6 +44,14 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// The server's word (`ChatApprovalPayload.interrupted`): an artifact edit left unfinished too long. Only the feed
     /// carries it, never a row; `isInterrupted` is what a card reads.
     public let interrupted: Bool
+    /// What became of a line to an agent; "" for every other action. It is no column of the row: the server sends it
+    /// (`ChatApprovalPayload.stateText`), or the Mac's goal chat reads the line's own row (`AgentLineState`).
+    /// `lineState` and `lineKind` are what a card reads.
+    public let stateText: String
+    public let stateKind: String
+
+    /// What a line's card draws: its icon and tone. Raw values: Go `chatengine.lineRow.kind`.
+    public enum LineKind: String, Sendable { case waiting, done, failed }
 
     public init(
         id: Int64,
@@ -68,7 +76,9 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         decidedAt: String = "",
         appliedAt: String = "",
         dismissedAt: String = "",
-        interrupted: Bool = false
+        interrupted: Bool = false,
+        stateText: String = "",
+        stateKind: String = ""
     ) {
         self.id = id
         self.tool = tool
@@ -93,6 +103,8 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         self.appliedAt = appliedAt
         self.dismissedAt = dismissedAt
         self.interrupted = interrupted
+        self.stateText = stateText
+        self.stateKind = stateKind
     }
 
     /// The phone, and a Mac card whose row is not loaded yet: what the payload carries. The row columns it does not
@@ -114,21 +126,48 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
             resultJSON: Self.json(payload.result),
             error: payload.error,
             dismissedAt: payload.dismissedAt,
-            interrupted: payload.interrupted
+            interrupted: payload.interrupted,
+            stateText: payload.stateText,
+            stateKind: payload.stateKind
         )
     }
 
-    /// A row this device read itself, with what only the feed knows about it (`interrupted`). The rest stays the row's.
+    /// A row this device read itself, with what only the feed knows about it (`interrupted`). The rest stays the row's:
+    /// a line's state too, once the device read one (`withLine`), since the payload's is as old as the last feed event.
     public func withServerFlags(of payload: ChatApprovalPayload) -> Self {
-        guard payload.interrupted != interrupted else { return self }
+        let own = !stateText.isEmpty
+        return with(interrupted: payload.interrupted, stateText: own ? stateText : payload.stateText,
+                    stateKind: own ? stateKind : payload.stateKind)
+    }
+
+    /// The same line to an agent with what became of it, for a device that reads the line's row itself.
+    public func withLine(text: String, kind: LineKind) -> Self {
+        with(interrupted: interrupted, stateText: text, stateKind: kind.rawValue)
+    }
+
+    private func with(interrupted: Bool, stateText: String, stateKind: String) -> Self {
+        guard interrupted != self.interrupted || stateText != self.stateText || stateKind != self.stateKind else { return self }
         return Self(
-            id: id, tool: tool, external: external, argsJSON: argsJSON, argsStored: argsStored, argsSHA256: argsSHA256,
-            argsComplete: argsComplete, reason: reason, surface: surface, conversationID: conversationID,
-            contextType: contextType, contextID: contextID, turnID: turnID, status: status, trustAtCreate: trustAtCreate,
-            resultJSON: resultJSON, error: error, createdAt: createdAt, decidedAt: decidedAt, appliedAt: appliedAt,
-            dismissedAt: dismissedAt, interrupted: payload.interrupted
+            id: id, tool: tool, toolClass: toolClass, external: external, argsJSON: argsJSON, argsStored: argsStored,
+            argsSHA256: argsSHA256, argsComplete: argsComplete, reason: reason, surface: surface,
+            conversationID: conversationID, contextType: contextType, contextID: contextID, turnID: turnID, status: status,
+            trustAtCreate: trustAtCreate, resultJSON: resultJSON, error: error, createdAt: createdAt, decidedAt: decidedAt,
+            appliedAt: appliedAt, dismissedAt: dismissedAt, interrupted: interrupted, stateText: stateText,
+            stateKind: stateKind
         )
     }
+
+    /// What a card of a line to an agent shows in place of "Done": the line was queued, and this is what became of it.
+    /// Nil for every other tool and status, and when nothing is known of the line.
+    public var lineState: String? {
+        tool == Self.agentLineTool && status == "applied" && !stateText.isEmpty ? stateText : nil
+    }
+
+    /// The kind of `lineState`; nil without one.
+    public var lineKind: LineKind? { lineState == nil ? nil : LineKind(rawValue: stateKind) }
+
+    /// The goal chat's line to an agent (Go `chatengine.agentLineTool`).
+    public static let agentLineTool = "watchman_agent_line"
 
     /// The digest an approve pins (AGENT-07): the payload's `argsSHA256` when it carries one, else the hash of the
     /// stored `argsJSON` of a row-built action. Nil for a payload without a digest: its `argsJSON` is display text,
@@ -180,7 +219,7 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
 
     /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`): a failed row is never run again, a fresh
     /// proposal is (propose_inbox_route, FOLDER-02: its pinned folder-menu revision is stale once it failed).
-    /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat; the goal chat's session
+    /// The Watchman chat's five (`internal/watchmangoal`) are proposed again in that chat; the goal chat's session
     /// writes (`internal/orchestrator`) are asked again in that chat. The project console's ten tools are retired (#3058,
     /// Go `tools.RetiredTools`): nothing can call them, and they stay here so an old failed row shows Dismiss, not a
     /// Retry the tower refuses.
@@ -188,12 +227,16 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         "add_hard_limit", "answer_ask", "artifact_edit", "builtin_tool_call", "close_session", "hand_over",
         "message_session", "move_target", "propose_inbox_route", "restart_session", "set_board_columns", "set_goal", "set_instructions",
         "set_project_goal", "set_watchman_setting", "start_project_session", "stop_session", "take_back", "undo",
-        "watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"
+        "watchman_agent_line", "watchman_channel_post", "watchman_criterion_tasks", "watchman_decision_record", "watchman_goal_set",
+        "watchman_instruction_set"
     ]
 
-    /// The Watchman chat's tools (Go `tools.SurfaceWatchman`): a goal, an instruction or an agent's line is approved
-    /// word for word, so Approve shows only where the whole text does.
-    public static let watchmanTools: Set<String> = ["watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"]
+    /// The Watchman chat's tools (Go `tools.SurfaceWatchman`): a goal, an instruction, an agent's line, a channel post, a decision or a
+    /// criterion's tasks is approved word for word, so Approve shows only where the whole text does.
+    public static let watchmanTools: Set<String> = [
+        "watchman_agent_line", "watchman_channel_post", "watchman_criterion_tasks", "watchman_decision_record", "watchman_goal_set",
+        "watchman_instruction_set"
+    ]
 
     /// The tools approved word for word: a card that cannot show the whole text offers no Approve. Watchman's, and an
     /// edit of the owner's artifact.

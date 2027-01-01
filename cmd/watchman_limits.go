@@ -9,6 +9,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
@@ -94,7 +95,7 @@ func openWatchmanLimitsDB() (*config.Config, *db.DB, error) {
 func limitsSidecarWarning(cmd *cobra.Command, err error) error {
 	var w *watchmanact.SidecarWarning
 	if errors.As(err, &w) {
-		sidecarWarning(cmd, w.Error())
+		sidecarWarning(cmd, logredact.Full(w)) // the owner reads it
 		return nil
 	}
 	return err

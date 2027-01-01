@@ -16,6 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
@@ -105,7 +107,13 @@ type twinEnv struct {
 
 func newTwinEnv(t *testing.T) *twinEnv {
 	t.Helper()
-	e := &twinEnv{t: t, db: db.OpenTestDB(t), port: &twinSessions{live: map[int64]bool{}}}
+	return newTwinEnvOn(t, db.OpenTestDB(t))
+}
+
+// newTwinEnvOn is newTwinEnv over d.
+func newTwinEnvOn(t *testing.T, d *db.DB) *twinEnv {
+	t.Helper()
+	e := &twinEnv{t: t, db: d, port: &twinSessions{live: map[int64]bool{}}}
 	wb, err := e.db.CreateWorkbench("acme", t.TempDir())
 	e.must(err)
 	e.wb = wb
@@ -276,7 +284,8 @@ func TestTwin_AnswersAskUnsure(t *testing.T) {
 	if status != "answered" || len(ans.Answers) != 1 || len(ans.Answers[0].Labels) != 1 || ans.Answers[0].Labels[0] != "SQLite" {
 		t.Fatalf("ask = %s %+v, want the option SQLite", status, ans)
 	}
-	if got := e.decided[0]; got.Category != "" || strings.Join(got.Options, "|") != "SQLite|Files|run it yourself" || got.WorkbenchID != e.wb || !strings.Contains(got.Situation, "Which store?") {
+	if got := e.decided[0]; got.Category != "" || strings.Join(got.Options, "|") != "SQLite|Files|run it yourself" || got.WorkbenchID != e.wb || got.TargetID != e.target ||
+		!strings.Contains(got.Situation, "Which store?") {
 		t.Fatalf("Decide item = %+v", got)
 	}
 }
@@ -464,17 +473,13 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		// a hard limit's.
 		t.Run(c.name+"/no permission-evaluate opinion", func(t *testing.T) {
 			e := newTwinEnv(t)
-			branch := func(context.Context, string) string { return "feature/x" }
 			for command, armed := range map[string]string{"go test ./...": PermissionAllow, "git push origin main": PermissionDeny} {
 				e.arm()
-				q := PermissionQuestion{Tool: "Bash", Summary: command}
-				if got, _, err := EvaluatePermission(context.Background(), e.db, e.session, q, branch, nil, time.Now()); err != nil || got != armed {
-					t.Fatalf("%s, armed: %q, %v, want %q", command, got, err, armed)
-				}
+				e.wantOpinion(e.session, command, "armed", armed)
 				_, err := e.db.Exec(`DELETE FROM watchman_items`)
 				e.must(err)
 				c.unarm(e)
-				got, _, err := EvaluatePermission(context.Background(), e.db, e.session, q, branch, nil, time.Now())
+				got, err := e.hookOpinion(e.session, command)
 				var parked int
 				e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items`).Scan(&parked))
 				if err != nil || got != "" || parked != 0 {
@@ -485,6 +490,44 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		// The minute pass (spec 2026-12-29-watchman-live-handover §2.3) writes
 		// no line into the chat of a goal that is not armed.
 		t.Run(c.name+"/no feed line", func(t *testing.T) { feedUnarmed(t, c.unarm) })
+	}
+	// A sub-session is covered through its parent (spec
+	// 2026-12-29-watchman-manager 4.3a) only while that one is: under a parent
+	// never armed, or taken back, nothing answers, allows or pings it.
+	for name, c := range map[string]struct {
+		deep  bool // a sub-session of the sub-session
+		unarm func(e *twinEnv, sub int64)
+	}{
+		"sub-session of a never armed session": {unarm: func(e *twinEnv, _ int64) { e.disarm() }},
+		"sub-session of a session taken back":  {unarm: func(e *twinEnv, _ int64) { e.disarm(); e.arm(); e.disarm() }},
+		"depth 2 under a session taken back":   {deep: true, unarm: func(e *twinEnv, _ int64) { e.disarm() }},
+		"sub-session in another workbench": {unarm: func(e *twinEnv, sub int64) {
+			other, err := e.db.CreateWorkbench("other", t.TempDir())
+			e.must(err)
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET project_id = ? WHERE id = ?`, other, sub)
+			e.must(err)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTwinEnv(t)
+			main := e.session
+			sub := e.addSession("claude", 0, main)
+			if c.deep {
+				sub = e.addSession("claude", 0, sub)
+			}
+			e.session = sub
+			ask, item := e.question("Which store?")
+			e.session = main
+			c.unarm(e, sub)
+			e.stallTwin().CheckStalls(context.Background())
+			if n := e.run(); n != 0 || e.decideCalls() != 0 || e.port.delivered() != 0 {
+				t.Fatalf("RunOnce = %d, %d decisions, %d lines, want nothing done", n, e.decideCalls(), e.port.delivered())
+			}
+			e.wantUntouched(ask, item)
+			for _, command := range []string{"go test ./...", "git push origin main"} {
+				e.wantOpinion(sub, command, "a sub-session under no armed one", "")
+			}
+		})
 	}
 	// The merge gate's owed check (spec 2026-12-01-watchman-autofinish §3):
 	// the relevance pass neither fetches nor calls the model for a request
@@ -500,26 +543,14 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		m.disarm() // the target's only armed session goes too: nothing covers the target
 		id := m.queueMerge(never, m.target, m.approvedRound(never, "h1"), "task/export", "h1")
 		m.twin.oweLeaves([]int64{m.target}, "/tmp/acme", "main", m.full(id))
-		m.twin.RelevancePass(context.Background())
-		m.twin.rel.mu.Lock()
-		owed := len(m.twin.rel.leaves)
-		m.twin.rel.mu.Unlock()
-		if m.calls != 0 || owed != 0 || m.gh.called("git fetch") != 0 {
-			t.Fatalf("acted for a never-armed session: %d calls, %d owed, %d fetches", m.calls, owed, m.gh.called("git fetch"))
-		}
+		m.wantOwedCheckDropped("never-armed", 0)
 	})
 	t.Run("disarmed/no owed merge-gate check", func(t *testing.T) {
 		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
 		m.run() // the gate waits and owes the leaf
 		fetches := m.gh.called("git fetch")
 		m.disarm() // Take back
-		m.twin.RelevancePass(context.Background())
-		m.twin.rel.mu.Lock()
-		owed := len(m.twin.rel.leaves)
-		m.twin.rel.mu.Unlock()
-		if m.calls != 0 || owed != 0 || m.gh.called("git fetch") != fetches {
-			t.Fatalf("acted for a taken-back session: %d calls, %d owed, fetches %d → %d", m.calls, owed, fetches, m.gh.called("git fetch"))
-		}
+		m.wantOwedCheckDropped("taken-back", fetches)
 	})
 	// Armed, but the owner merges on this project (auto_merge off, or umbrella
 	// for a merge into main): no merge is called, however often the item runs.
@@ -642,6 +673,36 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 	}
 }
 
+// hookOpinion is the permission-evaluate hook's answer to a Bash command of
+// session, on a feature branch.
+func (e *twinEnv) hookOpinion(session int64, command string) (string, error) {
+	got, _, err := EvaluatePermission(context.Background(), e.db, session, PermissionQuestion{Tool: "Bash", Summary: command},
+		func(context.Context, string) string { return "feature/x" }, nil, time.Now())
+	return got, err
+}
+
+// wantOpinion: the hook answers want ("" is no opinion); who names the
+// session in the failure.
+func (e *twinEnv) wantOpinion(session int64, command, who, want string) {
+	e.t.Helper()
+	if got, err := e.hookOpinion(session, command); err != nil || got != want {
+		e.t.Fatalf("%s, %s: %q, %v, want %q", command, who, got, err, want)
+	}
+}
+
+// wantOwedCheckDropped runs the relevance pass: it calls no model, keeps no
+// owed leaf and fetches nothing past the fetches made before it.
+func (m *relevantMerge) wantOwedCheckDropped(who string, fetches int) {
+	m.t.Helper()
+	m.twin.RelevancePass(context.Background())
+	m.twin.rel.mu.Lock()
+	owed := len(m.twin.rel.leaves)
+	m.twin.rel.mu.Unlock()
+	if m.calls != 0 || owed != 0 || m.gh.called("git fetch") != fetches {
+		m.t.Fatalf("acted for a %s session: %d calls, %d owed, fetches %d → %d", who, m.calls, owed, fetches, m.gh.called("git fetch"))
+	}
+}
+
 // stallTwin is a twin whose clock runs past StallAfter after the session's
 // stop (its `waiting` stamped at setup), with the live reader and a fixed
 // HEAD, for the stall watch.
@@ -697,6 +758,21 @@ func TestTwin_DecidingItemFinishesAfterDisarm(t *testing.T) {
 	}
 	e.run()
 	wantOutcome(t, e.item(itemID), OutcomeAnswered)
+
+	// The same for a sub-session when its parent is taken back.
+	e = newTwinEnv(t)
+	sub, _ := e.throughParent("claude")
+	_, itemID = e.askOf(sub, "Which store?")
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		e.disarm()
+		return decision("SQLite"), nil
+	}
+	e.run()
+	wantOutcome(t, e.item(itemID), OutcomeAnswered)
+	covered, err := e.db.WatchmanSessionArmed(sub)
+	if err != nil || covered {
+		t.Fatalf("the sub-session after the Take back of its parent: covered %v, err %v", covered, err)
+	}
 }
 
 func TestTwin_LeaseExpiryRetakenThenParked(t *testing.T) {
@@ -1754,6 +1830,89 @@ func TestTwin_HandoverQueuedAtFinishIsDecided(t *testing.T) {
 	}
 }
 
+// eachArming runs a test under the two ways a hand-over's next session may be
+// allowed: its session's own arming, or an armed target.
+func eachArming(t *testing.T, run func(t *testing.T, e *twinEnv, itemID int64)) {
+	for _, scope := range []string{"session", "target"} {
+		t.Run(scope+" armed", func(t *testing.T) {
+			e, itemID := continueEnv(t, func() error { return nil })
+			if scope == "target" {
+				e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: e.twin.d.Clock(), ArmedBy: "cli"}))
+				_, err := e.db.DeleteWatchmanArming("session", e.session)
+				e.must(err)
+			}
+			run(t, e, itemID)
+		})
+	}
+}
+
+// A hand-over's next session is one of the goal's parallel_sessions: at the
+// limit it stays owed with no try spent, no card and no claim, and starts once
+// a session ends.
+func TestStartNext_RefusedAtTheLimit(t *testing.T) {
+	eachArming(t, func(t *testing.T, e *twinEnv, itemID int64) {
+		live := []int64{901, 902, 903}
+		e.twin.d.LiveForTarget = func(context.Context, int64, int64) ([]int64, error) { return live, nil }
+		for range MaxAttempts + 1 {
+			e.run()
+		}
+		assert.Zero(t, e.startCount())
+		assert.Equal(t, pendingStart, e.item(itemID).Error, "still owed")
+		var claims, cards int
+		e.must(e.db.QueryRow(`SELECT (SELECT COUNT(*) FROM watchman_starts), (SELECT COUNT(*) FROM watchman_items WHERE kind = 'drive')`).Scan(&claims, &cards))
+		assert.Zero(t, claims)
+		assert.Zero(t, cards)
+
+		live = live[:2]
+		e.run()
+		e.run()
+		assert.Equal(t, 1, e.startCount())
+		assert.Empty(t, e.item(itemID).Error)
+	})
+}
+
+// The next session is one of the day's automatic starts: made, it is counted;
+// at the cap it stays owed beside one cap card and starts the next day.
+func TestStartNext_CountsInTheDailyCap(t *testing.T) {
+	eachArming(t, func(t *testing.T, e *twinEnv, itemID int64) {
+		now := e.twin.d.Clock()
+		e.twin.d.Clock = func() time.Time { return now }
+		for range MaxStartsPerDay {
+			_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
+				StartedAt: now.Add(-time.Hour)}, MaxStartsPerDay, now.Add(-startWindow))
+			e.must(err)
+			require.True(t, ok)
+		}
+		e.run()
+		e.run()
+		assert.Zero(t, e.startCount())
+		assert.Equal(t, pendingStart, e.item(itemID).Error, "still owed")
+		var reason string
+		e.must(e.db.QueryRow(`SELECT GROUP_CONCAT(park_reason) FROM watchman_items WHERE category = ?`, db.WatchmanCardCap).Scan(&reason))
+		assert.Equal(t, "the target keeps restarting — last cause: the next session after a hand-over", reason, "one card")
+
+		now = now.Add(startWindow)
+		e.run()
+		assert.Equal(t, 1, e.startCount())
+		assert.Empty(t, e.item(itemID).Error)
+		n, err := e.db.CountWatchmanStarts(e.target, now.Add(-time.Minute))
+		e.must(err)
+		assert.Equal(t, 1, n, "it is counted")
+	})
+}
+
+// A start whose step is taken back after its claim leaves no claim behind.
+func TestStartNext_UnclaimedStepDropsTheStart(t *testing.T) {
+	e, itemID := continueEnv(t, func() error { return nil })
+	e.exec(`CREATE TRIGGER taken_back AFTER INSERT ON watchman_starts BEGIN DELETE FROM watchman_arming; END`)
+	e.run()
+	assert.Zero(t, e.startCount())
+	assert.Equal(t, startTakenBack, e.item(itemID).Error)
+	n, err := e.db.CountWatchmanStarts(e.target, e.twin.d.Clock().Add(-startWindow))
+	e.must(err)
+	assert.Zero(t, n)
+}
+
 // A Take back between the arming check and the claim: the claim's own
 // arming check refuses it, nothing starts.
 func TestTwin_HandoverStartDisarmBeforeClaim(t *testing.T) {
@@ -2450,4 +2609,42 @@ func TestTwin_Session374HeldHandoverPingedNeverMerges(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The daemon died between the start claim and the step claim: the step is
+// still owed and the claim holds the goal's one place for
+// db.WatchmanStartInFlight, then the next session starts.
+func TestStartNext_CrashBetweenTheClaimsHoldsThePlaceTenMinutes(t *testing.T) {
+	eachArming(t, func(t *testing.T, e *twinEnv, itemID int64) {
+		now := time.Now().UTC().Truncate(time.Second)
+		e.twin.d.Clock = func() time.Time { return now }
+		_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", "1", now)
+		e.must(err)
+		// The hand-over's own session is older than a launch: it holds no place.
+		_, err = e.db.Exec(`UPDATE terminal_sessions SET created_at = ? WHERE id = ?`, now.Add(-time.Hour).Format(time.RFC3339), e.session)
+		e.must(err)
+		claimed := false
+		beforeStartClaim = func() { // the claim of the process that dies
+			if claimed {
+				return
+			}
+			claimed = true
+			_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive,
+				ItemID: itemID, StartedAt: now}, MaxStartsPerDay, now.Add(-startWindow))
+			e.must(err)
+			require.True(t, ok)
+		}
+		t.Cleanup(func() { beforeStartClaim = func() {} })
+		e.run()
+		require.True(t, claimed)
+		now = now.Add(db.WatchmanStartInFlight - time.Second)
+		e.run()
+		assert.Zero(t, e.startCount(), "the claim still holds the place")
+		assert.Equal(t, pendingStart, e.item(itemID).Error, "owed, no try spent")
+
+		now = now.Add(time.Second)
+		e.run()
+		assert.Equal(t, 1, e.startCount())
+		assert.Empty(t, e.item(itemID).Error)
+	})
 }

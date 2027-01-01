@@ -63,7 +63,10 @@ type WatchmanSessionOptions struct {
 	// always) holds, within nowCache's bounds. The slice redacts it.
 	Activity watchmangoal.ActivityFunc
 	Active   func() bool
-	Now      func() time.Time // nil = time.Now
+	// Live says which run an open call must belong to (ActivityFunc.OfRuns);
+	// nil = no call counts as open.
+	Live func() Liveness
+	Now  func() time.Time // nil = time.Now
 	// Location is the owner's day; nil = Now's.
 	Location *time.Location
 }
@@ -92,13 +95,20 @@ type watchmanSessionPayload struct {
 	// ArmedTargetID is the armed target a session with no arming row of its
 	// own is armed through: Take back does not apply to it.
 	ArmedTargetID int64 `json:"armed_target_id,omitempty"`
+	// ArmedSessionID is the session above it that a sub-session is armed
+	// through (ArmedTargetID is then that session's target, if any): Take back
+	// does not apply to it either.
+	ArmedSessionID int64 `json:"armed_session_id,omitempty"`
 	// Instruction is the session's own, which the phone edits whole.
 	Instruction string          `json:"instruction,omitempty"`
 	Goal        *watchmanGoal   `json:"goal,omitempty"`
 	Merging     watchmanMerging `json:"merging"`
-	// CheckinEvery is the project's check-in interval: off, 6h, 4h, 3h, 2h
-	// or 1h (2h until it saves its own).
+	// CheckinEvery is the project's check-in interval: off, 6h, 4h, 3h, 2h,
+	// 1h, 30m or 15m (30m until it saves its own).
 	CheckinEvery string `json:"checkin_every"`
+	// ParallelSessions is how many sessions of one goal may run when Watchman
+	// starts another: 1 to 6 (3 until the project saves its own).
+	ParallelSessions string `json:"parallel_sessions"`
 	// Reviews is who approves by document type (design, spec, plan), and
 	// ReviewsHint where the pre-fill of the unset ones comes from ("" = none
 	// is unset).
@@ -145,7 +155,7 @@ type watchmanCriterionEvent struct {
 	At          wire.Time `json:"at"`
 	Verdict     string    `json:"verdict"`
 	Why         string    `json:"why"`
-	By          string    `json:"by"` // judge | owner_edit
+	By          string    `json:"by"` // judge | owner_edit | watchman_start
 	DraftedFrom int64     `json:"drafted_from,omitempty"`
 }
 
@@ -223,6 +233,7 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 			}
 			if a, ok := armings[p.id]; ok {
 				out.Armed, out.Since, out.ArmedBy, out.ArmedTargetID = true, &wire.Time{Time: a.ArmedAt}, a.ArmedBy, a.TargetID
+				out.ArmedSessionID = a.SessionID
 			}
 			if p.targetID != nil {
 				out.TargetID = *p.targetID
@@ -247,6 +258,7 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 			v := set.Values["auto_merge"]
 			out.Merging = watchmanMerging{Value: v.Value, Source: v.Source}
 			out.CheckinEvery = set.Values["checkin_every"].Value
+			out.ParallelSessions = set.Values["parallel_sessions"].Value
 			out.Reviews, out.ReviewsHint = watchmanReviews(set), set.ReviewPreFillHint
 			records = append(records, out)
 		}

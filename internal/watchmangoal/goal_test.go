@@ -217,6 +217,7 @@ func TestWATCHMAN07_EditResetsVerdict(t *testing.T) {
 	g := mustSet(t, d, target, 0, "a")
 	assert.Equal(t, testNow.Add(2*time.Minute), *g.JudgeDueAt)
 	judge(t, d, g.Criteria[0].ID, "met")
+	exec(t, d, `UPDATE watchman_criteria SET uncheckable = 1`)
 	exec(t, d, `UPDATE watchman_goals SET judge_due_at = NULL`)
 	exec(t, d, `DELETE FROM watchman_criterion_events`)
 
@@ -226,6 +227,7 @@ func TestWATCHMAN07_EditResetsVerdict(t *testing.T) {
 	assert.Empty(t, c.Why)
 	assert.Empty(t, c.Evidence)
 	assert.Nil(t, c.JudgedAt)
+	assert.False(t, c.Uncheckable)
 	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM watchman_criterion_events WHERE criterion_id = ? AND by = 'owner_edit' AND verdict = 'open'`, c.ID))
 	assert.Equal(t, testNow.Add(2*time.Minute), *g.JudgeDueAt)
 
@@ -466,4 +468,30 @@ func TestGoalShownTarget_OwnRowAfterAMove(t *testing.T) {
 	exec(t, d, `UPDATE watchman_goals SET reached_at = '2026-12-10T10:00:00Z' WHERE target_id = ?`, goal)
 	assert.Equal(t, goal, shown(mine), "reached: as before")
 	assert.Equal(t, goal, shown(other), "reached: as before")
+}
+
+// A sub-session on a task under the goal, covered by its parent's own row
+// alone (the goal's target is not armed), shows the goal above.
+// testSubSessionShowsTheGoalAboveItsTask in WatchmanGoalPanelTests.swift takes
+// the same steps.
+func TestGoalShownTarget_ThroughTheParent(t *testing.T) {
+	ctx := context.Background()
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	task := newTarget(t, d, wb, goal)
+	mustSet(t, d, goal, 0, "a")
+	parent := newSession(t, d, wb, "claude", goal)
+	arm(t, d, parent, "desktop")
+	sub, other := newSubSession(t, d, wb, parent, task), newSession(t, d, wb, "claude", task)
+	shown := func(session int64) int64 {
+		t.Helper()
+		got, err := ShownGoalTarget(ctx, d, session, task)
+		require.NoError(t, err)
+		return got
+	}
+
+	assert.Equal(t, goal, shown(sub), "with its parent: the goal above")
+	assert.Equal(t, task, shown(other), "not handed over: the own target")
+	exec(t, d, `DELETE FROM watchman_arming`)
+	assert.Equal(t, task, shown(sub), "the parent taken back: the own target")
 }

@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 )
@@ -28,6 +29,7 @@ var (
 	watchmanGoalFlagRevision int
 	watchmanGoalFlagFile     string
 	watchmanGoalFlagJSON     bool
+	watchmanGoalFlagMode     string
 )
 
 // watchmanGoalCmd is the `watchman goal` group; the verbs of the other files
@@ -51,13 +53,23 @@ func init() {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return runWatchmanGoal(cmd, watchmanGoalSet) },
 	}
-	for _, c := range []*cobra.Command{get, set} {
+	mergeCap := &cobra.Command{
+		Use:   "merge-cap",
+		Short: "Show or change who merges for a target's goal",
+		Long: "Without --mode it shows the goal's own merge rule, what the project allows and what is in force. --mode project " +
+			"drops the goal's rule, umbrella leaves the merges into main to you, off leaves you every merge. A goal " +
+			"allows no more than its project (`watchman settings`, auto_merge); a wider rule is refused.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return runWatchmanMergeCap(cmd) },
+	}
+	mergeCap.Flags().StringVar(&watchmanGoalFlagMode, "mode", "", "project, umbrella or off")
+	for _, c := range []*cobra.Command{get, set, mergeCap} {
 		c.Flags().Int64Var(&watchmanGoalFlagTarget, "target", 0, "target id")
 		c.Flags().BoolVar(&watchmanGoalFlagJSON, "json", false, "print JSON")
 	}
 	set.Flags().StringVar(&watchmanGoalFlagFile, "file", "", "JSON file with the goal and the criteria (- = stdin)")
 	set.Flags().IntVar(&watchmanGoalFlagRevision, "revision", 0, "the revision this replaces (0 = the target has no goal yet)")
-	goal.AddCommand(get, set)
+	goal.AddCommand(get, set, mergeCap)
 	watchmanCmd.AddCommand(goal)
 }
 
@@ -74,7 +86,7 @@ func runWatchmanGoal(cmd *cobra.Command, run func(*cobra.Command) (*watchmangoal
 	if watchmanGoalFlagJSON {
 		out := watchmanGoalJSON{OK: err == nil, Goal: goal}
 		if err != nil {
-			out.Error = err.Error()
+			out.Error = logredact.Full(err)
 		}
 		if werr := writeJSON(cmd.OutOrStdout(), out); werr != nil && err == nil {
 			err = werr
@@ -142,6 +154,96 @@ func watchmanGoalSet(cmd *cobra.Command) (*watchmangoal.Goal, error) {
 		return nil, err
 	}
 	return &goal, nil
+}
+
+// watchmanMergeCapJSON is `watchman goal merge-cap --json`, what the panel's
+// menu reads and writes (keys pinned by TestMergeCap_OwnerMenuWritesAnyAllowedMode).
+type watchmanMergeCapJSON struct {
+	OK       bool  `json:"ok"`
+	TargetID int64 `json:"target_id"`
+	// Cap is the goal's stored rule, project = it has none; after the project
+	// was narrowed it may be one Allowed no longer lists.
+	Cap string `json:"cap"`
+	// Project is the project's auto_merge and Mode what is in force, the
+	// narrower of the two: off, umbrella or all.
+	Project string   `json:"project"`
+	Mode    string   `json:"mode"`
+	Allowed []string `json:"allowed"` // the values --mode takes now, in menu order
+	Error   string   `json:"error"`
+}
+
+// asProject is how the CLI names a goal without a merge rule of its own.
+const asProject = "project"
+
+func mergeCapName(stored string) string {
+	if stored == "" {
+		return asProject
+	}
+	return stored
+}
+
+func runWatchmanMergeCap(cmd *cobra.Command) error {
+	if err := refuseUnderAgent("read or change a goal's merge rule"); err != nil {
+		return err
+	}
+	rule, err := watchmanMergeCap(cmd)
+	out := watchmanMergeCapJSON{OK: err == nil, TargetID: watchmanGoalFlagTarget, Project: rule.Project, Mode: rule.Mode, Allowed: []string{}}
+	if rule.Project != "" { // the rule was read
+		out.Cap = mergeCapName(rule.Cap)
+		for _, c := range rule.Allowed() {
+			out.Allowed = append(out.Allowed, mergeCapName(c))
+		}
+	}
+	if watchmanGoalFlagJSON {
+		if err != nil {
+			out.Error = logredact.Full(err)
+		}
+		if werr := writeJSON(cmd.OutOrStdout(), out); werr != nil && err == nil {
+			err = werr
+		}
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Target %d: the goal's merge rule is %s, the project's %s; in force: %s.\n",
+		out.TargetID, out.Cap, out.Project, out.Mode)
+	return nil
+}
+
+// watchmanMergeCap reads the rule, or with --mode writes it; a refused value
+// comes back with the rule that stays.
+func watchmanMergeCap(cmd *cobra.Command) (db.WatchmanMergeRule, error) {
+	var none db.WatchmanMergeRule
+	if watchmanGoalFlagTarget == 0 {
+		return none, errors.New("--target N is required")
+	}
+	cfg, err := workspaceConfigFromFlags()
+	if err != nil {
+		return none, err
+	}
+	if !cmd.Flags().Changed("mode") {
+		database, err := db.OpenExisting(cfg.DBPath(), watchmanCheckBusy)
+		if err != nil {
+			return none, fmt.Errorf("opening database: %w", err)
+		}
+		defer database.Close()
+		return database.WatchmanGoalMergeRule(cmd.Context(), watchmanGoalFlagTarget)
+	}
+	mode := watchmanGoalFlagMode
+	switch mode {
+	case asProject:
+		mode = ""
+	case "umbrella", "off":
+	default:
+		return none, fmt.Errorf("--mode is project, umbrella or off, not %q", mode)
+	}
+	database, err := db.Open(cfg.DBPath())
+	if err != nil {
+		return none, fmt.Errorf("opening database: %w", err)
+	}
+	defer database.Close()
+	return database.SetWatchmanMergeCap(cmd.Context(), watchmanGoalFlagTarget, mode)
 }
 
 // watchmanTargetGoal is target's goal; nil when it has none (target 0: the
@@ -215,6 +317,9 @@ func watchmanGoalDeps(cmd *cobra.Command, cfg *config.Config, database *db.DB) w
 		DB:         database,
 		Git:        watchmanGit,
 		ArmedRoots: func(ctx context.Context) (map[string]bool, error) { return watchmanact.ArmedRoots(ctx, database) },
+		PlanHolds: func(ctx context.Context, root int64) (int, error) {
+			return watchmanact.SetPlanHolds(ctx, database, root)
+		},
 		Sync: func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
 			return watchmanact.SyncArming(ctx, cfg.WorkspaceDir(), database, before, func() { watchmanArmingNudge(cmd, cfg) })
 		},
@@ -245,7 +350,8 @@ func watchmanUndoTakeBack(cmd *cobra.Command, out *watchmanArmJSON) error {
 		return err
 	}
 	out.Sessions = append(out.Sessions, watchmanArmFlagSession)
-	out.synced(res)
+	out.synced(res.SyncResult)
+	out.Restored = res.Restored
 	// The session is armed again whatever this read says.
 	var target sql.NullInt64
 	err = database.QueryRow(`SELECT target_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, watchmanArmFlagSession).Scan(&target)
@@ -253,7 +359,7 @@ func watchmanUndoTakeBack(cmd *cobra.Command, out *watchmanArmJSON) error {
 		out.Goal, err = watchmanTargetGoal(cmd.Context(), database, target.Int64)
 	}
 	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the goal was not read: %v\n", err)
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the goal was not read: %s\n", logredact.Full(err))
 	}
 	return nil
 }

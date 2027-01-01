@@ -8,9 +8,9 @@ Hand a task over while you are away from your desk, and tell at a glance which s
 
 ## How it works
 
-A Watchman session wears a shield, and its purple colour never stands alone. A workbench lists these sessions in a **With Watchman** block above the other sections (below **Asks**), with the goal, a count like **2 of 5 criteria · 1 of 4 tasks** and the time.
+A Watchman session wears a shield, and its purple colour never stands alone. A workbench lists these sessions in a **With Watchman** block above the other sections (below **Asks**), with the goal, a count like **1 of 4 tasks** and the time.
 
-A session handed over with a goal opens as a Watchman chat, with the goal, **Progress** and the criteria one tap away. Changes Watchman proposes there are cards with **Approve** and **Reject**. **OK** and **Correct…** on a decision send your judgement; the first one wins, wherever it was made.
+A session handed over with a goal shows the goal, **Chat with Watchman** and **Latest in the journal**. **Progress** and the criteria are one tap away. **Progress** shows what each task does now and what each criterion waits for. Its times stop while your Mac is asleep. Changes Watchman proposes there are cards with **Approve** and **Reject**. **OK** and **Correct…** on a decision send your judgement; the first one wins, wherever it was made.
 
 Your Mac types a correction only into the live session, never starting one or using the clipboard, and only while the phone may type. Until it reports, the phone says "Saved. Your tower sends it to the session when it can." A failed one reads **Not sent — …** with the reason; press **Retry** in the journal on your Mac. One the session did not confirm may have been sent: look at its terminal on your Mac.
 
@@ -38,12 +38,35 @@ The phone needs **Start sessions from this phone** on, and your Mac must allow i
 <!-- learn: none -->
 A session you can hand over shows a shield in its header, and **Hand to Watchman** in **⋯**. It asks for a goal, **Done when** lines and, if the project has not chosen, who approves the design, spec and plan and who merges: you or Watchman. It needs your Mac on and the phone allowed to answer permission prompts.
 
-Once handed over, **⋯** in the Watchman chat has **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** and **Take back**; a session handed over without a goal has the same entries, except **Instruction…**, behind the shield in the toolbar. A reached goal shows **Finish**, **New goal…** and **Progress**.
+Once handed over, **⋯** on the session and in the Watchman chat has **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** and **Take back**; a session handed over without a goal has the same entries, except **Instruction…**, behind the shield in the toolbar. A reached goal shows **Finish**, **New goal…** and **Progress**.
+
+### Talk to Watchman
+<!-- learn
+id: iphone-watchman-chat-queue
+title: Write to Watchman while it works
+text: Tap **Chat with Watchman** and send; your Mac runs it next. **Take back** returns a message that still waits.
+area: iphone
+level: next
+kind: feature
+since: 0.37.2
+-->
+
+Tap **Chat with Watchman**. The chat is its own screen with the goal in one line on top. The field empties as soon as you send, and the line under your message goes from **Sending…** to **Received**.
+
+You can write while Watchman answers or runs a check. Your Mac keeps the message and runs it next, five at most. **Take back** under it returns the text to the field, as long as it still waits.
+
+A message Watchman cannot start comes back to the field. Its files do not come back: attach them again. If the chat was closed, the session screen says so.
+
+Once nothing of the goal is handed over any more, a parent target included, waiting messages no longer run: they come back. That is what usually happens when you take the last session back or the goal is reached. Such a text is kept in Watchman's chat, not in the workchat, so you see it after the next hand-over.
+
+After more than 30 minutes of waiting on your Mac, Watchman only reads the message and says so under it. Send it again if it still counts.
 
 ## When it's empty or wrong
 <!-- learn: none -->
 A start that did not finish stays with its goal and criteria, on the target or in **New session**, until you press **Dismiss**, Watchman gets the session, or you start Watchman again for the same target, or again without a target.
 
+- **Five messages wait for Watchman already. Send this one later.**: wait for an answer, or take one back.
+- **Watchman couldn't start this message.**: send it again from the field.
 - **Not handed to Watchman**: the session runs without Watchman. Press **Try again** (it may open the filled hand-over form first) or **Open the session**; if that session is over, press **Start with a new session**.
 - **Not confirmed by your tower**: your tower never confirmed the hand-over (it may have restarted). Press **Open the session** and look: if it is not a Watchman chat, press **Hand to Watchman**.
 - **Session may have started**: press **Show sessions** and look before you start again. If it is there, open it and tap the shield.

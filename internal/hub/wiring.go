@@ -310,6 +310,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		w.tune = newTuneRunner(tuneRunnerConfig{
 			Exe: o.Tune.Exe, Workspace: o.Tune.Workspace, Config: o.Tune.Config, DBPath: dbPath, Provider: o.Tune.Provider,
 			Spawn: w.spawn, Publish: func() { h.publishSoon(slices.KindTuneFeed) }, Now: o.Clock, Devices: st,
+			Ended: func() { w.handlers.WakeTakenTurns() }, Latency: st.AddLatencySamples,
 		})
 		tune = &sources.TuneFeedOptions{
 			Available: func() bool { on, _ := h.chatAvailable(); return on },
@@ -383,6 +384,9 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	deps.NameSession = w.nameSession(o.SessionTitle)
 	deps.SessionClose = closeWithRuns(o.SessionClose, port)
 	w.handlers = handlers.Register(d, deps)
+	if w.chatTimer != nil {
+		w.chatTimer.drain = w.handlers.DrainTakenTurns
+	}
 
 	w.lane = newStateLane(o.DB.DB, o.Clock)
 	if o.laneBackstop > 0 {

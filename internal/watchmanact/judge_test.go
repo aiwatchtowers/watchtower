@@ -283,6 +283,50 @@ func TestJudge_TriggerMidRunStaysDue(t *testing.T) {
 	assert.NotNil(t, g.JudgeDueAt, "the change during the run is judged next")
 }
 
+// judgedOnce is a goal judged once (two "met" events) whose open task keeps
+// it from being reached, due again.
+func judgedOnce(t *testing.T) *judgeEnv {
+	t.Helper()
+	e := newJudgeEnv(t)
+	e.task("in_progress")
+	require.NoError(t, e.pass())
+	require.Equal(t, 2, e.count(`SELECT count(*) FROM watchman_criterion_events WHERE by = 'judge'`))
+	e.setDue(e.clock)
+	return e
+}
+
+func TestJudge_RewordedWhyLogsNoEvent(t *testing.T) {
+	e := judgedOnce(t)
+	ref := ev{Kind: "commit", Ref: e.commit[:10], Label: "the export, in other words"}
+	e.says(e.mark(0, "met", "seen again", ref), e.mark(1, "met", "still there", ref))
+	require.NoError(t, e.pass())
+	assert.Equal(t, 2, e.count(`SELECT count(*) FROM watchman_criterion_events WHERE by = 'judge'`))
+	g := e.goal()
+	assert.Equal(t, "seen again", g.Criteria[0].Why, "the row still follows the last run")
+	assert.Equal(t, "still there", g.Criteria[1].Why)
+	assert.Equal(t, ref.Label, g.Criteria[0].Evidence[0].Label)
+}
+
+func TestJudge_ChangedEvidenceLogsAnEvent(t *testing.T) {
+	e := judgedOnce(t)
+	first := ev{Kind: "commit", Ref: e.commit[:10]}
+	second := ev{Kind: "file", Ref: "export/export.go"}
+	e.says(e.mark(0, "met", "seen", first, second), e.mark(1, "met", "seen", first))
+	require.NoError(t, e.pass())
+	assert.Equal(t, 3, e.count(`SELECT count(*) FROM watchman_criterion_events WHERE by = 'judge'`), "a reference added")
+
+	// The same references in another order, one of them twice.
+	e.setDue(e.clock)
+	e.says(e.mark(0, "met", "seen", second, first, second), e.mark(1, "met", "seen", first))
+	require.NoError(t, e.pass())
+	assert.Equal(t, 3, e.count(`SELECT count(*) FROM watchman_criterion_events WHERE by = 'judge'`))
+
+	e.setDue(e.clock)
+	e.says(e.mark(0, "not_met", "seen", second, first), e.mark(1, "met", "seen", first))
+	require.NoError(t, e.pass())
+	assert.Equal(t, 4, e.count(`SELECT count(*) FROM watchman_criterion_events WHERE by = 'judge'`), "the verdict changed")
+}
+
 func TestJudge_MissingEvidenceStaysOpen(t *testing.T) {
 	for name, tc := range map[string]struct {
 		verdict string
@@ -622,12 +666,127 @@ func TestJudge_ReachedGoalIsNotSettledAgain(t *testing.T) {
 	assert.Equal(t, []int64{e.target}, e.notified)
 }
 
+// uncheckable is the model's answer that nothing could settle the goal's i-th
+// criterion.
+func (e *judgeEnv) uncheckable(i int, verdict string, refs ...ev) judgedCriterion {
+	c, no := e.mark(i, verdict, "No commit or test can show it.", refs...), false
+	c.Checkable = &no
+	return c
+}
+
+func TestJudge_UncheckableIsStoredAndStaysOpen(t *testing.T) {
+	e := newJudgeEnv(t)
+	commit := ev{Kind: "commit", Ref: e.commit[:10]}
+	e.says(e.uncheckable(0, "met", commit), e.uncheckable(1, "no idea"))
+	e.must(e.pass())
+	for i, c := range e.goal().Criteria {
+		assert.True(t, c.Uncheckable, i)
+		assert.Equal(t, "open", c.Verdict, i)
+		assert.Equal(t, "No commit or test can show it.", c.Why, i)
+		assert.Empty(t, c.Evidence, i)
+	}
+	assert.Nil(t, e.goal().ReachedAt)
+
+	// The next run reads it otherwise: the mark goes with the verdict.
+	e.setDue(e.clock)
+	e.says(e.mark(0, "met", "seen", commit), e.uncheckable(1, "open"))
+	e.must(e.pass())
+	cs := e.goal().Criteria
+	assert.Equal(t, "met", cs[0].Verdict)
+	assert.False(t, cs[0].Uncheckable)
+	assert.True(t, cs[1].Uncheckable)
+}
+
+func TestJudge_MissingCheckableIsTrue(t *testing.T) {
+	e := newJudgeEnv(t)
+	yes := true
+	second := e.mark(1, "open", "not yet")
+	second.Checkable = &yes
+	e.says(e.mark(0, "not_met", "a test is missing"), second)
+	assert.NotContains(t, e.answer(e.mark(0, "open", "x")), "checkable", "the first answer names none")
+	e.must(e.pass())
+	assert.Equal(t, []string{"not_met", "open"}, verdicts(e.goal()))
+	for _, c := range e.goal().Criteria {
+		assert.False(t, c.Uncheckable)
+	}
+}
+
+// An owner's edit during the run wins: the mark of the text he replaced is
+// written nowhere.
+func TestJudge_UncheckableLosesToAnEditMidRun(t *testing.T) {
+	e := newJudgeEnv(t)
+	raw := e.answer(e.mark(0, "open", "x"), e.uncheckable(1, "open"))
+	e.reply = func(context.Context) (string, error) {
+		e.setGoal(1, "tests pass", "the README names the export")
+		return raw, nil
+	}
+	e.must(e.pass())
+	assert.Zero(t, e.count(`SELECT COUNT(*) FROM watchman_criteria WHERE uncheckable = 1`))
+}
+
+func TestProgress_HeldOnlyByARewrite(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.task("done")
+	held := func() bool {
+		t.Helper()
+		p, err := watchmangoal.LoadProgressOf(context.Background(), e.db, watchmangoal.ProgressKey{Workbench: e.wb, Target: e.target}, e.clock, nil)
+		e.must(err)
+		return p.HeldByRewrite
+	}
+	commit := ev{Kind: "commit", Ref: e.commit[:10]}
+	e.says(e.mark(0, "not_met", "a test fails"), e.uncheckable(1, "open"))
+	e.must(e.pass())
+	assert.False(t, held(), "a criterion that is not met holds it too")
+
+	e.setDue(e.clock)
+	e.says(e.mark(0, "met", "seen", commit), e.uncheckable(1, "open"))
+	e.must(e.pass())
+	assert.True(t, held())
+	assert.Nil(t, e.goal().ReachedAt)
+
+	e.setGoal(1, "tests pass", "the export is in the repository")
+	assert.False(t, held(), "the new text waits for the judge")
+	e.setDue(e.clock)
+	e.reply = func(context.Context) (string, error) { return e.allMet(), nil }
+	e.must(e.pass())
+	assert.NotNil(t, e.goal().ReachedAt)
+	assert.False(t, held())
+}
+
+// "Every task is merged" is the judge's own rule: with auto-merge off a
+// reviewed PR finishes its task, and in the umbrella mode it does not.
+func TestProgress_HeldByARewriteFollowsTheMergeMode(t *testing.T) {
+	for mode, want := range map[string]bool{"off": true, "umbrella": false} {
+		t.Run(mode, func(t *testing.T) {
+			e := newJudgeEnv(t)
+			if mode != "off" {
+				e.autoMerge(mode)
+			}
+			task := e.task("in_review")
+			e.exec(`UPDATE targets SET branch = 'task/export' WHERE id = ?`, task)
+			e.gh.pr = openPR("h1")
+			e.round("h1", "sent", "approved")
+			held := func() bool {
+				p, err := watchmangoal.LoadProgressOf(context.Background(), e.db, watchmangoal.ProgressKey{Workbench: e.wb, Target: e.target}, e.clock, nil)
+				e.must(err)
+				return p.HeldByRewrite
+			}
+			e.setDue(e.clock)
+			e.says(e.mark(0, "met", "seen", ev{Kind: "commit", Ref: e.commit[:10]}), e.uncheckable(1, "open"))
+			e.must(e.pass())
+			assert.Equal(t, want, held())
+			e.exec(`UPDATE targets SET status = 'in_progress' WHERE id = ?`, task)
+			assert.False(t, held(), "work goes on; the judge has not run yet")
+		})
+	}
+}
+
 // TestWATCHMAN07_OnlyJudgeWritesVerdicts pins WATCHMAN-07: judge.go is the
-// only code that writes a criterion's verdict; the owner's edit
+// only code that writes a criterion's verdict or its uncheckable mark; the owner's edit
 // (watchmangoal.Set) only resets one to open.
 func TestWATCHMAN07_OnlyJudgeWritesVerdicts(t *testing.T) {
 	write := regexp.MustCompile(`(?is)(UPDATE\s+(OR\s+\w+\s+)?|INSERT\s+(OR\s+\w+\s+)?INTO\s+|REPLACE\s+INTO\s+)["\x60]?watchman_criteri(a|on_events)\b[^;\x60]*`)
-	judged := regexp.MustCompile(`(?i)\bverdict\b`)
+	judged := regexp.MustCompile(`(?i)\b(verdict|uncheckable)\b`)
 	writers := map[string]int{}
 	for _, root := range []string{"../../internal", "../../cmd"} {
 		require.NoError(t, filepath.WalkDir(root, func(path string, e os.DirEntry, err error) error {

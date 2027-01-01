@@ -18,7 +18,7 @@ import (
 
 // chatEnv is a goal (revision 1) with one armed session, its chat's binding
 // (a Mac turn: its gate lets every write through) and the chat's tools over
-// a sender that records the lines it queues. The owner's trust for the three
+// a sender that records the lines it queues. The owner's trust for the four
 // tools is set to ask, so each call files a card (the path an owner who wants
 // cards keeps, ask #2543); newActingChatEnv keeps the seeded execute.
 type chatEnv struct {
@@ -34,13 +34,13 @@ type chatEnv struct {
 func newChatEnv(t *testing.T) *chatEnv {
 	t.Helper()
 	e := newActingChatEnv(t)
-	exec(t, e.d, `UPDATE tool_trust SET trust = 'ask' WHERE surface = ? AND tool IN (?, ?, ?)`,
-		ChatSurface, goalSetName, instructionSetName, agentLineName)
+	exec(t, e.d, `UPDATE tool_trust SET trust = 'ask' WHERE surface = ? AND tool IN (?, ?, ?, ?, ?)`,
+		ChatSurface, goalSetName, instructionSetName, agentLineName, decisionRecordName, criterionTasksName)
 	return e
 }
 
-// newActingChatEnv is chatEnv under the trust migration 00234 seeds: the
-// three tools act at once, without a card.
+// newActingChatEnv is chatEnv under the trust migrations 00234 and 00285
+// seed: the four tools act at once, without a card.
 func newActingChatEnv(t *testing.T) *chatEnv {
 	t.Helper()
 	e := &chatEnv{}
@@ -399,6 +399,24 @@ func TestWatchmanChatActions_AgentLineQueued(t *testing.T) {
 	}
 }
 
+// TestAgentLineResult_SaysNotDeliveredYet: the tool's result names the session
+// and the message and says that nothing arrived yet.
+func TestAgentLineResult_SaysNotDeliveredYet(t *testing.T) {
+	e := newChatEnv(t)
+	row := e.decide(t, e.propose(t, agentLineName, e.lineArgs()))
+	require.Equal(t, "applied", row.Status)
+	var got struct {
+		SessionID int64  `json:"session_id"`
+		MessageID int64  `json:"message_id"`
+		State     string `json:"state"`
+		Note      string `json:"note"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(row.ResultJSON), &got))
+	assert.NotZero(t, got.MessageID)
+	assert.Equal(t, "queued", got.State)
+	assert.Equal(t, fmt.Sprintf("Queued for #%d, not delivered yet", got.SessionID), got.Note)
+}
+
 // TestWatchmanChatActions_StatusChangeFailsAfterTheWrite: the write landed,
 // the card did not learn it. The row stays executing, no Apply repeats the
 // write, and a reclaim (`actions apply --force`: executing → failed) does
@@ -427,6 +445,23 @@ func TestWatchmanChatActions_StatusChangeFailsAfterTheWrite(t *testing.T) {
 	}
 	assert.Equal(t, 2, get(t, e.d, e.target).Revision, "written once")
 	assert.Len(t, e.lines, 1, "queued once")
+}
+
+// TestAgentLine_ClosedSessionIsARefusal: the look right before the line is
+// queued refuses a session that left the chat's scope as the scope check does,
+// so a check-in's row is dismissed.
+func TestAgentLine_ClosedSessionIsARefusal(t *testing.T) {
+	e := newChatEnv(t)
+	exec(t, e.d, `DELETE FROM terminal_sessions WHERE id = ?`, e.session)
+	raw, err := json.Marshal(e.lineArgs())
+	require.NoError(t, err)
+	tool, ok := e.reg.Get(agentLineName)
+	require.True(t, ok)
+	_, err = tool.Execute(context.Background(), e.d, tools.Call{Args: raw, Binding: e.b})
+	var verr *tools.ValidationError
+	require.ErrorAs(t, err, &verr)
+	assert.Contains(t, verr.Msg, "is closed, or Watchman does not act for it")
+	assert.Empty(t, e.lines)
 }
 
 // TestWatchmanChatActions_DeletedBetweenTheCheckAndTheWrite: the writes
@@ -595,7 +630,7 @@ func TestWatchmanChatActions_RefusedProposals(t *testing.T) {
 	assert.Zero(t, count(t, e.d, `SELECT COUNT(*) FROM agent_actions`))
 }
 
-// TestWatchmanChat_NoArmDisarmTool: exactly three tools, each one a write
+// TestWatchmanChat_NoArmDisarmTool: exactly five tools, each one a write
 // that never runs twice, on this chat's surface alone. Since ask #2543 none
 // is AlwaysAsk: trust decides whether it files a card.
 func TestWatchmanChat_NoArmDisarmTool(t *testing.T) {
@@ -606,7 +641,8 @@ func TestWatchmanChat_NoArmDisarmTool(t *testing.T) {
 		assert.True(t, tool.NoRetry, tool.Name)
 		assert.Equal(t, []string{ChatSurface}, tool.Surfaces)
 	}
-	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line"}, names)
+	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line", "watchman_decision_record",
+		"watchman_criterion_tasks"}, names)
 }
 
 // A goal within its limits can be longer than an approval card off the Mac

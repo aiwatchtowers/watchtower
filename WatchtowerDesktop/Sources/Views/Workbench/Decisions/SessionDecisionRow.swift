@@ -142,7 +142,7 @@ struct SessionDecisionRow: View {
                 label
             }
         } else if !decision.ownerQuote.isEmpty {
-            Text("\u{201C}\(decision.ownerQuote)\u{201D}")
+            Text("\u{201C}\(decision.ownerQuoteLine)\u{201D}")
                 .font(.caption)
                 .italic()
                 .foregroundStyle(.secondary)

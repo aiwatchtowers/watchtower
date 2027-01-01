@@ -29,7 +29,8 @@ func TestIsLoosening_AllPairs(t *testing.T) {
 
 func TestValidProjectSetting(t *testing.T) {
 	assert.Equal(t, map[string][]string{"auto_merge": {"off", "umbrella", "all"}, "review_design": {"me", "watchman"},
-		"review_spec": {"me", "watchman"}, "review_plan": {"me", "watchman"}, "checkin_every": {"off", "6h", "4h", "3h", "2h", "1h"}}, ProjectSettingKeys)
+		"review_spec": {"me", "watchman"}, "review_plan": {"me", "watchman"}, "checkin_every": {"off", "6h", "4h", "3h", "2h", "1h", "30m", "15m"},
+		"parallel_sessions": {"1", "2", "3", "4", "5", "6"}}, ProjectSettingKeys)
 	for _, v := range []string{"off", "umbrella", "all"} {
 		assert.NoError(t, ValidProjectSetting("auto_merge", v))
 	}
@@ -41,6 +42,9 @@ func TestValidProjectSetting(t *testing.T) {
 		assert.False(t, IsLoosening(key, "watchman", "me"))
 		assert.False(t, IsLoosening(key, "", "me"), "the missing row is Watchman's")
 	}
+	assert.True(t, IsLoosening("parallel_sessions", "", "4"), "the missing row is 3")
+	assert.False(t, IsLoosening("parallel_sessions", "", "3"))
+	assert.False(t, IsLoosening("parallel_sessions", "", "1"))
 	assert.Error(t, ValidProjectSetting("auto_merge", "maybe"))
 	assert.Error(t, ValidProjectSetting("auto_merge", ""))
 	assert.Error(t, ValidProjectSetting("foo", "off"))

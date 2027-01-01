@@ -39,23 +39,25 @@ var askLimits = []struct {
 	{limit: LimitOutward, re: regexp.MustCompile(`(?i)\b(comment|reply|post|respond)\b[^.\n]*?\b(on|to|in|under)\s+(the\s+|this\s+|that\s+)?(pr|pull\s+request|issue|github|jira|linear)\b`)},
 }
 
-// AskParkedBy reports the hard limit an ask's text (or its text with the
-// twin's choice) names, if any. Run on the question before the model and on
-// question + choice after (spec §4). A behavior contract or a guard test is
-// not a row: the twin decides it (ask #2196; MentionsContract).
-func AskParkedBy(text string) (HardLimit, bool) {
-	hits := AskLimitsHit(text)
+// TextLimit is the hard limit a text names, if any: the one list the twin and
+// the chat's session tools judge a text by (askLimits). A text naming several
+// gets the first in table order.
+func TextLimit(text string) (HardLimit, bool) {
+	hits := askLimitsHit(text)
 	if len(hits) == 0 {
 		return "", false
 	}
 	return hits[0], true
 }
 
-// AskLimitsHit is every hard limit a text names, in table order, each once:
-// AskParkedBy's first is enough to park, while a caller refusing only some
-// limits needs them all, or an earlier row (a release) would hide a later
-// one (a Slack message) in a two-step sentence.
-func AskLimitsHit(text string) []HardLimit {
+// AskParkedBy reports the hard limit an ask's text (or its text with the
+// twin's choice) names, if any. Run on the question before the model and on
+// question + choice after (spec §4). A behavior contract or a guard test is
+// not a row: the twin decides it (ask #2196; MentionsContract).
+func AskParkedBy(text string) (HardLimit, bool) { return TextLimit(text) }
+
+// askLimitsHit is every hard limit a text names, in table order, each once.
+func askLimitsHit(text string) []HardLimit {
 	plain := markdownMarks.Replace(text)
 	var hits []HardLimit
 	for _, l := range askLimits {

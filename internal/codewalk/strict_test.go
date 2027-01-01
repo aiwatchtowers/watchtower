@@ -913,3 +913,109 @@ func TestOpenText(t *testing.T) {
 		t.Error("OpenText followed a link out of the folder")
 	}
 }
+
+// git reads a leading ":" in a path as pathspec magic: asked about ":secret"
+// it would answer about "secret".
+func TestStrictMissing_ColonNameIsLiteral(t *testing.T) {
+	repo := t.TempDir()
+	git := gitInit(t, repo)
+	write(t, repo, ".gitignore", []byte(":secret\n"))
+	write(t, repo, ":secret", []byte("TOKEN\n"))
+	git("add", "-f", "--", "./:secret")
+	git("rm", "-q", "-f", "--", "./:secret")
+	root := openRoot(t, repo)
+	if got, err := StrictMissing(context.Background(), root, ":secret"); !errors.Is(err, ErrNotListed) {
+		t.Errorf("StrictMissing(:secret) = %q, %v; want %v", got, err, ErrNotListed)
+	}
+	if got, err := StrictMissing(context.Background(), root, "secret"); got != "secret" || err != nil {
+		t.Errorf("StrictMissing(secret) = %q, %v", got, err)
+	}
+	got := Ignored(context.Background(), repo, []string{":secret", "./:secret", "secret"})
+	if len(got) != 2 || got["secret"] {
+		t.Errorf("Ignored = %v, want the two spellings of :secret", got)
+	}
+}
+
+// In a partial clone git fetches a blob it lacks unless told not to.
+func TestStrict_GitNeverFetches(t *testing.T) {
+	repo := t.TempDir()
+	gitInit(t, repo)
+	write(t, repo, "a.txt", []byte("a\n"))
+	bin, _ := gitbin.Locate()
+	log := filepath.Join(t.TempDir(), "log")
+	stub := gitStub(t, `echo "$GIT_NO_LAZY_FETCH,${GIT_ALLOW_PROTOCOL-unset}, $*" >> '`+log+`'; exec '`+bin+`' "$@"`)
+	t.Setenv("GIT_NO_LAZY_FETCH", "0")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "https")
+	root := openRoot(t, repo)
+	if _, err := strictResolve(context.Background(), root, "a.txt", stub); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := strictMissing(context.Background(), root, "gone.txt", stub); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for line := range strings.Lines(string(raw)) {
+		for _, command := range []string{" ls-files ", " check-ignore "} {
+			if !strings.Contains(line, command) {
+				continue
+			}
+			seen[command] = true
+			if !strings.HasPrefix(line, "1,, ") {
+				t.Errorf("git may fetch: %s", line)
+			}
+		}
+	}
+	if len(seen) != 2 {
+		t.Errorf("want ls-files and check-ignore, git ran:\n%s", raw)
+	}
+}
+
+// TestStrictMissing: a path where nothing is passes only where a file would
+// be listed.
+func TestStrictMissing(t *testing.T) {
+	outside := t.TempDir()
+	for _, repo := range []bool{true, false} {
+		dir := plainDir(t)
+		if repo {
+			gitInit(t, dir)
+			write(t, dir, ".gitignore", []byte("*.log\nbuild/\n"))
+		}
+		write(t, dir, "sub/there.txt", []byte("x"))
+		if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, "none"), filepath.Join(dir, "dangling")); err != nil {
+			t.Fatal(err)
+		}
+		root := openRoot(t, dir)
+		for rel, want := range map[string]error{
+			"gone.txt":      nil,
+			"sub/gone.txt":  nil,
+			"no/gone.txt":   nil,
+			"../gone.txt":   ErrOutside,
+			".":             ErrNotListed,
+			"sub/there.txt": ErrNotListed,
+			"sub":           ErrNotListed,
+			"link/gone.txt": ErrNotListed,
+			"dangling":      ErrNotListed,
+			".git/gone":     ErrNotListed,
+		} {
+			got, err := StrictMissing(context.Background(), root, rel)
+			if !errors.Is(err, want) || (want == nil && got != rel) {
+				t.Errorf("repository %v, %s: %q, %v, want %v", repo, rel, got, err, want)
+			}
+		}
+		if !repo {
+			continue
+		}
+		for _, rel := range []string{"gone.log", "build/gone.txt"} {
+			if _, err := StrictMissing(context.Background(), root, rel); !errors.Is(err, ErrNotListed) {
+				t.Errorf("ignored %s: %v", rel, err)
+			}
+		}
+	}
+}

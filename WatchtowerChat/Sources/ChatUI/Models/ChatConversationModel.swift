@@ -635,8 +635,12 @@ public final class ChatConversationModel {
                 }
                 switch await waitForReconnect() {
                 case .reconnected: continue
-                case .timedOut: return .refused(code: Self.unreachableCode, message: Self.unreachableSendLine)
-                case .stopped: return nil
+                case .timedOut:
+                    client.turnGivenUp(clientKey: request.clientKey)
+                    return .refused(code: Self.unreachableCode, message: Self.unreachableSendLine)
+                case .stopped:
+                    client.turnGivenUp(clientKey: request.clientKey)
+                    return nil
                 }
             } catch {
                 return .refused(code: "internal", message: Self.couldNotSend)

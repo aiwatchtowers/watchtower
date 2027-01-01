@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -19,7 +18,8 @@ import (
 //   - the merge pass, holding the item's lease, stamps the marker and the card
 //     (NoteWatchmanOwnerMerge), clears both when it marks the call
 //     (NoteWatchmanMergeCall), and records a failed
-//     check (NoteWatchmanOwnerMergeNotLanded); every such write is guarded by
+//     check (NoteWatchmanOwnerMergeNotLanded) or a settle that has to wait
+//     (NoteWatchmanSettleHeld); every such write is guarded by
 //     the lease, so a pass that lost it writes nothing;
 //   - the owner's gesture (RequestWatchmanOwnerMergeCheck) writes only
 //     owner_merge_ask, owner_merge_ask_at and not_before, never the marker or
@@ -53,8 +53,10 @@ const (
 	MergeCallMarked MergeCallResult = iota
 	// MergeCallLeaseLost: the pass no longer holds the item; nothing written.
 	MergeCallLeaseLost
-	// MergeCallRefused: the project's auto_merge (read in the same statement)
-	// does not allow this merge; nothing written.
+	// MergeCallTakenBack: the owner took the work back; nothing written.
+	MergeCallTakenBack
+	// MergeCallRefused: the project's auto_merge or the goal's merge_cap (read
+	// in the same transaction) does not allow this merge; nothing written.
 	MergeCallRefused
 )
 
@@ -64,7 +66,9 @@ const (
 // owner's "I merged it" found nothing (RFC3339, "" = never); it is dropped
 // with the marker, and when PR, Base or Branch change. PRURL is the pull
 // request's page as gh reports it ("" for a task merge, or a card stamped
-// before it was kept): the owner's Open PR, hidden without it.
+// before it was kept): the owner's Open PR, hidden without it. SettleHeld says
+// a pending "Settle anyway" waits because the umbrella's repository could not
+// be read (NoteWatchmanSettleHeld); the next stamp of the card drops it.
 type OwnerMergeCard struct {
 	PR          int    `json:"pr"`
 	PRURL       string `json:"pr_url,omitempty"`
@@ -73,6 +77,7 @@ type OwnerMergeCard struct {
 	Title       string `json:"title"`
 	HasCI       bool   `json:"has_ci"`
 	NotLandedAt string `json:"not_landed_at,omitempty"`
+	SettleHeld  bool   `json:"settle_held,omitempty"`
 }
 
 // ownerMergeToken is a gesture's owner_merge_ask_at: its time, then 8 random
@@ -109,46 +114,47 @@ const dropOwnerMerge = `owner_merge_since = NULL, owner_merge_card = NULL, owner
 const watchmanLeaseHeld = `id = ? AND state = 'deciding' AND lease_until = ?`
 
 // NoteWatchmanMergeCall writes the call mark into the item's error column
-// (and drops the owner-merge marker and card: the merge goes) in one UPDATE
-// that holds only while the pass holds the lease and the project's auto_merge
-// is in allowed — no row reads as all, an unlisted value as none of them
-// (allowed is cut to the listed values first, so an unlisted one there
-// matches nothing either). On no write it re-reads the lease to tell
-// LeaseLost from Refused.
+// (and drops the owner-merge marker and card: the merge goes) only while the
+// pass holds the lease, the work is still handed over in its own right
+// (WatchmanItemArmedTx) and who merges it, WatchmanMergeRuleOn, is in allowed.
+// Both are read in the transaction that writes the mark, so a Take back, or a
+// rule narrowed after the pass read it, stops the call. off never allows a call.
 func (db *DB) NoteWatchmanMergeCall(item int64, lease time.Time, mark string, allowed []string) (MergeCallResult, error) {
-	allowed = slices.DeleteFunc(slices.Clone(allowed), func(a string) bool {
-		return !slices.Contains(WatchmanProjectSettingKeys["auto_merge"], a)
-	})
-	cond := "0"
-	args := []any{mark}
-	if len(allowed) > 0 {
-		cond = `COALESCE((SELECT s.value FROM watchman_project_settings s
-			WHERE s.workbench_id = watchman_items.workbench_id AND s.key = 'auto_merge'), 'all') IN (` +
-			strings.TrimSuffix(strings.Repeat("?, ", len(allowed)), ", ") + `)`
-		for _, a := range allowed {
-			args = append(args, a)
+	result := MergeCallLeaseLost
+	err := db.WithTx(func(tx *sql.Tx) error {
+		var workbench, session, target int64
+		switch err := tx.QueryRow(`SELECT workbench_id, COALESCE(session_id, 0), COALESCE(target_id, 0)
+			FROM watchman_items WHERE `+watchmanLeaseHeld, item, wmTime(lease)).Scan(&workbench, &session, &target); {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return err
 		}
-	}
-	args = append(args, item, wmTime(lease))
-	res, err := db.Exec(`UPDATE watchman_items SET error = ?, `+dropOwnerMerge+`
-		WHERE `+cond+` AND `+watchmanLeaseHeld, args...)
+		armed, err := WatchmanItemArmedTx(tx, session, target)
+		if err != nil {
+			return err
+		}
+		if !armed {
+			result = MergeCallTakenBack
+			return nil
+		}
+		rule, err := WatchmanMergeRuleOn(context.Background(), tx, workbench, session, target)
+		if err != nil {
+			return err
+		}
+		if rule.Mode == "off" || !slices.Contains(allowed, rule.Mode) {
+			result = MergeCallRefused
+			return nil
+		}
+		result = MergeCallMarked
+		_, err = tx.Exec(`UPDATE watchman_items SET error = ?, `+dropOwnerMerge+` WHERE `+watchmanLeaseHeld,
+			mark, item, wmTime(lease))
+		return err
+	})
 	if err != nil {
 		return 0, fmt.Errorf("noting the merge call of watchman item %d: %w", item, err)
 	}
-	if n, err := res.RowsAffected(); err != nil {
-		return 0, fmt.Errorf("noting the merge call of watchman item %d: %w", item, err)
-	} else if n > 0 {
-		return MergeCallMarked, nil
-	}
-	var held bool
-	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_items WHERE `+watchmanLeaseHeld+`)`,
-		item, wmTime(lease)).Scan(&held); err != nil {
-		return 0, fmt.Errorf("re-reading the lease of watchman item %d: %w", item, err)
-	}
-	if held {
-		return MergeCallRefused, nil
-	}
-	return MergeCallLeaseLost, nil
+	return result, nil
 }
 
 // NoteWatchmanOwnerMerge records that the merge waits for the owner: the
@@ -240,6 +246,22 @@ func (db *DB) NoteWatchmanOwnerMergeNotLanded(item int64, lease, at time.Time, s
 		wmTime(at), served.Ask, served.At, served.Ask, served.At, item, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("noting the owner merge of watchman item %d did not land: %w", item, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// NoteWatchmanSettleHeld says on the item's card that the pending "Settle
+// anyway" waits for the umbrella's repository to be readable
+// (OwnerMergeCard.SettleHeld). The gesture and the rest of the card stay; a
+// garbled card is left alone. False when it wrote nothing: the lease is gone,
+// or there is no readable card.
+func (db *DB) NoteWatchmanSettleHeld(item int64, lease time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET owner_merge_card = json_set(owner_merge_card, '$.settle_held', json('true'))
+		WHERE owner_merge_since IS NOT NULL AND owner_merge_ask = 'settle' AND json_valid(owner_merge_card) AND `+watchmanLeaseHeld,
+		item, wmTime(lease))
+	if err != nil {
+		return false, fmt.Errorf("noting the held settle of watchman item %d: %w", item, err)
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err

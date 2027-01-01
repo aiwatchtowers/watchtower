@@ -256,6 +256,9 @@ public struct WatchmanSession: SliceMirror, Identifiable {
     public let since: Date?
     /// The armed target the session is held through when it has no arming of its own; 0 otherwise.
     public let armedTargetID: Int64
+    /// The session above that hands over a sub-session Watchman has only through it; 0 otherwise, and from an older
+    /// tower. `armedTargetID` is then the target that session is held through, if any.
+    public let armedSessionID: Int64
     /// The session's own instruction, whole.
     public let instruction: String
     public let goal: Goal?
@@ -273,8 +276,8 @@ public struct WatchmanSession: SliceMirror, Identifiable {
     public let journal: [WatchmanProgress.Event]?
 
     public var id: Int64 { sessionID }
-    /// Handed over itself, not through a target above it: only this can be taken back here.
-    public var hasOwnArming: Bool { armed && armedTargetID == 0 }
+    /// Handed over itself, not through a target or a session above it: only this can be taken back here.
+    public var hasOwnArming: Bool { armed && armedTargetID == 0 && armedSessionID == 0 }
 
     public init(
         sessionID: Int64,
@@ -282,6 +285,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         armed: Bool = false,
         since: Date? = nil,
         armedTargetID: Int64 = 0,
+        armedSessionID: Int64 = 0,
         instruction: String = "",
         goal: Goal? = nil,
         merging: Merging = .unknown,
@@ -295,6 +299,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         self.armed = armed
         self.since = since
         self.armedTargetID = armedTargetID
+        self.armedSessionID = armedSessionID
         self.instruction = instruction
         self.goal = goal
         self.merging = merging
@@ -309,6 +314,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         case targetID = "targetId"
         case armed, since
         case armedTargetID = "armedTargetId"
+        case armedSessionID = "armedSessionId"
         case instruction, goal, merging, reviews, reviewsHint, progress, journal
     }
 
@@ -345,6 +351,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         armed = try values.decode(Bool.self, forKey: .armed)
         since = try values.decodeIfPresent(Date.self, forKey: .since)
         armedTargetID = try values.decodeIfPresent(Int64.self, forKey: .armedTargetID) ?? 0
+        armedSessionID = try values.decodeIfPresent(Int64.self, forKey: .armedSessionID) ?? 0
         instruction = try values.decodeIfPresent(String.self, forKey: .instruction) ?? ""
         goal = try values.decodeIfPresent(Goal.self, forKey: .goal)
         merging = Self.merging(try? values.decode(WireMerging.self, forKey: .merging))
@@ -425,6 +432,20 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         /// The criteria it serves, by id, in the goal's order: those whose judge cited its PR, branch or commits.
         public let serves: [Int64]
         public let changes: Changes
+        /// A line to its agent that waits or did not go in; nil: none.
+        public let line: Line?
+        /// When the tool call in `now` started; nil: no open call.
+        public let nowSince: Date?
+        /// Parked by the stall watch: the only thing that says "stalled".
+        public let stalled: Bool
+        /// Its open call already has a card for the owner.
+        public let longCall: Bool
+        /// Since when a stalled task's agent stands; nil: not stalled, or an older tower.
+        public let stalledSince: Date?
+        /// When a stalled task's session replaced a stalled one; nil: never, or that start failed.
+        public let restartedAt: Date?
+        /// Its place in the whole plan, from 1, as the Mac counts; `items` may leave tasks out. nil: an older tower.
+        public let number: Int?
 
         public var id: Int64 { targetID }
 
@@ -439,7 +460,14 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             sessionID: Int64 = 0,
             rounds: [Round] = [],
             serves: [Int64] = [],
-            changes: Changes = Changes()
+            changes: Changes = Changes(),
+            line: Line? = nil,
+            nowSince: Date? = nil,
+            stalled: Bool = false,
+            longCall: Bool = false,
+            stalledSince: Date? = nil,
+            restartedAt: Date? = nil,
+            number: Int? = nil
         ) {
             self.targetID = targetID
             self.title = title
@@ -452,13 +480,21 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             self.rounds = rounds
             self.serves = serves
             self.changes = changes
+            self.line = line
+            self.nowSince = nowSince
+            self.stalled = stalled
+            self.longCall = longCall
+            self.stalledSince = stalledSince
+            self.restartedAt = restartedAt
+            self.number = number
         }
 
         enum CodingKeys: String, CodingKey {
             case targetID = "targetId"
             case title, stage, blocked, snoozedUntil, now, changedAt
             case sessionID = "sessionId"
-            case rounds, serves, changes
+            case rounds, serves, changes, line, nowSince, stalled, longCall
+            case stalledSince, restartedAt, number
         }
 
         public init(from decoder: Decoder) throws {
@@ -474,6 +510,47 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             rounds = try values.decodeIfPresent([Round].self, forKey: .rounds) ?? []
             serves = try values.decodeIfPresent([Int64].self, forKey: .serves) ?? []
             changes = try values.decodeIfPresent(Changes.self, forKey: .changes) ?? Changes()
+            line = try values.decodeIfPresent(Line.self, forKey: .line)
+            nowSince = try values.decodeIfPresent(Date.self, forKey: .nowSince)
+            stalled = try values.decodeIfPresent(Bool.self, forKey: .stalled) ?? false
+            longCall = try values.decodeIfPresent(Bool.self, forKey: .longCall) ?? false
+            stalledSince = try values.decodeIfPresent(Date.self, forKey: .stalledSince)
+            restartedAt = try values.decodeIfPresent(Date.self, forKey: .restartedAt)
+            number = try values.decodeIfPresent(Int.self, forKey: .number)
+        }
+    }
+
+    /// A line Watchman sent to an agent that did not arrive.
+    public struct Line: Decodable, Hashable, Sendable {
+        public let messageID: Int64
+        public let sessionID: Int64
+        /// queued, delivering or failed.
+        public let state: String
+        /// Why it failed, or what holds it now ("agent_busy"); "" = not known.
+        public let reason: String
+        public let queuedAt: Date
+
+        public init(messageID: Int64, sessionID: Int64, state: String, reason: String = "", queuedAt: Date) {
+            self.messageID = messageID
+            self.sessionID = sessionID
+            self.state = state
+            self.reason = reason
+            self.queuedAt = queuedAt
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case messageID = "messageId"
+            case sessionID = "sessionId"
+            case state, reason, queuedAt
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            messageID = try values.decode(Int64.self, forKey: .messageID)
+            sessionID = try values.decode(Int64.self, forKey: .sessionID)
+            state = try values.decode(String.self, forKey: .state)
+            reason = try values.decodeIfPresent(String.self, forKey: .reason) ?? ""
+            queuedAt = try values.decode(Date.self, forKey: .queuedAt)
         }
     }
 
@@ -539,6 +616,55 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         }
     }
 
+    /// The tasks one criterion of the goal waits for.
+    public struct Criterion: Decodable, Hashable, Identifiable, Sendable {
+        public let id: Int64
+        /// 0: Watchman named none.
+        public let tasks: Int
+        public let merged: Int
+        /// Its tasks that are not merged, in the board's order.
+        public let waitsFor: [Int64]
+        /// Nothing could settle its text: it needs a new one.
+        public let uncheckable: Bool
+        /// All its tasks are merged and the judge read it after the last merge. False with all merged: checked now.
+        public let judgedAfterMerge: Bool
+        /// The number of each task in `waitsFor`, also of one that `items` leaves out. nil: an older tower.
+        public let waitsForNumbers: [Int]?
+
+        public init(
+            id: Int64,
+            tasks: Int = 0,
+            merged: Int = 0,
+            waitsFor: [Int64] = [],
+            uncheckable: Bool = false,
+            judgedAfterMerge: Bool = false,
+            waitsForNumbers: [Int]? = nil
+        ) {
+            self.id = id
+            self.tasks = tasks
+            self.merged = merged
+            self.waitsFor = waitsFor
+            self.uncheckable = uncheckable
+            self.judgedAfterMerge = judgedAfterMerge
+            self.waitsForNumbers = waitsForNumbers
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, tasks, merged, waitsFor, uncheckable, judgedAfterMerge, waitsForNumbers
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            id = try values.decode(Int64.self, forKey: .id)
+            tasks = try values.decodeIfPresent(Int.self, forKey: .tasks) ?? 0
+            merged = try values.decodeIfPresent(Int.self, forKey: .merged) ?? 0
+            waitsFor = try values.decodeIfPresent([Int64].self, forKey: .waitsFor) ?? []
+            uncheckable = try values.decodeIfPresent(Bool.self, forKey: .uncheckable) ?? false
+            judgedAfterMerge = try values.decodeIfPresent(Bool.self, forKey: .judgedAfterMerge) ?? false
+            waitsForNumbers = try values.decodeIfPresent([Int].self, forKey: .waitsForNumbers)
+        }
+    }
+
     public let met: Int
     public let total: Int
     public let merged: Int
@@ -546,13 +672,77 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
     public let items: [Item]
     /// Today's, newest first.
     public let timeline: [Event]
+    /// One per criterion, in the goal's order; empty from an older tower.
+    public let criteria: [Criterion]
+    /// Every task is merged, and only a criterion that needs a new text holds the goal.
+    public let heldByRewrite: Bool
+    /// The groups of tasks its sessions work on under another target, the most open first; in no count above.
+    public let elsewhere: [Elsewhere]
+    /// A line to the agent on the goal's target itself that waits or did not go in; nil: none.
+    public let rootLine: Line?
 
-    public init(met: Int, total: Int, merged: Int, tasks: Int, items: [Item] = [], timeline: [Event] = []) {
+    public struct Elsewhere: Decodable, Hashable, Identifiable, Sendable {
+        public let targetID: Int64
+        public let title: String
+        public let openLeaves: Int
+        /// Watchman may move it under the goal without a card.
+        public let clean: Bool
+
+        public var id: Int64 { targetID }
+
+        public init(targetID: Int64, title: String, openLeaves: Int, clean: Bool) {
+            self.targetID = targetID
+            self.title = title
+            self.openLeaves = openLeaves
+            self.clean = clean
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case targetID = "targetId"
+            case title, openLeaves, clean
+        }
+    }
+
+    public init(
+        met: Int,
+        total: Int,
+        merged: Int,
+        tasks: Int,
+        items: [Item] = [],
+        timeline: [Event] = [],
+        criteria: [Criterion] = [],
+        heldByRewrite: Bool = false,
+        elsewhere: [Elsewhere] = [],
+        rootLine: Line? = nil
+    ) {
         self.met = met
         self.total = total
         self.merged = merged
         self.tasks = tasks
         self.items = items
         self.timeline = timeline
+        self.criteria = criteria
+        self.heldByRewrite = heldByRewrite
+        self.elsewhere = elsewhere
+        self.rootLine = rootLine
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case met, total, merged, tasks, items, timeline, criteria, heldByRewrite, elsewhere, rootLine
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        met = try values.decode(Int.self, forKey: .met)
+        total = try values.decode(Int.self, forKey: .total)
+        merged = try values.decode(Int.self, forKey: .merged)
+        tasks = try values.decode(Int.self, forKey: .tasks)
+        items = try values.decode([Item].self, forKey: .items)
+        timeline = try values.decode([Event].self, forKey: .timeline)
+        criteria = try values.decodeIfPresent([Criterion].self, forKey: .criteria) ?? []
+        heldByRewrite = try values.decodeIfPresent(Bool.self, forKey: .heldByRewrite) ?? false
+        // Absent from an older tower.
+        elsewhere = try values.decodeIfPresent([Elsewhere].self, forKey: .elsewhere) ?? []
+        rootLine = try values.decodeIfPresent(Line.self, forKey: .rootLine)
     }
 }
