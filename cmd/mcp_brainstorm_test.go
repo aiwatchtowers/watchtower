@@ -34,18 +34,24 @@ func TestMCPChat_BrainstormWaitsForApproveByTheConversationFlag(t *testing.T) {
 			return sessionMCPArgs("target", &db.ChatConversation{ID: conv, ContextType: "target", ContextID: "7"}, turnFile, 0)
 		},
 	} {
-		for _, tc := range []struct{ mark, status, trust string }{
-			{mark: "open", status: "pending", trust: "ask"},
-			{mark: "", status: "applied", trust: "execute"},
+		for _, tc := range []struct{ mark, others, status, trust string }{
+			{mark: "open", others: "", status: "pending", trust: "ask"},
+			{mark: "", others: "open", status: "applied", trust: "execute"},
 		} {
 			t.Run(name+" mark="+strconv.Quote(tc.mark), func(t *testing.T) {
 				database := openMCPTestDB(t)
 				require.NoError(t, database.SetToolTrust("create_target", "target", string(tools.TrustExecute)))
-				res, err := database.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at, brainstorm)
-					VALUES ('Chat', 'target', '7', 1, 1, ?)`, tc.mark)
-				require.NoError(t, err)
-				conv, err := res.LastInsertId()
-				require.NoError(t, err)
+				// The same target's chats before and after it have the other mark.
+				var conv int64
+				for i, mark := range []string{tc.others, tc.mark, tc.others} {
+					res, err := database.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at, brainstorm)
+						VALUES ('Chat', 'target', '7', 1, 1, ?)`, mark)
+					require.NoError(t, err)
+					if i == 1 {
+						conv, err = res.LastInsertId()
+						require.NoError(t, err)
+					}
+				}
 
 				ls := chatServerFrom(t, database, argsOf(t, conv))
 				text, isErr, err := ls.Call(context.Background(), "create_target", map[string]any{"text": "Follow up", "reason": "agent"})
@@ -55,6 +61,7 @@ func TestMCPChat_BrainstormWaitsForApproveByTheConversationFlag(t *testing.T) {
 				rows, err := database.ListAgentActions(db.AgentActionFilter{})
 				require.NoError(t, err)
 				require.Len(t, rows, 1)
+				assert.Equal(t, conv, rows[0].ConversationID)
 				assert.Equal(t, tc.status, rows[0].Status)
 				assert.Equal(t, tc.trust, rows[0].TrustAtCreate)
 				var targets int
