@@ -2,14 +2,22 @@ package docscheck
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"watchtower/internal/gittest"
 )
+
+func TestMain(m *testing.M) {
+	gittest.DisableBackgroundGit()
+	os.Exit(m.Run())
+}
 
 // TestRepoDocs runs every rule over this checkout.
 func TestRepoDocs(t *testing.T) {
@@ -46,41 +54,44 @@ func repoRoot(t *testing.T) string {
 }
 
 // repoFiles lists the files Git tracks or would track: a new note counts
-// before `git add`, a build output never does.
+// before `git add`, a build output never does. Only regular files: not one
+// deleted but still in the index, a nested repository or a linked folder.
 func repoFiles(t *testing.T, root string) []string {
 	t.Helper()
-	deleted := map[string]bool{}
-	for _, f := range gitFiles(t, root, "--deleted") {
-		deleted[f] = true
-	}
-	var files []string
-	dirs := map[string]bool{}
-	for _, f := range gitFiles(t, root, "--cached", "--others", "--exclude-standard") {
-		if !deleted[f] {
-			files = append(files, f)
-			for d := path.Dir(f); !dirs[d]; d = path.Dir(d) {
-				dirs[d] = true
-			}
-		}
-	}
-	// `go test` caches a pass and sees only what this process opens, not what
-	// git does: opening the folders makes a file added or removed count.
-	for d := range dirs {
-		if _, err := os.ReadDir(filepath.Join(root, d)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return files
-}
-
-func gitFiles(t *testing.T, root string, args ...string) []string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", root, "ls-files", "-z"}, args...)...)
+	cmd := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("git ls-files: %v: %s", err, stderr.String())
 	}
-	return strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 })
+	var files []string
+	for _, f := range strings.Split(string(out), "\x00") {
+		info, err := os.Lstat(filepath.Join(root, f))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if err == nil && info.Mode().IsRegular() {
+			files = append(files, f)
+		}
+	}
+	return files
+}
+
+func TestRepoFilesKeepsOnlyRegularFiles(t *testing.T) {
+	root := t.TempDir()
+	for _, args := range [][]string{{"init", "-q", root}, {"init", "-q", filepath.Join(root, "nested")}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.md"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nested", filepath.Join(root, "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	if got := repoFiles(t, root); !slices.Equal(got, []string{"a.md"}) {
+		t.Errorf("files = %q, want only a.md", got)
+	}
 }

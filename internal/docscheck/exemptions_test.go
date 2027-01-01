@@ -4,6 +4,12 @@ package docscheck
 
 // exemptions are names that are right as they stand.
 var exemptions = []Exemption{
+	{".claude/commands/release.md", "WatchtowerMobile/Signing.xcconfig", "the developer's own signing file, gitignored"},
+	{".claude/commands/release.md", "scripts/build-guide.py", "a script of the website's repository"},
+	{".claude/commands/release.md", "scripts/sync-mdm.py", "a script of the website's repository"},
+	{".claude/skills/backlog-capture/SKILL.md", "docs/backlog", "says that the folder must not exist"},
+	{".claude/skills/security-audit/import-rules.md", "internal/example", "a made-up package in the examples"},
+	{"docs/appstore/iphone-listing.md", "docs/superpowers/specs/2026-12-20-account-deletion-design.md", "a document of the relay's repository"},
 	{"docs/development.md", "WatchtowerMobile/Signing.xcconfig", "the developer's own signing file, gitignored"},
 	{"docs/features/db-lock-metrics.md", "internal/x.F", "a made-up call site that shows a format"},
 	{"WatchtowerChatText/Sources/WatchtowerChatText/CodeLineLinks.swift", "docs/plan.md", "an example of a link in a reply"},
@@ -28,5 +34,7 @@ var knownContractFailures = []Exemption{
 	{"docs/inventory/chat.md", "cmd/ai_session_conv_deleted_test.go", contractText},
 	{"docs/inventory/chat.md", "internal/hub/chatrun", contractText},
 	{"docs/inventory/dashboard.md", "internal/feed", contractText},
+	{"docs/inventory/workbench.md", "WatchtowerDesktop/Sources/Views/Workbench/SessionCleanupSheet.swift", contractText},
+	{"docs/inventory/workbench.md", "WatchtowerDesktop/Sources/WatchtowerCore/Services/SessionDeleteCleanupChoice.swift", contractText},
 	{"docs/inventory/workbench.md", "internal/daemon/instruction_suggestions_test.go", contractText},
 }

@@ -352,8 +352,7 @@ jobs:
   # Dead links, repo paths and doc citations, the feature index and the
   # docs/README.md table (internal/docscheck). On every change, with no path
   # filter: a document breaks when the code it names moves, and code when the
-  # document it cites goes. Standard library only: nothing to download or to
-  # compile with cgo, so no module cache either.
+  # document it cites goes. Nothing in it needs cgo.
   docs-check:
     name: Docs Check
     needs: gate
@@ -366,7 +365,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.9"
-          cache: false
 
       - name: Docs check
         run: make docs-check

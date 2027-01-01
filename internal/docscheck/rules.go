@@ -2,6 +2,7 @@ package docscheck
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
 	"regexp"
@@ -9,20 +10,11 @@ import (
 	"strings"
 )
 
-// Links: a relative link or #anchor must lead somewhere.
-
-var linkRes = []*regexp.Regexp{
-	regexp.MustCompile(`\]\(\s*(?:<([^>]+)>|([^)\s]+))`),
-	regexp.MustCompile(`^ {0,3}\[[^\]^][^\]]*\]:\s+(?:<([^>]+)>|(\S+))`),
-	regexp.MustCompile(`<(?:a|img|source)\b[^>]*?\b(?:href|src|srcset)=(?:"([^"]+)"|'([^']+)')`),
-}
-
 var schemeRe = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)`)
 
-func linkedDoc(f string) bool {
-	return path.Ext(f) == ".md" && (under(f, "docs", ".claude/skills", ".claude/agents") ||
-		slices.Contains([]string{"CLAUDE.md", "README.md", "CONTRIBUTING.md"}, f))
-}
+func markdownFile(f string) bool { return path.Ext(f) == ".md" && !inTestdata(f) }
+
+func inTestdata(f string) bool { return slices.Contains(strings.Split(f, "/"), "testdata") }
 
 // history says whether a document is dated and kept as written. Its links into
 // the code were true on its day, and the code moved on.
@@ -32,31 +24,32 @@ func leavesDocs(file, target string) bool {
 	return !strings.HasPrefix(target, "#") && !under(path.Join(path.Dir(file), target), "docs")
 }
 
-// Links checks the relative links of the documents.
+// Links checks that the relative links and #anchors of every document lead
+// somewhere, and that its last code block ends.
 func (r *Repo) Links() ([]Finding, error) {
-	var errs []error
-	found, err := r.each("links", linkedDoc, func(file, text string) []Finding {
+	return r.each("links", markdownFile, func(file string) ([]Finding, error) {
+		doc, err := r.document(file)
+		if err != nil {
+			return nil, err
+		}
 		var out []Finding
-		for i, line := range parseMarkdown(text).prose {
-			for _, re := range linkRes {
-				for _, m := range re.FindAllStringSubmatch(line, -1) {
-					target := m[1] + m[2]
-					if schemeRe.MatchString(target) || history(file) && leavesDocs(file, target) {
-						continue
-					}
-					msg, err := r.resolveLink(file, target)
-					if err != nil {
-						errs = append(errs, err)
-					}
-					if msg != "" {
-						out = append(out, Finding{file, i + 1, target, msg})
-					}
-				}
+		if doc.openFence > 0 {
+			out = append(out, Finding{file, doc.openFence, "", "the code block that starts here is never closed"})
+		}
+		for _, l := range doc.links {
+			if schemeRe.MatchString(l.text) || history(file) && leavesDocs(file, l.text) {
+				continue
+			}
+			msg, err := r.resolveLink(file, l.text)
+			if err != nil {
+				return out, err
+			}
+			if msg != "" {
+				out = append(out, Finding{file, l.line, l.text, msg})
 			}
 		}
-		return out
+		return out, nil
 	})
-	return found, joinErrs(err, errs)
 }
 
 // resolveLink says what is wrong with a relative link, or "".
@@ -76,23 +69,25 @@ func (r *Repo) resolveLink(file, target string) (string, error) {
 	if !r.exists(dest) {
 		return fmt.Sprintf("link %q leads to %s, which does not exist", target, dest), nil
 	}
-	if fragment == "" || path.Ext(dest) != ".md" {
-		return "", nil
+	ok, err := r.anchorExists(dest, fragment)
+	if err != nil || ok {
+		return "", err
 	}
-	if r.pages[dest] == nil {
-		text, err := r.read(dest)
-		if err != nil {
-			return "", err
-		}
-		r.pages[dest] = anchors(text)
+	return fmt.Sprintf("link %q: %s has no heading or id for #%s", target, dest, fragment), nil
+}
+
+func (r *Repo) anchorExists(page, fragment string) (bool, error) {
+	if fragment == "" || path.Ext(page) != ".md" || !r.exists(page) {
+		return true, nil
+	}
+	doc, err := r.document(page)
+	if err != nil {
+		return false, err
 	}
 	if u, err := url.PathUnescape(fragment); err == nil {
 		fragment = u
 	}
-	if !r.pages[dest][fragment] {
-		return fmt.Sprintf("link %q: %s has no heading or id for #%s", target, dest, fragment), nil
-	}
-	return "", nil
+	return doc.anchors[fragment], nil
 }
 
 // Paths: a repo path in backticks must exist.
@@ -102,76 +97,89 @@ var pathRoots = []string{
 	"WatchtowerChat", "WatchtowerChatText", "scripts", "docs", ".claude", "streamdeck",
 }
 
-var livingFiles = []string{
-	"docs/modules.md", "docs/development.md", "docs/README.md", "docs/review/review-rules.md", "CLAUDE.md",
-}
-
+// livingDoc leaves out what is history (specs, lessons) or outside the repo's
+// own state (the user guide, mockups).
 func livingDoc(f string) bool {
-	return path.Ext(f) == ".md" && (under(f, "docs/features", "docs/inventory", "docs/security") || slices.Contains(livingFiles, f))
+	return markdownFile(f) && (under(f, "docs/features", "docs/inventory", "docs/security", "docs/appstore",
+		".claude/skills", ".claude/agents", ".claude/commands") || slices.Contains([]string{
+		"docs/modules.md", "docs/development.md", "docs/README.md", "docs/review/review-rules.md",
+		"docs/design/desktop-style-guide.md", "CLAUDE.md", "README.md", "CONTRIBUTING.md",
+	}, f))
 }
 
 // Paths checks the repo paths the living documents name in backticks.
 func (r *Repo) Paths() ([]Finding, error) {
-	return r.each("paths", livingDoc, func(file, text string) []Finding {
+	return r.each("paths", livingDoc, func(file string) ([]Finding, error) {
+		doc, err := r.document(file)
+		if err != nil {
+			return nil, err
+		}
 		var out []Finding
-		limit := changelogLine(file, text)
-		for _, code := range parseMarkdown(text).code {
+		limit := changelogLine(file, doc)
+		for _, code := range doc.code {
 			if code.line > limit {
 				break
 			}
-			for i, line := range strings.Split(code.text, "\n") {
-				for _, word := range strings.Fields(line) {
-					if p := repoPath(word); p != "" && !r.pathExists(p) {
-						out = append(out, Finding{file, code.line + i, p, fmt.Sprintf("path `%s` does not exist", p)})
+			for _, word := range strings.Fields(code.text) {
+				for _, w := range expand(word) {
+					if p := repoPath(w); p != "" && !r.pathExists(p) {
+						out = append(out, Finding{file, code.line, p, fmt.Sprintf("path `%s` does not exist", p)})
 					}
 				}
 			}
 		}
-		return out
+		return out, nil
 	})
 }
 
 // changelogLine is where a contract's changelog starts: history, which names
 // what is gone. It is the last section; other documents have none.
-func changelogLine(file, text string) int {
-	lines := strings.Split(text, "\n")
-	if under(file, "docs/inventory") {
-		if i := slices.Index(lines, "## Changelog"); i >= 0 {
-			return i
+func changelogLine(file string, doc *document) int {
+	for _, h := range doc.headings {
+		if h.text == "Changelog" && under(file, "docs/inventory") {
+			return h.line
 		}
 	}
-	return len(lines)
+	return len(doc.lines)
 }
 
 // Folders that builds and runs write; Git does not track them.
 var outputDirs = []string{"build", ".build", "DerivedData", "dist", "node_modules"}
 
-// repoPath returns the path a word of inline code names, cut down to the part
-// that can be checked, or "" when it names none. Of a pattern or an example
-// (`internal/<pkg>/x.go`, `docs/**`) that is the folder before the first
-// unknown part.
+var braceRe = regexp.MustCompile(`^(.*)\{([^{}]*,[^{}]*)\}(.*)$`)
+
+// expand returns the words a {a,b} list stands for, or the word itself.
+func expand(word string) []string {
+	m := braceRe.FindStringSubmatch(word)
+	if m == nil {
+		return []string{word}
+	}
+	var out []string
+	for _, name := range strings.Split(m[2], ",") {
+		out = append(out, expand(m[1]+name+m[3])...)
+	}
+	return out
+}
+
+// repoPath cuts a word down to the path that can be checked, or "". Of an
+// example (`internal/<pkg>/x.go`) that is the folder before the unknown part;
+// a `*` stays, to be matched.
 func repoPath(word string) string {
-	word = strings.TrimLeft(word, `"'([`)
-	word = strings.TrimPrefix(word, "./")
+	word = strings.TrimPrefix(strings.TrimLeft(word, `"'([`), "./")
 	root, _, ok := strings.Cut(word, "/")
 	if !ok || !slices.Contains(pathRoots, root) {
 		return ""
 	}
-	if i := strings.IndexAny(word, "<>*?{}[]$%|\\…"); i >= 0 {
-		word = word[:strings.LastIndex(word[:i], "/")+1]
-	}
-	if i := strings.Index(word, "..."); i >= 0 {
-		word = word[:strings.LastIndex(word[:i], "/")+1]
-	}
-	// path:line, path::Test, path#anchor, a list of paths, a closing quote.
-	if i := strings.IndexAny(word, ":#,;\"')="); i >= 0 {
+	// path:line, path::Test, path#anchor, path.(*T), a list of paths, a quote.
+	if i := strings.IndexAny(word, ":#,;\"'()="); i >= 0 {
 		word = word[:i]
 	}
+	if i := strings.IndexAny(strings.ReplaceAll(word, "...", "…"), "<>{}[]$%|\\…"); i >= 0 {
+		word = word[:strings.LastIndex(word[:i], "/")+1]
+	}
 	word = strings.TrimRight(word, "./")
-	for _, part := range strings.Split(word, "/") {
-		if slices.Contains(outputDirs, part) {
-			return ""
-		}
+	if slices.ContainsFunc(strings.Split(word, "/"), func(d string) bool { return slices.Contains(outputDirs, d) }) {
+		return ""
 	}
 	// Of .claude/ the repo holds these; the rest (settings, worktrees, rules, the
 	// watchtower-… skills) is what the app or the owner writes in any folder.
@@ -191,21 +199,17 @@ var sourceExts = []string{
 // extension is no symbol) and a Swift module's folder, WatchtowerKit/Copy for
 // WatchtowerKit/Sources/WatchtowerKit/Copy.
 func (r *Repo) pathExists(p string) bool {
+	if strings.Contains(p, "*") {
+		re := regexp.MustCompile("^" + strings.NewReplacer(`\*\*/`, "(.*/)?", `\*\*`, ".*", `\*`, "[^/]*").Replace(regexp.QuoteMeta(p)) + "$")
+		return slices.ContainsFunc(slices.Collect(maps.Keys(r.known)), re.MatchString)
+	}
 	root, _, _ := strings.Cut(p, "/")
 	if r.exists(p) || r.exists(path.Join(root, "Sources", p)) {
 		return true
 	}
-	base := path.Base(p)
-	for i := range len(base) {
-		if i == 0 || base[i] != '.' {
-			continue
-		}
-		suffix, _, _ := strings.Cut(base[i+1:], ".")
-		if !slices.Contains(sourceExts, suffix) && r.exists(path.Join(path.Dir(p), base[:i])) {
-			return true
-		}
-	}
-	return false
+	name, symbol, _ := strings.Cut(path.Base(p), ".")
+	symbol, _, _ = strings.Cut(symbol, ".")
+	return symbol != "" && name != "" && !slices.Contains(sourceExts, symbol) && r.exists(path.Join(path.Dir(p), name))
 }
 
 // FeatureIndex: docs/features/README.md and the folder say the same.
@@ -216,44 +220,41 @@ const (
 	MaxNoteBytes = 25 * 1024
 )
 
-var (
-	indexLineRe = regexp.MustCompile(`^\s*- \[[^\]]+\]\(([^)#:]+\.md)\): \S`)
-	indexLinkRe = regexp.MustCompile(`^\s*[-*] \[[^\]]+\]\(([^)#:]+\.md)\)`)
-)
+var indexLineRe = regexp.MustCompile(`^\s*[-*] \[[^\]]+\]\(([^)#:]+\.md)\)(: \S)?`)
 
-// FeatureIndex checks that each note has one index line, each line a note, and
-// that no note is too long.
+// FeatureIndex checks that each note has one index line, that the line has a
+// summary, and that no note is too long. A line with no note is a dead link.
 func (r *Repo) FeatureIndex() ([]Finding, error) {
 	index := featuresDir + "/README.md"
-	text, err := r.read(index)
+	doc, err := r.document(index)
 	if err != nil {
 		return nil, err
 	}
 	var found []Finding
 	first := map[string]int{}
-	for i, line := range strings.Split(text, "\n") {
-		m := indexLinkRe.FindStringSubmatch(line)
-		if m == nil {
+	for _, l := range doc.links {
+		m := indexLineRe.FindStringSubmatch(doc.lines[l.line-1])
+		if m == nil || m[1] != l.text {
 			continue
 		}
-		note := path.Join(featuresDir, m[1])
+		note := path.Join(featuresDir, l.text)
 		switch {
-		case !under(note, featuresDir):
-			continue
-		case !indexLineRe.MatchString(line):
-			found = append(found, Finding{index, i + 1, note, fmt.Sprintf("the line for %s has no summary; write `- [Title](%s): summary.`", note, m[1])})
-		case !r.exists(note):
-			found = append(found, Finding{index, i + 1, note, fmt.Sprintf("the line names %s, which does not exist", note)})
-		case first[note] > 0:
-			found = append(found, Finding{index, i + 1, note, fmt.Sprintf("%s is already listed on line %d; keep one line", note, first[note])})
-		}
-		if first[note] == 0 {
-			first[note] = i + 1
+		case first[note] == 0:
+			first[note] = l.line
+			if m[2] == "" {
+				found = append(found, Finding{index, l.line, note, fmt.Sprintf("the line for %s has no summary; write `- [Title](%s): summary.`", note, l.text)})
+			}
+		case first[note] != l.line:
+			found = append(found, Finding{index, l.line, note, fmt.Sprintf("%s is already listed on line %d; keep one line", note, first[note])})
 		}
 	}
 	notes, err := r.each("feature notes", func(f string) bool {
-		return path.Ext(f) == ".md" && under(f, featuresDir) && f != index
-	}, func(file, text string) []Finding {
+		return markdownFile(f) && under(f, featuresDir) && f != index
+	}, func(file string) ([]Finding, error) {
+		text, err := r.read(file)
+		if err != nil {
+			return nil, err
+		}
 		var out []Finding
 		if first[file] == 0 {
 			out = append(out, Finding{file, 1, file, fmt.Sprintf("the note has no line in %s; add `- [Title](%s): summary.`", index, strings.TrimPrefix(file, featuresDir+"/"))})
@@ -261,7 +262,7 @@ func (r *Repo) FeatureIndex() ([]Finding, error) {
 		if len(text) > MaxNoteBytes {
 			out = append(out, Finding{file, 1, file, fmt.Sprintf("the note is %d bytes, over the limit of %d; move a part to its own file", len(text), MaxNoteBytes)})
 		}
-		return out
+		return out, nil
 	})
 	return append(found, notes...), err
 }
@@ -308,46 +309,37 @@ func (r *Repo) DocsTable() ([]Finding, error) {
 // uncoveredPart returns the highest folder (or the file) on the way to f that
 // no row covers, or "". A folder that only has rows further down is passed.
 func uncoveredPart(f string, covered map[string]bool) string {
-	parts := strings.Split(f, "/")
-	for i := 2; i <= len(parts); i++ {
-		p := strings.Join(parts[:i], "/")
+	for i, c := range f + "/" {
+		p := f[:i]
+		if c != '/' || p == "docs" {
+			continue
+		}
 		if covered[p] {
 			return ""
 		}
-		below := false
-		for row := range covered {
-			below = below || under(row, p)
-		}
-		if !below {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(covered)), func(row string) bool { return under(row, p) }) {
 			return p
 		}
 	}
 	return f
 }
 
-var codeCellRe = regexp.MustCompile("`([^`]+)`")
+var (
+	folderTableRe = regexp.MustCompile(`(?m)^\| *Folder *\|.*\n(?:\|.*(?:\n|$))*`)
+	codeCellRe    = regexp.MustCompile("`([^`]+)`")
+)
 
 // folderRows returns the paths in the first column of the folder table, and
 // the line of its header.
-func folderRows(text string) ([]span, int) {
-	var rows []span
-	header := 0
-	for i, line := range strings.Split(text, "\n") {
-		cells := strings.Split(strings.TrimSpace(line), "|")
-		if len(cells) < 3 || cells[0] != "" {
-			if header > 0 {
-				break
-			}
-			continue
-		}
-		if header == 0 {
-			if strings.TrimSpace(cells[1]) == "Folder" {
-				header = i + 1
-			}
-			continue
-		}
-		for _, m := range codeCellRe.FindAllStringSubmatch(cells[1], -1) {
-			rows = append(rows, span{i + 1, path.Join("docs", m[1])})
+func folderRows(text string) (rows []span, header int) {
+	at := folderTableRe.FindStringIndex(text)
+	if at == nil {
+		return nil, 0
+	}
+	header = 1 + strings.Count(text[:at[0]], "\n")
+	for i, line := range strings.Split(strings.TrimSpace(text[at[0]:at[1]]), "\n") {
+		for _, m := range codeCellRe.FindAllStringSubmatch(strings.Split(line, "|")[1], -1) {
+			rows = append(rows, span{header + i, path.Join("docs", m[1])})
 		}
 	}
 	return rows, header
@@ -356,18 +348,27 @@ func folderRows(text string) ([]span, int) {
 // Citations: code, scripts, workflows, skills and agents that name a document.
 
 var (
-	citationRe = regexp.MustCompile(`(^|[^\w./-]|\.\./|\./|blob/main/)(docs/[\w./+-]*?[\w+-]\.md)\b`)
-	codeExts   = []string{".go", ".swift", ".sh", ".py", ".js", ".cjs", ".mjs", ".ts", ".jxa", ".sql", ".yml", ".yaml", ".md", ".html", ".json", ".toml", ".xcconfig", ".plist"}
-	commentRe  = regexp.MustCompile(`^\s*(?://|#|\*|/\*|--)|\s(?://|#) `)
+	// What may stand before docs/: nothing, ./ and ../, a shell variable, or
+	// this repository's own address.
+	citationRe = regexp.MustCompile(`(?:^|[^\w./-])(?:\$\w+|https://github\.com/aiwatchtowers/watchtower/(?:blob|tree|raw)/main)?/?(?:\.\.?/)*` +
+		`(docs/[\w./+-]*?[\w+-]\.(?:md|html|json|png|svg))\b(?:#([\w-]+))?`)
+
+	slashComment = regexp.MustCompile(`(?:^|\s)(?://|/\*).*`)
+	hashComment  = regexp.MustCompile(`(?:^|\s)#.*`)
+	comments     = map[string]*regexp.Regexp{
+		".go": slashComment, ".swift": slashComment, ".js": slashComment, ".cjs": slashComment, ".mjs": slashComment, ".ts": slashComment,
+		".sh": hashComment, ".py": hashComment, ".yml": hashComment, ".yaml": hashComment,
+	}
 )
 
 // citing says whether the rule reads a file: not the documents (Links and
 // Paths do), not applied migrations (never edited), not test data.
 func citing(f string) bool {
-	if under(f, "docs", "internal/db/migrations") || slices.Contains(strings.Split(f, "/"), "testdata") {
+	if under(f, "docs", "internal/db/migrations") || inTestdata(f) {
 		return false
 	}
-	return slices.Contains(codeExts, path.Ext(f)) || path.Ext(f) == "" && path.Base(f) != "LICENSE"
+	ext := strings.TrimPrefix(path.Ext(f), ".")
+	return ext == "" || slices.Contains(sourceExts, ext) && ext != "png"
 }
 
 func testFile(f string) bool {
@@ -379,29 +380,37 @@ func testFile(f string) bool {
 	})
 }
 
-// Citations checks the docs/….md paths named outside docs/. In a test only
+// Citations checks the docs/… files named outside docs/. In a test only
 // comments count: its strings are made-up files.
 func (r *Repo) Citations() ([]Finding, error) {
-	return r.each("citations", citing, func(file, text string) []Finding {
-		if !strings.Contains(text, "docs/") {
-			return nil
+	return r.each("citations", citing, func(file string) ([]Finding, error) {
+		text, err := r.read(file)
+		if err != nil || !strings.Contains(text, "docs/") {
+			return nil, err
 		}
 		var out []Finding
-		test := testFile(file)
 		for i, line := range strings.Split(text, "\n") {
-			if test {
-				at := commentRe.FindStringIndex(line)
-				if at == nil {
-					continue
+			if testFile(file) {
+				comment := comments[path.Ext(file)]
+				if comment == nil {
+					break
 				}
-				line = line[at[0]:]
+				line = comment.FindString(line)
 			}
 			for _, m := range citationRe.FindAllStringSubmatch(line, -1) {
-				if p := path.Clean(m[2]); !r.exists(p) {
-					out = append(out, Finding{file, i + 1, p, fmt.Sprintf("cites %s, which does not exist", p)})
+				msg := ""
+				if ok, err := r.anchorExists(m[1], m[2]); err != nil {
+					return out, err
+				} else if !r.exists(m[1]) {
+					msg = "cites " + m[1] + ", which does not exist"
+				} else if !ok {
+					msg = fmt.Sprintf("cites %s#%s, a heading or id the page does not have", m[1], m[2])
+				}
+				if msg != "" {
+					out = append(out, Finding{file, i + 1, m[1], msg})
 				}
 			}
 		}
-		return out
+		return out, nil
 	})
 }

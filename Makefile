@@ -689,7 +689,7 @@ lint-all: lint lint-swift gen-interface-check docs-check
 # Dead links, paths and citations in the documents, the feature index, the
 # docs/README.md table (CI's Docs Check job, on every change).
 docs-check:
-	$(LOW_PRIO) go test ./internal/docscheck
+	$(LOW_PRIO) go test -count=1 ./internal/docscheck
 
 install:
 	go install $(LDFLAGS) .

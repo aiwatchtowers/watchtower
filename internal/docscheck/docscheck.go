@@ -4,7 +4,7 @@
 // rules over this checkout (`make docs-check`, and CI's Docs Check job on
 // every change).
 //
-// Standard library only, so that job compiles in seconds.
+// No dependency on the product's packages, so that job compiles in seconds.
 package docscheck
 
 import (
@@ -28,8 +28,8 @@ type Finding struct {
 
 func (f Finding) String() string { return fmt.Sprintf("%s:%d: %s", f.File, f.Line, f.Message) }
 
-// Exemption leaves one finding out, for a reason. One that no longer matches
-// anything is an error of its own, so the list can only shrink.
+// Exemption leaves findings out, for a reason. Target also stands for what is under
+// it. One that no longer matches anything is an error of its own.
 type Exemption struct {
 	File, Target, Reason string
 }
@@ -40,14 +40,14 @@ type Repo struct {
 	files []string
 	// known holds every file and every folder that has one.
 	known map[string]bool
-	pages map[string]map[string]bool
+	docs  map[string]*document
 }
 
 // NewRepo takes the repo's files as slash-separated paths from its root.
 // Existence is judged by this list, not by the disk: a build output or a
 // wrong letter case on macOS must not count as the file.
 func NewRepo(fsys fs.FS, files []string) *Repo {
-	r := &Repo{fsys: fsys, files: slices.Sorted(slices.Values(files)), known: map[string]bool{".": true}, pages: map[string]map[string]bool{}}
+	r := &Repo{fsys: fsys, files: slices.Sorted(slices.Values(files)), known: map[string]bool{".": true}, docs: map[string]*document{}}
 	for _, f := range r.files {
 		for p := f; p != "."; p = path.Dir(p) {
 			r.known[p] = true
@@ -66,9 +66,21 @@ func (r *Repo) read(file string) (string, error) {
 	return string(b), nil
 }
 
+// document reads and parses a Markdown file, once.
+func (r *Repo) document(file string) (*document, error) {
+	if r.docs[file] == nil {
+		raw, err := r.read(file)
+		if err != nil {
+			return nil, err
+		}
+		r.docs[file] = parseMarkdown(raw)
+	}
+	return r.docs[file], nil
+}
+
 // each runs fn over the files that match, and fails when none does: a rule
 // that reads nothing would pass for ever.
-func (r *Repo) each(rule string, match func(string) bool, fn func(file, text string) []Finding) ([]Finding, error) {
+func (r *Repo) each(rule string, match func(string) bool, fn func(file string) ([]Finding, error)) ([]Finding, error) {
 	var found []Finding
 	var errs []error
 	n := 0
@@ -77,12 +89,9 @@ func (r *Repo) each(rule string, match func(string) bool, fn func(file, text str
 			continue
 		}
 		n++
-		text, err := r.read(f)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		found = append(found, fn(f, text)...)
+		out, err := fn(f)
+		found = append(found, out...)
+		errs = append(errs, err)
 	}
 	if n == 0 {
 		errs = append(errs, fmt.Errorf("%s: found no files to check", rule))
@@ -112,7 +121,7 @@ func Apply(found []Finding, exempt []Exemption) (left []Finding, stale []Exempti
 	for _, f := range found {
 		skip := false
 		for i, e := range exempt {
-			if e.File == f.File && e.Target == f.Target {
+			if e.File == f.File && (e.Target == f.Target || under(f.Target, e.Target)) {
 				used[i], skip = true, true
 			}
 		}
@@ -131,5 +140,3 @@ func Apply(found []Finding, exempt []Exemption) (left []Finding, stale []Exempti
 func under(p string, dirs ...string) bool {
 	return slices.ContainsFunc(dirs, func(d string) bool { return strings.HasPrefix(p, d+"/") })
 }
-
-func joinErrs(err error, more []error) error { return errors.Join(append([]error{err}, more...)...) }

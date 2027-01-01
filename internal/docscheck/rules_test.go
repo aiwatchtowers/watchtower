@@ -57,7 +57,7 @@ func TestRules(t *testing.T) {
 
 		{"dead link", map[string]string{note: "# A\n\n[x](beta.md)\n"},
 			[]string{note + `:3: link "beta.md" leads to docs/features/beta.md`}},
-		{"dead image, reference and html link", map[string]string{"README.md": "![p](p.png)\n[r]: gone.md\n<img src=\"q.png\">\n"},
+		{"dead image, reference and html link", map[string]string{"README.md": "![p](p.png)\n[x][r]\n<img src=\"q.png\">\n\n[r]: gone.md\n"},
 			[]string{`README.md:1: link "p.png"`, `README.md:2: link "gone.md"`, `README.md:3: link "q.png"`}},
 		{"dead anchor", map[string]string{note: "# A\n\n[x](#nowhere) [y](../README.md#nope)\n"},
 			[]string{note + `:3: link "#nowhere": docs/features/alpha.md has no heading`, note + `:3: link "../README.md#nope": docs/README.md has no heading`}},
@@ -71,6 +71,18 @@ func TestRules(t *testing.T) {
 		{"links in code", map[string]string{note: "`[x](gone.md)` and ``a ` [x](gone.md)``\n\n```md\n[x](gone.md)\n```\n\n- item\n  ~~~\n  [x](gone.md)\n  ~~~\n"}, nil},
 		{"link after a lone backtick", map[string]string{note: "a ` b\n\n[x](gone.md) ` c\n"},
 			[]string{note + `:3: link "gone.md"`}},
+		{"link forms", map[string]string{"cmd/a(b).md": "", note: "[x](../../cmd/a(b).md) [x](gone(1).md)\n[x](\ngone.md) \\[x](esc.md)\n\n- a ` b\n- [x](two.md) ` c\n"},
+			[]string{note + `:1: link "gone(1).md"`, note + `:2: link "gone.md"`, note + `:6: link "two.md"`}},
+		{"html tags", map[string]string{note: "<p>\n<IMG alt=\"a\"\n  SRC='gone.png' srcset=\"a.png 1x, b.png 2x\">\n<!--\n<img src=\"c.png\"> --><a href=\"gone.md\">\n</p>\n"},
+			[]string{note + `:2: link "gone.png"`, note + `:5: link "gone.md"`}},
+		{"fence on a list line", map[string]string{note: "- ```sh\n  a\n\n[x](gone.md)\n"},
+			[]string{note + `:4: link "gone.md"`}},
+		{"open fence", map[string]string{note: "a\n\n```\n[x](gone.md)\n\n", "CLAUDE.md": "```\na\n```\n```\n", "README.md": "- a\n  ```\n  b\n"},
+			[]string{"CLAUDE.md:4: the code block", "README.md:2: the code block", note + ":3: the code block"}},
+		{"closed fences", map[string]string{note: "```\n```\n\n> ```\n> a\n> ```\n\n- ```\n  a\n  ```"}, nil},
+		{"heading forms", map[string]string{note: "Big *one*\n===\n\nTwo\n---\n\n## [A](#two) `b_c` <b>d</b> &amp; **e**\n\n[1](#big-one) [2](#two) [3](#a-b_c-d--e)\n"}, nil},
+		{"test data and other documents", map[string]string{"cmd/testdata/a.md": "[x](gone.md)\n", "streamdeck/README.md": "[x](gone.md)\n"},
+			[]string{`streamdeck/README.md:1: link "gone.md"`}},
 		{"history links into code that moved", map[string]string{
 			"docs/README.md":              "| Folder | Holds |\n|---|---|\n| `features/`, `inventory/`, `research/` | x |\n",
 			"docs/research/2026-01-01.md": "[code](../../internal/gone.go#L3)\n[doc](../gone.md)\n"},
@@ -82,12 +94,15 @@ func TestRules(t *testing.T) {
 			[]string{note + ":1: path `internal/gone` does not exist"}},
 		{"an extension is not a symbol", map[string]string{note: "`internal/db.go`\n"},
 			[]string{note + ":1: path `internal/db.go` does not exist"}},
-		{"dead path in CLAUDE.md", map[string]string{"CLAUDE.md": "`scripts/gone.sh`\n"},
-			[]string{"CLAUDE.md:1: path `scripts/gone.sh` does not exist"}},
+		{"list and wildcard", map[string]string{note: "`{cmd,internal}/{root,db}.go` `cmd/*.swift`\n"},
+			[]string{note + ":1: path `cmd/*.swift`", note + ":1: path `cmd/db.go`", note + ":1: path `internal/db.go`", note + ":1: path `internal/root.go`"}},
+		{"where paths are checked", map[string]string{"CLAUDE.md": "`cmd/gone`\n", "CONTRIBUTING.md": "`cmd/gone`\n", ".claude/agents/a.md": "`cmd/gone`\n",
+			"WatchtowerKit/README.md": "`cmd/gone`\n"},
+			[]string{".claude/agents/a.md:1: path `cmd/gone`", "CLAUDE.md:1: path `cmd/gone`", "CONTRIBUTING.md:1: path `cmd/gone`"}},
 		{"paths that are fine", map[string]string{
 			"WatchtowerKit/Sources/WatchtowerKit/Copy/a.swift": "",
 			note: "`internal/db/open.go:3-9` `internal/db/open.go::TestX` `internal/db.Open` `internal/db.(*DB).Open` `cmd/root.go#L1`\n" +
-				"`internal/<pkg>/x.go` `internal/db/*.go` `cmd/…` `go test ./internal/...` `internal/{db,gone}` `WatchtowerKit/Copy`\n" +
+				"`internal/<pkg>/x.go` `internal/db/*.go` `cmd/…` `go test ./internal/...` `internal/{db,db/open.go}` `cmd/r*.go` `internal/**/open.go` `WatchtowerKit/Copy`\n" +
 				"`WatchtowerDesktop/.build/x` `WatchtowerMobile/DerivedData` `.claude/worktrees/x` `.claude/skills/watchtower-flow` `other/gone.go`\n" +
 				"internal/gone/prose.go\n\n```\ncmd/gone.go\n```\n"}, nil},
 		{"a contract's changelog is history", map[string]string{
@@ -99,7 +114,8 @@ func TestRules(t *testing.T) {
 		{"note not in the index", map[string]string{"docs/features/beta.md": "# B\n"},
 			[]string{"docs/features/beta.md:1: the note has no line in docs/features/README.md"}},
 		{"index line with no note", map[string]string{"docs/features/README.md": "- [Alpha](alpha.md): x.\n  - [Beta](beta.md): x.\n"},
-			[]string{`docs/features/README.md:2: link "beta.md"`, "docs/features/README.md:2: the line names docs/features/beta.md"}},
+			[]string{`docs/features/README.md:2: link "beta.md"`}},
+		{"index line in a code block", map[string]string{"docs/features/README.md": "- [Alpha](alpha.md): x, see [it](alpha.md).\n\n```\n- [Alpha](alpha.md)\n```\n"}, nil},
 		{"listed twice", map[string]string{"docs/features/README.md": "- [Alpha](alpha.md): x.\n- [Alpha](alpha.md): y.\n"},
 			[]string{"docs/features/README.md:2: docs/features/alpha.md is already listed on line 1"}},
 		{"no summary", map[string]string{"docs/features/README.md": "- [Alpha](alpha.md)\n"},
@@ -121,12 +137,14 @@ func TestRules(t *testing.T) {
 
 		{"dead citation", map[string]string{"cmd/root.go": "package cmd\n\n// See docs/gone.md.\nconst x = \"https://h.example/blob/main/docs/gone/a.md\"\n",
 			".github/workflows/ci.yml": "# docs/gone.md\n", "Makefile": "# docs/gone.md\n"},
-			[]string{".github/workflows/ci.yml:1: cites docs/gone.md", "Makefile:1: cites docs/gone.md", "cmd/root.go:3: cites docs/gone.md", "cmd/root.go:4: cites docs/gone/a.md"}},
-		{"dead citation in a test's comment", map[string]string{"cmd/root_test.go": "// docs/gone.md\n"},
-			[]string{"cmd/root_test.go:1: cites docs/gone.md"}},
+			[]string{".github/workflows/ci.yml:1: cites docs/gone.md", "Makefile:1: cites docs/gone.md", "cmd/root.go:3: cites docs/gone.md"}},
+		{"dead citation in a test's comment", map[string]string{"cmd/root_test.go": "// docs/gone.md\n", "scripts/tests/a.sh": "x # docs/gone.md\n"},
+			[]string{"cmd/root_test.go:1: cites docs/gone.md", "scripts/tests/a.sh:1: cites docs/gone.md"}},
+		{"citation forms", map[string]string{"a.sh": "cat \"$ROOT/docs/a.html\" \"${ROOT}/docs/b.json\"\n# https://github.com/aiwatchtowers/watchtower/blob/main/docs/c.png docs/d.svg\n# docs/features/alpha.md#gone docs/features/alpha.md#how-it-works\n"},
+			[]string{"a.sh:1: cites docs/a.html", "a.sh:1: cites docs/b.json", "a.sh:2: cites docs/c.png", "a.sh:2: cites docs/d.svg", "a.sh:3: cites docs/features/alpha.md#gone"}},
 		{"citations that are fine", map[string]string{
 			"cmd/root.go":                        "// docs/README.md, docs/features/<name>.md, docs/inventory/*.md, other/docs/gone.md\n",
-			"cmd/root_test.go":                   "var f = \"docs/gone.md\"\n",
+			"cmd/root_test.go":                   "var f = `\n# docs/gone.md\n`\n",
 			"internal/db/migrations/00001_a.sql": "-- docs/gone.md\n",
 			"internal/db/testdata/a.json":        "docs/gone.md\n"}, nil},
 	}
@@ -193,6 +211,9 @@ func TestApply(t *testing.T) {
 	left, stale := Apply(found, []Exemption{{"a.md", "x", "why"}, {"a.md", "gone", "why"}})
 	if len(left) != 1 || left[0].File != "b.md" {
 		t.Errorf("left = %v, want only b.md's", left)
+	}
+	if left, _ := Apply([]Finding{{File: "a.md", Target: "x/y"}, {File: "a.md", Target: "xy"}}, []Exemption{{"a.md", "x", "why"}}); len(left) != 1 || left[0].Target != "xy" {
+		t.Errorf("left = %v, want only xy", left)
 	}
 	if len(stale) != 1 || stale[0].Target != "gone" {
 		t.Errorf("stale = %v, want the entry nothing matches", stale)

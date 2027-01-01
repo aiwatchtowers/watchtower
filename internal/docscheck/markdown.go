@@ -1,10 +1,17 @@
 package docscheck
 
 import (
+	"bytes"
+	"html"
 	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/text"
 )
 
 // span is a piece of text and the 1-based line it starts on.
@@ -13,140 +20,127 @@ type span struct {
 	text string
 }
 
-// document is a Markdown file split into what the rules read: its prose with
-// code blanked out (line numbers kept), and its inline code.
+// document is what the rules read of a Markdown file.
 type document struct {
-	prose []string
-	code  []span
-	// headings hold inline code, which prose does not.
-	headings []string
+	lines                 []string
+	links, code, headings []span // code holds one span per line of inline code
+	// anchors are the #fragments the page answers to on GitHub.
+	anchors map[string]bool
+	// openFence is the line of a code block that runs to the end of the file
+	// because nothing closes it, or 0.
+	openFence int
 }
+
+// endLine is no text a document has.
+const endLine = "docscheck-end"
 
 var (
-	fenceRe   = regexp.MustCompile("^[ \t>]*(`{3,}|~{3,})(.*)$")
-	headingRe = regexp.MustCompile(`^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$`)
+	markdown     = goldmark.New(goldmark.WithExtensions(extension.Table, extension.Strikethrough))
+	commentRe    = regexp.MustCompile(`(?s)<!--.*?(?:-->|$)`)
+	lastIndentRe = regexp.MustCompile(`(?:^|\n)([ \t>]*)((?:[-*+]|\d+[.)])[ \t]+)?[^\n]*$`)
+	tagRe        = regexp.MustCompile(`(?is)<(?:a|img|source)\b[^>]*?\s(?:href|src)\s*=\s*(?:"([^"]+)"|'([^']+)')`)
+	idRe         = regexp.MustCompile(`(?is)<[a-z][^>]*?\s(?:id|name)\s*=\s*["']([^"']+)["']`)
 )
 
-func parseMarkdown(raw string) document {
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	var doc document
-	fence := ""
-	for i, line := range lines {
-		m := fenceRe.FindStringSubmatch(line)
-		switch {
-		case fence != "":
-			if m != nil && strings.HasPrefix(m[1], fence) && strings.TrimSpace(m[2]) == "" {
-				fence = ""
-			}
-			lines[i] = ""
-		case m != nil && (m[1][0] == '~' || !strings.Contains(m[2], "`")):
-			fence = m[1]
-			lines[i] = ""
-		default:
-			if h := headingRe.FindStringSubmatch(line); h != nil {
-				doc.headings = append(doc.headings, h[1])
-			}
-		}
-	}
-	prose, code := splitInlineCode(strings.Join(lines, "\n"))
-	doc.prose, doc.code = strings.Split(prose, "\n"), code
-	return doc
-}
-
-// splitInlineCode blanks the `code` spans of text and returns them. As in
-// CommonMark, a span ends at a run of as many backticks and may wrap over
-// lines, but not over an empty one; a run with no partner is plain text.
-func splitInlineCode(text string) (string, []span) {
-	var prose strings.Builder
-	var spans []span
-	line := 1
-	for i := 0; i < len(text); {
-		if text[i] != '`' || (i > 0 && text[i-1] == '\\') {
-			if text[i] == '\n' {
-				line++
-			}
-			prose.WriteByte(text[i])
-			i++
-			continue
-		}
-		run := backtickRun(text[i:])
-		end := closingRun(text[i+run:], run)
-		if end < 0 {
-			prose.WriteString(text[i : i+run])
-			i += run
-			continue
-		}
-		body := text[i+run : i+run+end]
-		spans = append(spans, span{line, body})
-		newlines := strings.Count(body, "\n")
-		prose.WriteString("`" + strings.Repeat("\n", newlines) + "`")
-		line += newlines
-		i += run + end + run
-	}
-	return prose.String(), spans
-}
-
-func backtickRun(s string) int { return len(s) - len(strings.TrimLeft(s, "`")) }
-
-// closingRun finds the next run of exactly n backticks in the paragraph.
-func closingRun(s string, n int) int {
-	for i := 0; i < len(s); {
-		switch s[i] {
-		case '`':
-			run := backtickRun(s[i:])
-			if run == n {
-				return i
-			}
-			i += run
-		case '\n':
-			rest, _, _ := strings.Cut(s[i+1:], "\n")
-			if strings.TrimSpace(rest) == "" {
-				return -1
-			}
-			i++
-		default:
-			i++
-		}
-	}
-	return -1
-}
-
-var (
-	linkTextRe = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]*\)`)
-	htmlIDRe   = regexp.MustCompile(`<[a-z0-9]+ [^>]*?(?:id|name)="([^"]+)"`)
-)
-
-// anchors returns every #fragment the page answers to on GitHub.
-func anchors(raw string) map[string]bool {
-	out := map[string]bool{}
-	doc := parseMarkdown(raw)
-	for _, line := range doc.prose {
-		for _, m := range htmlIDRe.FindAllStringSubmatch(line, -1) {
-			out[m[1]] = true
-		}
-	}
+func parseMarkdown(raw string) *document {
+	// A last line of our own, indented as the one before it: it lands in a code
+	// block only when nothing closed that block.
+	raw = strings.TrimRight(raw, "\r\n\t ")
+	m := lastIndentRe.FindStringSubmatch(raw)
+	src := []byte(raw + "\n" + m[1] + strings.Repeat(" ", len(m[2])) + endLine)
+	d := &document{lines: strings.Split(raw, "\n"), anchors: map[string]bool{}}
+	lineAt := func(offset int) int { return 1 + bytes.Count(src[:offset], []byte("\n")) }
+	offset := 0 // of the last text seen: inline nodes carry no position
 	seen := map[string]int{}
-	for _, h := range doc.headings {
-		slug := slugify(linkTextRe.ReplaceAllString(h, "$1"))
-		if n := seen[slug]; n > 0 {
-			out[slug+"-"+strconv.Itoa(n)] = true
-		} else {
-			out[slug] = true
+	rawHTML := func(lines *text.Segments) {
+		if lines.Len() == 0 {
+			return
 		}
-		seen[slug]++
+		start := lines.At(0).Start
+		tags := commentRe.ReplaceAllStringFunc(string(src[start:lines.At(lines.Len()-1).Stop]), func(c string) string {
+			return strings.Repeat("\n", strings.Count(c, "\n"))
+		})
+		for _, m := range tagRe.FindAllStringSubmatchIndex(tags, -1) {
+			d.links = append(d.links, span{lineAt(start) + strings.Count(tags[:m[0]], "\n"), tags[max(m[2], m[4]):max(m[3], m[5])]})
+		}
+		for _, m := range idRe.FindAllStringSubmatch(tags, -1) {
+			d.anchors[m[1]] = true
+		}
 	}
-	return out
+	// The walk only fails when the function does.
+	_ = ast.Walk(markdown.Parser().Parse(text.NewReader(src)), func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		if n.Type() == ast.TypeBlock && n.Lines().Len() > 0 {
+			offset = n.Lines().At(0).Start
+		}
+		switch n := n.(type) {
+		case *ast.Text:
+			offset = n.Segment.Start
+			if n.Parent().Kind() == ast.KindCodeSpan {
+				d.code = append(d.code, span{lineAt(offset), string(n.Segment.Value(src))})
+			}
+		case *ast.Link:
+			d.links = append(d.links, span{lineAt(firstText(n, offset)), string(n.Destination)})
+		case *ast.Image:
+			d.links = append(d.links, span{lineAt(firstText(n, offset)), string(n.Destination)})
+		case *ast.RawHTML:
+			rawHTML(n.Segments)
+		case *ast.HTMLBlock:
+			rawHTML(n.Lines())
+		case *ast.FencedCodeBlock:
+			if end := n.Lines().Len(); end > 0 && n.Lines().At(end-1).Stop == len(src) {
+				d.openFence = lineAt(offset) - 1
+			}
+		case *ast.Heading:
+			title := headingText(n, src)
+			d.headings = append(d.headings, span{lineAt(offset), title})
+			slug := slugify(title)
+			if k := seen[slug]; k > 0 {
+				d.anchors[slug+"-"+strconv.Itoa(k)] = true
+			}
+			seen[slug]++
+			d.anchors[slug] = true
+		}
+		return ast.WalkContinue, nil
+	})
+	return d
 }
 
-func slugify(heading string) string {
+// firstText is where the text of a link starts, or the fallback for none.
+func firstText(n ast.Node, fallback int) int {
+	for c := n.FirstChild(); c != nil; c = c.FirstChild() {
+		if t, ok := c.(*ast.Text); ok {
+			return t.Segment.Start
+		}
+	}
+	return fallback
+}
+
+// headingText is the heading as the page shows it: no markup, tags or images.
+func headingText(n ast.Node, src []byte) string {
 	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(heading)) {
-		switch {
-		case r == ' ':
-			b.WriteByte('-')
-		case r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r):
-			b.WriteRune(r)
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		switch t := c.(type) {
+		case *ast.Text:
+			b.WriteString(html.UnescapeString(string(t.Segment.Value(src))))
+		case *ast.Image:
+		default:
+			b.WriteString(headingText(c, src))
 		}
 	}
 	return b.String()
+}
+
+func slugify(heading string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == ' ':
+			return '-'
+		case r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r):
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, strings.TrimSpace(heading))
 }
