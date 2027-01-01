@@ -2,7 +2,7 @@
 
 The phone deletes its own Relay account from the Relay card (`RelayAccountCard`): in Towers, and on onboarding's Welcome and unopened-Macs list while the phone holds a relay key or a deletion is not idle. Apple guideline 5.1.1(v) requires it. With no relay origin there is no card. The demo tour lends the live account center and the live deletion (`AppEnvironment.demo`), so App Review can delete the account it bought in the demo.
 
-Overview: [relay-client.md](relay-client.md). Subscription and the card's other states: [relay-client-subscription.md](relay-client-subscription.md). Guide: [iphone-relay-delete.md](../guide/iphone-relay-delete.md).
+Overview: [relay-client.md](relay-client.md). Subscription and the card's other states: [relay-client-subscription.md](relay-client-subscription.md). Guide: [iphone-relay-delete.md](../guide/features/iphone-relay-delete.md).
 
 ## Steps
 

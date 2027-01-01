@@ -685,7 +685,7 @@ Plan approved in ask #856; owner decisions asks #843, #851, #956. The rules belo
 - **A Relay link moves a CloudKit Mac to Relay** (#2191; spec
   `docs/superpowers/specs/2026-11-24-relay-pairing-on-icloud-mac-design.md`; `internal/hub/switcher/relaylink.go`).
   Every code carries `relay_switch: true` (above); a phone takes an iCloud Mac's code over Relay only when it has that
-  field (relay-client.md, "The link route rule"). Once a phone linked over a pairing slot pays, the hub accepts a switch
+  field (relay-client-linking.md, "The link route rule"). Once a phone linked over a pairing slot pays, the hub accepts a switch
   to Relay through `Switcher.accept`'s path with `by` = that phone (`switched_by` its device id), like a person's
   request; iCloud phones without Relay then lose their connection until they subscribe.
   - **`hub_meta.relay_slot_links`** (`internal/hub/state/relay_slot_links.go`, ask #1827) is the positive "linked over
@@ -756,7 +756,7 @@ Plan approved in ask #856; owner decisions asks #843, #851, #956. The rules belo
   upgrades names its `relay_device_id` in its own `device` record with the `relay_auth` key's proof; the hub stores it
   only when the proof holds, moves the id off any other row that holds it (ask #1005), then counts the phone as paying
   and a reader. See
-  [relay-client.md](relay-client.md), "Phase 3b".
+  [relay-client-linking.md](relay-client-linking.md), "Upgrading an iCloud link to Relay".
 - **Desktop's watch events** (`desktop_watch`, besides `status`, `recording_queued`, `pair` and `switched`):
   `typing_request` (`device_id`, `name`: a linked phone newly asks to type, once per request; Desktop posts the
   PROJ-16 notice "Allow "<name>" to type into Claude Code sessions?" while the app is in the background),
@@ -1259,7 +1259,7 @@ never shown.
   refresh (at least every `HeartbeatInterval`, 15 min), which wins over a waiting retry. Failures are logged once per
   streak; a restarted hub copies at its first restamp. A save refused with `ErrEntitlementInactive` is reported to the
   switcher, as a queued mailbox write's is. `secure.relayKinds` gains `heartbeat`. The phone's side is in
-  [relay-client.md](relay-client.md) ("Heartbeat copy in the mailbox"). Tests: `internal/hub/heartbeat_copier_test.go`,
+  [relay-client-follower.md](relay-client-follower.md) ("The heartbeat copy in the mailbox"). Tests: `internal/hub/heartbeat_copier_test.go`,
   `internal/hub/actions/heartbeat_copy_test.go`, `internal/hub/heartbeat_copy_runtime_test.go`.
 - **First-load hint** (#3549, spec `docs/superpowers/specs/2026-12-24-phone-first-sync-design.md`,
   `internal/hub/slices/first_load.go`). While no phone is linked only the unlinked kinds are published, so the first

@@ -2,7 +2,7 @@
 
 Who pays for Relay, what the phone and the hub do when that changes, the Relay screens, relay pushes, and the measurements the phone keeps.
 
-Overview: [relay-client.md](relay-client.md). Deleting the account: [relay-client-deletion.md](relay-client-deletion.md). Guide: [iphone-relay.md](../guide/iphone-relay.md). Decisions with their sources: `docs/superpowers/plans/2026-11-03-relay-client-phase-4.md`. Shots: `make mobile-shots SHOTS_ONLY=relay-phase4`.
+Overview: [relay-client.md](relay-client.md). Deleting the account: [relay-client-deletion.md](relay-client-deletion.md). Guide: [iphone-relay.md](../guide/features/iphone-relay.md). Decisions with their sources: `docs/superpowers/plans/2026-11-03-relay-client-phase-4.md`. Shots: `make mobile-shots SHOTS_ONLY=relay-phase4`.
 
 With an empty `WATCHTOWER_RELAY_ORIGIN` there is no StoreKit call, no `Transaction` stream, no `register_push`, and no Relay card, Connection section, subscription screen or banner, except the one that needs `hub_on_relay`. Settings → Diagnostics works without an origin.
 

@@ -45,7 +45,7 @@ the truth (the zone) and one order (its `seq`). The old single `record` field st
   See [go-hub.md](go-hub.md), "Relay ops over the open socket".
 - **Phone** (`HostedRelaySession.send`): `changes`, `save`, `delete`, `create_upload`, `get_download` and every
   `get_account_state` go as `Request` frames on the device's socket; `register`, `challenge`, `login` and `vouch_hub`
-  stay HTTPS. The same resend rule as the hub. See [relay-client.md](relay-client.md), "Ops over the socket".
+  stay HTTPS. The same resend rule as the hub. See [relay-client-transport.md](relay-client-transport.md), "Ops over the socket".
 
 ### R3 — applying inline records
 
@@ -110,7 +110,7 @@ A pong keeps it. With no pong the socket is retired at once (its waiters fail as
 the wake returns and the zone reads go out over HTTPS while a second socket is dialled in the background. The redial
 is registered before the old socket ends, so the relay's 1001 close of the old socket is a handover (no
 `disconnected`, no backoff). A wake during a reconnect backoff cuts it and dials now. The pull starts the data zone's
-read first, then the rest, concurrently. Details: [relay-client.md](relay-client.md), "Wake (live link R6)".
+read first, then the rest, concurrently. Details: [relay-client-transport.md](relay-client-transport.md), "Wake".
 
 ### R7 — measurements
 

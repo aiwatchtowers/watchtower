@@ -116,6 +116,8 @@ Every op except `register`, `challenge`, `login` and `vouch_hub` goes through `H
 - A save uploads first (`create_upload`, then a PUT) and then names the `attachment_id`. A pulled attachment is fetched with `get_download` and a GET into the stash before its page is buffered, up to `maxAttachmentBytes` (100 MiB).
 - A blob URL must be HTTPS. Plain HTTP is allowed only to loopback, or to the origin's own host when the origin itself is plain HTTP. This is checked before any request.
 - `URLSessionRelayHTTP`: `POST /v1/op` follows no redirect. A blob GET or PUT follows one only under the Go `checkRedirect` rule: at most three requests in all, each hop HTTPS or HTTP to loopback. Any non-2xx answer fails, a 3xx not followed included.
+- **A gone attachment is skipped:** `NOT_FOUND` from `get_download`, or a blob 404 that a second `get_download` confirms. The record is buffered without a file, and the next page read brings it as it is then. Any other error (another non-2xx, an unsafe URL, a body over the limit, a 404 on an attachment the relay still serves) fails the page and the cursor stays.
+- The phone never downloads its own uploads back: `relay_own_attachments` in `TransportStore` records each one, the pull skips them, and `finishRelayResync` deletes orphan rows.
 
 ## Error mapping
 
@@ -147,6 +149,13 @@ Every op except `register`, `challenge`, `login` and `vouch_hub` goes through `H
 ## Events for the app
 
 `TransportEvent` has no relay cases. Relay-only signals are `HostedRelayEvent` (newest 256 kept): `.control(kind:detail:)`, `.entitlementInactive`, `.forbidden(zone:)`, `.unsupportedVersion`, `.attestation(…)`, `.accountDeleted` and `.reachable(Bool)`. No case carries a token, a key or an envelope. The phone ignores the hub-only controls `SLOT_ADDED` and `PUSH_HEALTH_CHANGED`.
+
+## Limits
+
+- The event buffer is capped by count, not bytes: 256 events of up to 256 KiB each. The session reads it without waiting on its owners, so only a stalled session actor could fill it.
+- A stalled resync is silent: one `relay resync stalled partway, held` log line (category `HostedRelay`), no event and no screen.
+- Close codes are read from `URLSessionWebSocketTask`'s `closeCode.rawValue`. If an OS release breaks that, only `URLSessionRelaySocketDialer` changes, behind the `RelaySocketDialer` seam.
+- A pull after a terminal stop redials the socket each time.
 
 ## Tests
 
