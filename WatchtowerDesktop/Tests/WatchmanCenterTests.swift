@@ -939,7 +939,7 @@ final class WatchmanCenterTests: XCTestCase {
     }
 
     /// The view moves between two live sessions: the second one is bound to the goal's target, where nothing but the
-    /// umbrella changes, then the owner hands over the first. Each pane of the split follows, and the layout is saved.
+    /// umbrella changes, then the owner hands over the first. The goal keeps one view on screen, and the layout is saved.
     func testTheLayoutIsSavedWhenTheUmbrellaMovesBetweenLiveSessions() async throws {
         let (pool, path) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: path) }
@@ -983,12 +983,12 @@ final class WatchmanCenterTests: XCTestCase {
         await time.pass(WatchmanCenter.armingInterval)
         await untilObserved { center.heldSessions == [second] }
         XCTAssertTrue(center.armedState(sessionID: first).isArmed)
-        XCTAssertEqual(saved(), [.session(first), .sessionWatchman(second)], "bound to the goal's target")
+        XCTAssertEqual(saved(), [.sessionWatchman(second)], "bound to the goal's target: the view and the terminal are one")
 
         try await other.write { try TestDatabase.armWatchman($0, "session", first) }
         await time.pass(WatchmanCenter.armingInterval)
         await untilObserved { center.heldSessions == [first] }
-        XCTAssertEqual(saved(), [.sessionWatchman(first), .session(second)], "handed over itself")
+        XCTAssertEqual(saved(), [.sessionWatchman(first)], "handed over itself")
     }
 
     /// Handed over with the terminal on screen, then the goal is reached: the Watchman view stays with its report,
@@ -1256,7 +1256,7 @@ final class WatchmanCenterTests: XCTestCase {
         let time = StepSleep()
         let center = WatchmanCenter(runner: runner) { try await time.sleep($0) }
         var changes = 0
-        center.armingChanged = { changes += 1 }
+        center.armingChanged = { _ in changes += 1 }
         let reloads = { runner.invocations.filter { $0.dropFirst().first == "status" }.count }
         center.observeArming(pool: pool)
         await untilObserved { center.armedState(sessionID: session).goal?.tasks == 1 }

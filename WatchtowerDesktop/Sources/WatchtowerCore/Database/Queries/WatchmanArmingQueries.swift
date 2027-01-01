@@ -89,7 +89,7 @@ package enum WatchmanArmingQueries {
     private static func throughParents(_ db: Database) throws -> [Int64: [Row]] {
         let rows = try Row.fetchAll(db, sql: """
             \(armedSubtrees), \(coveredCTE)
-            SELECT ts.id, ts.target_id, p.via, sub.root, COALESCE(mine.armed_at, a.armed_at) AS armed_at
+            SELECT ts.id, ts.target_id, ts.project_id, p.via, sub.root, COALESCE(mine.armed_at, a.armed_at) AS armed_at
             FROM terminal_sessions ts
             JOIN covered p ON p.id = ts.parent_session_id AND p.project_id = ts.project_id AND p.via <> ts.id
             JOIN terminal_sessions v ON v.id = p.via AND v.delete_requested_at IS NULL
@@ -105,13 +105,13 @@ package enum WatchmanArmingQueries {
     /// Every session Watchman has, by id.
     package static func armedSessions(_ db: Database) throws -> [Int64: WatchmanArmedState] {
         let direct = try Row.fetchAll(db, sql: """
-            SELECT ts.id, ts.target_id, ts.finished_at IS NOT NULL AS finished, a.armed_at FROM watchman_arming a
+            SELECT ts.id, ts.target_id, ts.project_id, ts.finished_at IS NOT NULL AS finished, a.armed_at FROM watchman_arming a
             JOIN terminal_sessions ts ON ts.id = a.ref_id
             WHERE a.scope = 'session' AND ts.delete_requested_at IS NULL AND \(takenKinds)
             """)
         let covered = try Row.fetchAll(db, sql: """
             \(armedSubtrees)
-            SELECT ts.id, ts.target_id, ts.finished_at IS NOT NULL AS finished, sub.root, a.armed_at FROM terminal_sessions ts
+            SELECT ts.id, ts.target_id, ts.project_id, ts.finished_at IS NOT NULL AS finished, sub.root, a.armed_at FROM terminal_sessions ts
             JOIN sub ON ts.target_id = sub.id
             JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
             WHERE ts.delete_requested_at IS NULL AND \(takenKinds)
@@ -130,7 +130,7 @@ package enum WatchmanArmingQueries {
             let goal = try nearestGoal(db, from: row["target_id"], goals: &goals)
             states[id] = WatchmanArmedState(
                 arming: .viaSession(since: AutomationDates.parse(row["armed_at"])), through: through(rows),
-                goal: goal?.progress, goalTarget: goal?.target
+                goal: goal?.progress, goalTarget: goal?.target, workbench: goal == nil ? nil : row["project_id"]
             )
         }
         for row in direct {
@@ -140,7 +140,8 @@ package enum WatchmanArmingQueries {
             let goal = try finished ? nil : nearestGoal(db, from: target, goals: &goals)
             states[id] = WatchmanArmedState(
                 arming: .direct(since: AutomationDates.parse(row["armed_at"])), ownRow: true,
-                through: through(parents[id] ?? []), goal: goal?.progress, isFinished: finished, goalTarget: goal?.target
+                through: through(parents[id] ?? []), goal: goal?.progress, isFinished: finished, goalTarget: goal?.target,
+                workbench: goal == nil ? nil : row["project_id"]
             )
         }
         // One row per covering target, the session's oldest first.
@@ -152,7 +153,7 @@ package enum WatchmanArmingQueries {
             states[id] = WatchmanArmedState(
                 arming: .viaTarget(since: AutomationDates.parse(row["armed_at"])), ownRow: states[id]?.ownRow == true,
                 targets: rows.map { row -> Int64 in row["root"] }, goal: goal?.progress, isFinished: finished,
-                goalTarget: goal?.target
+                goalTarget: goal?.target, workbench: goal == nil ? nil : row["project_id"]
             )
         }
         return try withUmbrellas(db, states)

@@ -82,8 +82,9 @@ final class WatchmanCenter {
     /// over can work under a reached goal too.
     private(set) var reachedByWatchman: Set<Int64> = []
     /// Called after a read changed who Watchman has or whose goal it reached: the workbench layouts save the
-    /// Watchman views this gives (`WorkbenchesViewModel.keepWatchmanPanes`).
-    @ObservationIgnored var armingChanged: (@MainActor () -> Void)?
+    /// Watchman views this gives (`WorkbenchesViewModel.keepWatchmanPanes`). It gets the `armings` from before that read,
+    /// nil at the first one.
+    @ObservationIgnored var armingChanged: (@MainActor (_ before: [Int64: WatchmanArmedState]?) -> Void)?
     /// The time the strip's "6 h" counts to, moved on once a minute.
     private(set) var now: Date
     /// The bar after a Take back: one at a time, the newest. In memory only:
@@ -1512,7 +1513,7 @@ final class WatchmanCenter {
             if read != before { armings = read }
             // A merged task or a met criterion moves only the button's count: the panes and the status stay as they are.
             let isMoved = before?.mapValues(\.withoutCounts) != read.mapValues(\.withoutCounts)
-            if isMoved || reachedMoved { armingChanged?() }
+            if isMoved || reachedMoved { armingChanged?(before) }
             if isMoved, before != nil { Task { await load() } }
         } catch {
             // Once per outage: the next read is a second away.
