@@ -35,7 +35,7 @@ A package's tests take at most 90 s on CI (`COVER_BUDGET` in `scripts/coverage-g
 
 - `make mobile-build`, `make mobile-test MOBILE_FILTER=<TestClass>`. `make mobile-gen` after editing `WatchtowerMobile/project.yml`.
 - The simulator is `SIM`, default `iPhone 18 Pro`; override it with one your Xcode has.
-- **CI** compiles once with `mobile-build-for-testing`, then runs `mobile-test-without-building` on `MOBILE_TEST_WORKERS` simulator clones and checks the number of tests with `scripts/mobile-test-count.py`. The default is 1, and CI passes 1: on its 3-core runner only one of three clones ran tests.
+- **CI** compiles once with `mobile-build-for-testing`, then runs `mobile-test-without-building` and checks the number of tests with `scripts/mobile-test-count.py`. `MOBILE_TEST_WORKERS` above 1 spreads the classes over that many simulator clones. The default is 1, one stream without clones, and CI passes 1 too: on its 3-core runner only one of three clones ran tests.
 - **Build folder.** The recipes build into `WatchtowerMobile/DerivedData` of the checkout, not `build/`, which `make app` swaps. `MOBILE_DD=<dir>` changes it; `-derivedDataPath` through `MOBILE_XCB_EXTRA` is refused. `mobile-archive` and `testflight` keep Xcode's global DerivedData.
 - **Signing.** Builds are unsigned. Tests are signed to run locally with the test-only `WatchtowerMobile/StoreKitTesting.entitlements`. Device and archive signing come from the gitignored `WatchtowerMobile/Signing.xcconfig`. More: [mobile-companion-build.md](features/mobile-companion-build.md).
 
