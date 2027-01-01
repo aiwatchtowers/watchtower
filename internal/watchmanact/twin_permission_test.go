@@ -380,7 +380,7 @@ func TestPermission_UnreadableFoldersPark(t *testing.T) {
 		req, err := e.db.GetPermissionRequest(reqID)
 		e.must(err)
 		req.TerminalSessionID = 9999
-		o, line, err := e.twin.decidePermission(context.Background(), db.WatchmanItem{}, req)
+		o, line, _, err := e.twin.decidePermission(context.Background(), db.WatchmanItem{}, req, nil)
 		e.must(err)
 		if o.Outcome != OutcomeParked || !strings.HasPrefix(o.ParkReason, reasonUnreadablePrefix+"the session") || line != "" {
 			t.Fatalf("outcome = %+v, line %q; want parked as unreadable", o, line)

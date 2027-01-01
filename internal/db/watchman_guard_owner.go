@@ -323,7 +323,7 @@ func (db *DB) AllowGuardStopTx(tx *sql.Tx, itemID int64, key string, now time.Ti
 	if key == "" {
 		return false, errors.New("the owner's pass needs a key")
 	}
-	return answerGuardStop(tx, itemID, now, func(it *WatchmanItem) error {
+	return answerGuardStop(tx, itemID, now, true, func(it *WatchmanItem) error {
 		if it.MergePR != nil && it.MergePR.Head == "" {
 			return fmt.Errorf("the pull request of stop %d was not read", itemID)
 		}
@@ -350,11 +350,11 @@ func (db *DB) AllowGuardStopTx(tx *sql.Tx, itemID int64, key string, now time.Ti
 // the same pull request end with it. settled as in AllowGuardStopTx; a stop
 // whose pass is running is settled too.
 func (db *DB) DenyGuardStopTx(tx *sql.Tx, itemID int64, now time.Time) (settled bool, err error) {
-	return answerGuardStop(tx, itemID, now, func(*WatchmanItem) error {
+	return answerGuardStop(tx, itemID, now, true, func(*WatchmanItem) error {
 		if err := dropGuardMergeChecks(tx, itemID, now); err != nil {
 			return err
 		}
-		return settleGuardStops(tx, now, `id = ?`, itemID)
+		return settleGuardStops(tx, now, true, `id = ?`, itemID)
 	})
 }
 
@@ -362,12 +362,12 @@ func (db *DB) DenyGuardStopTx(tx *sql.Tx, itemID int64, now time.Time) (settled 
 // session's same ones: nobody said no, so Watchman's own check or pass of the
 // pull request stays. settled as in AllowGuardStopTx.
 func (db *DB) SettleGuardStopTx(tx *sql.Tx, itemID int64, now time.Time) (settled bool, err error) {
-	return answerGuardStop(tx, itemID, now, func(*WatchmanItem) error { return settleGuardStops(tx, now, `id = ?`, itemID) })
+	return answerGuardStop(tx, itemID, now, false, func(*WatchmanItem) error { return settleGuardStops(tx, now, false, `id = ?`, itemID) })
 }
 
 // answerGuardStop runs answer on the open stop itemID and settles the same
-// ones of its session.
-func answerGuardStop(tx *sql.Tx, itemID int64, now time.Time, answer func(*WatchmanItem) error) (settled bool, err error) {
+// ones of its session. byOwner as in settleGuardStops.
+func answerGuardStop(tx *sql.Tx, itemID int64, now time.Time, byOwner bool, answer func(*WatchmanItem) error) (settled bool, err error) {
 	it, err := scanWatchmanItem(tx.QueryRow(`SELECT `+watchmanItemCols+` FROM watchman_items WHERE id = ?`, itemID))
 	if err != nil {
 		return false, fmt.Errorf("reading the stop %d: %w", itemID, err)
@@ -391,15 +391,22 @@ func answerGuardStop(tx *sql.Tx, itemID int64, now time.Time, answer func(*Watch
 		args = append(args, it.MergePR.Repo, it.MergePR.Number)
 	}
 	args = append(args, it.SessionID, itemID, wmTime(now))
-	if err := settleGuardStops(tx, now, same+` AND session_id = ? AND id != ? AND `+GuardStopOpenSQL("?"+fmt.Sprint(len(args)+1)), args...); err != nil {
+	if err := settleGuardStops(tx, now, byOwner, same+` AND session_id = ? AND id != ? AND `+GuardStopOpenSQL("?"+fmt.Sprint(len(args)+1)), args...); err != nil {
 		return false, fmt.Errorf("settling the stops like %d: %w", itemID, err)
 	}
 	return false, nil
 }
 
-func settleGuardStops(tx *sql.Tx, now time.Time, where string, args ...any) error {
+// settleGuardStops ends the stops of where. Without an act of the owner
+// (byOwner) one that was left to him for a lost conversation, and that he never
+// allowed, is no such stop any more: the loss stays open (OwnerLinesGoneSettled).
+func settleGuardStops(tx *sql.Tx, now time.Time, byOwner bool, where string, args ...any) error {
+	set := `owner_done_at = ?, guard_text = ''`
+	if !byOwner {
+		set += `, error = CASE WHEN error = '` + OwnerLinesGone + `' AND pass_by != '` + GuardByOwner + `' THEN '' ELSE error END`
+	}
 	// #nosec G202 -- where is a constant of this file
-	_, err := tx.Exec(`UPDATE watchman_items SET owner_done_at = ?, guard_text = '' WHERE `+where, append([]any{wmTime(now)}, args...)...)
+	_, err := tx.Exec(`UPDATE watchman_items SET `+set+` WHERE `+where, append([]any{wmTime(now)}, args...)...)
 	return err
 }
 

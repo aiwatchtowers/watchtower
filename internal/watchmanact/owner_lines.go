@@ -20,8 +20,9 @@ import (
 // applied, outside its transaction. A line that came in between drops the
 // decision. A failed read is a failed attempt, never "no lines"; a conversation
 // that is gone leaves the item to the owner at once. These rules are for the
-// items no agent stands and waits for: a check of a command, a permission
-// prompt, a review of code and a merge do not use them.
+// items no agent stands and waits for: a check of a command and a permission
+// prompt have their own (owner_wait.go), a review of code and a merge do not
+// read the lines.
 
 const (
 	reasonOwnerUnread = "could not read what you wrote in this session"
@@ -50,12 +51,17 @@ func (j *job) ownerLines(ctx context.Context) ([]watchman.OwnerLine, bool) {
 		return nil, false
 	}
 	j.ownerRead = read
+	return shownLines(read), true
+}
+
+// shownLines is the newest lines of read as the model gets them.
+func shownLines(read ownerlines.Read) []watchman.OwnerLine {
 	title := watchman.Redact(read.Title) // the lines were redacted when they were saved
 	var out []watchman.OwnerLine
 	for _, l := range ownerlines.Newest(read.Lines) {
 		out = append(out, watchman.OwnerLine{At: l.At.UTC(), Session: title, Text: l.Text})
 	}
-	return out, true
+	return out
 }
 
 // readOwner reads the owner's lines of the item's session; false: they could
@@ -112,6 +118,13 @@ func (j *job) ownerWroteSince(ctx context.Context, read ownerlines.Read) (newest
 	if !ok {
 		return time.Time{}, false, false
 	}
+	newest, wrote = newLines(read, again)
+	return newest, wrote, true
+}
+
+// newLines reports whether again has a line that read does not, and the time of
+// the newest of those.
+func newLines(read, again ownerlines.Read) (newest time.Time, wrote bool) {
 	for _, l := range again.Lines {
 		if slices.ContainsFunc(read.Lines, func(o db.OwnerLine) bool { return ownerlines.Same(o, l) }) {
 			continue
@@ -121,7 +134,7 @@ func (j *job) ownerWroteSince(ctx context.Context, read ownerlines.Read) (newest
 			newest = l.At
 		}
 	}
-	return newest, wrote, true
+	return newest, wrote
 }
 
 // ownerQuietSince is asked right before a decision is applied: the owner wrote

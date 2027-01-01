@@ -248,13 +248,14 @@ const OwnerLinesGone = "owner_lines_gone"
 // ownerLinesGoneSettledSQL is the query of OwnerLinesGoneSettled: ?1 the
 // session, ?2 the time. What ends the wait of an item without the owner does not
 // count: an ask the agent withdrew or Watchman's chat answered, a prompt whose
-// hook stopped waiting.
+// hook stopped waiting, a stop the agent went on without (settleGuardStops). A
+// pass of the owner's counts also once it ran out unused.
 var ownerLinesGoneSettledSQL = `SELECT EXISTS (SELECT 1 FROM watchman_items INDEXED BY idx_watchman_items_session
 	WHERE session_id = ?1 AND state = 'done' AND outcome = 'parked' AND error = '` + OwnerLinesGone + `' AND decided_at >= ?2
-	  AND NOT ` + watchmanItemWaitsForOwnerSQL + `
+	  AND (pass_by = '` + GuardByOwner + `' OR NOT ` + watchmanItemWaitsForOwnerSQL + `
 	  AND (owner_done_at IS NOT NULL OR feedback != '' OR NOT (
 		(ref_kind = 'ask' AND EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id AND (a.status = 'withdrawn' OR ` + wmOrchestratorAnswered("a") + `)))
-		OR (ref_kind = 'permission' AND EXISTS (SELECT 1 FROM permission_requests r WHERE r.id = watchman_items.ref_id AND r.status = '` + PermissionExpired + `')))))`
+		OR (ref_kind = 'permission' AND EXISTS (SELECT 1 FROM permission_requests r WHERE r.id = watchman_items.ref_id AND r.status = '` + PermissionExpired + `'))))))`
 
 // OwnerLinesGoneSettled reports whether the owner dealt with an item of the
 // session that was left to him for a lost conversation (OwnerLinesGone) at or

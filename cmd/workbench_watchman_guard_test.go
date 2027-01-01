@@ -1184,6 +1184,36 @@ func TestWatchmanGuard_ReviewFlow(t *testing.T) {
 	assert.Equal(t, 2, wakes)
 }
 
+// A check may be left to the owner (a conversation of its session is gone): his
+// yes then lets that one call run once, also while a repeat of it is checked or
+// was refused.
+func TestWatchmanGuard_OwnerPassForACheck(t *testing.T) {
+	for _, newer := range []string{"", "open", "refused"} {
+		t.Run(newer, func(t *testing.T) {
+			id, folder := guardSession(t, true)
+			var store *countingGuardStore
+			deps := guardDeps(t, &store)
+			input := map[string]string{"command": "for f in a; do echo release $f; done"}
+			raw, err := json.Marshal(input)
+			require.NoError(t, err)
+			call := guardInput(t, "Bash", input, folder)
+			if newer != "" {
+				runGuardHook(deps, call)
+			}
+			if newer == "refused" {
+				answerGuardCheck(t, 1, false, "no", deps.now())
+			}
+			checks := guardChecks(t)
+			storeGuardPass(t, id, guardKey("Bash", folder, raw), db.GuardByOwner, deps.now().Add(time.Minute))
+			out, _ := runGuardHook(deps, call)
+			assert.Empty(t, out)
+			assert.Equal(t, checks, guardChecks(t), "nothing is queued")
+			out, _ = runGuardHook(deps, call)
+			assert.NotEmpty(t, guardDenial(t, out), "once")
+		})
+	}
+}
+
 // guardOwnerCalls is a call for every owner's row; guardRewriteCalls one for
 // every reason a call goes back to the agent.
 var guardOwnerCalls = []struct {

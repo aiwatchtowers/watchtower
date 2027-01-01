@@ -533,8 +533,8 @@ type guardStop struct {
 
 // answer denies the call by its class, unless a pass of that class lets it
 // run. The class came first: Watchman's pass is looked up only for a call
-// that is review now, the owner's only for one that is his, and a rewrite
-// never has one. The one exception is a merge the merge rule leaves to Watchman
+// that is review now, the owner's for one that is his or is review, and a
+// rewrite never has one. The one exception is a merge the merge rule leaves to Watchman
 // (mergeByWatchman). The owner's stop and a rewrite are denied before their item
 // is written, so a slow or failed write changes nothing for the agent; a
 // check is queued first, its number is in the text.
@@ -735,6 +735,16 @@ func (s guardStop) review() (reason string, queued bool) {
 		s.run.warn("the check was not read: %v", err)
 		return guardCannotCheck, false
 	case state.Passed:
+		return "", false
+	}
+	// A check that was left to him may have his yes. It lets this call run only
+	// as the one he saw: a rewrite or an owner's action does not get here.
+	owners, err := s.read.store.TakeGuardPass(s.session, []string{s.key()}, db.GuardByOwner, s.deps.now())
+	switch {
+	case err != nil:
+		s.run.warn("the owner's pass was not read: %v", err)
+		return guardPassUnread, false
+	case owners.Passed:
 		return "", false
 	case state.Open != 0:
 		return fmt.Sprintf(guardChecking, state.Open), false

@@ -39,6 +39,13 @@ const (
 	GuardNotChecked   = "Watchman could not check this. Do it another way."
 	GuardRefusedNoWhy = "Do it another way."
 
+	// GuardOwnerUnread and GuardOwnerWriting are the error of a refusal of the
+	// moment, of a check or a permission prompt: what the owner wrote in the
+	// session could not be read, or he wrote more each time Watchman decided.
+	// The same call is checked anew whenever it is run again.
+	GuardOwnerUnread  = "could not read what the owner wrote in this session"
+	GuardOwnerWriting = "the owner is writing in this session"
+
 	guardChecksOpen    = 5
 	guardChecksAnHour  = 30
 	guardIsCheckClause = `kind = 'guard' AND outcome != 'parked' AND choice != '` + GuardRewrite + `'`
@@ -239,7 +246,7 @@ func guardPassSQL(n int) string {
 
 // newestGuardState reads the newest item of a call (args: the session, then
 // the keys): open, or refused within GuardPassFor; the zero state for
-// anything else.
+// anything else, a refusal of the moment (GuardOwnerUnread) among them.
 func (db *DB) newestGuardState(args []any, now time.Time) (GuardState, error) {
 	var id int64
 	var state, outcome, choice, reason, errText string
@@ -258,7 +265,7 @@ func (db *DB) newestGuardState(args []any, now time.Time) (GuardState, error) {
 	if err != nil {
 		return GuardState{}, err
 	}
-	if outcome != "answered" || choice != guardDeny || at == nil || !now.Before(at.Add(GuardPassFor)) {
+	if outcome != "answered" || choice != guardDeny || errText == GuardOwnerUnread || errText == GuardOwnerWriting || at == nil || !now.Before(at.Add(GuardPassFor)) {
 		return GuardState{}, nil
 	}
 	if errText != "" {
@@ -446,7 +453,7 @@ func (db *DB) AllowGuardMergeTx(tx *sql.Tx, id int64, lease time.Time, key strin
 		return false, fmt.Errorf("storing the pull request of guard check %d: %w", id, err)
 	}
 	// The owner is not asked any more about a merge Watchman allowed.
-	if err := settleGuardStops(tx, now, `id != ?2 AND session_id = (SELECT session_id FROM watchman_items WHERE id = ?2)
+	if err := settleGuardStops(tx, now, false, `id != ?2 AND session_id = (SELECT session_id FROM watchman_items WHERE id = ?2)
 		AND CASE WHEN json_valid(merge_pr) THEN json_extract(merge_pr, '$.repo') = ?3 COLLATE NOCASE AND json_extract(merge_pr, '$.number') = ?4
 			AND COALESCE(json_extract(merge_pr, '$.host'), '') IN ('', 'github.com') END
 		AND `+GuardStopOpenSQL("?5"), id, pr.Repo, pr.Number, wmTime(now)); err != nil {
@@ -517,13 +524,31 @@ func (db *DB) ParkGuardCheckTx(tx *sql.Tx, id int64, lease time.Time, o Watchman
 	return true, endGuardMergePasses(tx, id)
 }
 
+// LeaveGuardCheckTx is ParkGuardCheckTx for a check that is the owner's for
+// another reason than its limit: o.ParkReason is that reason in words, o.Error
+// its kind, and text the call as the hook stores an owner's stop.
+func (db *DB) LeaveGuardCheckTx(tx *sql.Tx, id int64, lease time.Time, text string, o WatchmanOutcome, now time.Time) (bool, error) {
+	ok, err := db.ParkGuardCheckTx(tx, id, lease, o, now)
+	if err != nil || !ok {
+		return false, err
+	}
+	// The question opens with the limit, which is not why he is asked.
+	if _, err := tx.Exec(`UPDATE watchman_items SET question = CASE WHEN instr(question, park_reason || ' — ') = 1
+			THEN substr(question, length(park_reason || ' — ') + 1) ELSE question END,
+		park_reason = ?, error = ?, guard_text = ? WHERE id = ?`, o.ParkReason, o.Error, text, id); err != nil {
+		return false, fmt.Errorf("leaving guard check %d to the owner: %w", id, err)
+	}
+	return true, nil
+}
+
 // GuardChecksFailedTx counts sessionID's checks in a row, up to the newest
 // answer, that could not be made: refused with an error, since the last check
-// that worked. Those whose error is except are left out.
+// that worked. Those whose error is except, and those the owner's typing ended
+// (GuardOwnerWriting), are left out.
 func (db *DB) GuardChecksFailedTx(tx *sql.Tx, sessionID int64, except string) (int, error) {
 	var n int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM watchman_items f
-		WHERE f.session_id = ?1 AND f.kind = 'guard' AND f.outcome = 'answered' AND f.choice = '`+guardDeny+`' AND f.error NOT IN ('', ?2)
+		WHERE f.session_id = ?1 AND f.kind = 'guard' AND f.outcome = 'answered' AND f.choice = '`+guardDeny+`' AND f.error NOT IN ('', ?2, '`+GuardOwnerWriting+`')
 		  AND NOT EXISTS (SELECT 1 FROM watchman_items w WHERE w.session_id = ?1 AND w.kind = 'guard' AND w.outcome = 'answered'
 			AND w.choice IN ('`+guardAllow+`', '`+guardDeny+`') AND w.error = '' AND (w.decided_at, w.id) > (f.decided_at, f.id))`,
 		sessionID, except).Scan(&n); err != nil {
