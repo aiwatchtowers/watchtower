@@ -276,10 +276,9 @@ final class TargetAssistantViewModel {
         }
         // Found again: the list may have changed while the delete waited.
         guard let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
-        if let chat = chats[conversationID] {
-            chat.stop()
-            embeddedChats?.drop(chat.engine.spec.key)
-        }
+        chats[conversationID]?.stop()
+        // Also for a tab not opened since the launch: its unsent text is a row no engine holds.
+        embeddedChats?.drop(EmbeddedChatKey(contextType: "target", contextID: String(targetID), conversationID: conversationID))
         chats[conversationID] = nil
         conversations.remove(at: index)
         if activeConversationID == conversationID, !conversations.isEmpty {

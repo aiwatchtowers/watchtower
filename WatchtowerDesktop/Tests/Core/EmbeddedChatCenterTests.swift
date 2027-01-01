@@ -115,6 +115,18 @@ final class EmbeddedChatCenterTests: XCTestCase {
         XCTAssertNil(center.loaded(spec.key))
     }
 
+    /// Text in the field lives in the engine only (a queue that came back sits there): it outlives the TTL.
+    func testSweepKeepsAnEngineWithTextInItsField() throws {
+        let spec = try trackSpec()
+        center.engine(for: spec).draft = "two\nthree"
+        clock.advance(301)
+        center.sweep()
+        XCTAssertEqual(center.loaded(spec.key)?.draft, "two\nthree")
+        center.engine(for: spec).draft = " \n"
+        center.sweep()
+        XCTAssertNil(center.loaded(spec.key), "a blank field holds nothing")
+    }
+
     func testTwoViewsShowingOneEngineKeepItUntilBothHide() throws {
         let spec = try trackSpec()
         _ = center.engine(for: spec)
@@ -124,6 +136,21 @@ final class EmbeddedChatCenterTests: XCTestCase {
         clock.advance(1000)
         center.sweep()
         XCTAssertNotNil(center.loaded(spec.key))
+    }
+
+    /// After a relaunch no engine holds a deleted chat's unsent text: it is cleared by key.
+    func testADeletedChatWithNoEngineLosesItsUnsentText() {
+        let mirror = MemoryDraftMirror()
+        let key = EmbeddedChatKey(contextType: "track", contextID: "1", conversationID: 10)
+        let sibling = EmbeddedChatKey(contextType: "track", contextID: "1", conversationID: 11)
+        mirror.save("gone", for: key)
+        mirror.save("kept", for: sibling)
+        let center = EmbeddedChatCenter(draftMirror: mirror) { spec, gate in
+            EmbeddedChatEngine(spec: spec, store: MemoryEmbeddedChatStore(), aiService: ScriptedAIService(), gate: gate)
+        }
+        center.drop(key)
+        XCTAssertNil(mirror.restore(for: key))
+        XCTAssertEqual(mirror.restore(for: sibling), "kept")
     }
 
     func testDropContextStopsQuietly() async throws {

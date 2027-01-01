@@ -40,13 +40,19 @@
 | The view closes | Engine lives on and drains | 3, `testAClosedChatWithAQueueIsNotSwept` |
 | Quit or crash | Mirror restores the texts as a draft | 3, `testARestartRestoresTheQueuedTexts` |
 | Crash after the head started | Only the rest is restored | 3, `testStartedKeepsOnlyTheWaitingTextsInTheMirror` |
+| Quit while the daemon is down or silent | The quit waits 3 seconds at most for the mirror; what did not land is lost | 3, `testAHeldWriteDoesNotHoldTheQuitBeyondTheLimit` |
+| A mirror write fails | It goes again, with the value of that moment, with the next mirror write and once at quit; no timer | 3, `testAFailedClearGoesWithTheNextWrite`, `testTheQuitTriesARefusedTextOnlyOnce` |
+| The texts are over one request (1 MiB) | The leading whole messages that fit are saved and the rest is logged; the queue in memory keeps all | 3, `testOnlyTheLeadingTextsThatFitAreSaved` |
+| A chat is deleted with no engine loaded | Its row is cleared by key | 3, `testClosingATabThatWasNeverOpenedClearsItsUnsentText`, `testADeletedContextWithNoEngineClearsItsRows` |
+| A crash during `rekey` | The moved row is replaced in one write, so it is never gone between two | 3, `testAForgottenKeyIsNotWrittenAgain` |
+| A kill between the stored owner row and the clear | The text shows again as a draft (accepted) | none |
 
 **Known limits.** Files and the quotes' link to a message are lost on a restart, as today for a queued turn. A message waiting for a turn held elsewhere goes only while a view shows the chat, because only the view looks at the lock.
 
 ## Writers and races
 
 - `waiting`: the main actor only (composer press, Edit, Remove, drain, return). Settle and Stop race on the main actor: the first one to settle the turn decides; a turn settles once.
-- `chat_queued_drafts` for a key: the engine's `syncMirror()` alone, writes in order; the last one wins. The phone does not write Mac keys.
+- `chat_queued_drafts` for a key: the engine's `syncMirror()`, and the center's clear when a deleted chat has no engine. One write at a time with each key's latest value; the last one wins. The phone does not write Mac keys.
 - The conversation's turn lock: the Mac's `ai query`, the hub's phone turn and the Watchman check. The lock decides; the loser writes no rows (CHAT-01, `conversation_busy`) and R7 applies.
 - Conversation rows: the process that holds the lock.
 

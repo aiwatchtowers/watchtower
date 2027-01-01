@@ -54,14 +54,14 @@ final class EmbeddedChatEngineFactory {
     private let pool: PoolBox
     private let draftMirror: DatabaseDraftMirror
 
-    init() {
+    init(draftMirror: DatabaseDraftMirror? = nil) {
         let pool = PoolBox()
-        let mirror = DatabaseDraftMirror()
-        draftMirror = mirror
+        let mirror = draftMirror ?? DatabaseDraftMirror()
+        self.draftMirror = mirror
         let remember = RememberBox()
         self.pool = pool
         self.remember = remember
-        center = EmbeddedChatCenter { spec, gate in
+        center = EmbeddedChatCenter(draftMirror: mirror) { spec, gate in
             Self.makeEngine(spec: spec, gate: gate, pool: pool, draftMirror: mirror, remember: remember)
         }
     }
@@ -70,7 +70,7 @@ final class EmbeddedChatEngineFactory {
     /// unsent texts land as they are now, so a text whose turn was stored meanwhile does not come back too.
     func finishAllForQuit() async {
         await center.finishAllAsPartialForQuit()
-        await draftMirror.writesSettled()
+        await draftMirror.settleForQuit()
     }
 
     /// A chat that draws its own cards reads them this often besides each step and turn end: a built-in call the
@@ -181,7 +181,9 @@ final class EmbeddedChatEngineFactory {
 /// or cleared, else reads the row. A message queued before the database opens
 /// stays in memory and is written once `writes` is set; setting it also moves
 /// the legacy `embeddedChat.queuedDraft.*` defaults into the table. The
-/// writes are `chat.draft.save` / `chat.draft.clear`, one after another.
+/// writes are `chat.draft.save` / `chat.draft.clear`, one after another, each
+/// with its chat's latest value: a change made while one is under way waits
+/// once per chat. A failed write goes again with the next one, and at the quit.
 @MainActor
 final class DatabaseDraftMirror: EmbeddedDraftMirror {
     /// Set once the database opens.
@@ -191,23 +193,55 @@ final class DatabaseDraftMirror: EmbeddedDraftMirror {
         didSet { if oldValue == nil, writes != nil { flushOnOpen() } }
     }
     private let defaults: UserDefaults
+    /// Returns when the quit stops waiting for the writes; tests open it by hand.
+    private let quitLimit: @MainActor () async -> Void
     static let legacyPrefix = "embeddedChat.queuedDraft."
     /// What this process saved (text) or cleared (nil), by surface key.
     private var known: [String: String?] = [:]
     private let chain = SerialWrites()
+    /// The keys whose latest value is not in the database: changed since, or refused.
+    private var unwritten: [String] = []
+    /// A pass over `unwritten` is queued and has not begun.
+    private var passWaits = false
+    /// The legacy defaults (by surface key) still to remove.
+    private var legacyKeys: Set<String> = []
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        quitLimit: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .seconds(3)) }
+    ) {
         self.defaults = defaults
+        self.quitLimit = quitLimit
     }
 
     func save(_ text: String, for key: EmbeddedChatKey) {
         known[key.description] = .some(text)
-        write([key.description: text])
+        write(key.description)
     }
 
     func clear(for key: EmbeddedChatKey) {
         known[key.description] = .some(nil)
-        write([key.description: nil])
+        write(key.description)
+    }
+
+    func forget(_ key: EmbeddedChatKey) {
+        known[key.description] = nil
+        unwritten.removeAll { $0 == key.description }
+    }
+
+    func clearContext(type: String, id: String) {
+        let prefix = "\(type).\(id)."
+        var keys = Set(known.keys.filter { $0.hasPrefix(prefix) })
+        do {
+            keys.formUnion(try reader?.read { try QueuedDraftQueries.keys($0, prefix: prefix) } ?? [])
+        } catch {
+            NSLog("DatabaseDraftMirror: reading a deleted chat's queued drafts failed: %@", error.localizedDescription)
+        }
+        // "1" is not the start of "1.2": only a conversation id may follow. One already cleared is not cleared again.
+        for key in keys.sorted() where Int64(key.dropFirst(prefix.count)) != nil && known[key] != .some(nil) {
+            known[key] = .some(nil)
+            write(key)
+        }
     }
 
     func restore(for key: EmbeddedChatKey) -> String? {
@@ -226,51 +260,87 @@ final class DatabaseDraftMirror: EmbeddedDraftMirror {
         await chain.idle()
     }
 
-    /// Writes what was queued before the database opened, then the legacy
-    /// defaults no write of this process superseded; the defaults go once the
-    /// writes land, so a failed write keeps them for the next launch.
-    private func flushOnOpen() {
-        var changes = known
-        var legacyKeys: [String] = []
-        for (name, value) in defaults.dictionaryRepresentation() where name.hasPrefix(Self.legacyPrefix) {
-            legacyKeys.append(name)
-            let key = String(name.dropFirst(Self.legacyPrefix.count))
-            if changes[key] == nil, let text = value as? String { changes[key] = .some(text) }
+    /// The app's quit: what is not written yet, a failed write included, is tried once, and the quit goes on when
+    /// that is done or `quitLimit` returns. A daemon that is down would hold each write for many seconds.
+    func settleForQuit() async {
+        startPass()
+        let (ends, end) = AsyncStream<Bool>.makeStream()
+        let settled = Task {
+            await chain.idle()
+            end.yield(true)
         }
-        // `restore` answers from `known` until the write lands, so a legacy
-        // draft is seen at once, not only after the row commits.
-        known = changes
-        let defaults = defaults
-        write(changes) { succeeded in
-            guard succeeded else { return }
-            for name in legacyKeys { defaults.removeObject(forKey: name) }
+        let limit = Task {
+            await quitLimit()
+            end.yield(false)
+        }
+        for await landed in ends {
+            if !landed { NSLog("DatabaseDraftMirror: quitting before every queued draft was written") }
+            break
+        }
+        settled.cancel()
+        limit.cancel()
+    }
+
+    /// Writes what was queued before the database opened, then the legacy
+    /// defaults no write of this process superseded; each default goes once
+    /// its write lands, so a failed write keeps it for the next launch.
+    private func flushOnOpen() {
+        for (name, value) in defaults.dictionaryRepresentation() where name.hasPrefix(Self.legacyPrefix) {
+            let key = String(name.dropFirst(Self.legacyPrefix.count))
+            legacyKeys.insert(key)
+            // `restore` answers from `known` until the write lands, so a legacy
+            // draft is seen at once, not only after the row commits.
+            if known[key] == nil { known[key] = .some(value as? String) }
+            if !unwritten.contains(key) { unwritten.append(key) }
+        }
+        startPass()
+    }
+
+    private func write(_ key: String) {
+        if !unwritten.contains(key) { unwritten.append(key) }
+        startPass()
+    }
+
+    /// Queues one pass over the unwritten keys behind the one under way; nothing before the database opens.
+    private func startPass() {
+        guard writes != nil, !passWaits, !unwritten.isEmpty || chain.depth > 0 else { return }
+        passWaits = true
+        chain.start { await self.writeUnwritten() }
+    }
+
+    /// Each key once, with its value of that moment; a refused one waits for the next pass.
+    private func writeUnwritten() async {
+        passWaits = false
+        for key in unwritten {
+            guard let writes, unwritten.contains(key), let value = known[key] else { continue }
+            unwritten.removeAll { $0 == key }
+            do {
+                try await send(value, key: key, through: writes)
+                if legacyKeys.remove(key) != nil { defaults.removeObject(forKey: Self.legacyPrefix + key) }
+            } catch {
+                NSLog("DatabaseDraftMirror: writing a queued draft failed: %@", error.localizedDescription)
+                // Forgotten meanwhile (re-keyed): it must not be written again.
+                if known[key] != nil, !unwritten.contains(key) { unwritten.append(key) }
+            }
         }
     }
 
-    /// The changes in order, after every earlier one (a save and a later
-    /// clear land in that order); nothing before the database opens.
-    private func write(_ changes: [String: String?], completion: (@MainActor (Bool) -> Void)? = nil) {
-        guard let writes, !changes.isEmpty else { return }
-        chain.start {
-            var succeeded = true
-            for (key, text) in changes {
-                do {
-                    if let text {
-                        let _: ChatDone = try await writes.perform(.chatDraftSave) {
-                            ChatDraftSaveRequest(requestID: $0, surfaceKey: key, text: text)
-                        }
-                    } else {
-                        let _: ChatDone = try await writes.perform(.chatDraftClear) {
-                            ChatDraftClearRequest(requestID: $0, surfaceKey: key)
-                        }
-                    }
-                } catch {
-                    succeeded = false
-                    NSLog("DatabaseDraftMirror: writing a queued draft failed: %@", error.localizedDescription)
-                }
+    private func send(_ text: String?, key: String, through writes: ChatWrites) async throws {
+        guard let text else {
+            let _: ChatDone = try await writes.perform(.chatDraftClear) {
+                ChatDraftClearRequest(requestID: $0, surfaceKey: key)
             }
-            completion?(succeeded)
+            return
         }
+        // The engine saves only what fits; an old default may be any length.
+        guard EmbeddedDraftLimit.fits(text) else { throw TooLongError() }
+        let _: ChatDone = try await writes.perform(.chatDraftSave) {
+            ChatDraftSaveRequest(requestID: $0, surfaceKey: key, text: text)
+        }
+    }
+
+    private struct TooLongError: LocalizedError {
+        var errorDescription: String? { "the text is too long for one request" }
     }
 }
 

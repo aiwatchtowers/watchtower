@@ -3,15 +3,6 @@ import Foundation
 import Observation
 import WatchtowerChatText
 
-/// Keeps a queued owner message across an app restart: it comes back as an
-/// unsent draft in that chat's composer.
-@MainActor
-package protocol EmbeddedDraftMirror: AnyObject {
-    func save(_ text: String, for key: EmbeddedChatKey)
-    func clear(for key: EmbeddedChatKey)
-    func restore(for key: EmbeddedChatKey) -> String?
-}
-
 /// One embedded chat's turns: `watchtower ai query` per turn through
 /// `AIServiceProtocol`, the streamed text in an isolated `LiveTurn` (only the
 /// live row re-renders), rows in an `EmbeddedChatStore`. Owned by
@@ -539,10 +530,19 @@ package final class EmbeddedChatEngine {
     }
 
     private func writeMirror(_ texts: [String?]) {
-        let text = Self.joined(texts.compactMap { $0 })
+        let text = Self.joined(savable(texts.compactMap { $0 }))
         guard let draftMirror, text != mirrored ?? "" else { return }
         mirrored = text.isEmpty ? nil : text
         if text.isEmpty { draftMirror.clear(for: spec.key) } else { draftMirror.save(text, for: spec.key) }
+    }
+
+    /// The texts one mirror write can carry; the queue in memory keeps them all.
+    private func savable(_ texts: [String]) -> [String] {
+        let saved = EmbeddedDraftLimit.leading(texts)
+        if draftMirror != nil, saved.count < texts.count {
+            log("\(texts.count - saved.count) unsent message(s) are too long to save: a restart would lose them")
+        }
+        return saved
     }
 
     /// The center lets go of the engine, and the composer with it: what was not sent stays in the mirror for the
@@ -557,7 +557,9 @@ package final class EmbeddedChatEngine {
     /// The turn that was starting as the center let go was refused: its text goes ahead of what the mirror holds now.
     private func keepRefused(_ request: TurnRequest) {
         guard isShutDown, !isQuiet, let draftMirror, let text = request.ownerText, !text.isEmpty else { return }
-        draftMirror.save(Self.joined([text, draftMirror.restore(for: spec.key) ?? ""]), for: spec.key)
+        let texts = savable([text, draftMirror.restore(for: spec.key) ?? ""])
+        guard !texts.isEmpty else { return }
+        draftMirror.save(Self.joined(texts), for: spec.key)
     }
 
     // MARK: - Waiting messages
@@ -1040,8 +1042,10 @@ package final class EmbeddedChatEngine {
     package func rekey(spec newSpec: ChatSurfaceSpec) {
         guard newSpec.key.contextType == spec.key.contextType,
               newSpec.key.conversationID == spec.key.conversationID else { return }
-        // Both keys, whatever this engine last wrote: the merge may have moved a row this engine's clear missed.
-        draftMirror?.clear(for: spec.key)
+        // The merge moved the old key's row, and a write under the old key would land on the new row: it only stops.
+        // The new key is cleared whatever this engine last wrote: that row may be one this engine's clear missed. A
+        // save that follows replaces the clear before it is sent (`DatabaseDraftMirror`), so the row is never gone.
+        draftMirror?.forget(spec.key)
         spec = newSpec
         draftMirror?.clear(for: spec.key)
         mirrored = nil

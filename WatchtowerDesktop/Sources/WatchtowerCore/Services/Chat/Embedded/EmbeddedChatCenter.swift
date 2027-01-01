@@ -9,7 +9,8 @@ import Observation
 /// An engine is released when it is idle and no view has shown it for
 /// `idleTTL` (5 minutes by default), when its context is deleted (`dropContext`), or explicitly
 /// (`release` — onboarding and the setup sheets on close). A busy engine is
-/// never released by the sweep, nor one holding follow-ups for a later turn or files attached for it.
+/// never released by the sweep, nor one holding follow-ups for a later turn, or
+/// files, quotes or text in its field.
 @MainActor
 @Observable
 package final class EmbeddedChatCenter {
@@ -26,16 +27,20 @@ package final class EmbeddedChatCenter {
     @ObservationIgnored private let makeEngine: EngineFactory
     @ObservationIgnored private let clock: () -> Date
     private let idleTTL: TimeInterval
+    /// Clears the unsent text of a deleted chat no engine holds (after a relaunch none does).
+    @ObservationIgnored private let draftMirror: EmbeddedDraftMirror?
 
     package init(
         gate: EmbeddedStreamGate? = nil,
         idleTTL: TimeInterval = 300,
         clock: @escaping () -> Date = Date.init,
+        draftMirror: EmbeddedDraftMirror? = nil,
         makeEngine: @escaping EngineFactory
     ) {
         self.gate = gate ?? EmbeddedStreamGate()
         self.idleTTL = idleTTL
         self.clock = clock
+        self.draftMirror = draftMirror
         self.makeEngine = makeEngine
     }
 
@@ -95,7 +100,7 @@ package final class EmbeddedChatCenter {
     package func sweep(now: Date? = nil) {
         let now = now ?? clock()
         for (key, engine) in engines where shownCount[key] == nil && !engine.hasPendingWork && !engine.holdsFiles
-                && engine.quotes.isEmpty {
+                && engine.quotes.isEmpty && engine.draft.allSatisfy(\.isWhitespace) {
             guard let since = hiddenSince[key], now.timeIntervalSince(since) >= idleTTL else { continue }
             remove(key, quietly: false)
         }
@@ -108,15 +113,20 @@ package final class EmbeddedChatCenter {
         for key in engines.keys where key.contextType == type && key.contextID == id {
             remove(key, quietly: true)
         }
+        draftMirror?.clearContext(type: type, id: id)
     }
 
     /// One deleted conversation (a code question) stops without a word;
     /// other conversations of its context keep their engines.
     package func drop(_ key: EmbeddedChatKey) {
+        // An engine clears its own text as it goes.
+        if engines[key] == nil { draftMirror?.clear(for: key) }
         remove(key, quietly: true)
     }
 
-    /// A sheet or window that owns its chat closed.
+    /// A sheet or window that owns its chat closed. Precondition: the key is not opened again while a turn of this
+    /// engine is starting. If that turn is then refused, its text goes to the mirror, which the new engine has already
+    /// read, and its next write replaces it. No surface does that today.
     package func release(_ key: EmbeddedChatKey) {
         remove(key, quietly: false)
     }

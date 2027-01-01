@@ -224,6 +224,34 @@ final class EmbeddedChatEngineMirrorTests: XCTestCase {
         XCTAssertNil(mirror.text(key("2")))
     }
 
+    // MARK: - Texts one write cannot carry
+
+    /// Only the leading whole messages that fit are saved; the queue keeps them all.
+    func testOnlyTheLeadingTextsThatFitAreSaved() async {
+        let engine = makeEngine()
+        await fill(engine)
+        // Each fits alone; the quotes are counted as escaped.
+        let half = String(repeating: "\"", count: EmbeddedDraftLimit.encodedBytes / 4)
+        press(half, in: engine)
+        XCTAssertEqual(mirror.text(key()), "two\nthree\n" + half)
+        press(half, in: engine)
+        press("last", in: engine)
+        XCTAssertEqual(mirror.text(key()), "two\nthree\n" + half, "not a cut message, nor one after the gap")
+        XCTAssertEqual(engine.waiting.map(\.typed), ["two", "three", half, half, "last"])
+        await stop(engine)
+    }
+
+    func testAFirstTextThatDoesNotFitSavesNothing() async {
+        let engine = makeEngine()
+        press("one", in: engine)
+        await engine.started()
+        press(String(repeating: "a", count: EmbeddedDraftLimit.encodedBytes), in: engine)
+        press("two", in: engine)
+        XCTAssertNil(mirror.text(key()))
+        XCTAssertEqual(engine.waiting.count, 2)
+        await stop(engine)
+    }
+
     // MARK: - Quit and restart
 
     func testQuitKeepsTheMirror() async {

@@ -90,4 +90,18 @@ final class EmbeddedChatWiringTests: XCTestCase {
         let text = try await pool.read { try QueuedDraftQueries.text($0, key: key.description) }
         XCTAssertEqual(text, "one\ntwo")
     }
+
+    /// A context deleted with no engine loaded (after a relaunch) leaves no unsent text behind.
+    func testADeletedContextWithNoEngineClearsItsRows() async throws {
+        let key = EmbeddedChatKey(contextType: "idea", contextID: "1", conversationID: 7)
+        try await pool.write { try QueuedDraftQueries.save($0, key: key.description, text: "unsent", at: Date()) }
+        let mirror = DatabaseDraftMirror()
+        let factory = EmbeddedChatEngineFactory(draftMirror: mirror)
+        factory.chatWrites = .fake(pool)
+        factory.dbPool = pool
+        factory.center.dropContext(type: "idea", id: "1")
+        await mirror.writesSettled()
+        let text = try await pool.read { try QueuedDraftQueries.text($0, key: key.description) }
+        XCTAssertNil(text)
+    }
 }
