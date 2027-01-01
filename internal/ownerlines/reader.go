@@ -3,13 +3,414 @@
 package ownerlines
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/instructions"
+	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchman"
 )
+
+var (
+	// ErrUnread: what the owner wrote in the session could not be read or saved
+	// now. Never "no lines".
+	ErrUnread = errors.New("the owner's lines could not be read")
+	// ErrGone: a conversation's transcript is missing and was not saved to the
+	// end, so a line in it may be lost. It comes with the lines of the others,
+	// until it is settled (settled).
+	ErrGone = errors.New("a conversation of the session is gone")
+	// errNoSession comes with ErrUnread for a session with no row and nothing
+	// saved.
+	errNoSession = errors.New("no such session")
+)
+
+const (
+	sessionLimit = 5 * time.Second
+	saveLimit    = time.Minute
+)
+
+// Source is where a session's conversations are read.
+type Source interface {
+	// Conversations lists every conversation of the session; one whose
+	// transcript is not found has an empty Path.
+	Conversations(ctx context.Context, sessionID int64) ([]sessionfeed.Conversation, error)
+	// Read is sessionfeed.ReadMainFrom; nil with no error is a transcript that
+	// is not there.
+	Read(ctx context.Context, c sessionfeed.Conversation, after *sessionfeed.Cursor) (*sessionfeed.Result, error)
+}
+
+type transcripts struct {
+	db  *db.DB
+	env harness.Env
+}
+
+// NewSource reads the agents' own transcripts, under their homes in e.
+func NewSource(d *db.DB, e harness.Env) Source { return transcripts{d, e} }
+
+func (s transcripts) Conversations(ctx context.Context, sessionID int64) ([]sessionfeed.Conversation, error) {
+	sess, err := sessionagent.LoadSession(s.db, sessionID)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the reader names the session
+	}
+	a, ok := sessionagent.Of(sess.Kind)
+	if !ok {
+		return nil, fmt.Errorf("no agent of kind %q", sess.Kind)
+	}
+	return a.AllConversations(ctx, s.db, sessionID, sess.FolderPath, sess.TranscriptPath.String, s.env) //nolint:wrapcheck // the reader names the session
+}
+
+func (s transcripts) Read(ctx context.Context, c sessionfeed.Conversation, after *sessionfeed.Cursor) (*sessionfeed.Result, error) {
+	defer c.Drop("") // nobody reads on from what the module keeps in memory
+	res, err := sessionfeed.ReadMainFrom(ctx, c, after)
+	// A PulledFeed says "nothing yet" or "in part" also of a file that is gone.
+	if c.Pulled() && (errors.Is(err, sessionfeed.ErrPartial) || (err == nil && res != nil && len(res.Entries) == 0)) {
+		if _, statErr := os.Lstat(c.Path); errors.Is(statErr, fs.ErrNotExist) {
+			return nil, nil
+		}
+	}
+	return res, err //nolint:wrapcheck // the reader names the session
+}
+
+// Reader reads what the owner wrote in the sessions Watchman covers, and keeps
+// it past their transcripts.
+type Reader struct {
+	db     *db.DB
+	source Source
+	now    func() time.Time
+
+	due   sync.Mutex         // one SaveDue at a time; guards saves
+	saves map[int64]saveNote // what SaveDue did in this process, by session
+
+	mu    sync.Mutex           // guards sizes
+	sizes map[int64]transcript // of the current conversation at the last save, by session
+}
+
+// New returns the Reader of d's sessions.
+func New(d *db.DB, read Source, now func() time.Time) *Reader {
+	return &Reader{db: d, source: read, now: now, saves: map[int64]saveNote{}, sizes: map[int64]transcript{}}
+}
+
+// Read is what the owner wrote in one session since its hand-over.
+type Read struct {
+	SessionID int64
+	Title     string
+	Lines     []db.OwnerLine // saved and new ones, by time
+	// ReadTo is the time of the newest entry of any kind in its conversations;
+	// with none, the start of the read.
+	ReadTo time.Time
+	// GoneAt is when the newest lost conversation was found gone; zero = none.
+	// Set also when the loss is settled and Session gives no error.
+	GoneAt time.Time
+}
+
+// Session reads and saves the owner's lines of session id, within 5 s. The
+// error is an ErrUnread, with no lines, or an ErrGone, with those of the
+// conversations that are left. A session that never ran, or that Watchman does
+// not cover and of which nothing is saved, has no lines.
+func (r *Reader) Session(ctx context.Context, id int64) (Read, error) {
+	return r.within(ctx, sessionLimit, id)
+}
+
+// within is read within limit.
+func (r *Reader) within(ctx context.Context, limit time.Duration, id int64) (Read, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	type answer struct {
+		read Read
+		err  error
+	}
+	a, err := inTime(ctx, func() answer {
+		read, err := r.read(ctx, id)
+		return answer{read, err}
+	})
+	if err != nil {
+		return Read{SessionID: id}, unread(id, err)
+	}
+	return a.read, a.err
+}
+
+// inTime runs f beside the caller until ctx ends: a disk that does not answer
+// does not see ctx.
+func inTime[T any](ctx context.Context, f func() T) (T, error) {
+	done := make(chan T, 1)
+	go func() { done <- f() }()
+	select {
+	case v := <-done:
+		return v, nil
+	case <-ctx.Done():
+		var none T
+		return none, ctx.Err()
+	}
+}
+
+func unread(id int64, err error) error { return fmt.Errorf("session %d: %w: %w", id, ErrUnread, err) }
+
+// read reads and saves, anew while another process saves in between.
+func (r *Reader) read(ctx context.Context, id int64) (Read, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return Read{SessionID: id}, unread(id, err)
+		}
+		read, done, err := r.readOnce(ctx, id)
+		if err != nil {
+			return Read{SessionID: id}, unread(id, err)
+		}
+		if !done {
+			continue
+		}
+		if !read.GoneAt.IsZero() && !settled(read) {
+			return read, fmt.Errorf("session %d: %w", id, ErrGone)
+		}
+		return read, nil
+	}
+}
+
+// settled reports whether the lost conversation of read stops nothing any
+// more: the owner wrote in the session after it was found gone. His answer to
+// an item that was left to him for it belongs here too.
+func settled(read Read) bool {
+	return slices.ContainsFunc(read.Lines, func(l db.OwnerLine) bool { return l.At.After(read.GoneAt) })
+}
+
+// readOnce is one try of read; done is false when the saved rows changed under
+// it.
+func (r *Reader) readOnce(ctx context.Context, id int64) (read Read, done bool, err error) {
+	start := r.now() // before the session's state: a report after it may be of a turn this read does not have
+	saved, lines, err := r.db.OwnerSessionSaved(id)
+	if err != nil {
+		return Read{}, false, err //nolint:wrapcheck // names the read
+	}
+	now, err := r.db.OwnerSessionNow(ctx, id)
+	if err != nil {
+		return Read{}, false, err //nolint:wrapcheck // names the read
+	}
+	if now == nil {
+		if saved == nil {
+			return Read{}, false, errNoSession
+		}
+		return result(*saved, lines, start), true, nil // closed: what was saved is all there is
+	}
+	if now.Since.IsZero() {
+		if saved == nil {
+			return Read{SessionID: id, Title: now.Title, ReadTo: start}, true, nil
+		}
+		now.Since = saved.FirstSavedAt // taken back, its lines still kept: read on
+	}
+	p := pass{Reader: r, start: start, now: now, lines: lines, convs: map[string]db.OwnerConversation{}}
+	var from map[string]db.OwnerConversation
+	if saved != nil {
+		from, p.convs = saved.Conversations, maps.Clone(saved.Conversations)
+		p.readTo, p.firstSaved, p.savedAt = saved.ReadTo, saved.FirstSavedAt, saved.SavedAt
+		if p.convs == nil {
+			p.convs = map[string]db.OwnerConversation{}
+		}
+	}
+	if err := p.conversations(ctx); err != nil {
+		return Read{}, false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Read{}, false, err
+	}
+	s := now.OwnerSession
+	s.Conversations, s.ReadTo, s.FirstSavedAt, s.SavedAt = p.convs, p.readTo, start, start
+	done, err = r.db.SaveOwnerLines(s, from, p.added)
+	if err != nil || !done {
+		return Read{}, false, err //nolint:wrapcheck // names the write
+	}
+	r.mu.Lock()
+	r.sizes[id] = p.current
+	r.mu.Unlock()
+	return result(s, p.lines, start), true, nil
+}
+
+// result is what a reader gets of s with lines.
+func result(s db.OwnerSession, lines []db.OwnerLine, start time.Time) Read {
+	read := Read{SessionID: s.SessionID, Title: s.Title, Lines: slices.Clone(lines), ReadTo: s.ReadTo}
+	if read.ReadTo.IsZero() {
+		read.ReadTo = start
+	}
+	for _, c := range s.Conversations {
+		if c.GoneAt.After(read.GoneAt) {
+			read.GoneAt = c.GoneAt
+		}
+	}
+	slices.SortStableFunc(read.Lines, func(a, b db.OwnerLine) int { return a.At.Compare(b.At) })
+	return read
+}
+
+// pass is one read of a session's conversations.
+type pass struct {
+	*Reader
+	start               time.Time
+	now                 *db.OwnerSessionNow
+	firstSaved, savedAt time.Time
+	ran                 bool // the session may have had a turn
+	readTo              time.Time
+	convs               map[string]db.OwnerConversation // as saved, then as read
+	lines, added        []db.OwnerLine                  // all, and the new ones
+	current             transcript                      // of the current conversation
+}
+
+// conversations reads every conversation of the session on from its cursor.
+func (p *pass) conversations(ctx context.Context) error {
+	list, err := p.source.Conversations(ctx, p.now.SessionID)
+	if err != nil {
+		return err //nolint:wrapcheck // the caller names the session
+	}
+	ids := map[string]bool{}
+	for _, c := range list {
+		ids[c.AgentSessionID] = true
+	}
+	// The ledger may not name the current one yet, or one that was saved.
+	for _, conv := range append(slices.Sorted(maps.Keys(p.convs)), p.now.Current) {
+		if conv != "" && !ids[conv] {
+			ids[conv] = true
+			list = append(list, sessionfeed.Conversation{AgentSessionID: conv})
+		}
+	}
+	firstSeen := map[string]time.Time{}
+	ledger, err := p.db.ListTerminalAgentSessions(p.now.SessionID)
+	if err != nil {
+		return err //nolint:wrapcheck // names the read
+	}
+	for _, l := range ledger {
+		firstSeen[l.AgentSessionID] = l.FirstSeenAt
+	}
+	// A new conversation wipes the row's report of the turns before it, so a
+	// session that has had another one may have had a turn in it.
+	p.ran = p.now.Ran || len(list) > 1 || len(p.convs) > 0
+	for _, c := range list {
+		res, err := p.conversation(ctx, c)
+		if err != nil {
+			return err
+		}
+		if res == nil {
+			if err := p.missing(c.AgentSessionID, firstSeen[c.AgentSessionID]); err != nil {
+				return err
+			}
+			continue
+		}
+		p.take(c.AgentSessionID, res)
+	}
+	return nil
+}
+
+// conversation is what came in c since it was last read, or all of it; nil
+// when its transcript is not there.
+func (p *pass) conversation(ctx context.Context, c sessionfeed.Conversation) (*sessionfeed.Result, error) {
+	if c.Path == "" {
+		return nil, nil
+	}
+	if c.AgentSessionID == p.now.Current {
+		p.current = transcript{conv: c.AgentSessionID, path: c.Path, size: sizeOf(c.Path)} // before the read: what comes during it is growth
+	}
+	var after *sessionfeed.Cursor
+	if saved := p.convs[c.AgentSessionID].Cursor; saved != "" {
+		cursor, err := sessionfeed.ParseCursor(saved)
+		if err != nil {
+			return nil, err //nolint:wrapcheck // the caller names the session
+		}
+		after = &cursor
+	}
+	res, err := p.source.Read(ctx, c, after)
+	if after != nil && errors.Is(err, sessionfeed.ErrShort) {
+		res, err = p.source.Read(ctx, c, nil)
+	}
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller names the session
+	}
+	return res, nil
+}
+
+// take adds what was read of conv. Lines that are there already, from an
+// earlier read of the same text or copied from another conversation, are not
+// added again.
+func (p *pass) take(conv string, res *sessionfeed.Result) {
+	for _, e := range res.Entries {
+		if e.At.After(p.readTo) {
+			p.readTo = e.At
+		}
+	}
+	for _, l := range Filter(res.Entries, p.now.Since) {
+		l.Conv = conv
+		if !p.has(l) {
+			if l.At.IsZero() {
+				l.At = p.start
+			}
+			p.lines, p.added = append(p.lines, l), append(p.added, l)
+		}
+	}
+	current := conv == p.now.Current
+	p.convs[conv] = db.OwnerConversation{
+		Cursor: sessionfeed.Cursor{Conv: conv, Offset: res.Offset, Mark: res.Mark}.String(),
+		ReadAt: p.start, Complete: !current || !p.now.Working, Current: current,
+	}
+}
+
+// has reports whether l is there already: the same text at the same time, or
+// for a line with no time the same entry.
+func (p *pass) has(l db.OwnerLine) bool {
+	return slices.ContainsFunc(p.lines, func(o db.OwnerLine) bool {
+		if o.Text != l.Text {
+			return false
+		}
+		if !l.At.IsZero() {
+			return o.At.Equal(l.At)
+		}
+		// The store tells two texts of one entry id apart with "#2".
+		return o.Conv == l.Conv && (o.EntryID == l.EntryID || strings.HasPrefix(o.EntryID, l.EntryID+"#"))
+	})
+}
+
+// missing judges conv, whose transcript is not there; the first rule that
+// fits wins.
+func (p *pass) missing(conv string, firstSeen time.Time) error {
+	rec, known := p.convs[conv]
+	current := conv == p.now.Current
+	// Read to the end, and no turn since: one could be in it if it is the
+	// current conversation, or was at that read.
+	complete := rec.Complete && (!current || !p.now.Working) && ((!current && !rec.Current) || !reportedAfter(p.now.StateAt, rec.ReadAt))
+	switch {
+	case !rec.GoneAt.IsZero(): // once is enough
+		return nil
+	case !p.ran:
+		return nil
+	case complete:
+		rec.ReadAt, rec.Current = p.start, current
+	case current && p.now.Working:
+		return fmt.Errorf("the transcript of the running conversation: %w", fs.ErrNotExist)
+	case !known && p.neverStarted(current, firstSeen):
+		return nil // no record: nothing is known of it, and its first turn is read from the start
+	default:
+		rec.GoneAt, rec.Complete, rec.Current = p.start, false, current
+	}
+	p.convs[conv] = rec
+	return nil
+}
+
+// neverStarted reports that a conversation nothing was read of had no turn: it
+// came after the first save, and every turn since was read. The start of a
+// conversation wipes the row's report of the turn before it, so it counts as
+// a report; for the conversation that began with it, it says that there was no
+// turn yet.
+func (p *pass) neverStarted(current bool, firstSeen time.Time) bool {
+	if p.firstSaved.IsZero() || !firstSeen.After(p.firstSaved) || p.now.StateAt.IsZero() {
+		return false
+	}
+	begun := current && !p.now.Reported && !firstSeen.Before(p.now.StateAt.Truncate(time.Second))
+	return begun || !reportedAfter(p.now.StateAt, p.savedAt)
+}
 
 // maxLineEnd is how much of each end of a line longer than both is kept: the
 // two together stay over the 40,000 characters a review before a merge takes,
@@ -46,12 +447,41 @@ func Filter(entries []sessionfeed.Entry, since time.Time) []db.OwnerLine {
 	return out
 }
 
+const (
+	newestLines = 10
+	newestRunes = 4000
+)
+
+// Newest is the lines a model is shown: the newest 10 that fit in 4,000
+// characters, oldest first. One longer than that keeps its two ends, where its
+// last words are.
+func Newest(lines []db.OwnerLine) []db.OwnerLine {
+	lines = lines[max(0, len(lines)-newestLines):]
+	from, left := len(lines), newestRunes
+	out := slices.Clone(lines)
+	for i := len(out) - 1; i >= 0; i-- {
+		size := len([]rune(out[i].Text))
+		if size > newestRunes {
+			out[i].Text, size = cutTo(out[i].Text, newestRunes/2), newestRunes
+		}
+		if size > left {
+			break
+		}
+		from, left = i, left-size
+	}
+	return out[from:]
+}
+
 // cutMiddle keeps the first and the last maxLineEnd characters of a line
 // longer than both together.
-func cutMiddle(s string) string {
+func cutMiddle(s string) string { return cutTo(s, maxLineEnd) }
+
+// cutTo keeps the first and the last end characters of a text longer than
+// both together.
+func cutTo(s string, end int) string {
 	r := []rune(s)
-	if len(r) <= 2*maxLineEnd {
+	if len(r) <= 2*end {
 		return s
 	}
-	return string(r[:maxLineEnd]) + cutMark + string(r[len(r)-maxLineEnd:])
+	return string(r[:end]) + cutMark + string(r[len(r)-end:])
 }

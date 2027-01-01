@@ -72,6 +72,9 @@ type fakeSessions struct {
 	chatsGone [][]int64
 	goneLive  []bool
 
+	// saveLines is SaveLines' answer; nil = saved.
+	saveLines func(ctx context.Context, id int64) error
+
 	// close_session's effects: closeFn is Close's answer (nil = a clean
 	// cleanup); closes its calls; notifyErr NotifyClosed's answer,
 	// notifyPanic makes it panic, notified its calls.
@@ -214,6 +217,13 @@ func (f *fakeSessions) deps() ToolDeps {
 			f.hit("close_ready")
 			f.closeReady = append(f.closeReady, id)
 			return f.closeReadyErr
+		},
+		SaveLines: func(ctx context.Context, id int64) error {
+			f.hit("save_lines")
+			if f.saveLines == nil {
+				return nil
+			}
+			return f.saveLines(ctx, id)
 		},
 		StartIn: func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
 			f.hit("start_in")

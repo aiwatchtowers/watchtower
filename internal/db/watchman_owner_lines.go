@@ -33,6 +33,9 @@ type OwnerConversation struct {
 	ReadAt time.Time `json:"read_at,omitzero"`
 	// Complete: read with no turn running in it.
 	Complete bool `json:"complete"`
+	// Current: it was the session's current conversation at that read, so a turn
+	// reported since may be in it also when another one is current now.
+	Current bool `json:"current,omitempty"`
 	// GoneAt is when its transcript was found missing; zero = it was not.
 	GoneAt time.Time `json:"gone_at,omitzero"`
 }
@@ -51,7 +54,7 @@ type OwnerSession struct {
 
 // equal reports whether c and o say the same; times compare as moments.
 func (c OwnerConversation) equal(o OwnerConversation) bool {
-	return c.Cursor == o.Cursor && c.Complete == o.Complete && c.ReadAt.Equal(o.ReadAt) && c.GoneAt.Equal(o.GoneAt)
+	return c.Cursor == o.Cursor && c.Complete == o.Complete && c.Current == o.Current && c.ReadAt.Equal(o.ReadAt) && c.GoneAt.Equal(o.GoneAt)
 }
 
 // wmOptTime is wmNanoTime, "" for the zero time; wmParseOptTime reads it.

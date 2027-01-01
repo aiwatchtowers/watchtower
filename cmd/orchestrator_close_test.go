@@ -56,9 +56,10 @@ func TestClose_KeepsUnmerged(t *testing.T) {
 	var notified [][2]int64
 	deps := orchestrator.ToolDeps{
 		// The session has stopped: the host lists no run.
-		Run:   func(context.Context, int64) (askanswer.LiveRun, bool, error) { return askanswer.LiveRun{}, false, nil },
-		Stop:  func(context.Context, int64, uint64) error { return nil },
-		Close: orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait), noRuns),
+		Run:       func(context.Context, int64) (askanswer.LiveRun, bool, error) { return askanswer.LiveRun{}, false, nil },
+		Stop:      func(context.Context, int64, uint64) error { return nil },
+		SaveLines: func(context.Context, int64) error { return nil },
+		Close:     orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait), noRuns),
 		NotifyClosed: func(_ context.Context, wb, id int64) error {
 			notified = append(notified, [2]int64{wb, id})
 			return nil
@@ -159,6 +160,7 @@ func (f *cleanupFixture) closeWhile(taken *bool, onMark func(), runs func(contex
 	err = orchestrator.CloseUnattended(context.Background(), f.database, orchestrator.ToolDeps{
 		Run:          func(context.Context, int64) (askanswer.LiveRun, bool, error) { return askanswer.LiveRun{}, false, nil },
 		Stop:         func(context.Context, int64, uint64) error { return nil },
+		SaveLines:    func(context.Context, int64) error { return nil },
 		CloseReady:   func(context.Context, int64, int64) error { return nil },
 		Close:        orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait), runs),
 		NotifyClosed: func(context.Context, int64, int64) error { return nil },
@@ -343,6 +345,7 @@ func TestClose_AfterMergeOverARealRepository(t *testing.T) {
 			return askanswer.LiveRun{Run: 1, StartedAt: started}, running, nil
 		},
 		Stop:         func(context.Context, int64, uint64) error { running = false; return nil },
+		SaveLines:    func(context.Context, int64) error { return nil },
 		CloseReady:   orchestratorCloseReady(f.database, runs),
 		Close:        orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait), runs),
 		NotifyClosed: func(context.Context, int64, int64) error { return nil },
