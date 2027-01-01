@@ -41,7 +41,7 @@ extension TerminalCenter {
         return process.hostDelivers && process.nativeLine
     }
 
-    /// "Hand to Claude Code" (spec 2026-10-02 §9.5) and every line the app
+    /// "Hand to Session" (spec 2026-10-02 §9.5) and every line the app
     /// types into a session (PROJ-12, board #379) — through the session
     /// host's `Deliver` (Go hub phase 3, spec §8 p. 4b): the host pastes
     /// `text` as one bracketed paste (a hand-off keeps its line breaks, an

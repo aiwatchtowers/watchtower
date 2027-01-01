@@ -79,6 +79,7 @@ failure/overload pass
 failure/quota unsupported: Copilot tells no plan quota apart from a rate limit, so a used-up allowance is typed rate_limit without a reset time (no quota capability)
 failure/rate-limit pass
 feed/format-version unsupported: the session feed checks no transcript format version; Copilot's reader reads on through another events.jsonl format and shows a notice instead (TestCopilotFeedNewerVersionKeepsKnownItems)
+feed/silent-turn pass
 feed/transcript pass
 feed/truncated-last-line pass
 feed/unknown-record pass

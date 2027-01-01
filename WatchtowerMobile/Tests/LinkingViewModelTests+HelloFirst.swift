@@ -779,8 +779,8 @@ extension LinkingViewModelTests {
         assertRefusedOnTheFirstPollAfter(answeredAt, reads: host.keyboxReads.dropFirst(readsBefore))
     }
 
-    /// The v0.29.2 path, still taken when the server read fails at the scan (docs/features/mobile-companion.md, the
-    /// link flow's Known limits: "A scan whose server read of the keybox fails"): the baseline comes from the replica
+    /// The v0.29.2 path, still taken when the server read fails at the scan (docs/features/mobile-companion-linking.md,
+    /// "Limits": a replica-baseline wait never reads the server's copy): the baseline comes from the replica
     /// and so does every read of the wait, so a replica that never catches up ends the wait unanswered at its deadline.
     func testAReplicaBaselineStillWaitsOnTheReplica() async throws {
         let payload = code()

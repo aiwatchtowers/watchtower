@@ -249,6 +249,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
             guard let textView, let window = textView.window, textView.acceptsFirstResponder else { return }
             window.makeFirstResponder(textView)
             textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+            textView.scrollRangeToVisible(textView.selectedRange())
         }
     }
 
@@ -271,9 +272,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
             textView.leaveDraft()
             if textView.string != text { textView.string = text }
             textView.clearUndoStack()
-            DispatchQueue.main.async {
-                context.coordinator.recalculateHeight(textView)
-            }
+            context.coordinator.fitAndShowCaret(textView)
         } else if textView.string != text {
             if let outside, outside.id != context.coordinator.outsideEdit {
                 // The field already holds this text: the delegate's write back is skipped.
@@ -281,12 +280,18 @@ public struct ExpandingTextInput: NSViewRepresentable {
                 textView.endComposition()
                 textView.applyOutside(text, wake: outside.wake)
                 context.coordinator.applyingOutside = false
+                context.coordinator.fitAndShowCaret(textView)
             } else if replaces {
                 textView.string = text
+                context.coordinator.fitAndShowCaret(textView)
+            } else {
+                // A phrase still being composed: nothing went in, so the owner's scroll stays.
+                context.coordinator.fit(textView, showingCaret: false)
             }
-            DispatchQueue.main.async {
-                context.coordinator.recalculateHeight(textView)
-            }
+        }
+        if maxHeight != context.coordinator.fittedMaxHeight {
+            context.coordinator.fittedMaxHeight = maxHeight
+            context.coordinator.fit(textView, showingCaret: Coordinator.caretIsVisible(in: textView))
         }
         if focusRequest != context.coordinator.focusRequest {
             context.coordinator.focusRequest = focusRequest
@@ -339,6 +344,8 @@ public struct ExpandingTextInput: NSViewRepresentable {
         var pasteRequest: UUID?
         /// The last outside edit applied (`ComposerChipWiring.outsideEdit`).
         var outsideEdit: UUID?
+        /// The last `maxHeight` seen: another one fits the field again without an edit (the pane was resized).
+        var fittedMaxHeight: CGFloat
         /// An outside edit is being applied: its text is the binding's already.
         var applyingOutside = false
         /// Shift held for the Return being handled; tests set it.
@@ -346,6 +353,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
 
         init(_ parent: ExpandingTextInput) {
             self.parent = parent
+            fittedMaxHeight = parent.maxHeight
             focusRequest = parent.focusRequest
             pasteRequest = parent.pasteRequest
             outsideEdit = parent.chips?.outsideEdit?.id
@@ -362,6 +370,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
                 parent.text = textView.string
             }
             recalculateHeight(textView)
+            showCaret(textView)
         }
 
         /// The @/ pickers' input. Guarded against IME composition (`hasMarkedText`)
@@ -390,6 +399,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
             textView.setSelectedRange(NSRange(location: edit.cursor, length: 0))
             parent.text = edit.text
             recalculateHeight(textView)
+            showCaret(textView)
             parent.onCursorChange?(edit.text, edit.cursor)
         }
 
@@ -446,6 +456,41 @@ public struct ExpandingTextInput: NSViewRepresentable {
             default:
                 return nil
             }
+        }
+
+        /// After a text that was not typed (a kept draft, an added tail): AppKit scrolls to the caret only for typing.
+        func fitAndShowCaret(_ textView: NSTextView) {
+            fit(textView, showingCaret: true)
+        }
+
+        /// The height goes first, on the next run-loop turn; the caret on the one after, when the field has that height.
+        func fit(_ textView: NSTextView, showingCaret: Bool) {
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                self.recalculateHeight(textView)
+                if showingCaret { self.showCaret(textView) }
+            }
+        }
+
+        /// On the next run-loop turn: an edit's caret is set and the field has its new height by then. AppKit does it
+        /// for typing only, not for an edit of the text storage (a list's next item, a paste's token, an undo).
+        private func showCaret(_ textView: NSTextView) {
+            DispatchQueue.main.async { [weak textView] in
+                guard let textView else { return }
+                textView.scrollRangeToVisible(textView.selectedRange())
+            }
+        }
+
+        /// Whether the line with the caret shows (a long draft the owner scrolled away from does not).
+        static func caretIsVisible(in textView: NSTextView) -> Bool {
+            guard let layout = textView.layoutManager, let container = textView.textContainer else { return false }
+            layout.ensureLayout(for: container)
+            let caret = textView.selectedRange().location
+            let line = caret >= textView.string.utf16.count && layout.extraLineFragmentRect.height > 0 || layout.numberOfGlyphs == 0
+                ? layout.extraLineFragmentRect
+                : layout.lineFragmentRect(
+                    forGlyphAt: min(layout.glyphIndexForCharacter(at: caret), layout.numberOfGlyphs - 1), effectiveRange: nil)
+            return textView.visibleRect.contains(NSPoint(x: textView.visibleRect.minX, y: line.midY + textView.textContainerOrigin.y))
         }
 
         func recalculateHeight(_ textView: NSTextView) {

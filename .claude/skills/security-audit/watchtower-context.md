@@ -82,7 +82,7 @@ existing control are in `docs/security/surfaces.md` in the target. In brief:
   environments, argv injection into `claude`/`codex`/`git`, PTYs and the session host,
   git over untrusted repositories, path traversal in worktree cleanup and merge
   (POLICY-*, AUTO-07, AUTO-13, PROJ-18).
-- **`network-ssrf`** — link and media fetching (`internal/media/webfetch`, `linkrule`),
+- **`network-ssrf`** — link and media fetching (`internal/media`, `internal/media/linkrule`),
   redirects, DNS rebinding, MCP OAuth discovery, TLS for credentialed clients
   (KB-04, `internal/netsec`).
 - **`data-lifecycle`** — revoked-access purge, source deletions and edits, private
@@ -106,9 +106,8 @@ already breaks a contract is high-value: name the id and the guard test that mis
 
 ## Known accepted risks
 
-`docs/security-audit-2026-07-31.md` §8 records the owner's verdicts on the previous
-audit's findings, one at a time (for example S-3: OAuth tokens stay in 0600 files, not
-the Keychain — withdrawn as a finding). Read it before reporting in the same area. A
+`docs/security/accepted-risks.md` records the owner's verdicts on earlier findings, one
+at a time (for example S-3: account sign-ins are not kept in the Keychain). Read it before reporting in the same area. A
 claim it already decided is not a new finding unless the code behind it changed or the
 claim goes beyond what was decided; then say what is new.
 

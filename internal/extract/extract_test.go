@@ -111,8 +111,7 @@ func TestMediaTypeWithParams(t *testing.T) {
 
 // TestPlainInvalidUTF8Fails restores this test's original intent (from
 // before this package tried, and across several review rounds withdrew, an
-// undeclared single-byte-charset guess — see readUTF8's doc comment and
-// docs/backlog/2026-09-27-review-low-priority-pr3-confluence-go.md): non-
+// undeclared single-byte-charset guess — see readUTF8's doc comment): non-
 // UTF-8 bytes with no byte-order mark simply fail, with no attempt to guess
 // a legacy charset.
 func TestPlainInvalidUTF8Fails(t *testing.T) {
@@ -139,8 +138,7 @@ func TestPlainUTF16BOMDecodes(t *testing.T) {
 // decision on undeclared legacy single-byte charsets (windows-1251, common
 // for a CSV saved by Excel in a Russian/Ukrainian locale, with no BOM at
 // all): this package tried, and across three review rounds withdrew, a
-// guess for exactly this case — see readUTF8's doc comment and
-// docs/backlog/2026-09-27-review-low-priority-pr3-confluence-go.md. With no
+// guess for exactly this case — see readUTF8's doc comment. With no
 // byte-order mark and no declared charset (a plain-text/CSV attachment
 // never carries one), such a file fails, same as any other non-UTF-8 bytes.
 func TestPlainWindows1251WithoutDeclarationFails(t *testing.T) {

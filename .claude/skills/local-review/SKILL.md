@@ -21,6 +21,7 @@ Run, in order, and keep only exit codes + `tail` of failures in context (full lo
 
 1. **Format & vet (Go).** `gofmt -l $(git diff --name-only main... -- '*.go')` must print nothing; `go vet ./...` must pass.
 2. **Lint & build.** `make lint` (`golangci-lint run ./...`) and `make build` (`go build`) — both clean. If the change touches `WatchtowerDesktop/`, also `make lint-swift` and `cd WatchtowerDesktop && swift build -Xswiftc -enable-incremental-file-hashing`.
+   Always run `make docs-check` too: it fails on a dead path or link in a document, so deleting or renaming a code file can break it.
 3. **Anti-pattern guardrail over the diff.** grep the changed files for the patterns that recurred on past reviews:
    - a weakened/renamed/split `docs/inventory/` guard test (`Test<Module>NN_` convention) — these are load-bearing; a change here is **stop-and-ask-the-owner**, not a review nit;
    - `db.Open(":memory:")` (or `sql.Open` on `:memory:`) without a `SetMaxOpenConns(1)` nearby — the transaction-opens-a-fresh-empty-DB gotcha;

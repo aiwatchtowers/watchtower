@@ -64,7 +64,7 @@ LINEAR_ID   ?= $(WATCHTOWER_LINEAR_CLIENT_ID)
 JIRA_SECRET ?= $(WATCHTOWER_JIRA_CLIENT_SECRET)
 LDFLAGS     := -ldflags "-X watchtower/cmd.Version=$(VERSION) -X watchtower/cmd.Commit=$(COMMIT) -X watchtower/cmd.BuildDate=$(BUILD_DATE) -X watchtower/cmd.BuildFlavor=$(BUILD_FLAVOR) -X watchtower/internal/auth.DefaultClientID=$(OAUTH_ID) -X watchtower/internal/auth.DefaultClientSecret=$(OAUTH_SECRET) -X watchtower/internal/auth.RetiredSharedClientID=$(RETIRED_SLACK_CLIENT_ID) -X watchtower/internal/calendar.DefaultGoogleClientID=$(GOOGLE_ID) -X watchtower/internal/calendar.DefaultGoogleClientSecret=$(GOOGLE_SECRET) -X watchtower/internal/jira.DefaultJiraClientID=$(JIRA_ID) -X watchtower/internal/jira.DefaultJiraClientSecret=$(JIRA_SECRET) -X watchtower/internal/linear.DefaultLinearClientID=$(LINEAR_ID) -X watchtower/internal/hub/identity.KeychainBuildFlag=false"
 
-.PHONY: golangci-version-check build bridge-build test test-verbose test-cover cover-packages test-race race-packages test-codeindex-full lint lint-diff lint-swift lint-all install clean app app-dev dmg app-swap app-install test-swift test-swift-strict-pool kit-test chattext-test chat-test interface-test gen-interface gen-interface-check gen-agents e2e-vectors test-scripts hooks leak-check periphery periphery-check periphery-baseline release-check editor-bridge-check mobile-gen mobile-dd-check mobile-build mobile-test mobile-build-for-testing mobile-test-without-building mobile-run mobile-shots desktop-shots design-gallery mobile-archive mobile-appstore asc-key-check mobile-testflight mobile-testflight-upload testflight cloudkit-check cloudkit-subscriptions-deployed relay-go relay-proto relay-interop relay-interop-kit relay-interop-kit-hub hub-smoke hub-staging deck-plugin deck-test
+.PHONY: golangci-version-check build bridge-build test test-verbose test-cover cover-packages test-race race-packages test-codeindex-full lint lint-diff lint-swift lint-all install clean app app-dev dmg app-swap app-install test-swift test-swift-strict-pool kit-test chattext-test chat-test interface-test gen-interface gen-interface-check docs-check gen-agents e2e-vectors test-scripts hooks leak-check periphery periphery-check periphery-baseline release-check editor-bridge-check mobile-gen mobile-dd-check mobile-build mobile-test mobile-build-for-testing mobile-test-without-building mobile-run mobile-shots desktop-shots design-gallery mobile-archive mobile-appstore asc-key-check mobile-testflight mobile-testflight-upload testflight cloudkit-check cloudkit-subscriptions-deployed relay-go relay-proto relay-interop relay-interop-kit relay-interop-kit-hub hub-smoke hub-staging deck-plugin deck-test
 
 build:
 	go build $(LDFLAGS) -o $(BINARY_NAME) .
@@ -641,7 +641,7 @@ relay-interop-kit:
 # stand, the Go test and the Kit run each get a process group, killed and
 # waited for on exit, failure and signal. See scripts/relay-interop-kit-hub.sh.
 # Both Kit targets honour RELAY_INTEROP_CI=1 (the relay CI mode) and
-# WATCHTOWER_CHECKOUT, see docs/features/relay-client.md.
+# WATCHTOWER_CHECKOUT, see docs/features/relay-client-testing.md.
 relay-interop-kit-hub:
 	bash scripts/relay-interop-kit-hub.sh "$(RELAY)"
 
@@ -684,7 +684,12 @@ lint-swift:
 	cd WatchtowerChat && swiftlint lint --strict
 	cd WatchtowerMobile && swiftlint lint --strict
 
-lint-all: lint lint-swift gen-interface-check
+lint-all: lint lint-swift gen-interface-check docs-check
+
+# Dead links, paths and citations in the documents, the feature index, the
+# docs/README.md table (CI's Docs Check job, on every change).
+docs-check:
+	$(LOW_PRIO) go test -count=1 ./internal/docscheck
 
 install:
 	go install $(LDFLAGS) .

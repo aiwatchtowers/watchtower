@@ -1,10 +1,53 @@
-# Jira status history + time in status (2026-10-02, board #185)
+# Jira status history and time in status
 
-Spec: `docs/superpowers/specs/2026-10-02-jira-changelog-design.md`. The company keeps no Jira worklogs, so "time spent" questions are answered from the status/assignee history. No UI by owner decision: the data plus two read-only chat tools; the model does the arithmetic.
+Watchtower keeps the status and assignee history of Jira issues and answers "how long was this in progress, and with whom" from it. Watchtower syncs no Jira worklogs, so this is its only time signal. There is no screen: the data and two read-only chat tools, and the model does the rest.
 
-- **Tables (migration 00095).** `jira_issue_changelog` (one row per changed `status`/`assignee` field of one change history; for status `*_value` = status id and `*_string` = name, for assignee the account id and display name; replaced per issue as a whole), `jira_changelog_sync` (per-issue cursor: the issue `updated_at` the stored history belongs to — an issue is due when it has no row or its `updated_at` moved), `jira_linked_issues` (slim snapshot of link targets that are **not** in `jira_issues`; `fetch_error` for a key the site would not return). All account-scoped with `ON DELETE CASCADE`; timestamps in `db.FormatJiraTime` UTC. Linked issues stay **out of `jira_issues` on purpose** — its readers (inbox Jira detector, memory, ideas, knowledge index, briefing, digests) must not start seeing other teams' issues.
-- **Sync (`internal/jira/changelog.go`).** `Syncer.syncHistory` runs at the end of `Syncer.Sync`, after issues/sprints/releases: prune linked rows now in `jira_issues` or no longer linked (the unlinked ones lose their history too), refresh up to 200 linked issues per pass (never-fetched first, then oldest `synced_at`) with `POST /rest/api/3/issue/bulkfetch`, then fetch the history of up to `jira.changelog_issues_per_sync` (default 500, `0` = off; the syncer's own default is 0) due issues, newest `updated_at` first, via `POST /rest/api/3/changelog/bulkfetch` (`fieldIds: status, assignee`, 100 issues per request, follows `nextPageToken`, 50-page guard that stores nothing). Only `ErrAuthRevoked`/cancellation leave the step; anything else is logged and keeps the cursors. It never touches the project watermark. That watermark is the moment the project's pass started (`syncProject`, also `InitialLoad`), stamped only after its comment pass succeeds: the next JQL overlaps it by just 2 minutes, so a finish-time stamp after a long comment pass would skip every issue updated during it.
-- **API cost.** Steady state per account per 15-min pass: ~1 changelog request per 100 changed issues + ≤2 linked-issue requests. Backfill: 5 changelog requests per pass (+ pages for long histories), so ~10 passes for 5 000 issues. Scope `read:jira-work` (already granted).
-- **Tools (`internal/tools/jira_history.go`, in `ReadTools()` → main chat, project MCP, dev MCP).** `get_jira_status_history` (≤50 keys: events with author/time, derived intervals, `history` = `synced`/`stale`/`missing`); `get_jira_time_in_status` (board/project/keys, `include_linked` default true, assignee/status filters, done category left out by default, `since`/`until` default last 30 days; totals per (assignee, status), per assignee, raw clipped intervals). Every answer carries `note`: wall-clock time in status, **not hours worked**. Reconstruction: timeline starts at `created_at`, the state before the first change of a field is that change's `from` (no change → current value). An issue without synced history is excluded and listed; done issues last updated before `since` are skipped.
-- **Links are replaced per issue.** `UpsertJiraIssueBatch` now deletes an issue's `jira_issue_links` rows (by `source_key`) before writing its current links, so a link removed in Jira goes away on the issue's next sync; before, the table only grew. A link shared by two synced issues is stored once, owned by the side written last, so link expansion follows both directions.
-- **Limits (v1).** Wall-clock only (no business hours); one hop of links (no parent/epic/sub-task); bare-key ambiguity across two sites as in `get_jira_issue` (`account_id` narrows); history of an issue that left the selected boards is kept until the account is deleted; a moved linked issue stays invisible until the issue linking to it changes for some other reason and re-syncs (moving the target does not touch it; an issue returned under an unrequested key is dropped, not stored); links that were already stale before this change stay until their source issue changes again (no one-time cleanup); a status seen only in history has no category (`statuses_without_category`); `watchtower jira sync` (manual) skips the history step, like comment sync.
+Spec: `docs/superpowers/specs/2026-10-02-jira-changelog-design.md`. Linear has its own history table and tools ([linear.md](linear.md)).
+
+## Data and writers
+
+All three tables are written only by `Syncer.syncHistory` (`internal/jira/changelog.go`, queries in `internal/db/jira_changelog.go`), carry `account_id` with `ON DELETE CASCADE`, and hold timestamps in `db.FormatJiraTime` UTC.
+
+- `jira_issue_changelog`: one row per changed `status` or `assignee` field of one change. `*_value` is the status id or the account id, `*_string` the name. The rows of an issue are replaced as a whole.
+- `jira_changelog_sync`: the cursor of an issue, the `updated_at` its stored history belongs to. An issue is due when it has no row or its `updated_at` moved.
+- `jira_linked_issues`: a slim copy of link targets that are not in `jira_issues`; `fetch_error` is set for a key the site did not return.
+
+Linked issues stay **out of `jira_issues` on purpose**: its readers (inbox Jira detector, memory, ideas, knowledge index, briefing, digests) must not see other teams' issues.
+
+`UpsertJiraIssueBatch` replaces an issue's `jira_issue_links` rows by `source_key`, so a link removed in Jira goes away when the issue syncs again. A link between two synced issues is stored once, owned by the side written last, so link expansion follows both directions.
+
+## The sync step
+
+`syncHistory` runs near the end of `Syncer.Sync`, after issues, sprints and releases:
+
+1. Prune linked rows that are now in `jira_issues` or that nothing links to. The unlinked ones lose their history too.
+2. Refresh up to 200 linked issues (`linkedIssuesPerPass`), never fetched first, then oldest `synced_at`, with `POST /rest/api/3/issue/bulkfetch`. An issue returned under a key that was not asked for is dropped.
+3. Fetch the history of due issues, newest `updated_at` first, with `POST /rest/api/3/changelog/bulkfetch`: 100 issues a request, at most 50 pages (past that nothing is stored).
+
+`jira.changelog_issues_per_sync` caps step 3: default 500, `0` turns the whole of `syncHistory` off. `Syncer`'s own default is 0, and only the daemon's sync sets it (`SetChangelogLimit` in `cmd/sync.go`), so `watchtower jira sync` skips the step.
+
+The scope is `read:jira-work`. In the steady state a pass costs about one changelog request per 100 changed issues and at most two linked-issue requests.
+
+## Failures
+
+- Only a lost account or a cancelled pass leaves the step. Anything else is logged and keeps the cursors, so the issues stay due.
+- A batch that Jira rejects (a 4xx other than 429) is split in halves to isolate the bad issue, with at most 32 extra calls a pass (`splitCallsPerPass`). An outage is not split.
+- The step never touches the project watermark. That watermark is the moment the project's pass **started** (`syncProject`, `InitialLoad`) and is stamped only after the comments are in. The next search overlaps it by two minutes only, so a stamp taken at the end would skip every issue updated during a long comment pass.
+
+## The tools
+
+`internal/tools/jira_history.go`, in `ReadTools()`, so on the main chat, the project MCP and the dev MCP.
+
+- `get_jira_status_history`: at most 50 keys. Events with author and time, derived intervals, and `history` = `synced`, `stale` (the issue changed since) or `missing`.
+- `get_jira_time_in_status`: by board, project or keys. `include_linked` is on by default, done statuses are left out by default, the period defaults to the last 30 days. Totals per assignee and status, per assignee, and the raw intervals clipped to the period (300 by default, 2,000 at most; the totals cover everything).
+- Every answer carries a `note`: wall-clock time in a status, **not hours worked**.
+- The timeline starts at `created_at`. The state before a field's first change is that change's `from`; without a change it is the current value.
+- An issue without synced history is left out and listed. A done issue last updated before `since` is skipped, unless the caller asks for done time.
+
+## Limits
+
+- Wall-clock time only, no business hours. One hop of links, no parent, epic or sub-task.
+- Two sites can hold the same key; `account_id` narrows, as in `get_jira_issue`.
+- The history of an issue that left the selected boards stays until the account is deleted.
+- A linked issue that moved to another key stays invisible until the issue that links to it changes and syncs again.
+- A status seen only in history has no category and is listed in `statuses_without_category`.

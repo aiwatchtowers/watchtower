@@ -129,16 +129,18 @@ Without the typing switch, a running session's bottom bar says so, with **Turn O
 
 ### Start a target's session
 <!-- learn
-id: iphone-start-from-target
-title: Start a target's session in two taps
-text: Pick a target on the phone's board and press **Start session**; its brief is ready, nothing to type.
+id: iphone-start-opens-session
+title: Start a session, land in its chat
+text: Pick a target on the phone, press **Start session** and stay: its chat opens by itself, no extra tap.
+changed: The session's chat now opens as soon as your tower has recorded the start, while setup still runs.
+replaces: [iphone-start-from-target]
 area: iphone
 level: next
-kind: tip
-since: 0.28.3
+kind: feature
+since: 0.37.3
 -->
 
-From a target, the sheet has a ready brief: press **Start session**. Stay and it opens: **Starting** during setup (over 3 minutes, check the tower), or why it failed. Editing it needs typing allowed.
+From a target, the sheet has a ready brief: press **Start session**. Stay and it opens: **Starting** during setup (over 3 minutes, check the tower), or why it failed. Editing the brief needs typing allowed.
 
 ### Read your timings
 <!-- learn: none -->

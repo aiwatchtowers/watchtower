@@ -10,7 +10,7 @@ import (
 	"watchtower/internal/tools"
 )
 
-// The chat's browser cards from the phone (docs/features/agent-browser.md):
+// The chat's browser cards from the phone (docs/features/agent-browser-request.md):
 // chat_action_answer takes the owner's option for browser_grant only.
 
 const browserCardArgs = `{"hosts":["example.com"],"reason":"check the invoice export","instance_key":"chat:1"}`

@@ -19,9 +19,7 @@ import (
 // byte-order mark fail, exactly as on main — including Cyrillic legacy
 // encodings (KOI8-R/KOI8-U), which this package's own encoding-detection
 // work tried and, across three review rounds, withdrew: see readUTF8's doc
-// comment and docs/backlog/2026-09-27-review-low-priority-pr3-confluence-go.md
-// for the record of what was attempted and why every version regressed on
-// some other real-world input.
+// comment for why every version regressed on some other real-world input.
 func TestPlainMojibakeFamiliesFail(t *testing.T) {
 	x := newExtractor(t, nil)
 

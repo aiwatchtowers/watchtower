@@ -73,7 +73,7 @@ Your Mac publishes a change within about six minutes, and the phone shows it on 
 - **Codex installed with npm shows no numbers:** Watchtower looks for Node.js in the usual nvm, Volta, fnm, local-bin and Homebrew folders when it reads the limits, so the app needs no special launch. If your Node.js lives in another folder, link it into one of those folders.
 - **Collecting data:** leave the reader running for at least fifteen minutes. A changed reset window or account starts a new history, and so does an early reset by the provider.
 - **Forecast needs an update:** refresh; the previous predicted hit time has passed.
-- **Saved limits could not be read:** retry. One provider's error leaves the others usable.
+- **"Couldn't read saved limits. Retry to reload."** Press **Retry**. One provider's error leaves the others usable.
 
 The quotas are information only and do not pause Watchtower's work. For high AI consumption, follow [Plan limits and high cost](../troubleshooting/plan-limits-or-high-cost.md).
 

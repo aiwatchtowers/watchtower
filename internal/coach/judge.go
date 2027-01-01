@@ -273,8 +273,8 @@ func writeCut(d *db.DB, al *agentlogdb.DB, home string, p db.CoachProposal, afte
 	return id != 0, err
 }
 
-// IsRepoDestination reports a workbench repository file destination (the
-// five of spec §4.3a).
+// IsRepoDestination reports a workbench repository file destination (one
+// of repoDestinations or a harness module's own).
 func IsRepoDestination(dest string) bool { return isRepoDest(dest) }
 
 // withoutEdit is cur with p's edit undone: for an owner text the added part

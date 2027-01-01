@@ -54,8 +54,8 @@ const (
 )
 
 // AutomationEditorSurface is the "change it in words" chat bound to one
-// automation (spec 2026-10-14-automations-design §11, §14.5): it carries only
-// draft_automation, save_automation and the read tools.
+// automation (spec 2026-10-14-automations-design §11, §14.5): it carries
+// main's tools and the authoring ones (draft_automation).
 const AutomationEditorSurface = "automation_editor"
 
 // InboxSurface is the owner's own press in the Desktop's Inbox (spec
