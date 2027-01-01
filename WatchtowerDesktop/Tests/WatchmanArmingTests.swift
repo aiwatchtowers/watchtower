@@ -1723,7 +1723,7 @@ final class WatchmanArmingTests: XCTestCase {
                 return sub
             }
         }
-        await untilObserved { h.center.coveredWithGoal == Set(subs + [h.session]) }
+        await untilObserved { (subs + [h.session]).allSatisfy { h.center.armedState(sessionID: $0).goal != nil } }
         return (h, subs)
     }
 
@@ -1749,7 +1749,7 @@ final class WatchmanArmingTests: XCTestCase {
                            arguments: [h.session])
         }
         await untilObserved { h.center.heldSessions == [subs[0]] }
-        XCTAssertEqual(h.center.coveredWithGoal, Set(subs))
+        XCTAssertFalse(h.center.armedState(sessionID: h.session).isArmed)
         XCTAssertNil(h.center.armedState(sessionID: subs[0]).umbrella)
         XCTAssertEqual(h.center.armedState(sessionID: subs[1]).umbrella, subs[0])
     }

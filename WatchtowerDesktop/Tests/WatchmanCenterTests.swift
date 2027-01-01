@@ -887,8 +887,8 @@ final class WatchmanCenterTests: XCTestCase {
         await untilObserved { vm.layout(projectID: project).primary == .sessionChat(session) }
     }
 
-    /// Another process hands the parent over: its sub-session's terminal stays on screen with its mode switch, while
-    /// the ask drawer still knows that Watchman has it. The parent finishes: the sub-session's pane becomes the view.
+    /// Another process hands the parent over: its sub-session's terminal stays on screen with its mode switch, and the
+    /// ask drawer asks for no Take back of it. The parent finishes: the sub-session's pane becomes the view.
     func testACoveredSubSessionKeepsItsPaneUntilItTakesTheView() async throws {
         let (pool, path) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: path) }
@@ -922,10 +922,11 @@ final class WatchmanCenterTests: XCTestCase {
         let other = try DatabaseQueue(path: path)
         try await other.write { try TestDatabase.armWatchman($0, "target", target) }
         await time.pass(WatchmanCenter.armingInterval)
-        await untilObserved { center.heldSessions == [main] }
+        await untilObserved { center.armedState(sessionID: sub).isArmed }
+        XCTAssertEqual(center.heldSessions, [main])
         XCTAssertEqual(vm.layout(projectID: project).primary, .session(sub))
         XCTAssertFalse(vm.layout(projectID: project).isWithWatchman(sub))
-        XCTAssertEqual(vm.asks.heldState(sub)?.umbrella, main)
+        XCTAssertNil(vm.asks.heldState(sub), "its terminal is open to the owner")
         XCTAssertNotNil(vm.asks.heldState(main))
 
         try await other.write {
@@ -934,6 +935,60 @@ final class WatchmanCenterTests: XCTestCase {
         await time.pass(WatchmanCenter.armingInterval)
         await untilObserved { vm.layout(projectID: project).primary == .sessionWatchman(sub) }
         XCTAssertNil(vm.asks.heldState(main), "finished: its terminal is the owner's")
+        XCTAssertNotNil(vm.asks.heldState(sub))
+    }
+
+    /// The view moves between two live sessions: the second one is bound to the goal's target, where nothing but the
+    /// umbrella changes, then the owner hands over the first. Each pane of the split follows, and the layout is saved.
+    func testTheLayoutIsSavedWhenTheUmbrellaMovesBetweenLiveSessions() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (project, goal, sessions) = try await pool.write { db -> (Int64, Int64, [Int64]) in
+            let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: goal)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
+            let sessions = try [task, task].map { target in
+                let id = try TerminalSessionQueries.create(db, .init(
+                    projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
+                    agentSessionID: UUID().uuidString.lowercased())).id
+                try TestDatabase.setSessionTarget(db, session: id, target: target)
+                return id
+            }
+            return (project, goal, sessions)
+        }
+        let (first, second) = (sessions[0], sessions[1])
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "WatchmanCenterTests-\(UUID().uuidString)"))
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
+        let time = StepSleep()
+        let center = WatchmanCenter(runner: ScriptedWatchmanRunner(status: Fixtures.results)) { try await time.sleep($0) }
+        vm.watchman = center
+        var layout = WorkspaceLayout.default
+        layout.show(.session(first))
+        layout.split(with: .session(second))
+        vm.setLayout(layout, projectID: project)
+        func saved() -> [WorkspacePane] {
+            WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: project))).visiblePanes
+        }
+        center.observeArming(pool: pool)
+        await untilObserved { center.armings != nil }
+
+        let other = try DatabaseQueue(path: path)
+        try await other.write { try TestDatabase.armWatchman($0, "target", goal) }
+        await time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { center.heldSessions == [first] }
+        XCTAssertEqual(saved(), [.sessionWatchman(first), .session(second)])
+
+        try await other.write { try TestDatabase.setSessionTarget($0, session: second, target: goal) }
+        await time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { center.heldSessions == [second] }
+        XCTAssertTrue(center.armedState(sessionID: first).isArmed)
+        XCTAssertEqual(saved(), [.session(first), .sessionWatchman(second)], "bound to the goal's target")
+
+        try await other.write { try TestDatabase.armWatchman($0, "session", first) }
+        await time.pass(WatchmanCenter.armingInterval)
+        await untilObserved { center.heldSessions == [first] }
+        XCTAssertEqual(saved(), [.sessionWatchman(first), .session(second)], "handed over itself")
     }
 
     /// Handed over with the terminal on screen, then the goal is reached: the Watchman view stays with its report,

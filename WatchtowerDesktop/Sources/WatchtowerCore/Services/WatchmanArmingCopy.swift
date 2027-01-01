@@ -319,12 +319,15 @@ package enum WatchmanArmingCopy {
     package static let daemonStopped = "Watchman is not running — the daemon is stopped"
 
     /// The tray's Watchman status line; nil before a status was read.
-    /// "Watchman · since 01:40 · 3 sessions", "Watchman · Off".
-    package static func trayStatus(_ status: WatchmanStatus?, calendar: Calendar = .current) -> String? {
+    /// "Watchman · since 01:40 · 3 sessions", "Watchman · Off". A session whose goal another one shows (`umbrella` in
+    /// `armings`) is not counted; before the arming was read (nil) every session is.
+    package static func trayStatus(
+        _ status: WatchmanStatus?, armings: [Int64: WatchmanArmedState]? = nil, calendar: Calendar = .current
+    ) -> String? {
         guard let status else { return nil }
         guard status.mode != .off else { return "Watchman · Off" }
         if status.daemon == .stopped { return daemonStopped }
-        let count = status.armedSessions.count
+        let count = status.armedSessions.keys.count { armings?[$0]?.umbrella == nil }
         let sessions = count == 1 ? "1 session" : "\(count) sessions"
         return "Watchman · \(since(status.modeSince, calendar: calendar)) · \(sessions)"
     }

@@ -73,7 +73,7 @@ struct TrayMenuView: View {
             watchman: appState.watchmanCenter.map { center in
                 TrayWatchmanSection(
                     statusLine: center.armingReadError.map(WatchmanArmingCopy.statusReadFailed)
-                        ?? WatchmanArmingCopy.trayStatus(center.lastStatus),
+                        ?? WatchmanArmingCopy.trayStatus(center.lastStatus, armings: center.armings),
                     notes: center.armNotices[.allRunning]?.components(separatedBy: "\n") ?? [],
                     busy: center.armingHere.contains(.allRunning)
                 ) {

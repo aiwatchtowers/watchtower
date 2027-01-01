@@ -1430,12 +1430,6 @@ final class WatchmanCenter {
         armings.map { Set($0.filter(\.value.showsWatchmanView).keys) }
     }
 
-    /// Every session Watchman has for a goal, whichever shows its Watchman
-    /// view. nil: not read yet.
-    var coveredWithGoal: Set<Int64>? {
-        armings.map { Set($0.filter { $0.value.goal != nil }.keys) }
-    }
-
     /// How Watchman has the session; nil unless it shows its Watchman view.
     func heldState(sessionID id: Int64) -> WatchmanArmedState? {
         guard let state = armings?[id], state.showsWatchmanView else { return nil }
