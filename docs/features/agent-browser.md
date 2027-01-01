@@ -27,8 +27,8 @@ agent ── Bash ──▶ watchtower browser <verb>   (cmd/browser_verbs.go, i
 
 ### Verbs
 
-- The agent's: `open <url>`, `read [--mode outline|aria|text|tables|links] [--find] [--offset] [--max-chars]`, `act <ref> click|type|press|select [text]`, `eval <js>` (asks the owner each time), `screenshot`, `login <host>`. A verb adds a `page dialog: <kind> "<text>"` line for each dialog that was handled.
-- The owner's: `enable|disable --workbench N | --chats` (refused under an agent, AGENT-07), `status [--workbench N]`, `log --session N | --chat N`.
+- The agent's: `open <url>`, `read [--mode outline|aria|text|tables|links] [--find] [--offset] [--max-chars]`, `act <ref> click|type|press|select [text]`, `eval <js>` (asks the owner each time), `screenshot`, `login <host>`; each also takes `--json`. A verb adds a `page dialog: <kind> "<text>"` line for each dialog that was handled.
+- The owner's: `enable|disable --workbench N | --chats` (refused under an agent, AGENT-07), `status [--workbench N]`, all three with `--json`; `log --session N | --chat N`.
 - Large results go to `<workspace db dir>/browser/grant-<id>` (0700). Go and Desktop make the folder; Desktop removes it when the grant ends (`BrowserGrantFolders`).
 
 ### Time limits
@@ -49,7 +49,7 @@ agent ── Bash ──▶ watchtower browser <verb>   (cmd/browser_verbs.go, i
 
 This keeps an agent off another session's browser by mistake. A hostile process of the same macOS user can read other processes' environment; no token is added, since every `watchtower` command has the same limit.
 
-**The switches**: `projects.agent_browser` per workbench (on by default; Project Setup, group Agent) and `agent_browser_settings.chats` for the chats (Settings, Profile). Off closes the open browsers, and the verbs answer `off`. Both are read at each call, so a change needs no new session.
+**The switches**: `projects.agent_browser` per workbench (on by default; Project Setup, group Agent) and `agent_browser_settings.chats` for the chats (Settings, Profile). A chat linked to a live workbench follows that workbench's switch only, every other chat the chats' one (`db.ChatSwitchFor`); a switch that cannot be read counts as off. Off closes the open browsers, and the verbs answer `off`. Both are read at each call, so a change needs no new session.
 
 ## Grant
 

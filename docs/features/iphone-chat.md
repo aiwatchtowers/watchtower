@@ -12,8 +12,9 @@ Related notes:
 
 ## Who writes what
 
-- **Chat rows:** only the daemon's engine (`internal/chatengine` over `internal/chatstore`). The hub's `chat_*` handlers call it in process. The Mac calls it over `chat.sock`. The turn lock is in memory.
-- **`chat_turn_leases`:** the engine still claims and releases the row (owner `hub`, id `LeaseOwnerID`) for an older app. Do not build on it; its removal is a limit in [unified-chat.md](unified-chat.md).
+- **Chat rows:** only the daemon's engine (`internal/chatengine` over `internal/chatstore`). The hub's `chat_*` handlers call it in process. The Mac calls it over `chat.sock`.
+- **One turn per conversation.** The engine refuses a second turn from its in-memory turn table, then claims the conversation's `chat_turn_leases` row in the turn's start transaction (owner `hub`, id `LeaseOwnerID`, 15 s heartbeat, stale after 60 s). No other program claims a row; the Mac app starts its turns through the engine.
+- **What else the row carries:** the running state that the list and the feed show, a Stop (`cancel_requested_at_ms`), and the turn that a restarted daemon replays into its session, or marks `session_lost` when the session is gone.
 - **The phone's own state:** drafts, kept sends and the offline copy, in the phone's files only.
 - **The grant:** `devices.chat_allowed` in the hub's sidecar.
 
@@ -23,6 +24,7 @@ Related notes:
 - **An old Desktop's flag.** `chat_lease` on `desktop_heartbeat` and `hub desktop heartbeat --chat-lease` are accepted and ignored.
 - **Grant.** `chat` is on by default for every phone (`devices.chat_allowed DEFAULT 1`). `LinkDevice` keeps it over a re-link; the pairing sheet's `grants` then write the owner's choice. The `device_grant` record carries `chat` on every row, and a missing key reads as allowed in the Kit.
 - **Changing it.** `watchtower hub allow <device> chat [--revoke]`, or the **Chat** switch in Settings → Mobile, which runs the same verb. There is no `deny`. `hub phones --json` prints `chat_allowed`.
+- **A revoke covers one phone's actions, not its copies.** All phones share one data key, and the chat records are published while any linked phone has the grant (`AnyChatPhone`). Publication stops only when the last one loses it.
 - **Approvals** need the `permissions` grant too. Without it the card says to approve on the Mac.
 
 ## Main chats only
@@ -63,8 +65,8 @@ Approved actions that do not belong to a session apply in a hub goroutine. A sto
 - **Row state**, in the Mac's order: waiting (any pending `agent_actions` row of the conversation) wins over answering.
 - **Watches.** An open chat is watched for 5 minutes and the phone repeats the request every 60 s. A prefetch holds 2 minutes and never counts as the phone looking at the chat, so it does not silence a push.
 - **Record size.** Each record is at most 600 000 bytes encoded, for any input. The cut order is oldest messages, artifact contents, message text (marked `text_cut`), then steps and actions.
-- **Labels.** Titles, names and error messages are clipped at 200 graphemes (`maxChatLabel`). An artifact with a longer key is left out of the feed, because keys must stay exact; the phone then shows the draft from the message's fence.
-- **Time-only changes.** A 5 s timer (`chatTimer`) republishes what time alone moves: an expired watch, a grant change, a Tune chat's lock, the capability.
+- **Labels.** Titles, names and error messages are clipped at 200 graphemes (`maxLabel` in `internal/chatengine`). An artifact with a longer key is left out of the feed, because keys must stay exact; the phone then shows the draft from the message's fence.
+- **Time-only changes.** A 5 s timer (`chatTimer`) republishes what time alone moves: an expired watch, a turn lease that went stale, a grant change, a Tune chat's lock, the capability.
 - **Search** is `internal/db/chat_search.go`, over the titles and the message text.
 
 ## The phone app
@@ -96,7 +98,8 @@ Code: `WatchtowerMobile/Sources/Features/Chats/`. What is inside a conversation 
 
 ### Reading offline
 
-- **`ChatOfflineCopy`** is its own GRDB file per hub, `chat-copy.sqlite`, 200 MB, evicted by chat (least recently opened first) and deleted with the link.
+- **`ChatOfflineCopy`** is its own GRDB file per hub, `chat-copy.sqlite`, deleted with the link. It holds the chat text in the clear under file protection `completeUntilFirstUserAuthentication`: readable from the first unlock after a restart, also while the phone is locked.
+- **Its limit** is 200 MB, evicted by chat: first the chats that were only prefetched (oldest save first), then the least recently opened. An eviction drops the feed and the pages and keeps the row with its prefetch time.
 - **A file that does not open** leaves the tab on an in-memory copy with the line `ChatText.copyUnavailableLine`.
 - **A kept send that no longer decodes** is logged by error type and client key, then deleted. A read that fails deletes nothing.
 - **`ChatPrefetcher`** asks for the 20 most recent chats, one at a time, once per chat per hour, only in the foreground with the hub reachable.

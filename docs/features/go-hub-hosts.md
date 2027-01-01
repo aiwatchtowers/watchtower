@@ -30,12 +30,12 @@ Part of [go-hub.md](go-hub.md). The hosts the hub runs on, how it starts on each
 - Go derives the Swift directory itself and leaves `MobileHub/` empty but for `MOVED`. A phone recording that was mid-transcription becomes one `failed` job with class `hub_moved`.
 - Until `--confirm-deleted` the Swift identity stays in the Desktop's Keychain items, which Reset All Data does not remove.
 - **Set up Mobile again** (`--set-aside`, after `no_keys`) moves the Swift files into `MobileHub/set-aside-<UTC time>/`: kept, never imported or deleted.
-- Nothing wipes what the Swift hub published to iCloud before a hand-over that never happened.
+- When the Swift hub's state was never handed over, nothing wipes what it published, `MobileSync` `off` included: those records stay in iCloud until the owner deletes them.
 
 ### What the Desktop tells the hub
 
 - **`desktop_heartbeat`** (`hub desktop heartbeat`, macOS only). The first one turns phone recordings on by default (`desktop_seen_at`). Its answer carries `phone_contact_at`, the Desktop's keep-awake input.
-- **`desktop_view`**: `hidden`, the session ids in the Desktop's PROJ-17 Undo batch (not published, not alerted, never reopened), and `display_over`, the background counts the Desktop shows over. At most 10 000 each. In memory only, ignored while the heartbeat is older than 90 s. The heartbeat's answer carries `view_needed` while the hub holds no current view.
+- **`desktop_view`**: `hidden`, the session ids in the Desktop's PROJ-17 Undo batch (not published, not alerted, never reopened), and `display_over`, the background counts the Desktop shows over. At most 10 000 ids each; a longer list is refused (`too_many_ids`). In memory only, ignored while the heartbeat is older than 90 s. The heartbeat's answer carries `view_needed` while the hub holds no current view.
 - **`recording_claim`, `recording_progress`** and the rest of the recording queue: [go-hub-actions.md](go-hub-actions.md), "Phone recordings on the Mac".
 
 ### What the hub tells the Desktop

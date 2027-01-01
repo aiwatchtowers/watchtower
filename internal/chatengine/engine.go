@@ -42,8 +42,9 @@ const (
 const PageSize = 60
 
 // LeaseOwnerID is the owner id of the engine's chat_turn_leases rows (owner
-// `hub`). The engine keeps claiming the lease for one release, so an older
-// app running against a new daemon sees its turns (spec §9.3).
+// `hub`). The row refuses a second turn of a conversation, carries its running
+// state and a Stop, and names the turn a restarted daemon replays or ends
+// session_lost.
 const LeaseOwnerID = "chatengine"
 
 // titleBudget bounds one AI title (the light-tier call).

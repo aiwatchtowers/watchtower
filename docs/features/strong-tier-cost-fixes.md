@@ -15,10 +15,16 @@ Related: [daemon-cycle.md](daemon-cycle.md) (the order of phases), [background-a
 | Daily rollup | `rollup_attempts.txt` | UTC date (`rollupBudgetDate`), because the rollup's window is a UTC day |
 | People cards | `people_attempts.txt` | Local date |
 
-- **Only a real error counts.** A benign skip (no current user, nothing to summarize), a deferred provider (`digest.ProviderDeferred`), a paused background AI (`aiconsent.ErrPaused`) and a shutdown do not.
+- **A benign skip does not count:** no current user, or nothing to summarize.
+- **Which errors of a started run do not count** differs by pipeline; every other error does:
+  - Day plan: paused background AI (`aiconsent.ErrPaused`).
+  - Briefing: paused background AI, and a wait for the local model (`localonly.AsWait`).
+  - Daily rollup: paused background AI, and a deferred provider (`digest.ProviderDeferred`).
+  - People cards: a deferred provider, which includes a wait for the local model, and a shutdown (`isBenignShutdownErr`).
+- **A shutdown in the middle** of a day plan, a briefing or a rollup therefore spends one attempt.
 - **When the budget is spent**, one log line says "giving up for `<date>` after 3 failed attempts, will retry tomorrow"; later cycles that day skip silently. For the daily rollup that line is the only sign, because it writes no `pipeline_runs` row.
 - **Briefing on a fresh install** skips the hour gate (`briefingFresh`, Swift twin in `FeatureReadiness.swift`), but the budget still applies.
-- **People cards** also run at most once in 24 h (`lastPeople`); a failed run does not stamp that time. The people step of the history backfill has its own marker.
+- **People cards** also run at most once in 24 h (`lastPeople`); a failed run does not stamp that time. Neither does a run that left people waiting for the local model: the next runs that day are for those people alone and need no cloud model (`HasWaiting`). The people step of the history backfill has its own marker.
 
 ## The daily rollup runs only on new material
 

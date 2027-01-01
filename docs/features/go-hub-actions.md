@@ -7,7 +7,7 @@ Part of [go-hub.md](go-hub.md). How the hub applies an action from a phone, what
 ## Deadlines and replays
 
 - One handler call has 2 minutes (`HandlerTimeout`), and every handler answers within its own 30 s (`handlers.DefaultTimeout`).
-- An action expires after 7 days (`ActionMaxAge`); a session request and an automation run after 24 h (`sessionRequestKinds`, `SessionRequestMaxAge`).
+- An action expires after 7 days (`ActionMaxAge`) unless its kind sets a shorter `KindOptions.MaxAge`: a session request and an automation run 24 h (`sessionRequestKinds`, `SessionRequestMaxAge`), `watchman_act` and `notifications_act` 10 minutes (`watchmanActMaxAge`).
 - **Claimed begun.** The kinds in `NonIdempotentKinds`, and those `KindOptions.NonIdempotentFor` picks from the params, are recorded as begun before their handler runs. A hub that stops in the middle answers them `outcome_unknown` and never runs them again. Any other kind is run again.
 - **A repeat** gets the stored echo. One whose ledger row is gone (pruned after 8 days, or an echo that cannot be read) is `outcome_unknown` with its fallback sentence, never `applied`: its first answer may have been a refusal (`Processor.repeat`).
 - A `probe` action without a `nonce` is applied, and its result names the hub: a phone or a test can check the lane with a bare action.

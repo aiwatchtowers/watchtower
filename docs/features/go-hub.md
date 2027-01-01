@@ -53,7 +53,7 @@ There are two instances, never shared: the hub's (held lines in `hub_meta`) and 
 ## Order of a phone's actions
 
 - Each phone numbers its actions (`action_seq`). The processor holds an action ahead of a gap and asks for the missing ones with one `resend_from`, asked again once it is 10 minutes old and another action is read ahead. The phone answers a number it will never send with `skip_to`.
-- Every action has a ledger row, and it is echoed `received` and then with its final outcome. A phone that sends no numbers is served unordered.
+- Every action has a ledger row and is echoed with its final outcome. Only some kinds (`ReceivedEchoKinds`, or `KindOptions.ReceivedEcho`) are echoed `received` first. A phone that sends no numbers is served unordered.
 - **The relay** has one mailbox per phone. **CloudKit** has one shared `RelayZone`, read once per pass: each record goes to the phone its envelope's sender names, a name that names another device is dropped (`sender_mismatch`), and a failed phone's records wait for the next pass with the zone token held back.
 - Only a record whose own content fails is struck, and it is passed over after 3 failures over at least 10 minutes. A store or transport error never strikes.
 - A phone's `device` record (its facts, its request to type, its relay id) goes through `link.Center.ApplyDeviceRecord` on both routes.
@@ -82,7 +82,7 @@ The verbs work in `WATCHTOWER_HUB_DIR` when it is set, else in the live dir. On 
 
 - `state` is `off`, `starting`, `running` or `paused`; `reason` is one of the classes in `internal/hub/status.go`.
 - Also `hub_id`, `relay_device_id`, `transport`, `dir`, `host`, `mode`, `phones`, `recordings`, `adoption`, `bridge`, `identity`, `switched_at`, `switched_by`, `transcriber`, `cloudkit`, `kept_recordings`, `name`, `relay`, `epoch`, `epoch_age_days` and the always-on fields.
-- **Null means unknown**: `paying_phones`, `apns_failures` and, in `hub phones`, `paying`, `undelivered`, `mailbox_full`, `alerts` and `apns_failure` are null when the read behind them failed or the hub cannot know. `notifications_off` is a plain bool, false when unknown.
+- **Null means unknown**: `paying_phones`, `apns_failures` and, in `hub phones`, `paying`, `undelivered`, `mailbox_full` and `alerts` are null when the read behind them failed or the hub cannot know. `apns_failure` in `hub phones` is null only when the status read failed; an `apns_failures` that is itself null reads there as "", no failure. `notifications_off` is a plain bool, false when unknown.
 - The status file names the process that wrote it; a dead writer's live facts are dropped.
 - **`off_delete`** follows the owner's off: `ok`, `pending` or `failed`, and the last try.
 

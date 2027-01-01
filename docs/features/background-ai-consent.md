@@ -30,7 +30,7 @@ Every writer of `config.yaml`, in both languages, reads the file again and write
 - **Swift:** `ConfigFileLock.withLock` and `ConfigFileWriter.writeConfigFile` (atomic temp file and rename, `0600`). It runs on the main actor, so it tries `LOCK_NB` for about 2 s and then returns a busy error that can be retried.
 - **Viper-based Go writers** go through `writeConfigAtomic`. It reads the raw file again under the lock and refuses a file that holds `ai` or `ai.background_runs` twice in different case (`aiconsent.ErrAmbiguousConfig`, `aiconsent.CheckUnambiguous`), instead of saving the value Viper folded.
 - The lock is not re-entrant: a nested `WithWriteLock` in one process returns `config.ErrWriteLockHeld` at once. Writers in one process are not queued.
-- Readers take no lock. The one exception is `ConfigFileLock.ifFree`, which the Desktop's `LocalOnlyMarker` uses to read only while nobody writes.
+- Readers take no lock. The one exception is the local-only marker, which a read writes when it is missing (`config.KeepLocalOnlyMarker`, Desktop `LocalOnlyMarker.keep`). Both take the lock only if it is free (`ConfigFileLock.ifFree` on the Desktop) and read the file again under it. While a writer holds the lock they do nothing; the next read tries again.
 - Guards: `TestConfigWriters_OnlyThroughWriteLock` (Go AST), `ConfigWritersTests.testOnlyConfigFileWriterWritesConfig` (Swift scan).
 
 ## Origin: who started a model call

@@ -32,14 +32,15 @@ Code: `internal/sync/search_resume.go`.
 
 ## The cadence
 
-Code: `internal/daemon/slack_cadence.go`. Per account, in memory on the daemon: interval = base × 2^level. Base is `sync.poll_interval` (default 15 min), the cap is `cadenceMax = 60 min`, and every account is anchored at the start of the Slack phase.
+Code: `internal/daemon/slack_cadence.go`. Per account, in memory on the daemon: interval = base × 2^level. Base is `sync.poll_interval` (default 15 min), the cap is `cadenceMax = 60 min`, and every account is anchored at the start of the Slack phase. A 429 wins over every other row.
 
 | After a run | Level | Next run |
 |---|---|---|
 | It met a 429 | +1 | After the interval, even with pages left |
-| Clean, `Pages ≥ heavyPages = 5` | 0 | After the interval |
-| Every `quietRuns = 3`rd quiet run in a row (`Messages ≤ quietMessages = 5`) | +1 | After the interval |
-| Any other clean run | −1 | After the interval |
+| Clean, `Pages ≥ heavyPages = 5`, quiet or not | 0 | After the interval |
+| Clean and quiet (`Messages ≤ quietMessages = 5`), 1st or 2nd in a row | same | After the interval |
+| Clean and quiet, `quietRuns = 3`rd in a row | +1, and the count starts again | After the interval |
+| Clean, more than `quietMessages` messages, under `heavyPages` pages | −1 | After the interval |
 | Clean, stopped on the deadline with pages left | by the rules above | Next cycle |
 | Stopped on another error with pages left | by the rules above | After the interval, else every tick would ask the same failing page |
 | Failed for another reason | same | Next cycle |

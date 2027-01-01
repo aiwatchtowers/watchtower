@@ -90,7 +90,7 @@ A running chat is rebuilt on the first turn after a change.
 - **Refused:** `inbox`, `inbox show`, `inbox task`, `meeting-prep transcript show` and `export`, `automations outputs`, `db shell`.
 - **Text left out of lists:** `kb search`, `meeting-prep transcript list`, `tracks show`, `actions list`, `show` and `reject`, `automations runs`, `steps` and `dry-run`.
 - **`automations show --json`** leaves out a watch's instruction, or a recipe with one of unknown origin.
-- **`automations git-status`** leaves out what git or the repository's check printed. With `--compare` it also leaves out the recipe's approved text and main's text, whose origin nothing here tells; its error does not name the command that prints main's.
+- **`automations git-status`** leaves out what git or the repository's check printed. With `--compare` main's text is always left out, because nothing here tells its origin; the approved text only when its instruction is of unknown origin or the recipe is not in the app's list (`hideComparison`). The error does not name the command that prints main's.
 - **The error of a failed recipe** is left out of `briefing generate`, `day-plan generate`, `tracks generate`, `tracks scan`, `ideas mine` and `reaction-commands list`.
 
 ## Automations
