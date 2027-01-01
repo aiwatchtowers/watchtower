@@ -96,7 +96,7 @@ BUNDLE_ID="com.watchtower.desktop"
 # a Mac paired with a phone run from Xcode (a Development build) must be
 # signed with an Apple Development identity and a macOS development profile
 # and set Development, because the two environments never see each other's
-# records (docs/features/mobile-companion.md, "CloudKit environments"). The
+# records (docs/features/mobile-companion-build.md, "CloudKit environments"). The
 # choice rewrites icloud-container-environment and aps-environment in the
 # temporary entitlements copy, and the profile must grant it.
 HUB_CONTAINER="iCloud.com.aiwatchtowers.watchtower"
