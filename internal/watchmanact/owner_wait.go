@@ -30,8 +30,8 @@ const (
 	tryAgain = "; try again in a minute"
 )
 
-// errItemTakenBack: the session is not handed over any more and nothing of it
-// was saved, so a read says nothing of what the owner wrote.
+// errItemTakenBack: the session is not handed over any more, so it is not read
+// and nothing says what the owner wrote since.
 var errItemTakenBack = errors.New("the session was taken back")
 
 // tryAgainError refuses the item for the moment; its text is the item's error.
@@ -86,8 +86,10 @@ func (j *job) readWaiting(ctx context.Context, failed *int) (ownerlines.Read, er
 	}
 	for {
 		read, err := j.t.d.OwnerLines.Session(ctx, j.it.SessionID)
-		if err == nil && len(read.Lines) == 0 {
-			err = j.stillCovered()
+		if read.NotCovered || (err == nil && len(read.Lines) == 0) {
+			if err = j.stillCovered(); err == nil && read.NotCovered {
+				err = ownerlines.ErrNotCovered // handed over again since: read anew
+			}
 		}
 		switch {
 		case err == nil:
@@ -106,8 +108,8 @@ func (j *job) readWaiting(ctx context.Context, failed *int) (ownerlines.Read, er
 	}
 }
 
-// stillCovered is asked when a read has no lines: that means "he wrote nothing"
-// only of a session Watchman covers.
+// stillCovered is asked when a read has no lines, or was none as the session was
+// not covered: that means "he wrote nothing new" only of a covered session.
 func (j *job) stillCovered() error {
 	covered, err := j.t.d.DB.WatchmanSessionArmed(j.it.SessionID)
 	if err != nil || covered {
@@ -116,7 +118,7 @@ func (j *job) stillCovered() error {
 	if item, err := j.t.d.DB.WatchmanItemCovered(j.it.SessionID, j.it.TargetID); err != nil || !item {
 		return errors.Join(err, errItemTakenBack)
 	}
-	return errors.New("the session is not covered")
+	return ownerlines.ErrNotCovered
 }
 
 // addUsage is the cost of two calls of one item.

@@ -616,6 +616,25 @@ func TestUnread_NotHandedOver(t *testing.T) {
 		assert.Equal(t, docs, read.NotHanded, "a turn since")
 		assert.Empty(t, f.src.reads[convB])
 	})
+	t.Run("taken back during the read, with saved lines", func(t *testing.T) {
+		f := setup(t)
+		f.exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', 8, ?, 'desktop')`, handedOver.Format(time.RFC3339))
+		f.say(8, convB, wait)
+		f.save(8)
+		f.say(8, convB, "and the docs")
+		f.src.reads = map[string][]string{}
+		asked := 0
+		f.r.now = func() time.Time { // the set's start, the look at 7, its read, the look at 8, its read
+			if asked++; asked == 5 {
+				f.uncover(8)
+			}
+			return f.clock
+		}
+		_, err := f.r.Unread(context.Background(), place)
+		require.ErrorIs(t, err, ErrUnread)
+		require.ErrorIs(t, err, ErrNotCovered)
+		assert.Empty(t, f.src.reads[convB])
+	})
 	t.Run("being deleted", func(t *testing.T) {
 		f := setup(t)
 		f.exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', 8, ?, 'desktop')`, handedOver.Format(time.RFC3339))

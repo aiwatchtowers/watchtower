@@ -336,6 +336,42 @@ func TestOwnerWait_SessionNotCovered(t *testing.T) {
 	})
 }
 
+// Taken back while the model decides, with lines saved of it: what he wrote since
+// is not read, so the same lines are no "nothing new" and the yes is dropped.
+func TestOwnerWait_TakenBackWithSavedLines(t *testing.T) {
+	t.Run("a stopped call", func(t *testing.T) {
+		guardLinesEnv(t, func(t *testing.T, e *guardEnv, l *typedLines) {
+			l.write("keep it small")
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				e.disarm()
+				l.write("stop")
+				return permDecision(PermissionAllow), nil
+			}
+			id := e.check("a push")
+			e.run()
+			assert.Equal(t, 1, e.decideCalls())
+			assert.Equal(t, 1, l.reads, "not read once taken back")
+			assert.Equal(t, "queued", e.full(id).State)
+			assert.Nil(t, e.full(id).PassUntil)
+		})
+	})
+	t.Run("a permission prompt", func(t *testing.T) {
+		linesEnv(t, func(t *testing.T, e *twinEnv, l *typedLines) {
+			l.write("keep it small")
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				e.disarm()
+				l.write("stop")
+				return permDecision(PermissionAllow), nil
+			}
+			reqID, itemID := e.permission("Bash", "go test ./...", false)
+			e.run()
+			assert.Equal(t, 1, l.reads, "not read once taken back")
+			assert.Equal(t, "queued", e.item(itemID).State)
+			e.wantPermission(reqID, db.PermissionPending, "")
+		})
+	})
+}
+
 func TestPermission_OwnerLinesUnread(t *testing.T) {
 	t.Run("one failure then a read", func(t *testing.T) {
 		linesEnv(t, func(t *testing.T, e *twinEnv, l *typedLines) {

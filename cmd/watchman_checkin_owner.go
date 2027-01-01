@@ -49,6 +49,9 @@ func checkinOwner(database *db.DB, conversation int64, turn, grants string) orch
 		if err != nil && !errors.Is(err, ownerlines.ErrGone) {
 			return false, err
 		}
+		if r.NotCovered { // taken back: not read, so nothing is known of it
+			return false, fmt.Errorf("session %d: %w", sessionID, ownerlines.ErrNotCovered)
+		}
 		// More lines than the prompt's read had: one that reached the transcript
 		// late may have an earlier time. For a session that is not in the
 		// prompt any line counts.

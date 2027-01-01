@@ -140,7 +140,8 @@ func newLines(read, again ownerlines.Read) (newest time.Time, wrote bool) {
 
 // ownerQuietSince is asked right before a decision is applied: the owner wrote
 // nothing since the lines it was made with were read. Otherwise the item was
-// put back or settled.
+// put back or settled. A session taken back meanwhile is not read any more: the
+// item under way finishes (WATCHMAN-04), whatever he wrote after that.
 func (j *job) ownerQuietSince(ctx context.Context) bool {
 	newest, wrote, ok := j.ownerWroteSince(ctx, j.ownerRead)
 	if ok && wrote {

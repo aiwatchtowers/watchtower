@@ -174,6 +174,26 @@ func TestComposeCheckin_OwnerLinesTakenBackOrEnded(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+// Not covered when it was read, and handed over again by the look after it: what
+// was saved of it is not all he wrote.
+func TestComposeCheckin_OwnerLinesNotCovered(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	s := newSession(t, d, wb, "claude", goal)
+	arm(t, d, s, "desktop")
+	owner := &CheckinOwnerLines{Read: func(ctx context.Context, id int64) (ownerlines.Read, error) {
+		read, err := ownerWrote("an old one")(ctx, id)
+		read.NotCovered = true
+		return read, err
+	}}
+	_, prompt, _, _, err := ComposeCheckin(context.Background(), d, goalChat(t, d, goal), "c1", 0, true, nil, nil, owner, t.Logf)
+	require.NoError(t, err)
+	got := shownLines(t, prompt)
+	assert.Nil(t, got[s].Lines)
+	assert.True(t, got[s].Unread)
+	assert.Equal(t, map[int64]int{s: LinesUnread}, owner.Shown)
+}
+
 // The reads of a turn's sessions share a limit, and so do a digest's: a session
 // not reached is not read.
 func TestOwnerLines_ReadsShareALimit(t *testing.T) {

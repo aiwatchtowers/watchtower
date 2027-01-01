@@ -15,9 +15,9 @@ import (
 // failed read. A caller with less time sets its own.
 const setLimit = time.Minute
 
-// errUncovered comes with ErrUnread for a session Watchman stopped covering
-// while it was read.
-var errUncovered = errors.New("the session was taken back during the read")
+// ErrNotCovered is for a caller to whom a read with Read.NotCovered is a failure:
+// Watchman does not have the session, so it was not read.
+var ErrNotCovered = errors.New("the session is not handed over")
 
 // Place is a branch and the session whose work on it is reviewed or merged.
 type Place struct {
@@ -235,10 +235,8 @@ func (s setPass) session(ctx context.Context, id int64, approved time.Time) (rea
 	if err != nil && !errors.Is(err, ErrGone) {
 		return Read{}, false, err
 	}
-	// A read of a covered session saves it. Without that it was taken back
-	// meanwhile, and "no lines" says nothing.
-	if saved, _, err = s.db.OwnerSessionSaved(id); err != nil || saved == nil {
-		return Read{}, false, unread(id, errors.Join(err, errUncovered))
+	if read.NotCovered { // taken back meanwhile: that it has no new line says nothing
+		return Read{}, false, unread(id, ErrNotCovered)
 	}
 	return read, false, nil
 }

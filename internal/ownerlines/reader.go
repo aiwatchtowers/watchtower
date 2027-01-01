@@ -126,13 +126,17 @@ type Read struct {
 	// GoneAt is when the newest lost conversation was found gone; zero = none.
 	// Set also when the loss is settled and Session gives no error.
 	GoneAt time.Time
+	// NotCovered: Watchman does not have the session now, so it was not read.
+	// Lines are what was saved of it before; that there is no new one among them
+	// does not say that the owner wrote nothing.
+	NotCovered bool
 }
 
 // Session reads and saves the owner's lines of session id, within 5 s. The
 // error is an ErrUnread, with no lines, or an ErrGone, with those of the
-// conversations that are left. A session that never ran, or that Watchman does
-// not cover and of which nothing is saved, has no lines. While a read of the
-// session runs, another one waits for it, within its own 5 s.
+// conversations that are left. A session that never ran has no lines; of one that
+// Watchman does not cover only the saved ones are given (Read.NotCovered). While
+// a read of the session runs, another one waits for it, within its own 5 s.
 func (r *Reader) Session(ctx context.Context, id int64) (Read, error) {
 	return r.within(ctx, sessionLimit, id, false)
 }
@@ -255,10 +259,14 @@ func (r *Reader) readOnce(ctx context.Context, id int64, stopped bool) (read Rea
 		return result(*saved, lines, start), true, nil // closed: what was saved is all there is
 	}
 	if now.Since.IsZero() {
-		if saved == nil {
-			return Read{SessionID: id, Title: now.Title, ReadTo: start}, true, nil
+		// Never handed over, or taken back: not opened (WATCHMAN-04). Handed over
+		// again, it is read on from what was saved.
+		read = Read{ReadTo: start}
+		if saved != nil {
+			read = result(*saved, lines, start)
 		}
-		now.Since = saved.Since // taken back, its lines still kept: read on
+		read.SessionID, read.Title, read.NotCovered = id, now.Title, true
+		return read, true, nil
 	}
 	now.Working = now.Working && !stopped && r.mayRun(ctx, id, now.StateAt) // after the state: a process that is down by now ended that turn
 	p := pass{Reader: r, start: start, now: now, lines: lines, convs: map[string]db.OwnerConversation{}}
