@@ -43,3 +43,5 @@ Where each document lives, who it is for, and when it is removed. For what the p
 4. **A plan is removed in the last change of its work.** Before that, move what is still useful into the feature note.
 5. **A new folder needs a row in the table above.** A new feature note needs a line in [features/README.md](features/README.md).
 6. **Everything here is public and in English.** The rules on private data are in [CLAUDE.md](../CLAUDE.md).
+
+CI checks links, repo paths in backticks, the feature index, note sizes and the table above on every change: `make docs-check` (`internal/docscheck`).

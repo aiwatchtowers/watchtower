@@ -349,6 +349,28 @@ jobs:
       - name: Path filter guard
         run: bash scripts/tests/test-ci-path-filters.sh
 
+  # Dead links, repo paths and doc citations, the feature index and the
+  # docs/README.md table (internal/docscheck). On every change, with no path
+  # filter: a document breaks when the code it names moves, and code when the
+  # document it cites goes. Nothing in it needs cgo. No Go cache: this fast
+  # job would save a nearly empty one under the key the heavy Go jobs share.
+  docs-check:
+    name: Docs Check
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.9"
+          cache: false
+
+      - name: Docs check
+        run: make docs-check
+
   # The Stream Deck plugin: plain Node, no dependencies to install.
   deck-plugin:
     name: Deck Plugin

@@ -496,8 +496,8 @@ Light frames linked; each has a `-dark` twin. The vendor-step shots show a compa
 | [`company-wizard-microsoft-create`](../../design/mockups/company-setup/company-wizard-microsoft-create-light.png) | Microsoft 365 |
 | [`company-wizard-microsoft-adminConsent`](../../design/mockups/company-setup/company-wizard-microsoft-adminConsent-light.png) | waiting for admin consent: link to send, **Continue** allowed |
 | [`company-wizard-microsoft-checkFailed`](../../design/mockups/company-setup/company-wizard-microsoft-checkFailed-light.png) | error: tenant rejects the client |
-| [`company-wizard-denyList`](../../design/mockups/company-setup/company-wizard-denyList-light.png) | deny list |
-| [`company-wizard-denyList-invalid`](../../design/mockups/company-setup/company-wizard-denyList-invalid-light.png) | wrong host |
+| `company-wizard-denyList` | deny list |
+| `company-wizard-denyList-invalid` | wrong host |
 | [`company-wizard-publish-ready`](../../design/mockups/company-setup/company-wizard-publish-ready-light.png) | Publish: name and summary |
 | [`company-wizard-publish-busy`](../../design/mockups/company-setup/company-wizard-publish-busy-light.png) | busy |
 | [`company-wizard-publish-done`](../../design/mockups/company-setup/company-wizard-publish-done-light.png) | link, code, profile, IT guide |
