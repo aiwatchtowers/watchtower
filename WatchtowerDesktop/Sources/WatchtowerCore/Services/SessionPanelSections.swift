@@ -145,14 +145,20 @@ package struct SessionPanelSections: Equatable, Sendable {
             let section = panelSection(of: session.id, liveIDs: liveIDs, statuses: statuses)
             if heldInGroup(session.id, section: section, sticky: sticky) { groupSessions.append(session) } else { mainSessions.append(session) }
         }
-        let folded = goalSessions(mainSessions, umbrellas: umbrellas, goals: goals)
-        let foldedIDs = Set(folded.values.joined().map(\.id))
-        mainSessions.removeAll { foldedIDs.contains($0.id) }
+        // The sessions listed that show their goal's Watchman view.
+        let heads = Set(mainSessions.map(\.id).filter { umbrellas[$0] == nil && goals[$0] != nil })
+        // Those another listed one shows it for, by that one, in the saved
+        // order: the fold is flat. One whose umbrella is not listed (deleted
+        // with Undo, just finished) keeps a row of its own.
+        let foldedUnder = umbrellas.filter { heads.contains($0.value) }
+        let folded = Dictionary(grouping: mainSessions.filter { foldedUnder[$0.id] != nil }) { foldedUnder[$0.id] ?? 0 }
+        mainSessions.removeAll { foldedUnder[$0.id] != nil }
         // A finished sub-session of a main-list parent stays under it (spec
         // 2026-11-18 §6.5), drawn finished, never folded away from its
-        // parent. Under an umbrella it goes to the group: the goal's sessions
-        // at work are folded there, a finished one must not stand out.
-        var mainIDs = Set(mainSessions.map(\.id)).subtracting(folded.keys)
+        // parent. Under an umbrella it goes to the group, fold or no fold:
+        // the goal's sessions at work are folded there, a finished one must
+        // not stand out, nor jump back when the last of them ends.
+        var mainIDs = Set(mainSessions.map(\.id)).subtracting(heads)
         while let index = groupSessions.firstIndex(where: { $0.parentSessionID.map(mainIDs.contains) ?? false }) {
             let child = groupSessions.remove(at: index)
             mainSessions.append(child)
@@ -160,8 +166,11 @@ package struct SessionPanelSections: Equatable, Sendable {
         }
         groupSessions.sort { finishedFirst($0, $1, statuses: statuses) }
         // Sub-sessions under their parent within each list; a child of a
-        // folded parent stays at the top of the main list.
-        let nestedMain = SessionNestingPresentation.nest(mainSessions)
+        // parent in the group stays at the top of the main list, one of a
+        // session in a goal's fold stands under that goal's umbrella.
+        var parents: [Int64: Int64] = [:]
+        for session in mainSessions { parents[session.id] = session.parentSessionID.flatMap { foldedUnder[$0] } }
+        let nestedMain = SessionNestingPresentation.nest(mainSessions, parents: parents)
         let nestedGroup = SessionNestingPresentation.nest(groupSessions)
         let isOpen = { (umbrella: Int64) in goals[umbrella].map(openGoals.contains) ?? false }
         let numbered = nestedMain.flatMap { [$0.row.id] + (isOpen($0.row.id) ? folded[$0.row.id] ?? [] : []).map(\.id) }
@@ -183,25 +192,14 @@ package struct SessionPanelSections: Equatable, Sendable {
                 waiting: under.count { waiting.contains($0.id) }, expanded: isOpen(umbrella)
             )
         }
+        var mainRows = rows(nestedMain)
+        for index in mainRows.indices { mainRows[index].countsSubSessions = folds[mainRows[index].id] == nil }
         let groupRows = rows(nestedGroup)
         let pinned = expanded ? nil : groupRows.first { $0.id == sticky?.sessionID }
         return Self(
-            main: rows(nestedMain), finished: expanded ? groupRows : [], finishedCount: groupRows.count,
+            main: mainRows, finished: expanded ? groupRows : [], finishedCount: groupRows.count,
             pinned: pinned, expanded: expanded, groupRows: groupRows, folds: folds
         )
-    }
-
-    /// The sessions of `main` another listed one shows the Watchman view for,
-    /// by that one, each goal's in the order nesting gives them. One whose
-    /// umbrella is not in `main` (deleted with Undo, just finished) is in
-    /// none: it keeps a row of its own.
-    private static func goalSessions(
-        _ main: [TerminalSession], umbrellas: [Int64: Int64], goals: [Int64: Int64]
-    ) -> [Int64: [TerminalSession]] {
-        guard !umbrellas.isEmpty else { return [:] }
-        let heads = Set(main.map(\.id).filter { umbrellas[$0] == nil && goals[$0] != nil })
-        let under = Dictionary(grouping: main.filter { umbrellas[$0.id].map(heads.contains) ?? false }) { umbrellas[$0.id] ?? 0 }
-        return under.mapValues { SessionNestingPresentation.nest($0).map(\.row) }
     }
 
     /// Whether a row folds into the group. Its real section decides, except

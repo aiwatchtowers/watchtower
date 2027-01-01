@@ -199,12 +199,12 @@ struct TerminalSessionRow: View {
         }
     }
 
-    /// The state label, a parent's `· N sub-sessions` and, while an
-    /// agent's message sits in the prompt, its warning (§6.5, §6.6).
+    /// The state label, a parent's `· N sub-sessions` (not over a goal's
+    /// fold, which counts them) and, while an agent's message sits in the prompt, its warning (§6.5, §6.6).
     private func stateLine(_ caption: String) -> some View {
         HStack(spacing: Spacing.small) {
             SessionStateLabel(state: row.state, caption: caption)
-            if let suffix = SessionNestingPresentation.subSessionsSuffix(row.state.liveSubSessions) {
+            if row.countsSubSessions, let suffix = SessionNestingPresentation.subSessionsSuffix(row.state.liveSubSessions) {
                 Text(suffix).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             if messageInPrompt {

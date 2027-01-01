@@ -286,7 +286,8 @@ final class SessionPanelSectionsTests: XCTestCase {
     func testNoUmbrellasGivesTodaysSections() {
         let statuses = [finished(3)]
         for expanded in [false, true] {
-            let result = goal(statuses: statuses, umbrellas: [:], waiting: [2], openGoals: [70], expanded: expanded)
+            let result = goal(statuses: statuses, umbrellas: [:], goals: [:], waiting: [2], openGoals: [70],
+                              expanded: expanded)
             XCTAssertTrue(result.folds.isEmpty)
             XCTAssertEqual(result.main.map(\.id), [4, 1, 2, 3], "nested, the finished one too")
             XCTAssertEqual(result.main.map(\.depth), [0, 0, 1, 1])
@@ -309,6 +310,69 @@ final class SessionPanelSectionsTests: XCTestCase {
                 XCTAssertEqual(result.finishedCount, 1)
             }
         }
+    }
+
+    /// The goal's last other session ends: no fold any more, and none of the finished ones jumps back under the umbrella.
+    /// Without an umbrella (taken back) they stand under their parent, as today.
+    func testFinishedSessionsStayInTheGroupWhileTheGoalHasAnUmbrella() {
+        let ended = [finished(2), finished(3)]
+        for openGoals: Set<Int64> in [[], [70]] {
+            let last = goal(statuses: ended, umbrellas: [:], goals: [1: 70], openGoals: openGoals, expanded: true)
+            XCTAssertTrue(last.folds.isEmpty)
+            XCTAssertEqual(last.main.map(\.id), [4, 1])
+            XCTAssertEqual(last.finished.map(\.id), [3, 2])
+        }
+        let takenBack = goal(statuses: ended, umbrellas: [:], goals: [:], expanded: true)
+        XCTAssertEqual(takenBack.main.map(\.id), [4, 1, 2, 3])
+        XCTAssertEqual(takenBack.finishedCount, 0)
+        let umbrellaEnded = goal(statuses: ended + [finished(1)], umbrellas: [:], goals: [:], expanded: true)
+        XCTAssertEqual(umbrellaEnded.main.map(\.id), [4])
+        XCTAssertEqual(Set(umbrellaEnded.finished.map(\.id)), [1, 2, 3])
+    }
+
+    /// 5 is a sub-session of the folded 2 and has no goal: it stands under 2's umbrella, not at its own place.
+    func testAChildOfAFoldedSessionStandsUnderTheUmbrella() {
+        for openGoals: Set<Int64> in [[], [70]] {
+            let result = goal(openGoals: openGoals, ids: [1, 2, 3, 4, 5, 6], parents: [2: 1, 3: 1, 5: 2, 6: 5], saved: [5, 6, 4, 1, 2, 3])
+            XCTAssertEqual(result.main.map(\.id), [4, 1, 5, 6], "\(openGoals)")
+            XCTAssertEqual(result.main.map(\.depth), [0, 0, 1, 2])
+            XCTAssertEqual(result.visibleOrder, openGoals.isEmpty ? [4, 1, 5, 6] : [4, 1, 2, 3, 5, 6])
+            XCTAssertEqual(result.main[2].session.parentSessionID, 2, "its real parent is not rewritten")
+        }
+    }
+
+    /// 5 is a sub-session of the folded 2 and the umbrella of a goal inside the first one, with 6 under it.
+    func testANestedGoalOfAFoldedSessionGoesWithItsFold() {
+        for openGoals: Set<Int64> in [[], [70], [80], [70, 80]] {
+            let result = goal(
+                umbrellas: [2: 1, 3: 1, 6: 5], goals: [1: 70, 2: 70, 3: 70, 5: 80, 6: 80], openGoals: openGoals,
+                ids: [1, 2, 3, 4, 5, 6], parents: [2: 1, 3: 1, 5: 2, 6: 5], saved: [5, 6, 4, 1, 2, 3])
+            XCTAssertEqual(result.main.map(\.id), [4, 1, 5], "\(openGoals)")
+            XCTAssertEqual(result.main.map(\.depth), [0, 0, 1])
+            XCTAssertEqual(result.folds[5]?.rows.map(\.depth), [2])
+            XCTAssertEqual(result.visibleOrder,
+                           [4, 1] + (openGoals.contains(70) ? [2, 3] : []) + [5] + (openGoals.contains(80) ? [6] : []))
+        }
+    }
+
+    /// The umbrella was handed over itself and is a sub-session of one it folds: every row once.
+    func testAnUmbrellaUnderItsOwnFoldedSessionIsListedOnce() {
+        let result = goal(openGoals: [70], parents: [1: 2, 3: 1])
+        XCTAssertEqual(result.visibleOrder, [4, 1, 2, 3])
+        XCTAssertEqual(result.main.map(\.depth), [0, 0])
+    }
+
+    /// The fold is flat: a sub-session dragged over its parent stays there.
+    func testAFoldKeepsTheSavedOrder() {
+        let result = goal(openGoals: [70], parents: [2: 1, 3: 2], saved: [4, 1, 3, 2])
+        XCTAssertEqual(result.folds[1]?.rows.map(\.id), [3, 2])
+    }
+
+    /// The fold counts the umbrella's sessions, its row does not count them again; any other parent still does.
+    func testOnlyAnUmbrellaWithAFoldLeavesItsSubSessionsUncounted() {
+        XCTAssertEqual(goal().main.map(\.countsSubSessions), [true, false])
+        XCTAssertEqual(goal(openGoals: [70]).folds[1]?.rows.map(\.countsSubSessions), [true, true])
+        XCTAssertEqual(goal(umbrellas: [:], goals: [1: 70]).main.map(\.countsSubSessions), [true, true, true, true])
     }
 
     /// It finished in front of the owner: still on the panel, in the fold or under the umbrella.

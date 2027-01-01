@@ -41,12 +41,17 @@ extension WorkbenchesViewModel {
         openGoalFolds(projectID: projectID).contains(goalTarget)
     }
 
-    /// The fold line's click: remembered per goal of the workbench.
+    /// The fold line's click: remembered per goal of the workbench. A
+    /// keyboard cursor on a row that closing hides goes to the umbrella.
     func setGoalFoldExpanded(_ expanded: Bool, goalTarget: Int64, projectID: Int64) {
         var open = openGoalFolds(projectID: projectID)
         if expanded { open.insert(goalTarget) } else { open.remove(goalTarget) }
         goalFolds[projectID] = open
         defaults.set(open.sorted(), forKey: Self.goalFoldsKey(workbenchID: projectID))
+        guard !expanded, let cursor = panelCursor,
+              let fold = panelSections(projectID: projectID, withPlaces: false).folds.values.first(where: { $0.goalTarget == goalTarget }),
+              fold.rows.contains(where: { $0.id == cursor }), !fold.shown.contains(where: { $0.id == cursor }) else { return }
+        panelCursor = fold.umbrella
     }
 
     /// A workbench's sessions as the panel splits them (pending deletes are

@@ -608,6 +608,25 @@ final class WorkbenchesViewModelPanelSectionsTests: XCTestCase {
         XCTAssertFalse(texts.contains { $0.contains("waiting") }, "\(texts)")
     }
 
+    /// `· 2 sub-sessions` is drawn on a parent, not on an umbrella over its fold.
+    func testAnUmbrellasRowDoesNotCountWhatItsFoldCounts() async throws {
+        let parent = try await insertSession("Parent")
+        var child = try await insertSession("Child")
+        child.parentSessionID = parent.id
+        let status = SessionAgentStatus(sessionID: parent.id, workbenchID: projectID, workbenchName: "acme", title: "Parent",
+                                        state: .live(.subSessionsWorking, liveSubSessions: 2), at: nil)
+        for (umbrellas, isDrawn) in [([child.id: parent.id], false), ([:], true)] as [([Int64: Int64], Bool)] {
+            let row = try XCTUnwrap(SessionPanelSections.grouping(
+                sessions: [parent, child], savedOrder: [parent.id, child.id], statuses: [parent.id: status], liveIDs: [parent.id],
+                now: Date(), expanded: false, sticky: nil, umbrellas: umbrellas, goals: [parent.id: 70, child.id: 70]
+            ).main.first)
+            let view = TerminalSessionRow(row: row, actions: SessionRowActions(open: { _ in }, rename: { _ in }, delete: { _ in }))
+            let texts = try view.inspect().findAll(ViewType.Text.self).map { try $0.string() }
+            XCTAssertEqual(texts.contains("· 2 sub-sessions"), isDrawn, "\(texts)")
+            XCTAssertTrue(texts.contains("Sub-sessions working"))
+        }
+    }
+
     /// The panel itself: the line under the umbrella, a click that opens the goal's fold, the rows in it.
     func testThePanelsFoldLineOpensTheGoal() async throws {
         let ids = try await sessions(3)

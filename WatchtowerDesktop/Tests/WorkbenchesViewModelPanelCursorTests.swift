@@ -157,6 +157,33 @@ final class WorkbenchesViewModelPanelCursorTests: XCTestCase {
         withExtendedLifetime(watchman) {}
     }
 
+    /// Closing a fold with the cursor on a row it hides puts the cursor on the umbrella; the row on screen stays, and so
+    /// does a cursor elsewhere.
+    func testClosingAFoldTakesTheCursorFromAHiddenRow() async throws {
+        let vm = makeVM()
+        let (a, b, c) = try await threeRows(vm)
+        let own = try await insertSession("Own")
+        await vm.loadSessions(projectID: projectID)
+        let armings = Dictionary(uniqueKeysWithValues: [a, b, c].map { session in
+            (session.id, WatchmanArmedState(
+                arming: .viaTarget(since: nil), targets: [70], goal: .init(met: 0, total: 1), goalTarget: 70,
+                umbrella: session.id == c.id ? nil : c.id, workbench: projectID))
+        })
+        let watchman = WatchmanCenter(runner: FakeCLIRunner(), armings: armings)
+        vm.watchman = watchman
+        putOnScreen(b, vm)
+        for (cursor, after) in [(a, c), (b, b), (c, c), (own, own)] {
+            vm.setGoalFoldExpanded(true, goalTarget: 70, projectID: projectID)
+            vm.panelCursor = cursor.id
+            vm.setGoalFoldExpanded(false, goalTarget: 70, projectID: projectID)
+            XCTAssertEqual(vm.panelCursor, after.id, cursor.title)
+        }
+        vm.panelCursor = nil
+        vm.setGoalFoldExpanded(false, goalTarget: 70, projectID: projectID)
+        XCTAssertNil(vm.panelCursor)
+        withExtendedLifetime(watchman) {}
+    }
+
     /// A live session whose agent may be working (no hook reported yet:
     /// running) is never deleted by ⌘⌫ alone: the page asks first.
     func testCommandDeleteOnAWorkingSessionAsksFirst() async throws {
