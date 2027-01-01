@@ -139,7 +139,7 @@ The owner closed the check without running it on 2026-10-25 (ask #497, not a pri
 |---|---|---|
 | G1 | The helper CLI through the `bin/watchtower` symlink, from Terminal, from an agent's shell (a hook's parent) and from a temporary user launchd job | osstatus 0 every time, 1–18 ms, no dialog |
 | G3, without the SE key | `Probe.app` writes the item and the helper CLI reads it; the CLI rewrites it and `Probe.app` reads it | the same SHA-256 on both sides, no dialog |
-| G4 | 0.1.0 writes; a rebuilt, re-signed, re-notarized 0.1.1 (another version string in the binary) reads it, rewrites it, deletes it; the next read is -25300 | osstatus 0 for each, no dialog — the step the login-keychain check failed (`errSecInvalidOwnerEdit`, [go-hub.md](go-hub.md)) |
+| G4 | 0.1.0 writes; a rebuilt, re-signed, re-notarized 0.1.1 (another version string in the binary) reads it, rewrites it, deletes it; the next read is -25300 | osstatus 0 for each, no dialog — the step the login-keychain check failed (`errSecInvalidOwnerEdit`, [go-hub-hosts.md](go-hub-hosts.md)) |
 | G5 | Unsigned ad-hoc build: add, read, delete | -34018, -25300, -34018; nothing created in the login keychain |
 | — | The same binary signed by the same team with no entitlements, as the CLI is signed today | -25300: the signature alone gives no access, the access group does |
 
@@ -244,7 +244,7 @@ Verdict: the bar is met for all four shapes (inbox mentions cycle, linkscan cycl
 - `scripts/build-app.sh` embeds the app's Developer ID profile in the helper too and signs it (identifier `watchtower`, hardened runtime) with `scripts/WatchtowerCLI.entitlements` merged at sign time: application identifier `<TEAM>.com.watchtower.desktop`, team identifier, `keychain-access-groups = [<TEAM>.com.watchtower.desktop]`. The team id never enters the repo. Without a profile the helper is signed with no entitlements and the build warns (that build makes `dev` keys); ad-hoc builds get none. `scripts/tests/test-build-app-cli-helper.sh` pins layout, order and the zip.
 - The CLI-only Mac download `Watchtower-CLI-<v>-arm64.zip` holds a stapled `Watchtower CLI.app`; `scripts/install.sh` links `Contents/Helpers/Watchtower CLI.app/Contents/MacOS/watchtower`.
 - `CLIBinaryStore` copies the whole bundle to `~/Library/Application Support/Watchtower/bin/Watchtower CLI.app` and makes `bin/watchtower` a relative symlink to its executable, so hook and MCP command lines keep their path ([tray-daemon-lifecycle.md](tray-daemon-lifecycle.md)).
-- `findBridge` (`internal/hub/desktop.go`) takes the outermost `.app` on the executable's path, so a CLI in the nested helper finds its own app's bridge ([go-hub.md](go-hub.md)).
+- `findBridge` (`internal/hub/desktop.go`) takes the outermost `.app` on the executable's path, so a CLI in the nested helper finds its own app's bridge ([go-hub-transports.md](go-hub-transports.md)).
 
 ### `watchtower db shell`
 
@@ -310,7 +310,7 @@ Two unlockers at once: the flock serializes them and the second reports already 
 
 ### Moving to a new Mac
 
-Migration Assistant (Mac to Mac) carries the folder: ciphertext, `dbkey.json`, `dbkey.recovery`, the sign-ins inside the database, the remaining secret files, Memory. It does not carry the key. It also carries the hub's identity file (`~/.local/share/watchtower/.hub/identity.key`, [go-hub.md](go-hub.md)) and the hub sidecar with its phone list, so whether the phone must pair again after the move is G9's check; the Unlocked text and the guide tell the owner to pair again (spec §8.1), which is safe either way. A Time Machine restore brings no Watchtower data (#605). If Migration Assistant drops the backup exclusion attribute, `db migrate` re-applies it before it opens the database, so also while the key is missing ([time-machine-exclusion.md](time-machine-exclusion.md)). #601's lease is unchanged: no lock by withholding the key ([revoke-purge.md](revoke-purge.md)).
+Migration Assistant (Mac to Mac) carries the folder: ciphertext, `dbkey.json`, `dbkey.recovery`, the sign-ins inside the database, the remaining secret files, Memory. It does not carry the key. It also carries the hub's identity file (`~/.local/share/watchtower/.hub/identity.key`, [go-hub-hosts.md](go-hub-hosts.md)) and the hub sidecar with its phone list, so whether the phone must pair again after the move is G9's check; the Unlocked text and the guide tell the owner to pair again (spec §8.1), which is safe either way. A Time Machine restore brings no Watchtower data (#605). If Migration Assistant drops the backup exclusion attribute, `db migrate` re-applies it before it opens the database, so also while the key is missing ([time-machine-exclusion.md](time-machine-exclusion.md)). #601's lease is unchanged: no lock by withholding the key ([revoke-purge.md](revoke-purge.md)).
 
 ### Seams Stage 3 needs (left in place)
 

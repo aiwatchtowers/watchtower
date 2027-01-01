@@ -16,7 +16,7 @@ The project console is gone: the Mac's **Watchman** tab, its chat, Now and undo,
 
 ## What stays
 
-- `watchman.merged`, `orchestrator_feed` (watchman and merge entries only) and `orchestrator_setup` (see [go-hub.md](go-hub.md)). `watchman_act`'s `orchestrator.undo`, `.confirm`, `.clear` and `.now_refresh` answer `unsupported`, and so does a `tune_turn` in the `orchestrator` context.
+- `watchman.merged`, `orchestrator_feed` (watchman and merge entries only) and `orchestrator_setup` (see [go-hub-watchman.md](go-hub-watchman.md)). `watchman_act`'s `orchestrator.undo`, `.confirm`, `.clear` and `.now_refresh` answer `unsupported`, and so does a `tune_turn` in the `orchestrator` context.
 - Old `context_type = 'orchestrator'` chats, `orchestrator_now`, `orchestrator_undo` and the 00225 seed stay in the database with no reader; workbench delete and merge still clean them. `LLMPurposeNames` keeps the `orchestrator.*` rows.
 - `ai query --compose orchestrator` refuses: "the project console was removed (#3058); talk to Watchman in a session's goal chat".
 - `WorkspacePane` decodes a saved console pane as `.board`.

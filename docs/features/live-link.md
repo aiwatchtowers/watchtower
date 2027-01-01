@@ -33,7 +33,7 @@ into several events, and only a single record over the budget goes without its b
 the truth (the zone) and one order (its `seq`). The old single `record` field stays for old clients;
 `HelloOk.capabilities` lists `records_inline`. The hub's vendored client and the generated proto are pinned to relay
 `771a99e` (`internal/hub/transport/relay/VERSION`); the Kit's proto pin is a Task 8 matter (below). Details:
-[go-hub.md](go-hub.md) (`relaytest`, the hub's R3 rule).
+[go-hub-mailbox.md](go-hub-mailbox.md) (`relaytest`, the hub's R3 rule).
 
 ### R2 — ops over the socket
 
@@ -42,7 +42,7 @@ the truth (the zone) and one order (its `seq`). The old single `record` field st
   A socket lost after the frame went out leaves the outcome unknown: reads and all-conditional saves/deletes are sent
   again over HTTPS (a landed item comes back as a conflict on the hub's own record); any other op returns
   `transport.ErrUnavailable` and its caller re-reads. An op unanswered for 30 s (`socketOpTimeout`) counts as unknown.
-  See [go-hub.md](go-hub.md), "Relay ops over the open socket".
+  See [go-hub-transports.md](go-hub-transports.md), "Relay operations".
 - **Phone** (`HostedRelaySession.send`): `changes`, `save`, `delete`, `create_upload`, `get_download` and every
   `get_account_state` go as `Request` frames on the device's socket; `register`, `challenge`, `login` and `vouch_hub`
   stay HTTPS. The same resend rule as the hub. See [relay-client.md](relay-client.md), "Ops over the socket".
@@ -70,7 +70,7 @@ arrival order. The processor's locks are split per mailbox (`boxLock`), per cont
 before it writes the queued echoes, so the slices' save starts ahead of the applied echo's. A `PublishNow` arriving
 while a publisher cycle runs is taken between its kinds. The spec's "echo and slices in one save where they share a
 zone" never applies on the relay (echoes go to the mailbox zone, slices to the data zone), so each is its own save.
-Full lock order and limits: [go-hub.md](go-hub.md), "Mailbox events on their own lane".
+Full lock order and limits: [go-hub-mailbox.md](go-hub-mailbox.md), "The event lane".
 
 ### R5 — optimistic apply on the phone
 

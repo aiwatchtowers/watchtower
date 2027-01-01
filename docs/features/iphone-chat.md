@@ -51,7 +51,7 @@ Go: `internal/db` (`TestChatLeaseCases`, `TestLease_*`, `TestChatSearch_SharedCa
 
 ## Inbox Tune sheet (2026-12-02, #2427, ask #1997)
 
-The phone's Tune is the Mac panel's chat ([tuning-chat.md](tuning-chat.md)), reached only through the hub's Tune kinds and the `tune_feed` record ([go-hub.md](go-hub.md) "Inbox Tune from the phone"), never through the main chat's `chat_*` kinds or the engine.
+The phone's Tune is the Mac panel's chat ([tuning-chat.md](tuning-chat.md)), reached only through the hub's Tune kinds and the `tune_feed` record ([go-hub-tune.md](go-hub-tune.md)), never through the main chat's `chat_*` kinds or the engine.
 
 - **Button.** **Tune** (`slider.horizontal.3`, leading in the Inbox's toolbar, root and folder screens; `inboxTuneButton`) shows only when the heartbeat's `capabilities.inbox_tune` is `on` and this phone's grant record allows chat (`InboxTune.showsButton`; a missing record hides it, stricter than the Chats tab). Its folder is the one on screen: a folder's id, Needs approval's, else the root's (`InboxTune.folderID`), captured when pressed.
 - **Sheet** (`InboxTuneSheet`, `InboxTuneSession`, `TuneChatClient`): `ChatUI`'s feed and composer — "Tune Inbox", **Close** leading, "Tell me what to change…"; no paperclip, routing pill, pickers, regenerate or edit. Stop shows only on this phone's own turn (`stoppable` and `started_by`). Send is held with "Waiting for your Mac…" while the Mac is away, and while `tune_start` is on its way. A revoke while it is open replaces the content with the not-allowed state (the Chats tab's titles and lines).
