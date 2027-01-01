@@ -261,7 +261,7 @@ A part has the level of its most critical submodule.
 | Providers and harnesses | C1 | SM | Claude, Codex, Copilot, OpenCode, Antigravity and local Ollama. | [ai-providers-and-cost](guide/concepts/ai-providers-and-cost.md), [model-provider-registry](features/model-provider-registry.md), [adding-a-harness](features/adding-a-harness.md), [agy-harness](features/agy-harness.md) |
 | Quota routing | C2 | M | Move work to the other provider when a quota ends. | [provider-fallback](features/provider-fallback.md) |
 | Usage and plan limits | C3 | T | Ledger of AI calls and the state of subscription plans. | [plans](guide/features/plans.md), [llm-usage-ledger](features/llm-usage-ledger.md), [claude-plan-limits](features/claude-plan-limits.md) |
-| Prompts | C2 | O | Stored prompts and their tuning. | [llm-pipelines](llm-pipelines.md) |
+| Prompts | C2 | O | Stored prompts and their tuning. | [ai-pipelines](features/ai-pipelines.md) |
 
 - **Go:** `agentloop`, `harness`, `llmusage`, `planusage`, `pricing`, `prompts`, `providerhealth`, `providerrouting`, `providers`, `replyschema`, `sessions`, `streamline`
 - **Swift and others:** Views/Usage, Settings
@@ -297,7 +297,7 @@ A part has the level of its most critical submodule.
 
 | Submodule | Level | Data | What it does | Read more |
 |---|---|---|---|---|
-| MCP server | C1 | MO | Read-only Watchtower data for any MCP client. | [mcp-server](mcp-server.md), [developer-surface](features/developer-surface.md) |
+| MCP server | C1 | MO | Read-only Watchtower data for any MCP client. | [mcp-server](features/mcp-server.md), [developer-surface](features/developer-surface.md) |
 | Claude Code and Codex integration | C2 | CO | Skill pack, hooks and tools for coding agents. | [claude-code-integration](guide/features/claude-code-integration.md) |
 | Stream Deck | C1 | OT | Answer asks, approvals and reviews and start automations from hardware keys; plan limits and the Mac's load on a key. | [stream-deck](guide/features/stream-deck.md), [stream-deck](features/stream-deck.md) |
 
