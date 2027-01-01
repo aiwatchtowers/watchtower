@@ -1,0 +1,90 @@
+# Go hub: the phone's actions
+
+Part of [go-hub.md](go-hub.md). How the hub applies an action from a phone, what it answers, and what happens to work that outlives its deadline or a restart. How the mailbox is read and written is in [go-hub-mailbox.md](go-hub-mailbox.md); the Inbox, Tune and Watchman kinds are in [go-hub-inbox.md](go-hub-inbox.md), [go-hub-tune.md](go-hub-tune.md) and [go-hub-watchman.md](go-hub-watchman.md).
+
+`internal/hub/actions` holds the processor, the ledger rules and the dispatcher; `internal/hub/actions/handlers` holds one handler per kind (`handlers.Register`). Every kind has a `NudgeTable` row: the slices a pass republishes after it applied the action.
+
+## Deadlines and replays
+
+- One handler call has 2 minutes (`HandlerTimeout`), and every handler answers within its own 30 s (`handlers.DefaultTimeout`).
+- An action expires after 7 days (`ActionMaxAge`); a session request and an automation run after 24 h (`sessionRequestKinds`, `SessionRequestMaxAge`).
+- **Claimed begun.** The kinds in `NonIdempotentKinds`, and those `KindOptions.NonIdempotentFor` picks from the params, are recorded as begun before their handler runs. A hub that stops in the middle answers them `outcome_unknown` and never runs them again. Any other kind is run again.
+- **A repeat** gets the stored echo. One whose ledger row is gone (pruned after 8 days, or an echo that cannot be read) is `outcome_unknown` with its fallback sentence, never `applied`: its first answer may have been a refusal (`Processor.repeat`).
+- A `probe` action without a `nonce` is applied, and its result names the hub: a phone or a test can check the lane with a bare action.
+- An echo or control the relay refuses for a lapsed entitlement, a quota or an outdated protocol waits in `control_queue` and is retried each pass. Only a record too large or a forbidden mailbox is dropped.
+
+## Every failed echo carries a sentence
+
+- A failed or expired echo always carries a message the phone can show as it is. A handler's empty message becomes `actions.FallbackMessage(reason)`, an expiry "Your tower did not get this in time — send it again" (`expiredOutcome`), an unknown or refused kind its own sentence, and a refusal that names nothing more specific `actions.RefusedMessage`.
+- `outcome_unknown` never says the action did not happen. An `inbox_act` result the hub cannot decode is `outcome_unknown`, not `write_failed`.
+- **The phone's side.** The Kit's `ActionReason.failureText` mirrors these sentences for an older hub (`TestFallbackMessagesMatchThePhone`). `PendingAction.hubMessage` and `failureText(fallback:)` give a screen the hub's sentence, else its reason's, else the screen's own.
+- **Error text never leaves the Mac.** The handlers answer `write_failed` through `writeFailed(step, err, sentence)`. The log line names the error by its class only (`failureClass`: a SQLite error's code and extended code, `context canceled` or `context deadline exceeded`, else `logreason.With`); the phone gets a sentence.
+- An `ask_answer` re-run whose answer is saved but whose kept delivery cannot be read is `applied` with no delivery, never `write_failed`.
+- **Wording.** Phone-facing messages call the hub "your tower" (PROJ-21). A `device_not_allowed` refusal names the step for the hub's kind: the Mac app's Settings → Mobile, or `watchtower hub allow <phone id> typing|start_sessions|permissions` on a server (`handlers.Deps.ServerHost`, from `hubKindOf`).
+
+## `session_stop`
+
+- **Grant.** It needs the typing grant, as `session_interrupt` does: whoever may type Esc into a session may stop it. A device not linked or without typing is `device_not_allowed` ("This phone is not allowed to stop sessions"). Grants that cannot be read are `write_failed` ("Your tower could not read this phone's permissions — try again"), and a start's too. The phone's `SessionActionsModel.canStop` takes the same terms as `canInterrupt`, so Stop is not offered where it would be refused.
+- **It is bound to a launch.** The handler reads the session's live run, then sends `StopLaunch(session, run)` (`handlers.SessionPort`; `handlers.ErrRunChanged` is `sessionstart.ErrRunChanged`), so a session that relaunched in between is never stopped in its place. On `ErrRunChanged` it reads the run again: nothing running is `applied`; a new launch is `conflict` ("This session restarted on your tower — stop it again if you mean to").
+- **An ended session is `applied`** with no Stop sent: what the phone asked for holds. Only a tower with no session host (`noSessionHost`, marked by `handlers.Hostless`), where nothing can run, answers `session_not_running`.
+
+## Late outcomes
+
+`session_start`, `session_stop`, `session_close`, the board kinds, `automation_run` and the Watchman kinds run through `withLateOutcome` (`handlers/running.go`). The deadline must not answer `outcome_unknown` while the work goes on: the phone's Try again would start a second session.
+
+- **Held, then the real outcome.** When the work outlasts `DefaultTimeout` (a worktree to place, a wait on the database lock) the phone is answered `held` with no reason, and the Kit leaves the row as it was. The work runs on, and its own outcome goes through `Processor.LateEcho` into the same record and replaces the ledger's stored `held`. A late `applied` nudges the kind's slices first, as a pass does.
+- **Early `held` with the session** (`withStartedSession`). `watchman_start` goes on after it started a session. So as soon as the launch returns it stores the id in its `running_actions` row and in the begun ledger record (one transaction) and answers `held {session_id}`; every later outcome carries the id.
+  - A launch slower than the deadline is the exception: `held` has already gone without the id, no second `held` follows, and the late final echo carries the id only if the launch made a session (`TestWatchmanStart_LateLaunchKeepsTheSession`).
+  - A process that stops after the launch returned answers `outcome_unknown` with the id; one that stops during the launch, without it (`TestWatchmanStart_RestartAtTheLaunchIsOutcomeUnknown`). Without a late-echo writer or a stored row there is no early answer, and a passed deadline is `outcome_unknown` with the id.
+- **Kept until echoed.** From the deadline until the late echo is written the action is a row of the sidecar's `running_actions`: identity columns under the phone's link, never params. `Request.LinkedAt` carries the link, and `LateEcho` refuses (`ErrNotDecided`) an action of an earlier link, so after a re-link old work never settles the new link's action of the same record name.
+- **Who wins.** One echo replaces a `held` entry: the work's own, or a later process's `outcome_unknown`, whichever comes first; the other gets `ErrNotDecided`. `decideLate` decides under `Processor.mu` and reads the ledger again inside the deciding write transaction, so a writer of a stopped hub never overwrites a final the next hub decided.
+
+### Hub restarts
+
+`handlers.Running`, one per supervisor and so per process, holds the actions not yet decided in this process (`live`) and the outcomes that ended while no hub was attached (`done`). An action moves between them under one lock, so a new hub never takes live work for a dead process's.
+
+- **Attach.** The runtime calls `StartRunning` once its write gate is set (`applyGate`), before its passes run. It settles every kept row in the background. Live work goes on and echoes through the new hub when it ends. An outcome that ended while detached is echoed as it was. Anything else is work of a process that stopped: `outcome_unknown` ("Your tower restarted while applying this — check it there", params `{}`, because the Kit decodes params as an object). The rows are read before the kept outcomes are taken, so a failed read loses none.
+- **Detach.** `StopRunning` runs in `wiring.close`, after the passes stopped and before the processor goes. It detaches both late-echo writers (the running actions' and the held lines' `late_echoes`) and waits at most 2 s in all (`stopRunningWait`) for the echoes being written. A write past the bound blocks no lock, so the next hub's `StartRunning` never waits for it; it stays live, and if it fails it is tried again through the hub attached since.
+- **Leftovers.** A row whose ledger never committed `held` gets `ErrNotDecided` and is dropped silently: the next pass answers the begun action itself with its stored echo. A late echo that fails otherwise keeps its row. While the hub stays attached `Running.RetryDone` tries it again on the `DeliverHeld` passes after a backoff of 1 s up to 5 min, else the next `StartRunning` does.
+- A deadline answered without a late-echo writer, or whose row cannot be stored, is `outcome_unknown`.
+
+## Early session start
+
+Spec: [2026-12-31-early-session-start-echo-design.md](../superpowers/specs/2026-12-31-early-session-start-echo-design.md). The phone sends `session_start` with `early: true`. Without it (an older phone, `watchman_start`) a start is synchronous, as the CLI's `Begin`/`Finish`.
+
+- **New session.** The port writes the row, calls `handlers.EarlyStart.Started` (one sidecar transaction: the `early_starts` marker, and the session id in the action's `running_actions` row and begun ledger record) and answers `applied {session_id, stage: "starting"}`. Placement, launch and the launch watch go on under the port's own context (`sessionstart.FinishBudget`, 3 min). `Finished` then deletes the marker, nudges `terminal_session` and, on success, brings the window forward if asked. If `Started` fails or the port is closing, the start is finished before the answer. The target stays in flight until the finish ends: a second start is `conflict`.
+- **Reopen (`open_existing`)** is answered once the session host holds the launch; only the launch watch (about 3 s) runs behind the answer. It has no marker. A session that already runs is answered at once.
+- **What `applied` means**: the session exists and its launch is under way, not that the agent runs. A refusal before the row is still a failed echo with no row: validation, a start in flight, or a missing agent binary the hub can detect before it (the agents with `harness.Caps.LaunchViaCLI`: Codex, Copilot, Antigravity, OpenCode). A missing Claude shows as exit 127 after the answer.
+- **A failure after the answer is written on the row**: the agent's "was not found" line (exit 127), "Watchtower could not record the session's launch", "another start of this workbench is still placing", "the session host is not running" or "could not be read", a placement's own reason; else "The start did not finish — start it again", only while the row has no `agent_state` and no other client launched it. A wait that the finish's own context cut writes only that last line.
+- **On `terminal_session`.** A session that is not live and whose failure is still its row's last state (`agent_failed_at = agent_state_at`) is published `failed` with its `agent_error` (`resolveState`). Only this record says so: `sessionstate.Resolve` keeps hook states run-scoped (PROJ-11), and the Mac shows "Not running". `state_at` stays empty, so no work alert follows from it. `starting` is true while this hub process holds the start in flight (`sessionstart.Starting`), from the row's insert until the finish ends; false for a reopen and for a row another process started.
+- **Marker and recovery.** `early_starts(session_id, started_at)` says an early start has not settled. A finish that could not say how it ended (`handlers.ErrStartNotSettled`: cut off, the host unreadable, the failure not written, a panic) keeps it, and the attached hub settles it at once.
+  - `StartRunning` settles in the background the starts that ended with no hub attached and every marker whose start is not in flight in this process: `FailInterruptedStart`, then the marker goes.
+  - A live run is left alone. With no run in the host the row gets "The tower restarted before this session started"; with an exited run the run-never-marked line, else "was not found" (exit 127), else "The start did not finish — start it again". The write lands only on a row with no `agent_state`. An unreadable host or a failed write keeps the marker.
+- **A hub restart before the echo**: once `Started` has saved the session id, the action answers `outcome_unknown` with it.
+- **Close.** `Port.Close` cancels the background finishes and waits at most 2 s; a finish outliving that records its reason without the host.
+- **Limits.** A `session_stop` while the session is still being placed is not handled. A hub stopping during a reopen's watch settles nothing. A hub dying between the row's write and `Started` leaves an `outcome_unknown` with no id and no marker, and the row stays without a reason.
+
+## Automation start form
+
+- Each `workbenchAutomation` in the `workbench` slice carries `inputs`, the recipe's `automations.inputs_json` array as is (`[]` for none, a built-in or a watch recipe). A runnable automation whose forms would pass 256 KiB in one workbench record publishes no form and reads state `form_on_mac` (an older phone shows its unknown state as "Open on the tower").
+- **`automation_run` param `input`** (a JSON object, omitted when absent). `applyAutomationRun` validates it with `automations.ValidateInput` when the hub applies the action, an offline one too. A recipe with a form never returns the already-active run: a run with input is never coalesced (AUTO-09, `TestAutomationRunWithInputQueuesWhileOneIsActive`).
+- No `input` where a required field has no default is `conflict` ("This automation now needs its start form — refresh and try again, or update Watchtower on the iPhone"). Values the form no longer takes are `invalid_params` with the validator's message. More in [automations.md](automations.md), "Start form".
+
+## Phone recordings on the Mac
+
+The phone sends a recording as an upload, the hub keeps its audio, and the Desktop's `PhoneRecordingQueue` transcribes it. **The hub's audio is the only copy**: the phone deletes its own on `received`.
+
+- **Claim.** The queue claims a job on `recording_queued` and on a rescan of `hub recording list --json` (`{ready, jobs}`) at every watch snapshot; a not-ready answer is skipped and an empty one erases nothing. `recording_claim` answers `audio_path` (the Desktop never derives it), the job's origin, `event_id` and `started_at` (Unix seconds).
+- **Work.** It ingests the audio through `MeetingRecorderCenter.ingestPhoneRecording`, follows the transcriber through `addJobObserver` into `recording_progress` (`upload`, `phase`, `percent`), and finishes with the transcript or a class: `no_speech`, `transcription_failed`, `not_audio`, `unreadable`, `ingest_failed`, `missing_audio`. The `recording_job` slice then reads `transcribing` with its percent, `diarizing` or `summarizing`; a claimed job with no phase reads `queued`.
+- **When the audio goes.** Only after the transcript is saved, or with the hub's 31-day prune (`RecordingJobKeptFor`).
+- **Retries.** `unreadable` and `ingest_failed` are reported and tried again with a backoff (30 s doubling to 30 min). A database not open yet and a calendar read error are tried again unreported, never saved ad-hoc. Only a job failed with one of the six classes claims again (`state.DesktopFailureClasses`); `hub_moved` and `done` are terminal. The phone's texts (`failureTexts`, `TestRecordingFailureTextsPinned`; Swift `testFailureClassesPinned`) never ask it to send the recording again.
+- **Exactly once.** The upload is remembered as `ingesting` before the ingest starts, and the reservation keeps its id (`pending_transcripts.upload_id`), so after a crash a claimed job is matched to its reservation (`phoneRecording(forUpload:)`) instead of being ingested again. Unreadable bookkeeping matches claimed jobs by upload id only and leaves an unmatched one alone. The uploads it took are remembered in the app's defaults.
+- **Title.** An `event_id` this Mac's calendar has links the transcript and takes the event's title; one it lacks saves ad-hoc and untitled. No event is the phone's voice note: `Voice note — d MMM, HH:mm` from `started_at`, in the Mac's time zone (`PhoneRecordingQueue.voiceNoteTitle`). An `event_id` is stored only in a calendar id's shape (`[A-Za-z0-9_.:@-]`, at most 256 bytes), so it cannot carry free text.
+
+## The Mac's load: `mac_load` and `mac_load_request`
+
+- **Slice `mac_load`** (`sources/mac_load.go`), under both MobileSync modes: `mac_load-now` is the `mac_load.get` result, `mac_load-history-<period>` (`hour`, `day`, `week`, `year`) the `mac_load.history` result plus `period`, at most 120 points. `Items` never measures; it returns the last payloads.
+- **Action `mac_load_request`** `{period}`: read-only, no grant. It counts for 2 minutes from the action's `created_at`, so one that arrives later is applied and starts nothing. An unknown period is `invalid_params`; with the switch off, `not_supported`.
+- **Timer** (`mac_load_timer.go`), only while a request counts: `now` every 5 s on the relay and every 30 s over iCloud, each asked chart at once and then every minute. When the last request runs out it stops, and the last records stay with their `at` and `end`.
+- **Restart.** The published payloads are kept in `<workspace>/macload/phone.json` (0600; written once a minute while a phone looks, when it stops looking and when the hub stops), so the first cycle finds the same bytes and sends nothing. Without a readable file `now` is the newest collected minute, and there are no charts. When the history cannot be read either, the source returns `slices.ErrKeepPublished`: the phone keeps its last records, and the kind counts neither for `stuck_since` nor for the first load. It is read again at the next full diff.
+- **Switch.** The heartbeat capability `mac_load: "on"` while `mac_load.enabled` is on and the machine can be read; absent otherwise. The supervisor's 5 s `reconcile` compares it (`followMacLoad`) and republishes the heartbeat and the slice on a change: off deletes the records and the file. See [mac-load.md](mac-load.md).
