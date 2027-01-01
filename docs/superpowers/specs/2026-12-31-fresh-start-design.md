@@ -134,5 +134,5 @@ The list of Task 10 stays, with these changes and additions:
 | Mac `testOlderGroupIsLastAndClosed`, phone `testOlderGroupOnTheCard` | the Mac's group opens and an old row opens; the iPhone's section is last |
 | `TestDaemon_NoSecondBriefAfterTheClearing`, Mac `testNextBriefTomorrowLine`, `testNoBriefForTodayYet` | no AI run that day, also when the brief was made on the other host and there is no local note, on the Mac and on the host after a handover; a day with no brief yet gets one; the button works; the two texts |
 | `TestBriefing_ClearedIsNotANewInstall`, Mac `testClearedIsNotANewInstall` | the next day at 00:10 and 7:59 with no brief and no local note: none is made; at 8:00 one is; a real new install still gets its first at once. The Mac says the same hours |
-| `TestFreshStart_TooLongIsUndone`, `TestFreshStart_TimeOf200k` | the limit of 4 seconds; the measured time, linked and not |
+| `TestInbox11_WholeOrNotAtAll` ("too long", "a sync outwaits it"), `TestFreshStart_TimeOf200k` | the limit of 4 seconds, and that a sync waiting for the lock loses no write; the measured time, linked and not |
 | Mac `testOpenCardGoneAfterFreshStart`, `TestAct_GoneCard` | the pane's and the button's words, also for a card closed on another device |

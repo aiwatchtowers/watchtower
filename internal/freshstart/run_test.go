@@ -156,6 +156,7 @@ func TestFreshStart_SetupDoneWhilePending(t *testing.T) {
 func TestInbox11_WholeOrNotAtAll(t *testing.T) {
 	t.Run("a fault", testFaultAtEachStatement)
 	t.Run("too long", testTooLongIsUndone)
+	t.Run("a sync outwaits it", testSyncOutwaitsTheLimit)
 	t.Run("a full disk", testFullDiskIsUndone)
 }
 
@@ -771,16 +772,45 @@ func testTooLongIsUndone(t *testing.T) {
 	})
 }
 
+// testSyncOutwaitsTheLimit (C147): with the limit and the wait of the
+// product, a clearing that is too slow is undone before a sync that waits for
+// the lock gives up: the sync loses no write.
+func testSyncOutwaitsTheLimit(t *testing.T) {
+	d, path := oldInboxFile(t)
+	wait := time.Duration(scanOne[int](t, d, `PRAGMA busy_timeout`)) * time.Millisecond
+	require.Greater(t, wait, holdLimit, "a write waits longer than the clearing may hold the lock")
+
+	stopSync := syncPages(t, path, wait)
+	var locked time.Time
+	o := at(clearedAt)
+	o.Fence = func() error { locked = time.Now(); return nil }
+	db.SetTestFault(t, func(step string) error {
+		if step == "fresh_start.items" {
+			time.Sleep(time.Until(locked.Add(holdLimit)))
+		}
+		return nil
+	})
+	done, err := Run(context.Background(), d, o)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.False(t, done)
+	pages, longest := stopSync()
+	assert.Greater(t, longest, holdLimit/2, "the sync met the lock")
+	assert.Equal(t, pages*200, scanOne[int](t, d, `SELECT count(*) FROM messages WHERE ts >= '1800000000'`))
+	assert.Equal(t, pages*50, scanOne[int](t, d, `SELECT count(*) FROM gmail_messages WHERE id LIKE 'page-%'`))
+}
+
 // TestFreshStart_TimeOf200k logs how long a large database with texts of an
 // ordinary length takes, on a Mac alone, on one linked to an always-on host,
 // and on a linked one whose sync writes the whole time: the wait for the lock
-// and the time under it. The limit is lifted, so a slow machine is a number
-// in the log and not a failure.
+// and the time under it. The limit is lifted, and with it the 5 s the sync
+// waits for the lock, so a slow machine is a number in the log and not a
+// failure; testSyncOutwaitsTheLimit holds the two to each other.
 func TestFreshStart_TimeOf200k(t *testing.T) {
 	if testing.Short() {
 		t.Skip("stores 220,000 rows")
 	}
-	setHoldLimit(t, 10*time.Minute)
+	const lifted = 10 * time.Minute
+	setHoldLimit(t, lifted)
 	for _, c := range []struct {
 		name            string
 		linked, syncing bool
@@ -802,9 +832,9 @@ func TestFreshStart_TimeOf200k(t *testing.T) {
 			if c.linked {
 				journalled(t, d)
 			}
-			stopSync := func() int { return 0 }
+			stopSync := func() (int, time.Duration) { return 0, 0 }
 			if c.syncing {
-				stopSync = syncPages(t, path)
+				stopSync = syncPages(t, path, lifted)
 			}
 			var locked time.Time
 			o := at(clearedAt)
@@ -812,34 +842,47 @@ func TestFreshStart_TimeOf200k(t *testing.T) {
 			start := time.Now()
 			requireDone(t, d, o)
 			end := time.Now()
-			pages := stopSync()
-			t.Logf("%d remembered rows and 20,002 items: waited %s, held the lock %s; the sync wrote %d pages",
+			t.Logf("%d remembered rows and 20,002 items: waited %s, held the lock %s",
 				scanOne[int](t, d, `SELECT count(*) FROM inbox_fresh_seen`),
-				locked.Sub(start).Round(time.Millisecond), end.Sub(locked).Round(time.Millisecond), pages)
+				locked.Sub(start).Round(time.Millisecond), end.Sub(locked).Round(time.Millisecond))
+			if pages, longest := stopSync(); c.syncing {
+				t.Logf("the sync wrote %d pages, its longest write took %s", pages, longest.Round(time.Millisecond))
+			}
 		})
 	}
 }
 
 // syncPages writes as a sync does, over a connection of its own and with no
 // pause: a page of 200 Slack messages in one transaction, then 50 mails one
-// by one. It returns once the first page is stored; the function it returns
-// ends the writing and says how many pages were stored.
-func syncPages(t *testing.T, path string) func() int {
+// by one. A write waits for the lock up to wait. It returns once the first
+// page is stored; the function it returns ends the writing and says how many
+// pages were stored and how long the longest write took.
+func syncPages(t *testing.T, path string, wait time.Duration) func() (int, time.Duration) {
 	t.Helper()
 	d, err := db.Open(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
+	require.NoError(t, d.SetBusyTimeout(wait))
+	var longest time.Duration
+	timed := func(write func() error) error {
+		start := time.Now()
+		err := write()
+		longest = max(longest, time.Since(start))
+		return err
+	}
 	page := func(n int) error {
 		msgs := make([]db.Message, 200)
 		for i := range msgs {
 			msgs[i] = db.Message{ChannelID: "1:C1", TS: fmt.Sprintf("%d.%06d", 1800000000+n, i), UserID: "1:U1", Text: strings.Repeat("m", 300)}
 		}
-		if err := d.WithTx(func(tx *sql.Tx) error { _, err := d.UpsertMessageBatch(tx, msgs); return err }); err != nil {
+		if err := timed(func() error {
+			return d.WithTx(func(tx *sql.Tx) error { _, err := d.UpsertMessageBatch(tx, msgs); return err })
+		}); err != nil {
 			return err
 		}
 		for i := range 50 {
 			m := db.GmailMessage{ID: fmt.Sprintf("page-%d-%d", n, i), Subject: "A subject", BodyText: strings.Repeat("b", 1500)}
-			if err := d.UpsertGmailMessage(1, m); err != nil {
+			if err := timed(func() error { return d.UpsertGmailMessage(1, m) }); err != nil {
 				return err
 			}
 		}
@@ -865,9 +908,9 @@ func syncPages(t *testing.T, path string) func() int {
 	}()
 	end := sync.OnceValue(func() int { close(stop); <-ended; return pages })
 	t.Cleanup(func() { end() })
-	return func() int {
+	return func() (int, time.Duration) {
 		n := end()
 		require.NoError(t, failed, "the sync only waits")
-		return n
+		return n, longest
 	}
 }
