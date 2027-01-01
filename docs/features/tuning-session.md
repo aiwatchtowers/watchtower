@@ -109,7 +109,7 @@ The session may edit these files itself. Nothing in code tells its write apart f
 
 ## Codex analytics
 
-Codex prices and repricing, the cache-write mapping and `codex_usage_mismatch`, sub-agents through the parent's spawn link, the report's `--agent` filter and the daemon's login-shell `CODEX_HOME` are described in `agent-analytics.md`.
+Codex prices and repricing, the cache-write mapping and `codex_usage_mismatch`, sub-agents through the parent's spawn link and the daemon's login-shell `CODEX_HOME` are described in [agent-analytics-agents.md](agent-analytics-agents.md#codex); the report's `--agent` filter in [agent-analytics-report.md](agent-analytics-report.md#watchtower-agents-report).
 
 ## Writers and races
 
