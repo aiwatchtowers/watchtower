@@ -224,7 +224,7 @@ func TestCheckinGrants_Roundtrip(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, shown, got)
 	}
-	for _, bad := range []string{"typing", "none", "owner_lines:", "owner_lines:7", "owner_lines:7=x", "owner_lines:x=1", "owner_lines:7=-1", "owner_lines:7=1,"} {
+	for _, bad := range []string{"typing", "none", "owner_lines:", "owner_lines:7", "owner_lines:7=x", "owner_lines:x=1", "owner_lines:7=-1", "owner_lines:7=1,", "owner_lines:7=unread,7=3", "owner_lines:7=3,7=3"} {
 		_, err := CheckinShown(bad)
 		require.Error(t, err, bad)
 	}

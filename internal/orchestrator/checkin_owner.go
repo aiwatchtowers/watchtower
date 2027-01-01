@@ -155,6 +155,9 @@ func CheckinShown(grants string) (map[int64]int, error) {
 		if err != nil {
 			return nil, fmt.Errorf("the check-in's sessions: %w", err)
 		}
+		if _, twice := shown[session]; twice {
+			return nil, fmt.Errorf("the check-in's stored grants name session %d twice", session)
+		}
 		if lines == unreadLines {
 			shown[session] = watchmangoal.LinesUnread
 			continue
