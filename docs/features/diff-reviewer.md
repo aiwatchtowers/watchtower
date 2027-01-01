@@ -1,9 +1,7 @@
-# Diff reviewer — guided review of a session's changes (2026-10-16, Plans 1–3 of 3)
+# Diff reviewer — guided review of a session's changes (2026-10-16)
 
 Board #328. Spec: `docs/superpowers/specs/2026-10-16-workbench-diff-reviewer-design.md`.
-Plan 1: `docs/superpowers/plans/2026-10-16-diff-reviewer-p1-core.md`.
-Plan 2 (Deep mode): `docs/superpowers/plans/2026-10-16-diff-reviewer-p2-deep.md`.
-Plan 3 (agent tools, AI overview, Undo, Find repeats): `docs/superpowers/plans/2026-10-16-diff-reviewer-p3-agent-ai.md`.
+It shipped in three parts: the core, Deep mode, and the agent tools with the AI overview.
 Contracts: `docs/inventory/review.md` (REVIEW-01..05), the PROJ-12 and PROJ-04 entries in
 `docs/inventory/workbench.md` and DEV-06 in `docs/inventory/dev-surface.md` (eighteen workbench tools).
 
@@ -12,7 +10,7 @@ comments on lines, sends them as a **round**, and the agent reads them with
 `get_review`. The next round shows only what changed since, carries the unresolved
 comments and keeps the Viewed mark of every file whose content is unchanged.
 
-## What Plan 1 ships
+## What part 1 ships
 
 **Go, read side (`internal/reviewdiff`).**
 - `Snapshot` writes the work tree (tracked and untracked, not ignored) as a tree
@@ -93,7 +91,7 @@ side-by-side or inline mode; selecting lines offers **Comment**. It opens from t
 session row menu **Review Changes**; one model per session. (Since 2026-10-20, #712:
 the pane is **Branch review** and the row item **Review Branch**; see "Branch review UI".)
 
-## What Plan 2 ships (Deep mode)
+## What part 2 ships (Deep mode)
 
 **Lenses (`internal/reviewdiff/lenses.go`, `lenses.md`).** Built-in review lenses, in
 order: `correctness`, `tests`, `security`, `simplicity`, `house_rules` (no built-in
@@ -155,9 +153,9 @@ re-marking an item replaces its earlier intent draft.
 **Agent side.** `get_review` prints a comment's lens as a tag after its location, e.g.
 `[tests]` or `[intent]`.
 
-## What Plan 3 ships (agent tools, AI overview, Undo, Find repeats)
+## What part 3 ships (agent tools, AI overview, Undo, Find repeats)
 
-**Tables (migration 00128 `review_agent_ai`, renumbered from 00125 when main took 00125 for agent analytics, 00126 for board #267 and 00127 for the session chat feed; 00124 is Plan 2's `review_checks`, 00123
+**Tables (migration 00128 `review_agent_ai`, renumbered from 00125 when main took 00125 for agent analytics, 00126 for board #267 and 00127 for the session chat feed; 00124 is part 2's `review_checks`, 00123
 `workbench_methodology`).** `review_notes` (per workbench and session: `kind` `note` —
 path, lines, quote, text — or `chapter` — title in `text`, `paths_json`, `core`, `why` —,
 `tree_sha` of the snapshot they were checked against, `ord`); `review_overviews` (the
@@ -166,7 +164,7 @@ strong model's name); `review_reverts` (one row per undone hunk: `round_id`, `hu
 `path`, `header`, the reverse-applied `patch`, unique per `(round_id, hunk_id)`);
 `review_lessons` (`lens`, one-line `text`, `source_comment_ids` JSON, `status`
 `proposed|accepted|dismissed`, `decided_at`). Accessors in `internal/db/review_agent.go`;
-the agent's reply lives in `review_comments.agent_reply`/`agent_reply_at` (Plan 1 columns).
+the agent's reply lives in `review_comments.agent_reply`/`agent_reply_at` (part 1 columns).
 
 **Undo (`workbench review revert-hunk`, `reviewdiff.Repo.RevertHunk`; REVIEW-01, REVIEW-02).**
 The owner presses Undo on one hunk of the diff page. Refused under an agent marker
@@ -250,7 +248,7 @@ compact overview and per-file risk badges.
 
 **Chapter sources and lenses per chapter (`ReviewChapters.resolve`, `lenses(for:all:)`).**
 First non-empty source wins: the agent's chapters (`annotate_changes`), then the AI's, then
-Plan 2's mechanical split. A chapter keeps only paths in the diff and not taken by an
+part 2's mechanical split. A chapter keeps only paths in the diff and not taken by an
 earlier chapter (core chapters first, tests first inside); files no chosen chapter names go
 into mechanical chapters appended after. Keys are `agent:<n>` / `ai:<n>` (1-based index in
 the source list); mechanical keys are unchanged. Mechanical and agent chapters show every
@@ -304,7 +302,7 @@ needs at least two distinct source ids from the input, an unknown lens becomes
 workbench's `proposed` lessons (decided ones stay). **Accept** writes `- <rule>` under the
 lens's heading in the workbench folder's `.watchtower/review.md` (`reviewdiff.AppendLessonRule`,
 the file's only writer: real `.watchtower` directory, regular `review.md` read under the
-Plan 2 rules, 64 KB cap, a rule already present writes nothing; created with
+part 2 rules, 64 KB cap, a rule already present writes nothing; created with
 `O_EXCL|O_NOFOLLOW` when `review.md` is absent, otherwise a temp file in `.watchtower`
 renamed over it). Accept decides first: it moves the lesson `proposed` → `accepted`
 (compare-and-set; one already decided stops before the file is touched, so a second Accept
@@ -404,9 +402,8 @@ Owner's report (board comment #451, target #987): on a session whose folder is o
 Owner's report: on a 700-file integration branch Branch review waited minutes for one AI call
 and then showed folder chapters with no order of what to read first. Specs:
 `docs/superpowers/specs/2026-11-07-big-branch-review-design.md` (business, owner-approved in ask
-#591) and `docs/superpowers/specs/2026-11-07-big-branch-review-technical.md` (§ numbers below);
-plan `docs/superpowers/plans/2026-11-08-big-branch-review.md`. Phase 1 (Go) is below; the
-Desktop (phase 2) reads the map; the reviewer chat (phase 3) is the next section.
+#591) and `docs/superpowers/specs/2026-11-07-big-branch-review-technical.md` (§ numbers below).
+Phase 1 (Go) is below; the Desktop (phase 2) reads the map; the reviewer chat (phase 3) is the next section.
 
 - **Map** (`internal/reviewmap`, `watchtower workbench review map --round R | --session S --json`,
   writes nothing, budget `reviewMapBudget` 20 s): chapters in reading order — the agent's

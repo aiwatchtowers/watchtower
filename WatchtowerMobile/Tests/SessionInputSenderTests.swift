@@ -4,7 +4,7 @@ import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
-/// U5 (plan 2026-11-05 Task G7, S4): a line the Mac refused shows the Mac's
+/// U5 (S4): a line the Mac refused shows the Mac's
 /// own message in its failed row, whatever the reason, so a phone that does
 /// not know a newer reason (`not_supported` on an older build) still says
 /// what to do.

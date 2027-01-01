@@ -637,7 +637,7 @@ caller.
 An automation pressed on the Stream Deck goes through the same quick run: after
 the receiver's checks (AGENT-07) the app runs `automations run <id> --json` and
 writes no run itself.
-Built-ins (C2, plan 2026-10-22 Task 7, owner-approved in ask #502):
+Built-ins (C2, owner-approved in ask #502):
 `automations run <id>` on a built-in only queues a `manual` row and asks the
 daemon for a sync (`signalSyncNow`); the daemon's slot executor runs it at the
 built-in's slot (`at_next_sync`). The second exception: `briefing generate`

@@ -1,6 +1,6 @@
 # Unified chat — one Go engine, one protocol, one chat UI for the Mac and the iPhone (2026-11-16, board #1822)
 
-Spec: `docs/superpowers/specs/2026-11-16-unified-chat-design.md` (approved, ask #1378; §14 overrides earlier sections). Plan: `docs/superpowers/plans/2026-11-16-unified-chat.md` (ask #1387). Contracts: CHAT-01/03/05 amended and CHAT-06 added in `docs/inventory/chat.md` (owner approval, ask #1371). Guide: `docs/guide/features/ai-chat.md`, `docs/guide/features/iphone-chat.md`. Supersedes parts of [iphone-chat.md](iphone-chat.md) (D1, D5, D6, D11, D13, D18) and [chat-redesign.md](chat-redesign.md) (the Swift turn path and pool).
+Spec: `docs/superpowers/specs/2026-11-16-unified-chat-design.md` (approved, ask #1378; §14 overrides earlier sections). Plan approved in ask #1387. Contracts: CHAT-01/03/05 amended and CHAT-06 added in `docs/inventory/chat.md` (owner approval, ask #1371). Guide: `docs/guide/features/ai-chat.md`, `docs/guide/features/iphone-chat.md`. Supersedes parts of [iphone-chat.md](iphone-chat.md) (D1, D5, D6, D11, D13, D18) and [chat-redesign.md](chat-redesign.md) (the Swift turn path and pool).
 
 The main chat has one writer, the Go engine in the daemon. The Mac reaches it over `chat.sock`, the phone through the hub over the relay, and both draw a conversation with the same SwiftUI package. A turn started on one device streams live on the other with the normal Stop.
 

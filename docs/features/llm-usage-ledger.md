@@ -1,6 +1,6 @@
 # LLM usage ledger — what Watchtower spends on AI, per call (2026-10-27, board #1169)
 
-Spec: `docs/superpowers/specs/2026-10-27-llm-usage-ledger-design.md`. Plan: `docs/superpowers/plans/2026-10-27-llm-usage-ledger.md`. Contract: LLMUSAGE-01 in `docs/inventory/plan-usage.md`.
+Spec: `docs/superpowers/specs/2026-10-27-llm-usage-ledger-design.md`. Contract: LLMUSAGE-01 in `docs/inventory/plan-usage.md`.
 
 ## Summary
 

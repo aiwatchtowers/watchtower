@@ -1,6 +1,6 @@
 # Corporate policy through managed preferences (board #608, 2026-10-25)
 
-A company that deploys Watchtower through its MDM forces a small set of settings with a configuration profile for the preference domain `com.watchtower.desktop`. Go and Swift read only the **forced** values, enforce them at every path, and the Desktop shows the controls they decide as **Managed by your organization**. Spec: `docs/superpowers/specs/2026-10-25-mdm-policy-design.md` (approved 2026-10-25, asks #569 and #572); plan: `docs/superpowers/plans/2026-10-25-mdm-policy.md`; inventory: `docs/inventory/policy.md` (POLICY-01..03).
+A company that deploys Watchtower through its MDM forces a small set of settings with a configuration profile for the preference domain `com.watchtower.desktop`. Go and Swift read only the **forced** values, enforce them at every path, and the Desktop shows the controls they decide as **Managed by your organization**. Spec: `docs/superpowers/specs/2026-10-25-mdm-policy-design.md` (approved 2026-10-25, asks #569 and #572); inventory: `docs/inventory/policy.md` (POLICY-01..03).
 
 ## Where the policy comes from
 

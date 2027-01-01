@@ -3,7 +3,7 @@ import XCTest
 
 /// ActionReason is wire format (mobile POC spec §5.2). A reason this build
 /// does not know decodes to nil and the hub's message stays, which is what
-/// an older phone shows for a newer reason (plan 2026-11-05 Task G7, §3.5).
+/// an older phone shows for a newer reason.
 final class ActionReasonTests: XCTestCase {
     private func echo(reason: String) throws -> ActionRequestPayload {
         let json = #"{"created_at":1700000000,"id":"A1","kind":"session_input","params":{},"status":"failed","#

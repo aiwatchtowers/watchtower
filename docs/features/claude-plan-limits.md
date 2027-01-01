@@ -1,6 +1,6 @@
 # Subscription plan limits — Claude, Codex and Antigravity
 
-Spec: `docs/superpowers/specs/2026-11-01-plans-codex-design.md`. Plan: `docs/superpowers/plans/2026-11-01-plans-codex.md` (approved ask #936). Claude credential/notification contracts remain PLANUSAGE-01..03 in `docs/inventory/plan-usage.md`.
+Spec: `docs/superpowers/specs/2026-11-01-plans-codex-design.md`. Plan approved in ask #936. Claude credential/notification contracts remain PLANUSAGE-01..03 in `docs/inventory/plan-usage.md`.
 
 ## Summary
 

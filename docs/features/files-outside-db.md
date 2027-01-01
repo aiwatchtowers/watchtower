@@ -2,7 +2,7 @@
 
 - **Why.** Once the database is encrypted (#603), everything Watchtower writes outside it is the readable copy: logs, prompt temp files, Claude Code's session store, sidecars and caches. Stage A stops writing company content where it is not needed and moves small state into the database. Part of board group #595.
 - **Who.** Everyone, no switch. Inventory: [FILES-01](../inventory/files.md) (FILES-02 planned), CHAT-01/CHAT-04 amended ([chat.md](../inventory/chat.md), ask #571).
-- Design: `docs/superpowers/specs/2026-10-25-files-outside-db-design.md` (the full inventory of files, G1–G11 and S1–S16); plan: `docs/superpowers/plans/2026-10-25-files-outside-db-stage-a.md`. Owner approvals: asks #571, #577.
+- Design: `docs/superpowers/specs/2026-10-25-files-outside-db-design.md` (the full inventory of files, G1–G11 and S1–S16). Owner approvals: asks #571, #577.
 
 ## Logs carry ids, never content (G3, FILES-01)
 

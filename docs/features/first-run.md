@@ -1,11 +1,10 @@
 # First run — feature readiness, honest empty states, fresh-install first cycle (2026-10-14)
 
 Board #779. Spec `docs/superpowers/specs/2026-10-14-first-run-home-design.md`
-(§1 readiness + empty states = P1, §2 first cycle = P4); plan
-`docs/superpowers/plans/2026-10-14-first-run-p1-p4.md`, whose "Spec corrections
-found while planning" are folded in below. **P2 (Home: Getting ready + Today,
-board #783; Today's cards retired 2026-10-19 by the zones, #717)** is built from `docs/superpowers/plans/2026-10-15-first-run-p2-home.md`
-(section "Home (P2)" below). **P3 (Try this → Recent work) is not built** (#785).
+(§1 readiness + empty states = P1, §2 first cycle = P4); the spec corrections
+found while planning are folded in below. **P2 (Home: Getting ready + Today,
+board #783; Today's cards retired 2026-10-19 by the zones, #717)** is in the
+section "Home (P2)" below. **P3 (Try this → Recent work) is not built** (#785).
 
 The problem it closes: right after onboarding most tabs were a blank page or "No
 data", with no word on whether anything would ever land there, and the daemon's
@@ -115,7 +114,7 @@ until the next morning's hour.
      leftover (`reapStalePipelineRuns` only reaps after 24 h) and falls through;
   6. `error(message)` — the newest run is `error` and there is no content;
   7. `waitingForSync(detail)` — the feature reads synced data, **Slack is
-     connected** and `lastSyncTime == nil` (R7);
+     connected** and `lastSyncTime == nil`;
   8. `scheduled(Eta)` — the next run time from the feature's gate.
 - **Linear (`ReadinessFeature.linear`, 2026-10-18).** No switch, no
   pipeline run (`phaseLinearSync` writes no `pipeline_runs` row), content
@@ -150,9 +149,9 @@ until the next morning's hour.
   (`Readiness.swift:28`) and `ReadinessQueries.contentTable`
   (`WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/ReadinessQueries.swift:11`). Calendar is the one untracked
   feature (no pipeline name, so never `preparing`/`error`). Day plan **is**
-  tracked, as `day_plan` (plan correction 1; the spec said it was not). Content
+  tracked, as `day_plan` (the spec said it was not). Content
   is whole-table `EXISTS` (one owner per workspace); briefing and day plan count
-  **any** row, not today's (plan correction 4 — "today's" is a Home concern). A
+  **any** row, not today's ("today's" is a Home concern). A
   table missing mid-migration reads as no content.
 - **`ReadinessCenter`** (`WatchtowerDesktop/Sources/Services/ReadinessCenter.swift`)
   is app-wide on `AppState` (`WatchtowerDesktop/Sources/App/AppState.swift:53`), so a reading survives tab
@@ -261,13 +260,13 @@ Change both sides together.
 - **Briefing fresh** = no `last_briefing.txt` stamp **and** no `briefings` row
   at all, for any user (`db.HasAnyBriefing`, `internal/db/briefings.go:43`;
   Swift: `contentPresent` lacks `.briefing` and `stamps.lastBriefing == nil`).
-  Owner-agnostic (plan correction 3): `shouldRunBriefing` has no owner in scope.
+  Owner-agnostic: `shouldRunBriefing` has no owner in scope.
   The row check is what keeps a wiped stamp (Reset LLM data,
   `DaemonStampFiles.clear`) from re-triggering an early briefing on an old
   install (`TestShouldRunBriefingAt_StampWipedRowsExistKeepsHourGate`).
 - **Day plan fresh** = no `day_plans` row at all (`db.HasAnyDayPlan`,
   `internal/db/dayplans.go:207`). DB-only: `lastDayPlanDate` is in memory and
-  lost on restart (plan correction 2), so Swift reads no stamp for it.
+  lost on restart, so Swift reads no stamp for it.
 - **A DB error, or no DB, reads as not fresh** in Go: the hour gate keeps
   applying and the error is logged. The freshness query runs only when the hour
   gate refuses. Everything else is unchanged: same-day check, attempt budget
@@ -275,8 +274,7 @@ Change both sides together.
   skip. A no-data first briefing spends no budget and the next cycle tries
   again (`TestDaemon_FirstBriefingNoDataKeepsBudget`).
 - `shouldRunBriefing` is split into `shouldRunBriefingAt(now)`
-  (`daemon.go:1757`) so the gate tests don't depend on the hour they run at
-  (plan correction 7).
+  (`daemon.go:1757`) so the gate tests don't depend on the hour they run at.
 - After the first one exists Swift's `daily` (`FeatureReadiness.swift:75`)
   mirrors `shouldRunBriefing`: ran today → "tomorrow at HH:00"; before the hour
   → "today at HH:00"; otherwise the next cycle.
@@ -298,8 +296,8 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   is the one owner of each tab's empty-state text: icon (the tab's sidebar
   symbol), title, "what lands here", whose readiness shows and the primary
   action. Keyed by `SidebarDestination.rawValue` because `SidebarDestination`
-  lives in the Desktop target (plan correction 5); Workbench's key is
-  `"projects"`, its persisted raw value (R1). `{hour}` is filled from
+  lives in the Desktop target; Workbench's key is
+  `"projects"`, its persisted raw value. `{hour}` is filled from
   `briefing.hour` (the day plan has no hour of its own since C2, 2026-10-22:
   it is made with the brief by the Morning brief built-in). Exempt tabs, which keep their own states:
   `usage`, `mcpServer`, `chat`, `home` and `connections` (a card per service,
@@ -341,24 +339,24 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   as `extra`: Catch-Up's first-sync line, the Inbox reaction cheat sheet,
   `NoOwnerEmptyState` and Generate on Briefings/Day Plan, Ideas' Find
   Ideas/Create, Meetings' connect options, Targets' "React with an emoji in
-  Slack" line (R11). `ContentAwareEmptyState` (`TabEmptyState.swift:86`) keeps a
+  Slack" line. `ContentAwareEmptyState` (`TabEmptyState.swift:86`) keeps a
   tab's own "nothing here" (nothing upcoming) while its feature is
   `ready` — Meetings' empty list. A tab's read error shows
   before its empty state. "No matches" filter states are untouched.
 - **The one button** (`FeatureEmptyState.visibleAction`, `:103`): Turn on while
   `off` — for **any** off feature with a registry id, hiding the tab's own
-  action while off (R13); Connect <source> while `needsSource`; otherwise the
+  action while off; Connect <source> while `needsSource`; otherwise the
   table's action ("Change the hour" for the hours, which since C2 opens
   Automations on the Morning brief row, `EmptyStateAction.openBuiltin` —
   Settings → Features until then, owner, ask #299 —, "Build a recap", "New target", "Add a folder"). Turn on and Connect
   never show in a state that doesn't call for them.
 - **Turn on** goes through `AppState.turnOnFeatureFromEmptyState`
-  (`WatchtowerDesktop/Sources/App/AppState.swift:1215`, plan correction 6): `FeatureManagerService.enableNow`
+  (`WatchtowerDesktop/Sources/App/AppState.swift:1215`): `FeatureManagerService.enableNow`
   (the direct `features enable` path, FEAT-03 fast-forward included, never
   Settings → Features' staged changes) and one daemon restart, like
   `acceptFeatureSuggestion`. One at a time: a second click elsewhere says
   "Another feature is turning on — try again in a moment". Errors are keyed by
-  feature id (R15, `AppState.swift:1193`), so one tab's error never shows under
+  feature id (`AppState.swift:1193`), so one tab's error never shows under
   another's Turn on. A failed restart leaves the feature on; the button stays
   as **Try again** and only restarts. An error recorded while the feature was
   off goes stale once it is on another way (`emptyStateTurnOnError`, `:1201`).
@@ -375,7 +373,7 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   this day yet." and offers **Make today's plan** (`InboxDayPlanBlock`); a
   plan-only today offers **Make today's brief**. A half whose feature is off
   is never offered: the placeholder says and makes only the other one.
-- **Catch Up** reads the readiness of `.digests` only (R10; the spec said digests
+- **Catch Up** reads the readiness of `.digests` only (the spec said digests
   + inbox, the component takes one feature).
 - **Spec §1.5 deviation as built:** the Inbox row has no button — the reaction
   cheat sheet is inline (spec row updated). Since C1 T11b the All filter
@@ -772,7 +770,7 @@ default, fallback, re-run keeps the tab), `HomeLinkTests`, `HomeViewTests`.
   `TestShouldRunBriefing_*`, `*Backoff_*` and `TestOwner02_*` are as they were.
   `TestDaemon_RunSyncInvokesAllTrackedPhases` (`internal/daemon/daemon_test.go:1088`)
   got fixture data only — active users and a digest situation in people's window
-  (R6) — its assertions are unchanged.
+  — its assertions are unchanged.
 - Go: `internal/daemon/daemon_first_run_test.go` (no-data people runs, the
   briefing/day-plan bypass and its limits), `internal/guide/pipeline_outcome_test.go`
   (`RunOutcome`, `HasData` ≡ not `OutcomeNoData`), `internal/db/first_run_test.go`.

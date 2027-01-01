@@ -1,6 +1,6 @@
 # Antigravity CLI as a harness (2026-12-27)
 
-Antigravity CLI (`agy`) is a harness module, `internal/harness/agy`: an LLM provider (`ai.provider: agy`) and a Workbench session agent (kind `agy`). Design: [2026-12-13-agy-harness-design.md](../superpowers/specs/2026-12-13-agy-harness-design.md); plan: [2026-12-14-agy-harness.md](../superpowers/plans/2026-12-14-agy-harness.md). The captured facts it relies on are the spec's "Live capture" section and `internal/harness/agy/testdata/l0/` (agy 1.5.30; the terminal captures in `tui-1.6.4/` are 1.6.4). How to add another harness: [adding-a-harness.md](adding-a-harness.md).
+Antigravity CLI (`agy`) is a harness module, `internal/harness/agy`: an LLM provider (`ai.provider: agy`) and a Workbench session agent (kind `agy`). Design: [2026-12-13-agy-harness-design.md](../superpowers/specs/2026-12-13-agy-harness-design.md). The captured facts it relies on are the spec's "Live capture" section and `internal/harness/agy/testdata/l0/` (agy 1.5.30; the terminal captures in `tui-1.6.4/` are 1.6.4). How to add another harness: [adding-a-harness.md](adding-a-harness.md).
 
 ## What works
 

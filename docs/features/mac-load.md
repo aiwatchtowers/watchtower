@@ -2,7 +2,7 @@
 
 How loaded this Mac is, now and over time, on the Mac, the iPhone and the Stream Deck. The daemon measures; the others ask it. It is an indicator, not a monitoring tool: no list of processes, no alerts, no AI. Off by default.
 
-Spec: `docs/superpowers/specs/2026-12-27-mac-load-design.md`; plan: `docs/superpowers/plans/2026-12-27-mac-load.md`; pictures: `docs/design/mockups/mac-load/README.md`. No migration, no write to the main database, no contract of its own in `docs/inventory/`.
+Spec: `docs/superpowers/specs/2026-12-27-mac-load-design.md`; pictures: `docs/design/mockups/mac-load/README.md`. No migration, no write to the main database, no contract of its own in `docs/inventory/`.
 
 ## Parts
 

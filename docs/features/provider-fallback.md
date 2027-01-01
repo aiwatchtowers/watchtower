@@ -1,7 +1,7 @@
 # Claude ↔ Codex quota routing
 
 Spec: `docs/superpowers/specs/2026-11-02-provider-fallback-design.md` (ask #939).
-Plan: `docs/superpowers/plans/2026-11-02-provider-fallback.md` (ask #940).
+Plan approved in ask #940.
 
 ## Implemented state and acceptance boundary
 
@@ -10,7 +10,7 @@ preflight, daemon application acknowledgement and Settings controls are
 implemented. Integration tests use owned fake CLI processes, HTTP servers,
 health stores and databases in both directions; they do not establish live
 provider acceptance. No paid inference, native sign-in or owner-account
-acceptance was performed. The approved spec, plan and original mockup PNGs
+acceptance was performed. The approved spec and original mockup PNGs
 remain historical approval evidence.
 
 `cmd/provider_integration_test.go` composes production strict leaves with routing

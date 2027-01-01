@@ -149,7 +149,7 @@ Morning brief, Track my threads and Idea finder root entries, see
 [inbox-folders.md](inbox-folders.md)), and the Inbox has no
 feature or source gate, so it always shows. A persisted `sidebar.hiddenItems` entry naming a
 removed destination is ignored. The goal → feature mapping
-(`OnboardingFeaturePlan`) is unchanged (plan ruling R11): a goal still turns
+(`OnboardingFeaturePlan`) is unchanged: a goal still turns
 `briefing`, `day-plan`, `tracks` and `ideas` on, and only where their output
 lands changed; onboarding's landing is still Home.
 
