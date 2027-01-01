@@ -13,23 +13,27 @@ struct WatchmanSessionView: View {
     let sessionID: Int64
     let state: WatchmanArmedState
 
+    /// Held until the view is gone, so the next one finds it after a move.
     @State private var model: WatchmanSessionViewModel
     @State private var chat: WatchmanChat?
     @State private var chatFailed = false
 
+    /// `model`: the one of `sessionID` now (`WatchmanSessionView.model`). Its identity has to be the view's (`.id`), or a
+    /// view on screen keeps the model it had before a move.
     init(
         vm: WorkbenchesViewModel,
         center: WatchmanCenter,
         projectID: Int64,
         sessionID: Int64,
-        state: WatchmanArmedState
+        state: WatchmanArmedState,
+        model: WatchmanSessionViewModel
     ) {
         self.vm = vm
         self.center = center
         self.projectID = projectID
         self.sessionID = sessionID
         self.state = state
-        _model = State(initialValue: Self.model(center, session: sessionID))
+        _model = State(initialValue: model)
     }
 
     var body: some View {

@@ -284,31 +284,128 @@ final class WatchmanPanesTests: XCTestCase {
         })
         p.center.chats = chats
         p.show(.session(first))
-        let root = { (id: Int64) in SessionWatchmanView(vm: p.vm, projectID: p.project, sessionID: id) }
-        let host = NSHostingView(rootView: root(first))
-        host.frame = NSRect(x: 0, y: 0, width: 900, height: 500)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
+        let (window, host) = try await hosted(p)
         defer { window.close() }
-        host.layoutSubtreeIfNeeded()
         weak var shown = WatchmanSessionView.model(p.center, session: first)
         try XCTUnwrap(shown, "the view on screen holds it").openProgress()
         await untilObserved { shown?.progress != nil && shown?.follow != nil }
 
         try await p.write { try TestDatabase.setSessionTarget($0, session: second, target: goal) }
         await untilHeld(p, [second])
-        host.rootView = root(second)
-        for _ in 0..<20 {
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await settle(host)
         let after = WatchmanSessionView.model(p.center, session: second)
         XCTAssertTrue(after === shown)
         XCTAssertTrue(after.showsProgress)
         XCTAssertNil(after.progressError)
         XCTAssertNotNil(after.follow, "the view that left does not close the chat of the one that came")
         XCTAssertNotNil(chats.opened(target: goal))
+    }
+
+    /// Two goals in a split, `first` and `second` each on its own; `third` on a task of the second goal when asked for.
+    private func twoGoals(_ p: Page, third: Bool) async throws -> (goalB: Int64, third: Int64?) {
+        let (project, goal, first, second) = (p.project, p.goal, p.first, p.second)
+        let made = try await p.pool.write { db -> (Int64, Int64?) in
+            let other = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.insertWatchmanGoal(db, target: other, verdicts: ["open"])
+            try TestDatabase.armWatchman(db, "target", other)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: other)
+            try TestDatabase.setSessionTarget(db, session: first, target: goal)
+            try TestDatabase.setSessionTarget(db, session: second, target: other)
+            return (other, third ? try Self.session(db, project: project, target: task) : nil)
+        }
+        await untilHeld(p, [first, second])
+        p.show(.session(first), .session(second))
+        XCTAssertEqual(p.slots, [.sessionWatchman(first), .sessionWatchman(second)])
+        return made
+    }
+
+    /// The workbench's real panes in a window, drawn: its layout moves them, as in the app.
+    private func hosted(_ p: Page) async throws -> (NSWindow, NSView) {
+        let project = try await p.pool.read { [id = p.project] in try XCTUnwrap(WorkbenchQueries.fetch($0, id: id)) }
+        let appState = AppState(workbenchDefaults: p.defaults)
+        let host = NSHostingView(rootView: WorkspaceAreaView(vm: p.vm, project: project).environment(appState))
+        host.frame = NSRect(x: 0, y: 0, width: 1400, height: 500)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        try await settle(host)
+        return (window, host)
+    }
+
+    private func settle(_ host: NSView) async throws {
+        for _ in 0..<20 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Two goals in a split move in one reading. `change` rebinds the sessions; `after` is the session and the goal of
+    /// each pane then. The first goal is read at Progress, the second at its criterion.
+    private func checkSplit(
+        third: Bool = false,
+        change: @escaping @Sendable (Database, Page, _ goalB: Int64) throws -> Void,
+        after: (Page, _ goalB: Int64, _ third: Int64?) -> [(session: Int64, goal: Int64)]
+    ) async throws {
+        let p = try await page(reply: Self.progressReply)
+        wireReads(p)
+        let (goalB, thirdID) = try await twoGoals(p, third: third)
+        let (window, host) = try await hosted(p)
+        defer { window.close() }
+        let model = { (session: Int64) in WatchmanSessionView.model(p.center, session: session) }
+        await untilObserved { model(p.first).progress != nil && model(p.second).progress != nil }
+        model(p.first).openProgress()
+        let criterion = try XCTUnwrap(model(p.second).panel?.criteria.first?.id)
+        model(p.second).open(.criterion(criterion))
+
+        let panes = after(p, goalB, thirdID)
+        try await p.write { try change($0, p, goalB) }
+        await untilObserved { panes.allSatisfy { p.center.armings?[$0.session]?.goalTarget == $0.goal } }
+        XCTAssertEqual(p.slots, panes.map { .sessionWatchman($0.session) })
+        try await settle(host)
+        for pane in panes {
+            let shown = model(pane.session)
+            XCTAssertEqual(shown.sessionID, pane.session)
+            XCTAssertEqual(shown.panel?.targetID, pane.goal)
+            XCTAssertEqual(shown.showsProgress, pane.goal == p.goal)
+            XCTAssertEqual(shown.route, pane.goal == p.goal ? .status : .criterion(criterion))
+        }
+        // Which model the view on screen holds: it opens a pressed notice's task there, or sends one of another goal
+        // to the Board.
+        for pane in panes {
+            p.vm.watchmanTasks[pane.session] = pane.goal
+            await untilObserved { p.vm.watchmanTasks.isEmpty }
+            try await settle(host)
+            XCTAssertEqual(model(pane.session).route, .task(pane.goal))
+            // The Board took a pane: no view may be left to wait for.
+            guard p.vm.boardFocus[p.project] == nil else {
+                return XCTFail("the view of session \(pane.session) shows another goal")
+            }
+        }
+    }
+
+    func testTwoGoalsOfASplitChangePlacesOnScreen() async throws {
+        try await checkSplit(change: { db, p, goalB in
+            try TestDatabase.setSessionTarget(db, session: p.first, target: goalB)
+            try TestDatabase.setSessionTarget(db, session: p.second, target: p.goal)
+        }, after: { p, goalB, _ in [(p.second, p.goal), (p.first, goalB)] })
+    }
+
+    /// The first goal goes to the second session, the second goal to a third one.
+    func testTwoGoalsOfASplitMoveInAChainOnScreen() async throws {
+        try await checkSplit(third: true, change: { db, p, _ in
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: p.project, parentID: p.goal)
+            try TestDatabase.setSessionTarget(db, session: p.first, target: task)
+            try TestDatabase.setSessionTarget(db, session: p.second, target: p.goal)
+        }, after: { p, goalB, third in [(p.second, p.goal), (third ?? 0, goalB)] })
+    }
+
+    /// The second session leaves its goal, which nobody takes, for the first one: its pane shows that goal's place.
+    func testASessionThatLeavesItsGoalShowsTheOneItTook() async throws {
+        try await checkSplit(change: { db, p, _ in
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: p.project, parentID: p.goal)
+            try TestDatabase.setSessionTarget(db, session: p.first, target: task)
+            try TestDatabase.setSessionTarget(db, session: p.second, target: p.goal)
+        }, after: { p, _, _ in [(p.second, p.goal)] })
     }
 
     /// A chat is there to show at once while a view has it open, and only then.
