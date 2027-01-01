@@ -55,7 +55,9 @@ Dictation and input methods leave the last phrase as marked text, which is in th
 
 ## Web editors
 
-The code editor (workbench **Files** pane) and the automation recipe editor are Monaco in a `WKWebView` (`Views/Workbench/DictationWebEditor.swift`). `CodeEditorWeb/dictation.js` posts `{type: "editable", on: Bool}` on each change of whether an editable text input has the focus; the message carries no text. `DictationWebView` keeps the flag (cleared on reload, a dead web process and dismantle), and the mic stands in a native 30 pt `DictationStrip` under the editor, so it never covers the page. A read-only editor has no strip. Each open file counts as another field. Pages of the built-in browser and HTML previews get neither script nor strip.
+The code editor (workbench **Files** pane) and the automation recipe editor are Monaco in a `WKWebView` (`Views/Workbench/DictationWebEditor.swift`). `CodeEditorWeb/dictation.js` posts `{type: "editable", on: Bool}` on each change of whether an editable text input has the focus; the message carries no text.
+
+`DictationWebView` keeps the flag (cleared on reload, a dead web process and dismantle), and the mic stands in a native 30 pt `DictationStrip` under the editor, so it never covers the page. A read-only editor has no strip. Each open file counts as another field. Pages of the built-in browser and HTML previews get neither script nor strip.
 
 ## Quick Capture
 
