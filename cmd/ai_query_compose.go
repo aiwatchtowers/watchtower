@@ -80,8 +80,8 @@ var checkinGoal int64
 // the turn lock (chatstore.CheckinTrigger); 0 = the turn writes it.
 var checkinTrigger int64
 
-// checkinShown is the sessions whose owner's lines the composed check-in shows,
-// with their number (watchmangoal.CheckinOwnerLines.Shown); its key keeps them.
+// checkinShown is how many of the owner's lines the composed check-in read in
+// each session, or that it could not (watchmangoal.CheckinOwnerLines.Shown); its key keeps them.
 var checkinShown map[int64]int
 
 // aiFlagTaken is --taken: the turn is a phone's message the Mac took
@@ -114,8 +114,8 @@ func turnFlagsRefused() error {
 
 // orchestratorTurnAccess is the access `ai query --persist --compose
 // watchman_goal` stores with its turn's key, where its MCP child reads it.
-// A check-in takes no --turn-grants: its own are the sessions whose owner's
-// lines its prompt shows.
+// A check-in takes no --turn-grants: its own say what its prompt shows of the
+// owner's lines.
 func orchestratorTurnAccess() db.OrchestratorTurnAccess {
 	grants := aiFlagTurnGrants
 	if aiFlagCheckin != "" {

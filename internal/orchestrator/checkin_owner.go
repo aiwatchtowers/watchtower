@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
 	"watchtower/internal/ownerlines"
+	"watchtower/internal/watchmangoal"
 )
 
 // CheckinOwner is what a check-in's gate knows of the owner's own lines (spec
@@ -26,7 +27,7 @@ type CheckinOwner struct {
 	Since time.Time
 	// Wrote reports whether the session holds an owner's line that the turn's
 	// prompt does not show, read at the moment of the call. An error = not
-	// known; an ownerlines.ErrGone comes with the answer for the conversations
+	// known now, or not when the prompt was composed; an ownerlines.ErrGone comes with the answer for the conversations
 	// that are left.
 	Wrote func(ctx context.Context, sessionID int64, since time.Time) (bool, error)
 }
@@ -112,26 +113,32 @@ func actedSession(ctx context.Context, d *db.DB, tool string, args json.RawMessa
 	return 0, nil
 }
 
-// shownGrant opens a check-in's stored grants: the sessions whose owner's lines
-// its prompt shows. A check-in has no other grants (ParseAccess).
+// shownGrant opens a check-in's stored grants: what its prompt shows of the
+// owner's lines. A check-in has no other grants (ParseAccess).
 const shownGrant = "owner_lines:"
 
-// CheckinGrants is shown, the number of owner's lines read for each session of
-// the turn's prompt, as the turn's key keeps it
+// unreadLines stands there for the number of a session marked as not read.
+const unreadLines = "unread"
+
+// CheckinGrants is shown (watchmangoal.CheckinOwnerLines.Shown), as the turn's key keeps it
 // (db.OrchestratorTurnAccess.Grants) for every MCP child of the turn:
-// "owner_lines:7=3,12=0".
+// "owner_lines:7=3,12=0,15=unread".
 func CheckinGrants(shown map[int64]int) string {
 	if len(shown) == 0 {
 		return ""
 	}
 	pairs := make([]string, 0, len(shown))
 	for _, id := range slices.Sorted(maps.Keys(shown)) {
-		pairs = append(pairs, fmt.Sprintf("%d=%d", id, shown[id]))
+		lines := unreadLines
+		if shown[id] != watchmangoal.LinesUnread {
+			lines = strconv.Itoa(shown[id])
+		}
+		pairs = append(pairs, fmt.Sprintf("%d=%s", id, lines))
 	}
 	return shownGrant + strings.Join(pairs, ",")
 }
 
-// CheckinShown reads CheckinGrants back; "" = no session was shown. Anything
+// CheckinShown reads CheckinGrants back; "" = the prompt had no session. Anything
 // else is an error.
 func CheckinShown(grants string) (map[int64]int, error) {
 	if grants == "" {
@@ -147,6 +154,10 @@ func CheckinShown(grants string) (map[int64]int, error) {
 		session, err := strconv.ParseInt(id, 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("the check-in's sessions: %w", err)
+		}
+		if lines == unreadLines {
+			shown[session] = watchmangoal.LinesUnread
+			continue
 		}
 		n, err := strconv.ParseUint(lines, 10, 31)
 		if err != nil {

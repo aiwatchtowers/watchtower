@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/ownerlines"
+	"watchtower/internal/watchmangoal"
 )
 
 const (
@@ -213,12 +214,12 @@ func TestCheckinOwner_CloseAsksAgain(t *testing.T) {
 	}
 }
 
-// TestCheckinGrants_Roundtrip: the sessions the turn's prompt showed the lines
-// of are kept with the turn, each with its number of lines; anything else there
-// is not read as none shown.
+// TestCheckinGrants_Roundtrip: the sessions of the turn's prompt are kept with
+// the turn, each with its number of lines or the mark that they were not read;
+// anything else there is not read as none shown.
 func TestCheckinGrants_Roundtrip(t *testing.T) {
-	assert.Equal(t, "owner_lines:7=3,12=0", CheckinGrants(map[int64]int{12: 0, 7: 3}))
-	for _, shown := range []map[int64]int{nil, {7: 0}, {7: 3, 12: 0}} {
+	assert.Equal(t, "owner_lines:7=3,12=0,15=unread", CheckinGrants(map[int64]int{15: watchmangoal.LinesUnread, 12: 0, 7: 3}))
+	for _, shown := range []map[int64]int{nil, {7: 0}, {7: 3, 12: 0}, {7: watchmangoal.LinesUnread, 12: 2}} {
 		got, err := CheckinShown(CheckinGrants(shown))
 		require.NoError(t, err)
 		assert.Equal(t, shown, got)

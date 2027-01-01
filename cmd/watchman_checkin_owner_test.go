@@ -90,8 +90,8 @@ func stopArgs(id int64) json.RawMessage {
 // TestWatchmanCheckin_OwnerLinesReachTheGate: the prompt is composed in one
 // process and the gate asked in another. The prompt has each session's lines or
 // the mark that they were not read; the gate refuses the acts on a session
-// it cannot read, on one with a line the prompt did not show, and on one the
-// owner wrote in since, and lets the others by. A rerun of the slot reads anew.
+// unread then, also once it can be read, and on one the owner wrote in since,
+// and lets the others by. A rerun of the slot reads anew.
 func TestWatchmanCheckin_OwnerLinesReachTheGate(t *testing.T) {
 	f := newCheckinOwnerEnv(t)
 	goal := strconv.FormatInt(f.goal, 10)
@@ -119,7 +119,7 @@ func TestWatchmanCheckin_OwnerLinesReachTheGate(t *testing.T) {
 	require.NoError(t, gate("stop_session", stopArgs(read)), "the line is in the prompt")
 	require.EqualError(t, gate("stop_session", stopArgs(lost)), checkinOwnerUnread)
 	f.writes(t, "bbbb", "keep this one open", before)
-	require.EqualError(t, gate("stop_session", stopArgs(lost)), checkinOwnerWrote, "the prompt did not show it")
+	require.EqualError(t, gate("stop_session", stopArgs(lost)), checkinOwnerUnread, "the prompt did not show it")
 	f.writes(t, "aaaa", "wait for me", time.Now())
 	require.EqualError(t, gate("stop_session", stopArgs(read)), checkinOwnerWrote)
 	require.EqualError(t, f.turnGate(t, goal, "checkin-1")("stop_session", stopArgs(read)), checkinOwnerWrote, "a second child of the turn")
@@ -224,4 +224,41 @@ func TestWatchmanCheckin_SessionNotInThePrompt(t *testing.T) {
 	f.writesAgent(t, "eeee", old)
 	require.EqualError(t, gate("stop_session", stopArgs(joined)), checkinOwnerWrote)
 	require.NoError(t, gate("stop_session", stopArgs(quiet)))
+}
+
+// TestWatchmanCheckin_UnreadInThePrompt: a session whose lines the prompt could
+// not show takes none of the six acts in the whole turn, also when it is read at
+// the call and holds no line; the turn's other session takes them all.
+func TestWatchmanCheckin_UnreadInThePrompt(t *testing.T) {
+	f := newCheckinOwnerEnv(t)
+	lost, read := f.session(t, "aaaa"), f.session(t, "bbbb")
+	old := time.Now().Add(-10 * time.Minute)
+	f.writesAgent(t, "bbbb", old)
+	evs := runQuery(t, query(t, "", nil, ""), f.checkinArgs("checkin-1")...)
+	require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+	require.Contains(t, f.captured(t, "prompt.txt"), `"owner_lines_unread":true`)
+	f.writesAgent(t, "aaaa", old)
+
+	lines, err := ownerLinesReader(f.d, nil).Session(t.Context(), lost)
+	require.NoError(t, err, "it can be read now")
+	require.Empty(t, lines.Lines)
+	gate := f.turnGate(t, strconv.FormatInt(f.goal, 10), "checkin-1")
+	for _, session := range []int64{lost, read} {
+		res, err := f.d.Exec(`INSERT INTO owner_asks (project_id, session_id, kind, title, created_at) VALUES (?, ?, 'question', 'Which?', ?)`,
+			f.wb, session, old.UTC().Format(time.RFC3339))
+		require.NoError(t, err)
+		ask, err := res.LastInsertId()
+		require.NoError(t, err)
+		text := json.RawMessage(fmt.Sprintf(`{"session_id":%d,"text":"run the tests"}`, session))
+		for tool, args := range map[string]json.RawMessage{
+			"message_session": text, "watchman_agent_line": text, "restart_session": stopArgs(session), "stop_session": stopArgs(session),
+			"close_session": stopArgs(session), "answer_ask": json.RawMessage(fmt.Sprintf(`{"ask_id":%d,"answer":{"note":"yes"}}`, ask)),
+		} {
+			if session == lost {
+				require.EqualError(t, gate(tool, args), checkinOwnerUnread, tool)
+			} else {
+				require.NoError(t, gate(tool, args), tool)
+			}
+		}
+	}
 }

@@ -124,7 +124,7 @@ func TestComposeCheckin_OwnerLines(t *testing.T) {
 	}}
 	system, prompt, _, _, err := ComposeCheckin(context.Background(), d, goalChat(t, d, goal), "c1", 0, true, nil, nil, owner, t.Logf)
 	require.NoError(t, err)
-	assert.Equal(t, map[int64]int{quiet: 0, wrote: 12}, owner.Shown, "every line counts, the cut ones too")
+	assert.Equal(t, map[int64]int{quiet: 0, wrote: 12, unread: LinesUnread, gone: LinesUnread}, owner.Shown, "every line counts, the cut ones too")
 	got := shownLines(t, prompt)
 	require.Len(t, got, 4)
 	assert.Equal(t, []ownerLine{}, got[quiet].Lines, "nothing written is said, not left out")
@@ -163,7 +163,7 @@ func TestComposeCheckin_OwnerLinesTakenBackOrEnded(t *testing.T) {
 	assert.Nil(t, got[s].Lines)
 	assert.True(t, got[s].Unread)
 	assert.Len(t, got[other].Lines, 1)
-	assert.Equal(t, map[int64]int{other: 1}, owner.Shown)
+	assert.Equal(t, map[int64]int{s: LinesUnread, other: 1}, owner.Shown)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	owner.Read = func(ctx context.Context, _ int64) (ownerlines.Read, error) {
@@ -203,7 +203,14 @@ func TestOwnerLines_ReadsShareALimit(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, OwnerLinesFor, time.Since(began))
 		require.Len(t, asked, 3, "none starts after the limit")
-		assert.Equal(t, map[int64]int{asked[0]: 1}, owner.Shown)
+		require.Len(t, owner.Shown, 4, "the one not reached too")
+		for id, lines := range owner.Shown {
+			if id == asked[0] {
+				assert.Equal(t, 1, lines)
+			} else {
+				assert.Equal(t, LinesUnread, lines)
+			}
+		}
 		unread := 0
 		for _, s := range shownLines(t, prompt) {
 			if s.Unread {
@@ -223,7 +230,10 @@ func TestOwnerLines_ReadsShareALimit(t *testing.T) {
 		}
 		_, prompt, _, _, err = ComposeCheckin(t.Context(), d, conv, "c1", 0, true, nil, nil, owner, t.Logf)
 		require.NoError(t, err)
-		assert.Empty(t, owner.Shown)
+		require.Len(t, owner.Shown, 4)
+		for _, lines := range owner.Shown {
+			assert.Equal(t, LinesUnread, lines)
+		}
 		assert.NotContains(t, prompt, "too late")
 	})
 }
@@ -239,7 +249,7 @@ func TestCheckinOwnerLinesRules(t *testing.T) {
 	} {
 		assert.Contains(t, checkinOwnerLinesRule, want)
 	}
-	for _, want := range []string{"make no act on a session with owner_lines_unread", "report it",
+	for _, want := range []string{"every act on a session with owner_lines_unread is refused", "report it",
 		"they wrote in the session since this check-in began", "they wrote anything in a session whose owner_lines you were not given"} {
 		assert.Contains(t, checkinOwnerLinesToolRule, want)
 	}

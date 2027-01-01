@@ -22,8 +22,8 @@ func orchestratorTime(t time.Time) string { return t.UTC().Format(time.RFC3339) 
 // OrchestratorTurnAccess is what a console turn's tools may do, as its
 // starter said: Origin (orchestrator.OriginMac, OriginPhone, or anything else
 // = reads only), Grants (the phone's JSON grants) and SentAt (RFC 3339, the
-// phone's send time). A check-in's Grants are the sessions whose owner's lines
-// its prompt shows, with their number (orchestrator.CheckinGrants). The turn's MCP child
+// phone's send time). A check-in's Grants say how many of the owner's lines its
+// prompt read in each session (orchestrator.CheckinGrants). The turn's MCP child
 // reads it from the turn's row.
 // PickDropped says the chat's (or the message's) model pick was not offered
 // and the turn ran on Auto; the phone's feed marks the message with it.

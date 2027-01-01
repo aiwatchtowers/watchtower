@@ -11,6 +11,7 @@ import (
 	"watchtower/internal/diagnostics"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/ownerlines"
+	"watchtower/internal/watchmangoal"
 )
 
 // checkinGateRuns is the session host's runs for the owner's lines a check-in's
@@ -19,9 +20,10 @@ var checkinGateRuns func(context.Context) (map[int64]time.Time, error)
 
 // checkinOwner is what the gate of check-in turn knows of the owner's own
 // lines: the time its prompt began to read them and how many it read in each
-// session it shows (grants), both stored with the turn by the process that
-// composed it, and a reader for what came since. A stored value that does not read leaves the
-// zero CheckinOwner, which refuses every act on a session.
+// session, or that it could not (grants), both stored with the turn by the
+// process that composed it, and a reader for what came since. A stored value
+// that does not read leaves the zero CheckinOwner, which refuses every act on a
+// session.
 func checkinOwner(database *db.DB, conversation int64, turn, grants string) orchestrator.CheckinOwner {
 	shown, err := orchestrator.CheckinShown(grants)
 	var since time.Time
@@ -39,14 +41,18 @@ func checkinOwner(database *db.DB, conversation int64, turn, grants string) orch
 	}
 	read := ownerLinesReader(database, checkinGateRuns).Session
 	return orchestrator.CheckinOwner{Since: since, Wrote: func(ctx context.Context, sessionID int64, since time.Time) (bool, error) {
+		known := shown[sessionID]
+		if known == watchmangoal.LinesUnread { // for the whole turn, whatever a read gives now
+			return false, fmt.Errorf("session %d in the turn's prompt: %w", sessionID, ownerlines.ErrUnread)
+		}
 		r, err := read(ctx, sessionID)
 		if err != nil && !errors.Is(err, ownerlines.ErrGone) {
 			return false, err
 		}
 		// More lines than the prompt's read had: one that reached the transcript
-		// late may have an earlier time. A session the prompt did not show had
-		// none, so any line counts.
-		if len(r.Lines) > shown[sessionID] {
+		// late may have an earlier time. For a session that is not in the
+		// prompt any line counts.
+		if len(r.Lines) > known {
 			return true, err
 		}
 		// A transcript may hold whole seconds, so the second the turn began in

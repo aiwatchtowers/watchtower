@@ -22,10 +22,10 @@ type OwnerLinesFunc func(ctx context.Context, sessionID int64) (ownerlines.Read,
 // CheckinOwnerLines is the reader of one check-in turn's owner lines.
 type CheckinOwnerLines struct {
 	Read OwnerLinesFunc // nil = no session is read
-	// Shown is set by ComposeCheckin: the sessions whose lines its prompt shows,
-	// with how many were read, the older ones it cuts included. An act of the
-	// turn on a session with a line beyond them is refused
-	// (orchestrator.CheckinGate).
+	// Shown is set by ComposeCheckin: for each session of its prompt how many
+	// lines were read, the older ones it cuts included, or LinesUnread. Every
+	// act of the turn on an unread session is refused, and one on a session with
+	// a line beyond those (orchestrator.CheckinGate).
 	Shown map[int64]int
 }
 
@@ -41,6 +41,9 @@ type ownerLine struct {
 // take all the others.
 const OwnerLinesFor = 10 * time.Second
 
+// LinesUnread in CheckinOwnerLines.Shown is a session marked as not read.
+const LinesUnread = -1
+
 // checkinOwnerLinesRule says what the owner's lines are to a check-in.
 const checkinOwnerLinesRule = "owner_lines of a session in the data are the owner's words in that session since they handed it over, oldest first. " +
 	"Where they conflict with the goal, the profile, precedents, instructions or what you planned, they win; the newest wins among them. " +
@@ -52,15 +55,14 @@ const checkinOwnerLinesRule = "owner_lines of a session in the data are the owne
 
 // checkinOwnerLinesToolRule is what the gate does with them
 // (orchestrator.CheckinOwner), for a turn with tools.
-const checkinOwnerLinesToolRule = "In this check-in make no act on a session with owner_lines_unread, and report it. " +
+const checkinOwnerLinesToolRule = "In this check-in every act on a session with owner_lines_unread is refused: make no act on it, and report it. " +
 	"An act is refused when the owner's lines cannot be read, when they wrote in the session since this check-in began, " +
 	"and when they wrote anything in a session whose owner_lines you were not given: leave that session and report it."
 
 // addOwnerLines fills the owner's lines of the block's sessions, after the
-// snapshot, and returns the number of lines read in each session it shows. The
-// others are marked as not read: the read failed or was not reached
-// (OwnerLinesFor), or Watchman does not have the session any more. Only a done
-// ctx is an error.
+// snapshot, and returns how many were read in each, or LinesUnread for one it
+// marks as not read: the read failed or was not reached (OwnerLinesFor), or
+// Watchman does not have the session any more. Only a done ctx is an error.
 func (data *goalData) addOwnerLines(ctx context.Context, d *db.DB, read OwnerLinesFunc, logf func(string, ...any)) (shown map[int64]int, err error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -98,7 +100,7 @@ func (data *goalData) addOwnerLines(ctx context.Context, d *db.DB, read OwnerLin
 		s := &data.Sessions[i]
 		if s.OwnerLines == nil || !slices.Contains(held, s.ID) { // none is held when that read failed
 			s.OwnerLines, s.OwnerLinesUnread = nil, true
-			delete(shown, s.ID)
+			shown[s.ID] = LinesUnread
 		}
 	}
 	return shown, nil
