@@ -49,7 +49,7 @@ A module that handles secrets (S) is C1 unless it only carries a short-lived cod
 
 Effects are direct ones. Most AI calls go through `ai` and `harness`, most sign-ins through `secretstore`, most SQL through `db`. **Protected by** lists [behaviour contracts](inventory/README.md) and [security surfaces](security/surfaces.md) whose code paths include the module; for a large module they can cover only some of its files.
 
-Contracts are guarded by tests and by the rule that the owner approves a change to them. CI fails when a named guard test disappears, but nothing technical requires the owner's approval: there is no CODEOWNERS file, and the only Git hook is the leak check.
+Contracts are guarded by tests and by the rule that the owner approves a change to them. CI fails when a Go guard test that a contract names as `path::TestName` disappears, but nothing technical requires the owner's approval: there is no CODEOWNERS file, and the only Git hook is the leak check.
 
 ## Where user data lives
 

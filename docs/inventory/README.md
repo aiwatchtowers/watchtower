@@ -66,9 +66,9 @@ Each entry is a guard against silent regression. Modifying any contract or its g
 3. If yes, **stop and ask the owner** before proceeding. Quote the affected ID.
 4. If approved, change code + guard test + inventory entry + changelog **in one atomic commit**.
 
-CI checks that the guard tests named here exist and pass. Nothing enforces the owner's approval: no pre-commit hook and no codeowners. Protection rests on four layers:
+CI runs the guard tests, and `internal/inventory` checks the references written as `path::TestName`: for Go the file and the test, for Swift only the file. Nothing enforces the owner's approval: no pre-commit hook and no codeowners. Protection rests on four layers:
 
-- Guard tests fail at `make test`, and `internal/inventory` fails when a named one is gone.
+- Guard tests fail at `make test`, the Swift ones at `make test-swift` and `make mobile-test`.
 - Test name prefix (`TestInbox01_…`, `TestDigest03_…`) is greppable.
 - `// BEHAVIOR …` comment markers show up in diff.
 - AI assistant reads inventory before touching covered code.
