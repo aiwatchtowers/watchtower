@@ -1707,6 +1707,53 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertGreaterThan(width("Watchman · 7/10 tasks · 10 h"), width("Watchman · 7/10 tasks"))
     }
 
+    /// The target handed over, with the session on it and two of its sub-sessions on a task: one shows the view.
+    private func heldWithSubSessions() async throws -> (held: Held, subs: [Int64]) {
+        let h = try await held(viaTarget: true)
+        let subs = try await h.pool.write { db -> [Int64] in
+            let project = try XCTUnwrap(try Int64.fetchOne(db, sql: "SELECT project_id FROM targets WHERE id = ?",
+                                                           arguments: [h.target]))
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: h.target)
+            return try (0..<2).map { _ in
+                let sub = try TerminalSessionQueries.create(db, .init(
+                    projectID: project, kind: .claude, title: "sub", folderPath: "/tmp/acme",
+                    agentSessionID: UUID().uuidString.lowercased())).id
+                try TestDatabase.setSessionTarget(db, session: sub, target: task)
+                try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [h.session, sub])
+                return sub
+            }
+        }
+        await untilObserved { (subs + [h.session]).allSatisfy { h.center.armedState(sessionID: $0).goal != nil } }
+        return (h, subs)
+    }
+
+    /// One goal, one Watchman view: the others keep their own modes and are still Watchman's.
+    func testSubSessionIsCoveredButShowsItsOwnModes() async throws {
+        let (h, subs) = try await heldWithSubSessions()
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        XCTAssertNotNil(h.center.heldState(sessionID: h.session))
+        for sub in subs {
+            let state = h.center.armedState(sessionID: sub)
+            XCTAssertTrue(state.isArmed)
+            XCTAssertEqual(state.umbrella, h.session)
+            XCTAssertEqual(state.goalTarget, h.target)
+            XCTAssertNil(h.center.heldState(sessionID: sub))
+        }
+    }
+
+    /// The umbrella finishes: the next session of the goal takes the view (D7).
+    func testHeldMovesToTheNextSessionWhenTheUmbrellaFinishes() async throws {
+        let (h, subs) = try await heldWithSubSessions()
+        try await h.pool.write {
+            try $0.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-12-09T03:00:00Z' WHERE id = ?",
+                           arguments: [h.session])
+        }
+        await untilObserved { h.center.heldSessions == [subs[0]] }
+        XCTAssertFalse(h.center.armedState(sessionID: h.session).isArmed)
+        XCTAssertNil(h.center.armedState(sessionID: subs[0]).umbrella)
+        XCTAssertEqual(h.center.armedState(sessionID: subs[1]).umbrella, subs[0])
+    }
+
     func testTargetArmedSessionHasNoTakeBack() async throws {
         let h = try await held(viaTarget: true)
         XCTAssertEqual(h.center.heldSessions, [h.session], "it shows its Watchman view")

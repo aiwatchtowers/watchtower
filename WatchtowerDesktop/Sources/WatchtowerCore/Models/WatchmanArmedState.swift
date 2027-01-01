@@ -63,6 +63,11 @@ package struct WatchmanArmedState: Equatable, Sendable {
     package let through: Through?
     /// nil without a goal: the session keeps the look it had before goals.
     package let goal: Progress?
+    /// The target whose goal that is; nil without a goal.
+    package let goalTarget: Int64?
+    /// The session that shows the Watchman view of the goal in place of this one, which keeps its terminal and Workchat;
+    /// nil when this one shows it, and without a goal.
+    package let umbrella: Int64?
 
     /// Finished, with its own row kept while Watchman still has its handover
     /// or its merge: Take back is offered, the terminal and Workchat stay.
@@ -74,7 +79,9 @@ package struct WatchmanArmedState: Equatable, Sendable {
         targets: [Int64] = [],
         through: Through? = nil,
         goal: Progress? = nil,
-        isFinished: Bool = false
+        isFinished: Bool = false,
+        goalTarget: Int64? = nil,
+        umbrella: Int64? = nil
     ) {
         self.arming = arming
         self.ownRow = ownRow
@@ -82,6 +89,8 @@ package struct WatchmanArmedState: Equatable, Sendable {
         self.through = through
         self.goal = goal
         self.isFinished = isFinished
+        self.goalTarget = goalTarget
+        self.umbrella = umbrella
     }
 
     package init(session id: Int64, in status: WatchmanStatus?) {
@@ -105,10 +114,21 @@ package struct WatchmanArmedState: Equatable, Sendable {
 
     package var isArmed: Bool { arming != .none }
 
+    /// The Watchman view stands in place of its terminal and Workchat: of the sessions that show one goal, exactly one.
+    /// Any other session Watchman has is covered (`isArmed`) and keeps its own modes.
+    package var showsWatchmanView: Bool { goal != nil && umbrella == nil }
+
+    /// The same session, its goal's Watchman view shown by `umbrella`.
+    func under(umbrella: Int64) -> Self {
+        Self(arming: arming, ownRow: ownRow, targets: targets, through: through, goal: goal, isFinished: isFinished,
+             goalTarget: goalTarget, umbrella: umbrella)
+    }
+
     /// Who has the session and whether its goal stands, without how far the goal is.
     package var withoutCounts: Self {
         Self(arming: arming, ownRow: ownRow, targets: targets, through: through,
-             goal: goal.map { Progress(met: 0, total: 0, isReached: $0.isReached) }, isFinished: isFinished)
+             goal: goal.map { Progress(met: 0, total: 0, isReached: $0.isReached) }, isFinished: isFinished,
+             goalTarget: goalTarget, umbrella: umbrella)
     }
 
     package var since: Date? {

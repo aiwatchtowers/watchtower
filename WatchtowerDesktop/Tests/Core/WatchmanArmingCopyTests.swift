@@ -248,6 +248,28 @@ final class WatchmanArmingCopyTests: XCTestCase {
         XCTAssertEqual(Copy.trayStatus(stopped), Copy.daemonStopped)
     }
 
+    /// A count of sessions with Watchman counts those with no umbrella (D3): a hand-over with two sub-sessions is one.
+    func testTrayStatusCountsEachGoalOnce() {
+        func line(_ armings: [Int64: WatchmanArmedState]?, sessions: [Int64]) -> String? {
+            Copy.trayStatus(WatchmanStatus(workbenches: [], daemon: .running, mode: .sleep, modeSince: Self.since,
+                                           armed: [WatchmanArmedEntry(scope: .session, id: 1)],
+                                           armedSessions: sessions.map { WatchmanArmedSession(id: $0) }),
+                            armings: armings, calendar: Self.utc)
+        }
+        func shows(_ goal: Int64, umbrella: Int64? = nil) -> WatchmanArmedState {
+            .init(arming: .direct(since: nil), goal: .init(met: 0, total: 1), goalTarget: goal, umbrella: umbrella)
+        }
+        let one: [Int64: WatchmanArmedState] = [1: shows(100), 2: shows(100, umbrella: 1), 3: shows(100, umbrella: 1)]
+        XCTAssertEqual(line(one, sessions: [1, 2, 3]), "Watchman · since 01:40 · 1 session")
+        var more = one
+        more[4] = .init(arming: .viaSession(since: nil), through: .init(session: 1))
+        XCTAssertEqual(line(more, sessions: [1, 2, 3, 4]), "Watchman · since 01:40 · 2 sessions", "one with no goal counts")
+        more[5] = shows(200)
+        more[6] = shows(200, umbrella: 5)
+        XCTAssertEqual(line(more, sessions: [1, 2, 3, 4, 5, 6]), "Watchman · since 01:40 · 3 sessions", "two goals")
+        XCTAssertEqual(line(nil, sessions: [1, 2, 3]), "Watchman · since 01:40 · 3 sessions", "the arming is not read yet")
+    }
+
     /// A first time: the D21 line and the learning line (the estimate in it,
     /// said once);
     /// always the limits and the residual risk; the warning line only when

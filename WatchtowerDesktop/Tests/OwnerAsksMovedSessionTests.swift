@@ -17,12 +17,14 @@ final class OwnerAsksMovedSessionTests: XCTestCase {
         let vm: WorkbenchesViewModel
         let watchman: WatchmanCenter
         let ask: OwnerAsk
+        let project: Int64
         let replacement: Int64
     }
 
     /// An answer picked for an ask whose card names the old Claude session
-    /// and whose row names the Codex one Watchman has through #7.
-    private func moved() async throws -> Moved {
+    /// and whose row names the Codex one Watchman has through #7; `umbrella`
+    /// shows the Watchman view for it.
+    private func moved(umbrella: Int64? = nil) async throws -> Moved {
         let (pool, path) = try TestDatabase.createPool()
         addTeardownBlock { TestDatabase.cleanup(path: path) }
         let suite = "OwnerAsksMovedSessionTests-\(UUID().uuidString)"
@@ -60,7 +62,8 @@ final class OwnerAsksMovedSessionTests: XCTestCase {
         vm.asks.hasHookState = { _ in true }
         vm.asks.refreshStates = { true }
         vm.asks.holdSleep = { _ in try? await parkUntilTaskCancelled() }
-        let state = WatchmanArmedState(arming: .viaTarget(since: nil), targets: [7], goal: .init(met: 0, total: 1))
+        let state = WatchmanArmedState(arming: .viaTarget(since: nil), targets: [7], goal: .init(met: 0, total: 1),
+                                       goalTarget: 7, umbrella: umbrella)
         let watchman = WatchmanCenter(runner: FakeCLIRunner(), armings: [replacement.id: state])
         vm.watchman = watchman
         await vm.loadSessions(projectID: project)
@@ -71,7 +74,7 @@ final class OwnerAsksMovedSessionTests: XCTestCase {
             try d.execute(sql: "UPDATE owner_asks SET session_id = ? WHERE id = ?", arguments: [replacement.id, askID])
         }
         vm.asks.drafts.update(askID) { $0.picks["a"] = .init(labels: ["Yes"]) }
-        return Moved(vm: vm, watchman: watchman, ask: ask, replacement: replacement.id)
+        return Moved(vm: vm, watchman: watchman, ask: ask, project: project, replacement: replacement.id)
     }
 
     func testNoticeSpeaksOfTheSessionTheAnswerWentTo() async throws {
@@ -87,6 +90,20 @@ final class OwnerAsksMovedSessionTests: XCTestCase {
         XCTAssertEqual(vm.asks.noticeText(.delivered(.submitted), ask: ask), OwnerAsksViewModel.answerSentNote(to: .codex))
         vm.asks.dismissNotice(askID: askID)
         XCTAssertNil(vm.asks.answeredSessions[askID])
+        withExtendedLifetime(m) {}
+    }
+
+    /// Watchman has the session, but another one shows the goal's view: this
+    /// one's terminal is on screen to paste into, so the notice names no Take
+    /// back. `testNoticeSpeaksOfTheSessionTheAnswerWentTo` has the one with
+    /// the view.
+    func testNoticeOfACoveredSubSessionNamesNoTakeBack() async throws {
+        let m = try await moved(umbrella: 99)
+        let delivery = await m.vm.asks.answer(m.ask)
+        XCTAssertEqual(delivery, .copied)
+        XCTAssertEqual(m.vm.layout(projectID: m.project).visiblePanes, [.session(m.replacement)])
+        let notice = try XCTUnwrap(m.vm.asks.answerNotices[m.ask.id])
+        XCTAssertEqual(m.vm.asks.noticeText(notice, ask: m.ask), OwnerAsksViewModel.answerCopiedNote)
         withExtendedLifetime(m) {}
     }
 
