@@ -79,7 +79,7 @@ When the assistant wants to run a command, edit a file, read outside its folder 
 ### Artifacts and sources
 <!-- learn: none -->
 
-An artifact card opens a sheet: documents, tables and code as text, **Open in Mail** for an email, **Open in Google Calendar** for an event, **Copy & open Slack** for a Slack post, a sandboxed page for HTML, without its scripts. The sheet only opens and copies. **Sources** lists what the answer used, as on the Mac.
+An artifact card opens a sheet: documents, tables and code as text, **Open in Mail** for an email, **Open in Google Calendar** for an event, **Copy & open in Slack** for a Slack post, a sandboxed page for HTML, without its scripts. The sheet only opens, copies and shares. **Sources** lists what the answer used, as on the Mac.
 
 ## When it's empty or wrong
 <!-- learn: none -->

@@ -235,4 +235,4 @@ No new reader of `owner_ask_explain`: the type is already kept out of the histor
 | T5 | Views: entries per item, strip, card, pane |
 | T6 | Built shots against the mockups, guide, feature note |
 
-The plan is [`docs/superpowers/plans/2026-11-27-ask-explain-per-item.md`](../plans/2026-11-27-ask-explain-per-item.md).
+The plan, `2026-11-27-ask-explain-per-item.md`, is in git history.

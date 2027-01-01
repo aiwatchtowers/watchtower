@@ -13,9 +13,9 @@ package enum ArtifactCommentError: LocalizedError, Equatable {
     }
 }
 
-/// `chat_artifact_comments` (migration 00082). The Desktop is the only
-/// writer; nothing here reaches the assistant — sent comments travel only in
-/// the owner's own chat message.
+/// Reads of `chat_artifact_comments` (migration 00082). The Go chat engine is
+/// the only writer; nothing here reaches the assistant — sent comments travel
+/// only in the owner's own chat message.
 package enum ArtifactCommentQueries {
     package static func comments(_ db: Database, conversationID: Int64, key: String) throws -> [ArtifactComment] {
         try ArtifactComment.fetchAll(db, sql: """

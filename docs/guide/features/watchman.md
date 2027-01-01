@@ -10,7 +10,7 @@ A session stops whenever it needs you; Watchman can answer instead.
 <!-- learn
 id: watchman-setup-learning
 title: See how well a stand-in would decide
-text: Press **Start learning** in **Project setup…**, in a workbench's **…** menu, to test it on your choices.
+text: Press **Start learning** in **Project Setup…**, in a workbench's **…** menu, to test it on your choices.
 area: development
 level: power
 kind: feature

@@ -110,6 +110,9 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Agent browser — a WebKit browser inside the Mac app for workbench sessions and the main chat, behind an owner grant — `agent-browser.md`
 - Always-on hub — `always-on-hub.md`
 - Stream Deck — answering asks from it — `stream-deck.md`
+- The daemon's cycle — phases, order, gates, files — `daemon-cycle.md`
+- AI pipelines — the path of a model call, tiers, prompts, the digest chain — `ai-pipelines.md`
+- The MCP server — modes, tools, guards — `mcp-server.md`
 
 ---
 

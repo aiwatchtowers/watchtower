@@ -22,9 +22,8 @@ var inboxApprovalsCmd = &cobra.Command{
 
 var inboxApprovalsChangedRef string
 
-// inboxApprovalsChangedCmd is the Desktop's call after one of its direct
-// reminder writes (Done, Snooze — GRDB writes, STRIP-03): it queues the Needs
-// approval run for the ref (builtin.Fire) and wakes the daemon. It only
+// inboxApprovalsChangedCmd queues the Needs approval run for the ref
+// (builtin.Fire) and wakes the daemon. The apps do not call it. It only
 // queues (AUTO-09) and prints nothing; with no daemon running the run waits
 // for one.
 var inboxApprovalsChangedCmd = &cobra.Command{

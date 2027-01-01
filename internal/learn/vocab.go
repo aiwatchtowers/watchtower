@@ -1,7 +1,7 @@
 package learn
 
 // The vocabularies a card is checked against (design 2026-10-19 §9.2, §9.3,
-// §9.6; plan 2026-10-25-home-learn.md D2).
+// §9.6).
 
 // areas in the Desktop's display order (§9.3).
 var areas = []string{

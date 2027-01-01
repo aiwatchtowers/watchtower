@@ -15,7 +15,7 @@ import (
 )
 
 // BrowserRequestTool asks the owner to let the calling session or chat
-// browse sites (docs/features/agent-browser.md).
+// browse sites (docs/features/agent-browser-request.md).
 const BrowserRequestTool = "browser_request"
 
 // BrowserDeps is what browser_request needs from its process.

@@ -348,7 +348,6 @@ inner_mutant 'internal/tower/api/testdata/MacLoadState.json' deck
 inner_mutant 'internal/db/schema.sql' deck
 inner_mutant 'WatchtowerKit/Tests/Fixtures/permissions/allow_block_cases.json' deck
 inner_mutant 'docs/features/**' guide
-inner_mutant 'docs/mcp-server.md' guide
 
 # The guide links above are checked on a guide-only change only when Guide
 # Check runs this script, and on a change of the script itself.

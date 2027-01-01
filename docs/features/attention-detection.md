@@ -1,7 +1,53 @@
-# Attention detection — the inbox feeder (2026-09-14, replaces the Assistant Inbox + Dashboard)
+# Attention detection
 
-- `internal/inbox/` is a **mechanical** pipeline with zero AI calls: `Pipeline.Run` = dedup → detectors (Slack mentions/DMs/thread replies/reaction requests per enabled account, Jira, Calendar, Gmail, IMAP, `briefing_ready`) → rule-based auto-resolve (INBOX-02: answering in the source resolves the item) → archive/unsnooze → watermark (INBOX-09: a detector error freezes `inbox_last_processed_ts`). Daemon phase `phaseInbox`, gated `inbox.enabled` (feature `secretary-inbox`, "Attention detection", `CostNone`).
-- Slack grouping (`createItemsFromCandidates`, board #586): candidates are deduped by (channel, ts) — first detector wins, mentions come first — then grouped by `(channel, thread_ts)`. A **thread** group is one conversation — its item carries the thread's latest message and a fold into the pending thread item overwrites its text (`UpdateInboxItemSnippet`). A **channel** group (`thread_ts = ''`: plain channel messages, DMs, reaction requests) is many unrelated messages — migration 00132 adds `inbox_items.mentions` (JSON `[{ts,sender,trigger,text,permalink}]`, oldest first, the 20 newest, `db.PackInboxMentions`; text truncated to 300 runes), `mentions_earlier` (count that fell off) and `mentioned_at`. A fold into the pending channel item of any age goes through `AppendInboxMentions`: seeds a pre-00132 or malformed (logged) row from its own message, dedupes by ts, ignores a message older than the oldest kept once some fell off, and writes — `mentioned_at`, unread, top-level text to the newest — only when the list grows. The detectors' dedupe also skips a ts listed in any item's `mentions`, or at/before the oldest kept entry once some fell off (`notListedInMentions`; only items written at or after the message's post time − 1 h are consulted; malformed JSON reads as empty). A thread fold (`UpdateInboxItemSnippet`) stamps `mentioned_at` too. The closing-signal skip is checked per message in a channel group. `FindPendingInboxByThread` returns a read error instead of "none" (INBOX-09). Readers: Catch-Up gathers and acknowledges by `MAX(created_at, mentioned_at)` (Go and Swift, CATCHUP-01), meta `· 3 mentions`/`· 3 messages` (`db.InboxMentionCountLabel`, Swift `InboxItem.mentionCountTitle`), meta names the senders (`InboxMentionSenders`: "Ann, Bob" or "N people"), body = one `Name: text` line per message (`InboxMentionLines`, senders resolved in one query per gather by `InboxMentionSenderNames`); the briefing's inbox block (ordered by `MAX(created_at, mentioned_at)`) lists them once, each sender as `Name (id)`; the Desktop caption names the senders the same way (`InboxItem.mentionSendersLabel`) and `InboxItemInline` shows the title, "+N earlier", and each message with its sender and an **Open** link (`InboxItem.mentionList`, decoded once in `init(row:)`, malformed logged). The backfill (`backfillAccountMentions`) stays create-only and writes `'[]'`.
-- **The Messages cards (C1, 2026-10-22, board #861):** `inbox_items` gained a screen — the Inbox's **Messages** filter (and the All mix) lists the open actionable items with Home's predicate (`status='pending'`, `item_class='actionable'`, not archived, not snoozed, Home's trigger list) without Home's 72 h window, newest `MAX(created_at, mentioned_at)` first, at most 200 (`InboxQueries.fetchOpenMessages`). Opening a card writes `inbox_items.read_at` only (`InboxQueries.markRead`, only when NULL — the Desktop's one write, the CATCHUP-01 precedent); **Done**, **Hide** and **Snooze ▾** (1d/3d/1w) run `watchtower inbox resolve|dismiss|snooze`, as Home does. The sidebar badge counts unread open messages (`unreadOpenMessageCount`). Detectors, auto-resolve and the watermark are unchanged (INBOX-02/05/09). The other readers stay: Catch-Up (`needs_you`), the daily briefing, meeting prep (attendee context), custom tracks (scan material) and the Slack reaction sync. Learned rules (`inbox_learned_rules`) and the assistant profile (`workspace.secretary_profile`) open from the Inbox header's ⋯ in the reading pane.
-- Retired on 2026-09-14 (spec `docs/superpowers/specs/2026-09-14-inbox-demolition-design.md`): stream triage, the implicit learner, the situations composer + situation cards, per-item/situation feedback, the feed publisher, `phaseFastInbox`, the Dashboard/`InboxFeedView` Desktop code (deleted in the demolition's Desktop half, PR 2), `list_situations`/`get_situation` and the `whats-changed` dev-pack skill. `situations`/`situation_signals` are frozen read-only history (migration 00070). `watchtower profile style-sample` (was `inbox style-sample`) still generates `workspace.style_profile` for meeting follow-ups.
-- Contracts: `docs/inventory/inbox-pulse.md` (INBOX-02/05/09 live; 01/03/04/06/07 retired), `docs/inventory/dashboard.md` (tombstone).
+`internal/inbox/` finds what waits for the owner (mentions, direct messages, replies, assigned issues, invitations, mail) and closes it when the owner answers at the source. It is mechanical: no AI calls. Daemon phase `phaseInbox`, switch `inbox.enabled` (feature `secretary-inbox`, `CostNone`).
+
+Contracts: [docs/inventory/inbox-pulse.md](../inventory/inbox-pulse.md) (INBOX-02, 05 and 09 are in force; 01, 03, 04, 06 and 07 are retired). Design: [2026-09-14-inbox-demolition-design.md](../superpowers/specs/2026-09-14-inbox-demolition-design.md). The Inbox screen itself: [inbox-core.md](inbox-core.md).
+
+## One run
+
+`Pipeline.Run`, in this order:
+
+1. Dedup.
+2. Detectors (`detectAll`): Slack per enabled account (mentions, direct messages, thread replies, reaction requests), Jira, Linear, Calendar, Gmail, IMAP, and Watchtower itself (`briefing_ready`).
+3. Auto-resolve by rules (INBOX-02): an answer at the source resolves the item.
+4. Archive and unsnooze.
+5. Watermark `inbox_last_processed_ts` (INBOX-09). Any detector error, or a Slack sync error, leaves it where it was, so the next run looks at the same period again. One source's error never stops the others.
+
+A run without an owner identity does nothing. A manual run that did not wait for a clean sync leaves the watermark to the daemon's next clean one (`HoldWatermark`).
+
+## Grouping of Slack messages
+
+`createItemsFromCandidates` first drops a second candidate for the same channel and timestamp (the first detector wins, and mentions come first), then groups by channel and thread.
+
+- **A thread is one conversation.** Its item carries the thread's latest message. A new message folds into the pending item and overwrites its text (`UpdateInboxItemSnippet`).
+- **A channel group** (`thread_ts = ''`: plain channel messages, direct messages, reaction requests) is many unrelated messages, so its item keeps a list. A new message folds into the pending item of any age through `AppendInboxMentions`.
+- Both folds stamp `mentioned_at`. The check for a closing message is done for each message of a channel group.
+- `FindPendingInboxByThread` returns a read error and never reads it as "none" (INBOX-09).
+
+### The list of a channel item
+
+- `mentions`: JSON `[{ts,sender,trigger,text,permalink}]`, oldest first, the 20 newest, text cut to 300 characters (`db.PackInboxMentions`). `mentions_earlier` counts those that fell off.
+- A row with no list, or a malformed one (logged), is seeded from its own message.
+- A fold skips a timestamp already in the list, and a message older than the oldest kept once some fell off. Only when the list grows does it write `mentioned_at`, unread, and the top-level text of the newest message.
+- The detectors also skip a timestamp that any item's `mentions` lists, or one at or before the oldest kept entry once some fell off (`notListedInMentions`). Only items written at or after the message's post time minus one hour are looked at. Malformed JSON reads as empty.
+- `watchtower inbox backfill-mentions` (`backfillAccountMentions`) only creates items, with `'[]'`.
+
+## Who reads the items
+
+- **The Inbox's Messages filter and its badge** (`InboxQueries.fetchOpenMessages`, `unreadOpenMessageCount`): open actionable items, newest `MAX(created_at, mentioned_at)` first, at most 200. Both use Home's clause (`HomeFeedQueries.openMessageClause`) without Home's 72-hour window, over the same rows, so the badge never counts a message the list does not show.
+- **Catch-Up** gathers and acknowledges by `MAX(created_at, mentioned_at)` (CATCHUP-01).
+- **The daily briefing** lists each message of an accumulated item once, each sender as `Name (id)`.
+- **Meeting prep**, **custom tracks** and the **Slack reaction sync** read them as material.
+
+An accumulated item is shown the same way in Go and Swift, so change both: the count (`db.InboxMentionCountLabel`, `InboxItem.mentionCountTitle`), the senders, "Ann, Bob" or "N people" (`InboxMentionSenders`, `mentionSendersLabel`), and the lines, one `Name: text` a message (`InboxMentionLines`, `InboxItem.mentionList`).
+
+## Who writes an item
+
+- The detectors and auto-resolve, in the daemon's phase.
+- The owner: opening a card stamps `read_at` when it is empty, and **Done**, **Hide** and **Snooze** set the status. On the Mac and the phone both go through the tower's `inbox.act` (`internal/inboxfeed/act.go`), which refuses a press on an item already closed another way. `watchtower inbox resolve|dismiss|snooze` do the same from a terminal.
+- Catch-Up's **I'm caught up** (`read_at`).
+
+## Left in the database on purpose
+
+`situations` and `situation_signals` are read-only history: nothing adds to them. `watchtower profile style-sample` generates `workspace.style_profile`, which meeting follow-ups use.

@@ -15,9 +15,12 @@ The `watchtower` binary does everything the app does and a bit more. Add `--help
 | `watchtower workspace init` | Create the local workspace (data directory and database) |
 | `watchtower db migrate` | Apply database migrations |
 | `watchtower db compact` | Shrink the database file after an update freed space, first finishing a pending search index rebuild (the app does this at launch). `--check` only reports; `--if-due` compacts only when due; refuses while the daemon runs or disk is short (twice the file's size for compacting, 64 MiB for the rebuild) unless `--force` |
+| `watchtower db lockstats` | Slow waits for the database and who held it, for a bug report |
 | `watchtower backfill status` | Progress of the [history backfill](../concepts/history-backfill.md) per source |
 | `watchtower features list\|enable\|disable <id>` | [Feature switches](../concepts/features-on-and-off.md) |
 | `watchtower config` | Read and change configuration |
+| `watchtower profile` | Your [profile](settings.md); `profile style-sample` distills your writing style from your own Slack messages |
+| `watchtower watch add\|list\|remove` | The watch list: its Slack channels sync first |
 
 ## Database and its key
 <!-- learn
@@ -63,11 +66,11 @@ The database is encrypted, on a Mac with a key bound to that Mac ([Privacy](../c
 | `watchtower jira add --api-token-stdin --email <email> --site <site>` | Connects a Jira Cloud site with your own Atlassian API token instead of signing in through an app. Pipe the token in on stdin; it is never an argument. Add `--with-confluence` for Confluence. When the token expires or is revoked, the site shows an error and keeps its data: paste a new one with `jira login --account <id> --api-token-stdin` |
 | `watchtower company list`, `inspect`, `confirm` | Your stored [company setups](../start/company-setup.md) (`list`; one set by your organization is marked). `inspect` shows what a link or code on standard input, or a stored company (`--slug`), would connect without storing it; `confirm` stores one (`--source link\|code\|mdm`, `--replace` to accept changed apps) |
 | `watchtower company connect --slug <slug> [--vendors slack,google,…]` | Signs in to a stored company's services one after another, by default those without a working account. While the app runs it holds Slack's port, so connect from **Connections** instead |
-| `watchtower company check`, `draft`, `publish`, `profile --slug <slug>`, `share --slug <slug>` | What **Set up for my company** runs: a check of one company app, the wizard's draft (`show`, `save`, `discard`, `discover` lists the company apps this Mac knows), publishing the link to the Slack app, and a `.mobileconfig` for IT. `share` prints a stored company's invitation, connect link and code, what **Invite colleagues** shows (`--json` for scripts) |
+| `watchtower company check`, `discover`, `draft`, `publish`, `profile --slug <slug>`, `share --slug <slug>` | What **Set up for my company** runs: a check of one company app, the company apps this Mac knows (`discover`), the wizard's draft (`show`, `save`, `discard`), publishing the link to the Slack app, and a `.mobileconfig` for IT. `share` prints a stored company's invitation, connect link and code, what **Invite colleagues** shows (`--json` for scripts) |
 | `watchtower google add`, `jira add`, `linear add`, `outlook login` with `--company <slug>` | Signs in through that stored company's app and ties the account to the company |
 | `watchtower google add --gmail --calendar --client-id <id> --client-secret-stdin` | Connects Gmail and Calendar through your own Google project; the secret comes on standard input. Add `--account <id>` to move that existing account onto it; without it, the account of the same Google login moves, a Calendar-only one included |
 
-Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the others with `list`; `rename <id> <name>` exists on Slack, Jira, Google, IMAP, Outlook and CalDAV; `remove` exists on most (Outlook uses `logout`); `enable` / `disable` exist on Slack, Jira and Linear but not on Google, IMAP or CalDAV. Run `--help` on the group. See [Sources and accounts](../concepts/sources-and-accounts.md).
+Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the others with `list` (`imap list` shows Outlook mailboxes too); `rename <id> <name>` exists on Slack, Jira, Google, IMAP, Outlook and CalDAV; `remove` exists on most (Outlook uses `logout`); `enable` / `disable` exist on Slack, Jira and Linear but not on Google, IMAP or CalDAV. Run `--help` on the group. See [Sources and accounts](../concepts/sources-and-accounts.md).
 
 ## Reading what Watchtower made
 
@@ -106,7 +109,7 @@ Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the 
 
 ### Why the app asks you to confirm a command
 
-Some commands are yours alone: `actions approve`, `dismiss`, `apply`, `settle-draft` and `propose --approve`, `actions trust … execute`, `tracks start`, `tracks watch`, `tracks instruction` and `tracks enable` of a watch, `automations confirm`, `enable`, `delete`, `reset`, `reply`, `push`, `push-resolve`, `auto … on` and `dry-run` of a recipe not confirmed yet, review Undo, lessons, send and approve, and the ask guard and finish check of `workbench methodology`. Run one from a terminal and Watchtower shows a **Confirm in Watchtower** window with the whole command and what it changes (the action's args, the recipe, the hunk). The command waits up to 100 seconds; **Confirm** turns on after a second, and **Deny**, Return and Escape refuse it.
+Some commands are yours alone: `actions approve`, `dismiss`, `apply`, `settle-draft` and `propose --approve`, `actions trust … execute`, `tracks start`, `tracks watch`, `tracks instruction` and `tracks enable` of a watch, `automations confirm`, `enable`, `delete`, `reset`, `reply`, `push`, `push-resolve`, `preview`, `auto … on` and `dry-run` of a recipe not confirmed yet, `coach accept`, `decline`, `rollback` and `run` (without `--dry-run`), some answers to Watchman (`watchman block`, `watchman guard`), review Undo, lessons, send and approve, and the ask guard and finish check of `workbench methodology`. Run one from a terminal and Watchtower shows a **Confirm in Watchtower** window with the whole command and what it changes (the action's args, the recipe, the hunk). The command waits up to 100 seconds; **Confirm** turns on after a second, and **Deny**, Return and Escape refuse it.
 
 - The buttons in the app never ask: the app confirms its own commands.
 - With the app closed, the command is refused with **open Watchtower to confirm this**.
@@ -122,6 +125,8 @@ This keeps an agent that was talked into running such a command from going ahead
 |---|---|
 | `watchtower workbench` | [Workbenches](../features/workbench/README.md): board, comments, sessions, asks, review, cleanup |
 | `watchtower workbench folder automations --workbench <id> --folder <name> [--set git\|local] [--untrack] [--push <file>]` | Whether a folder's recipes go to git or stay [only on this Mac](../features/workbench/folders.md#keep-automations-out-of-git); `--untrack` stages their removal from git and commits nothing; `--push`, once per recipe and with `--set git`, queues it for main; `<file>` is the absolute path as the command's answer lists it. A coding agent's shell can only read it |
+| `watchtower instructions show\|set\|preview\|…` | [Your instructions](../features/workbench/instructions.md) for the agents |
+| `watchtower watchman …` | [Watchman](../features/watchman.md): status, arming, goals, limits, settings |
 | `watchtower integrate claude-code\|codex\|status\|remove` | Wire Watchtower into [Claude Code or Codex](../features/claude-code-integration.md) |
 | `watchtower mcp` | Run the MCP server over stdio |
 | `watchtower mcp --targets` | The MCP server for an agent that [manages your targets](../features/claude-code-integration.md#let-your-agent-organise-your-targets): read tools plus target changes that wait for your **Approve**; runs alone (no other mode flag) |
@@ -187,7 +192,7 @@ Commands for an [always-on host](../start/always-on-host.md). Add `--json` to `s
 | `watchtower ai local models [--json]` | The local models that passed our tests, and whether this Mac has the memory, the disk space and the Ollama version for each |
 | `watchtower ai local pull <model>`, `pull --cancel` | Download one of those models into Ollama and show the progress, or cancel the download. A stopped download goes on where it was. Refused in a coding agent's shell |
 | `watchtower ai local sent [--json]` | What went to Claude or Codex in the last 30 days because the local model was missing: time, kind of work, sources and provider, never the text |
-| `watchtower ai which --provider claude\|codex --json` | The claude or codex executable Watchtower would run (`provider`, `path`, `found`); the Desktop app asks it, and offers **Connect with Claude** or **Codex** only for one it finds |
+| `watchtower ai which --provider claude\|codex\|opencode\|agy\|copilot` | The executable of that tool Watchtower would run, as JSON (`provider`, `path`, `found`); the Desktop app asks it, and offers **Connect with Claude** or **Codex** only for one it finds |
 | `watchtower ai query --tools connect --connect-service <service> --connect-mode browser\|words\|probe` | One turn of the [connect assistant](../features/connect-with-an-agent.md), run by the app: only that service's connect tools (and Claude in Chrome in `browser` mode, limited to the playbook's sites); refused for a provider that can't guide a connection or that your organization blocks |
 | `watchtower usage plan` | Claude plan limits (5-hour, weekly) |
 | `watchtower usage plans --json [--now] [--provider all\|claude\|codex\|agy]` | Separate subscription snapshots; `--now` refreshes selected sources, with partial results on failure |
