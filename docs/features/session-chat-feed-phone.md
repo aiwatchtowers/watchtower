@@ -34,7 +34,7 @@ Record `session_chat-<session id>`, or `session_chat-<session id>-<agent id>` fo
 - Caps: the newest 300 entries, 4000 characters an entry (`text_clipped`), 200 for titles and descriptions, 600 000 bytes. The oldest entries go first, and `entries_more` counts them.
 - It carries no clock, so an unchanged feed is byte-identical and is not sent again.
 - **In memory only.** The payload is never written in the clear, not in `watchtower.db` and not in the hub's sidecar. Only the sealed record waits in the transport queue.
-- When the watch ends, the record leaves the slice and the publisher deletes it from the zone (iCloud or Relay). A failed delete is retried, and a hub that restarted deletes the record once it can publish. Stopping the runner, or no linked phone, drops every payload.
+- When the watch ends, the record leaves the slice and the publisher deletes it from the zone (iCloud or Relay). A failed delete is retried, and a hub that restarted deletes the record once it can publish (a save whose outcome it never learned is the exception, see [Go hub publishing](go-hub-publishing.md)). Stopping the runner, or no linked phone, drops every payload.
 - The kind is urgent: it is published right after the asks. A stored payload that differs nudges the publisher (150 ms, at most 1 s, [go-hub.md](go-hub.md)).
 
 **`activity`** is in the full payload of a live main chat only: `{turn_active, turn_at?, current?, latest?}`, each action `{tool, summary, started_at?, completed_at?}`. It never carries `observed_at`, steps or agents, so an unchanged chat still encodes to the same bytes. `latest` stays after the turn ends. A failed activity read keeps the entries and drops the key.
