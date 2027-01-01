@@ -54,6 +54,12 @@ What one agent session did: the target it works on, its tasks and pull requests,
 - The **Report** toggle on the session strip shows the report beside that session's own terminal or Workchat; it starts nothing. Every target id in it opens the Board with that card. A pull request number is a link only when `origin` is on github.com (`GitHubRemote`).
 - A shell session has no report ("Pick a session"). Every agent kind has one.
 
+## Limits
+
+- No backfill: a session older than the link table shows only its bound target's subtree. A link write that failed is lost; the tool's result says so.
+- A status the owner changes by hand is linked to no session.
+- The remote is read once per workbench in an app run, so an `origin` added later needs an app restart.
+
 ## Code and tests
 
 - Go: `internal/sessionreport`, `internal/tools/workbench_finish.go`, `internal/tools/workbench_finish_gate.go`, `cmd/workbench_session_report.go` (JSON goldens in `cmd/testdata`).

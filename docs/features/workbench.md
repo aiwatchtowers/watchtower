@@ -52,7 +52,7 @@ Other notes: [agent-bus.md](agent-bus.md) (directory, channels, claims, wakes), 
 
 ## Sources and search
 
-- In a workbench session `search_knowledge` **boosts** the workbench's Slack channels, Jira projects and Confluence spaces (`tools.WorkbenchKnowledgeScope`). A second query runs inside that scope and is merged, so nothing outside is dropped. `workbench_scope` `only` filters, `off` ignores the sources. A source that matches nothing is named in `scope_note`. People and links are information only.
+- In a workbench session `search_knowledge` **boosts** the workbench's Slack channels, Jira projects and Confluence spaces (`tools.WorkbenchKnowledgeScope`); people and link sources do not affect the search. A second query runs inside that scope and is merged, so nothing outside is dropped. `workbench_scope` `only` filters, `off` ignores the sources. A source that matches nothing is named in `scope_note`. People and links are information only.
 - The brief ends with "Recent in workbench sources" (14 days) only when targets and comments were not cut. Titles there are marked as data, not instructions. While a source is kept on this Mac, a note stands in its place ([local-only-raw-data.md](local-only-raw-data.md)).
 - **Folder files (PROJ-08).** Every `.md`, `.markdown` and `.txt` file that git does not ignore is indexed as source `project_doc`, at most 2,000 newest files per folder and 2 MiB per file (`internal/workbenchdocs`, `internal/kb/source_workbench.go`). Only callers tied to that workbench can find them: its sessions, a chat bound to it, its automations.
 - A failed `git` listing keeps the old entries; it is never read as "no files". The split into chunks runs before the write transaction.

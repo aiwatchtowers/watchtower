@@ -2,7 +2,7 @@
 
 Agent hooks record in the database whether a session works, ended its turn or asks for a permission; the Desktop, the phone and the Stream Deck show one state from it. This note covers the hooks, the order in which their writes win, background work and the displayed states. What each state means to the owner: [the guide](../guide/features/workbench/sessions.md#session-states). Overview: [workbench.md](workbench.md).
 
-Contract: PROJ-11 in [the inventory](../inventory/workbench.md), which also lists every accepted limit. Specs: `docs/superpowers/specs/2026-10-03-session-agent-state-design.md`, `docs/superpowers/specs/2026-10-10-session-background-agents-design.md`.
+Contract: PROJ-11 in [the inventory](../inventory/workbench.md). Specs: `docs/superpowers/specs/2026-10-03-session-agent-state-design.md`, `docs/superpowers/specs/2026-10-10-session-background-agents-design.md`.
 
 ## The hooks
 
@@ -84,6 +84,15 @@ A turn can be over while subagents or background commands still run. That is not
 - `/clear`, a compaction or a resume into another conversation gives Claude Code a new session id. Every agent process gets `WATCHTOWER_TERMINAL_SESSION_ID=<row id>` (a dual path: Swift `TerminalLaunch.sessionRowEnv`, Go `terminalSessionEnv`), and the `SessionStart` hook (`workbench brief`) stores the new id on the row (`db.SwitchTerminalAgentSessionID`).
 - It acts on `clear`, `compact`, `resume` and `fork`, never on `startup`: the launch id is stored already, and a nested headless agent inherits the variable.
 - Every relaunch reads the row again, so it resumes the last conversation. A failure is one stderr line and the brief prints as usual.
+
+## Limits
+
+- Esc or Ctrl+C while no tool runs fires no hook, so a Claude row reads Working until the idle notice or the next prompt.
+- One state for the whole session: when a parallel tool or a subagent's tool ends while another permission dialog is open, Needs approval clears early.
+- A subagent is known only by `agent_id` in the hook input. Without it the event counts as the main agent's.
+- After a Stop that a Stop hook blocked, the row reads Idle until the next tool starts.
+- The Stop hook checks the folder's settings file for the state hooks (`devpack.HasCoreStateHooks`), not the hooks the running session loaded. So a repair in the middle of a session takes full effect only after a restart.
+- A folder without the state hooks shows no state until Repair.
 
 ## Tests
 
