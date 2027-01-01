@@ -39,13 +39,16 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
     // MARK: - Helpers
 
     private func makeEngine(
-        gate: EmbeddedStreamGate? = nil, mirror: EmbeddedDraftMirror? = nil, branches: Bool = false
+        gate: EmbeddedStreamGate? = nil,
+        mirror: EmbeddedDraftMirror? = nil,
+        branches: Bool = false,
+        follower: Bool = false
     ) -> EmbeddedChatEngine {
         let id = conversationID
         let spec = ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: "idea", contextID: "1", conversationID: id),
             persistence: .database(conversationID: id), toolAccess: .draftOnly, ownerInstructions: false,
-            systemPrompt: { "SYSTEM" }, compose: branches ? "idea" : nil,
+            systemPrompt: { "SYSTEM" }, compose: branches || follower ? "idea" : nil,
             postTurn: { [weak self] input in
                 await untilTurn { self?.holdsPostTurn != true }
                 return ChatPostTurnResult.identity(input)
@@ -522,6 +525,202 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
         XCTAssertEqual(outcomes, ["notStarted"])
         XCTAssertEqual(engine.draft, "two\nthree")
         XCTAssertEqual(engine.waiting, [])
+        XCTAssertEqual(ai.calls.count, 1)
+    }
+
+    // MARK: - A turn held elsewhere
+
+    private let lockLost = ChatSessionError(turnID: nil, code: .internalError, message: "busy", retryable: true,
+                                            reason: "conversation_busy")
+
+    /// An idle engine whose queue waits: its first message went when the lock looked free and lost it again.
+    private func losesTheLock(_ engine: EmbeddedChatEngine, _ texts: String...) async {
+        engine.setTurnHeldElsewhere(true)
+        for text in texts { XCTAssertTrue(press(text, in: engine)) }
+        ai.persistStartSessionError = lockLost
+        engine.setTurnHeldElsewhere(false)
+        await engine.finished()
+        ai.persistStartSessionError = nil
+        XCTAssertFalse(engine.isBusy)
+    }
+
+    func testAMessageQueuedWhileHeldGoesOnRelease() async {
+        let engine = makeEngine(follower: true)
+        engine.setTurnHeldElsewhere(true)
+        XCTAssertTrue(press("one", in: engine))
+        XCTAssertTrue(press("two", in: engine))
+        XCTAssertEqual(engine.waiting.map(\.typed), ["one", "two"])
+        XCTAssertEqual(engine.draft, "")
+        XCTAssertEqual(engine.ownSends, 2)
+        XCTAssertTrue(engine.hasPendingWork, "an idle engine that holds messages is kept")
+        XCTAssertFalse(engine.isBusy)
+        engine.setTurnHeldElsewhere(true)
+        XCTAssertEqual(ai.calls.count, 0)
+
+        engine.setTurnHeldElsewhere(false)
+        await engine.started()
+        XCTAssertEqual(turns, ["one"])
+        XCTAssertEqual(engine.waiting.map(\.typed), ["two"])
+        await completeReply(of: engine)
+        XCTAssertEqual(turns, ["one", "two"])
+        XCTAssertEqual(engine.ownSends, 2)
+    }
+
+    func testAProgrammaticSendIsNotQueuedWhileHeld() async {
+        let engine = makeEngine(follower: true)
+        engine.setTurnHeldElsewhere(true)
+        XCTAssertTrue(engine.send("a card's answer"))
+        XCTAssertEqual(engine.waiting, [])
+        await engine.started()
+        XCTAssertEqual(turns, ["a card's answer"])
+    }
+
+    /// The engine's own turn took the lock, so the old look no longer holds the queue back at its end.
+    func testAnOwnTurnThatStartedEndsTheHold() async {
+        let engine = makeEngine(follower: true)
+        engine.setTurnHeldElsewhere(true)
+        XCTAssertTrue(engine.send("a card's answer"))
+        await engine.started()
+        XCTAssertFalse(engine.turnHeldElsewhere)
+        XCTAssertTrue(press("two", in: engine))
+        await completeReply(of: engine)
+        XCTAssertEqual(turns, ["a card's answer", "two"])
+    }
+
+    func testAQueuedHeadThatLosesTheLockStaysFirst() async {
+        let engine = makeEngine(follower: true)
+        engine.setTurnHeldElsewhere(true)
+        tray.files = [7]
+        engine.addQuote("a passage")
+        XCTAssertTrue(press("one", in: engine))
+        XCTAssertTrue(press("two", in: engine))
+        let queued = engine.waiting
+        ai.persistStartSessionError = lockLost
+        engine.setTurnHeldElsewhere(false)
+        await engine.finished()
+        XCTAssertEqual(engine.waiting, queued, "the head stays first, with its quote and its file")
+        XCTAssertEqual(queued.first?.quotes.map(\.quote), ["a passage"])
+        XCTAssertEqual(queued.first?.attachmentIDs, [7])
+        XCTAssertEqual(tray.aside, [7])
+        XCTAssertEqual(engine.draft, "")
+        XCTAssertEqual(engine.quotes, [])
+        XCTAssertNil(engine.bannerError)
+        XCTAssertEqual(outcomes, ["notStarted"], "the surface looks at the lock again")
+        XCTAssertEqual(ai.calls.count, 1, "no retry in the same step")
+
+        ai.persistStartSessionError = nil
+        engine.setTurnHeldElsewhere(false)
+        await engine.started()
+        XCTAssertEqual(ai.calls.count, 2)
+        XCTAssertEqual(ai.calls.last?.persist?.ownerText, queued.first?.text)
+        XCTAssertEqual(ai.calls.last?.persist?.attachmentIDs, [7])
+        XCTAssertEqual(engine.waiting.map(\.typed), ["two"])
+        XCTAssertEqual(engine.ownSends, 2, "a retry is no new press")
+    }
+
+    func testALostLockWithoutAFollowerReturnsTheQueue() async {
+        let engine = makeEngine()
+        await losesTheLock(engine, "one", "two")
+        XCTAssertEqual(engine.waiting, [])
+        XCTAssertEqual(engine.draft, "one\ntwo")
+        XCTAssertNotNil(engine.bannerError)
+    }
+
+    func testRepeatedReleaseDrainsOnce() async {
+        let engine = makeEngine(follower: true)
+        engine.setTurnHeldElsewhere(true)
+        press("one", in: engine)
+        press("two", in: engine)
+        for _ in 0..<3 { engine.setTurnHeldElsewhere(false) }
+        await engine.started()
+        engine.setTurnHeldElsewhere(false)
+        XCTAssertEqual(turns, ["one"])
+        XCTAssertEqual(engine.waiting.map(\.typed), ["two"])
+    }
+
+    /// Stop while the head is starting: the owner took it back, so losing the lock does not keep it.
+    func testAStoppedHeadThatLosesTheLockComesBack() async {
+        let engine = makeEngine(follower: true)
+        engine.setTurnHeldElsewhere(true)
+        press("one", in: engine)
+        press("two", in: engine)
+        ai.persistStartSessionError = lockLost
+        ai.holdPersistStart()
+        engine.setTurnHeldElsewhere(false)
+        engine.stop()
+        ai.releasePersistStart()
+        await engine.finished()
+        XCTAssertEqual(engine.waiting, [])
+        XCTAssertEqual(engine.draft, "one\ntwo")
+    }
+
+    func testStopOnAnIdleEngineReturnsTheQueue() {
+        let engine = makeEngine(follower: true)
+        engine.setTurnHeldElsewhere(true)
+        press("one", in: engine)
+        press("two", in: engine)
+        engine.stop()
+        XCTAssertEqual(engine.waiting, [])
+        XCTAssertEqual(engine.draft, "one\ntwo")
+        XCTAssertFalse(engine.hasPendingWork)
+    }
+
+    func testAKeptHeadKeepsItsFollowUps() async {
+        let engine = makeEngine(follower: true)
+        engine.setTurnHeldElsewhere(true)
+        press("one", in: engine)
+        engine.sendFollowUp(prompt: "APPLIED")
+        ai.persistStartSessionError = lockLost
+        engine.setTurnHeldElsewhere(false)
+        await engine.finished()
+        ai.persistStartSessionError = nil
+        XCTAssertEqual(ai.calls.count, 1)
+        engine.setTurnHeldElsewhere(false)
+        await engine.started()
+        XCTAssertEqual(ai.calls.last?.prompt.contains("APPLIED"), true)
+        XCTAssertEqual(ai.calls.last?.persist?.ownerText, "one")
+    }
+
+    // MARK: - An idle engine whose messages wait
+
+    func testAHiddenTurnDoesNotJumpTheQueue() async {
+        let engine = makeEngine(follower: true)
+        await losesTheLock(engine, "one")
+        engine.sendHidden("HIDDEN")
+        XCTAssertFalse(engine.isBusy)
+        XCTAssertFalse(engine.startFirstTurnIfEmpty(hidden: "FIRST"))
+        XCTAssertFalse(engine.isBusy)
+        XCTAssertEqual(ai.calls.count, 1)
+        XCTAssertEqual(engine.waiting.map(\.typed), ["one"])
+    }
+
+    func testRetryDoesNotJumpTheQueue() async {
+        let engine = await failedWithRetry()
+        await losesTheLock(engine, "two")
+        XCTAssertTrue(engine.canRetry)
+        engine.retry()
+        XCTAssertFalse(engine.isBusy)
+        XCTAssertEqual(engine.waiting.map(\.typed), ["two"])
+    }
+
+    /// The waiting message was written under the version shown: it neither moves to another one nor waits behind a
+    /// new answer.
+    func testNoOtherVersionWhileMessagesWait() async throws {
+        let conv = conversationID
+        let reply = try await pool.write { db in
+            let owner = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "user", text: "Why?",
+                                                           parentID: nil, turnID: "t1")
+            return try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "Because.",
+                                                      parentID: owner, turnID: "t1")
+        }
+        let engine = makeEngine(branches: true)
+        XCTAssertTrue(engine.messages.contains { $0.id == reply })
+        await losesTheLock(engine, "two")
+        engine.regenerate(replyID: reply)
+        XCTAssertFalse(engine.isBusy)
+        await engine.selectBranch(messageID: reply)
+        XCTAssertNil(engine.bannerError, "nothing was asked of the daemon")
+        XCTAssertEqual(engine.waiting.map(\.typed), ["two"])
         XCTAssertEqual(ai.calls.count, 1)
     }
 

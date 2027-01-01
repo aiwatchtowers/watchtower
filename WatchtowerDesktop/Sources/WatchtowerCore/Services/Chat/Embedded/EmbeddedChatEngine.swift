@@ -439,7 +439,9 @@ package final class EmbeddedChatEngine {
         let filesOnly = !spec.filesNeedText && (!files.isEmpty || editKeeps)
         // A file still attaching or being removed would be missed or sent
         // discarded: the send waits for the tray.
-        let waits = isBusy || !waiting.isEmpty
+        // A turn run elsewhere holds the conversation too: what the owner types waits for it, anything else goes and
+        // the lock decides.
+        let waits = isBusy || !waiting.isEmpty || (queues && edits == nil && turnHeldElsewhere)
         guard !trimmed.isEmpty || filesOnly, !waits || (queues && edits == nil && !isQuitting),
               attachmentTray?.isBusy != true, !spec.holdsTurns(), historyLoaded() else { return false }
         if waits {
@@ -474,9 +476,9 @@ package final class EmbeddedChatEngine {
         startFollowUps()
     }
 
-    /// A turn with no visible owner row (onboarding's opening prompt).
+    /// A turn with no visible owner row (onboarding's opening prompt). Ignored while a turn is busy or messages wait.
     package func sendHidden(_ prompt: String) {
-        guard !isBusy, historyLoaded() else { return }
+        guard !isBusy, waiting.isEmpty, historyLoaded() else { return }
         start(TurnRequest(ownerText: nil, basePrompt: prompt, carriedFollowUps: [], previousOwnerMessageAt: nil))
     }
 
@@ -543,7 +545,7 @@ package final class EmbeddedChatEngine {
     /// Sends the first waiting message, with the follow-ups collected meanwhile. The surface's own check runs now, as
     /// `send` runs it at a press; refused, every waiting message comes back to the composer.
     private func sendNextWaiting() {
-        guard !isBusy, !isQuitting, let head = waiting.first else { return }
+        guard !isBusy, !isQuitting, !turnHeldElsewhere, let head = waiting.first else { return }
         guard historyLoaded(), spec.willSend(head.text) else {
             returnToComposer()
             return
@@ -554,6 +556,13 @@ package final class EmbeddedChatEngine {
         request.attachmentIDs = head.attachmentIDs
         request.waited = head
         start(request)
+    }
+
+    /// A waiting message that lost the conversation's turn lock stays first: the surface that watches the lock sends it
+    /// at its next look. Not once Stop or a quit came while it started, nor on a surface that watches no lock.
+    private func staysWaiting(_ request: TurnRequest, after error: Error) -> EmbeddedWaitingMessage? {
+        guard spec.compose != nil, !stopBeforeStart, !isQuitting, EmbeddedChatErrorClassifier.isBusy(error) else { return nil }
+        return request.waited
     }
 
     /// What will not go now comes back to the composer, oldest first and ahead of what is typed there: the words of
@@ -641,13 +650,13 @@ package final class EmbeddedChatEngine {
     }
 
     /// A new answer to the owner message above `replyID`, as its sibling (`--regenerate`): no owner row, the owner's
-    /// files go again server side. Ignored while a turn is busy here or elsewhere, on a flat chat, for a row that
+    /// files go again server side. Ignored while a turn is busy here or elsewhere or messages wait, on a flat chat, for a row that
     /// is no reply, or for a reply with no owner message above it. Offered on a failed or stopped reply too: on an
     /// older version it is the only rerun (Retry is the chat's newest reply's alone). Never for a reply the quota
     /// stopped (`quota_exhausted`, provider-fallback's no-replay contract: a resend could run its actions again on
     /// the reserve provider). The CLI refuses a reply off the active path (`stale_retry`, nothing written).
     package func regenerate(replyID: Int64) {
-        guard spec.branches, !isBusy, !turnHeldElsewhere, !spec.holdsTurns(), historyLoaded(),
+        guard spec.branches, !isBusy, waiting.isEmpty, !turnHeldElsewhere, !spec.holdsTurns(), historyLoaded(),
               let index = messages.firstIndex(where: { $0.id == replyID }),
               messages[index].message.isAssistant, !spec.isNote(messages[index].message),
               messages[index].message.errorCode != ChatErrorCode.quotaExhausted.rawValue else { return }
@@ -667,7 +676,8 @@ package final class EmbeddedChatEngine {
     /// commits last (this Mac's or the phone's); a turn running meanwhile keeps its own branch, so the switcher is
     /// off while one is busy here. A refusal (a version or the chat deleted meanwhile) is shown on the banner.
     package func selectBranch(messageID: Int64) async {
-        guard spec.branches, !isBusy else { return }
+        // A waiting message was written under the version shown.
+        guard spec.branches, !isBusy, waiting.isEmpty else { return }
         do {
             try await store.selectBranch(messageID: messageID)
         } catch {
@@ -679,8 +689,9 @@ package final class EmbeddedChatEngine {
 
     /// Reruns the failed latest turn under a new reply row, with every
     /// follow-up waiting since; the owner row is never written twice.
+    /// Ignored while messages wait: they go first.
     package func retry() {
-        guard canRetry, !isBusy, !turnHeldElsewhere, !spec.holdsTurns(), let last = lastRequest,
+        guard canRetry, !isBusy, waiting.isEmpty, !turnHeldElsewhere, !spec.holdsTurns(), let last = lastRequest,
               spec.mayContinue() else { return }
         var request = TurnRequest(ownerText: nil, basePrompt: last.basePrompt, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: last.previousOwnerMessageAt,
@@ -722,7 +733,7 @@ package final class EmbeddedChatEngine {
     /// it did not see. True when the turn was handed on.
     @discardableResult
     package func startFirstTurnIfEmpty(hidden prompt: String) -> Bool {
-        guard !isBusy, historyLoaded(), messages.isEmpty else { return false }
+        guard !isBusy, waiting.isEmpty, historyLoaded(), messages.isEmpty else { return false }
         start(TurnRequest(ownerText: nil, basePrompt: prompt, carriedFollowUps: [], previousOwnerMessageAt: nil))
         return true
     }
@@ -908,10 +919,14 @@ package final class EmbeddedChatEngine {
     package static let regenerateOffThePath = "That reply is no longer in the chat shown, so it was not regenerated."
 
     /// The panel's probe of the turn lock: whether another process runs a
-    /// turn in this conversation now.
-    package func setTurnHeldElsewhere(_ held: Bool) {
-        guard held != turnHeldElsewhere else { return }
-        turnHeldElsewhere = held
+    /// turn in this conversation now. Every look that finds none sends the
+    /// first waiting message, also with no change since the last look: that
+    /// message may have lost the lock then. `drains` false: the look only
+    /// says whose turn it is (the lock is held by this Mac's own child, or
+    /// the look follows a refused turn and would spin).
+    package func setTurnHeldElsewhere(_ held: Bool, drains: Bool = true) {
+        if held != turnHeldElsewhere { turnHeldElsewhere = held }
+        if drains { sendNextWaiting() }
     }
 
     /// App quit, step 1: a queued turn never starts during termination. Its
@@ -1112,16 +1127,23 @@ package final class EmbeddedChatEngine {
             // (ahead of anything typed meanwhile), the messages waiting behind
             // it too, its follow-ups back to the queue.
             gate.release(request.slot)
-            returnToComposer(request)
+            let kept = staysWaiting(request, after: error)
+            if let kept { waiting.insert(kept, at: 0) } else { returnToComposer(request) }
             if request.ownerText != nil { draftMirror?.clear(for: spec.key) }  // back in the composer: an ordinary draft
             queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
             hiddenTurnNotStarted = request.ownerText == nil && request.regeneratesReplyID == nil
+            if kept != nil {
+                log("a waiting message stays: \(EmbeddedChatErrorClassifier.busyReason)")
+                onTurnFinished?(.notStarted(message: EmbeddedChatErrorClassifier.busySentence))
+                return
+            }
             refused(request, error: error)
             return
         }
         isStarting = false
         starting = nil
         pendingOwnerText = nil  // the stored row replaces it in this same pass
+        turnHeldElsewhere = false  // this turn has the lock
         if request.ownerText != nil { draftMirror?.clear(for: spec.key) }
         // An owner turn takes its files and ends the tray's last line (a
         // refused file, expired files), files or not.
@@ -1767,7 +1789,7 @@ package final class EmbeddedChatEngine {
     /// Queued follow-ups go out together as one turn — unless the surface
     /// says its context is gone (then they are dropped, with a log line).
     private func startFollowUps() {
-        guard !queuedFollowUps.isEmpty, !isBusy, !isQuitting else { return }
+        guard !queuedFollowUps.isEmpty, !isBusy, waiting.isEmpty, !isQuitting else { return }
         guard spec.mayContinue() else {
             log("dropping \(queuedFollowUps.count) follow-up(s): the chat's context is gone")
             queuedFollowUps.removeAll()

@@ -127,25 +127,31 @@ package final class EmbeddedChatCenter {
     /// only after this, so one conversation never has two engines (spec
     /// 2026-10-24 §4).
     package func releaseWhenIdle(_ key: EmbeddedChatKey) async {
-        while let engine = engines[key], engine.isBusy || engine.isFinishing {
+        while let engine = engines[key], Self.holdsRelease(engine) {
             await Self.nextChange(of: engine)
         }
         guard let engine = engines[key] else { return }
         await engine.finished()
         // Another turn may have started while the writes landed.
-        if engine.isBusy || engine.isFinishing {
+        if Self.holdsRelease(engine) {
             await releaseWhenIdle(key)
             return
         }
         if engines[key] === engine { remove(key, quietly: false) }
     }
 
-    /// Returns at the engine's next change of busy state.
+    /// A turn runs or ends, or messages wait for one: an engine let go of now would lose them.
+    private static func holdsRelease(_ engine: EmbeddedChatEngine) -> Bool {
+        engine.isBusy || engine.isFinishing || !engine.waiting.isEmpty
+    }
+
+    /// Returns at the engine's next change of what `holdsRelease` reads.
     private static func nextChange(of engine: EmbeddedChatEngine) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             withObservationTracking {
                 _ = engine.isBusy
                 _ = engine.isFinishing
+                _ = engine.waiting
             } onChange: {
                 continuation.resume()
             }

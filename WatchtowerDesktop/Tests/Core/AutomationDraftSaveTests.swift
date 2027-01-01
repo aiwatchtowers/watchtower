@@ -212,6 +212,43 @@ final class AutomationDraftSaveTests: XCTestCase {
         XCTAssertEqual(reply?.status, "complete", "the turn ended by itself, never cut short")
     }
 
+    /// An idle engine may hold messages that wait for a turn run elsewhere: letting go of it would lose them.
+    func testReleaseWaitsForMessagesThatWait() async throws {
+        let ai = ScriptedAIService()
+        let pool = try XCTUnwrap(self.pool)
+        let center = EmbeddedChatCenter { spec, gate in
+            EmbeddedChatEngine(spec: spec, store: DatabaseEmbeddedChatStore(dbPool: pool,
+                                                                            conversationID: spec.key.conversationID ?? 0),
+                               aiService: ai, gate: gate)
+        }
+        let draft = try insertDraft()
+        let key = EmbeddedChatKey(contextType: "automation_draft", contextID: "d1", conversationID: draft)
+        let engine = center.engine(for: ChatSurfaceSpec(
+            key: key, persistence: .database(conversationID: draft), toolAccess: .draftOnly, ownerInstructions: false,
+            systemPrompt: { "S" }, emptyHint: ""))
+        engine.setTurnHeldElsewhere(true)
+        engine.draft = "Draft it"
+        XCTAssertTrue(engine.sendDraft())
+        XCTAssertFalse(engine.isBusy)
+
+        var released = false
+        let release = Task {
+            await center.releaseWhenIdle(key)
+            released = true
+        }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(released, "a waiting message holds the release")
+        XCTAssertTrue(center.loaded(key) === engine)
+
+        engine.setTurnHeldElsewhere(false)
+        await engine.started()
+        ai.emit(.text("Drafted."))
+        ai.finish()
+        await release.value
+        XCTAssertNil(center.loaded(key))
+        XCTAssertEqual(ai.calls.map { $0.persist?.ownerText }, ["Draft it"])
+    }
+
     /// The chat path: the editor still holds the draft (`openNewDrafts`) and
     /// the automation already has a chat with messages, so nothing moves.
     /// The editor's draft is dropped too, so a re-read never lists it again.
