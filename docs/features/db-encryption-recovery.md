@@ -30,7 +30,7 @@ Sets aside a database this Mac cannot unlock and lets Watchtower start empty.
 
 ## The recovery file and the phrase
 
-- **Format** (`internal/dbkey/recovery.go`): `dbkey.recovery`, 0600 JSON, the key under AES-256-GCM with a PBKDF2-SHA256 key (600 000 iterations; a reader accepts up to 5 000 000). The associated data binds every header field, so editing any of them fails the open.
+- **Format** (`internal/dbkey/recovery.go`): `dbkey.recovery`, 0600 JSON, the key under AES-256-GCM with a PBKDF2-SHA256 key (600 000 iterations; a reader accepts 600 000 to 5 000 000 and refuses anything else as corrupt). The associated data binds every header field, so editing any of them fails the open.
 - **Phrase** (`phrase.go`): 24 base32 characters (120 random bits) in six groups of four. Spaces, tabs, dashes and lowercase are accepted; anything else is `ErrNotAPhrase` before any derivation. It is never in argv, a log or an error, and Go zeroes its buffer. On the Mac's pasteboard it is marked concealed and kept to this Mac, and cleared after two minutes or on quit, only if the pasteboard still holds it.
 - **Create** (`db key recovery create`; Desktop **Prepare to move to a new Mac…**): needs a `mac` key that loads and an encrypted database, else `not_needed` (a `dev` key moves with the folder). Creating again replaces the file, and the old phrase stops working with it.
 - **Forget** (`db key recovery forget`; **Forget Recovery Phrase…**) deletes the file. Copies of the folder made earlier keep theirs.

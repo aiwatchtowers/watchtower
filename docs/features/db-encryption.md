@@ -16,7 +16,7 @@ Design: `docs/superpowers/specs/2026-10-21-db-encryption-design.md`. Guide: [dat
 - **The header decides how a file opens**, for each new connection, not a setting. `dbfile.Classify` reads 16 bytes: `SQLite format 3\0` is plaintext, any other non-empty file is encrypted, a missing or empty file is new. `dbkey.json` only names the key's provider.
 - **No process creates a new key while an encrypted database exists.** A lost key is never replaced beside an encrypted file.
 - **Only Go creates, wraps or writes keys.** The Desktop reads them. The one key file Swift writes is a chosen recovery file, `dbkey.recovery`.
-- **An unknown error is never read as key loss.** Only key loss, a wrong key and a damaged file offer Start fresh, and Start fresh renames files, it deletes nothing.
+- **An unknown error is never read as key loss.** Only key loss, a wrong key and a damaged database file offer Start fresh (a damaged `dbkey.json` does not), and Start fresh renames files, it deletes nothing.
 - **A plaintext file is retired only** after its encrypted copy has its name, the key is committed and the key opened the copy in this run.
 - **Key bytes** never enter a DSN, argv, a log or an error text.
 - `sqlite3` cannot read an encrypted file: use `watchtower db shell`.
@@ -65,7 +65,7 @@ At launch the Desktop runs `db migrate`, the one-time encryption, compaction, th
 
 - **A locked Keychain** (before the first login after a restart): `sync --daemon` writes `daemon.pid`, then retries the open every 30 s with one log line, until the key comes or it is stopped. It waits with a plaintext database too, because that key seals the sign-ins and most accounts are wired once, at start.
 - **A permanent key failure**: the daemon logs the sentence and a restart hint (`daemonKeyStopHint`) and exits 0, so launchd stops relaunching it. Other failures exit 1 ([who sees which failure](db-encryption-keys.md#who-sees-which-failure)).
-- **The Linux daemon runs the encryption** at start, before it opens the database (`encryptAtDaemonStart`, `cmd/sync_encrypt.go`). It logs what it encrypted, with a warning that a backup needs `dbkey.dev` and `dbkey.json`, or why it did not finish. A failure never stops the daemon by itself. `in_use` is retried 12 times, 5 s apart. It never replaces a key that does not load and never rolls a swap back (`Options.KeepLostKey`).
+- **The Linux daemon runs the encryption** at start, before it opens the database (`encryptAtDaemonStart`, `cmd/sync_encrypt.go`). It logs what it encrypted, with a warning that a backup needs `dbkey.dev` and `dbkey.json`, or why it did not finish. A failure never stops the daemon by itself. `in_use` is retried 12 times, 5 s apart. It never replaces a key that does not load, never makes a new key when the key files are gone and the database holds sign-ins (`refuseLostSignIns`, `ErrKeyMissing`), and never rolls a swap back (`Options.KeepLostKey`).
 - **A Mac without the app**: the daemon never runs the step. While it is due it logs once at start "The database is not encrypted yet. Stop the background sync and run `watchtower db encrypt` to encrypt it." (`logEncryptionDue`).
 - **`watchtower service install`** kickstarts a LaunchAgent that is loaded with the same plist but not running, in the domain it is loaded in (`gui/` or `user/`).
 

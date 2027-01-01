@@ -56,14 +56,19 @@ iPhone:  ChatUI -> RelayChatClient --relay--> hub actions/slices -----+--> chate
 - **Turns outlive the daemon.** `ai session` runs detached (`setsid`) with `--listen <workspace>/chatengine/sessions/<conversation>.sock`, 0600 in a 0700 folder. The peer must be the same-team CLI, checked by audit token; the server greets first. The session keeps the events of the current turn (text capped at 600 KB, `TurnBufferCap`; past it, the latest text snapshot and every step event).
 - **Detach and reattach.** An engine stop only detaches: flush, drop the connection, close `chat.sock`, keep the lease. The next engine lists the session sockets and sends `attach`; the session replays the turn from its start. Writes are idempotent (text set whole, steps upserted by id, artifacts by key), so nothing is written twice. A session still binding its socket is adopted once it listens.
 - **With no engine attached** nothing is written. Clients reconnect, resubscribe and get a fresh snapshot. A session exits 10 minutes after its turn ends (`ListenIdleTTL`); a turn that ended meanwhile hands its whole result over on the next `attach`.
-- **Startup sweep.** Before it reattaches, the engine gives a `partial` row with no live session socket `error_code='session_lost'` and removes stale sockets and pgid files.
+- **Startup sweep** (`sweep`), after the reattach and before the first claim: the engine kills session groups it did not adopt and removes their pgid files, marks the `partial` reply of each other lease it holds `error_code='session_lost'`, and releases that lease.
 - **Stops that end the chat** go through `chat_shutdown`: `cancel` each running turn, finalise `partial`, `close` each session, 2 s grace, SIGTERM, SIGKILL after 3 s. These are the app's quit, the Settings data wipe, a Slack disconnect and the owner's `watchtower sync stop`.
   - With no daemon answering, `watchtower chat shutdown` does the same over the session sockets and group files.
   - The app calls `AppState.shutdownChat()`: the socket first, the CLI when the engine could not end it. The launch's compaction runs `chat shutdown` first.
   - An account removal that purges data runs inside the daemon (`account_purges`), so the app does not stop the daemon for it.
 - **The stop marker.** `watchtower sync stop` writes `<workspace>/daemon.stopped` (0600, `{"at": <RFC 3339>, "by": "cli"}`) after the daemon stopped. `--internal`, which every stop run by the app passes, writes none. Every daemon start removes it first.
 - **When `chat.sock` is unreachable** the Mac reads the marker. Present: "Chat needs Watchtower's background service, which is stopped" with **Start**; nothing starts by itself. Absent: it starts the daemon once through `ensureDaemonRunning` and shows "Chat is starting…", then after 10 s "Chat is unavailable — Watchtower's background service is not running" with **Retry**. The draft stays and Send is off.
-- **The turn lease.** The engine claims a `chat_turn_leases` row per running turn as owner `hub`, id `chatengine`, with a 15 s heartbeat and a cancel poll; a lease is stale after 60 s (`db.ChatLeaseStaleMS`). The feed, the list and the Mac read it to see a running turn, so do not remove it as a leftover. `hub desktop heartbeat --chat-lease` is accepted and ignored; the phone still reads the reason `desktop_too_old`.
+- **The turn lease.** The engine claims a `chat_turn_leases` row per running turn as owner `hub`, id `chatengine`, with a 15 s heartbeat and a cancel poll; a lease is stale after 60 s (`db.ChatLeaseStaleMS`). Do not remove the table as a leftover:
+  - The start transaction claims the lease and refuses a second turn with `ErrBusy`.
+  - A Stop is a mark on the row (`RequestChatCancel`).
+  - After a daemon restart the row names the turn to replay or to mark `session_lost`.
+  - The engine's feed and list, the check for a live turn before a chat is changed, and the helper and artifact queries read it, all in Go.
+- **Old clients.** `hub desktop heartbeat --chat-lease` is accepted and ignored; the phone still reads the reason `desktop_too_old`.
 
 ## v1 limits
 
@@ -75,7 +80,7 @@ iPhone:  ChatUI -> RelayChatClient --relay--> hub actions/slices -----+--> chate
 - **Residual risk**, same threat model as `internal/ownerconfirm`: a process of the same user that keeps the socket's descriptor across the app's exec and runs after the greeting could drive `chat.sock`. Exec before accept is closed by the audit token and the server's greeting.
 - **On the phone:**
   - No project editor, artifact comments or Add to Knowledge; the operations it refuses are in [unified-chat-socket.md](unified-chat-socket.md#operations).
-  - Approval cards have no editing (no Slack text, workspace pick or connector input: `chat_action_answer` carries no patch). Exception: a `browser_grant` card's option and site list travel as `answer`; a `browser_signin` card can only be cancelled. There is no **Approve all**, **Dismiss** or **Retry**, and clipped args show no Confluence diff.
+  - Approval cards have no editing (no Slack text, workspace pick or connector input: `chat_action_answer` carries no patch). Exception: a `browser_grant` card's option and site list travel as `answer`; a `browser_signin` card can only be cancelled. **Retry** and **Dismiss** (and **Reject** of a failed row) need a hub that reports `chat_actions: "retry_dismiss"`; with an older one the card says where to do it. There is no **Approve all**, and clipped args show no Confluence diff.
   - The model menu lists the registry's models (`models[]`) and the chat's pinned model when the list no longer has it; no live Ollama list. Provider availability refreshes with the `chat_list` record, not on app activation, and there is no "check again".
 
 ## Go and Swift fixtures

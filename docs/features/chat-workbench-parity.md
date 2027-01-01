@@ -24,6 +24,8 @@ Every in-app chat with tools works like a workbench session. It has one shared s
 - The target chat keeps its task-action blocks for its own target and creates any other work item through a card: `chat.ActionsContract("target")` is `main`'s block plus one line.
 - **Quick Connections** mount on every `--tools chat` run (`quickConnectionsOn`), except on narrow surfaces and for Inbox Tune on the local agent loop. The per-tool allowlist and the organization policy still apply ([quick-connections.md](quick-connections.md)).
 
+- **Assistant skills:** every enabled skill is listed on every surface in `SkillsCatalog.chatContextTypes` (main, meeting, target, track, idea); a surface not listed there gets none. A skill file cannot pick its surfaces: unknown frontmatter keys, the old `persona` among them, are ignored.
+
 ## Which workbench a chat is bound to
 
 - The binding resolves its workbench on every registry call (`Binding.WorkbenchIDFunc`, flag `--chat-workbench`), through `tools.ResolveChatWorkbench`.

@@ -52,8 +52,8 @@ A model never writes. A write tool records a proposal, the owner approves it, an
 
 ## Only the owner approves (AGENT-07)
 
-- Owner gestures (`approve`, `apply`, `trust … execute`, `propose`, `settle-draft`, `reject` of a failed row) are refused when an agent's environment marker is set (`aiconsent.AgentEnvMarkers`).
-- Without a marker they run only after the owner's Confirm in the running Desktop, over `<workspace>/owner-confirm.sock` (`internal/ownerconfirm`, `OwnerConfirmServer`). The CLI first checks the Desktop's code signature. No Desktop is a refusal. The Desktop's own buttons need no extra window.
+- Owner gestures (`approve`, `apply`, `dismiss`, `trust … execute`, `propose`, `settle-draft`, `reject` of a failed row) are refused when an agent's environment marker is set (`aiconsent.AgentEnvMarkers`).
+- Without a marker a plain `propose` files the pending row with no dialog. The others, and `propose --approve`, run only after the owner's Confirm in the running Desktop, over `<workspace>/owner-confirm.sock` (`internal/ownerconfirm`, `OwnerConfirmServer`). The CLI first checks the Desktop's code signature. No Desktop is a refusal. The Desktop's own buttons need no extra window.
 - A development build needs `WATCHTOWER_DEV_TRUST_UNSIGNED_DESKTOP=1` with a development CLI.
 - `--args-sha256` binds an approve to the arguments the owner saw.
 

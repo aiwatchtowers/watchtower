@@ -64,7 +64,7 @@ A `restoring` marker makes the next `--restore-plaintext` or `--if-due` finish t
 
 ## `watchtower db encrypt`
 
-`db encrypt [--check | --if-due] [--force] [--json]`. It skips the root's schema upgrade. `--check` writes nothing; `--if-due` runs only when due; `--force` runs beside a daemon and past the failure cap. Not refused under an agent (`TestDBEncrypt_NotRefusedUnderAgent`).
+`db encrypt [--check | [--if-due] [--force]] [--json]`; `--check` takes neither of the other two. It skips the root's schema upgrade. `--check` writes nothing; `--if-due` runs only when due; `--force` runs beside a daemon and past the failure cap. Not refused under an agent (`TestDBEncrypt_NotRefusedUnderAgent`).
 
 - **Exits:** 0 encrypted, `not_due`, `restored`; 1 any error, `orphan_temp`, two plaintext files, `restore_unfinished`, `gave_up`; 2 `disk`; 3 `daemon_running`; 4 `interrupted`; 5 `in_use`; 6 `busy`; 7 `unsupported_fs`.
 - **`--check --json`:** `due`, `reason` (`plaintext`, `leftover` or empty), `files`, `db_bytes`, `wal_bytes`, `free_disk_bytes`, `needs_disk_bytes`, `disk_ok`, `skipped` (`gave_up`, `restored` or empty; older CLIs also say `no_keychain`), `failures`, `swapped`, `restore_offered`. A check that fails prints `{"encrypted":false,"error":"…"}`, exit 1.

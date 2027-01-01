@@ -52,7 +52,7 @@ The owner reads what an agent session changed in its folder, comments on lines a
 ## Commands (`cmd/workbench_review*.go`)
 
 - `workbench review start|diff|file|send|approve|context|revert-hunk|overview|map|lessons`. Failures answer an envelope with `ok: false`.
-- `start --refresh` snapshots the open round again. With no open round it answers "no open review round" and never creates one, because only the Desktop's `open()` creates a round and carries comments.
+- `start --refresh` snapshots the open round again. With no open round it answers "no open review round" and never creates one. A plain `start` creates a round when none is open, but carries no comments: only the Desktop's `open()` does that (REVIEW-03).
 - `context` gives the linked targets, their plan task, the lenses and their notes. It checks that the session belongs to the workbench, resolves symlinks of plan reads, stays inside the folder and caps a read at 1 MB. A linked target that cannot be read fails the command; it is not skipped.
 - `send`, `approve` and `revert-hunk` refuse under an agent marker and otherwise need the owner's Confirm (AGENT-07). The Desktop's own press is confirmed at once.
 - `ApproveReviewRound` refuses while drafts or unresolved earlier comments are left; `--resolve-open` resolves the earlier ones in the same transaction.
