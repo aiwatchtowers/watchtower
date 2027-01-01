@@ -36,6 +36,38 @@ final class CommentTextEditorHostedTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     }
 
+    private struct LayoutNotSettled: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// The field measures its text only after its first layout: the window
+    /// shrinks to its least height, then both grow to the text. On a loaded
+    /// Mac one `spin()` can end before that, so what depends on the field's
+    /// size or place waits here: until it has the height its text needs and
+    /// has kept its place for a turn of the run loop. Throws at the limit.
+    private func waitForFinalLayout(of host: NSView) throws {
+        let text = try XCTUnwrap(textView(in: host))
+        let scroll = try XCTUnwrap(text.enclosingScrollView)
+        let layout = try XCTUnwrap(text.layoutManager)
+        let container = try XCTUnwrap(text.textContainer)
+        let limits = CommentTextEditor(text: .constant(""))
+        let deadline = Date().addingTimeInterval(10)
+        var last: NSRect?
+        while true {
+            layout.ensureLayout(for: container)
+            let content = ceil(layout.usedRect(for: container).height + text.textContainerInset.height * 2)
+            let height = min(max(content, limits.minHeight), limits.maxHeight)
+            let frame = scroll.convert(scroll.bounds, to: nil)
+            if abs(frame.height - height) <= 0.5, frame == last { return }
+            guard Date() < deadline else {
+                throw LayoutNotSettled(description: "the field's layout did not settle in 10 s: frame \(frame), "
+                    + "a turn before \(last ?? frame), its text needs a height of \(height)")
+            }
+            last = frame
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+    }
+
     private func textView(in view: NSView) -> NSTextView? {
         if let text = view as? NSTextView { return text }
         return view.subviews.lazy.compactMap { self.textView(in: $0) }.first
@@ -86,6 +118,7 @@ final class CommentTextEditorHostedTests: XCTestCase {
     func testAClickInTheMicsStripPutsTheCaretInTheText() throws {
         try WindowServerTestGate.skipIfAbsent()
         func click(_ window: NSWindow, _ host: NSView, onStrip: Bool = false) throws -> NSTextView {
+            try waitForFinalLayout(of: host)
             let text = try XCTUnwrap(textView(in: host))
             let scroll = try XCTUnwrap(text.enclosingScrollView)
             let firstLine = NSPoint(x: scroll.bounds.maxX + 16, y: scroll.isFlipped ? 12 : scroll.bounds.maxY - 12)
@@ -155,6 +188,7 @@ final class CommentTextEditorHostedTests: XCTestCase {
         let (window, hosting) = host(box)
         defer { window.close() }
         let scroll = try XCTUnwrap(textView(in: hosting)?.enclosingScrollView)
+        try waitForFinalLayout(of: hosting)
         try XCTUnwrap(strip(in: hosting)).scrollWheel(with: wheel())
         spin()
         XCTAssertEqual(scroll.contentView.bounds.minY, 40)
@@ -163,6 +197,7 @@ final class CommentTextEditorHostedTests: XCTestCase {
         box.text = "short"
         let (shortWindow, shortHost) = host(box)
         defer { shortWindow.close() }
+        try waitForFinalLayout(of: shortHost)
         let short = try XCTUnwrap(textView(in: shortHost)?.enclosingScrollView)
         let page = WheelRecorder()
         short.superview?.nextResponder = page
