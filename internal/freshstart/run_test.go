@@ -786,7 +786,8 @@ func testSyncOutwaitsTheLimit(t *testing.T) {
 	o.Fence = func() error { locked = time.Now(); return nil }
 	db.SetTestFault(t, func(step string) error {
 		if step == "fresh_start.items" {
-			time.Sleep(time.Until(locked.Add(holdLimit)))
+			// Past the limit, not up to it: its timer would race the steps left.
+			time.Sleep(time.Until(locked.Add(holdLimit + (wait-holdLimit)/4)))
 		}
 		return nil
 	})
