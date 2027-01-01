@@ -124,4 +124,3 @@ The text form prints the same sections as tables, capped at 15 sites per site ta
 - *Pool waits* are in-process queueing on the single connection: latency, never `SQLITE_BUSY`.
 - *Last event per process* tells a quiet system from a dead sink: a role whose newest line is days old (or missing) either did not run, runs with `WATCHTOWER_DBLOCK_THRESHOLD_MS=off`, or cannot write the sink — "no Desktop rows" proves nothing about the Desktop's holds until its `last_ts` is recent. The daemon writes a `wal` line every cycle, so its `last_ts` should be minutes old.
 
-Plan: `docs/plans/2026-10-15-db-lock-metrics.md`.

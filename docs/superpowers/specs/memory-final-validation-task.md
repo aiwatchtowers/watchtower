@@ -1,7 +1,7 @@
 # TASK: Full-feature validation on the work machine (phases 0–4)
 
 > **Living document** — each phase appends its section as it lands on `feature/secretary-memory`. The owner runs this ONCE, when the whole memory feature is implemented, as the last gate before PR #36 leaves draft. Run on the work machine (live workspace `<corp-workspace>`).
-> Protocol: `docs/specs/memory-autonomy-protocol.md`. Prior art: `docs/specs/memory-e2e-report.md` (phases 0–2 already validated 2026-07-16 — those checks are NOT repeated here except where later phases could regress them).
+> Protocol: `docs/superpowers/specs/memory-autonomy-protocol.md`. Prior art: `docs/superpowers/specs/memory-e2e-report.md` (phases 0–2 already validated 2026-07-16 — those checks are NOT repeated here except where later phases could regress them).
 
 ## Setup
 
@@ -147,7 +147,7 @@ Prereq: the legacy channel-digest pipeline must have written recent `channel` di
 
 ### 5a — Run the compare + read the report
 
-1. `./watchtower config set memory.renders.digest_compare true`, then either let a daemon cycle run or invoke the diagnostic directly: `./watchtower memory digest-compare --since 168h --out docs/specs/memory-digest-compare-report.md`. Expect the CLI to print `N channel(s) shadowed` and write the markdown report. (In the daemon, the compare runs as a tail sub-step of `phaseMemory` after extraction — the run-done log shows `compare: N shadowed (M failed, K refs rejected)`.)
+1. `./watchtower config set memory.renders.digest_compare true`, then either let a daemon cycle run or invoke the diagnostic directly: `./watchtower memory digest-compare --since 168h --out docs/superpowers/specs/memory-digest-compare-report.md`. Expect the CLI to print `N channel(s) shadowed` and write the markdown report. (In the daemon, the compare runs as a tail sub-step of `phaseMemory` after extraction — the run-done log shows `compare: N shadowed (M failed, K refs rejected)`.)
 2. Open the branch report. Confirm the **aggregate ref-validity** table shows the legacy `key_messages` ref-validity around the audit's **~0.6% valid** (the vast majority of legacy `key_messages` ts do NOT resolve against `messages` — the hallucination the render-inversion exists to kill) versus the **memory render at 100%** (valid by construction, MEM-13). Confirm per-channel coverage is plausible (a channel whose window the extractor fully processed should read high; a channel with extraction lag reads lower — a coverage gap, not a fabricated miss), topic counts are comparable, and the length ratio shows the memory render is not wildly longer than legacy.
 
 ### 5b — Hand-review protocol (the switch gate)
@@ -179,4 +179,4 @@ All four gates default false (`memory.sources.operational`, `memory.surfaces.day
 
 ## Deliverable
 
-`docs/specs/memory-final-validation-report.md` on this branch: per-section results, hand-review grades with anonymized examples (never raw message text), cost table, and the go/no-go verdict for merging PR #36 to main. Abort criteria from the E2E task still apply (watermark regressions, >20% ref rejection, machine content in owner-edit commits — stop and report).
+A report on this branch: per-section results, hand-review grades with anonymized examples (never raw message text), cost table, and the go/no-go verdict for merging PR #36 to main. Abort criteria from the E2E task still apply (watermark regressions, >20% ref rejection, machine content in owner-edit commits — stop and report).

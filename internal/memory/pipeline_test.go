@@ -999,7 +999,7 @@ func TestBatchCrossChannelEpisodeRejected(t *testing.T) {
 }
 
 // TestMemory04_InterruptedRunKeepsCommittedBatchesBehindWatermark reproduces
-// the E2E watermark-loss incident (docs/specs/memory-e2e-report.md, "Second
+// the E2E watermark-loss incident (docs/superpowers/specs/memory-e2e-report.md, "Second
 // issue found"): a run is interrupted (process kill / AI failure) at its LAST
 // batch after earlier batches already committed to the vault. The committed
 // batches' fully-covered messages must be behind a DURABLY persisted watermark

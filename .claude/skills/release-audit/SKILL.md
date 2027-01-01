@@ -50,7 +50,7 @@ Every brief must state, verbatim or adapted:
 
 ### Auditor 3 — Security
 
-`subagent_type: "general-purpose"`. Lens: new or regressed exposure only. **First read `docs/security-audit-2026-07-31.md` §8 (or the latest `docs/security-audit-*.md`) as the accepted baseline** — do not re-report anything already catalogued there as known/accepted. Only report what is NEW in this range or a REGRESSION of a previously-fixed issue: secrets in argv/logs, token storage deviating from the file-0600 convention (`project_token_storage_file_vs_keychain.md`), TCC-prompt-triggering APIs (`feedback_no_tcc_prompts.md` — any Accessibility/global-monitor API is P0), SQL injection, auth-state handling that silently downgrades to "ok", account-scoping gaps (cross-account data leakage in the multi-account features), CASA/Limited-Use exposure in Gmail-content handling.
+`subagent_type: "general-purpose"`. Lens: new or regressed exposure only. **First read `docs/security/accepted-risks.md` as the accepted baseline** — do not re-report anything already catalogued there as known/accepted. Only report what is NEW in this range or a REGRESSION of a previously-fixed issue: secrets in argv/logs, token storage deviating from the file-0600 convention (`project_token_storage_file_vs_keychain.md`), TCC-prompt-triggering APIs (`feedback_no_tcc_prompts.md` — any Accessibility/global-monitor API is P0), SQL injection, auth-state handling that silently downgrades to "ok", account-scoping gaps (cross-account data leakage in the multi-account features), CASA/Limited-Use exposure in Gmail-content handling.
 
 ### Auditor 4 — Bugs
 
@@ -81,6 +81,6 @@ Once all five reports are in, produce one deduplicated, ranked report:
 
 - `docs/review/review-rules.md` — the nine review dimensions, Swift/Desktop conventions.
 - `docs/inventory/README.md` — module → contract file mapping; the stop-and-ask-the-owner protocol.
-- `docs/security-audit-2026-07-31.md` §8 — accepted security baseline.
+- `docs/security/accepted-risks.md` — accepted security baseline.
 - `.claude/agents/review-prosecutor.md`, `style-guardian.md` — personas used by Auditors 4–5.
 - `debate-review`, `local-review` — the per-diff/per-PR review skills this audit complements, not replaces.

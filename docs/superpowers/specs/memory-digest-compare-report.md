@@ -232,4 +232,4 @@ Channels compared: 212 (failed: 58, invented refs dropped: 0)
 
 ## Hand-review protocol
 
-See Section 5 of `docs/specs/memory-final-validation-task.md` for the go/no-go criteria. For N random channels above, read the legacy digest and the memory render side by side and grade the render's quality ≥ legacy; confirm every memory `key_messages` ts resolves. The switch off legacy is gated on this hand-review.
+See Section 5 of `docs/superpowers/specs/memory-final-validation-task.md` for the go/no-go criteria. For N random channels above, read the legacy digest and the memory render side by side and grade the render's quality ≥ legacy; confirm every memory `key_messages` ts resolves. The switch off legacy is gated on this hand-review.

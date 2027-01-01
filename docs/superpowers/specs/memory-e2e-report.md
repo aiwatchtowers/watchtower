@@ -1,6 +1,6 @@
 # Secretary Memory — Phases 0–2 E2E Validation Report
 
-> Ran on the work machine, live workspace `<corp-workspace>`, 2026-07-15/16. Task: `docs/specs/memory-e2e-validation-task.md`.
+> Ran on the work machine, live workspace `<corp-workspace>`, 2026-07-15/16.
 > Scope actually run: the last 7 days of the workspace (watermark manually advanced from the full 2020-backlog start to `now - 7d` before the first pass — see "Scope note" below).
 
 ## Scope note (deviation from the task's literal setup)
