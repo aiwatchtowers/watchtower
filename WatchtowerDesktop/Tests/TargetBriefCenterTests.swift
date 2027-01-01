@@ -706,6 +706,101 @@ final class TargetBriefCenterTests: XCTestCase {
         XCTAssertEqual(center.phase(for: targetB.id), .idle, "a stale owner-turn error failed the brief")
     }
 
+    /// A brief streaming for target A with the owner's message waiting behind it, and B's brief queued after it.
+    private func briefWithOwnerMessageWaiting(
+        _ manager: DatabaseManager, service: ScriptedAIService, other: MockClaudeService
+    ) async throws -> (center: TargetBriefCenter, chat: TargetChatViewModel, targetA: Target, targetB: Target) {
+        let targetA = try makeTarget(manager, text: "target A")
+        let targetB = try makeTarget(manager, text: "target B")
+        let chat = try XCTUnwrap(makeChatVM(manager, target: targetA, service: service))
+        let center = makeCenter { target in
+            target.id == targetA.id ? chat : self.makeChatVM(manager, target: target, service: other)
+        }
+        center.startBrief(target: targetA, text: "brief A")
+        await service.untilCalls(1)
+        await chat.engine.started()
+        center.startBrief(target: targetB, text: "brief B")
+        chat.inputText = "owner message"
+        chat.send()
+        XCTAssertEqual(chat.engine.waiting.map(\.typed), ["owner message"])
+        return (center, chat, targetA, targetB)
+    }
+
+    /// The owner's message that waited behind the brief starts in the same pass the brief ends in: the brief's job is
+    /// over all the same, and the next task's brief goes.
+    func testABriefSettlesWhenItsOwnTurnEndsNotTheOwnersNext() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let service = ScriptedAIService()
+        let other = MockClaudeService(events: [.sessionID("b1"), .text("B reply"), .done])
+        let run = try await briefWithOwnerMessageWaiting(manager, service: service, other: other)
+
+        service.emit(.text("done"), .turnComplete("done"), .done)
+        service.finish()
+        await service.untilCalls(2)
+        let settled = await metWithinTurns { run.center.phase(for: run.targetA.id) == .idle }
+        XCTAssertTrue(settled, "the brief's job outlived the brief")
+        XCTAssertTrue(run.chat.isStreaming, "the owner's own turn runs on")
+        let drained = await metWithinTurns { !other.prompts.isEmpty }
+        XCTAssertTrue(drained, "the next task's brief waits for the owner's turn")
+
+        service.finish(call: 1)
+        await waitUntil("the owner's turn to end") { !run.chat.isStreaming }
+    }
+
+    /// The watcher looks only after the owner's queued turn failed: the brief itself completed.
+    func testTheOwnersQueuedTurnFailingDoesNotFailTheBrief() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let service = ScriptedAIService()
+        let other = MockClaudeService(events: [.sessionID("b1"), .text("B reply"), .done])
+        let run = try await briefWithOwnerMessageWaiting(manager, service: service, other: other)
+        let pause = HeldPause()
+        run.center.watchPause = { await pause.wait() }
+        await waitUntil("the watcher to pause") { pause.isWaiting }
+
+        service.emit(.text("done"), .turnComplete("done"), .done)
+        service.finish()
+        await service.untilCalls(2)
+        await run.chat.engine.started()
+        service.finish(call: 1, throwing: WatchtowerAIError.exitCode(1, "boom"))
+        await waitUntil("the owner's turn to fail") { !run.chat.isStreaming }
+        XCTAssertNotNil(run.chat.errorMessage)
+
+        pause.open()
+        await waitUntil("the brief to settle") { !run.center.isWorking(run.targetA.id) }
+        XCTAssertEqual(run.center.phase(for: run.targetA.id), .idle, "the owner's failure failed the brief")
+    }
+
+    /// The brief ended before its watcher was cancelled: the turn that runs now is the owner's.
+    func testCancellingTheWatcherAfterTheBriefEndedLeavesTheOwnersTurnAlone() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let service = ScriptedAIService()
+        let other = MockClaudeService(events: [.sessionID("b1"), .text("B reply"), .done])
+        let run = try await briefWithOwnerMessageWaiting(manager, service: service, other: other)
+        let pause = HeldPause()
+        run.center.watchPause = { await pause.wait() }
+        await waitUntil("the watcher to pause") { pause.isWaiting }
+
+        service.emit(.text("done"), .turnComplete("done"), .done)
+        service.finish()
+        await service.untilCalls(2)
+        await run.chat.engine.started()
+        let watcher = try XCTUnwrap(run.center.task)
+        watcher.cancel()
+        pause.open()
+        await watcher.value
+
+        XCTAssertEqual(run.center.phase(for: run.targetA.id), .idle)
+        XCTAssertTrue(run.chat.isStreaming)
+        XCTAssertTrue(service.emit(.text("still here"), call: 1))
+        service.finish(call: 1)
+        await waitUntil("the owner's turn to end") { !run.chat.isStreaming }
+        let rows = try fetchPersistedMessages(manager, targetID: run.targetA.id)
+        XCTAssertEqual(rows.last?.status, "complete", "the owner's turn was stopped")
+    }
+
     /// Dismissing one target's failure leaves another target's failure up.
     func testDismissFailureClearsOnlyThatTarget() {
         let center = TargetBriefCenter()
@@ -716,6 +811,25 @@ final class TargetBriefCenterTests: XCTestCase {
 
         XCTAssertEqual(center.phase(for: 1), .idle)
         XCTAssertEqual(center.phase(for: 2), .failed(targetID: 2, message: "B failed"))
+    }
+}
+
+/// The watcher's pause, held until the test opens it.
+@MainActor
+private final class HeldPause {
+    private var opened = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    var isWaiting: Bool { waiter != nil }
+
+    func wait() async {
+        guard !opened else { return await Task.yield() }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func open() {
+        opened = true
+        waiter?.resume()
+        waiter = nil
     }
 }
 

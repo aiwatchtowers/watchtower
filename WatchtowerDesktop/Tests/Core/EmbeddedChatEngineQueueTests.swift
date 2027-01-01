@@ -18,6 +18,8 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
     private var allowsSend = true
     private var willSendTexts: [String] = []
     private var outcomes: [String] = []
+    /// While true, `postTurn` waits: the reply streamed to its end and the turn is finishing.
+    private var holdsPostTurn = false
 
     override func setUpWithError() throws {
         (pool, path) = try TestDatabase.createPool()
@@ -27,6 +29,7 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
         allowsSend = true
         willSendTexts = []
         outcomes = []
+        holdsPostTurn = false
     }
 
     override func tearDown() {
@@ -43,6 +46,10 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
             key: EmbeddedChatKey(contextType: "idea", contextID: "1", conversationID: id),
             persistence: .database(conversationID: id), toolAccess: .draftOnly, ownerInstructions: false,
             systemPrompt: { "SYSTEM" }, compose: branches ? "idea" : nil,
+            postTurn: { [weak self] input in
+                await untilTurn { self?.holdsPostTurn != true }
+                return ChatPostTurnResult.identity(input)
+            },
             willSend: { [weak self] text in
                 guard let self else { return false }
                 willSendTexts.append(text)
@@ -150,7 +157,7 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
         let engine = await running()
         XCTAssertFalse(engine.send("a card's answer"))
         engine.draft = "a brief the app sends"
-        XCTAssertFalse(engine.sendDraft(pressed: false))
+        XCTAssertFalse(engine.sendDraft(pressed: false, queues: false))
         XCTAssertEqual(engine.draft, "a brief the app sends")
         XCTAssertEqual(engine.waiting, [])
         XCTAssertFalse(press("  \n", in: engine), "blank text does not wait")
@@ -413,6 +420,111 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
         XCTAssertEqual(ai.calls.count, 1)
     }
 
+    /// An engine whose turn "one" streamed to its end and is held in `postTurn`, with "two" waiting.
+    private func finishingWithAMessageWaiting() async -> EmbeddedChatEngine {
+        let engine = await running()
+        holdsPostTurn = true
+        XCTAssertTrue(press("two", in: engine))
+        ai.emit(.text("ok"), .turnComplete("ok"), .done)
+        ai.finish()
+        await waitForCondition { engine.isFinishing }
+        return engine
+    }
+
+    func testStopWhileATurnIsFinishingReturnsTheQueue() async {
+        let engine = await finishingWithAMessageWaiting()
+        engine.stop()
+        XCTAssertEqual(engine.draft, "two")
+        XCTAssertEqual(engine.waiting, [])
+        holdsPostTurn = false
+        await engine.finished()
+        XCTAssertEqual(outcomes, ["completed"], "the finished reply is not stopped")
+        XCTAssertEqual(ai.calls.count, 1)
+    }
+
+    func testShutdownWhileATurnIsFinishingReturnsTheQueue() async {
+        let engine = await finishingWithAMessageWaiting()
+        engine.shutdown(quietly: false)
+        XCTAssertEqual(engine.draft, "two")
+        XCTAssertEqual(engine.waiting, [])
+        holdsPostTurn = false
+        await engine.finished()
+        XCTAssertEqual(ai.calls.count, 1)
+    }
+
+    /// Another device's turn holds the conversation: the refused message and the one behind it come back in order.
+    func testAMessageBehindATurnRefusedAsBusyComesBackAfterIt() async {
+        let engine = makeEngine()
+        ai.persistStartSessionError = ChatSessionError(turnID: nil, code: .internalError, message: "busy",
+                                                       retryable: true, reason: "conversation_busy")
+        ai.holdPersistStart()
+        press("one", in: engine)
+        await ai.untilCalls(1)
+        XCTAssertTrue(press("two", in: engine))
+        XCTAssertTrue(press("three", in: engine))
+        engine.draft = "typed"
+        ai.releasePersistStart()
+        await engine.finished()
+        XCTAssertEqual(outcomes, ["notStarted"])
+        XCTAssertEqual(engine.draft, "one\ntwo\nthree\ntyped")
+        XCTAssertEqual(engine.waiting, [])
+        XCTAssertEqual(ai.calls.count, 1)
+    }
+
+    /// An engine of a composing surface whose turn failed and offers Retry.
+    private func failedWithRetry(gate: EmbeddedStreamGate? = nil) async -> EmbeddedChatEngine {
+        let engine = makeEngine(gate: gate, branches: true)
+        press("one", in: engine)
+        await engine.started()
+        ai.finish(throwing: WatchtowerAIError.exitCode(1, "boom"))
+        await idle(engine)
+        XCTAssertTrue(engine.canRetry)
+        outcomes = []
+        return engine
+    }
+
+    /// The CLI refuses the Retry as stale: what waited behind it comes back.
+    func testAMessageBehindARetryRefusedAsStaleComesBack() async {
+        let engine = await failedWithRetry()
+        ai.persistStartSessionError = ChatSessionError(turnID: nil, code: .internalError, message: "stale",
+                                                       retryable: false, reason: "stale_retry")
+        ai.holdPersistStart()
+        engine.retry()
+        await ai.untilCalls(2)
+        XCTAssertTrue(press("two", in: engine))
+        XCTAssertTrue(press("three", in: engine))
+        ai.releasePersistStart()
+        await engine.finished()
+        XCTAssertEqual(outcomes, ["notStarted"])
+        XCTAssertEqual(engine.draft, "two\nthree")
+        XCTAssertEqual(engine.waiting, [])
+        XCTAssertEqual(ai.calls.count, 2)
+    }
+
+    /// A newer reply landed while the Retry waited for a slot: it never starts, and what waited behind it comes back.
+    func testAMessageBehindARetryGoneStaleInTheGateComesBack() async throws {
+        let gate = EmbeddedStreamGate(limit: 1)
+        let engine = await failedWithRetry(gate: gate)
+        let slot = UUID()
+        XCTAssertTrue(gate.tryAcquire(slot))
+        engine.retry()
+        XCTAssertTrue(engine.isQueued)
+        XCTAssertTrue(press("two", in: engine))
+        XCTAssertTrue(press("three", in: engine))
+        let conv = conversationID
+        let parent = engine.messages.first { $0.message.isUser }?.id
+        try await pool.write { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "newer",
+                                                   parentID: parent, turnID: "hub-1")
+        }
+        gate.release(slot)
+        await waitForCondition { !self.outcomes.isEmpty }
+        XCTAssertEqual(outcomes, ["notStarted"])
+        XCTAssertEqual(engine.draft, "two\nthree")
+        XCTAssertEqual(engine.waiting, [])
+        XCTAssertEqual(ai.calls.count, 1)
+    }
+
     // MARK: - Edits
 
     private func ownerMessage() throws -> Int64 {
@@ -432,13 +544,25 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
         XCTAssertEqual(engine.editing, id)
         XCTAssertEqual(engine.waiting, [])
 
-        engine.cancelEditing()
-        XCTAssertTrue(press("two", in: engine))
-        engine.beginEditing(messageID: id)
-        XCTAssertNil(engine.editing, "no edit opens while messages wait")
         engine.stop()
         await engine.started()
         await engine.finished()
+    }
+
+    /// A quit keeps what waits on an engine whose turn then ends: idle, and still no edit opens over the queue.
+    func testNoEditOpensOnAnIdleEngineWhileMessagesWait() async throws {
+        let id = try ownerMessage()
+        let engine = makeEngine(branches: true)
+        press("one", in: engine)
+        await engine.started()
+        press("two", in: engine)
+        engine.abandonQueuedForQuit()
+        await completeReply(of: engine)
+        XCTAssertFalse(engine.isBusy)
+        XCTAssertEqual(engine.waiting.map(\.typed), ["two"])
+        XCTAssertTrue(engine.messages.contains { $0.id == id })
+        engine.beginEditing(messageID: id)
+        XCTAssertNil(engine.editing)
     }
 
     /// A card's answer sent mid-edit comes back to the draft the edit set aside, never into the edit's words.

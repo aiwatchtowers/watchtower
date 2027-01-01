@@ -250,4 +250,7 @@ private final class HeldFilesTray: EmbeddedAttachmentTray {
     var isBusy = false
     func turnStarted(_ sent: [Int64]) {}
     func filesExpired(_ sent: [Int64]) {}
+    func setAside(_ ids: [Int64]) {}
+    func takeBack(_ ids: [Int64], behind sent: [Int64]) {}
+    func discardAside(_ ids: [Int64]) {}
 }

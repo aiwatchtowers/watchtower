@@ -367,13 +367,14 @@ package final class EmbeddedChatEngine {
     /// the text) when the text is empty or the history could not be read;
     /// true once the turn was handed on — it may still be queued, or fail to
     /// save, in which case the text comes back to the draft. While a turn is
-    /// busy the owner's press waits for it (`waiting`); an edit, and a send
-    /// the app makes by itself (`pressed` false), are refused.
+    /// busy the message waits for it (`waiting`); an edit, and a text the app
+    /// wrote (`queues` false), are refused. `pressed`: false for a turn the
+    /// app starts by itself (`ownSends`).
     @discardableResult
-    package func sendDraft(pressed: Bool = true) -> Bool {
+    package func sendDraft(pressed: Bool = true, queues: Bool = true) -> Bool {
         let text = draft
         draft = ""
-        guard send(text, withQuotes: true, edits: editing, pressed: pressed, queues: pressed) else {
+        guard send(text, withQuotes: true, edits: editing, pressed: pressed, queues: queues) else {
             draft = text
             return false
         }

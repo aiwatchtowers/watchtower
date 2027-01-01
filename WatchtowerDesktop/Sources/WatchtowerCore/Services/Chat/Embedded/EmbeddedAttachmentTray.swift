@@ -22,10 +22,3 @@ package protocol EmbeddedAttachmentTray: AnyObject {
     /// The owner dropped the waiting message that holds these files: they are deleted.
     func discardAside(_ ids: [Int64])
 }
-
-/// A tray that only lists files has nothing to set aside.
-extension EmbeddedAttachmentTray {
-    package func setAside(_ ids: [Int64]) {}
-    package func takeBack(_ ids: [Int64], behind sent: [Int64]) {}
-    package func discardAside(_ ids: [Int64]) {}
-}
