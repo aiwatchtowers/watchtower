@@ -33,7 +33,7 @@ Other notes: [agent-bus.md](agent-bus.md) (directory, channels, claims, wakes), 
 - `projects` (the workbench), its folders, `project_sources`, `project_comments` (roots `open`, `resolved` or `outdated`, and replies), `owner_asks`, `terminal_sessions`. Its board is ordinary `targets` rows with `project_id` set.
 - **PROJ-01: a board target never reaches a reader that is not a board.** `TargetFilter.WorkbenchID` 0 means "no board targets" and is the default; direct SQL filters `project_id IS NULL`, in Go and in Swift. A new reader of `targets` must do the same.
 - **PROJ-02: a delete leaves nothing.** `workbench delete` first removes the spare, the sessions' worktrees and the installed files, then all rows in one transaction. A failed folder removal is reported and the delete still goes through.
-- **PROJ-03:** no workbench tool writes the owner's folder. The Desktop writes there only through the Files editor and when the owner saves or installs an automation recipe.
+- **PROJ-03:** no workbench tool writes the owner's folder. The Desktop writes there only through the Files view (the owner's edits, create, rename, move, Trash) and when the owner saves or installs an automation recipe.
 - A standalone terminal has `project_id` NULL, no MCP server and no hook, and writes nothing to the workbench tables.
 - Spec: [board](../superpowers/specs/2026-09-29-project-board-poc-design.md).
 
