@@ -380,7 +380,7 @@ final class TargetChatViewModel {
     final class BriefTurn {
         enum End: Equatable {
             case over(error: String?)
-            case notStarted
+            case notStarted(message: String?)
         }
 
         fileprivate(set) var end: End?
@@ -413,7 +413,7 @@ final class TargetChatViewModel {
         actionFeed.refresh()
         reloadTarget()
         if case .notStarted = outcome {
-            endBriefTurn(.notStarted)
+            endBriefTurn(.notStarted(message: errorMessage))
         } else {
             endBriefTurn(.over(error: errorMessage))
         }

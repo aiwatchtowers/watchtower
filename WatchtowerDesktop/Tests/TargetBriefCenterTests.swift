@@ -39,7 +39,7 @@ final class TargetBriefCenterTests: XCTestCase {
     }
 
     private func makeChatVM(
-        _ manager: DatabaseManager, target: Target, service: any AIServiceProtocol
+        _ manager: DatabaseManager, target: Target, service: any AIServiceProtocol, engines: EmbeddedChatCenter? = nil
     ) -> TargetChatViewModel? {
         guard let conversationID = try? manager.dbPool.write({ db in
             try ChatConversationQueries.create(
@@ -51,7 +51,8 @@ final class TargetBriefCenterTests: XCTestCase {
             viewModel: TargetsViewModel(dbManager: manager, tower: manager.fakeTower),
             dbManager: manager,
             conversationID: conversationID,
-            aiService: service
+            aiService: service,
+            center: engines
         )
     }
 
@@ -799,6 +800,63 @@ final class TargetBriefCenterTests: XCTestCase {
         await waitUntil("the owner's turn to end") { !run.chat.isStreaming }
         let rows = try fetchPersistedMessages(manager, targetID: run.targetA.id)
         XCTAssertEqual(rows.last?.status, "complete", "the owner's turn was stopped")
+    }
+
+    /// A brief that waited for a stream slot and whose start is refused once it has one; `ownerMessage` waits behind it.
+    private func refusedAfterWaitingForASlot(
+        ownerMessage: String? = nil
+    ) async throws -> (phase: TargetBriefCenter.Phase, field: String, error: String?, targetID: Int) {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        let service = ScriptedAIService()
+        let gate = EmbeddedStreamGate(limit: 1)
+        let slot = UUID()
+        XCTAssertTrue(gate.tryAcquire(slot))
+        let engines = EmbeddedChatCenter(gate: gate) { spec, gate in
+            EmbeddedChatEngine(
+                spec: spec,
+                store: DatabaseEmbeddedChatStore(dbPool: manager.dbPool, conversationID: spec.key.conversationID ?? 0),
+                aiService: service, gate: gate)
+        }
+        let chat = try XCTUnwrap(makeChatVM(manager, target: target, service: service, engines: engines))
+        let center = makeCenter { _ in chat }
+        let pause = HeldPause()
+        center.watchPause = { await pause.wait() }
+        center.startBrief(target: target, text: "brief text")
+        await waitUntil("the watcher to pause") { pause.isWaiting }
+        XCTAssertTrue(chat.engine.isQueued)
+        if let ownerMessage {
+            chat.inputText = ownerMessage
+            chat.send()
+            XCTAssertEqual(chat.engine.waiting.map(\.typed), [ownerMessage])
+        }
+        chat.inputText = "half-typed draft"
+
+        service.persistStartSessionError = ChatSessionError(turnID: nil, code: .internalError, message: "busy",
+                                                            retryable: true, reason: "conversation_busy")
+        gate.release(slot)
+        pause.open()
+        await center.task?.value
+        XCTAssertEqual(service.calls.count, 1)
+        return (center.phase(for: target.id), chat.inputText, chat.errorMessage, target.id)
+    }
+
+    /// The gate was full when the brief was sent: its refusal comes while the watcher runs, and is a failure still.
+    func testABriefRefusedAfterWaitingForASlotFailsVisibly() async throws {
+        let run = try await refusedAfterWaitingForASlot()
+        let reason = try XCTUnwrap(run.error)
+        XCTAssertEqual(run.phase, .failed(targetID: run.targetID, message: reason
+            + " — the brief is back in the message box; send it from there."))
+        XCTAssertEqual(run.field, "half-typed draft\n\nbrief text")
+    }
+
+    func testARefusedBriefGoesAfterTheOwnersWaitingMessageAndDraft() async throws {
+        let run = try await refusedAfterWaitingForASlot(ownerMessage: "owner message")
+        let reason = try XCTUnwrap(run.error)
+        XCTAssertEqual(run.phase, .failed(targetID: run.targetID, message: reason
+            + " — the brief is back in the message box; send it from there."))
+        XCTAssertEqual(run.field, "owner message\nhalf-typed draft\n\nbrief text")
     }
 
     /// Dismissing one target's failure leaves another target's failure up.
