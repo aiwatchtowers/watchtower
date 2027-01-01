@@ -1,6 +1,6 @@
 # Mobile: end-to-end encryption
 
-Part of [mobile-companion.md](mobile-companion.md). Every record that a hub and a phone exchange is sealed with keys that exist only on the host and on the linked phones, on iCloud and on the relay alike. Spec: `docs/superpowers/specs/2026-10-12-mobile-e2e-encryption-research.md`. Linking, key rotation and removal of a phone: [mobile-companion-linking.md](mobile-companion-linking.md).
+Part of [mobile-companion.md](mobile-companion.md). Every record that a hub and a phone exchange is sealed with keys that exist only on the host and on the linked phones, on iCloud and on the relay alike. Spec: `docs/superpowers/specs/2026-10-12-mobile-e2e-encryption-research.md`. Linking, key rotation and removal of a phone: [mobile-companion-linking.md](mobile-companion-linking.md). Contracts E2E1–E2E18: [inventory](../inventory/mobile-encryption.md).
 
 Code: `WatchtowerKit/Sources/WatchtowerSync/Secure/` (phone) and `internal/hub/secure`, `internal/hub/identity` (hub).
 
@@ -83,8 +83,8 @@ Code: `WatchtowerKit/Sources/WatchtowerSync/Secure/` (phone) and `internal/hub/s
 
 ### The device gate (`internal/hub/actions`)
 
-- An action or upload is applied only when the phone whose key opened it is the payload's `device_id`, that phone is linked, and on iCloud the record's creator is that phone's iCloud user. Otherwise it fails `device_not_linked`, told to the authenticated sender.
-- A `device` record acts only for the phone whose key opened it, so one phone never unlinks another.
+- An action or upload is applied only when the phone whose key opened it is the payload's `device_id` and that phone is linked. Otherwise it fails `device_not_linked`, told to the authenticated sender.
+- A `device` record acts only for the phone whose key opened it, so one phone never unlinks another. On iCloud its creator must also be that phone's iCloud user; actions and uploads have no creator check.
 - A payload whose id does not give the record name that the envelope authenticated is dropped before any ledger read, because the ledger and the answer key on that name.
 
 ### Rollback and replay
