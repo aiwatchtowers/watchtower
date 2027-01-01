@@ -98,12 +98,12 @@ func TestMergeSet_ATask(t *testing.T) {
 		f.target(1, 0, true)
 		f.place(7, 1, 0)
 		f.place(20, 1, 0)
-		assert.Equal(t, []int64{7, 20}, f.set(Place{SessionID: 7, TargetID: 1, UmbrellaTarget: 1, Branch: taskBranch}))
+		assert.Equal(t, []int64{7, 20}, f.set(Place{SessionID: 7, TargetID: 1, UmbrellaTargets: []int64{1}, Branch: taskBranch}))
 	})
 }
 
 func TestMergeSet_AnUmbrella(t *testing.T) {
-	of := Place{TargetID: 2, UmbrellaTarget: 2, Branch: umbrella}
+	of := Place{TargetID: 2, UmbrellaTargets: []int64{2}, Branch: umbrella}
 	// 1 is the project, 2 the umbrella, 3 a task, 4 a sibling of the umbrella.
 	setup := func(t *testing.T) *fixture {
 		f := newFixture(t, "claude")
@@ -188,9 +188,9 @@ func TestMergeSet_AnUmbrella(t *testing.T) {
 	})
 }
 
-// A leaf that carries its umbrella's branch: the set is the umbrella's, as the
-// branch lands from there, whatever lies between the two.
-func TestMergeSet_ALeafWithItsUmbrellasBranch(t *testing.T) {
+// The set is the subtree of every target that carries the branch: of an umbrella
+// and its leaf with one branch the umbrella's, whatever lies between the two.
+func TestMergeSet_EveryTargetWithTheBranch(t *testing.T) {
 	// 1 is the project, 2 the umbrella, 3 in between, 4 the leaf, 5 beside 3.
 	setup := func(t *testing.T, branches map[int64]string) *fixture {
 		f := newFixture(t, "claude")
@@ -210,29 +210,31 @@ func TestMergeSet_ALeafWithItsUmbrellasBranch(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		branches map[int64]string
-		top      int64
+		carry    []int64
 		want     []int64
 	}{
-		{"its parent carries it too", map[int64]string{4: umbrella, 3: umbrella}, 3, []int64{7}},
-		{"the first and the third level", map[int64]string{4: umbrella, 2: umbrella}, 2, []int64{7, 8}},
-		{"another branch in between", map[int64]string{4: umbrella, 3: "feature/other", 2: " " + umbrella}, 2, []int64{7, 8}},
-		{"another branch above", map[int64]string{4: umbrella, 2: "feature/other"}, 4, []int64{7}},
-		{"the umbrella's only", map[int64]string{2: umbrella}, 2, []int64{7, 8}},
-		{"nobody's", nil, 0, []int64{7}},
+		{"its parent carries it too", map[int64]string{4: umbrella, 3: umbrella}, []int64{3, 4}, []int64{7}},
+		{"the first and the third level", map[int64]string{4: umbrella, 2: umbrella}, []int64{2, 4}, []int64{7, 8}},
+		{"another branch in between", map[int64]string{4: umbrella, 3: "feature/other", 2: " " + umbrella}, []int64{2, 4}, []int64{7, 8}},
+		{"another branch above", map[int64]string{4: umbrella, 2: "feature/other"}, []int64{4}, []int64{7}},
+		{"the umbrella's only", map[int64]string{2: umbrella}, []int64{2}, []int64{7, 8}},
+		{"two apart", map[int64]string{3: umbrella, 5: umbrella}, []int64{3, 5}, []int64{7, 8}},
+		{"one the session is not under", map[int64]string{5: umbrella}, []int64{5}, []int64{7, 8}},
+		{"nobody's", nil, nil, []int64{7}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t, tc.branches)
-			top, err := f.d.FarthestTargetCarrying(context.Background(), 4, umbrella)
+			carry, err := f.d.TargetsCarrying(context.Background(), umbrella)
 			require.NoError(t, err)
-			assert.Equal(t, tc.top, top)
-			assert.Equal(t, tc.want, f.set(Place{SessionID: 7, TargetID: 4, UmbrellaTarget: top, Branch: umbrella}))
+			assert.Equal(t, tc.carry, carry)
+			assert.Equal(t, tc.want, f.set(Place{SessionID: 7, TargetID: 4, UmbrellaTargets: carry, Branch: umbrella}))
 		})
 	}
 }
 
 var (
 	taskPlace     = Place{WorkbenchID: 1, SessionID: 7, TargetID: 3, FolderRoot: folderRoot, Branch: taskBranch}
-	umbrellaPlace = Place{WorkbenchID: 1, TargetID: 2, UmbrellaTarget: 2, FolderRoot: folderRoot, Branch: umbrella}
+	umbrellaPlace = Place{WorkbenchID: 1, TargetID: 2, UmbrellaTargets: []int64{2}, FolderRoot: folderRoot, Branch: umbrella}
 )
 
 // setFixture has umbrella 2 over task 3, with session 7 on the task.
@@ -498,6 +500,46 @@ func TestUnread_NotHandedOver(t *testing.T) {
 		f.tick()
 		f.approves(2, place, false, nil)
 		assert.Empty(t, f.unread(place).NotHanded)
+	})
+	// running has the agent of session 8 stop in a turn: dead, its row says
+	// "working" for ever.
+	running := func(f *fixture, live Live) {
+		f.openIn(8, convB)
+		f.stateOf(8, "working")
+		f.tick()
+		f.tick()
+		f.r.live = live
+	}
+	up := func(ids ...int64) Live {
+		return func(context.Context) (map[int64]bool, error) {
+			live := map[int64]bool{}
+			for _, id := range ids {
+				live[id] = true
+			}
+			return live, nil
+		}
+	}
+	t.Run("killed in a turn", func(t *testing.T) {
+		f := setup(t)
+		running(f, up(7))
+		assert.Equal(t, docs, f.unread(place).NotHanded, "he may have written in that turn")
+		f.approves(1, place, false, nil)
+		assert.Empty(t, f.unread(place).NotHanded)
+	})
+	t.Run("killed in a turn before the hand-over", func(t *testing.T) {
+		f := setup(t)
+		running(f, up(7))
+		f.handOver(f.tick())
+		assert.Empty(t, f.unread(place).NotHanded)
+	})
+	t.Run("in a turn, alive or perhaps", func(t *testing.T) {
+		for name, live := range map[string]Live{"alive": up(7, 8), "not known": func(context.Context) (map[int64]bool, error) { return nil, errors.New("no host") }} {
+			f := setup(t)
+			running(f, live)
+			f.handOver(f.tick())
+			f.approves(1, place, false, nil)
+			assert.Equal(t, docs, f.unread(place).NotHanded, name)
+		}
 	})
 	t.Run("its last turn was before the hand-over", func(t *testing.T) {
 		f := setup(t)

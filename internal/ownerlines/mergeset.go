@@ -21,10 +21,9 @@ var errUncovered = errors.New("the session was taken back during the read")
 type Place struct {
 	// SessionID is that session, TargetID its target; 0 = none.
 	WorkbenchID, SessionID, TargetID int64
-	// UmbrellaTarget is the topmost target over the work that carries Branch,
-	// when one does (db.FarthestTargetCarrying): every session on it or under it
-	// belongs to the branch.
-	UmbrellaTarget int64
+	// UmbrellaTargets are the targets that carry Branch: every session on one or
+	// under one belongs to the branch. watchmanact.BranchTargets finds them.
+	UmbrellaTargets []int64
 	// FolderRoot is the checkout of the branch's review rounds: approvals count
 	// by it and Branch.
 	FolderRoot, Branch string
@@ -33,7 +32,7 @@ type Place struct {
 // MergeSet lists the sessions whose owner's lines count before p's branch is
 // merged (db.WatchmanMergeSet), by id.
 func (r *Reader) MergeSet(ctx context.Context, p Place) ([]int64, error) {
-	return db.WatchmanMergeSet(ctx, r.db, db.MergeSetOf{WorkbenchID: p.WorkbenchID, SessionID: p.SessionID, UmbrellaTarget: p.UmbrellaTarget, Branch: p.Branch}) //nolint:wrapcheck // names the read
+	return db.WatchmanMergeSet(ctx, r.db, db.MergeSetOf{WorkbenchID: p.WorkbenchID, SessionID: p.SessionID, UmbrellaTargets: p.UmbrellaTargets, Branch: p.Branch}) //nolint:wrapcheck // names the read
 }
 
 // SetLine is an owner's line with the session he wrote it in.
@@ -143,7 +142,7 @@ func (s setPass) session(ctx context.Context, id int64, approved time.Time) (rea
 	}
 	read.SessionID, read.Title = id, now.Title
 	if now.Since.IsZero() {
-		return read, s.unhanded(now, saved), nil
+		return read, s.unhanded(ctx, now, saved), nil
 	}
 	if !now.Working && !now.StateAt.IsZero() && !s.owner.IsZero() && !reportedAfter(now.StateAt, s.owner) {
 		read.GoneAt = time.Time{} // the owner approved after its last turn
@@ -169,12 +168,15 @@ func (s setPass) session(ctx context.Context, id int64, approved time.Time) (rea
 // with what is saved of it. Its transcript is not read (WATCHMAN-04); it is
 // "not handed over" when he may have written there what nobody saw: it had a
 // turn, perhaps, since the branch's own session was handed over, that is
-// neither saved nor older than an approval of the owner's. A turn that runs is
-// newer than any approval; with no time of a turn no approval is known to cover
+// neither saved nor older than an approval of the owner's. A turn that runs, or
+// may run, is newer than any approval; one whose agent was killed in it is as
+// old as its report. With no time of a turn no approval is known to cover
 // it, so each round's review names the session again.
-func (s setPass) unhanded(now *db.OwnerSessionNow, saved *db.OwnerSession) bool {
+func (s setPass) unhanded(ctx context.Context, session *db.OwnerSessionNow, saved *db.OwnerSession) bool {
+	now := *session
+	now.Working = now.Working && s.mayRun(ctx, now.SessionID)
 	switch {
-	case !now.Ran, savedToEnd(now, saved):
+	case !now.Ran, savedToEnd(&now, saved):
 		return false
 	case now.Working, now.StateAt.IsZero():
 		return true

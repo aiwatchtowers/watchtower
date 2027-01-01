@@ -85,17 +85,40 @@ func ownerSetPark(read ownerlines.SetRead) string {
 	return ""
 }
 
+// BranchTargets lists the targets that carry branch of the repository in dir
+// (ownerlines.Place.UmbrellaTargets), for every step before a merge. None for
+// the default branch: it is no umbrella (umbrellaIn), and all work lands in it.
+// It asks the local git only, and only when a target has the branch; with no
+// answer main and master count as the default.
+func BranchTargets(ctx context.Context, d *db.DB, read RunFunc, dir, branch string) ([]int64, error) {
+	ids, err := d.TargetsCarrying(ctx, branch)
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	branch = strings.TrimSpace(branch)
+	isDefault := branch == "main" || branch == "master"
+	if out, err := read(ctx, dir, "git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		if def := strings.TrimPrefix(strings.TrimSpace(string(out)), "origin/"); def != "" {
+			isDefault = branch == def
+		}
+	}
+	if isDefault {
+		return nil, nil
+	}
+	return ids, nil
+}
+
 // branchPlace is place's branch for the reader of the owner's lines.
 func (j *job) branchPlace(ctx context.Context, round *db.ReviewRound, place ReviewPlace) (ownerlines.Place, error) {
 	target, err := workTarget(j.t.d.DB, j.it.SessionID, j.it.TargetID)
 	if err != nil {
 		return ownerlines.Place{}, err
 	}
-	umbrella, err := j.t.d.DB.FarthestTargetCarrying(ctx, target, place.Branch)
+	umbrellas, err := BranchTargets(ctx, j.t.d.DB, j.t.read, round.FolderRoot, place.Branch)
 	if err != nil {
 		return ownerlines.Place{}, err
 	}
-	return ownerlines.Place{WorkbenchID: j.it.WorkbenchID, SessionID: j.it.SessionID, TargetID: target, UmbrellaTarget: umbrella,
+	return ownerlines.Place{WorkbenchID: j.it.WorkbenchID, SessionID: j.it.SessionID, TargetID: target, UmbrellaTargets: umbrellas,
 		FolderRoot: round.FolderRoot, Branch: strings.TrimSpace(place.Branch)}, nil
 }
 

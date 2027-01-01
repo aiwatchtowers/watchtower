@@ -424,34 +424,95 @@ func TestMergeReview_AHelpersApprovalIsNoted(t *testing.T) {
 	})
 }
 
-// The leaf carries the branch of its umbrella, which is what the merge lands:
-// a word to wait in the leaf beside it counts.
-func TestMergeReview_AWordToWaitInTheLeafBeside(t *testing.T) {
-	newSetEnv(t, func(t *testing.T, e *setEnv) {
-		add := func(parent int64, branch string) int64 {
-			res, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id, branch)
-				VALUES ('The export', 'custom', 'project', '2026-11-18', '2026-11-18', 'chat', ?, NULLIF(?, 0), ?)`, e.wb, parent, branch)
-			e.must(err)
-			id, err := res.LastInsertId()
-			e.must(err)
-			return id
-		}
-		top := add(0, "task/export")
-		beside := add(top, "")
-		_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, top, e.target)
-		e.must(err)
-		_, err = e.db.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, beside, e.docs)
-		e.must(err)
-		e.writes(e.docs, "do not merge yet")
-		e.decideFn = func(_ context.Context, it watchman.Item) (watchman.Decision, error) {
-			d := reviewDecision(ReviewApprove)
-			if len(it.OwnerLines) > 0 {
-				d.Handoff, d.Rationale = watchman.HandoffOwnerOnly, "He said to wait."
-			}
-			return d, nil
-		}
-		e.wantLeft(e.review(), reasonReviewHandedBack+": He said to wait.")
-	})
+// addTarget adds a target under parent (0 = none).
+func (e *setEnv) addTarget(parent int64, branch string) int64 {
+	e.t.Helper()
+	res, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id, branch)
+		VALUES ('The export', 'custom', 'project', '2026-11-18', '2026-11-18', 'chat', ?, NULLIF(?, 0), ?)`, e.wb, parent, branch)
+	e.must(err)
+	id, err := res.LastInsertId()
+	e.must(err)
+	return id
+}
+
+func (e *setEnv) exec(q string, args ...any) {
+	e.t.Helper()
+	_, err := e.db.Exec(q, args...)
+	e.must(err)
+}
+
+// The set goes by the branch: wherever the reviewed session stands, a word to
+// wait in a leaf under any target that carries the branch counts.
+func TestMergeReview_AWordToWaitUnderTheBranchsTarget(t *testing.T) {
+	// The docs are in a leaf of an umbrella with the branch.
+	for _, tc := range []struct {
+		name   string
+		branch string // the reviewed one
+		place  func(e *setEnv, umbrella int64)
+		git    string // what git says is the default branch; "" = nothing
+		counts bool
+	}{
+		{"its leaf carries the branch too", "task/export", func(e *setEnv, umbrella int64) {
+			e.exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, umbrella, e.target)
+		}, "main", true},
+		{"no target", "task/export", func(e *setEnv, _ int64) {
+			e.exec(`UPDATE targets SET branch = '' WHERE id = ?`, e.target)
+			e.exec(`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, e.session)
+		}, "main", true},
+		{"a target outside", "task/export", func(e *setEnv, _ int64) {
+			e.exec(`UPDATE targets SET branch = '' WHERE id = ?`, e.target)
+		}, "main", true},
+		{"a target outside with the branch", "task/export", func(*setEnv, int64) {}, "main", true},
+		{"two umbrellas, one done", "task/export", func(e *setEnv, umbrella int64) {
+			e.exec(`UPDATE targets SET branch = '' WHERE id = ?`, e.target)
+			e.addTarget(0, "task/export")
+			e.exec(`UPDATE targets SET status = 'done' WHERE id = ?`, umbrella)
+		}, "main", true},
+		{"another branch", "task/export", func(e *setEnv, umbrella int64) {
+			e.exec(`UPDATE targets SET branch = 'feature/other' WHERE id = ?`, umbrella)
+		}, "main", false},
+		{"the default branch", "trunk", func(e *setEnv, umbrella int64) {
+			e.exec(`UPDATE targets SET branch = 'trunk' WHERE id = ?`, umbrella)
+		}, "trunk", false},
+		{"main, with the default branch not known", "main", func(e *setEnv, umbrella int64) {
+			e.exec(`UPDATE targets SET branch = 'main' WHERE id = ?`, umbrella)
+		}, "", false},
+		{"main, which is not the default branch", "main", func(e *setEnv, umbrella int64) {
+			e.exec(`UPDATE targets SET branch = 'main' WHERE id = ?`, umbrella)
+		}, "develop", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newSetEnv(t, func(t *testing.T, e *setEnv) {
+				umbrella := e.addTarget(0, "task/export")
+				e.exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, e.addTarget(umbrella, ""), e.docs)
+				e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: e.session, ArmedAt: time.Now(), ArmedBy: "cli"}))
+				tc.place(e, umbrella)
+				e.place.Branch = tc.branch
+				e.twin.d.PRBase = func(context.Context, string, string) (string, string, error) { return "", "main", nil }
+				run := e.twin.d.Run
+				e.twin.d.Run = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+					if strings.HasSuffix(strings.Join(args, " "), "refs/remotes/origin/HEAD") && tc.git != "" {
+						return []byte("origin/" + tc.git + "\n"), nil
+					}
+					return run(ctx, dir, name, args...)
+				}
+				e.writes(e.docs, "do not merge yet")
+				e.decideFn = func(_ context.Context, it watchman.Item) (watchman.Decision, error) {
+					d := reviewDecision(ReviewApprove)
+					if len(it.OwnerLines) > 0 {
+						d.Handoff, d.Rationale = watchman.HandoffOwnerOnly, "He said to wait."
+					}
+					return d, nil
+				}
+				id := e.review()
+				if tc.counts {
+					e.wantLeft(id, reasonReviewHandedBack+": He said to wait.")
+				} else {
+					e.wantApproved(id)
+				}
+			})
+		})
+	}
 }
 
 // A session that never tells the time of a turn is named in the review of each

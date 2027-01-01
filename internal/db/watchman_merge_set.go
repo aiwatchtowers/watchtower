@@ -15,16 +15,17 @@ import (
 // The sessions whose owner's lines a review before a merge reads, and the merge
 // itself (spec 2026-12-31-watchman-sub-sessions-view, Part 4 "The merge").
 
-// MergeSetOf is a branch: of session SessionID (0 = none), or of the umbrella
-// target UmbrellaTarget (0 = a task's branch), or both.
+// MergeSetOf is a branch: of session SessionID (0 = none), of the targets that
+// carry it (UmbrellaTargets, none for a task's branch), or both.
 type MergeSetOf struct {
-	WorkbenchID, SessionID, UmbrellaTarget int64
-	Branch                                 string
+	WorkbenchID, SessionID int64
+	UmbrellaTargets        []int64
+	Branch                 string
 }
 
 // WatchmanMergeSet lists the sessions whose work lands with the branch of, by
-// id, finished, closed, deleted and deleting ones too: its session; of an
-// umbrella every session on its target or under it, whatever goal it has; the
+// id, finished, closed, deleted and deleting ones too: its session; every
+// session on a target that carries it or under one, whatever goal it has; the
 // sessions started to fix or merge the branch; the helpers whose approved work
 // waits for one of these; and of each of them its sub-sessions, and the session
 // Watchman restarted as it. A deleted one is known by its saved row.
@@ -76,13 +77,13 @@ func (db *DB) watchmanMergeSet(ctx context.Context, of MergeSetOf) ([]int64, err
 			todo = append(todo, f[0])
 		}
 	}
-	if of.UmbrellaTarget != 0 {
+	if len(of.UmbrellaTargets) > 0 {
 		parents, err := ownerLinks(ctx, db, `SELECT id, COALESCE(parent_id, 0) FROM targets`)
 		if err != nil {
 			return nil, err
 		}
 		for id, p := range places {
-			if p.onUmbrella(of.UmbrellaTarget, parents) {
+			if slices.ContainsFunc(of.UmbrellaTargets, func(u int64) bool { return p.onUmbrella(u, parents) }) {
 				todo = append(todo, id)
 			}
 		}
@@ -214,22 +215,31 @@ func ownerPairs(ctx context.Context, q Querier, query string, args ...any) ([][2
 	return out, rows.Err()
 }
 
-// FarthestTargetCarrying is the topmost target at or above start whose branch is
-// branch; 0 = none. Not the nearest: a leaf may carry the branch of its
-// umbrella, and the merge lands it from the umbrella (watchmanact.UmbrellaIn),
-// with the work of the leaves beside it. The topmost one's sessions are never
-// fewer than those whose work lands.
-func (db *DB) FarthestTargetCarrying(ctx context.Context, start int64, branch string) (int64, error) {
-	if branch = strings.TrimSpace(branch); start == 0 || branch == "" {
-		return 0, nil
+// TargetsCarrying lists the targets whose branch is branch, by id, whatever
+// their status and wherever they stand: a leaf may carry the branch of its
+// umbrella, and a session may work on an umbrella's branch with no target, or
+// from one outside it. By the name alone: one in another repository counts too.
+func (db *DB) TargetsCarrying(ctx context.Context, branch string) ([]int64, error) {
+	if branch = strings.TrimSpace(branch); branch == "" {
+		return nil, nil
 	}
-	var id int64
-	err := db.QueryRowContext(ctx, watchmanUpCTE+` SELECT up.id FROM up JOIN targets t ON t.id = up.id
-		WHERE TRIM(t.branch) = ? ORDER BY up.depth DESC LIMIT 1`, start, branch).Scan(&id)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("reading the target that carries branch %s: %w", branch, err)
+	rows, err := db.QueryContext(ctx, `SELECT id FROM targets WHERE TRIM(branch) = ? ORDER BY id`, branch)
+	if err != nil {
+		return nil, fmt.Errorf("reading the targets that carry branch %s: %w", branch, err)
 	}
-	return id, nil
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading the targets that carry branch %s: %w", branch, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the targets that carry branch %s: %w", branch, err)
+	}
+	return ids, nil
 }
 
 // OwnerApprovals is up to when the approvals of a branch have read each
