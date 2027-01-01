@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Work list, status and validation of a module review run.
 
-  plan      turn the private module map into review units (units.json, units/)
+  plan      turn the module map (docs/modules.md) into review units (units.json, units/)
   status    list the results that are missing or invalid
   check     validate one result file
   fail      give up one role of a unit
@@ -42,6 +42,7 @@ BASES = {
     "Shared packages: chat and interface": "",
     "iPhone app": "WatchtowerMobile/Sources/",
     "iPhone app extensions": "WatchtowerMobile/",
+    "Swift packages: project files": "",
 }
 # The empty base (the repository root) comes last and catches everything else.
 KNOWN_BASES = sorted([GO_BASE] + list(BASES.values()), key=len, reverse=True)
@@ -54,6 +55,8 @@ SCREENS = {
 }
 SKIPPED_FOLDERS = {"docs", ".claude", ".agents", ".watchtower", "assets", "spikes"}
 CODE_SUFFIXES = (".go", ".swift", ".js", ".mjs", ".ts", ".sh", ".py", ".yml", ".rb", ".sql")
+# Pinned dependencies and app rights. Inside a package they belong to its project files.
+PROJECT_SUFFIXES = (".resolved", ".entitlements")
 
 MODULE_HEADER = ["Module", "Level", "Data", "Effects"]
 FOLDER_HEADER = ["Folder", "Level"]
@@ -180,7 +183,7 @@ def read_parts(path, present):
         if title and len(title.group(1)) <= 2:
             inside, part = title.group(2).strip() == "Business parts", None
         elif title and inside:
-            part = {"name": title.group(2).strip(), "go": None, "folders": []}
+            part = {"name": title.group(2).strip(), "go": None, "other": [], "folders": []}
             parts.append((number, part))
         if not inside or title:
             header = None
@@ -197,6 +200,8 @@ def read_parts(path, present):
             continue
         if line.startswith("- **Go:**"):
             part["go"] = [n.strip("/") for n in re.findall(r"`([^`]+)`", line)]
+        elif line.startswith("- **Other:**"):
+            part["other"] = [n.strip("/") for n in re.findall(r"`([^`]+)`", line)]
         elif line.startswith("- **Swift and others:**"):
             text = re.sub(r"\([^)]*\)|`", "", line.split(":**", 1)[1])
             for group in text.split(";"):
@@ -214,7 +219,9 @@ def read_parts(path, present):
                           % (path, number, part["name"]))
         go = [n for n in part["go"] if GO_BASE + n in present]
         lost += [n for n in part["go"] if n not in go]
-        paths = [GO_BASE + n for n in go]
+        lost += [n for n in part["other"] if n not in present]
+        paths = [GO_BASE + n for n in go] \
+            + [n for n in part["other"] if n in present and not left_out(n)]
         for folder in part["folders"]:
             found = [b + folder for b in PART_BASES if b + folder in present][:1]
             paths += [p for p in found if p not in paths]
@@ -281,13 +288,15 @@ def left_out(path):
 
 def find_owner(path, owners):
     """(module, None), or (None, the folder a module for the path has to be added in)."""
+    base = next(b for b in KNOWN_BASES if path.startswith(b))
     for p in parents(path):
         module = owners.get(p)
-        if module and module["loose"] and os.path.dirname(path) != p:
-            return None, p + "/"
+        if module and module["loose"] and os.path.dirname(path) != p \
+                and not path.endswith(PROJECT_SUFFIXES):
+            return None, max(p + "/", base, key=len)
         if module:
             return module, None
-    return None, next(b for b in KNOWN_BASES if path.startswith(b))
+    return None, base
 
 
 def assign_files(modules, tracked):
@@ -306,7 +315,7 @@ def assign_files(modules, tracked):
             unmapped[folder] = new_module(name, folder, "C2", "Not in the map")
         return unmapped[folder]
 
-    code = [f for f in tracked if f.endswith(CODE_SUFFIXES) and not left_out(f)]
+    code = [f for f in tracked if f.endswith(CODE_SUFFIXES + PROJECT_SUFFIXES) and not left_out(f)]
     for path in code:
         if not is_test(path):
             module, base = find_owner(path, owners)
@@ -931,7 +940,7 @@ def main():
         return p
 
     p = command("plan", cmd_plan, "write units.json")
-    p.add_argument("--map", required=True, help="the private module map")
+    p.add_argument("--map", required=True, help="the module map, docs/modules.md of the worktree")
     p.add_argument("--repo", required=True, help="a checkout of the reviewed commit")
     p.add_argument("--wave", required=True, choices=["pilot", "c1", "c2", "c3", "modules"])
     p.add_argument("--module", nargs="+", action="extend", default=[], metavar="NAME",
