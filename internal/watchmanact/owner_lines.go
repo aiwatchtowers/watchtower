@@ -113,7 +113,7 @@ func (j *job) ownerWroteSince(ctx context.Context, read ownerlines.Read) (newest
 		return time.Time{}, false, false
 	}
 	for _, l := range again.Lines {
-		if slices.ContainsFunc(read.Lines, func(o db.OwnerLine) bool { return o.At.Equal(l.At) && o.Text == l.Text }) {
+		if slices.ContainsFunc(read.Lines, func(o db.OwnerLine) bool { return ownerlines.Same(o, l) }) {
 			continue
 		}
 		wrote = true

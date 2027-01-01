@@ -85,8 +85,10 @@ func wmParseOptTime(s string) (time.Time, error) {
 // What is saved is not lost to a later save. A deleted parent or target reads
 // as 0 in terminal_sessions, so 0 keeps the stored link, and with no target an
 // empty GoalTargets keeps the stored list; ReadTo and SavedAt never go back, Since never forward;
-// a line stays as it was first saved (saveOwnerLine).
-func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]OwnerConversation, lines []OwnerLine) (saved bool, err error) {
+// a line stays as it was first saved (saveOwnerLine). Only what was saved of a
+// line that waited in the agent's queue can be put right: the saved line of each
+// of fixed gets its text, or goes when that is "" (it was not the owner's).
+func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]OwnerConversation, lines []OwnerLine, fixed ...OwnerLine) (saved bool, err error) {
 	goals, conversations := []byte("[]"), []byte("{}")
 	if len(s.GoalTargets) > 0 {
 		goals, err = json.Marshal(s.GoalTargets)
@@ -122,6 +124,16 @@ func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]OwnerConversation, 
 			s.SessionID, s.WorkbenchID, s.Title, s.TargetID, s.ParentSessionID, string(goals), string(conversations),
 			wmNanoTime(s.Since), wmOptTime(s.ReadTo), wmOptTime(s.FirstSavedAt), wmOptTime(s.SavedAt)); err != nil {
 			return err
+		}
+		for _, l := range fixed {
+			if _, err := tx.Exec(`DELETE FROM watchman_owner_lines WHERE ?1 = '' AND session_id = ?2 AND conv = ?3 AND entry_id = ?4`,
+				l.Text, s.SessionID, l.Conv, l.EntryID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE watchman_owner_lines SET text = ? WHERE session_id = ? AND conv = ? AND entry_id = ?`,
+				l.Text, s.SessionID, l.Conv, l.EntryID); err != nil {
+				return err
+			}
 		}
 		for _, l := range lines {
 			if err := saveOwnerLine(tx, s.SessionID, l); err != nil {
