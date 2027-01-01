@@ -6,7 +6,7 @@ Watchtower copies your work into a database on your Mac, then a background sync 
 
 ## The three layers
 
-1. **Sources** are the accounts you connect: Slack, Google, mail, calendars, Jira. See [Sources and accounts](sources-and-accounts.md).
+1. **Sources** are the accounts you connect: Slack, Google, mail, calendars, Jira, Linear, Confluence. See [Sources and accounts](sources-and-accounts.md).
 2. **A local database** holds a copy of what the sources return, on your Mac (and on an [always-on host](../start/always-on-host.md), if you link one). The app and the command-line tool both read it.
 3. **Pipelines** are AI and mechanical jobs that read the database and write results back: digests, tracks, briefings and so on. Tabs show those results.
 
@@ -28,7 +28,7 @@ A small background program, the daemon, runs a cycle every 15 minutes (**Setting
 ```mermaid
 flowchart LR
   A[Slack sync] --> B[Reaction commands]
-  B --> C[Calendar, mail, Jira, Confluence]
+  B --> C[Calendar, mail, Jira, Linear, Confluence]
   C --> D[Digests]
   D --> E[Tracks and rollups]
   D --> F[People cards]
@@ -59,18 +59,18 @@ Times are local. "Every cycle" means every 15 minutes by default.
 | Tracks | Every cycle with new digests ([Track my threads](../features/tracks.md)); custom-track watches every cycle | Track my threads and Slack Digests on |
 | People cards | At most once every 24 hours | People Cards and Slack Digests on |
 | Attention detection (no AI) | Every cycle | Attention detection on; Watchtower knows who you are |
-| Stream digests (mail and Jira) | Every 6 hours | Stream Digests on; Gmail or Jira connected |
+| Stream digests (mail, Jira and Linear) | Every 6 hours | Stream Digests on; mail, Jira or Linear connected |
 | Ideas & Decisions | Every 6 hours (**Every** on the Idea finder card, 1 to 24) | Idea finder on |
 | Memory | Every cycle; waits while history backfill runs | Memory on (off by default) |
 | Next-step suggestions | Every cycle, for targets with none or a stale one | Next Step Suggestions on |
 | Briefing, then day plan | Once a day, at or after 08:00 (**Time** on the [Morning brief](../features/automations-built-in.md) card), in one run; the plan's conflicts are re-checked every cycle after | Morning brief on; Watchtower knows who you are |
 | History backfill | After everything else, while a new source is loading | A newly connected source |
-| Image and link descriptions | Every cycle, before the search index, up to 2 minutes | Knowledge search on; images need Claude, Codex, OpenCode, Antigravity or GitHub Copilot |
+| Image descriptions | Every cycle, before the search index, up to 2 minutes | Knowledge search on; images need Claude, Codex, OpenCode, Antigravity or GitHub Copilot |
 | Search index | Every cycle, in slices of up to 60 seconds | Knowledge search on (on by default) |
 | Agent analytics | Every cycle | A Workbench with agent analytics enabled |
 | Snoozed items coming back | Every cycle | Nothing |
 | Meeting-audio cleanup | Every cycle | Recordings older than 30 days lose their audio; transcripts stay |
-| Subscription plan limits | Own poller, every 5 minutes | Claude Code or Codex signed in; Subscription plan limits on |
+| Subscription plan limits | Own poller, every 5 minutes | Claude Code, Codex or Antigravity signed in; Subscription plan limits on |
 | [This Mac's load](../features/mac-load.md) (no AI) | One sample a minute | **Show this Mac's load** on (off by default) |
 | Automations | Own scheduler, per recipe | A confirmed, enabled recipe |
 
