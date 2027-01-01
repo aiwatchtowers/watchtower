@@ -726,11 +726,11 @@ func testTooLongIsUndone(t *testing.T) {
 		t.Run(slow, func(t *testing.T) {
 			d := oldInbox(t)
 			before := dump(t, d)
-			setHoldLimit(t, 300*time.Millisecond)
+			const limit = 300 * time.Millisecond
+			setHoldLimit(t, limit)
 			db.SetTestFault(t, func(step string) error {
 				if step == slow {
-					slow = "" // the next try is not slow
-					sleepPast(time.Now().Add(holdLimit), 100*time.Millisecond)
+					sleepPast(time.Now().Add(limit), 100*time.Millisecond)
 				}
 				return nil
 			})
@@ -741,6 +741,7 @@ func testTooLongIsUndone(t *testing.T) {
 			_, _, reason := setup(t, d)
 			assert.Contains(t, reason, ": it took too long")
 
+			slow = "" // the next try is not slow
 			setHoldLimit(t, 10*time.Minute)
 			requireDone(t, d, at(clearedAt))
 		})
