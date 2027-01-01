@@ -271,7 +271,9 @@ func TestMergeReview_OnlyAnApprovalSettlesAGoneConversation(t *testing.T) {
 		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision("SQLite"), nil }
 		_, itemID := e.question("Which store?")
 		e.run()
-		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return reviewDecision(ReviewApprove), nil }
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+			return reviewDecision(ReviewApprove), nil
+		}
 		return itemID
 	}
 	t.Run("his line about something else", func(t *testing.T) {

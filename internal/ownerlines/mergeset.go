@@ -206,8 +206,8 @@ func readUpTo(read Read) time.Time {
 	return to.Add(time.Duration(n))
 }
 
-// linesAfter is the lines, sorted by time, that an approval which read up to to
-// (readUpTo) did not have. One of the owner's own counts no line of its second:
+// linesAfter is the lines, sorted by time, that an approval did not have; to is
+// up to when it read (readUpTo). One of the owner's own counts no line of its second:
 // what he wrote in it came after.
 func linesAfter(lines []db.OwnerLine, to time.Time) []db.OwnerLine {
 	second := to.Truncate(time.Second)
