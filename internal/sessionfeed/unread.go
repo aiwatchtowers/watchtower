@@ -70,9 +70,10 @@ func (p Part) Not(s string) bool {
 }
 
 // PassOver notes the record at offset, whose line is raw (nil: over the limit),
-// as one the reader could not read though it may be the owner's.
+// as one the reader could not read though it may be the owner's. A short blank
+// line is none (passedEntry drops a long one): a file may hold millions.
 func (r *Result) PassOver(offset int64, raw []byte) {
-	if raw == nil || len(bytes.TrimSpace(raw)) > 0 {
+	if raw == nil || len(raw) > 64 || len(bytes.TrimSpace(raw)) > 0 {
 		r.Passed = append(r.Passed, offset)
 	}
 }
@@ -151,6 +152,9 @@ func ownerPartOf(c Conversation) func(Part) (Part, bool) {
 }
 
 func passedEntry(head []byte, ownerPart func(Part) (Part, bool)) (Entry, bool) {
+	if len(bytes.TrimSpace(head)) == 0 {
+		return Entry{}, false
+	}
 	rec, sound := readPart(head)
 	e := Entry{Kind: KindOwner, At: timeOf(rec), Text: unreadNote, harnessContent: true} // OwnerWords puts DoubtMark before it
 	if !sound {

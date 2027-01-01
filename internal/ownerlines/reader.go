@@ -33,6 +33,9 @@ var (
 	// errNoSession comes with ErrUnread for a session with no row and nothing
 	// saved.
 	errNoSession = errors.New("no such session")
+	// errBusy comes with ErrUnread while an earlier read of the session has not
+	// returned.
+	errBusy = errors.New("an earlier read has not returned")
 )
 
 const (
@@ -88,17 +91,24 @@ type Reader struct {
 	db     *db.DB
 	source Source
 	now    func() time.Time
+	live   Live
 
 	due   sync.Mutex         // one SaveDue at a time; guards saves
 	saves map[int64]saveNote // what SaveDue did in this process, by session
 
-	mu    sync.Mutex           // guards sizes
+	mu    sync.Mutex           // guards busy and sizes
+	busy  map[int64]bool       // sessions whose read has not returned
 	sizes map[int64]transcript // of the current conversation at the last save, by session
 }
 
-// New returns the Reader of d's sessions.
-func New(d *db.DB, read Source, now func() time.Time) *Reader {
-	return &Reader{db: d, source: read, now: now, saves: map[int64]saveNote{}, sizes: map[int64]transcript{}}
+// Live is the sessions whose agent process is up now; an error = not known.
+type Live func(context.Context) (map[int64]bool, error)
+
+// New returns the Reader of d's sessions. live tells a turn that runs from one
+// whose agent was killed in it, which the row calls running for ever; nil =
+// not known.
+func New(d *db.DB, read Source, live Live, now func() time.Time) *Reader {
+	return &Reader{db: d, source: read, live: live, now: now, saves: map[int64]saveNote{}, busy: map[int64]bool{}, sizes: map[int64]transcript{}}
 }
 
 // Read is what the owner wrote in one session since its hand-over.
@@ -117,21 +127,22 @@ type Read struct {
 // Session reads and saves the owner's lines of session id, within 5 s. The
 // error is an ErrUnread, with no lines, or an ErrGone, with those of the
 // conversations that are left. A session that never ran, or that Watchman does
-// not cover and of which nothing is saved, has no lines.
+// not cover and of which nothing is saved, has no lines. While a read of the
+// session has not returned, another one is an ErrUnread at once.
 func (r *Reader) Session(ctx context.Context, id int64) (Read, error) {
-	return r.within(ctx, sessionLimit, id)
+	return r.within(ctx, sessionLimit, id, false)
 }
 
 // within is read within limit.
-func (r *Reader) within(ctx context.Context, limit time.Duration, id int64) (Read, error) {
+func (r *Reader) within(ctx context.Context, limit time.Duration, id int64, stopped bool) (Read, error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	type answer struct {
 		read Read
 		err  error
 	}
-	a, err := inTime(ctx, func() answer {
-		read, err := r.read(ctx, id)
+	a, err := inTime(ctx, r, id, func() answer {
+		read, err := r.read(ctx, id, stopped)
 		return answer{read, err}
 	})
 	if err != nil {
@@ -140,16 +151,30 @@ func (r *Reader) within(ctx context.Context, limit time.Duration, id int64) (Rea
 	return a.read, a.err
 }
 
-// inTime runs f beside the caller until ctx ends: a disk that does not answer
-// does not see ctx.
-func inTime[T any](ctx context.Context, f func() T) (T, error) {
+// inTime runs f, which reads session id, beside the caller until ctx ends: a
+// disk that does not answer does not see ctx. One f at a time runs for a
+// session, so a disk that hangs holds one goroutine and not one for each try.
+func inTime[T any](ctx context.Context, r *Reader, id int64, f func() T) (T, error) {
+	var none T
+	r.mu.Lock()
+	busy := r.busy[id]
+	r.busy[id] = true
+	r.mu.Unlock()
+	if busy {
+		return none, errBusy
+	}
 	done := make(chan T, 1)
-	go func() { done <- f() }()
+	go func() {
+		v := f()
+		r.mu.Lock()
+		delete(r.busy, id)
+		r.mu.Unlock()
+		done <- v
+	}()
 	select {
 	case v := <-done:
 		return v, nil
 	case <-ctx.Done():
-		var none T
 		return none, ctx.Err()
 	}
 }
@@ -157,12 +182,12 @@ func inTime[T any](ctx context.Context, f func() T) (T, error) {
 func unread(id int64, err error) error { return fmt.Errorf("session %d: %w: %w", id, ErrUnread, err) }
 
 // read reads and saves, anew while another process saves in between.
-func (r *Reader) read(ctx context.Context, id int64) (Read, error) {
+func (r *Reader) read(ctx context.Context, id int64, stopped bool) (Read, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return Read{SessionID: id}, unread(id, err)
 		}
-		read, done, err := r.readOnce(ctx, id)
+		read, done, err := r.readOnce(ctx, id, stopped)
 		if err != nil {
 			return Read{SessionID: id}, unread(id, err)
 		}
@@ -184,8 +209,8 @@ func settled(read Read) bool {
 }
 
 // readOnce is one try of read; done is false when the saved rows changed under
-// it.
-func (r *Reader) readOnce(ctx context.Context, id int64) (read Read, done bool, err error) {
+// it. stopped: the caller knows that the session's agent is not running.
+func (r *Reader) readOnce(ctx context.Context, id int64, stopped bool) (read Read, done bool, err error) {
 	start := r.now() // before the session's state: a report after it may be of a turn this read does not have
 	saved, lines, err := r.db.OwnerSessionSaved(id)
 	if err != nil {
@@ -205,13 +230,19 @@ func (r *Reader) readOnce(ctx context.Context, id int64) (read Read, done bool, 
 		if saved == nil {
 			return Read{SessionID: id, Title: now.Title, ReadTo: start}, true, nil
 		}
-		now.Since = saved.FirstSavedAt // taken back, its lines still kept: read on
+		now.Since = saved.Since // taken back, its lines still kept: read on
 	}
+	now.Working = now.Working && !stopped && r.mayRun(ctx, id) // after the state: a process that is down by now ended that turn
 	p := pass{Reader: r, start: start, now: now, lines: lines, convs: map[string]db.OwnerConversation{}}
 	var from map[string]db.OwnerConversation
 	if saved != nil {
 		from, p.convs = saved.Conversations, maps.Clone(saved.Conversations)
 		p.readTo, p.firstSaved, p.savedAt = saved.ReadTo, saved.FirstSavedAt, saved.SavedAt
+		if now.Since.Before(saved.Since) {
+			p.readSince = saved.Since
+		} else {
+			now.Since = saved.Since // one of an earlier hand-over is in there: both say one thing of every conversation
+		}
 		if p.convs == nil {
 			p.convs = map[string]db.OwnerConversation{}
 		}
@@ -223,7 +254,7 @@ func (r *Reader) readOnce(ctx context.Context, id int64) (read Read, done bool, 
 		return Read{}, false, err
 	}
 	s := now.OwnerSession
-	s.Conversations, s.ReadTo, s.FirstSavedAt, s.SavedAt = p.convs, p.readTo, start, start
+	s.Conversations, s.Since, s.ReadTo, s.FirstSavedAt, s.SavedAt = p.convs, now.Since, p.readTo, start, start
 	done, err = r.db.SaveOwnerLines(s, from, p.added)
 	if err != nil || !done {
 		return Read{}, false, err //nolint:wrapcheck // names the write
@@ -232,6 +263,15 @@ func (r *Reader) readOnce(ctx context.Context, id int64) (read Read, done bool, 
 	r.sizes[id] = p.current
 	r.mu.Unlock()
 	return result(s, p.lines, start), true, nil
+}
+
+// mayRun reports whether session id's agent process may be up.
+func (r *Reader) mayRun(ctx context.Context, id int64) bool {
+	if r.live == nil {
+		return true
+	}
+	live, err := r.live(ctx)
+	return err != nil || live[id]
 }
 
 // result is what a reader gets of s with lines.
@@ -256,10 +296,15 @@ type pass struct {
 	now                 *db.OwnerSessionNow
 	firstSaved, savedAt time.Time
 	ran                 bool // the session may have had a turn
-	readTo              time.Time
-	convs               map[string]db.OwnerConversation // as saved, then as read
-	lines, added        []db.OwnerLine                  // all, and the new ones
-	current             transcript                      // of the current conversation
+	// readSince is set when the session is handed over from an earlier time than
+	// the one it was read with: lines between the two were passed over, so
+	// every conversation is read from its start.
+	readSince    time.Time
+	firstSeen    map[string]time.Time // by conversation
+	readTo       time.Time
+	convs        map[string]db.OwnerConversation // as saved, then as read
+	lines, added []db.OwnerLine                  // all, and the new ones
+	current      transcript                      // of the current conversation
 }
 
 // conversations reads every conversation of the session on from its cursor.
@@ -279,64 +324,73 @@ func (p *pass) conversations(ctx context.Context) error {
 			list = append(list, sessionfeed.Conversation{AgentSessionID: conv})
 		}
 	}
-	firstSeen := map[string]time.Time{}
+	p.firstSeen = map[string]time.Time{}
 	ledger, err := p.db.ListTerminalAgentSessions(p.now.SessionID)
 	if err != nil {
 		return err //nolint:wrapcheck // names the read
 	}
 	for _, l := range ledger {
-		firstSeen[l.AgentSessionID] = l.FirstSeenAt
+		p.firstSeen[l.AgentSessionID] = l.FirstSeenAt
 	}
 	// A new conversation wipes the row's report of the turns before it, so a
 	// session that has had another one may have had a turn in it.
 	p.ran = p.now.Ran || len(list) > 1 || len(p.convs) > 0
 	for _, c := range list {
-		res, err := p.conversation(ctx, c)
+		res, onward, err := p.conversation(ctx, c)
 		if err != nil {
 			return err
 		}
 		if res == nil {
-			if err := p.missing(c.AgentSessionID, firstSeen[c.AgentSessionID]); err != nil {
+			if err := p.missing(c.AgentSessionID); err != nil {
 				return err
 			}
 			continue
 		}
-		p.take(c.AgentSessionID, res)
+		p.take(c.AgentSessionID, res, onward)
 	}
 	return nil
 }
 
 // conversation is what came in c since it was last read, or all of it; nil
-// when its transcript is not there.
-func (p *pass) conversation(ctx context.Context, c sessionfeed.Conversation) (*sessionfeed.Result, error) {
-	if c.Path == "" {
-		return nil, nil
-	}
+// when its transcript is not there. onward: that transcript is the one that
+// was read before, its cursor fits.
+func (p *pass) conversation(ctx context.Context, c sessionfeed.Conversation) (res *sessionfeed.Result, onward bool, err error) {
+	rec := p.convs[c.AgentSessionID]
 	if c.AgentSessionID == p.now.Current {
 		p.current = transcript{conv: c.AgentSessionID, path: c.Path, size: sizeOf(c.Path)} // before the read: what comes during it is growth
 	}
-	var after *sessionfeed.Cursor
-	if saved := p.convs[c.AgentSessionID].Cursor; saved != "" {
-		cursor, err := sessionfeed.ParseCursor(saved)
+	if c.Path == "" {
+		return nil, false, nil
+	}
+	again := !p.readSince.IsZero()
+	// Of a lost one the cursor also tells whether this is its transcript.
+	if rec.Cursor != "" && (!again || !rec.GoneAt.IsZero()) {
+		cursor, err := sessionfeed.ParseCursor(rec.Cursor)
 		if err != nil {
-			return nil, err //nolint:wrapcheck // the caller names the session
+			return nil, false, err //nolint:wrapcheck // the caller names the session
 		}
-		after = &cursor
+		res, err = p.source.Read(ctx, c, &cursor)
+		if err != nil && !errors.Is(err, sessionfeed.ErrShort) {
+			return nil, false, err //nolint:wrapcheck // the caller names the session
+		}
+		onward = err == nil && res != nil && !res.Replaced
+		if err == nil && !again {
+			return res, onward, nil
+		}
 	}
-	res, err := p.source.Read(ctx, c, after)
-	if after != nil && errors.Is(err, sessionfeed.ErrShort) {
-		res, err = p.source.Read(ctx, c, nil)
-	}
-	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller names the session
-	}
-	return res, nil
+	res, err = p.source.Read(ctx, c, nil)
+	return res, onward, err //nolint:wrapcheck // the caller names the session
 }
 
 // take adds what was read of conv. Lines that are there already, from an
 // earlier read of the same text or copied from another conversation, are not
 // added again.
-func (p *pass) take(conv string, res *sessionfeed.Result) {
+func (p *pass) take(conv string, res *sessionfeed.Result, onward bool) {
+	rec := p.convs[conv]
+	goneAt := rec.GoneAt
+	if !goneAt.IsZero() && !rec.Another && p.isBack(conv, rec, res, onward) {
+		goneAt = time.Time{}
+	}
 	for _, e := range res.Entries {
 		if e.At.After(p.readTo) {
 			p.readTo = e.At
@@ -354,8 +408,38 @@ func (p *pass) take(conv string, res *sessionfeed.Result) {
 	current := conv == p.now.Current
 	p.convs[conv] = db.OwnerConversation{
 		Cursor: sessionfeed.Cursor{Conv: conv, Offset: res.Offset, Mark: res.Mark}.String(),
-		ReadAt: p.start, Complete: !current || !p.now.Working, Current: current,
+		ReadAt: p.start, Complete: !current || !p.now.Working, Current: current, GoneAt: goneAt, Another: !goneAt.IsZero(),
 	}
+}
+
+// isBack reports whether what was read of conv, which was lost, proves that
+// its transcript is back, and not a new one the agent began in its place: the
+// cursor of the last read fits it, or it has every line that was saved. With
+// neither, an entry from before the loss was found does: a new one begins
+// after it.
+func (p *pass) isBack(conv string, rec db.OwnerConversation, res *sessionfeed.Result, onward bool) bool {
+	if onward {
+		return true
+	}
+	there := Filter(res.Entries, time.Time{})
+	saved := false
+	for _, l := range p.lines {
+		if l.Conv != conv {
+			continue
+		}
+		saved = true
+		if !slices.ContainsFunc(there, func(o db.OwnerLine) bool {
+			return o.Text == l.Text && (o.At.IsZero() || o.At.Equal(l.At))
+		}) {
+			return false
+		}
+	}
+	if saved {
+		return true
+	}
+	return rec.Cursor == "" && slices.ContainsFunc(res.Entries, func(e sessionfeed.Entry) bool {
+		return !e.At.IsZero() && e.At.Before(rec.GoneAt)
+	})
 }
 
 // has reports whether l is there already: the same text at the same time, or
@@ -375,28 +459,41 @@ func (p *pass) has(l db.OwnerLine) bool {
 
 // missing judges conv, whose transcript is not there; the first rule that
 // fits wins.
-func (p *pass) missing(conv string, firstSeen time.Time) error {
+func (p *pass) missing(conv string) error {
 	rec, known := p.convs[conv]
 	current := conv == p.now.Current
-	// Read to the end, and no turn since: one could be in it if it is the
-	// current conversation, or was at that read.
-	complete := rec.Complete && (!current || !p.now.Working) && ((!current && !rec.Current) || !reportedAfter(p.now.StateAt, rec.ReadAt))
+	told := !rec.GoneAt.IsZero() && !rec.ReadAt.After(rec.GoneAt) // and no other transcript was read there since
+	// A turn reported since may be in it if it is the current conversation, or
+	// was at the last look. With no time of a report nobody knows.
+	mayHold := current || rec.Current
+	complete := rec.Complete && !p.passedOver(conv, rec) && (!mayHold || (!p.now.StateAt.IsZero() && !reportedAfter(p.now.StateAt, rec.ReadAt)))
 	switch {
-	case !rec.GoneAt.IsZero(): // once is enough
-		return nil
 	case !p.ran:
 		return nil
-	case complete:
-		rec.ReadAt, rec.Current = p.start, current
 	case current && p.now.Working:
 		return fmt.Errorf("the transcript of the running conversation: %w", fs.ErrNotExist)
-	case !known && p.neverStarted(current, firstSeen):
+	case told && !p.passedOver(conv, rec) && !(mayHold && reportedAfter(p.now.StateAt, rec.GoneAt)): // once is enough
+		return nil
+	case !told && complete:
+		rec.ReadAt, rec.Current = p.start, current
+	case !known && p.neverStarted(current, p.firstSeen[conv]):
 		return nil // no record: nothing is known of it, and its first turn is read from the start
 	default:
-		rec.GoneAt, rec.Complete, rec.Current = p.start, false, current
+		at := p.start
+		// The next conversation began after the last turn this one can have had.
+		if next := p.firstSeen[p.now.Current]; told && !current && next.After(rec.GoneAt) && next.Before(at) {
+			at = next
+		}
+		rec.GoneAt, rec.Complete, rec.Current = at, false, current
 	}
 	p.convs[conv] = rec
 	return nil
+}
+
+// passedOver reports whether conv may have lines that the reads before passed
+// over, from before the hand-over they went by.
+func (p *pass) passedOver(conv string, rec db.OwnerConversation) bool {
+	return !p.readSince.IsZero() && rec.Cursor != "" && p.firstSeen[conv].Before(p.readSince)
 }
 
 // neverStarted reports that a conversation nothing was read of had no turn: it

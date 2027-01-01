@@ -104,9 +104,11 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 }
 
 // ownerLinesReader reads and keeps what the owner wrote in the sessions
-// Watchman covers.
-func ownerLinesReader(database *db.DB) *ownerlines.Reader {
-	return ownerlines.New(database, ownerlines.NewSource(database, sessionFeedEnv()), time.Now)
+// Watchman covers. runs is the session port's list: it only dials a host that
+// runs.
+func ownerLinesReader(database *db.DB, runs func(context.Context) (map[int64]time.Time, error)) *ownerlines.Reader {
+	live := func(ctx context.Context) (map[int64]bool, error) { return sessioncleanup.LiveRows(runs(ctx)) }
+	return ownerlines.New(database, ownerlines.NewSource(database, sessionFeedEnv()), live, time.Now)
 }
 
 // closeToolDeps is what a session's close runs on, close_session's and the
@@ -127,7 +129,7 @@ func closeToolDeps(cfg *config.Config, database *db.DB, portOf func() *sessionst
 			_, stop, _ := watchmanStarts(portOf())
 			return stop(ctx, sessionID, launch)
 		},
-		SaveLines:  ownerLinesReader(database).Save,
+		SaveLines:  ownerLinesReader(database, runs).SaveForClose,
 		CloseReady: orchestratorCloseReady(database, runs),
 		Close:      orchestratorClose(database, logger, closeCleanupLock(cfg.DBPath(), cleanupLockWait), runs),
 		NotifyClosed: func(ctx context.Context, workbenchID, sessionID int64) error {

@@ -91,10 +91,10 @@ type ToolDeps struct {
 	// nil = a check-in closes nothing. The owner's close never asks it.
 	CloseReady func(ctx context.Context, workbenchID, sessionID int64) error
 	// SaveLines keeps what the owner wrote in the session before a close takes
-	// its transcript and its row (ownerlines.Reader.Save); an error keeps the
-	// session. A transcript that is gone already is none. nil = nothing is
-	// closed.
-	SaveLines func(ctx context.Context, sessionID int64) error
+	// its transcript and its row (ownerlines.Reader.SaveForClose); stopped =
+	// its agent is not running, so no turn is. An error keeps the session. A
+	// transcript that is gone already is none. nil = nothing is closed.
+	SaveLines func(ctx context.Context, sessionID int64, stopped bool) error
 	// Close is close_session's cleanup (spec 2026-12-13 §3.6 step 3): the
 	// phone close's own (cmd: daemonSessionClose under closeCleanupLock) on
 	// a stopped session this close has marked. The tool takes the mark and

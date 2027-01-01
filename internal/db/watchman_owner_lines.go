@@ -38,6 +38,9 @@ type OwnerConversation struct {
 	Current bool `json:"current,omitempty"`
 	// GoneAt is when its transcript was found missing; zero = it was not.
 	GoneAt time.Time `json:"gone_at,omitzero"`
+	// Another: the cursor is of another transcript that stands in the lost
+	// one's place; GoneAt stays.
+	Another bool `json:"another,omitempty"`
 }
 
 // OwnerSession is what is kept of a session beside its owner's lines.
@@ -47,6 +50,7 @@ type OwnerSession struct {
 	TargetID, ParentSessionID int64   // 0 = none
 	GoalTargets               []int64 // the targets of the goals over it, nearest first
 	Conversations             map[string]OwnerConversation
+	Since                     time.Time // the earliest hand-over its lines were read with
 	ReadTo                    time.Time // the newest entry read, of any kind
 	FirstSavedAt              time.Time // the first save's stays
 	SavedAt                   time.Time // the last save in which every conversation was read or known
@@ -54,7 +58,7 @@ type OwnerSession struct {
 
 // equal reports whether c and o say the same; times compare as moments.
 func (c OwnerConversation) equal(o OwnerConversation) bool {
-	return c.Cursor == o.Cursor && c.Complete == o.Complete && c.Current == o.Current && c.ReadAt.Equal(o.ReadAt) && c.GoneAt.Equal(o.GoneAt)
+	return c.Cursor == o.Cursor && c.Complete == o.Complete && c.Current == o.Current && c.Another == o.Another && c.ReadAt.Equal(o.ReadAt) && c.GoneAt.Equal(o.GoneAt)
 }
 
 // wmOptTime is wmNanoTime, "" for the zero time; wmParseOptTime reads it.
@@ -80,7 +84,7 @@ func wmParseOptTime(s string) (time.Time, error) {
 //
 // What is saved is not lost to a later save. A deleted parent or target reads
 // as 0 in terminal_sessions, so 0 keeps the stored link, and with no target an
-// empty GoalTargets keeps the stored list; ReadTo and SavedAt never go back;
+// empty GoalTargets keeps the stored list; ReadTo and SavedAt never go back, Since never forward;
 // a line stays as it was first saved (saveOwnerLine).
 func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]OwnerConversation, lines []OwnerLine) (saved bool, err error) {
 	goals, conversations := []byte("[]"), []byte("{}")
@@ -107,16 +111,16 @@ func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]OwnerConversation, 
 			return nil
 		}
 		if _, err := tx.Exec(`INSERT INTO watchman_owner_sessions
-				(session_id, workbench_id, title, target_id, parent_session_id, goal_targets, conversations, read_to, first_saved_at, saved_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				(session_id, workbench_id, title, target_id, parent_session_id, goal_targets, conversations, since, read_to, first_saved_at, saved_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(session_id) DO UPDATE SET workbench_id = excluded.workbench_id, title = excluded.title,
 				goal_targets = CASE WHEN excluded.target_id = 0 AND excluded.goal_targets = '[]' THEN goal_targets ELSE excluded.goal_targets END,
 				target_id = CASE WHEN excluded.target_id = 0 THEN target_id ELSE excluded.target_id END,
 				parent_session_id = CASE WHEN excluded.parent_session_id = 0 THEN parent_session_id ELSE excluded.parent_session_id END,
-				conversations = excluded.conversations,
+				conversations = excluded.conversations, since = MIN(since, excluded.since),
 				read_to = MAX(read_to, excluded.read_to), saved_at = MAX(saved_at, excluded.saved_at)`,
 			s.SessionID, s.WorkbenchID, s.Title, s.TargetID, s.ParentSessionID, string(goals), string(conversations),
-			wmOptTime(s.ReadTo), wmOptTime(s.FirstSavedAt), wmOptTime(s.SavedAt)); err != nil {
+			wmNanoTime(s.Since), wmOptTime(s.ReadTo), wmOptTime(s.FirstSavedAt), wmOptTime(s.SavedAt)); err != nil {
 			return err
 		}
 		for _, l := range lines {
@@ -174,10 +178,10 @@ func (db *DB) ownerSessionSaved(id int64) (*OwnerSession, []OwnerLine, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	s := OwnerSession{SessionID: id}
-	var goals, conversations, readTo, first, savedAt string
-	err = tx.QueryRow(`SELECT workbench_id, title, target_id, parent_session_id, goal_targets, conversations, read_to, first_saved_at, saved_at
+	var goals, conversations, since, readTo, first, savedAt string
+	err = tx.QueryRow(`SELECT workbench_id, title, target_id, parent_session_id, goal_targets, conversations, since, read_to, first_saved_at, saved_at
 		FROM watchman_owner_sessions WHERE session_id = ?`, id).
-		Scan(&s.WorkbenchID, &s.Title, &s.TargetID, &s.ParentSessionID, &goals, &conversations, &readTo, &first, &savedAt)
+		Scan(&s.WorkbenchID, &s.Title, &s.TargetID, &s.ParentSessionID, &goals, &conversations, &since, &readTo, &first, &savedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
 	}
@@ -191,6 +195,9 @@ func (db *DB) ownerSessionSaved(id int64) (*OwnerSession, []OwnerLine, error) {
 		s.GoalTargets = nil
 	}
 	if err := json.Unmarshal([]byte(conversations), &s.Conversations); err != nil {
+		return nil, nil, err
+	}
+	if s.Since, err = time.Parse(time.RFC3339Nano, since); err != nil {
 		return nil, nil, err
 	}
 	if s.ReadTo, err = wmParseOptTime(readTo); err != nil {

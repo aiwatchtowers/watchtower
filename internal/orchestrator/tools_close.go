@@ -156,7 +156,7 @@ func closeSession(ctx context.Context, d *db.DB, deps ToolDeps, by closeBy, id i
 	// The cleanup and the delete take what the owner wrote in the session with
 	// them: it is saved before the stop, which a failure then spares the agent,
 	// and again after it, for what came in between.
-	if err := saveLines(ctx, deps, id); err != nil {
+	if err := saveLines(ctx, deps, id, !live); err != nil {
 		return res, false, wordedf("#%d was not stopped: %w", id, err)
 	}
 	if live {
@@ -166,7 +166,7 @@ func closeSession(ctx context.Context, d *db.DB, deps ToolDeps, by closeBy, id i
 			}
 			return res, false, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
 		}
-		if err := saveLines(ctx, deps, id); err != nil {
+		if err := saveLines(ctx, deps, id, true); err != nil {
 			return res, true, wordedf("#%d was stopped but not cleaned up: %w", id, err)
 		}
 	}
@@ -174,10 +174,11 @@ func closeSession(ctx context.Context, d *db.DB, deps ToolDeps, by closeBy, id i
 	return res, live, err
 }
 
-// saveLines keeps what the owner wrote in session id; its error is a
+// saveLines keeps what the owner wrote in session id; stopped: its agent is
+// not running, whatever its row says of a turn. The error is a
 // *watchmanact.CloseRefusal that says so, or ctx's own when that ended.
-func saveLines(ctx context.Context, deps ToolDeps, id int64) error {
-	err := deps.SaveLines(ctx, id)
+func saveLines(ctx context.Context, deps ToolDeps, id int64, stopped bool) error {
+	err := deps.SaveLines(ctx, id, stopped)
 	if err == nil {
 		return nil
 	}

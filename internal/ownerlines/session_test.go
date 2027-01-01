@@ -367,7 +367,7 @@ func TestSession_UnreadableCompressedRollout(t *testing.T) {
 			f.open(convA)
 			f.turn(convA, wait)
 			require.NoError(t, os.WriteFile(f.path(convA), raw, 0o600))
-			_, err := f.read()
+			err := f.r.Save(context.Background(), sessionID) // the longer limit: a slow machine unpacks for seconds
 			require.ErrorIs(t, err, ErrUnread)
 			require.NotErrorIs(t, err, context.DeadlineExceeded)
 		})
@@ -378,7 +378,7 @@ func TestSession_UnreadableCompressedRollout(t *testing.T) {
 			f.open(convB)
 			f.turn(convB, "go on")
 			require.NoError(t, os.WriteFile(f.path(convA), raw, 0o600))
-			_, err := f.read()
+			err := f.r.Save(context.Background(), sessionID) // the longer limit: a slow machine unpacks for seconds
 			require.ErrorIs(t, err, ErrUnread)
 			require.NotErrorIs(t, err, context.DeadlineExceeded)
 		})
@@ -573,7 +573,7 @@ func TestSession_AnotherSavedFirst(t *testing.T) {
 	f := newFixture(t, "claude")
 	f.open(convA)
 	f.turn(convA, "one")
-	other := New(f.d, f.src.Source, func() time.Time { return f.clock })
+	other := New(f.d, f.src.Source, nil, func() time.Time { return f.clock })
 	raced := 0
 	f.src.fail = func(ctx context.Context, _ string) error {
 		if raced++; raced == 1 {

@@ -52,6 +52,20 @@ func TestCloseUnattended_OwnerLinesNotSaved(t *testing.T) {
 	assert.Equal(t, 1, noted)
 }
 
+// The save is told whether the agent may still be in a turn.
+func TestCloseSession_OwnerLinesSaveKnowsTheStop(t *testing.T) {
+	fx := newGoalFx(t)
+	rc := fx.closeOn(fx.in)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, []bool{false, true}, fx.fake.savedStopped)
+
+	fx = newGoalFx(t)
+	delete(fx.fake.runs, fx.in)
+	rc = fx.closeOn(fx.in)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, []bool{true}, fx.fake.savedStopped, "it was down already")
+}
+
 // What came while the agent was being stopped is saved too, or nothing is
 // cleaned.
 func TestCloseUnattended_OwnerLinesNotSavedAfterTheStop(t *testing.T) {
@@ -119,7 +133,7 @@ func TestCloseUnattended_OwnerLinesOutliveTheSession(t *testing.T) {
 		fx := newGoalFx(t)
 		exec(t, fx.d, `UPDATE terminal_sessions SET agent_session_id = 'c1', agent_state = 'waiting', agent_state_at = '2026-12-31T09:02:00.000Z' WHERE id = ?`, fx.in)
 		require.NoError(t, fx.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: fx.in, ArmedAt: lineAt.Add(-time.Minute), ArmedBy: "desktop"}))
-		r := ownerlines.New(fx.d, lineSource{gone}, func() time.Time { return lineAt.Add(time.Hour) })
+		r := ownerlines.New(fx.d, lineSource{gone}, nil, func() time.Time { return lineAt.Add(time.Hour) })
 		fx.fake.saveLines = r.Save
 		noted := 0
 		require.NoError(t, fx.unattended(&noted, handed))

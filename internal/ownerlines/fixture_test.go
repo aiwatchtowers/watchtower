@@ -77,7 +77,7 @@ func newFixture(t *testing.T, kind string) *fixture {
 	home := func() string { return f.home }
 	env := harness.Env{Overrides: map[harness.ID]harness.Override{"claude": {Home: home}, "codex": {Home: home}}}
 	f.src = &recorder{Source: NewSource(d, env), reads: map[string][]string{}}
-	f.r = New(d, f.src, func() time.Time { return f.clock })
+	f.r = New(d, f.src, nil, func() time.Time { return f.clock })
 	return f
 }
 
@@ -197,4 +197,24 @@ func (f *fixture) saved() (*db.OwnerSession, []string) {
 	s, lines, err := f.d.OwnerSessionSaved(sessionID)
 	require.NoError(f.t, err)
 	return s, texts(lines)
+}
+
+// gone is a read that must tell a loss; it returns when that was found.
+func (f *fixture) gone() time.Time {
+	f.t.Helper()
+	read, err := f.read()
+	require.ErrorIs(f.t, err, ErrGone)
+	return read.GoneAt
+}
+
+// handOver covers the session from at on by its own hand-over.
+func (f *fixture) handOver(at time.Time) {
+	f.t.Helper()
+	require.NoError(f.t, f.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: sessionID, ArmedAt: at, ArmedBy: "desktop"}))
+}
+
+// resetStamp is what ClearTerminalAgentState and a hook plugin's run leave of
+// the agent's report: nothing.
+func (f *fixture) resetStamp() {
+	f.exec(`UPDATE terminal_sessions SET agent_state = NULL, agent_state_at = NULL WHERE id = ?`, sessionID)
 }

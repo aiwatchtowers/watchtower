@@ -108,7 +108,7 @@ func TestSaveDue_FirstPassSavesAll(t *testing.T) {
 	f.exec(`UPDATE terminal_sessions SET finished_at = '2026-12-31T09:00:30.000Z' WHERE id = 8`)
 	f.session(9)
 	f.exec(`DELETE FROM watchman_arming WHERE ref_id = 9`)
-	f.r = New(f.d, f.src, func() time.Time { return f.clock })
+	f.r = New(f.d, f.src, nil, func() time.Time { return f.clock })
 	assert.Equal(t, 1, f.saveDue())
 	for id, want := range map[int64]bool{sessionID: true, 8: true, 9: false} {
 		s, _, err := f.d.OwnerSessionSaved(id)

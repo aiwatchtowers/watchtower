@@ -1727,7 +1727,7 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (cl
 	// deadline on every pass.
 	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, port.CheckWatchmanStart, watchmanSessionFeed(database),
 		sessionActivity(database, log.Writer()))
-	d.SetWatchmanOwnerLines(ownerLinesReader(database))
+	d.SetWatchmanOwnerLines(ownerLinesReader(database, port.Runs))
 	d.SetWatchmanJudge(watchmanJudgeDeps(cfg, database))
 	d.SetWatchmanCheckin(watchmanCheckinDeps(cfg, database))
 	return func() { _ = port.Close() }

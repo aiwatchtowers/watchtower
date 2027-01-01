@@ -55,6 +55,7 @@ func TestReadMainFrom_RecordNotRead(t *testing.T) {
 		{"claude: a broken agent's record", `{"type":"assistant","message":{"role":"assistant","content":[{"type":"te`, false, nil},
 		{"claude: an owner's record after a cut one", `{"type":"assistant","message":{"role":"assis` + claudeLine(`"do not merge yet"`), false, note},
 		{"claude: content of another form", claudeLine(`{"parts":["do not merge yet"]}`), false, note},
+		{"a long blank line", strings.Repeat(" ", 100), false, nil},
 		{"no record at all", "\x00\x00\x00", false, note},
 		{"codex: words, then pictures", codexLine("event_msg", `{"type":"item_completed","item":{"type":"UserMessage","id":"i1","content":[{"type":"text","text":"do not merge yet"},{"type":"image","image_url":"`+tooLong+`"}]}}`), true, words},
 		{"codex: the older form, words first", codexLine("event_msg", `{"type":"user_message","message":"do not merge yet","images":["`+tooLong+`"]}`), true, words},
