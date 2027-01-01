@@ -100,6 +100,7 @@ func TestStartSessionRunsInTheNamedFolder(t *testing.T) {
 	assert.Equal(t, strconv.FormatInt(caller, 10), flag(args, "--parent"))
 	assert.Equal(t, strconv.FormatInt(fx.a, 10), flag(args, "--workbench"))
 	assert.Contains(t, args, "--brief-stdin")
+	assert.Contains(t, args, "--agent-brief")
 	assert.Contains(t, args, "--json")
 	assert.Empty(t, flag(args, "--target"))
 

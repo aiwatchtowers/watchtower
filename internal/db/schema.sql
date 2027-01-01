@@ -2987,6 +2987,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     hook_plugin_at    TEXT, -- when the plugin that runs this agent's hooks first reported in the current run with its pre-tool guard, agent_state_at format; NULL = not in this run; the Desktop only clears it at Start fresh and puts it back when that is undone (00271)
     held_prompt       TEXT, -- the first prompt a held start waits with; NULL = none (00271)
     target_inherited  INTEGER NOT NULL DEFAULT 0, -- where target_id comes from: 0 = never inherited (a launch for a target, or none); 1 = the target of the parent session, given to a helper Watchman covers; 2 = set or cleared on purpose, never touched by the Watchman pass (Go only, 00287)
+    start_prompt_sha256 TEXT, -- SHA-256 of the prompt the session was started with when an agent, an automation or the Watchman chat wrote it, never the text itself; NULL = the owner wrote it, there was none, or it was not recorded (Go only, 00290)
     CHECK (title != '' AND folder_path != '')
 );
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);

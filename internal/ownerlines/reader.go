@@ -427,11 +427,11 @@ func (p *pass) take(conv string, res *sessionfeed.Result, onward bool) {
 		}
 	}
 	upgraded := p.taken(conv, res)
-	first := ""
+	lines := Filter(res.Entries, p.now.Since)
 	if !onward || !p.readSince.IsZero() { // read from its start
-		first = p.firstPrompt(conv, res.Entries)
+		lines = p.judgeFirst(conv, res.Entries, lines)
 	}
-	for _, l := range doubted(Filter(res.Entries, p.now.Since), first) {
+	for _, l := range lines {
 		l.Conv = conv
 		if !upgraded[l.EntryID] && !p.has(l) && !p.wasQueued(l) {
 			if l.At.IsZero() {
@@ -451,34 +451,45 @@ func (p *pass) take(conv string, res *sessionfeed.Result, onward bool) {
 // started with by somebody else, "" = none: the one that opens the session's
 // first conversation, of which entries is the start, under the owner's name. A
 // conversation after a /clear has none, and neither has a restart that goes on in
-// the same one. Nobody keeps that prompt's text, so nothing tells it from words the
-// owner typed first: it is never dropped, only doubted.
-func (p *pass) firstPrompt(conv string, entries []sessionfeed.Entry) string {
+// the same one. theirs: it is that prompt, by the hash the start kept.
+func (p *pass) firstPrompt(conv string, entries []sessionfeed.Entry) (id string, theirs bool) {
 	if !p.now.StartedForHim {
-		return ""
+		return "", false
 	}
 	seen, known := p.firstSeen[conv]
 	for other, at := range p.firstSeen {
 		if other != conv && (!known || !at.After(seen)) {
-			return ""
+			return "", false
 		}
 	}
 	for _, e := range entries {
 		switch e.Kind {
 		case sessionfeed.KindOwner:
-			return e.ID
+			// One that waits in the queue has another id once it is taken: it
+			// stays in doubt.
+			return e.ID, e.HasPromptHash(p.now.StartPromptHash) && !sessionfeed.IsQueuedID(e.ID)
 		case sessionfeed.KindBrief, sessionfeed.KindEvent, sessionfeed.KindSeparator: // may come before it
 		default:
-			return "" // a prompt known to be another's, or a turn that it began
+			return "", false // a prompt known to be another's, or a turn that it began
 		}
 	}
-	return ""
+	return "", false
 }
 
-// doubted puts sessionfeed.DoubtMark before the line of entry id.
-func doubted(lines []db.OwnerLine, id string) []db.OwnerLine {
+// judgeFirst is lines, those of entries, the start of conv, without the prompt
+// somebody else started the session with. A first line that is not known to be
+// that prompt may be words the owner typed first: it is never dropped, only put
+// behind sessionfeed.DoubtMark.
+func (p *pass) judgeFirst(conv string, entries []sessionfeed.Entry, lines []db.OwnerLine) []db.OwnerLine {
+	id, theirs := p.firstPrompt(conv, entries)
+	if id == "" {
+		return lines
+	}
+	if theirs {
+		return slices.DeleteFunc(lines, func(l db.OwnerLine) bool { return l.EntryID == id })
+	}
 	for i := range lines {
-		if id != "" && lines[i].EntryID == id && !strings.HasPrefix(lines[i].Text, sessionfeed.DoubtMark) {
+		if lines[i].EntryID == id && !strings.HasPrefix(lines[i].Text, sessionfeed.DoubtMark) {
 			lines[i].Text = sessionfeed.DoubtMark + lines[i].Text
 		}
 	}
@@ -561,7 +572,7 @@ func (p *pass) isBack(conv string, rec db.OwnerConversation, res *sessionfeed.Re
 	if onward {
 		return true
 	}
-	there := doubted(Filter(res.Entries, time.Time{}), p.firstPrompt(conv, res.Entries))
+	there := p.judgeFirst(conv, res.Entries, Filter(res.Entries, time.Time{}))
 	saved := false
 	for _, l := range p.lines {
 		if l.Conv != conv || isQueued(l) {

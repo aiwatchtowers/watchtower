@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/db"
 	"watchtower/internal/sessionfeed"
 )
 
@@ -28,8 +29,9 @@ func (f *fixture) startedBy(who string) {
 	}
 }
 
-// Nothing keeps the first prompt of a session somebody else started, so it is
-// kept as one that may not be the owner's; the same words typed later are his.
+// The first prompt of a session somebody else started, with no hash of it kept
+// (a start from before the hash): it is kept as one that may not be the
+// owner's; the same words typed later are his.
 func TestSession_FirstPromptOfAStartNotHis(t *testing.T) {
 	const prompt = "add the filters, do not merge"
 	for who := range startedBy {
@@ -94,4 +96,61 @@ func TestSession_FirstPromptAfterAnEmptyRead(t *testing.T) {
 	require.Len(t, f.lines(), 1)
 	f.handOver(handedOver.Add(-time.Minute))
 	assert.Len(t, f.lines(), 1)
+}
+
+// startedWith records the hash of the prompt somebody else started the session
+// with.
+func (f *fixture) startedWith(prompt string) {
+	f.t.Helper()
+	f.exec(`UPDATE terminal_sessions SET start_prompt_sha256 = ? WHERE id = 7`, sessionfeed.PromptHash(prompt))
+}
+
+// A first prompt whose hash the start kept is no line, whoever started the
+// session; the same words typed later are the owner's.
+func TestSession_FirstPromptWithItsHash(t *testing.T) {
+	const prompt = "add the filters, do not merge"
+	// The Watchman chat starts a session that no other row tells of.
+	for _, who := range []string{"an agent", "an automation", "Watchman", "the Watchman chat"} {
+		t.Run(who, func(t *testing.T) {
+			both(t, func(t *testing.T, f *fixture) {
+				f.startedBy(who)
+				f.startedWith(prompt)
+				f.open(convA)
+				f.turn(convA, prompt)
+				assert.Empty(t, f.lines())
+				f.turn(convA, prompt)
+				want := []string{prompt}
+				assert.Equal(t, want, f.lines(), "the same text as a second message")
+				f.open(convB)
+				f.turn(convB, prompt)
+				want = append(want, prompt)
+				assert.Equal(t, want, f.lines(), "after a /clear")
+				f.handOver(handedOver.Add(-time.Minute))
+				assert.Equal(t, want, f.lines(), "read anew")
+			})
+		})
+	}
+}
+
+// Any other first text is not known to be the prompt: in doubt, never dropped.
+func TestSession_FirstLineWithAnotherHash(t *testing.T) {
+	both(t, func(t *testing.T, f *fixture) {
+		f.startedBy("the Watchman chat")
+		f.startedWith("add the filters")
+		f.open(convA)
+		f.turn(convA, "add the filters, do not merge")
+		f.turn(convA, "add the filters")
+		assert.Equal(t, append(marked("add the filters, do not merge"), "add the filters"), f.lines())
+	})
+}
+
+// A prompt that waits in the agent's queue has another id once it is taken, so
+// it is in doubt until then.
+func TestPass_QueuedFirstPromptStaysInDoubt(t *testing.T) {
+	p := &pass{now: &db.OwnerSessionNow{StartedForHim: true, StartPromptHash: sessionfeed.PromptHash("add the filters")}}
+	for id, want := range map[string]bool{"u1": true, "Q12": false} {
+		got, theirs := p.firstPrompt(convA, []sessionfeed.Entry{{ID: id, Kind: sessionfeed.KindOwner, Text: "add the filters"}})
+		assert.Equal(t, id, got)
+		assert.Equal(t, want, theirs, id)
+	}
 }
