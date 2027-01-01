@@ -573,6 +573,40 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         XCTAssertEqual(feed.finds, BottomUpPlace.Finds(brought: 1))
     }
 
+    /// The same when every turn of the main thread takes longer than the landing waits: its last turn is then due before
+    /// SwiftUI has laid out what the `scrollTo` brought, and must not judge the landing without that layout.
+    func testARowBroughtOnAStarvedMainThreadIsLandedOn() throws {
+        try bringsOnAStarvedMainThread(firstTurnNotReady: true)
+    }
+
+    /// The same for a row brought at the first turn: the later turn is the one that judges it.
+    func testARowBroughtAtTheFirstTurnOnAStarvedMainThreadIsLandedOn() throws {
+        try bringsOnAStarvedMainThread(firstTurnNotReady: false)
+    }
+
+    private func bringsOnAStarvedMainThread(firstTurnNotReady: Bool) throws {
+        BottomUpPlace.seekAndWalkMiss = true
+        BottomUpPlace.firstTurnNotReady = firstTurnNotReady
+        addTeardownBlock { @MainActor in
+            BottomUpPlace.seekAndWalkMiss = false
+            BottomUpPlace.firstTurnNotReady = false
+        }
+        store.keep(ChatReadingPlaceRecord(item: "m39", hidden: 120, newest: "m200", atEnd: false, savedAt: clock.date), for: "a")
+        let source = Source()
+        source.earlier = Self.unevenMessages
+        _ = try open(source, Array(Self.unevenMessages.suffix(60)))
+        feed.landing = 0.02
+        let slowTurn = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeTimers.rawValue, true, 0) { _, _ in
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), slowTurn, .commonModes)
+        defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), slowTurn, .commonModes) }
+        land {}
+        XCTAssertEqual(source.messages.count, 180)
+        try assertTop(Self.names(1...200), is: "m39", 120, "at m39")
+        XCTAssertEqual(feed.finds, BottomUpPlace.Finds(brought: 1))
+    }
+
     func testALiveMessageIsFollowedAtTheEnd() throws {
         let source = Source()
         _ = try open(source)
@@ -1372,7 +1406,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         @MainActor
         func view(_ store: ChatReadingPlaceStore, replica: WorkbenchReplicaModel? = nil) -> WorkchatView {
             WorkchatView(replica: replica ?? root.env.workbenchReplica, sessionID: 10, store: demo.store,
-                         requester: root.env.chatRequests, readingPlaces: store)
+                         requester: root.env.chatRequests, recordConfirm: { _, _ in }, readingPlaces: store)
         }
     }
 
@@ -1393,6 +1427,61 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         try await chat.publish(1...100)
         await settle()
         try assertTop(Self.entryNames, is: before.item, before.hidden)
+    }
+
+    /// The kept copy opens at the place; the tail joined under it, then the whole chat, leave the reader there.
+    func testTheJoinedCopyThenTheFullChatKeepThePlace() async throws {
+        let chat = try await workchat()
+        try await chat.publish(1...95)
+        try await chat.demo.deleteChat("session_chat-10")
+        keep("e42", hidden: 40, newest: "e95", for: "session:10")
+        _ = try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
+        try assertTop(Self.entryNames, is: "e42", 40, "the kept copy")
+        let content = try XCTUnwrap(feed.scroll).contentSize.height
+
+        try await chat.publish(61...100, isPartial: true)
+        await settle()
+        // The end is too far from the place to be laid out; its five new rows add to the height.
+        XCTAssertGreaterThan(try XCTUnwrap(feed.scroll).contentSize.height, content + 100, "the tail shows at once")
+        try assertTop(Self.entryNames, is: "e42", 40, "the tail is joined under the kept entries")
+
+        try await chat.publish(1...100)
+        await settle()
+        try assertTop(Self.entryNames, is: "e42", 40, "the whole chat")
+    }
+
+    /// Both chat screens over a joined view: a borrowed running subagent is listed, not counted, until the whole chat.
+    func testTheAgentsButtonCountsNoBorrowedMarker() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        for agent in [nil, "demo-2"] {
+            let chat = try await workchat()
+            let env = chat.root.env
+            try await chat.publish(1...8, agent: agent, hasAgent: true)
+            try await chat.demo.deleteChat("session_chat-10" + (agent.map { "-\($0)" } ?? ""))
+            let screen = agent.map { id in
+                AnyView(SessionChatView(
+                    replica: env.workbenchReplica, route: SessionChatRoute(sessionID: 10, agentID: id, toolUseID: "toolu_demo2"),
+                    store: chat.demo.store, requester: env.chatRequests) { _, _ in })
+            } ?? AnyView(chat.view(store))
+            let (window, _) = try await openScreen(screen, env: env, rows: Self.entryNames)
+            func values() -> [String] { HostedStack.accessibilityValues(in: window, labelled: WorkchatAgentsText.title) }
+            func isShown(_ text: String) -> Bool { HostedStack.accessibilityLabels(in: window).contains { $0.contains(text) } }
+
+            try await chat.publish(6...9, isPartial: true, agent: agent, newestText: "The tail is here.")
+            try await turnUntil("the tail shows") { isShown("The tail is here.") }
+            XCTAssertFalse(isShown("as of "), "joined: the end is fresh")
+            // The kept copy listed it too: the button is read at rest, so a count that comes late is seen.
+            await settle()
+            XCTAssertEqual(Set(values()), [WorkchatAgentsText.badgeValue(.listed)], agent ?? "the session's chat")
+
+            try await chat.publish(1...9, agent: agent, hasAgent: true, newestText: "The whole chat is here.")
+            try await turnUntil("the whole chat shows") { isShown("The whole chat is here.") }
+            // The button can still carry its earlier value when the text is already shown.
+            try await turnUntil("\(agent ?? "the session's chat"): counted, not \(values())") {
+                Set(values()) == [WorkchatAgentsText.badgeValue(.working(1))]
+            }
+        }
     }
 
     /// A cold open's tail comes first, then the whole chat, which holds the place.
@@ -1652,7 +1741,9 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         let kept = places.record(for: "session:10")
         let route = SessionChatRoute(sessionID: 10, agentID: "demo-2", toolUseID: "toolu_demo2")
         let (window, _) = try await openScreen(
-            SessionChatView(replica: env.workbenchReplica, route: route, store: chat.demo.store, requester: env.chatRequests),
+            SessionChatView(
+                replica: env.workbenchReplica, route: route, store: chat.demo.store, requester: env.chatRequests
+            ) { _, _ in },
             env: env, rows: Self.entryNames)
         XCTAssertEqual(try XCTUnwrap(feed.offset), 0, accuracy: 1, "a report opens at its end")
         try await scrollUp(600)

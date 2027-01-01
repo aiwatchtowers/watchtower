@@ -160,7 +160,10 @@ struct WorkbenchScreenView: View {
         case let .session(route):
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
         case let .sessionChat(route):
-            SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
+            SessionChatView(
+                replica: replica, route: route, store: env.store, requester: env.chatRequests,
+                recordConfirm: env.recordConfirm
+            )
         case let .ask(route):
             AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: route.id)
         case let .setup(workbenchID):

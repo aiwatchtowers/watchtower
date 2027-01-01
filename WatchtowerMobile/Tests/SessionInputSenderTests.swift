@@ -106,7 +106,7 @@ final class WorkchatDraftSenderTests: XCTestCase {
         inputs = SessionInputSender.sending(through: outbox, store: store)
         await outbox.setAppliedObserver(HubSession.appliedObserver(
             askAnswerer: AskAnswerer.sending(through: outbox, store: store, drafts: AskDraftStore()),
-            sessionStarts: SessionStarter.sending(through: outbox, store: store), sessionInputs: inputs
+            sessionStarts: SessionStarter.sending(through: outbox, store: store) { _, _ in }, sessionInputs: inputs
         ))
     }
 

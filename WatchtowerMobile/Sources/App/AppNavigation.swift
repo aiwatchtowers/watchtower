@@ -100,7 +100,7 @@ final class AppNavigation {
         return draft
     }
 
-    /// The screens a screen pushed itself (`navigationDestination(item:/isPresented:)`), kept here and not in the
+    /// The screens a screen pushed itself (`navigationDestination(item:)`), kept here and not in the
     /// screen's `@State`, so a fold that builds the stack again pushes them again (iPhone Duo spec §7, A3). Each is
     /// dropped once the path under it changes (`pruneLocalPushes`). In memory only, like the paths.
     private(set) var localPushes: [LocalPushKey: LocalPushEntry] = [:] {
@@ -191,7 +191,7 @@ final class AppNavigation {
     var workbenchBoards: [Int64: BoardMemory] = [:]
 
     /// Bumped by an alert tap (`show(_:)`): the Workbench screens close the screens they pushed themselves
-    /// (`navigationDestination(item:/isPresented:)`, `dismissesOwnPushes`), so the alert's screen is the one on top.
+    /// (`navigationDestination(item:)`, `dismissesOwnPushes`), so the alert's screen is the one on top.
     private(set) var ownPushDismissals = 0
 
     /// The alert the last alert tap opened, the screen it pushed and the depth of the Workbench's detail right
@@ -562,19 +562,12 @@ extension AppNavigation {
         sheet[tab] = nil
     }
 
-    /// The local push in `key`, as a binding for `navigationDestination(item:)`.
+    /// The local push in `key`, as a binding for `navigationDestination(item:)`. A push without a value is `true`
+    /// as `Bool`, not `navigationDestination(isPresented:)`, which held the main thread (`WorkchatView`'s Report).
     func localPush<Value: Hashable>(_ key: LocalPushKey, as _: Value.Type = Value.self) -> Binding<Value?> {
         Binding(
             get: { self.localPushes[key]?.value.base as? Value },
             set: { self.setLocalPush($0, for: key) }
-        )
-    }
-
-    /// A local push without a value, as a binding for `navigationDestination(isPresented:)`.
-    func localFlag(_ key: LocalPushKey) -> Binding<Bool> {
-        Binding(
-            get: { self.localPushes[key] != nil },
-            set: { $0 ? self.setLocalPush(true, for: key) : self.clearLocalPush(key) }
         )
     }
 

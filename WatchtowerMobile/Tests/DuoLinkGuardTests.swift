@@ -164,14 +164,27 @@ final class DuoLinkGuardTests: XCTestCase {
         }
     }
 
-    /// A list-column screen pushes nothing of its own (iPhone Duo spec §4): a `navigationDestination(item:)` or
-    /// `(isPresented:)` there would push into the list column instead of the detail. Its pushes go on the tab's path.
+    /// A list-column screen pushes nothing of its own (iPhone Duo spec §4): a `navigationDestination(item:)`
+    /// there would push into the list column instead of the detail. Its pushes go on the tab's path.
     func testListColumnFilesHaveNoLocalPushes() throws {
         for file in Self.listColumnFiles {
             let source = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
             for push in ["navigationDestination(item:", "navigationDestination(isPresented:"] {
                 XCTAssertFalse(source.contains(push), "\(file) sits in a list column: push on the tab's path, not \(push)")
             }
+        }
+    }
+
+    /// A session's Report pushed with `navigationDestination(isPresented:)` was laid out thousands of times inside one
+    /// commit and held the main thread for up to minutes (#4134); with `(item:)` it is laid out a few times.
+    /// Only for the tabs in two columns (`TabColumns`: Inbox, Chats, Workbench). The flag pushes of the subscription page
+    /// (`MacsView`, `MacDetailView` in Settings, `WelcomeView` in onboarding) sit in one plain stack at every width.
+    func testNoScreenOfTheColumnTabsIsPushedByAFlag() throws {
+        let flagPush = #"navigationDestination\(\s*isPresented:"#
+        XCTAssertNotNil("navigationDestination(\n    isPresented: $shows)".range(of: flagPush, options: .regularExpression))
+        for file in Self.listColumnFiles + Self.detailOnlyFiles {
+            let source = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertNil(source.range(of: flagPush, options: .regularExpression), "\(file): push with navigationDestination(item:)")
         }
     }
 

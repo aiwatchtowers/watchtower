@@ -243,7 +243,7 @@ final class BoardWriteWiringTests: XCTestCase {
         let writer = BoardWriter.sending(through: outbox, store: store, overlays: book)
         await outbox.setAppliedObserver(HubSession.appliedObserver(
             askAnswerer: AskAnswerer.sending(through: outbox, store: store, drafts: AskDraftStore()),
-            sessionStarts: SessionStarter.sending(through: outbox, store: store),
+            sessionStarts: SessionStarter.sending(through: outbox, store: store) { _, _ in },
             boardWriter: writer, overlays: book
         ))
         try await writer.setStatus(.done, on: try target(415))
@@ -277,7 +277,7 @@ final class BoardWriteWiringTests: XCTestCase {
         let fixture = try makeFixture()
         await fixture.outbox.setAppliedObserver(HubSession.appliedObserver(
             askAnswerer: AskAnswerer.sending(through: fixture.outbox, store: fixture.store, drafts: AskDraftStore()),
-            sessionStarts: SessionStarter.sending(through: fixture.outbox, store: fixture.store),
+            sessionStarts: SessionStarter.sending(through: fixture.outbox, store: fixture.store) { _, _ in },
             boardWriter: fixture.writer
         ))
         _ = try await fixture.writer.addComment("Looks good.", on: try target(415))

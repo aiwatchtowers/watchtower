@@ -2,8 +2,8 @@ import SwiftUI
 import WatchtowerSync
 
 /// Settings → Diagnostics (relay client Phase 4 Task 15, mockup S37–S40, S48): the action timings of the last seven
-/// days per transport, then the Battery section, moved here unchanged. Texts and tones come from
-/// `LatencyDiagnosticsModel`.
+/// days per transport, the tap → shown and return → data read cards (#4099), then the Battery section, moved here
+/// unchanged. Texts and tones come from `LatencyDiagnosticsModel`.
 struct DiagnosticsView: View {
     @Environment(AppEnvironment.self) private var env
     let settings: SettingsViewModel
@@ -41,6 +41,8 @@ struct DiagnosticsView: View {
         }
         // The counters change on every fetch; re-read them while the page is on screen.
         .task {
+            // A frame with a fixed reader keeps the battery report it was given, or none.
+            guard readerOverride == nil else { return }
             while !Task.isCancelled {
                 settings.refreshBattery()
                 try? await Task.sleep(for: .seconds(30))
@@ -50,10 +52,19 @@ struct DiagnosticsView: View {
 
     @ViewBuilder private func timings(_ model: LatencyDiagnosticsModel, reader: LatencyDiagnosticsReader) -> some View {
         switch model.state {
-        case let .rows(rows):
-            SettingsCard(title: LatencyDiagnosticsModel.header, footer: LatencyDiagnosticsModel.footer) {
-                VStack(alignment: .leading, spacing: Spacing.medium) {
-                    ForEach(rows, id: \.title) { timingRows($0) }
+        case let .rows(rows, confirm, wake):
+            let footer = LatencyDiagnosticsModel.footerPlace(confirm: confirm, wake: wake)
+            timingCard(LatencyDiagnosticsModel.header, hasFooter: footer == .answers) {
+                ForEach(rows, id: \.title) { timingRow($0.title, count: $0.count, lines: [$0.result, $0.answer]) }
+            }
+            if !confirm.isEmpty {
+                timingCard(LatencyDiagnosticsModel.confirmHeader, hasFooter: footer == .confirm) {
+                    ForEach(confirm, id: \.title) { timingRow($0.title, count: $0.count, lines: $0.lines) }
+                }
+            }
+            if !wake.isEmpty {
+                timingCard(LatencyDiagnosticsModel.wakeHeader, hasFooter: footer == .wake) {
+                    ForEach(wake, id: \.title) { timingRow($0.title, count: $0.count, lines: [$0.line]) }
                 }
             }
         case .loading:
@@ -80,30 +91,37 @@ struct DiagnosticsView: View {
         }
     }
 
-    private func timingRows(_ row: LatencyDiagnosticsModel.Row) -> some View {
+    private func timingCard(_ title: String, hasFooter: Bool, @ViewBuilder rows: () -> some View) -> some View {
+        SettingsCard(title: title, footer: hasFooter ? LatencyDiagnosticsModel.footer : nil) {
+            VStack(alignment: .leading, spacing: Spacing.medium) { rows() }
+        }
+    }
+
+    private func timingRow(_ title: String, count: String, lines: [String]) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             // The count drops under the title when both do not fit (the largest text sizes).
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.medium) {
-                    Text(row.title).font(TypeScale.rowTitle)
+                    Text(title).font(TypeScale.rowTitle)
                     Spacer(minLength: Spacing.medium)
-                    count(row)
+                    countText(count)
                 }
                 VStack(alignment: .leading, spacing: Spacing.tight) {
-                    Text(row.title).font(TypeScale.rowTitle)
-                    count(row)
+                    Text(title).font(TypeScale.rowTitle)
+                    countText(count)
                 }
             }
-            Text(row.result).font(TypeScale.meta).foregroundStyle(PhoneTone.secondary.color)
-            Text(row.answer).font(TypeScale.meta).foregroundStyle(PhoneTone.secondary.color)
+            ForEach(lines, id: \.self) { line in
+                Text(line).font(TypeScale.meta).foregroundStyle(PhoneTone.secondary.color)
+            }
         }
         .padding(.vertical, Spacing.regular)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 
-    private func count(_ row: LatencyDiagnosticsModel.Row) -> some View {
-        Text(row.count).font(.subheadline).foregroundStyle(PhoneTone.secondary.color).fixedSize(horizontal: true, vertical: false)
+    private func countText(_ count: String) -> some View {
+        Text(count).font(.subheadline).foregroundStyle(PhoneTone.secondary.color).fixedSize(horizontal: true, vertical: false)
     }
 
     private func message(_ text: String, tone: PhoneTone) -> some View {

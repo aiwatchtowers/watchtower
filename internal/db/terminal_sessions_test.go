@@ -2389,6 +2389,60 @@ func TestSetSessionLaunchErrorIsItsOwnLaunchsOnly(t *testing.T) {
 	}
 }
 
+// The reason of a start that never reached its launch goes only on a row still
+// as the insert left it: a recorded reason, a hook's state and a gone row are
+// not touched.
+func TestSetSessionStartFailureIsForARowWithoutAState(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	at := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	type fields struct{ state, stateAt, failedAt, reason, finished string }
+	read := func(id int64) (f fields) {
+		t.Helper()
+		if err := d.QueryRow(`SELECT COALESCE(agent_state, ''), COALESCE(agent_state_at, ''), COALESCE(agent_failed_at, ''),
+			agent_error, COALESCE(finished_at, '') FROM terminal_sessions WHERE id = ?`, id).
+			Scan(&f.state, &f.stateAt, &f.failedAt, &f.reason, &f.finished); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	set := func(id int64, reason string) bool {
+		t.Helper()
+		wrote, err := d.SetSessionStartFailure(t.Context(), id, reason, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wrote
+	}
+
+	fresh, twin := newAgentStateRow(t, d, wb, "claude", "uuid-f"), newAgentStateRow(t, d, wb, "claude", "uuid-t")
+	long := strings.Repeat("é", 70)
+	if err := d.SetTerminalSessionLaunchError(t.Context(), twin, long, at); err != nil {
+		t.Fatal(err)
+	}
+	if !set(fresh, long) || read(fresh) != read(twin) {
+		t.Fatalf("a fresh row: %+v, want what the launch error writes: %+v", read(fresh), read(twin))
+	}
+
+	before := read(fresh)
+	if set(fresh, "another reason") || read(fresh) != before {
+		t.Fatalf("a row with a reason: %+v, want %+v", read(fresh), before)
+	}
+
+	working := newAgentStateRow(t, d, wb, "claude", "uuid-w")
+	if _, err := d.Exec(`UPDATE terminal_sessions SET agent_state = 'working', agent_state_at = ? WHERE id = ?`,
+		AgentStateStamp(at), working); err != nil {
+		t.Fatal(err)
+	}
+	before = read(working)
+	if set(working, "x") || read(working) != before {
+		t.Fatalf("a row with a running agent: %+v, want %+v", read(working), before)
+	}
+	if set(working+100, "x") {
+		t.Fatal("a missing row: wrote")
+	}
+}
+
 // Board #1019: an interrupt's `waiting` stores its turn end in the same
 // UPDATE, under the tool run's SeenTurnEnd guard and the time order, and
 // clears agent_tool_run; held back, it moves neither.

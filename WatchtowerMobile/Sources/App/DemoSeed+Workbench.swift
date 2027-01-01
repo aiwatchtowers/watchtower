@@ -420,7 +420,7 @@ extension DemoSeed {
             let stamp = stamp(Date())
             return merge([
                 "id": id, "workbench_id": workbench, "title": "Session \(id)", "agent": "claude_code",
-                "created_at": stamp, "last_active_at": stamp, "live": true, "state_kind": "running",
+                "created_at": stamp, "last_active_at": stamp, "live": true, "starting": false, "state_kind": "running",
                 "state_caption": "Running", "state_tone": "green", "state_glyph": "", "is_ring": false,
                 "open_asks": 0, "closed_asks": 0, "finish_summary": "", "agent_error": ""
             ], overrides)

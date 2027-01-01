@@ -170,26 +170,43 @@ final class ShortChatLayoutTests: XCTestCase {
         }
     }
 
-    private func pump(_ view: NSView, for seconds: TimeInterval = 0.15) {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            view.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
-        }
-    }
-
-    /// Lays the feed out until it is quiet: no new pass and no scroll for `quietTurns` turns, so a slow machine gets the
-    /// time it needs. A loop that never ends stops at the cap, with its passes counted.
-    private func pumpUntilQuiet(_ feed: Hosted, quietTurns: Int = 15, cap: TimeInterval = 5) {
-        let deadline = Date().addingTimeInterval(cap)
+    /// Lays the feed out until it is quiet: no new pass and no scroll for `quietTurns` real turns, so a slow machine gets
+    /// the time it needs, and no feed has work due on time alone (`FeedWorkDue`: a landing, a relayout held back), as in
+    /// `HostedFeedTestCase.settle`. That work is not sat out: a quiet feed's time is moved on (`FeedClock.skip`), and the
+    /// quiet turns start again. `floor`: at least so many real seconds. A loop that never ends stops after `turnLimit`
+    /// turns, with its passes counted, and fails.
+    private func pumpUntilQuiet(
+        _ feed: Hosted, quietTurns: Int = 15, floor: TimeInterval = 0, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let end = Date().addingTimeInterval(floor)
         var last = (passes: feed.log.passes, offset: feed.offset, bottom: feed.bottomOffset)
         var quiet = 0
-        while quiet < quietTurns, Date() < deadline {
+        for _ in 0..<Self.turnLimit {
             feed.view.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.002))
             let now = (passes: feed.log.passes, offset: feed.offset, bottom: feed.bottomOffset)
             quiet = now == last ? quiet + 1 : 0
             last = now
+            #if DEBUG
+            if FeedWorkDue.any {
+                if quiet >= 3, FeedClock.skip(0.05) { quiet = 0 }
+                continue
+            }
+            #endif
+            if quiet >= quietTurns, Date() >= end { return }
+        }
+        XCTFail("the feed is not quiet after \(Self.turnLimit) turns", file: file, line: line)
+    }
+
+    /// Past the feed's own longest wait by far.
+    private static let turnLimit = 1_000
+
+    /// Lays the feed out for so many real seconds, whatever it still has due.
+    private func pump(_ view: NSView, for seconds: TimeInterval) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
         }
     }
 
@@ -208,15 +225,17 @@ final class ShortChatLayoutTests: XCTestCase {
         view.frame = window.contentLayoutRect
         window.contentView = view
         windows.append(window)
-        pump(view)
-        return Hosted(view: view, scroll: try XCTUnwrap(scrollView(in: view)), log: log, bottomUp: kind != .bare)
+        view.layoutSubtreeIfNeeded()
+        let feed = Hosted(view: view, scroll: try XCTUnwrap(scrollView(in: view)), log: log, bottomUp: kind != .bare)
+        pumpUntilQuiet(feed, floor: 0.15)
+        return feed
     }
 
     /// Changes a feed and fails when its layout does not settle: the passes are counted, not the time.
     private func assertSettles(_ name: String, _ feed: Hosted, line: UInt = #line, change: () -> Void) {
         let before = feed.log.passes
         change()
-        pumpUntilQuiet(feed)
+        pumpUntilQuiet(feed, line: line)
         let passes = feed.log.passes - before
         XCTAssertLessThan(passes, Self.passLimit, "\(name): the layout loops", line: line)
     }
@@ -382,15 +401,17 @@ final class ShortChatLayoutTests: XCTestCase {
             let feed = try open(kind, source)
             for count in 3...20 {
                 source.messages = Self.messages(count)
+                // Real time only: the next row may come while the feed still has work due for the last one.
                 pump(feed.view, for: 0.05)
             }
+            pumpUntilQuiet(feed)
             func assertAtBottom(_ name: String, line: UInt = #line) {
                 XCTAssertGreaterThan(feed.bottomOffset, 0, "\(kind) \(name) overflows", line: line)
                 XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, "\(kind) \(name)", line: line)
             }
             assertAtBottom("row by row")
             source.messages = Self.messages(80)
-            pump(feed.view)
+            pumpUntilQuiet(feed, floor: 0.15)
             assertAtBottom("many at once")
         }
     }

@@ -162,6 +162,15 @@ type Deps struct {
 	// wake narrows a reopen to the deliverer's wake (Port.Wake); nil for
 	// every other open.
 	wake *WakeGuard
+	// watchLater takes over a reopen's launch watch, so that the reopen
+	// answers before it (Port.startEarly); false = not taken, the reopen
+	// watches itself. nil = every other open.
+	watchLater func(row int64, watch func(ctx context.Context) error) bool
+	// unsettled is told that a launch watch ended without its outcome on the
+	// row: it was cut by its context, the host could not be read before the
+	// run's exit was seen, or its failure could not be written
+	// (Port.startEarly). nil = every other start.
+	unsettled func()
 	// beforeWatchPoll runs before each look of watchLaunch, for tests.
 	beforeWatchPoll func(row int64)
 	// beforeHost runs right before the host is asked for a launch, for tests.
@@ -526,12 +535,18 @@ func Start(ctx context.Context, d Deps, r handlers.StartRequest) (handlers.Start
 	if st == nil {
 		return res, err
 	}
+	return st.finishNow(ctx, done)
+}
+
+// finishNow is the rest of a start answered after its launch was checked; done
+// is begin's.
+func (s *newStart) finishNow(ctx context.Context, done func()) (handlers.StartResult, error) {
 	defer done()
-	if err := st.finish(ctx); err != nil {
-		tellParentOfFailedStart(ctx, d, st.id, err)
-		return handlers.StartResult{SessionID: st.id, State: StateFailed}, err
+	if err := s.finish(ctx); err != nil {
+		tellParentOfFailedStart(ctx, s.d, s.id, err)
+		return handlers.StartResult{SessionID: s.id, State: StateFailed}, err
 	}
-	return handlers.StartResult{SessionID: st.id, State: StateRunning}, nil
+	return handlers.StartResult{SessionID: s.id, State: StateRunning}, nil
 }
 
 // tellParentOfFailedStart queues a failure line to the parent of
@@ -977,6 +992,11 @@ type newStart struct {
 	restart         bool // StartRequest.Restart
 	// dir, when set, is where the session starts as it is (StartRequest.Dir).
 	dir string
+	// launched: finish put a run of the row into the session host.
+	launched bool
+	// early: finish runs in the background of a port, whose close cancels it,
+	// and recordUnfinished follows it (Port.startEarly).
+	early bool
 }
 
 // firstPrompt is the brief, else the work-on prompt (the group wording for a
@@ -1158,14 +1178,14 @@ func checkParent(ctx context.Context, q db.Querier, parent, wb int64) error {
 func (s *newStart) finish(ctx context.Context) error {
 	c, done, err := s.d.lease(ctx)
 	if err != nil {
-		s.markFailed(ctx, hostDownReason(err))
+		s.markFailedUncut(ctx, hostDownReason(err))
 		return err
 	}
 	var hostErr error
 	defer func() { done(hostErr) }()
 	list, err := c.List(ctx)
 	if err != nil {
-		s.markFailed(ctx, "the session host could not be read")
+		s.markFailedUncut(ctx, "the session host could not be read")
 		return fmt.Errorf("listing the session host: %w", err)
 	}
 	if info, ok := findRun(list, s.d.scope(), s.id); ok && !info.Exited {
@@ -1178,7 +1198,7 @@ func (s *newStart) finish(ctx context.Context) error {
 	// is in the host: another process's start then sees this one's run.
 	unlock, err := s.lockPlacement(ctx)
 	if err != nil {
-		s.markFailed(ctx, LockTimeoutReason)
+		s.markFailedUncut(ctx, LockTimeoutReason)
 		return fmt.Errorf("session %d: %w", s.id, err)
 	}
 	locked := true
@@ -1279,6 +1299,7 @@ func (s *newStart) finish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.launched = true
 	// Only now: a process that died since the lines were taken leaves them for
 	// the next start (db.WatchmanOpeningLostAfter), so what the row or the run
 	// already has is said once more, never lost.
@@ -1446,19 +1467,30 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, run launche
 		}
 		switch {
 		case ctx.Err() != nil:
+			d.notSettled()
 			return nil //nolint:nilerr // the caller gave up; the launch itself ran
 		case awaitsMark && !last: // still going, or the host or the row does not say
 		case code != nil && *code == 127:
 			d.recordFailure(ctx, run, notFoundReason(agent))
 			return &handlers.AgentNotFoundError{Agent: string(agent)}
 		case last || listErr != nil || !live:
-			return nil //nolint:nilerr // the launch ran; a failed watch read is no refusal
+			if listErr != nil && code == nil { // an exit 127 may have gone unseen
+				d.notSettled()
+			}
+			return nil // the launch ran; a failed watch read is no refusal
 		}
 		select {
 		case <-ctx.Done():
+			d.notSettled()
 			return nil
 		case <-time.After(launchWatchStep):
 		}
+	}
+}
+
+func (d Deps) notSettled() {
+	if d.unsettled != nil {
+		d.unsettled()
 	}
 }
 
@@ -1490,10 +1522,11 @@ func (d Deps) runMark(ctx context.Context, run launchedRun) markState {
 }
 
 // recordFailure is launchError for a run already launched: the caller has its
-// answer, so a write that fails is only logged.
+// answer, so a write that fails is only logged (and told to d.unsettled).
 func (d Deps) recordFailure(ctx context.Context, run launchedRun, reason string) {
 	if err := d.launchError(context.WithoutCancel(ctx), run.row, run.of, reason); err != nil {
 		log.Printf("sessionstart: session %d: the failed launch was not recorded (%s)", run.row, errClass(err))
+		d.notSettled()
 	}
 }
 
@@ -1720,6 +1753,15 @@ func hostDownReason(err error) string {
 
 func (s *newStart) markFailed(ctx context.Context, reason string) {
 	_ = s.d.DB.SetTerminalSessionLaunchError(context.WithoutCancel(ctx), s.id, reason, s.d.now())
+}
+
+// markFailedUncut is markFailed, but not of an early start its own context cut
+// (the port's close, the finish's budget): then neither the host nor another
+// start is at fault, and recordUnfinished writes StartNotFinishedReason.
+func (s *newStart) markFailedUncut(ctx context.Context, reason string) {
+	if !s.early || ctx.Err() == nil {
+		s.markFailed(ctx, reason)
+	}
 }
 
 // launch builds the argv (Launch) and hands it to session-host. A refused
@@ -2080,7 +2122,12 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		return handlers.StartResult{}, err
 	}
 	var hostErr error
-	defer func() { done(hostErr) }()
+	handedOver := false // the watch in the background lets c go
+	defer func() {
+		if !handedOver {
+			done(hostErr)
+		}
+	}()
 	list, err := c.List(ctx)
 	if err != nil {
 		hostErr = err
@@ -2246,14 +2293,34 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		}
 	}
 	if err == nil {
-		err = watchLaunch(ctx, d, c, run, agent)
+		handedOver, err = watchReopened(ctx, d, c, done, run, agent, r.id, gen, decided)
 	}
 	if err != nil {
 		hostErr = err
 		return handlers.StartResult{SessionID: r.id, State: StateFailed}, err
 	}
-	d.sayHowItStarted(ctx, r.id, gen, decided)
 	return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
+}
+
+// watchReopened watches a reopen's launch and says how it started.
+// Deps.watchLater may take the watch over: handedOver is then true, err is nil,
+// and the watch in the background lets the host client go (done).
+func watchReopened(ctx context.Context, d Deps, c *sessionhost.Client, done func(error),
+	run launchedRun, agent agentkind.Kind, row, gen int64, decided resumeDecision) (handedOver bool, err error) {
+	watch := func(ctx context.Context) error {
+		err := watchLaunch(ctx, d, c, run, agent)
+		if err == nil {
+			d.sayHowItStarted(ctx, row, gen, decided)
+		}
+		return err
+	}
+	if d.watchLater != nil && d.watchLater(row, func(ctx context.Context) (err error) {
+		defer func() { done(err) }()
+		return watch(ctx)
+	}) {
+		return true, nil
+	}
+	return false, watch(ctx)
 }
 
 // wakeRollbackWait bounds stopWakeRun as a whole (list, stop, the exit

@@ -39,7 +39,7 @@ extension ScreenshotTourTests {
         // Screen 5: the kept card in session 15's chat.
         for echo in echoes where echo.entityID == "15" { env.sessionStarts.receiveApplied(echo) }
         try await host.capture("session-close-kept", NavigationStack {
-            WorkchatView(replica: env.workbenchReplica, sessionID: 15, store: env.store, requester: env.chatRequests)
+            WorkchatView(replica: env.workbenchReplica, sessionID: 15, store: env.store, requester: env.chatRequests) { _, _ in }
         }, settle: .milliseconds(1_200))
 
         // Screen 4: "Session closed" over the workbench (the app hosts it over every tab, `RootTabView`) (shown for `SessionStarter.toastTime`).

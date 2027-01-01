@@ -49,7 +49,14 @@ public actor HostedRelaySession {
     private var owners: [ObjectIdentifier: Owner] = [:]
     /// Owners in attach order: the order of the union.
     private var order: [ObjectIdentifier] = []
-    private(set) var connection: HostedRelayConnection?
+    private(set) var connection: HostedRelayConnection? {
+        didSet {
+            let connection = connection
+            currentConnection.withLock { $0 = connection }
+        }
+    }
+    /// `connection`, for a reader that cannot wait for the actor (`isSubscribed`).
+    nonisolated private let currentConnection = OSAllocatedUnfairLock<HostedRelayConnection?>(initialState: nil)
     private var opening = false
     /// `end()` ran: no socket opens again.
     private var ended = false
@@ -315,6 +322,11 @@ public actor HostedRelaySession {
             }
         }
         await syncZones()
+    }
+
+    /// Whether the session's socket has `zone` subscribed now.
+    nonisolated func isSubscribed(_ zone: String) -> Bool {
+        currentConnection.withLock { $0 }?.isSubscribed(zone) ?? false
     }
 
     private func close() async {
