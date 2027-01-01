@@ -61,8 +61,8 @@
 
 ## Changelog
 
-- 2027-01-01 (contract text check, #4178; owner approval: pending ask (#4178)): **FOLDER-02** guard name corrected; no guard relaxed.
-- 2027-01-01 (contract text check, #4178; owner approval: pending ask (#4178)): **APPROVAL-01** text only: the rows and the folder come in one read of the tower's feed (since 2026-11-17, ask #1368), not of the Swift view model; no guard relaxed.
+- 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **FOLDER-02** guard name corrected; no guard relaxed.
+- 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **APPROVAL-01** text only: the rows and the folder come in one read of the tower's feed (since 2026-11-17, ask #1368), not of the Swift view model; no guard relaxed.
 - 2026-12-06 (Home with switches, #1198; owner ask #1079, D13, C17): the Inbox list folds waiting rows older than 7 days under "Older than 7 days · M" at the end of Waiting for you **under All only**, never under Needs approval, Waiting for me or a folder. APPROVAL-01 is intact: Needs approval still draws every open approval on screen, and `Approval01Tests` run unchanged. The group header still counts every waiting row; only the badge counts New.
 
 - 2026-12-01 (Inbox redesign Task 18, #2427; spec `docs/superpowers/specs/2026-11-28-inbox-redesign-design.md` §4, owner approval ask #1898): FOLDER-02 added — an agent-proposed folder route (`propose_inbox_route`, the Inbox Tune chat) writes nothing until the owner's Approve, then routes through `inboxfolders.Store.Route` in the owner's process with the proposal's revision; the `inbox folders route` CLI stays refused under every agent marker; `AlwaysAsk` and `NoRetry` (a failed route is dismissed, never retried). FOLDER-01 and APPROVAL-01 unchanged by it; Tune is the new writer of `inbox_folder_routes` beside the CLI, the indexer's seed and a folder delete.

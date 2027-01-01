@@ -233,7 +233,7 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 
 ## Changelog
 
-- 2027-01-01 (contract text check, #4178; owner approval: pending ask (#4178)): **AGENTLOG-04** migration number and guard name corrected (00004 → 00006, renumbered under ask #2577); no guard relaxed.
+- 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **AGENTLOG-04** migration number and guard name corrected (00004 → 00006, renumbered under ask #2577); no guard relaxed.
 - 2026-12-25 (Copilot, board #3035, **owner approved in ask #3052**): AGENTLOG-04 and AGENTLOG-05 name Copilot's session logs; `TestAgentlog05_CopilotReadOnly` added. No guard relaxed or renamed.
 - 2026-10-15 (board #297): file created, AGENTLOG-01..05.
 - 2026-10-15 (board #297, final review): guards added — `TestParseClaude_UUIDLessRecordsKeepDistinctKeys` (02), `TestScan_SessionlessRecordDoesNotStopOtherFiles` and `TestScan_FailedBatchSkipsFileAndContinues` (03), `TestListTranscripts_SymlinkedSubagentsDirSkipped` (04); robustness notes on 02/03. Nothing relaxed.

@@ -442,8 +442,8 @@ reason, and `testReaderList` over the Swift sources, which is file-level: a Swif
 
 ## Changelog
 
-- 2027-01-01 (contract text check, #4178; owner approval: pending ask (#4178)): **CHAT-01** the lease guards deleted with the Swift turn store on 2026-11-16 (ask #1371) are replaced by today's names; no guard relaxed.
-- 2027-01-01 (contract text check, #4178; owner approval: pending ask (#4178)): **CHAT-03** the 2026-11-15 amendment names its guards as they are called since the move to `internal/chatengine`; no guard relaxed.
+- 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **CHAT-01** the lease guards deleted with the Swift turn store on 2026-11-16 (ask #1371) are replaced by today's names; no guard relaxed.
+- 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **CHAT-03** the 2026-11-15 amendment names its guards as they are called since the move to `internal/chatengine`; no guard relaxed.
 - 2026-12-30 (Watchman tries a missed rewrite card again, board #3950): extension only — **no guard relaxed or renamed, no assertion weakened**. **LIVE-01**: `TestLIVE01_ReaderList` lists two new readers, `watchmangoal/criterion_tasks.go:rewriteProposed` (the goal chat's cards, by conversation, compared with the criteria) and `:RewriteCardMissing` (counts check-in triggers by `client_key`); neither reads chat text.
 - 2026-12-29 (Watchman closes a session after its merge, board #3950): extension only — **no guard relaxed or renamed, no assertion weakened**. **LIVE-01**: `TestLIVE01_ReaderList` lists one new reader, `watchmanact/close_merged.go:keptNote`; it asks by `client_key` which line of a kept session was said last and reads no chat text.
 - 2026-12-29 (Watchman's quiet check-in slots, board #3950): extension only — **no guard relaxed or renamed, no assertion weakened**. **LIVE-01**: `CheckinDigestData` (`internal/watchmangoal/digest_data.go`) joins `liveCheckedReaders`. The check-in digest is stored, so a goal chat whose newest message is past the Live Slack mark is not read into it: the digest is an error and the check-in turn runs (`TestCheckinDigestData_LiveSlackChatIsAnError`).
