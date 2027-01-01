@@ -31,10 +31,10 @@ An agent's own build is for the tests only and is never signed.
 Build, right before signing. The line first checks that the checkout is at the commit and holds nothing else, ignored files included:
 
 ```bash
-C=<commit>; D="${HOME:?}/watchtower-rehearsal/src"; B="${HOME:?}/watchtower-rehearsal/built"; S=internal/freshstart/cmd/rehearse; P="$B/Watchtower Rehearse.app/Contents"; [ "$(git -C "$D" rev-parse HEAD)" = "$C" ] && [ -z "$(git -C "$D" status --porcelain --ignored 2>&1)" ] && cd "$D" && rm -rf "$B" && mkdir -p "$P/MacOS" "$P/Resources" && cp "$S/Info.plist" "$P/" && cp "$S/run.sh" "$S/rehearse.sb" "$P/Resources/" && GOFLAGS= GOWORK=off GOARCH=arm64 CGO_ENABLED=1 go build -buildvcs=true -trimpath -ldflags "-s -w" -o "$P/MacOS/watchtower-rehearse" "./$S" && echo BUILT
+C=<commit>; D="${HOME:?}/watchtower-rehearsal/src"; B="${HOME:?}/watchtower-rehearsal/built"; S=internal/freshstart/cmd/rehearse; P="$B/Watchtower Rehearse.app/Contents"; [ "$(git -C "$D" rev-parse HEAD)" = "$C" ] && [ -z "$(git -C "$D" status --porcelain --ignored 2>&1)" ] && cd "$D" && rm -rf "$B" && mkdir -p "$P/MacOS" "$P/Resources" && cp "$S/Info.plist" "$P/" && cp "$S/run.sh" "$S/rehearse.sb" "$P/Resources/" && GOENV=off GOFLAGS= GOWORK=off GOARCH=arm64 CGO_ENABLED=1 go build -buildvcs=true -trimpath -ldflags "-s -w" -o "$P/MacOS/watchtower-rehearse" "./$S" && echo BUILT
 ```
 
-`-buildvcs=true` stamps the commit, and whether the checkout was changed, into the binary, or the build fails. `-trimpath` and a linked worktree do not hide the stamp. No build tags: with `osusergo` the account's home would come from `$HOME`.
+`GOENV=off` leaves out what `go env -w` has kept: it could change what is compiled, and the stamp would not show it. `-buildvcs=true` stamps the commit, and whether the checkout was changed, into the binary, or the build fails. `-trimpath` and a linked worktree do not hide the stamp. No build tags: with `osusergo` the account's home would come from `$HOME`.
 
 Sign. The line first compares the script with the commit, from outside it. To fill in: the commit and the path of the app's provisioning profile; a third argument of `sign.sh` names the signing identity when the Mac has more than one Developer ID Application.
 
@@ -66,9 +66,7 @@ A Keychain error under the sandbox is the end of the rehearsal: the profile is n
 
 **`owner-view` runs before `clear` and after it.** The clearing deletes the briefs, so the short brief can be seen only before, and the Older lists only after. Each call adds to the file.
 
-**In the daemon's priority.** The daemon's LaunchAgent has `ProcessType` `Background` (`internal/service/launchd.go`): macOS throttles its disk and CPU, so the clearing holds the lock longer there than in a terminal. One more cold run of `clear`, on a cold clone of its own, goes with `-b`, which puts `taskpolicy -b` in front of `sandbox-exec`. It is the nearest a command comes to launchd's setting. Every step prints `in the background band: yes` or `no`: that line belongs to the result.
-
-The same line, ending in `run.sh" -b cold-background clear`.
+**In the background band: not a part of this rehearsal.** The app starts its daemon at the ordinary priority. Only the LaunchAgent of `watchtower service install`, on a Mac without the app, has `ProcessType` `Background` (`internal/service/launchd.go`). For such a Mac `run.sh` takes `-b` before the copy's name and puts `taskpolicy -b` in front of `sandbox-exec`. Every step prints `in the background band: yes` or `no`: here it must say `no`.
 
 **`detect` runs on a clone of its own**, made of a cleared copy, for it moves the watermark and can add items:
 
@@ -93,7 +91,7 @@ The tool, out of LaunchServices and off the disk:
 The copies. They hold everything the live database does, the sign-ins included; `count-<name>.json` and `owner-view.txt` lie in them:
 
 ```bash
-rm -rf "${HOME:?}/watchtower-rehearsal/pristine" "${HOME:?}/watchtower-rehearsal/warm" "${HOME:?}/watchtower-rehearsal/cold" "${HOME:?}/watchtower-rehearsal/cold-journal" "${HOME:?}/watchtower-rehearsal/cold-background" "${HOME:?}/watchtower-rehearsal/detect"
+rm -rf "${HOME:?}/watchtower-rehearsal/pristine" "${HOME:?}/watchtower-rehearsal/warm" "${HOME:?}/watchtower-rehearsal/cold" "${HOME:?}/watchtower-rehearsal/cold-journal" "${HOME:?}/watchtower-rehearsal/detect"
 ```
 
 The checkout, from the repo's root, then the folder. `rmdir` fails when anything is left: look at it before deleting it.
