@@ -709,6 +709,14 @@ func setHoldLimit(t *testing.T, limit time.Duration) {
 	t.Cleanup(func() { holdLimit = prev })
 }
 
+// sleepPast sleeps up to the limit's end and then a little more, for its timer
+// would race the steps left. Two sleeps: a process that stands still around
+// the end wakes up with the second one ahead of it.
+func sleepPast(end time.Time, more time.Duration) {
+	time.Sleep(time.Until(end))
+	time.Sleep(more)
+}
+
 // testTooLongIsUndone (C147): past the limit the clearing is
 // undone, also when the time runs out after its last statement, and the wait
 // for the lock does not count.
@@ -722,7 +730,7 @@ func testTooLongIsUndone(t *testing.T) {
 			db.SetTestFault(t, func(step string) error {
 				if step == slow {
 					slow = "" // the next try is not slow
-					time.Sleep(400 * time.Millisecond)
+					sleepPast(time.Now().Add(holdLimit), 100*time.Millisecond)
 				}
 				return nil
 			})
@@ -786,8 +794,7 @@ func testSyncOutwaitsTheLimit(t *testing.T) {
 	o.Fence = func() error { locked = time.Now(); return nil }
 	db.SetTestFault(t, func(step string) error {
 		if step == "fresh_start.items" {
-			// Past the limit, not up to it: its timer would race the steps left.
-			time.Sleep(time.Until(locked.Add(holdLimit + (wait-holdLimit)/4)))
+			sleepPast(locked.Add(holdLimit), (wait-holdLimit)/4)
 		}
 		return nil
 	})
