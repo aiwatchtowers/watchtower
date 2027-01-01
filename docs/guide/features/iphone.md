@@ -1,6 +1,6 @@
 # iPhone
 
-The Watchtower iPhone app is a window onto your tower: your Mac or server running Watchtower. It shows what waits for you, lets you act on it, and records meetings.
+The iPhone app is a window onto your tower: the Mac or server running Watchtower. See what waits for you, act on it, record meetings.
 
 ## Why use it
 
@@ -85,7 +85,7 @@ replaces: [iphone-inbox-waiting]
 changed: Now moved into Inbox; Calendar and Settings moved into Apps.
 -->
 
-- **Inbox** starts with your sessions: **Waiting for you**, **Working**, **Next meeting**, **Ended** ([Now and sessions](iphone-workbench.md#now-and-sessions)). Then your Mac's: **Waiting for you** (on **All**, week-old rows fold under **Older than 7 days**), **Today**, **Earlier** and **Folded by your rules** (the newest 200). **All ▾** picks a filter or folder; **Tune** changes what lands there. The badge counts waiting sessions and new Inbox rows. Swipe a row to act; an approval only opens. See [Inbox](inbox.md), [Tune](inbox-tune.md).
+- **Inbox** starts with your sessions: **Waiting for you**, **Working**, **Next meeting**, **Ended** ([Now and sessions](iphone-workbench.md#now-and-sessions)). Then your Mac's [Inbox](inbox.md): **Waiting for you** (**All** folds week-old rows under **Older than 7 days**), **Today**, **Earlier**, **Folded by your rules** (newest 200). **All ▾** picks a filter or folder; [Tune](inbox-tune.md) changes what lands there. The badge counts waiting sessions and new rows. Swipe a row to act; an approval only opens.
 - **Workbench** lists your workbenches as cards. Each has **Sessions** (split like Inbox) and **Board**. A group's done sub-targets hide behind **Show done (N)**.
 - **Chats** holds your AI chats; without Relay it says why it can't chat ([iPhone: AI chat](iphone-chat.md)).
 - **Apps** (a round button by the tab bar, a fourth tab before iOS 26) shows your next meeting with **Record** and tiles **Calendar**, **Recordings**, **Towers**, **Settings** and **Usage** (limits, spend, [Mac load](mac-load.md)). **Calendar** lists events, prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
@@ -129,16 +129,18 @@ Without the typing switch, a running session's bottom bar says so, with **Turn O
 
 ### Start a target's session
 <!-- learn
-id: iphone-start-from-target
-title: Start a target's session in two taps
-text: Pick a target on the phone's board and press **Start session**; its brief is ready, nothing to type.
+id: iphone-start-opens-session
+title: Start a session, land in its chat
+text: Pick a target on the phone, press **Start session** and stay: its chat opens by itself, no extra tap.
+changed: The session's chat now opens as soon as your tower has recorded the start, while setup still runs.
+replaces: [iphone-start-from-target]
 area: iphone
 level: next
-kind: tip
-since: 0.28.3
+kind: feature
+since: 0.37.3
 -->
 
-From a target, the sheet has a ready brief: press **Start session**. Stay and it opens: **Starting** during setup (over 3 minutes, check the tower), or why it failed. Editing it needs typing allowed.
+From a target, the sheet has a ready brief: press **Start session**. Stay and it opens: **Starting** during setup (over 3 minutes, check the tower), or why it failed. Editing the brief needs typing allowed.
 
 ### Read your timings
 <!-- learn: none -->
