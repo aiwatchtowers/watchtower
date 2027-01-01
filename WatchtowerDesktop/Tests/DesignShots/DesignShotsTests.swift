@@ -575,6 +575,12 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(WatchmanSessionShotFixtures.shots)
     }
 
+    /// The journal after the owner wrote in a session (#1509): a merge his line stopped, and words Watchman could not read.
+    func testWatchmanOwnerLineShotsRender() throws {
+        let names: Set<String> = ["watchman-journal-owner-wrote", "watchman-journal-unread"]
+        try renderShots(WatchmanShotFixtures.shots.filter { names.contains($0.name) })
+    }
+
     /// The Targets tab's Move to… sheet (spec 2026-12-20).
     func testTargetMoveSheetShotsRender() throws {
         try renderShots(TargetMoveSheetShotFixtures.shots)

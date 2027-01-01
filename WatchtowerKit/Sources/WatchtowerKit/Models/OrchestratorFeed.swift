@@ -221,6 +221,9 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
         /// "Settle anyway" waits: git could not say which repository the umbrella task is in
         /// (`OrchestratorMerge.heldSettleLine`).
         public let settleHeld: Bool
+        /// Why the merge is the owner's though the setting leaves it to Watchman (`WatchmanMergeReason`); "" = the
+        /// setting, also from an older tower.
+        public let reason: String
 
         public init(
             pr: Int,
@@ -230,7 +233,8 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
             hasCI: Bool = false,
             prURL: URL? = nil,
             notLandedAt: String = "",
-            settleHeld: Bool = false
+            settleHeld: Bool = false,
+            reason: String = ""
         ) {
             self.pr = pr
             self.prURL = prURL
@@ -240,10 +244,11 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
             self.hasCI = hasCI
             self.notLandedAt = notLandedAt
             self.settleHeld = settleHeld
+            self.reason = reason
         }
 
         enum CodingKeys: String, CodingKey {
-            case pr, base, branch, title
+            case pr, base, branch, title, reason
             case hasCI = "has_ci"
             case prURL = "pr_url"
             case notLandedAt = "not_landed_at"
@@ -260,6 +265,7 @@ public struct OrchestratorMerge: Decodable, Equatable, Sendable {
             prURL = Self.webURL(try c.decodeIfPresent(String.self, forKey: .prURL))
             notLandedAt = try c.decodeIfPresent(String.self, forKey: .notLandedAt) ?? ""
             settleHeld = try c.decodeIfPresent(Bool.self, forKey: .settleHeld) ?? false
+            reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
         }
 
         /// Only an http(s) page with a host opens: anything else in the record is no link.
