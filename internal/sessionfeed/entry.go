@@ -141,4 +141,7 @@ type Result struct {
 	// Partial: a PulledFeed could not read all of the conversation; the
 	// entries are what it has.
 	Partial bool
+	// pastEnd: the transcript has no line end at the offset asked for, so it is
+	// not the one that offset was made in. A feed reads on as before.
+	pastEnd bool
 }
