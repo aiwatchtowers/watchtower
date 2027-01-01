@@ -602,10 +602,13 @@ func userText(content json.RawMessage) (string, bool) {
 	return c.marked(strings.Join(c.texts, "\n")), true
 }
 
+// agentMessageOpen opens a message from a peer session.
+const agentMessageOpen = "<agent-message"
+
 // harnessMarkers are the pieces of a harness block: a system reminder (either
 // tag), a task notification, a teammate or peer-session message, or a
 // teammate envelope's lead.
-var harnessMarkers = []string{"<system-reminder", "</system-reminder>", "<task-notification", mateOpen, "<agent-message", mateEnvelopeLead}
+var harnessMarkers = []string{"<system-reminder", "</system-reminder>", "<task-notification", mateOpen, agentMessageOpen, mateEnvelopeLead}
 
 // hasHarnessContent reports whether raw record text carries any harness
 // marker, anywhere.

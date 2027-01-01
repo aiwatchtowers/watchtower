@@ -226,18 +226,27 @@ func ownerEvidence(text string) (string, bool) {
 	return words, words != ""
 }
 
+// DoubtMark opens a text of OwnerWords that may hold words that are not the
+// owner's: the harness's, or an agent's beside a correction.
+const DoubtMark = "[part of this message may not be the owner's] "
+
 // OwnerWords is what the owner wrote in an owner entry, for a reader that must
-// not lose a line of his: unlike ownerEvidence it drops a record only when it
-// is someone else's as a whole, and a text that merely mentions a marker stays.
-// "" = none: a record with harness content, or one that is nothing but a "!"
-// command's output. A record that opens with a Watchman correction gives the
-// words after its last marker. Lines typed by others are TypedByOthers'.
+// not lose a line of his: unlike ownerEvidence it drops a record only when all
+// of it is someone else's ("" then): a "!" command's output, or one that opens
+// as a teammate envelope or an agent message. A record that holds a harness
+// marker, or more than one Watchman correction, is kept whole behind DoubtMark,
+// as nothing tells whose each part is. One correction that opens the record
+// gives the words after its last marker. Any other text stays as it is, also
+// one that mentions a correction or an output tag. Lines typed by others are
+// TypedByOthers'.
 func OwnerWords(e Entry) string {
 	flat := strings.TrimSpace(unwrapPasted(e.Text))
-	if e.harnessContent || hasHarnessContent(flat) || isBashOutput(flat) {
+	switch {
+	case flat == "", isBashOutput(flat), strings.HasPrefix(flat, mateEnvelopeLead), strings.HasPrefix(flat, agentMessageOpen):
 		return ""
-	}
-	if strings.HasPrefix(flat, correctionLead) {
+	case e.harnessContent, hasHarnessContent(flat), strings.Count(flat, correctionLead) > 1:
+		return DoubtMark + e.Text
+	case strings.HasPrefix(flat, correctionLead):
 		if i := strings.LastIndex(flat, correctionMarker); i >= 0 {
 			return strings.TrimSpace(flat[i+len(correctionMarker):])
 		}
