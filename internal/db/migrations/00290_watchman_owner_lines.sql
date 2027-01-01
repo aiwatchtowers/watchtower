@@ -41,7 +41,14 @@ CREATE TABLE watchman_owner_reads (
     PRIMARY KEY (round_id, session_id)
 );
 
+-- start_prompt_sha256: the prompt the session was started with, when somebody
+-- else than the owner wrote it, as a hash (sessionfeed.PromptHash), so the first
+-- line of its transcript can be told from his. NULL = he wrote it, there was
+-- none, or nobody recorded it (every session started before this column).
+ALTER TABLE terminal_sessions ADD COLUMN start_prompt_sha256 TEXT;
+
 -- +goose Down
+ALTER TABLE terminal_sessions DROP COLUMN start_prompt_sha256;
 DROP TABLE watchman_owner_reads;
 DROP TABLE watchman_owner_lines;
 DROP TABLE watchman_owner_sessions;

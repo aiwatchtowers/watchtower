@@ -68,7 +68,7 @@ func TestMerge_FixSessionStartsInTheBranchCheckout(t *testing.T) {
 	e.gh.worktrees = porcelain
 	e.run()
 	require.Len(t, e.places, 1)
-	assert.Equal(t, StartPlace{WorkbenchID: e.wb, TargetID: e.target, Brief: conflictLine("main") + " " + fixSuffix("task/export"),
+	assert.Equal(t, StartPlace{WorkbenchID: e.wb, TargetID: e.target, Brief: fixLine(conflictLine("main"), "task/export"),
 		Dir: "/tmp/acme-export", Agent: "codex", FolderID: folder}, e.places[0])
 	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
 }

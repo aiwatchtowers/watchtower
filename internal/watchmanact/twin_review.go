@@ -916,13 +916,14 @@ func (j *job) headIsTree(ctx context.Context, round *db.ReviewRound) (bool, erro
 // reviewWait (deferMoved) instead of parking on a stale diff; a round the
 // owner sent or approved meanwhile is his (roundClosed: owner_first, the
 // session told nothing — the finish gate keys off his round now;
-// parkStillOwnTx).
+// parkStillOwnTx). The item names the branch, for the owner's approval of it
+// (db.ApproveReviewRoundOn).
 func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place ReviewPlace, reason string) {
 	if !j.placeStill(ctx, round, place) {
 		return
 	}
 	o := j.outcome(OutcomeParked)
-	o.ParkReason = reason
+	o.ParkReason, o.Error = reason, db.ReviewLeftOn(place.Branch)
 	j.parked = &o
 	err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
 		if err := j.checkRoundTx(tx, round); err != nil {

@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/db"
 	_ "watchtower/internal/harness/all" // the registry's agents
 	"watchtower/internal/harness/harnesstest"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/tools"
 )
 
@@ -450,6 +451,16 @@ func TestRestart_BriefNamesTheGoalChat(t *testing.T) {
 	assert.Contains(t, fx.fake.startIns[0].Brief,
 		fmt.Sprintf("The owner restarted session #%d from goal #%d's Watchman chat;", fx.in, fx.goal))
 	assert.NotContains(t, fx.fake.startIns[0].Brief, "the project's Watchman chat")
+}
+
+// TestRestart_BriefIsNotHisLine: Go wrote the brief, so the reader of the
+// owner's lines must not take it for his.
+func TestRestart_BriefIsNotHisLine(t *testing.T) {
+	fx := newGoalFx(t)
+	rc, err := fx.restart(fx.in)
+	appliedOn(t, rc, err, "the goal chat")
+	require.Len(t, fx.fake.startIns, 1)
+	assert.True(t, sessionfeed.TypedByOthers(fx.fake.startIns[0].Brief))
 }
 
 // TestRestart_StartFailsAfterStop: the host refuses the new session after

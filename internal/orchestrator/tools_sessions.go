@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
@@ -533,7 +534,9 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 		actor = "Watchman"
 		ctx = workbenchgit.WithUnattendedCheckout(ctx)
 	}
-	place.Brief = fmt.Sprintf("Target #%d.\nWorktree: %s\n%s restarted session #%d from %s; pick up from the branch's state.",
+	// The prefix is Watchman's: Go wrote these words also when the owner asked for
+	// the restart, and they must not read as a line of his.
+	place.Brief = fmt.Sprintf(sessionfeed.WatchmanPrefix+"Target #%d.\nWorktree: %s\n%s restarted session #%d from %s; pick up from the branch's state.",
 		target, dir, actor, a.SessionID, chatName(call.Binding))
 	// Again after the stop, which waits for the agent's exit.
 	var id, handedTo int64

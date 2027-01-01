@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -219,6 +220,11 @@ func collectOwnerLines(d *db.DB, read FeedReader, since time.Time, logf func(str
 // them, not the owner, so they are never mined.
 var appStartPromptPrefixes = []string{"Work on target #", "Work on group #"}
 
+// appStartPrompts are whole lines Watchman starts a session with
+// (watchmanact.umbrellaBrief). Words of the owner's that only begin like one stay.
+var appStartPrompts = regexp.MustCompile(`^Bring the umbrella of #\d+ to \S+\. You are on its branch \S+: pull it from origin, ` +
+	`merge \S+ in if needed, run the gate, push \S+, finish the session\.$`)
+
 const appPlanFirstPrefix = "Plan first: put the plan on the board"
 
 // cleanOwnerText skips a pasted block (a fenced code block, or more than 15
@@ -254,7 +260,7 @@ func StripAppStartPrompts(s string) string {
 	for _, l := range strings.Split(s, "\n") {
 		t := strings.Join(strings.Fields(l), " ")
 		switch {
-		case hasAnyPrefix(t, appStartPromptPrefixes):
+		case hasAnyPrefix(t, appStartPromptPrefixes), appStartPrompts.MatchString(t):
 			startPrompt = true
 			continue
 		case startPrompt && strings.HasPrefix(t, appPlanFirstPrefix):

@@ -41,7 +41,7 @@ const (
 // goneConversation is the park reason of an item whose session lost a
 // conversation.
 func goneConversation(title string) string {
-	return fmt.Sprintf("the conversation of “%s” is gone; check that you did not ask to wait", watchman.OneLine(title, goneTitleLimit))
+	return fmt.Sprintf("the conversation of “%s” is gone; "+askedToWait, watchman.OneLine(title, goneTitleLimit))
 }
 
 // ownerLines reads the owner's lines of the item's session for the model and

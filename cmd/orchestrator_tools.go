@@ -162,9 +162,10 @@ func rememberNotParked(label func(context.Context, string) (bool, string, error)
 	}
 }
 
-// orchestratorStartRequest is the chat's start as the session port's request.
+// orchestratorStartRequest is the chat's start as the session port's request. The
+// chat's model wrote its brief.
 func orchestratorStartRequest(r orchestrator.StartRequest) handlers.StartRequest {
-	req := handlers.StartRequest{Workbench: r.WorkbenchID, Brief: r.Brief, Agent: r.Agent, FolderID: r.FolderID,
+	req := handlers.StartRequest{Workbench: r.WorkbenchID, Brief: r.Brief, BriefByOthers: true, Agent: r.Agent, FolderID: r.FolderID,
 		ParentSessionID: r.ParentSessionID}
 	if r.TargetID > 0 {
 		req.Target = &r.TargetID

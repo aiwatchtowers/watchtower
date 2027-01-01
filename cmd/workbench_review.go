@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/reviewdiff"
 	"watchtower/internal/reviewmap"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmanact"
 )
 
 // workbenchReviewBudget bounds a review command's git work; a var for tests.
@@ -483,7 +484,7 @@ func runWorkbenchReviewApprove(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	ok, err := database.ApproveReviewRoundOn(p.ID, reviewFlagRound, reviewFlagResolve, approvedBranch(cmd.Context(), database, reviewFlagRound))
+	ok, err := database.ApproveReviewRoundOn(p.ID, reviewFlagRound, reviewFlagResolve, approvedWork(cmd.Context(), database, reviewFlagRound))
 	if err != nil {
 		return failReview(cmd, err)
 	}
@@ -504,41 +505,61 @@ func approveConfirmDetail(round int64, resolveOpen bool) string {
 	return detail
 }
 
-// approvedBranchLimit bounds the git reads of approvedBranch.
+// approvedBranchLimit bounds the git reads of approvedWork.
 const approvedBranchLimit = 5 * time.Second
 
-// approvedBranch is the branch whose work round id shows: the round's own, or
-// the one its folder has checked out while its head is still the round's. ""
-// when it cannot be told: the approval stands without it, and Watchman then
-// reads the sessions of the branch again before it merges.
-func approvedBranch(ctx context.Context, database *db.DB, id int64) string {
+// checkedOutAt is the branch checked out in repo while its head is head; "" = none,
+// or the head moved. The head is read last: a branch switched in between shows
+// there.
+func checkedOutAt(ctx context.Context, repo *reviewdiff.Repo, head string) (string, error) {
+	branch, err := repo.HeadBranch(ctx)
+	if err != nil {
+		return "", err
+	}
+	if now, err := repo.HeadCommit(ctx); err != nil || now != head {
+		return "", err
+	}
+	return branch, nil
+}
+
+// approvedWork is what an approval of round id tells of its work: the branch is the
+// round's own, or the one its folder has checked out while its head is still the
+// round's, "" when it cannot be told: the approval stands without it, and Watchman
+// then reads the sessions of the branch again before it merges. It settles a
+// waiting merge only when the round shows exactly its head, so a merge of the head
+// lands what was approved; not when that, or the parent's place, cannot be told.
+func approvedWork(ctx context.Context, database *db.DB, id int64) db.BranchApproval {
 	ctx, cancel := context.WithTimeout(ctx, approvedBranchLimit)
 	defer cancel()
-	branch, err := func() (string, error) {
-		r, err := database.ReviewRoundByID(id)
-		if err != nil || r == nil {
-			return "", err
-		}
-		if r.Branch != "" || r.HeadSHA == "" {
-			return r.Branch, nil
-		}
-		repo, err := reviewdiff.Open(r.FolderRoot, nil)
+	r, err := database.ReviewRoundByID(id)
+	if err != nil || r == nil {
 		if err != nil {
-			return "", err
+			log.Printf("review round %d: the branch of the approval is not known: %s", id, logredact.Class(err))
 		}
-		branch, err := repo.HeadBranch(ctx)
-		if err != nil {
-			return "", err
-		}
-		// The head is read last: a branch switched in between shows here.
-		if head, err := repo.HeadCommit(ctx); err != nil || head != r.HeadSHA {
-			return "", err
-		}
-		return branch, nil
-	}()
-	if err != nil {
-		log.Printf("review round %d: the branch of the approval is not known: %s", id, logredact.Class(err))
-		return ""
+		return db.BranchApproval{}
 	}
-	return branch
+	on := db.BranchApproval{Branch: r.Branch}
+	if r.HeadSHA == "" {
+		return on
+	}
+	repo, err := reviewdiff.Open(r.FolderRoot, nil)
+	if err == nil && on.Branch == "" {
+		on.Branch, err = checkedOutAt(ctx, repo, r.HeadSHA)
+	}
+	if err != nil {
+		log.Printf("review round %d: the place of the approval was not read: %s", id, logredact.Class(err))
+		return on
+	}
+	clean, err := repo.SameTree(ctx, r.HeadSHA, r.TreeSHA)
+	if err == nil && clean && on.Branch != "" {
+		on.ParentTakes, err = watchmanact.ParentWorksOn(ctx, database, watchmanact.GitRead, r.ProjectID, r.SessionID.Int64, on.Branch, r.FolderRoot)
+	}
+	if err != nil {
+		log.Printf("review round %d: whether a merge waits for the approval is not known: %s", id, logredact.Class(err))
+		return on
+	}
+	if clean {
+		on.Settles = watchmanact.OwnersApprovalSettles
+	}
+	return on
 }

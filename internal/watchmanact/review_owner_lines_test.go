@@ -247,6 +247,7 @@ func TestMergeReview_AGoneConversation(t *testing.T) {
 		id := e.review()
 		e.wantLeft(id, "the conversation of “The docs” is gone; check that you did not ask to wait")
 		assert.Equal(t, 1, e.item(id).Attempts, "at once")
+		assert.Equal(t, db.ReviewLeftOn("task/export"), e.item(id).Error, "the branch, for the owner's approval of it")
 		assert.Zero(t, e.decideCalls())
 
 		e.ownerApproves()
