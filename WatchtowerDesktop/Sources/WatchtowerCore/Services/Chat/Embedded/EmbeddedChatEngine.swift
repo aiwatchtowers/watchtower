@@ -188,6 +188,9 @@ package final class EmbeddedChatEngine {
         return tray.isBusy || !tray.sendableIDs.isEmpty
     }
 
+    /// Words, quotes or files the composer holds and nobody sent. No work, but whoever lets idle chats go keeps the engine.
+    package var hasUnsentInput: Bool { holdsFiles || !quotes.isEmpty || !draft.allSatisfy(\.isWhitespace) }
+
     @ObservationIgnored private let store: EmbeddedChatStore
     @ObservationIgnored private let aiService: any AIServiceProtocol
     @ObservationIgnored private let gate: EmbeddedStreamGate
@@ -550,7 +553,10 @@ package final class EmbeddedChatEngine {
     private func savable(_ texts: [String]) -> [String] {
         let saved = EmbeddedDraftLimit.leading(texts)
         if draftMirror != nil, saved.count < texts.count {
-            log("\(texts.count - saved.count) unsent message(s) are too long to save: a restart would lose them")
+            // Ids only: a context id may be a folder path or a branch name (`files-outside-db.md`).
+            let chat = spec.key.conversationID.map(String.init) ?? "-"
+            NSLog("EmbeddedChatEngine[%@, conversation %@]: %d unsent message(s) are too long to save: a restart would lose them",
+                  spec.key.contextType, chat, texts.count - saved.count)
         }
         return saved
     }
@@ -1061,7 +1067,7 @@ package final class EmbeddedChatEngine {
         // The merge moved the old key's row, and a write under the old key would land on the new row: it only stops.
         // The new key is cleared whatever this engine last wrote: that row may be one this engine's clear missed. A
         // save that follows replaces the clear before it is sent (`DatabaseDraftMirror`), so the row is never gone.
-        draftMirror?.forget(spec.key)
+        draftMirror?.forget(spec.key, movedTo: newSpec.key)
         spec = newSpec
         draftMirror?.clear(for: spec.key)
         mirrored = nil

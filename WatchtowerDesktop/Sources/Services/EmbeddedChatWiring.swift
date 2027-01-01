@@ -203,8 +203,8 @@ final class DatabaseDraftMirror: EmbeddedDraftMirror {
     private var unwritten: [String] = []
     /// A pass over `unwritten` is queued and has not begun.
     private var passWaits = false
-    /// The legacy defaults (by surface key) still to remove.
-    private var legacyKeys: Set<String> = []
+    /// The legacy defaults still to remove, by the surface key whose write removes them.
+    private var legacyNames: [String: Set<String>] = [:]
 
     init(
         defaults: UserDefaults = .standard,
@@ -224,7 +224,11 @@ final class DatabaseDraftMirror: EmbeddedDraftMirror {
         write(key.description)
     }
 
-    func forget(_ key: EmbeddedChatKey) {
+    func forget(_ key: EmbeddedChatKey, movedTo newKey: EmbeddedChatKey) {
+        // The old key's default holds a text the new key's write replaces; it stays until that one lands.
+        if let names = legacyNames.removeValue(forKey: key.description) {
+            legacyNames[newKey.description, default: []].formUnion(names)
+        }
         known[key.description] = nil
         unwritten.removeAll { $0 == key.description }
     }
@@ -287,7 +291,7 @@ final class DatabaseDraftMirror: EmbeddedDraftMirror {
     private func flushOnOpen() {
         for (name, value) in defaults.dictionaryRepresentation() where name.hasPrefix(Self.legacyPrefix) {
             let key = String(name.dropFirst(Self.legacyPrefix.count))
-            legacyKeys.insert(key)
+            legacyNames[key, default: []].insert(name)
             // `restore` answers from `known` until the write lands, so a legacy
             // draft is seen at once, not only after the row commits.
             if known[key] == nil { known[key] = .some(value as? String) }
@@ -316,7 +320,7 @@ final class DatabaseDraftMirror: EmbeddedDraftMirror {
             unwritten.removeAll { $0 == key }
             do {
                 try await send(value, key: key, through: writes)
-                if legacyKeys.remove(key) != nil { defaults.removeObject(forKey: Self.legacyPrefix + key) }
+                for name in legacyNames.removeValue(forKey: key) ?? [] { defaults.removeObject(forKey: name) }
             } catch {
                 NSLog("DatabaseDraftMirror: writing a queued draft failed: %@", error.localizedDescription)
                 // Forgotten meanwhile (re-keyed): it must not be written again.

@@ -7,14 +7,15 @@ package protocol EmbeddedDraftMirror: AnyObject {
     func save(_ text: String, for key: EmbeddedChatKey)
     func clear(for key: EmbeddedChatKey)
     func restore(for key: EmbeddedChatKey) -> String?
-    /// The chat's row moved to another key with its conversation: nothing is written under this one any more.
-    func forget(_ key: EmbeddedChatKey)
-    /// The context was deleted: clears the texts of all its conversations, also those no engine holds.
+    /// The chat's row moved to `newKey` with its conversation: nothing is written under the old one any more.
+    func forget(_ key: EmbeddedChatKey, movedTo newKey: EmbeddedChatKey)
+    /// The context was deleted, or its chat may not be kept (a recording turned private): clears the texts of all its
+    /// conversations, also those no engine holds.
     func clearContext(type: String, id: String)
 }
 
 extension EmbeddedDraftMirror {
-    package func forget(_ key: EmbeddedChatKey) { clear(for: key) }
+    package func forget(_ key: EmbeddedChatKey, movedTo newKey: EmbeddedChatKey) { clear(for: key) }
     package func clearContext(type: String, id: String) {}
 }
 

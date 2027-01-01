@@ -82,7 +82,7 @@ final class EmbeddedDraftMirrorWriteTests: XCTestCase {
         await mirror.writesSettled()
         XCTAssertEqual(saved(), ["one"], "no retry by itself")
         tower.refuse(.chatDraftSave, with: nil)
-        limit.open()
+        // The limit stays closed: open, it could end the quit before the retry.
         await mirror.settleForQuit()
         XCTAssertEqual(saved(), ["one", "one"])
     }
@@ -170,6 +170,30 @@ final class EmbeddedDraftMirrorWriteTests: XCTestCase {
         XCTAssertNil(defaults.string(forKey: legacy))
     }
 
+    /// The old key's default goes with the write under the new key, and not before: a later launch would else write
+    /// that text over a newer one.
+    func testARekeyedLegacyDraftGoesOnceTheNewKeyIsWritten() async throws {
+        let legacy = DatabaseDraftMirror.legacyPrefix + first.description
+        defaults.set("from defaults", forKey: legacy)
+        tower.refuse(.chatDraftSave, with: "busy")
+        let mirror = makeMirror()
+        await mirror.writesSettled()
+        mirror.forget(first, movedTo: second)
+        mirror.clear(for: second)
+        mirror.save("from defaults", for: second)
+        await mirror.writesSettled()
+        XCTAssertEqual(defaults.string(forKey: legacy), "from defaults", "the only stored copy")
+        tower.refuse(.chatDraftSave, with: nil)
+        mirror.save("newer", for: second)
+        await mirror.writesSettled()
+        XCTAssertNil(defaults.string(forKey: legacy))
+
+        let next = makeMirror()
+        await next.writesSettled()
+        XCTAssertNil(try row(first))
+        XCTAssertEqual(try row(second), "newer")
+    }
+
     /// After a re-key a late write under the old key would land on the new key's row (Go follows the conversation).
     func testAForgottenKeyIsNotWrittenAgain() async throws {
         let mirror = makeMirror()
@@ -177,7 +201,7 @@ final class EmbeddedDraftMirrorWriteTests: XCTestCase {
         mirror.save("old", for: first)
         await mirror.writesSettled()
         tower.refuse(.chatDraftSave, with: nil)
-        mirror.forget(first)
+        mirror.forget(first, movedTo: second)
         mirror.clear(for: second)
         mirror.save("moved", for: second)
         await mirror.writesSettled()

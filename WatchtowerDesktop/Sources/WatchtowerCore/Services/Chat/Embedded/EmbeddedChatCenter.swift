@@ -99,16 +99,16 @@ package final class EmbeddedChatCenter {
     /// Releases idle engines no view has shown for `idleTTL`.
     package func sweep(now: Date? = nil) {
         let now = now ?? clock()
-        for (key, engine) in engines where shownCount[key] == nil && !engine.hasPendingWork && !engine.holdsFiles
-                && engine.quotes.isEmpty && engine.draft.allSatisfy(\.isWhitespace) {
+        for (key, engine) in engines where shownCount[key] == nil && !engine.hasPendingWork && !engine.hasUnsentInput {
             guard let since = hiddenSince[key], now.timeIntervalSince(since) >= idleTTL else { continue }
             remove(key, quietly: false)
         }
     }
 
-    /// The target/track/idea/recording was deleted: its engines stop without
-    /// a word. Writes into a conversation deleted with it fail as "not found",
-    /// which a quiet shutdown only logs.
+    /// The target/track/idea/recording was deleted, or the recording turned
+    /// private: its engines stop without a word and its unsent texts go. Writes
+    /// into a conversation deleted with it fail as "not found", which a quiet
+    /// shutdown only logs.
     package func dropContext(type: String, id: String) {
         for key in engines.keys where key.contextType == type && key.contextID == id {
             remove(key, quietly: true)

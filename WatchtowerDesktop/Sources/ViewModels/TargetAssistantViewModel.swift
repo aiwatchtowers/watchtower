@@ -168,6 +168,10 @@ final class TargetAssistantViewModel {
         creating != nil || !closingIDs.isEmpty || chats.values.contains { $0.hasPendingWork }
     }
 
+    /// Whether any tab's composer holds something unsent: the center keeps the
+    /// container then, as the idle sweep keeps such an engine.
+    var hasUnsentInput: Bool { chats.values.contains { $0.engine.hasUnsentInput } }
+
     /// Opens a fresh tab and makes it active once its row is written. Titled
     /// "New chat" until its first user message names it. Nil while another
     /// tab is being created, or when the write failed.
