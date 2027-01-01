@@ -41,7 +41,7 @@ Every `can_use_tool` request goes through `connectorpolicy.Policy.Decide` (pure,
 | `Write`, `Edit`, `Read` inside the publish dir | Allow |
 | another built-in, or a file outside the publish dir | the chat's built-in table ([chat-workbench-parity.md](chat-workbench-parity.md)) |
 | `Artifact` `publish` from the publish dir; `list`, `open`, `quickstart`; `read` (its `out_dir` is rewritten into the publish dir) | Allow |
-| `Artifact` `publish` to a `url` this session did not publish; `pin`, `unpin`, `delete` | Ask |
+| `Artifact` `publish` to a `url` this session did not publish, or with `force` or a pin; `pin`, `unpin`, `delete` | Ask |
 | a connector that is switched off, or not in the account's list after one refresh; any sign-in tool | Deny |
 | a row of `overrides.go` (Claude Docs, Slack) | that row |
 | a connector tool that is `readOnly` and not `destructive` | Allow |
