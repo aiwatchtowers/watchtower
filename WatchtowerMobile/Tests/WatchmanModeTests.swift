@@ -754,6 +754,7 @@ final class WatchmanModeTests: XCTestCase {
         let host: HostedStack
         /// Makes another session the goal's umbrella, as the tower publishes it.
         let move: (Int64) async throws -> Void
+        let publish: ([CloudRecord]) async throws -> Void
 
         @MainActor var navigation: AppNavigation { root.env.navigation }
         @MainActor var labels: [String] { HostedStack.accessibilityLabels(in: host.window) }
@@ -783,7 +784,92 @@ final class WatchmanModeTests: XCTestCase {
         env.navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(opened)]
         let host = HostedStack(RootTabView(), env: env, linking: root.linking, size: size)
         addTeardownBlock { @MainActor in host.close() }
-        return Demo(root: root, host: host, move: move)
+        return Demo(root: root, host: host, move: move, publish: publish)
+    }
+
+    /// Sessions 24 and 10 on one goal at a linked hub whose chat the test answers, `opened` on screen.
+    private struct LinkedGoal {
+        let hub: LinkedChatHub
+        let host: HostedStack
+        let move: (Int64) async throws -> Void
+
+        @MainActor var labels: [String] { HostedStack.accessibilityLabels(in: host.window) }
+        @MainActor var field: UITextView? { WatchmanModeTests.field(in: host.window) }
+        @MainActor var depth: Int { host.navigationController?.viewControllers.count ?? 0 }
+
+        /// The hub answers the chat's start with chat 9 and publishes it.
+        @MainActor
+        func answerStart() async throws {
+            try await host.settle { hub.chatStart() != nil }
+            try await hub.answer(try XCTUnwrap(hub.chatStart()), chat: 9)
+            try await publishChat()
+            try await host.settle { hub.session.chats.snapshot.tuneFeeds[9] != nil && field != nil }
+        }
+
+        @MainActor
+        func type(_ text: String) async throws {
+            DuoFoldStateTests.type(text, into: try XCTUnwrap(field))
+            try await host.settle { field?.text == text }
+        }
+
+        @MainActor
+        func backToTheOverview() async throws {
+            host.navigationController?.popViewController(animated: false)
+            try await host.settle { labels.contains(WatchmanPhoneText.latestInJournal) && !hub.session.chats.isTuneChatShown(9) }
+        }
+
+        /// A message of this phone that could not start.
+        @MainActor
+        func returnAMessage() async throws {
+            let phone = try XCTUnwrap(hub.session.chats.taken.deviceID)
+            try await publishChat(taken: [[
+                "turn_id": "hub-key-1", "text": "And the footer", "created_at": 1_764_496_900, "started_by": phone, "error": "goal reached"
+            ]])
+        }
+
+        @MainActor
+        private func publishChat(taken: [[String: Any]]? = nil) async throws {
+            var feed: [String: Any] = [
+                "feed": [
+                    "conversation": [
+                        "id": 9, "title": "Goal", "routing": ["mode": "auto"], "actual_provider": "", "actual_model": "", "routing_reason": ""
+                    ],
+                    "messages": [[String: Any]](), "has_more": false, "artifacts": [[String: Any]](), "actions": [[String: Any]]()
+                ],
+                "running": false, "stoppable": false, "proposals": [[String: Any]](), "notice": "", "more": false, "branches": true
+            ]
+            feed["taken"] = taken
+            try await hub.publish([CloudRecordFactory.record(for: SliceRecord(
+                kind: .tuneFeed, id: "9", modifiedAt: Date().addingTimeInterval(taken == nil ? 0 : 1),
+                payload: try JSONSerialization.data(withJSONObject: feed)))])
+        }
+    }
+
+    private func linkedGoal(opened: Int64, umbrella: Int64) async throws -> LinkedGoal {
+        let hub = try await linkedChatHub()
+        let env = hub.env
+        let move: (Int64) async throws -> Void = { umbrella in
+            try await hub.publish(try Self.goalRecords(umbrella: umbrella))
+            try await self.pollBounded({
+                env.watchmanSessions.model(sessionID: umbrella).screen == .watchman
+                    && env.workbenchReplica.snapshot.watchmanSessions.contains { $0.umbrellaSessionID == umbrella }
+            }, "the umbrella \(umbrella) published")
+        }
+        try await hub.publish(try [Int64(24), 10].map { id in
+            let title = id == 24 ? "Settings export" : "Session report"
+            return try DemoSeed.record(
+                kind: .terminalSession, id: id, json: DemoSeed.JSON.session(id, workbench: DemoSeed.acmeID, ["title": title]),
+                modifiedAt: Date())
+        })
+        try await move(umbrella)
+        try await pollBounded({ env.workbenchReplica.snapshot.session(opened) != nil }, "the sessions read")
+        let linking = try AppRoot.demo(
+            try AppEnvironment(backend: .inMemoryDemo, defaults: makeDefaults()), defaults: makeDefaults()).linking
+        let host = HostedStack(NavigationStack {
+            SessionScreen(replica: env.workbenchReplica, sessionID: opened, store: env.store, requester: env.chatRequests)
+        }, env: env, linking: linking, size: DuoLayoutTests.phone)
+        addTeardownBlock { @MainActor in host.close() }
+        return LinkedGoal(hub: hub, host: host, move: move)
     }
 
     private static func field(in view: UIView) -> UITextView? {
@@ -872,6 +958,18 @@ final class WatchmanModeTests: XCTestCase {
             FollowCase("finished or deleted", nil, first, [Self.record(10)], nil),
             FollowCase("taken back", Self.record(24, armed: false), first, [Self.record(10)], nil),
             FollowCase("finished after the goal moved on", nil, moved, [Self.record(10)], 10),
+            FollowCase(
+                "over, and the goal moves on: the shown session's record came first", nil, moved,
+                [Self.record(10, umbrella: 12), Self.record(12, umbrella: 10)], 10),
+            FollowCase(
+                "over, the shown session's record went before the next umbrella's came", nil, moved,
+                [Self.record(12, umbrella: 10)], 12),
+            FollowCase(
+                "no longer with Watchman, the shown session's record came first", Self.record(24, armed: false), moved,
+                [Self.record(10, umbrella: 12), Self.record(12, umbrella: 10)], 10),
+            FollowCase(
+                "the shown session taken back before the next umbrella's record", Self.record(24, umbrella: 10), moved,
+                [Self.record(10, armed: false)], 24),
             FollowCase("the goal is over", Self.record(24, armed: false), moved, [Self.record(10, armed: false)], nil)
         ]
         for it in cases {
@@ -969,61 +1067,146 @@ final class WatchmanModeTests: XCTestCase {
     /// The chat is the goal's: when another session becomes the umbrella it stays open, with what is typed in it and no
     /// second start, and a return of its messages is told on the goal's screen.
     func testTheOpenChatFollowsItsGoal() async throws {
-        let hub = try await linkedChatHub()
-        let env = hub.env
-        func publish(umbrella: Int64) async throws {
-            try await hub.publish(try Self.goalRecords(umbrella: umbrella))
-            try await pollBounded({
-                env.watchmanSessions.model(sessionID: umbrella).screen == .watchman
-                    && env.workbenchReplica.snapshot.watchmanSessions.contains { $0.umbrellaSessionID == umbrella }
-            }, "the umbrella \(umbrella) published")
-        }
-        try await publish(umbrella: 24)
-        let linking = try AppRoot.demo(try AppEnvironment(backend: .inMemoryDemo, defaults: makeDefaults()), defaults: makeDefaults()).linking
-        let host = HostedStack(NavigationStack {
-            SessionScreenContent(
-                model: env.watchmanSessions.model(sessionID: 24), replica: env.workbenchReplica, store: env.store,
-                requester: env.chatRequests)
-        }, env: env, linking: linking, size: DuoLayoutTests.phone)
-        defer { host.close() }
+        let linked = try await linkedGoal(opened: 24, umbrella: 24)
+        let (hub, host) = (linked.hub, linked.host)
         try await host.settle { WorkbenchHostedDemo.activate(WatchmanPhoneText.chatWithWatchman) }
-        try await host.settle { hub.chatStart() != nil }
-        try await hub.answer(try XCTUnwrap(hub.chatStart()), chat: 9)
-        let feed: [String: Any] = [
-            "feed": [
-                "conversation": [
-                    "id": 9, "title": "Goal", "routing": ["mode": "auto"], "actual_provider": "", "actual_model": "", "routing_reason": ""
-                ],
-                "messages": [[String: Any]](), "has_more": false, "artifacts": [[String: Any]](), "actions": [[String: Any]]()
-            ],
-            "running": false, "stoppable": false, "proposals": [[String: Any]](), "notice": "", "more": false, "branches": true
-        ]
-        try await hub.publish([CloudRecordFactory.record(for: SliceRecord(
-            kind: .tuneFeed, id: "9", modifiedAt: Date(), payload: try JSONSerialization.data(withJSONObject: feed)))])
-        try await pollBounded({ hub.session.chats.snapshot.tuneFeeds[9] != nil }, "the chat's record read")
-        try await host.settle { Self.field(in: host.window) != nil }
-        DuoFoldStateTests.type("half a thought", into: try XCTUnwrap(Self.field(in: host.window)))
-        try await host.settle { Self.field(in: host.window)?.text == "half a thought" }
+        try await linked.answerStart()
+        try await linked.type("half a thought")
 
-        try await publish(umbrella: 10)
-        let labels = { HostedStack.accessibilityLabels(in: host.window) }
-        try await host.settle { labels().contains { $0.contains("#10") } }
-        XCTAssertFalse(host.pump { host.navigationController?.viewControllers.count != 2 }, "the chat stays open")
-        XCTAssertEqual(Self.field(in: host.window)?.text, "half a thought")
+        try await linked.move(10)
+        try await host.settle { linked.labels.contains { $0.contains("#10") } }
+        XCTAssertFalse(host.pump { linked.depth != 2 }, "the chat stays open")
+        XCTAssertEqual(linked.field?.text, "half a thought")
         XCTAssertNil(hub.chatStart(), "the same chat, not a second start")
 
         // A message of this chat comes back after the move: the goal's screen tells it, through 10 too.
-        let phone = try XCTUnwrap(hub.session.chats.taken.deviceID)
+        try await linked.backToTheOverview()
+        try await linked.returnAMessage()
+        try await host.settle { linked.labels.contains(WatchmanPhoneText.messageReturned) }
+    }
+
+    /// The goal moves while the chat's start is on its way: the answer is the goal's chat, known on its screen through
+    /// the new umbrella too.
+    func testAChatStartedBeforeTheMoveTellsItsReturnsAfterIt() async throws {
+        let linked = try await linkedGoal(opened: 24, umbrella: 24)
+        let host = linked.host
+        try await host.settle { WorkbenchHostedDemo.activate(WatchmanPhoneText.chatWithWatchman) }
+        try await host.settle { linked.hub.chatStart() != nil }
+        try await linked.move(10)
+        try await host.settle { linked.labels.contains { $0.contains("#10") } }
+        try await linked.answerStart()
+        try await linked.type("half a thought")
+
+        try await linked.backToTheOverview()
+        try await linked.returnAMessage()
+        try await host.settle { linked.labels.contains(WatchmanPhoneText.messageReturned) }
+    }
+
+    /// The main way of the line: the workchat of 10, its umbrella 24, the chat. Then 10 becomes the umbrella, so the
+    /// workchat under them goes: the chat stays with its text.
+    func testTheChatOpenedThroughTheLineOutlivesTheWorkchatUnderIt() async throws {
+        let linked = try await linkedGoal(opened: 10, umbrella: 24)
+        let host = linked.host
+        try await host.settle { WorkbenchHostedDemo.activate(Self.line) }
+        try await host.settle { linked.depth == 2 && linked.labels.contains(WatchmanPhoneText.latestInJournal) }
+        try await host.settle { WorkbenchHostedDemo.activate(WatchmanPhoneText.chatWithWatchman) }
+        try await linked.answerStart()
+        try await linked.type("half a thought")
+        let field = try XCTUnwrap(linked.field)
+
+        try await linked.move(10)
+        try await host.settle { linked.labels.contains { $0.contains("#10") } }
+        XCTAssertFalse(host.pump { linked.depth != 3 }, "the chat stays open")
+        XCTAssertTrue(linked.field === field, "the same field")
+        XCTAssertEqual(field.text, "half a thought")
+
+        try await linked.backToTheOverview()
+        XCTAssertEqual(linked.depth, 2)
         host.navigationController?.popViewController(animated: false)
-        try await host.settle { labels().contains(WatchmanPhoneText.latestInJournal) && !hub.session.chats.isTuneChatShown(9) }
-        var returned = feed
-        returned["taken"] = [
-            ["turn_id": "hub-key-1", "text": "And the footer", "created_at": 1_764_496_900, "started_by": phone, "error": "goal reached"]
-        ]
-        try await hub.publish([CloudRecordFactory.record(for: SliceRecord(
-            kind: .tuneFeed, id: "9", modifiedAt: Date().addingTimeInterval(1),
-            payload: try JSONSerialization.data(withJSONObject: returned)))])
-        try await host.settle { labels().contains(WatchmanPhoneText.messageReturned) }
+        try await host.settle { linked.depth == 1 && linked.labels.contains(WatchmanPhoneText.latestInJournal) }
+        try await host.settle { linked.hub.env.navigation.localPushes.isEmpty }
+    }
+
+    /// The same, and a fold builds the screens again over the overview that took the workchat's place.
+    func testAFoldKeepsTheChatOpenedThroughTheLine() async throws {
+        let demo = try await demo(opened: 10, umbrella: 24)
+        try await DuoLayoutTests.turn(demo.host, "the line") { WorkbenchHostedDemo.activate(Self.line) }
+        try await DuoLayoutTests.turn(demo.host, "the overview of 24") { demo.showsOverview(of: 24) }
+        try await DuoLayoutTests.turn(demo.host, "the row to the chat") { WorkbenchHostedDemo.activate(WatchmanPhoneText.chatWithWatchman) }
+        let showsChat = { HostedStack.accessibilityIdentifiers(in: demo.host.window).contains("watchman.goalLine") }
+        try await DuoLayoutTests.turn(demo.host, "the chat") { showsChat() }
+        try await demo.move(10)
+        try await DuoLayoutTests.turn(demo.host, "the chat through 10") { demo.labels.contains { $0.contains("#10") } }
+        demo.host.resize(to: DuoLayoutTests.landscape)
+        try await DuoLayoutTests.turn(demo.host, "the chat in two columns") {
+            demo.navigation.columnMode == .columns && showsChat()
+        }
+    }
+
+    // MARK: - Take back after a move
+
+    /// The echo of `session`'s Take back, as the tower applied it.
+    private func takeBack(_ session: Int64, in demo: Demo) async throws {
+        let env = demo.root.env
+        env.watchmanSessions.model(sessionID: session).takeBack()
+        func row() throws -> PendingAction? {
+            try env.store.pendingActions().first { $0.action.kind == .watchmanTakeBack && $0.action.entityID == String(session) }
+        }
+        try await pollBounded({ (try? row()) != nil }, "the Take back queued")
+        var echo = try XCTUnwrap(row()).action
+        echo.status = .applied
+        echo.result = ["taken_at": .string("2026-12-10T09:30:00Z")]
+        env.watchmanSessions.receiveApplied(echo)
+    }
+
+    /// The session the goal is shown through now is taken back on the screen opened for another one: that screen says so,
+    /// and its Undo is that session's.
+    func testTakeBackAfterAMoveOffersItsUndo() async throws {
+        let demo = try await demo(opened: 24, umbrella: 24)
+        try await DuoLayoutTests.turn(demo.host, "the overview of 24") { demo.showsOverview(of: 24) }
+        try await demo.move(10)
+        try await DuoLayoutTests.turn(demo.host, "the overview through 10") { demo.showsOverview(of: 10) }
+
+        try await takeBack(10, in: demo)
+        // 24 was Watchman's through 10 only: both are the owner's now.
+        try await demo.publish(try [Int64(10), 24].map { id in
+            try DemoSeed.record(
+                kind: .watchmanSession, id: id, json: Self.json(id, umbrella: 0).merging(["armed": false]) { $1 }, modifiedAt: Date())
+        })
+        try await pollBounded({
+            demo.root.env.watchmanSessions.model(sessionID: 10).toast != nil
+                && demo.root.env.workbenchReplica.snapshot.watchmanSessions.allSatisfy { ![10, 24].contains($0.sessionID) || !$0.armed }
+        }, "the Take back on the phone")
+        try await DuoLayoutTests.turn(demo.host, "the toast") { demo.labels.contains(WatchmanPhoneText.sessionYours) }
+        XCTAssertTrue(WorkbenchHostedDemo.activate(WatchmanPhoneText.undo))
+        try await pollBounded({
+            (try? demo.root.env.store.pendingActions())?.contains {
+                $0.action.kind == .watchmanUndoTakeBack && $0.action.entityID == "10"
+            } == true
+        }, "the Undo of session 10")
+    }
+
+    /// Taken back, yet another session still holds it: its notice stays on the screen the Take back was pressed on.
+    func testTakeBackAfterAMoveSaysWhatStillHoldsTheSession() async throws {
+        let demo = try await demo(opened: 24, umbrella: 24)
+        try await DuoLayoutTests.turn(demo.host, "the overview of 24") { demo.showsOverview(of: 24) }
+        try await demo.move(10)
+        try await DuoLayoutTests.turn(demo.host, "the overview through 10") { demo.showsOverview(of: 10) }
+
+        try await takeBack(10, in: demo)
+        try await demo.publish([
+            try DemoSeed.record(kind: .watchmanSession, id: 12, json: Self.json(12, umbrella: 0), modifiedAt: Date()),
+            try DemoSeed.record(
+                kind: .watchmanSession, id: 10, json: Self.json(10, umbrella: 12).merging(["armed_session_id": 12]) { $1 },
+                modifiedAt: Date()),
+            try DemoSeed.record(kind: .watchmanSession, id: 24, json: Self.json(24, umbrella: 12), modifiedAt: Date())
+        ])
+        try await DuoLayoutTests.turn(demo.host, "the overview through 12") { demo.showsOverview(of: 12) }
+        let notice = WatchmanText.stillHandedOver(session: 12)
+        XCTAssertEqual(demo.root.env.watchmanSessions.model(sessionID: 10).notice, notice)
+        try await DuoLayoutTests.turn(demo.host, "the notice") { demo.labels.contains(notice) }
+        XCTAssertTrue(WorkbenchHostedDemo.activate(WatchmanPhoneText.dismiss))
+        try await DuoLayoutTests.turn(demo.host, "the notice read") { !demo.labels.contains(notice) }
     }
 
     func testTheChatOfAGoalIsKeptForItsNextSession() {

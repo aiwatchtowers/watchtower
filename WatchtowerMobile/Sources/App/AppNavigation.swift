@@ -517,9 +517,12 @@ struct LocalPushKey: Hashable {
 /// the goal's umbrella now.
 struct GoalOnScreen: Hashable {
     let opened: Int64
-    /// The goal's target.
-    let goal: Int64
+    /// The goal's target; nil once the screen shows the opened session itself, kept for `past`.
+    let goal: Int64?
     let session: Int64
+    /// The sessions the goal was shown through before, oldest first: what a change made here ended with is still said
+    /// (`GoalFollow.pastShown`).
+    var past: [Int64] = []
 
     static func key(opened: Int64, tab: AppTab, scope: String) -> LocalPushKey {
         LocalPushKey(tab: tab, slot: "session-\(opened)-goal", scope: scope)

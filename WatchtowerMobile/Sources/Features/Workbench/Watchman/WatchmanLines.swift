@@ -9,6 +9,8 @@ struct WatchmanLines: View {
     let feedback: WatchmanFeedbackModel
     /// The Watchman chats' messages that came back (`ChatTakenMessages`); nil without chats.
     var taken: ChatTakenMessages?
+    /// Only what became of the changes made on `model`: the screen shows its goal through another session now.
+    var onlyChanges = false
     let onReached: (WatchmanSessionViewModel.ReachedAction) -> Void
 
     /// One line over the screen.
@@ -35,21 +37,23 @@ struct WatchmanLines: View {
     }
 
     /// The lines, in the order they are drawn (the goal-reached card follows them).
-    static func lines(model: WatchmanSessionViewModel, feedback: WatchmanFeedbackModel, taken: ChatTakenMessages? = nil) -> [Line] {
+    static func lines(
+        model: WatchmanSessionViewModel, feedback: WatchmanFeedbackModel, taken: ChatTakenMessages? = nil, onlyChanges: Bool = false
+    ) -> [Line] {
         var lines: [Line] = []
         if let returned = taken?.returnedLine(session: model.sessionID) { lines.append(.returned(returned)) }
         if let waiting = model.waitingText { lines.append(.waiting(waiting)) }
         if let problem = model.problem { lines.append(.problem(problem)) }
-        lines += feedback.strayProblems(in: model.sessionID).map(Line.refusal)
+        if !onlyChanges { lines += feedback.strayProblems(in: model.sessionID).map(Line.refusal) }
         if let notice = model.notice { lines.append(.notice(notice)) }
         return lines
     }
 
     var body: some View {
-        let shown = Self.lines(model: model, feedback: feedback, taken: taken)
+        let shown = Self.lines(model: model, feedback: feedback, taken: taken, onlyChanges: onlyChanges)
         VStack(alignment: .leading, spacing: Spacing.compact) {
             ForEach(shown) { draw($0) }
-            if let goal = model.reachedGoal {
+            if let goal = reachedGoal {
                 WatchmanReachedCard(goal: goal, progress: model.record?.progress, actions: model.reachedActions, onAction: onReached)
             }
         }
@@ -61,7 +65,9 @@ struct WatchmanLines: View {
         .padding(.bottom, isEmpty(shown) || model.screen != .workchat ? 0 : Spacing.regular)
     }
 
-    private func isEmpty(_ shown: [Line]) -> Bool { shown.isEmpty && model.reachedGoal == nil }
+    private var reachedGoal: WatchmanSession.Goal? { onlyChanges ? nil : model.reachedGoal }
+
+    private func isEmpty(_ shown: [Line]) -> Bool { shown.isEmpty && reachedGoal == nil }
 
     @ViewBuilder
     private func draw(_ line: Line) -> some View {
@@ -114,6 +120,7 @@ struct WatchmanUmbrella: Equatable {
 /// Under the workchat's header: the session is with Watchman under this umbrella; a tap opens it (mockup 3c of
 /// `watchman-sub-sessions`).
 struct WithWatchmanLine: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let umbrella: WatchmanUmbrella
     let open: () -> Void
 
@@ -121,14 +128,17 @@ struct WithWatchmanLine: View {
         Button(action: open) {
             HStack(spacing: Spacing.compact) {
                 Image(systemName: WatchmanShield.symbol)
-                // A long title gives way in the middle, so the line stays one line and ends in its quote.
-                Text(WatchmanPhoneText.withWatchman(title: umbrella.title)).lineLimit(1).truncationMode(.middle)
+                // A long title gives way in the middle, so the line ends in its quote.
+                Text(WatchmanPhoneText.withWatchman(title: umbrella.title))
+                    .lineLimit(typeSize >= .xxLarge ? 2 : 1).truncationMode(.middle).multilineTextAlignment(.leading)
                 Image(systemName: "chevron.right").font(TypeScale.meta)
                 Spacer(minLength: 0)
             }
             .font(.footnote)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .foregroundStyle(PhoneTone.purple.color)
             .padding(.horizontal, Spacing.medium)
+            .padding(.vertical, Spacing.compact)
             .frame(minHeight: PhoneMetrics.minTouch)
             .background(
                 PhoneTone.purple.color.opacity(ChipTint.fillOpacity),

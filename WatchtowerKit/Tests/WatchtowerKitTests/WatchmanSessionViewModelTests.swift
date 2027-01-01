@@ -402,6 +402,31 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         }
     }
 
+    /// Saved, the sheet closed before the answer, and refused once another session shows the goal: the text comes up there.
+    /// While the save is on its way, or only undelivered (the Not delivered list can send it again), it stays.
+    func testARefusedGoalMovesToTheSessionThatShowsTheGoal() async throws {
+        enum Answer: CaseIterable { case none, refused, undelivered, notSent }
+        for answer in Answer.allCases {
+            let (old, new) = (Phone(), Phone())
+            for phone in [old, new] { phone.model.receive(record: Phone.record(armed: true, revision: 3)) }
+            old.model.openGoal(targetText: "")
+            try XCTUnwrap(old.model.form).goal = "Typed goal"
+            if answer == .notSent { old.error = Phone.NoLink() }
+            old.model.submit()
+            old.model.closeForm()
+            await old.model.sending?.value
+            switch answer {
+            case .none, .notSent: break
+            case .refused: old.model.receive(rows: [old.row(nil, .failed, message: "No", code: "stale")])
+            case .undelivered: old.model.receive(rows: [old.row(nil, .failed, delivery: .undelivered)])
+            }
+            new.model.takeTypedGoal(from: old.model)
+            new.model.openGoal(targetText: "")
+            let moves = answer == .refused || answer == .notSent
+            XCTAssertEqual(new.model.form?.goal, moves ? "Typed goal" : "Export settings", "\(answer)")
+        }
+    }
+
     /// An untouched goal sheet follows the record to the session's own target; closed there, it erases nothing.
     func testAnUntouchedSheetThatFollowedTheRecordLeavesTheKeptText() throws {
         let phone = Phone()

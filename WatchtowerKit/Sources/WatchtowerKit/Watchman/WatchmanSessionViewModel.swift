@@ -72,6 +72,9 @@ public final class WatchmanSessionViewModel {
         let writeID: String?
         /// The sheet's `handOverSent`: text a kept start filled keeps its link while the sheet is closed.
         var handOverSent: (@MainActor (String) -> Void)?
+
+        /// Not on its way any more.
+        var returned: Self { Self(text: text, writeID: nil, handOverSent: handOverSent) }
     }
 
     private struct Failure {
@@ -478,6 +481,11 @@ public final class WatchmanSessionViewModel {
     private func fail(_ failure: Failure, code: String?) {
         writes.removeAll { $0.id == failure.id }
         failures.append(failure)
+        // The text of a closed sheet came back; the Not delivered list can still send an undelivered one.
+        if !failure.undelivered {
+            keptGoals = keptGoals.mapValues { $0.writeID == failure.id ? $0.returned : $0 }
+            if let kept = keptInstruction, kept.writeID == failure.id { keptInstruction = kept.returned }
+        }
         guard let form, form.writeID == failure.id else { return }
         form.refuse(id: failure.id, text: failure.text, code: code)
         if let record { form.follow(record) }

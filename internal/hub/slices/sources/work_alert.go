@@ -97,8 +97,10 @@ func KindOfEvent(event string) string {
 // finished, waits for input or failed, a goal Watchman reached — pushed
 // only while the owner is away (a stop left open at the Mac pushes once
 // when the owner leaves; a session stop only when it began within 30
-// minutes before the departure), never twice, and published for 7 days
-// after its push or until the stop resolves. Under phone mode always the
+// minutes before the departure), never twice, and published until the stop
+// resolves, at most WorkAlertLifetime after its push and, for a session's
+// stop, at most WorkAlertLifetime after the stop began: an older stop is no
+// candidate (alertCandidates). Under phone mode always the
 // owner reads away at the Mac too, from the mode's first pass on (not
 // retroactive). The owner's notification rules (Notify: route, pause, quiet
 // hours) gate each alert when it would push; a refused one is dropped

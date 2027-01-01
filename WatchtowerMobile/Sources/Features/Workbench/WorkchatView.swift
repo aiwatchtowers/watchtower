@@ -135,44 +135,6 @@ struct WorkchatView: View {
                 if let session { menu(session, targetID: model?.targetID) }
             }
         }
-        // An alert tap shows its screen, not one this chat pushed over it.
-        .dismissesOwnPushes { [navigation = env.navigation, pushes = Push.allCases.map(push)] in
-            for key in pushes { navigation.clearLocalPush(key) }
-        }
-        // What this chat pushes is kept by the navigation (`localPush`), so a fold that builds the chat again pushes
-        // it again (iPhone Duo spec §7, A3).
-        // `item:` for the Report too, though it has no value: with `isPresented:` SwiftUI laid the pushed screen out
-        // again and again inside one commit, which held the main thread for seconds to minutes (hosted tests, #4134).
-        .navigationDestination(item: env.navigation.localPush(push(.report), as: Bool.self)) { _ in
-            SessionReportView(replica: replica, sessionID: sessionID, store: env.store, requester: env.reportRequests)
-                .detailRoot(isFirst: false)
-                .environment(\.localPushScope, push(.report).slot)
-        }
-        .navigationDestination(item: env.navigation.localPush(push(.target), as: BoardTargetRoute.self)) { route in
-            BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: route.id)
-                .detailRoot(isFirst: false)
-                .environment(\.localPushScope, push(.target).slot)
-        }
-        .navigationDestination(item: env.navigation.localPush(push(.ask), as: AskRoute.self)) { route in
-            // Back is the way to this session: the form hides its Open session (#1786).
-            AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: route.id, openedFromSessionID: sessionID)
-                .accessibilityIdentifier(ScreenID.ask)
-                .detailRoot(isFirst: false)
-                .environment(\.localPushScope, push(.ask).slot)
-        }
-        .navigationDestination(item: env.navigation.localPush(push(.subagent), as: SessionChatRoute.self)) { route in
-            SessionChatView(
-                replica: replica, route: route, store: env.store, requester: env.chatRequests,
-                recordConfirm: env.recordConfirm
-            )
-            .detailRoot(isFirst: false)
-            .environment(\.localPushScope, push(.subagent).slot)
-        }
-        .navigationDestination(item: env.navigation.localPush(push(.session), as: SessionRoute.self)) { route in
-            SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
-                .detailRoot(isFirst: false)
-                .environment(\.localPushScope, push(.session).slot)
-        }
         .sheet(isPresented: $showsAgents) {
             if let model {
                 WorkchatAgentsSheet(
@@ -580,19 +542,14 @@ struct WorkchatView: View {
 
     // MARK: - Pushes and the start-session sheet
 
-    /// The screens this chat pushes over itself.
-    private enum Push: String, CaseIterable {
-        case report, target, ask, subagent, session
-    }
-
     /// The tab this chat is on, for its sheet and its pushes.
     private var sheetTab: AppTab { columnTab ?? env.navigation.tab }
 
-    private func push(_ push: Push) -> LocalPushKey {
-        LocalPushKey(tab: sheetTab, slot: "workchat-\(sessionID)-\(push.rawValue)", scope: pushScope)
+    private func push(_ push: WorkchatPushes.Push) -> LocalPushKey {
+        push.key(sessionID: sessionID, tab: sheetTab, scope: pushScope)
     }
 
-    private func open(_ push: Push, _ value: some Hashable) {
+    private func open(_ push: WorkchatPushes.Push, _ value: some Hashable) {
         env.navigation.setLocalPush(value, for: self.push(push))
     }
 
@@ -1034,4 +991,71 @@ private struct DraftProgress: Equatable {
     let sentID: String?
     let lines: [SessionInputModel.LineRow]
     let deliveries: [String: SessionInputDelivery]
+}
+
+// MARK: - The screens a workchat pushes
+
+/// What a session's workchat pushes over itself: its Report, its target, an ask, a subagent's chat and another session.
+/// On the session's screen (`SessionScreenContent`), not on the workchat: when the session becomes its goal's umbrella
+/// the overview takes the workchat's place, and what is open over it stays.
+/// The navigation keeps the pushes (`localPush`), so a fold that builds the screen again pushes them again (iPhone Duo
+/// spec §7, A3).
+struct WorkchatPushes: ViewModifier {
+    enum Push: String, CaseIterable {
+        case report, target, ask, subagent, session
+
+        func key(sessionID: Int64, tab: AppTab, scope: String) -> LocalPushKey {
+            LocalPushKey(tab: tab, slot: "workchat-\(sessionID)-\(rawValue)", scope: scope)
+        }
+    }
+
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnTab) private var columnTab
+    @Environment(\.localPushScope) private var pushScope
+    let replica: WorkbenchReplicaModel
+    let sessionID: Int64
+
+    private func push(_ push: Push) -> LocalPushKey {
+        push.key(sessionID: sessionID, tab: columnTab ?? env.navigation.tab, scope: pushScope)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            // An alert tap shows its screen, not one this chat pushed over it.
+            .dismissesOwnPushes { [navigation = env.navigation, pushes = Push.allCases.map(push)] in
+                for key in pushes { navigation.clearLocalPush(key) }
+            }
+            // `item:` for the Report too, though it has no value: with `isPresented:` SwiftUI laid the pushed screen out
+            // again and again inside one commit, which held the main thread for seconds to minutes (hosted tests, #4134).
+            .navigationDestination(item: env.navigation.localPush(push(.report), as: Bool.self)) { _ in
+                SessionReportView(replica: replica, sessionID: sessionID, store: env.store, requester: env.reportRequests)
+                    .detailRoot(isFirst: false)
+                    .environment(\.localPushScope, push(.report).slot)
+            }
+            .navigationDestination(item: env.navigation.localPush(push(.target), as: BoardTargetRoute.self)) { route in
+                BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: route.id)
+                    .detailRoot(isFirst: false)
+                    .environment(\.localPushScope, push(.target).slot)
+            }
+            .navigationDestination(item: env.navigation.localPush(push(.ask), as: AskRoute.self)) { route in
+                // Back is the way to this session: the form hides its Open session (#1786).
+                AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: route.id, openedFromSessionID: sessionID)
+                    .accessibilityIdentifier(ScreenID.ask)
+                    .detailRoot(isFirst: false)
+                    .environment(\.localPushScope, push(.ask).slot)
+            }
+            .navigationDestination(item: env.navigation.localPush(push(.subagent), as: SessionChatRoute.self)) { route in
+                SessionChatView(
+                    replica: replica, route: route, store: env.store, requester: env.chatRequests,
+                    recordConfirm: env.recordConfirm
+                )
+                .detailRoot(isFirst: false)
+                .environment(\.localPushScope, push(.subagent).slot)
+            }
+            .navigationDestination(item: env.navigation.localPush(push(.session), as: SessionRoute.self)) { route in
+                SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+                    .detailRoot(isFirst: false)
+                    .environment(\.localPushScope, push(.session).slot)
+            }
+    }
 }
