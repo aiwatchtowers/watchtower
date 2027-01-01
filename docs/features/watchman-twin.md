@@ -17,7 +17,7 @@ Spec: `docs/superpowers/specs/2026-11-16-watchman-design.md` §§3, 4, 7.
 ## Who queues
 
 - `ask_owner` in an armed session queues the ask: kind `ask`, a `check` ask as `check`, a `review` ask as `review_doc`. It wakes the daemon.
-- `permission-wait` queues a permission prompt. The guard queues its `guard` denials.
+- `permission-wait` queues a permission prompt. The guard queues its `guard` denials. A prompt that is a dialog in the terminal (`terminal_call_id` is set) is never decided: its item is deleted, because only the terminal answers it.
 - `finish_session` first promotes the handover ask to a **held** handover (`PromoteWatchmanHandover`, error `db.WatchmanHandoverHeld`), then queues the `review_code` item through the finish gate (PROJ-14). In an armed session a review ask is refused as a handover ask.
 - Each pass `ScanWatchmanWaitPoints` queues open asks and pending prompts of armed sessions that have no item, so a writer whose insert failed is repaired. An automation's asks are left out.
 - A folder suggestion (`owner_asks.kind = 'folder'`) is never a wait point: `queueWatchmanAsk` and the scan skip it, and the ask source never learns it.
@@ -43,7 +43,10 @@ The twin must not continue a session that has not finished, nor decide its hando
 - Each pass binds the current model routing. The twin's calls run outside the cycle's AI worker pool (`watchmanTwinGenerator`), so a busy cycle cannot time out a label check, which would park the item.
 - **While background AI is paused** the twin still scans wait points and retries held lines, but leases nothing. It decides under an admitted `phase:watchman-twin` context.
 - **While the workbench learns** (`db.WatchmanLearningSQL`: not learned yet, or a relabel pass is pending) `ask`, `check`, `handover`, `review_doc` and `review_code` items wait `queued`, with no attempt and no model call. They are leased in creation order after it; the learner nudges the twin. A read error counts as learning.
-- Three things pass during learning: an item whose ask the owner closed (it ends with no model call; not a handover whose ask the twin answered itself), a document review that the project leaves to the owner (parked), and permission prompts and guard checks (the agent blocks on them; see [watchman-limits.md](watchman-limits.md)).
+- Three things are leased during learning, none with a model call:
+  - an item whose ask the owner closed: it ends (not a handover whose ask the twin answered itself);
+  - a document review that the project leaves to the owner: it is parked;
+  - permission prompts and guard checks, because the agent blocks on them. A prompt is parked for the owner unless Go alone sends it back as a rewrite; a guard check is refused ([watchman-passes.md](watchman-passes.md)).
 - `WatchmanWaitingForLearning` counts what waits. Go and the Desktop's journal query share the cases in `internal/db/testdata/watchman_waiting_learning_cases.json`.
 
 ## How an ask is decided

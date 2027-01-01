@@ -37,7 +37,7 @@ Every original block ends in one of three ways:
 - **Derived.** A changed block is written from markdown only when the next unmatched original of its kind is one markdown can carry. Otherwise the edit is refused and names the block. Not carried: attributes on a paragraph, heading, list or table, column widths, a noformat block, code parameters other than `language`, a list item of several paragraphs, a comment, text that reads as another kind.
 - **Deleted.** An original with no match is deleted and the diff shows it. An empty spacing paragraph is never deleted.
 
-**No silent flattening** (`checkLossy`, over the whole section): deleting a block markdown cannot carry is refused while any changed block of its kind is in the section, since the text cannot say which original a change came from. Of two blocks with the same text, the rich one is kept (`preferLossy`). Without such a change, a rich block may be deleted outright.
+**No silent flattening** (`checkLossy`, over the whole section): deleting a block markdown cannot carry is refused while any changed block of its kind is in the section, since the text cannot say which original a change came from. Of two blocks with the same text, the rich one is kept (`preferLossy`). Without such a change a rich block may be deleted outright, unless its text reads back as another kind or as several blocks; then any changed block in the section refuses the deletion.
 
 ### What is refused to protect formatting
 
@@ -53,7 +53,7 @@ Every original block ends in one of three ways:
 | Found at apply | Result |
 |---|---|
 | another version or other bytes | `conflict: the page was edited after the preview …`; nothing written |
-| `base_version+1` holding `new_storage` | success, "already saved": an earlier PUT landed and its response was lost. `local-id` attributes that Confluence adds on save are ignored in start tags only |
+| `base_version+1` with the same title and `new_storage` | success, "already saved": an earlier PUT landed and its response was lost. `local-id` attributes that Confluence adds on save are ignored in start tags only |
 | `base_version+1` holding something else | a careful conflict: the edit may have been saved, so read again first |
 | a 409 from Atlassian | the page is read again and judged by the same rules |
 | the grant is revoked | the error names `watchtower jira login --account N --with-confluence-write` |

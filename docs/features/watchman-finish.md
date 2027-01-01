@@ -10,7 +10,7 @@ Once a pass, for each outermost armed target, it starts at most one session, on 
 
 - **Eligible**: `todo`, not held, no open ask, no unfinished session bound to it (or to a group above it, below the armed target), no start claim in the last 10 min.
 - A queued or deciding merge, a fix under way or a pending handover holds its own leaf only. The target's final merge into the default branch holds every start. A parked handover holds the drive until the owner marks it done, and so does a session stopped for a silent plugin or a lost guard ([watchman-arming.md](watchman-arming.md)).
-- A leaf that names a plan task waits until its plan was checked with the same intent ([watchman-board.md](watchman-board.md)).
+- A leaf that names a plan task waits until its plan was checked with the same intent ([watchman-blocks.md](watchman-blocks.md), "Holds from the plan").
 - A leaf passed over, or one whose start fails, holds only itself: the next pass takes the next leaf.
 
 **When every leaf is done** (looked at every 10 min at most, as it reads GitHub)
@@ -56,7 +56,7 @@ Every automatic start (drive, fix, restart) makes one claim in `watchman_starts`
 
 - One open card per request; its key (target, cause, item, both agents) is in the card's `delivery`. A crash that lost it is repaired by the next pass. It is never written twice, and not again after the owner closed it. A card for a second refused agent supersedes the first.
 - The next start of the request that succeeds supersedes them all in its own transaction (`db.MarkWatchmanStartMade`), so a later refusal writes a new one. So does a new request cycle of the item: queued again for a new head or after an act of the owner, or a merge given back to Watchman.
-- Every pass closes the cards of fixes that ended or were taken back (`db.CloseEndedWatchmanFixCards`), except one the owner marked done.
+- Every pass closes the cards of fixes that ended, were left to the owner or were taken back (`db.CloseEndedWatchmanFixCards`). One the owner marked done stays closed, also across a new hand-over, until the next start that succeeds or a new request cycle.
 - A start taken back during the pass (`StartReq.Wanted`) is released before any refusal or cap is written.
 
 **The 6 h deadline of a fix** does not end that wait while the card is open and the agent is refused. The first pass that finds it guarded closes the card and counts the 6 h from then (`db.RestartWatchmanFixDeadline`). Once the owner marked the card done, it counts from the first refusal.
@@ -72,6 +72,8 @@ It has no `watchman_starts` row; it stays owed on its item. An agent refusal spe
 - the owner marked its card done (the item is then also marked done and does not come back under Waiting for you);
 - another agent session was created on the target itself since the handover was decided (not a failed launch, a shell, one being deleted or one on a sub-target);
 - the target is done, dismissed, deleted or on another workbench.
+
+The claim reads these again. It also refuses while another handover's start on the target is under way. Except for a card marked done, the item stays under Waiting for you with its reason.
 
 An older live session on the target does not hold it back. A deleted handover ask ends it, refused before or not.
 
@@ -92,7 +94,7 @@ An open task of an armed target is checked against what landed on main, so a tas
 ## Limits
 
 - A finished target armed again cannot reach main again. A target without an umbrella whose last merge parked never counts as finished.
-- The drive's place-failure card is written once per target ever: after the owner clears it, a later run of failures writes no new card.
+- The drive's read-failure card and its place-failure card are each written once per target ever: after the owner clears one, a later run of the same failures writes no new card.
 - Relevance sees only the last 50 main log lines, so a task done by older work is not found.
 - "Never beside the parent" holds only when a helper's hand-over names the inherited target itself. One about a sub-target of it looks at that sub-target alone.
 - A live but idle session on the target holds a helper's next session with no time limit, and the owner is not told.

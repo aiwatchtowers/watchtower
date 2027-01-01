@@ -118,6 +118,7 @@ The ask tool's `PreToolUse` denial uses the away reason too. The arming is read 
 
 **Restarts**
 
+- A stalled OpenCode session under a session host of an older build (no `plugin_watch`): the restart stops it, then its replacement is refused (`host_outdated`) and the stall parks with that reason. Restart Watchtower's terminal host, then start the session.
 - A Take back after the last read and before the launch is not seen: the replacement's agent still starts, and `completeRestart` then ends the session the owner took back.
 - A held item in state `deciding` is not moved to the replacement (a live worker holds its lease).
 - A crash between the stop and the launch of a long-call card's yes leaves the session stopped with no owed marker. The same holds for a crash between another restart's hand-over and its launch.

@@ -66,7 +66,7 @@ Cards (`OnboardingConnectPlan`): Slack for Work communication; one Google card f
 
 ### Jira boards
 
-After a connect the sheet shows a board step (`JiraBoardChoiceView`): the boards of the site just added, or of every enabled site when it added none (`JiraBoardPicker.sites`), with nothing preselected. **Done** writes only the changes through `jira boards select|deselect`; the daemon syncs later. **Skip** leaves no board, which readiness reports as `needsSource(.jiraBoards)` ([first-run.md](first-run.md)).
+After a connect the sheet shows a board step (`JiraBoardChoiceView`): the boards of the site just added, or of every enabled site when it added none (`JiraBoardPicker.sites`), with the boards already selected checked. **Done** writes only the changes through `jira boards select|deselect`; the daemon syncs later. **Skip** changes nothing. A site with no board selected, readiness reports as `needsSource(.jiraBoards)` ([first-run.md](first-run.md)).
 
 The daemon restart is held while this step is up (`JiraAccountsViewModel.addAccountHoldingRestart`) and applied once when the sheet closes, however it closes (`finishBoardStep`): one restart under `.restart`, none under `.deferred`. A sheet closed while `jira add` is still in the browser makes the connect apply its policy itself.
 
@@ -104,8 +104,8 @@ The daemon restart is held while this step is up (`JiraAccountsViewModel.addAcco
 
 ## After onboarding
 
-- **Related features**: a source kind first connected outside onboarding (Slack or mail → Work communication, a calendar → Meetings, Jira → Tasks & Jira) offers that goal's features that are off. Nothing turns on without **Turn on**, which uses `FeatureManagerService.enableNow` (never Settings' staged changes) and restarts the daemon once; a retry after a failed restart only restarts. Always-on features are not offered. The sheet (`FeatureSuggestionPresenter`) waits until no Add account sheet is up and closes only by its own buttons.
-- **Sidebar**: a tab shows when its feature rule and its source rule both hold (`SidebarDestination.isVisible`, `ConnectedSources`). Statistics needs Slack or mail; Catch-Up needs any source and one of `secretary-inbox`, `slack-digests`, `stream-digests`; Home, Inbox and Meetings have no rule. A selection on a hidden tab falls back to Home.
+- **Related features**: a source kind first connected outside onboarding (Slack or mail → Work communication, a calendar → Meetings, Jira or Linear → Tasks & Jira) offers that goal's features that are off. Nothing turns on without **Turn on**, which uses `FeatureManagerService.enableNow` (never Settings' staged changes) and restarts the daemon once; a retry after a failed restart only restarts. Always-on features are not offered. The sheet (`FeatureSuggestionPresenter`) waits until no Add account sheet is up and the welcome tour is closed, and closes only by its own buttons.
+- **Sidebar**: a tab shows when its feature rule and its source rule both hold (`SidebarDestination.isVisible`, `ConnectedSources`). Statistics needs Slack, mail or Slack Live; Catch-Up needs any source and one of `secretary-inbox`, `slack-digests`, `stream-digests`; Home, Inbox and Meetings have no rule. A selection on a hidden tab falls back to Home.
 - The quiet "+ Connect Slack, Mail, Jira…" row names the kinds still missing, opens Connections, and hides for good with its × (`sidebar_connect_row_dismissed`).
 
 ## Where the code is

@@ -76,7 +76,7 @@ Both sides run the cases of `internal/policy/testdata/policy_cases.json` (POLICY
 **`CompanyBundle`** (the text of a company link)
 
 - It is kept only when `companybundle.Parse` accepts it. It goes before the stored bundle of the same company and is never written to `company/<slug>.json`.
-- At daemon start, before any sync, `company.ApplyForcedChanges` compares it with the last one seen (`company/.forced-<slug>.seen`) and marks the accounts of changed apps with `company_changed_app`, so that they log in again. A first sight marks nothing.
+- At daemon start, before any sync, `company.ApplyForcedChanges` compares it with the last one seen (`company/.forced-<slug>.seen`) and marks the accounts of changed apps with `company_changed_app`, so that they log in again. With no usable record, or a stored bundle written after it, it compares with the stored bundle of that company. Only with neither does a first sight mark nothing.
 - The Mac shows the company with **Connect all**; nothing connects before the press ([company-setup.md](company-setup.md)).
 
 **`AllowAtlassianAPIToken`**, **`AllowOwnGoogleProject`**

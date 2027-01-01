@@ -4,7 +4,7 @@ After the twin's **Approve**, Watchman merges the work itself: a task into its u
 
 Specs: `docs/superpowers/specs/2026-12-01-watchman-autofinish-design.md`, `docs/superpowers/specs/2026-12-08-watchman-settings-design.md`, `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` §5.8. Contracts WATCHMAN-01, 03, 04 in [docs/inventory/watchman.md](../inventory/watchman.md).
 
-The agent does not merge: its own `gh pr merge` waits (WATCHMAN-01). An armed session's instructions end with one of two lines (`watchmanMerges`): Watchman merges this session's PR itself after its Approve and green CI, or the owner merges. `umbrella` gives Watchman's line only to a session on a task under an umbrella, judged by the branch a review would read now (`tools.ResolveReviewSource`). A failed read, or no local `origin/HEAD`, gives the owner's line.
+The agent does not merge: its own `gh pr merge` waits (WATCHMAN-01). Under `all`, a merge that qualifies can run on a one-time pass pinned to the checked head ([watchman-passes.md](watchman-passes.md)). An armed session's instructions end with one of two lines (`watchmanMerges`): Watchman merges this session's PR itself after its Approve and green CI, or the owner merges. `umbrella` gives Watchman's line only to a session on a task under an umbrella, judged by the branch a review would read now (`tools.ResolveReviewSource`). A failed read, or no local `origin/HEAD`, gives the owner's line.
 
 ## Who merges: one rule
 
@@ -40,12 +40,13 @@ The PR is read again on every pass.
 
 **A retargeted PR** parks: `the PR targets <base>, not <default>`, or `the PR merged into <base>, not <default>`. A merge call settled on a close or an open retarget is released for that PR only: another PR of the branch may merge, but that one, reopened or pointed back, is never merged by Watchman again (`Watchman already called merge on this PR before it was retargeted; merge it by hand`).
 
-**A deleted session** parks the item (`the task's session was deleted`) while the work is armed, before any PR is opened or fix asked for; taken back, it is superseded without a card. Only an item with a merge-call mark still owed goes on, so that merge is settled.
+**A deleted session**, or one being deleted, parks the item (`the task's session was deleted`) while the work is armed, before any PR is opened or fix asked for; taken back, it is superseded without a card. Only an item with a merge-call mark still owed goes on, so that merge is settled.
 
 **A target moved to another workbench folder**
 
-- Before any merge call the final item is superseded, and the drive queues it again for the new folder. The queue writes nothing when the target moved after the drive read its folder.
-- After a call it parks `the target moved to another folder after the merge call`. A PR found merged after such a move moves no leaf.
+- Before any merge call the final item is superseded, and the drive queues it again for the new folder. The final merge is queued only if the target is still in the folder that the drive read and the approving round's merge item belongs to that same folder.
+- After a call it parks `the target moved to another folder after the merge call`, also when its approving round went stale meanwhile and when the target moved while the merge was in flight.
+- A PR found merged after such a move moves no leaf. The item parks when Watchman called the merge; else it is superseded, so an Approve in the new folder can queue it again.
 
 **Is the task still wanted** (`stillwanted.go`): a task that looks obsolete ([watchman-finish.md](watchman-finish.md)) parks the merge (`the task looks obsolete: <reason>`), and so does a task the owner changed after the review.
 
@@ -73,8 +74,8 @@ A conflict, red CI or a branch not in its umbrella is a line typed into the sess
 - Every line Watchman types starts `Watchman: `. The session feed reads that prefix as a Watchtower line (`via: watchman`), so it never becomes an owner precedent or an owner line in a restart brief.
 - At most 3 requests per branch since it last merged; the next parks (`the PR could not be fixed: …`).
 - The request is noted (`fix_head`) before the line is typed, so a line goes at most once per head. A line lost after that (a crash, a host that failed after the paste, a refused Return) ends in the 6 h park.
-- **Checked right before typing**, held lines included (`fixStillOurs`): any line is dropped after a Take back or when its request is not the current one. Only the line that asks to merge (`isMergeRequest`) is also dropped when the merge became the owner's or the setting cannot be read. The next pass then judges afresh. A session started to make the merge gets the same check before its start is claimed (`mergeStillOurs`).
-- **With no live session**, or one that takes no typing, a **fix session** starts through the start path. A session-only arming, or a session that cannot type, parks at once.
+- **Checked right before typing**, held lines included (`fixStillOurs`): any line is dropped after a Take back or when its request is not the current one. Only the line that asks to merge (`isMergeRequest`) is also dropped when the merge became the owner's or the setting cannot be read. The next pass then judges afresh. A session started to make the merge gets the same check before its start is claimed, a retry too (`mergeStillOurs`): a refusal starts nothing and counts no start.
+- **With no live session**, or one that takes no typing, a **fix session** starts through the start path. A retry that starts one gives the wait a new 6 h from that start, with no fix request counted. A session-only arming, or a session that cannot type, parks at once.
 
 **The place of a fix or umbrella session.** It starts on the branch itself, never on a fresh one, whose review would not be that branch's: in the checkout that has it (`git worktree list`), else in a worktree made after a fetch (`workbenchgit.BranchWorktree`, `.claude/worktrees/br-<branch>`).
 
@@ -89,6 +90,8 @@ Background git reads run through `TwinDeps.ReadRun` (`GitRead`: no fsmonitor com
 A merge that is the owner's stays one `queued` `merge` item marked by `owner_merge_since`. `owner_merge_card` is JSON: `pr` (0 = a task), `base`, `branch`, `title`, `has_ci`, `not_landed_at`, `settle_held`.
 
 - A PR reaches the card when its CI is green, or when none reported in 30 min (`has_ci` false). A mergeability GitHub has not computed delays it up to 10 min.
+- A merge held by a goal's cap goes the same way as one held by the project: the card here, or the guard's stop for the agent's own merge. Nothing is dropped.
+- **Open PR** opens `pr_url`, which the gate stores from gh's answer (`db.OwnerMergeCard.PRURL`). The iPhone keeps only an http(s) address with a host (`WatchmanMergeCards`) and hides the button without one.
 - For a task, the sessions working on it are told once that merging into the umbrella is the owner's.
 - Each later pass (every 10 min) looks for the landing by itself, in `origin/<umbrella>` for a task, so an unpushed merge is not found.
 
@@ -105,7 +108,7 @@ A merge Watchman made carries the call mark and is never learned as the owner's 
 
 ## Commands
 
-- `watchtower watchman merged --item N [--anyway]`: the card's gestures. Tower command `watchman.merged {item, anyway}` → `{requested: true}`; `changed` when the merge does not wait for the owner.
+- `watchtower watchman merged --item N [--anyway]`: the card's gestures. Tower command `watchman.merged {item, anyway}` → `{requested: true}`; `changed` when the merge does not wait for the owner, `not_permitted` for a caller that is not the signed Desktop or a phone with the Permissions grant. A repeat is safe. The phone sends it as `watchman_act`; a tap older than 10 minutes answers `expired` and writes nothing.
 - `watchtower watchman goal merge-cap --target N [--mode project|umbrella|off] [--json]`: the goal's cap; without `--mode` it only reads. JSON: `ok`, `target_id`, `cap`, `project`, `mode` (in force), `allowed`, `error`. A mode wider than the project's is refused.
 
 Both writes are owner verbs, refused under an AI agent's markers.

@@ -29,7 +29,7 @@ The set is narrow and pinned (`narrowSurfaces`, `internal/tools/surfaces.go`, AG
 Rules:
 
 - **Scope of reads** is the goal's workbench, not its subtree: a goal must see a neighbour that holds a claim or blocks a task. A goal whose target is in no workbench is refused every workbench tool, and `tools/list` leaves them out. No built-in, folder mount, Quick Connection, connector or `get_action` is mounted.
-- **Provider**: Claude or Codex only; a provider with no tool child is draft-only.
+- **Provider**: one with a tool child (a CLI transport); any other is draft-only.
 - **No card per step.** In the owner's own turn the writes run at once: migrations 00234, 00278, 00279, 00284 and 00285 seed `execute` trust on the `watchman` surface with `INSERT OR IGNORE`, so an owner's earlier `ask` stays. Settings has the per-tool switch back to a card. A move of a group that is not clean always files a card.
 - **Approve checks again** in its own transaction: a deleted target, chat or session, or a session that moved to another target, fails the card and writes nothing.
 - **Who wins**: the goal is a compare-and-set on its revision, so a card from an older revision fails as stale. The instruction has no revision: the last write wins.
@@ -76,7 +76,7 @@ The chat takes images, PDFs and text files the way the main chat does. Every oth
 
 ## Model pick
 
-- The pick is per chat (`chat_conversations.provider`/`model`, NULL = Auto): Auto, Claude or Codex (`providers.RunsChild`). Writers: `chat.new` routing, `chat.set_model`, the hub's `tune_turn` routing; the last write wins.
+- The pick is per chat (`chat_conversations.provider`/`model`, NULL = Auto): Auto or any allowed CLI provider (`providers.RunsChild`). Writers: `chat.new` routing, `chat.set_model`, the hub's `tune_turn` routing; the last write wins.
 - The Mac always mounts `--tools chat` and passes no `--provider` or `--model` (`testGoalChatAlwaysMountsChatTools`). The child reads the pick once under the turn lock, before the prompt (`applyModelPick`); a turn of a waiting phone message reads it from its `chat_taken_turns` row.
 - A pick pins the turn: no fallback, and a provider whose CLI is missing fails visibly. A provider that is no longer offered (`chatstore.OffersPick`, managed preferences included) runs Auto with the columns kept. A failed read fails the turn before anything is written.
 

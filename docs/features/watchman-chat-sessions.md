@@ -23,6 +23,22 @@ Spec: `docs/superpowers/specs/2026-12-13-watchman-chat-session-control.md`. Over
 - **Restart** keeps the old session's parent, as the twin's stall restart does (`internal/watchmanact/stall_restart.go`). A child with no target cannot be restarted, since there is no brief to replay.
 - **Undo** is the opposite tool (restart for a stop). A message and a close have none, and `close_session` offers no Retry (`no_retry_tools.json`, Swift `noRetryTools`).
 
+## Answering an ask
+
+`answer_ask` stores the answer through `internal/askanswer` and writes the `orchestrator_answers` row in the same transaction, so the learner never takes the answer as the owner's own. The ask must still be open: the first answer wins, and a later one is refused.
+
+**A held answer.** When the session cannot take the line now, the Answerer holds it only in its own process, which ends with the turn. So the tool queues the line as a session message, and the daemon types it after the owner's line.
+
+- It goes to the session that the ask named at the write, not to the one read before: a stall restart may have carried the ask to its replacement.
+- When the queueing fails, the answer stays stored and the result says that the line was not queued. Nothing tries it again.
+
+## A call that was interrupted
+
+A process that dies inside a call leaves its `agent_actions` row in `executing`. The daemon settles it each cycle (`SettleInterrupted`, `internal/orchestrator/settle.go`) as failed, `interrupted — result unknown`, and so does the chat's next turn.
+
+- The daemon does it only while both locks of the conversation are free: the turn lock and the apply lock. A running call or Approve holds one of them, so it is never settled under itself.
+- It covers only the tools of this chat that finish inside their own call. The call is never repeated by itself.
+
 ## Close
 
 `close_session` stops the session, cleans it up as the phone's close does (unmerged work and a shared worktree or branch are kept) and drops the row.
@@ -37,6 +53,15 @@ Spec: `docs/superpowers/specs/2026-12-13-watchman-chat-session-control.md`. Over
 ## The result line
 
 A done card carries `surface`. A `line` goes out only for surface `watchman` and the six session tools (`chatengine.ResultLine`, mirrored by Swift `ActionSummaryLines.lineTools`). It never carries error text: a fixed phrase, or a typed refusal's fixed `Line`. Logs carry ids plus `%T` or the refusal code (FILES-01).
+
+## The name `orchestrator`
+
+The word in code and table names comes from a chat about a whole project, which the product does not have. This chat uses some of its parts; the rest is old data.
+
+- Chats with `context_type = 'orchestrator'` are shown nowhere. Once a day the daemon deletes their messages and turn keys older than 14 days (`phaseOrchestratorRetention`); action rows, and the turn keys of a goal's chat, stay. A message whose parent was deleted becomes a root, and `chat_conversations.tail_floor` (00243) marks it as one on purpose.
+- `orchestrator_now` and `orchestrator_undo` have no reader. Deleting or merging a workbench drops its `orchestrator_now` row; an `orchestrator_undo` row goes with its action.
+- `ai query --compose orchestrator` is refused. The taps `orchestrator.undo`, `.confirm`, `.clear` and `.now_refresh` of an older phone answer `not_supported`. The Mac opens a saved console pane as the board.
+- In use: `orchestrator_turns`, `orchestrator_answers`, and the hub slices `orchestrator_feed` and `orchestrator_setup` ([go-hub.md](go-hub.md)).
 
 ## Accepted races and limits
 

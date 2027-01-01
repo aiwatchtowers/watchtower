@@ -2,7 +2,7 @@
 
 Hard limits are the actions only the owner may take: a merge, a release, a force push, a message. Go tables decide them; the model never does. Four layers stop them while a session is handed over. Overview: [watchman.md](watchman.md). What a stopped call can still get: [watchman-passes.md](watchman-passes.md). The contracts are WATCHMAN-01 and WATCHMAN-05 in [the inventory](../inventory/watchman.md), with the full table and the guard tests. Spec: `docs/superpowers/specs/2026-12-25-watchman-fewer-handoffs-design.md`.
 
-### Three answers to a stopped call
+## Three answers to a stopped call
 
 `watchman.Classify` (Go, no model) gives every guarded call and permission request one class:
 
@@ -26,7 +26,7 @@ Hard limits are the actions only the owner may take: a merge, a release, a force
 
 - **The tables** (`internal/watchman/hardlimit.go`, `extralimit.go`): `watchman.CheckLimits(PermissionAsk, extra)` is the built-in `ParkedBy` rows, then the owner's. `watchman.Classify` turns the hit into a class.
 - **The owner's limits** (`watchman_extra_limits`): a `command` row parks a Bash command whose words (wrappers stripped, the program by base name) start with the pattern's words; a `tool` row a tool by name or by its MCP suffix `__<pattern>`. They are not applied to ask text, only when the agent runs the command or tool. A limit on the tool Bash stops every command.
-- **Merges**: every PR merge the agent runs parks whatever its base, because a base read can be pointed at another repository too many ways (`-R`, `GH_REPO`, a `cd`, aliases). A merge word beside `gh`, `hub`, `api`, `graphql`, `pulls` or `curl` alone does not park; in a shape that cannot be read it makes the call a rewrite.
+- **Merges**: every PR merge the agent runs parks whatever its base, as `-R`, `GH_REPO`, a `cd` or an alias can point a base read elsewhere. Under `all` a pinned one can get a pass ([watchman-passes.md](watchman-passes.md)). A merge word beside `gh`, `hub`, `api`, `graphql`, `pulls` or `curl` alone does not park; in a shape that cannot be read it makes the call a rewrite.
 - With the shared branches unknown, every destructive ref move with an explicit target parks. `rm` counts in any position. A `git push` with no refspec is not parked: the pre-push hook covers it.
 - **Outward MCP tools**: on a server named `atlassian`, `jira`, `confluence`, `linear` or `github`, a tool whose name words hold a write verb, unless its first word is a read verb. `create_pull_request` and `update_pull_request` pass as the agent's own workflow.
 - **Ask text** (`watchman.AskParkedBy`): patterns for `main_ref`, `force_push`, `release`, `tag`, `testflight` and `outward`, English and Russian, Markdown marks stripped. A behavior contract or a guard test is no row: `watchman.MentionsContract` gives the ask the contract fact line and the `owner` choice instead ([watchman-twin.md](watchman-twin.md)).

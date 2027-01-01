@@ -25,7 +25,7 @@ A call the guard stopped can run once with a pass: Watchman's for a call he chec
 
 A call that a pass let run can still raise the agent's permission prompt. The same yes answers it: one prompt of the same call, within 2 minutes (`PromptPassFor`), while the session is handed over. The request is stored as allowed with `decided_by` `owner_pass` (the owner's pass; not learned from) or `watchman` (Watchman's pass, and only while the call still reads as `review`, or is the merge `auto_merge: all` leaves to him). When that cannot be read, the prompt goes the usual way.
 
-### The owner's pass
+## The owner's pass
 
 Only the owner gives it, by a press in the app or a verb in a terminal (refused under an AI agent's markers, and confirmed by the running app). Allowing one stop settles the same stop of the session with it (same call, or same pull request).
 
@@ -64,7 +64,6 @@ With `all`, and no goal's merge rule that narrows it, the hook does not park a m
 
 - For a tool other than Bash the yes finds the agent's prompt only when both hooks get the same input, byte for byte.
 - A script file is judged by its call, not by its content. A pass is for the call's text, so a file can change between the answer and the run. Pushes and tags still meet the `pre-push` hook.
-- With `blocked` turned off on the board and a lead session's stop on the parent target, the agent going on is not noted on that stop, so **Allow** there still gives a pass.
 - A merge's base that moves and is merged between two reads is not noticed. While GitHub cannot be read or the background service is off nobody reads the base, and the pass stands for its 30 minutes whatever it becomes.
 - The hook sees only its own `GH_HOST`, not one the agent's shell profile sets, and the question does not name the host.
 - After a failed push check "Parked for the owner: …" still stands above the line that says it is not a no; a missing CLI reads as a refusal.

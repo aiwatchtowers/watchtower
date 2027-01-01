@@ -39,7 +39,7 @@ The card is in the task's detail in Watchman's panel, in the journal and in the 
 
 On the board (`WorkbenchTargetHold`) the open target is read with `watchman block show` on open, when it changes, after a press and every 10 s, after a cheap database check, so only a target that may be blocked starts the CLI. During the first read an empty card keeps the place, and **Work on It** is not the main button. A read that fails keeps the question on screen; with none it shows "Could not read what this task waits for.", and the next look 10 s later reads again.
 
-### Blocks that end by themselves (`watchmanact.CheckBlocks`)
+## Blocks that end by themselves (`watchmanact.CheckBlocks`)
 
 A pass over the held tasks on every tick of the twin's loop, with no model and no network. Its lines go only to sessions that are handed over (WATCHMAN-04), at most one question per session and pass:
 
@@ -52,7 +52,7 @@ A pass over the held tasks on every tick of the twin's loop, with no model and n
 
 The first time a block needs the owner, `needs_owner_at` is stamped, and that sends `agent.task_needs_you` once per block ([notifications.md](notifications.md)). The notification's text is redacted; the card shows the step as the agent wrote it. An ask sends its own notification instead.
 
-### Holds from the plan (`watchmanact.SetPlanHolds`)
+## Holds from the plan (`watchmanact.SetPlanHolds`)
 
 A task whose intent names a plan task (`<path>.md — Task <n>`) waits for the targets of the tasks its "Depends on:" line names, so the drive does not start it before them. The hold is a block with `blocked_by_plan = 1` on the first unfinished one; when that finishes, `CheckBlocks` moves it to the next or frees the task.
 
@@ -84,7 +84,7 @@ A task whose intent names a plan task (`<path>.md — Task <n>`) waits for the t
 - A line caught by a crash in the middle is typed once more, starting `If you have not seen this yet: `, and never a third time. The line after a denied prompt is stored the same way, so it survives a restart.
 - A start that ran ends its lines as `opened`; a line still `opening` after 2 minutes is offered again.
 
-### Verbs
+## Verbs
 
 - `watchtower watchman guard allow|deny|retry <item> [--note] [--seen <key>] [--json]` settles a stop; `retry` reads the pull request again and takes neither a note nor `--seen`. `guard show <item>… [--json]` prints the question of a stop and writes nothing. `guard push-check` is the pre-push hook's own.
 - `watchtower watchman block done|cant|unblock|go-on|keep|ask|send <target> [--note] [--seen <key>] [--json]` is each other button. `send` needs a note, `keep` takes none, a note has at most 2,000 characters. `--seen` is the key of the block the owner looked at; another key answers `ok: false, moved: true` and writes nothing. `ok: true, moved: true` from `guard allow` is another case: the pull request changed on GitHub and the new question is stored.

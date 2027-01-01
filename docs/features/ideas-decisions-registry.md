@@ -25,7 +25,7 @@ Stage 1 is cheap and runs over all material. Stage 2 is one strong-tier call ove
 
 - The stream digests are their own daemon phase (`phaseStreamDigests`), on with `streams.enabled` (default on) every `streams.interval_hours` (6). They do not depend on `ideas.enabled`, because the Digests tab shows them too. The sync of Jira comments also follows `streams.enabled` (`jiraCommentSyncEnabled`), and the Inbox's Jira mentions need it.
 - Stage 2 is the built-in automation **Idea finder** (`idea-finder`, `phaseIdeaFinder`, after the stream digests). It needs `ideas.enabled` (default on) and runs every `ideas.mine_interval_hours` (6; **Every** on its card, 1–24 h). Its prompt is edited on the card. When the built-in is not active, the older `phaseIdeas` runs instead ([built-in-automations.md](built-in-automations.md)).
-- A run that failed before the model call still counts for the interval, so it is not tried again on every cycle (`stampIdeasIfNotRan`).
+- A run that failed before the model call still counts for the interval, so it is not tried again on every cycle (`stampIdeasIfNotRan`). A run that has to wait for the model does not count, and is due again in the next cycle.
 - Other settings: `ideas.max_comment_issues_per_sync` (50 issues a sync get their comments fetched) and `ideas.max_prompt_chars` (60,000).
 
 ## Floors
@@ -73,8 +73,9 @@ A floor is the point up to which a source has been read. A run moves a floor onl
 
 `watchtower ideas mine --from <date> [--to <date>]`, or **Find Ideas in Past Messages…** in the Inbox, mines a range (`internal/ideas/backfill.go`).
 
-- The lowered floors live in memory only. At the end each stored floor becomes the larger of its old value and the point reached. So a killed run changes no floor, and the daemon does not mine the range again.
-- It repeats both stages until the range is done, at most 50 rounds. The chat floor is not lowered. Mail and Jira windows that already have stream digests are skipped.
+- The lowered floors live in memory only. At the end each stored floor becomes the larger of its old value and the point reached. So a killed run changes no floor, and the daemon does not mine the range again. With `--to`, the stream-digest floor stays below the first unread digest outside the range, so the next run still mines it.
+- It drains stage 1, then stage 2, each for at most 50 rounds, so a slow first stage cannot use up the second one's. The chat floor is not lowered.
+- An account whose window is already fully covered by stream digests is not digested again; it still runs its ordinary pass from the stored floor.
 - It uses the prompt of the Idea finder's current recipe and writes no `automation_runs` row. `ideas mine` without `--from` runs stage 1 and then the built-in itself.
 - **Lock.** `ideas_backfill.lock` in the workspace folder (`AcquireBackfillLock`) lets one of them work: the stream digests, stage 2 or a backfill. The holder renews it every 30 minutes; a lock older than 2 hours is taken over. Who loses the race skips, and the run is `skipped`. A holder removes only its own lock.
 
@@ -83,7 +84,7 @@ A floor is the point up to which a source has been read. A run moves a floor onl
 - **Inbox, Idea finder folder** (`InboxIdeaPane`, `IdeaDetailPane`, `IdeasViewModel`): every item but the merged ones. What waits for a verdict stands under **Waiting for you**: proposed ideas and facts, `chat_born` decisions, and judged items with new evidence. An ordinary decision never asks.
 - These items count in the folder's number but not in the Inbox badge: `waitingCounts` (`internal/inboxfeed/counts.go`) leaves them out ([inbox-core.md](inbox-core.md)).
 - The buttons follow kind and status: **Approve**, **Make a Task** (ideas only), **Not now** (1 week, 1 month, no date; not for facts), **Reject**, **Merge…**, **Activate**, **Drop**; for a decision **Supersede** and **Reverse**.
-- `snooze_until` is stored as `yyyy-MM-dd`, in old rows as a full ISO time. No reader compares it.
+- `snooze_until` is empty, an owner-local `yyyy-MM-dd`, or in old rows a full ISO time; a reader must accept all three. The row state of ideas inside automation artifacts compares it (`ideaSnoozedClause`, `internal/inboxfeed/counts.go`): a snoozed idea is not open there until that day. A value in another form counts as not snoozed, so that the idea is never lost.
 - **+** makes an idea or a fact by hand. A decision is added in **Digests → Decisions**, the ledger with its own unread mark (`seen_at`).
 - **Digests** shows Slack digests, stream digests and meeting recaps by day.
 - **Discuss** is a chat about one item (`IdeaChatSurface`, context type `idea`, [embedded-chat.md](embedded-chat.md)).
@@ -103,7 +104,7 @@ A floor is the point up to which a source has been read. A run moves a floor onl
 ## Limits
 
 - Mining the past makes no stream digests for Linear.
-- Jira comments past the first 20 of an issue are not read.
+- Of an issue's new comments only the newest 20 are read. The floor then passes the issue, so the older ones are never read (IDEA-01).
 - IMAP messages are not grouped by subject.
 - Nothing tells the owner that an item became searchable after a late **Approve**.
 - A reply that still streams after 30 minutes may be read before it ends.

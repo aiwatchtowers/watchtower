@@ -37,6 +37,7 @@ The **Watchman** section of Project setup (`WatchmanProjectSettingsSection`), op
 
 - `WatchmanProjectSetupModel`, one per workbench (`WatchmanCenter.setup(workbench:)`), reads the database and writes through the CLI verbs. `merged(item:anyway:)` backs the merge card's gestures. The Goal field writes the database itself with a compare-and-set ([watchman-arming.md](watchman-arming.md)).
 - Adding a limit and the backtest table are CLI only.
+- On the iPhone it is **Project Setup…** in the workbench switcher's menu (`ProjectSetupPage`), fed by the hub slice `orchestrator_setup` ([go-hub.md](go-hub.md)).
 
 ## iPhone
 

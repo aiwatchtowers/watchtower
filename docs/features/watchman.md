@@ -30,8 +30,6 @@ Contracts: WATCHMAN-01 to 10 in [docs/inventory/watchman.md](../inventory/watchm
 | [watchman-iphone-session.md](watchman-iphone-session.md) | the session screen, hand-over and progress on the iPhone |
 | [watchman-iphone.md](watchman-iphone.md) | the goal's chat on the iPhone, messages that wait |
 
-[watchman-orchestrator.md](watchman-orchestrator.md) says what replaced the former project console.
-
 ## Rules that hold everywhere
 
 - **Learning never acts** (WATCHMAN-06). Acting code is in `internal/watchmanact` and runs only for work the owner handed over (WATCHMAN-04). There is one mode: armed or not.
@@ -50,7 +48,7 @@ Contracts: WATCHMAN-01 to 10 in [docs/inventory/watchman.md](../inventory/watchm
 | `internal/watchmangoal` | goals, criteria, the hand-over, Take back, progress |
 | `internal/watchmanblock` | what holds a task |
 | `internal/askanswer` | the one writer of an ask's answer, the owner's and the twin's |
-| `internal/orchestrator` | the turn and the tools of the goal's chat |
+| `internal/orchestrator` | the session tools of the goal's chat, the bounds of a check-in, the settling of interrupted actions, the read models of the phone's feed and Project setup |
 | `internal/db/watchman*.go` | the tables and their transactions |
 | `internal/daemon/watchman*.go` | the loops below |
 | `cmd/watchman*.go` | the CLI |
@@ -63,13 +61,14 @@ Desktop: `WatchtowerDesktop/Sources/Services/WatchmanCenter.swift` and `Watchtow
 |---|---|---|
 | `startWatchmanLearner` | at start, on a wake, each cycle | the learning backfill |
 | `phaseWatchmanAI` | each sync cycle | learns new rows; weekly profiles; launches the weekly backtest as a child process |
-| `startWatchmanTwin` | on a wake and every 60 s | items, stalls, merges, the drive, holds |
+| `startWatchmanTwin` | a pass at start, on a wake and each sync cycle; a light tick every 60 s | the pass: items, merges, plan holds, the drive. The tick: held lines, the owner's lines, blocks, stalls, stopped merges |
 | `runWatchmanRelevance` | on a wake and every 60 s | whether a task is still needed |
-| `startWatchmanJudge` | on a wake and every 60 s | whether a goal is reached |
-| `startWatchmanCheckin` | on a wake and every 60 s | the minute pass and the timed reports |
+| `startWatchmanJudge` | at start and every 60 s | whether a goal is reached |
+| `startWatchmanCheckin` | at start and every 60 s | the minute pass and the timed reports |
 | `phaseWatchmanUpkeep` | each sync cycle | prunes arming rows, rewrites the sidecar, keeps the Mac awake |
+| `orchestratorPhases` | each sync cycle, paused too | settles interrupted actions of a goal's chat ([watchman-chat-sessions.md](watchman-chat-sessions.md)) |
 
-Wakes reach the daemon as a SIGUSR2 or through the tower; a lost wake costs at most one tick.
+Wakes reach the daemon as a SIGUSR2 or through the tower. A lost wake delays the twin's decisions, merges and starts until the next wake or sync cycle; while sync is paused no cycle comes.
 
 ## Tables
 

@@ -6,12 +6,12 @@ Specs: `docs/superpowers/specs/2026-11-21-watchman-tuning-design.md` §2; `docs/
 
 ## The arming rows
 
-- `watchman_arming` has one row per armed session or target (`scope`, `ref_id`, `armed_at`, `armed_by`), UNIQUE `(scope, ref_id)`. A new arm replaces the row and keeps `armed_at`. An armed target covers every session under it, also those started later.
+- `watchman_arming` has one row per armed session or target (`scope`, `ref_id`, `armed_at`, `armed_by`), UNIQUE `(scope, ref_id)`. Arming what is already armed changes nothing: the row keeps its `armed_at`, `armed_by` and `replaced_by_session_id`. An armed target covers every session under it, also those started later.
 - **Writers**: `watchman arm` and `watchman disarm` (owner verbs, refused under an AI agent's markers), which the Desktop runs, and the Go hub for the phone ([go-hub.md](go-hub.md)). All write through `internal/watchmangoal` or `internal/db` and then run `watchmanact.SyncArming`, so the rows, the sidecar and the git hooks have one implementation.
 - **Verbs**: `watchman arm --session N | --target N | --all-running [--only ids]` with `--check`, `--hand-over-file`, `--instructions-file`, `--undo-take-back`, `--json`; `watchman disarm --session N | --target N | --all`. `--check` writes nothing. The JSON keys are pinned by `TestWatchmanArm_JSONKeysPinned`.
-- **The first hand-over on a workbench** turns Watchman and Agent analytics on in the arming's own transaction (`watchmangoal.PlanTurnOn` takes the learning estimate before it). A refused or crashed hand-over leaves both off. The learner is woken after the commit.
+- **The first hand-over on a workbench** turns Watchman and Agent analytics on in the arming's own transaction (`watchmangoal.PlanTurnOn` takes the learning estimate before it). A hand-over that is refused, or crashes before its commit, leaves both off. The learner is woken after the commit.
 - **`--all-running`** arms all or nothing. A session that ended since the confirmation is dropped (`dropped`) and the rest are armed; a batch left empty refuses, and so does a single `--session` that ended.
-- **Take back** stops new decisions. An item already deciding finishes and races normally (WATCHMAN-02). It removes only the session's own row: a session also covered by a target stays covered until the target is taken back.
+- **Take back** stops new decisions. An item already deciding finishes and races normally (WATCHMAN-02). It removes the session's own row and the rows of the sessions it replaced ([watchman-sub-sessions.md](watchman-sub-sessions.md)). A session also covered by a target stays covered until the target is taken back.
 - Every change nudges the daemon.
 
 ## The mode
@@ -57,12 +57,12 @@ Specs: `docs/superpowers/specs/2026-11-21-watchman-tuning-design.md` §2; `docs/
 `<workspace>/watchman.armed` lets hooks read the arming without the database (`watchmanact.WriteSidecar`, `RefreshSidecar`, `ReadSidecar`): `session <id>` and `worktree <path>` lines, `targets-armed`, one `limit <kind> <pattern>` per limit of the owner.
 
 - It is replaced by an atomic rename under a flock held from the database read on, so a later read is a later write.
-- `limits-unavailable` stands for limits that could not be written or read; the guard then refuses everything it cannot judge. The line stays until the next sync rewrites the file.
+- `limits-unavailable` stands for limits that could not be written or read. When the guard cannot read the database either, it denies every tool call of an armed session. The line stays until the next sync rewrites the file.
 - A failed write leaves the rows written (`sidecar_error` in the JSON), and upkeep rewrites the file. Unknown lines are skipped.
 
 ## Upkeep (`phaseWatchmanUpkeep`, every cycle)
 
-1. It writes missing lines of the goal chats first. While that fails or lines still come, every arming row stays until the next cycle.
+1. It writes missing lines of the goal chats first. It runs at most 5 feed passes a cycle and prunes only once one writes nothing; an error keeps every row for the next cycle.
 2. It prunes arming rows of ended or deleted sessions and removed targets. A session keeps its row while its handover or merge is open.
 3. It rewrites the sidecar and checks the git hooks of each armed worktree.
 4. It holds the Mac awake while any row exists (`Watchtower: Watchman has a session`), and releases it with the last.
