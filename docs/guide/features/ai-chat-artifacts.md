@@ -154,4 +154,4 @@ A document, table, code or HTML page has **Add to Knowledge** in its header. It 
 - [Chats](ai-chat.md)
 - [Writing and changing things from Chats](ai-chat-actions.md)
 
-For developers: [docs/features/chat-redesign.md](../../features/chat-redesign.md)
+For developers: [docs/features/chat-redesign-artifacts.md](../../features/chat-redesign-artifacts.md)
