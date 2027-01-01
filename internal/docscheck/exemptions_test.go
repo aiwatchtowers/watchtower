@@ -20,21 +20,14 @@ var exemptions = []Exemption{
 	{"internal/watchmanact/plantask_test.go", "docs/superpowers/plans/2026-01-01-example.md", "the comment names the test's made-up file"},
 }
 
-const contractText = "contract text, needs the owner's approval"
+const contractText = "the contract names removed code as history"
 
-// knownContractFailures are dead paths in docs/inventory. They are wrong, but
-// only the owner changes a contract. Do not add to this list: repair the path
-// with the owner's approval in the change that moves the file.
+// knownContractFailures are paths of removed code that docs/inventory names as
+// history. Do not add a path that a contract still needs: repair it with the
+// owner's approval in the change that moves the file.
 var knownContractFailures = []Exemption{
-	{"docs/inventory/README.md", "WatchtowerDesktop/Sources/Services/Chat", contractText},
-	{"docs/inventory/README.md", "internal/daemon/instruction_suggestions.go", contractText},
 	{"docs/inventory/README.md", "internal/hub/chatrun", contractText},
-	{"docs/inventory/chat.md", "WatchtowerDesktop/Sources/Services/Chat", contractText},
-	{"docs/inventory/chat.md", "WatchtowerDesktop/Tests/Core/ChatTurnStoreFixtureTests.swift", contractText},
 	{"docs/inventory/chat.md", "cmd/ai_session_conv_deleted_test.go", contractText},
-	{"docs/inventory/chat.md", "internal/hub/chatrun", contractText},
 	{"docs/inventory/dashboard.md", "internal/feed", contractText},
-	{"docs/inventory/workbench.md", "WatchtowerDesktop/Sources/Views/Workbench/SessionCleanupSheet.swift", contractText},
-	{"docs/inventory/workbench.md", "WatchtowerDesktop/Sources/WatchtowerCore/Services/SessionDeleteCleanupChoice.swift", contractText},
 	{"docs/inventory/workbench.md", "internal/daemon/instruction_suggestions_test.go", contractText},
 }

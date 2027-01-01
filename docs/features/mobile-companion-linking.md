@@ -1,6 +1,6 @@
 # Linking a phone to a tower
 
-How an iPhone and a hub (the Mac, or a headless server) agree on keys with a QR code and a four-digit check, how the phone keeps, ends and loses a link, and how the hub changes its keys. Part of [mobile-companion.md](mobile-companion.md). Keys and envelopes: [mobile-companion-encryption.md](mobile-companion-encryption.md). Several towers on one phone: [mobile-companion-multi-hub.md](mobile-companion-multi-hub.md). Linking over the relay: [relay-client.md](relay-client.md). Contracts E2E4, E2E13, E2E14 and E2E16: spec `docs/superpowers/specs/2026-10-12-mobile-e2e-encryption-research.md`.
+How an iPhone and a hub (the Mac, or a headless server) agree on keys with a QR code and a four-digit check, how the phone keeps, ends and loses a link, and how the hub changes its keys. Part of [mobile-companion.md](mobile-companion.md). Keys and envelopes: [mobile-companion-encryption.md](mobile-companion-encryption.md). Several towers on one phone: [mobile-companion-multi-hub.md](mobile-companion-multi-hub.md). Linking over the relay: [relay-client.md](relay-client.md). Contracts E2E4, E2E13, E2E14 and E2E16: [inventory](../inventory/mobile-encryption.md).
 
 Hub code: `internal/hub/link` (`Center`), `internal/hub/identity` (`Keyring`). Mac sheet: `MobilePairingModel`, `PairingGrants`, `MobileSettingsModel`. Phone: `WatchtowerMobile/Sources/Features/Onboarding/` (`LinkingViewModel`, `LinkFailure`, `LinkNotice`, `CloudKitLinkAccess`), host `AppRoot`.
 

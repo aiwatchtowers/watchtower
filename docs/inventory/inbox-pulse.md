@@ -9,17 +9,17 @@
 > proposed change that would break a guard test or remove a contract
 > must be raised as a question before touching code.
 
-**Writers outside the detectors:** the Inbox's Messages cards (C1, 2026-10-22): `read_at` on open (Desktop), Done/Hide/Snooze through `watchtower inbox resolve|dismiss|snooze`. Home writes no `inbox_items` row of its own: its Waiting for you rows press `inbox.act` like the Inbox's (Inbox redesign Task 15/16, 2026-11-30).
+**Writers outside the detectors:** the Inbox's Messages cards (C1, 2026-10-22): `read_at` on open and Done/Hide/Snooze go through the tower command `inbox.act` (ask #1368). Home writes no `inbox_items` row of its own: its Waiting for you rows press `inbox.act` like the Inbox's (Inbox redesign Task 15/16, 2026-11-30).
 
 **Module:** `internal/inbox/` + `WatchtowerDesktop/Sources/Views/Inbox/`
 **Last full audit:** 2026-07-06
 
 **What it is (since 2026-09-14).** `internal/inbox` is a **mechanical** pipeline
 with zero AI calls. `Pipeline.Run` = dedup → detectors (Slack mentions / DMs /
-thread replies / reaction requests per enabled account, Jira, Calendar, Gmail,
+thread replies / reaction requests per enabled account, Jira, Linear, Calendar, Gmail,
 IMAP, and the `briefing_ready` watchtower detector) → rule-based auto-resolve
 (INBOX-02) → archive/unsnooze → watermark (INBOX-09). `inbox_items` has **no
-screen of its own**: its readers are Catch-Up's `needs_you` area, the daily
+screen of its own**: its readers are the Inbox's Messages cards, Catch-Up's `needs_you` area, the daily
 briefing, meeting prep, custom-track scan material and the Slack reaction
 refresh. The sidebar "Inbox" tab is the action strip (`docs/inventory/reaction-commands.md`)
 with the Learned (INBOX-05) and Profile tabs beside it. Everything that used to
@@ -131,10 +131,10 @@ INBOX-05's rule store.
 
 ## INBOX-05 — I can see and edit what the assistant has learned about me
 
-**Status:** Enforced (reworded 2026-09-14; reached from the Inbox's root ⋯ since 2026-11-08)
+**Status:** Enforced (reworded 2026-09-14; reached from the footer of the **Inbox ⌄** menu since 2026-11-29)
 
-**Observable:** Learned Rules — opened from the root's ⋯ in the Inbox's
-folder menu, into the reading pane (it was the "Learned" tab of the inbox
+**Observable:** Learned Rules — opened from the footer of the **Inbox ⌄**
+menu, into the reading pane (it was the "Learned" tab of the inbox
 action strip, then the strip header's ⋯) — is the visible,
 editable store of `inbox_learned_rules` — mutes, boosts, manual rules — each
 with weight, source ("learned from my feedback" / "I added this manually"), and
@@ -245,6 +245,7 @@ deleted with the triage stage, not relaxed.
 
 ## Changelog
 
+- 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **INBOX-05** text only: Learned Rules opens from the footer of the **Inbox ⌄** menu (since 2026-11-29, #2427; `InboxListSwitcherTests.testMenuOpensLearnedRulesAndProfile`); no guard relaxed. The header names `inbox.act`, the Messages cards and Linear.
 - 2026-11-30 (Inbox redesign Task 16, #2427, spec `2026-11-28-inbox-redesign-design.md` §5 and C3): one writer removed, no contract changed and no guard changed. Home's Done/Hide on `inbox_items` rows (`LiveHomeFeedPerformer` → `watchtower inbox resolve|dismiss`) is deleted with the old Home feed zone; Home's Waiting for you reads the Inbox feed and presses `inbox.act`. The detectors, INBOX-02's auto-resolve and the watermark are untouched.
 - 2026-11-15 (adaptive Slack sync, #1709, approved in ask #1337): **INBOX-09 extended, no guard changed.** The Slack trigger detectors compare the watermark with when a message was stored (`messages.synced_at`, migration 00189; 0 = unstamped, read as the post time through the expression index `idx_messages_synced_at`), so a message stored late — by a run the adaptive cadence delayed or by a resumed search page — is still detected, and a skipped (not due) account does not freeze the watermark. The planned fill trigger and row rewrite were dropped (a rewrite of every row took 5–7 s on a synthetic 2M-row file); unstamped rows read as their post time, so every `TestInbox09_*` guard and fixture passes unchanged. See `docs/features/slack-adaptive-sync.md`.
 - 2026-11-08 (Inbox builder B Task 16, approved in ask #451): **INBOX-05 amended** — the filter bar and its ⋯ are gone; Learned Rules (and Assistant Profile) are reached from the root's ⋯ in the Inbox's folder menu and still open in the reading pane. The store, its two writers, its readers and the guards are unchanged (`test_INBOX_05_add_manual_rule`, `test_INBOX_05_remove_rule`, `test_INBOX_05_list_rules_ordered_by_weight` green); `InboxReadingPaneTests::testRootMenuOffersLearnedRulesAndProfile` (not an inventory guard) pins the way in.

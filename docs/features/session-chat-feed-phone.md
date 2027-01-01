@@ -1,6 +1,6 @@
 # The session chat on the iPhone
 
-The iPhone shows the newest part of a session's [feed](session-chat-feed.md). The hub reads the feed only while the phone asks for it, keeps the payload in memory, and sends it sealed through the owner's transport. Transport: [mobile-companion.md](mobile-companion.md), [relay-client.md](relay-client.md). Why it opens fast: [session-chat-feed-speed.md](session-chat-feed-speed.md).
+The iPhone shows the newest part of a session's [feed](session-chat-feed.md). The hub reads the feed only while the phone asks for it, keeps the payload in memory, and sends it sealed through the owner's transport: iCloud or the Relay server, with the same request and expiry rules on both. Transport: [mobile-companion.md](mobile-companion.md), [relay-client.md](relay-client.md). Why it opens fast: [session-chat-feed-speed.md](session-chat-feed-speed.md).
 
 Specs: [chat on the iPhone](../superpowers/specs/2026-10-18-session-chat-iphone-design.md), [fast open](../superpowers/specs/2026-12-08-mobile-workchat-fast-open-design.md), [live feedback](../superpowers/specs/2026-12-13-phone-live-feedback-design.md). Contracts: FEED-05 (the hub's side) and FEED-06 (the phone's kept copy).
 
@@ -34,7 +34,7 @@ Record `session_chat-<session id>`, or `session_chat-<session id>-<agent id>` fo
 - Caps: the newest 300 entries, 4000 characters an entry (`text_clipped`), 200 for titles and descriptions, 600 000 bytes. The oldest entries go first, and `entries_more` counts them.
 - It carries no clock, so an unchanged feed is byte-identical and is not sent again.
 - **In memory only.** The payload is never written in the clear, not in `watchtower.db` and not in the hub's sidecar. Only the sealed record waits in the transport queue.
-- When the watch ends, the record leaves the slice and the publisher deletes it from the zone. Stopping the runner, or no linked phone, drops every payload.
+- When the watch ends, the record leaves the slice and the publisher deletes it from the zone (iCloud or Relay). A failed delete is retried, and a hub that restarted deletes the record once it can publish (a save whose outcome it never learned is the exception, see [Go hub publishing](go-hub-publishing.md)). Stopping the runner, or no linked phone, drops every payload.
 - The kind is urgent: it is published right after the asks. A stored payload that differs nudges the publisher (150 ms, at most 1 s, [go-hub.md](go-hub.md)).
 
 **`activity`** is in the full payload of a live main chat only: `{turn_active, turn_at?, current?, latest?}`, each action `{tool, summary, started_at?, completed_at?}`. It never carries `observed_at`, steps or agents, so an unchanged chat still encodes to the same bytes. `latest` stays after the turn ends. A failed activity read keeps the entries and drops the key.
@@ -83,4 +83,4 @@ No search, no paging, no steps of a turn. No chat of a session the owner did not
 
 ## Tests
 
-Hub: `session_chat_test.go`, `session_chat_activity_test.go`, `TestFeed05_MatchesKitFixtureKeys`. Kit: `KeptChatsTests`. Phone: `SessionChatWiringTests`, `WorkchatAgentsTests`, `testTheFreezeDropsTheKeptChats`, `testAPlaceBeforeAWorkchatsTailWaitsForTheWholeChatUnlessTheReaderTypes`, `testARequestAnEarlierProcessLeftQueuedDoesNotCoverTheFirstAsk`, `testASlowEnqueueDoesNotStretchTheRowsCover`.
+Hub: `session_chat_test.go`, `session_chat_relay_test.go` (the delete reaches the Relay server), `session_chat_activity_test.go`, `TestFeed05_MatchesKitFixtureKeys`. Kit: `KeptChatsTests`. Phone: `SessionChatWiringTests`, `WorkchatAgentsTests`, `testTheFreezeDropsTheKeptChats`, `testAPlaceBeforeAWorkchatsTailWaitsForTheWholeChatUnlessTheReaderTypes`, `testARequestAnEarlierProcessLeftQueuedDoesNotCoverTheFirstAsk`, `testASlowEnqueueDoesNotStretchTheRowsCover`.

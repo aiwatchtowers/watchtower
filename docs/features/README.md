@@ -227,7 +227,7 @@ How each feature works now: its parts, contracts, writers, failures and limits. 
 ## iPhone, hub and relay
 
 - [Mobile companion](mobile-companion.md): start here for the iPhone app: architecture, which part covers what, organization policy, keeping the Mac awake, known limits.
-  - [Mobile: encryption](mobile-companion-encryption.md): the end-to-end encryption of hub and phone: threat model, keys, envelope, replay guards, the locked phone, frozen test vectors.
+  - [Mobile: encryption](mobile-companion-encryption.md): the end-to-end encryption of hub and phone: threat model, keys, envelope, replay guards, the locked phone, frozen test vectors. Contracts E2E1–E2E18.
   - [Mobile: linking](mobile-companion-linking.md): the QR code, the owner's answer, what a phone may do, unlink, removal by the tower, key rotation.
   - [Mobile: several towers](mobile-companion-multi-hub.md): one phone linked to several towers: ids, isolation, switching, one chosen tower at a time, what each screen shows.
   - [Mobile: the Mac side](mobile-companion-hub.md): the session records a hub publishes, Settings → Mobile and its status lines, phone recordings processed on the Mac.
