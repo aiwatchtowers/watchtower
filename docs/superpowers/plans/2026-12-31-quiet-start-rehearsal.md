@@ -9,7 +9,7 @@ Extends Step 2 of Task 20 in [the quiet start plan](2026-12-27-quiet-start.md) a
 - **An ordinary repo build cannot open the copy.** The key is bound to the signed app's access group; a binary without the entitlement gets "locked to the signed app". A small signed tool is needed.
 - **The full daemon and the app must not run on the copy.** The copy holds working sign-ins: a refreshed token would sign the owner's live accounts out. The daemon also delivers agent messages, wakes stopped sessions and cleans up worktrees by the paths in the database, and those paths are real. `--no-sync` stops the sync cycle only.
 - **Counting rows warms the disk cache.** Everything that reads the copy, the "before" counts included, is done before the restart.
-- **The daemon runs in the background band.** Its LaunchAgent has `ProcessType` `Background` (`internal/service/launchd.go`), so macOS may slow its disk and CPU: a clearing measured in a terminal can be faster than the live one. One cold run is made at that priority.
+- **The app's daemon runs at the ordinary priority.** The app starts it with `sync --daemon --detach` (`DaemonManager.swift`), so a clearing measured in a terminal is comparable. Only `watchtower service install`, on a Mac without the app, makes a LaunchAgent with `ProcessType` `Background` (`internal/service/launchd.go`). That is not this Mac, so no run is made at that priority.
 - **The copy is not laid out as the live file.** `VACUUM INTO` writes it without gaps; the live file is compacted at launch only when a rule says so. So the live clearing can be slower than the measured one. The stop at 3000 ms against the limit of 4000 is the margin for that.
 
 ## The tool
@@ -73,7 +73,6 @@ The installed version must be a release that never ran an umbrella build. Anythi
 cp -c -R R/pristine R/warm
 cp -c -R R/pristine R/cold
 cp -c -R R/pristine R/cold-journal
-cp -c -R R/pristine R/cold-background
 ```
 
 Each clone gets a `rehearsal.marker`; `pristine` never does and is never opened, so a run can be repeated.
@@ -81,7 +80,7 @@ Each clone gets a `rehearsal.marker`; `pristine` never does and is never opened,
 1. `probe` on `warm`. A key error: stop, nothing else is tried.
 2. On `warm`: `migrate`, `owner-view`, `count`, `clear`, `count`, `clear` again, `count`, `owner-view`. Then a clone of it, `detect`: `detect --back 7`, `count`.
 3. All checks below pass on `warm`, and its `hold_ms` is under 3000. If not: stop here, before the owner is asked to restart.
-4. On `cold` and `cold-background`: `migrate`, `count`. On `cold-journal`: `migrate`, `journal-on`, `count`. None is cleared.
+4. On `cold`: `migrate`, `count`. On `cold-journal`: `migrate`, `journal-on`, `count`. None is cleared.
 
 ### 3. An empty disk cache (the owner; the way is theirs to choose, ask #1739)
 
@@ -92,8 +91,8 @@ Each clone gets a `rehearsal.marker`; `pristine` never does and is never opened,
 
 Right after the purge or the login, before anything else reads the copies:
 
-1. `clear` on `cold`, on `cold-journal`, and with `-b` (the daemon's priority) on `cold-background`. The cache is kept per file, so each clone is cold on its own and one purge or restart serves all three.
-2. Then `count` on all, a second `clear`, `count`.
+1. `clear` on `cold`, then on `cold-journal`. The cache is kept per file, so each clone is cold on its own and one purge or restart serves both.
+2. Then `count` on both, a second `clear`, `count`.
 
 ### 5. After
 
@@ -103,8 +102,8 @@ Results to the board and to #276. Ask the owner before deleting `R` and the sign
 
 | Check | Failure |
 |---|---|
-| `hold_ms` of the clearing in the copy's `dblock.jsonl` (`WATCHTOWER_DBLOCK_THRESHOLD_MS=0`), for `warm`, `cold`, `cold-journal`, `cold-background` | 3000 or more in any: stop, tell #276 and the owner, make the work under the lock smaller |
-| The same, from 2000 to 2999 | no failure, but the margin is discussed before the PR: the live file is laid out worse than the copy. All four are written down, each with its priority |
+| `hold_ms` of the clearing in the copy's `dblock.jsonl` (`WATCHTOWER_DBLOCK_THRESHOLD_MS=0`), for `warm`, `cold`, `cold-journal` | 3000 or more in any: stop, tell #276 and the owner, make the work under the lock smaller |
+| The same, from 2000 to 2999 | no failure, but the margin is discussed before the PR: the live file is laid out worse than the copy. All three are written down. From 2000 on, the owner also decides whether the old mail and events are remembered in portions before the last transaction |
 | The log line | anything but "fresh start: the old Inbox was cleared" |
 | `migrate` | any error, or longer than the 30 s after which the app stops it |
 | Rows per table, before and after | a table outside the list of `TestInbox11_DeletesOnlyTheList` differs (`cold-journal`: the journal's own tables too) |
