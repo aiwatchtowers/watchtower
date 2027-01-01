@@ -716,6 +716,8 @@ func alertPayload(c alertCandidate, workbenchName string, quick bool) secure.Wor
 
 // alertCandidates is WorkAlertPolicy.candidates: asks first, then requests,
 // then session stops, each in input order.
+// A stop older than WorkAlertLifetime is none: an old session can enter the
+// window after the mark of its stop was pruned.
 func alertCandidates(asks []alertAsk, requests []pendingRequest, sessions []alertSession, now time.Time) []alertCandidate {
 	titles := map[int64]string{}
 	for _, s := range sessions {
@@ -745,7 +747,8 @@ func alertCandidates(asks []alertAsk, requests []pendingRequest, sessions []aler
 	}
 	for _, s := range sessions {
 		event, body, ok := stopOf(s.kind)
-		if !ok || s.stateAt.IsZero() || now.Sub(s.stateAt) < alertStopHold || s.openAsks != 0 || s.pendingRequest {
+		age := now.Sub(s.stateAt)
+		if !ok || s.stateAt.IsZero() || age < alertStopHold || age > WorkAlertLifetime || s.openAsks != 0 || s.pendingRequest {
 			continue
 		}
 		out = append(out, alertCandidate{
