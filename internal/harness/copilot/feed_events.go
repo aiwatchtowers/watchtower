@@ -142,11 +142,13 @@ func parseEvents(r io.Reader, start int64, conv string) (*sessionfeed.Result, Pa
 		res.Offset += n
 		if raw == nil {
 			res.Skipped++
+			res.PassOver(lineStart, nil)
 			continue
 		}
 		var l eventLine
 		if json.Unmarshal(raw, &l) != nil {
 			res.Unknown["<invalid>"]++
+			res.PassOver(lineStart, raw)
 			stats.Unknown++
 			continue
 		}
@@ -158,6 +160,7 @@ func parseEvents(r io.Reader, start int64, conv string) (*sessionfeed.Result, Pa
 		e, ok, readable := eventEntry(l, &stats)
 		if !readable {
 			res.Unknown[l.Type]++
+			res.PassOver(lineStart, raw)
 			stats.Unknown++
 			continue
 		}
@@ -246,6 +249,11 @@ func ownerEntry(id, text string) (sessionfeed.Entry, bool) {
 		e.Kind = sessionfeed.KindBrief
 	}
 	return e, ok
+}
+
+// OwnerPart implements sessionfeed.OwnerRecords.
+func (Module) OwnerPart(_ sessionfeed.Conversation, rec sessionfeed.Part) (sessionfeed.Part, bool) {
+	return rec.Get("data", "content"), !rec.Get("type").Not("user.message")
 }
 
 // stampOf parses a line's timestamp; zero when it does not parse.

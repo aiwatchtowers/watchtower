@@ -132,7 +132,7 @@ const problemSuffix = ":feed-error"
 func (r *reader) answer(c sessionfeed.Conversation, o outcome, told bool) *sessionfeed.Result {
 	p := o.p
 	p.failed, p.seen = p.owed, r.now().Unix()
-	res := copyOf(&sessionfeed.Result{Entries: o.m.entries, Offset: p.off, Mark: p.mark(), Skipped: o.m.skipped, Unknown: o.m.unknown, Partial: p.owed})
+	res := copyOf(&sessionfeed.Result{Entries: o.m.entries, Offset: p.off, Mark: p.mark(), Skipped: o.m.skipped, Unknown: o.m.unknown, Partial: p.owed, Passed: o.m.passed})
 	if p.owed == told {
 		return res
 	}
@@ -319,6 +319,7 @@ func (r *reader) run(ctx context.Context, ch *chat, req request) (outcome, error
 	}
 	if !ch.p.fits(f, c.AgentSessionID) {
 		// Another log: it is read from its start, over the entries there are.
+		ch.log.passed = nil
 		ch.p = logPos{seq: -1, exported: ch.p.exported, digest: ch.p.digest, owed: true, unchecked: true}
 	}
 	if err := ch.p.scanAt(ctx, r.now(), f, ch.log, &r.lines); err != nil {
@@ -350,7 +351,7 @@ func (r *reader) run(ctx context.Context, ch *chat, req request) (outcome, error
 	}
 	ch.reads++
 	m := &mapper{entries: copyOf(&sessionfeed.Result{Entries: merge(ch.exp, ch.log).entries}).Entries,
-		skipped: ch.log.skipped + ch.lost, unknown: maps.Clone(ch.log.unknown)}
+		skipped: ch.log.skipped + ch.lost, unknown: maps.Clone(ch.log.unknown), passed: slices.Clone(ch.log.passed)}
 	if ch.exp != nil {
 		for kind, n := range ch.exp.unknown {
 			m.unknown[kind] += n

@@ -330,7 +330,10 @@ type mapper struct {
 	told    bool      // the format notice was given
 	lost    bool      // lostAgent's notice was given
 	partial bool
-	tail    []byte // see read
+	passed  []int64 // sessionfeed.Result.Passed
+	// noted: a notice was put for a line in passed.
+	noted bool
+	tail  []byte // see read
 
 	calls   calls
 	planned bool // calls are of an answer that was read
@@ -352,7 +355,8 @@ func newMapper(conv string) *mapper {
 }
 
 func (m *mapper) result() *sessionfeed.Result {
-	return &sessionfeed.Result{Entries: m.entries, Skipped: m.skipped, Unknown: m.unknown, Partial: m.partial}
+	return &sessionfeed.Result{Entries: m.entries, Skipped: m.skipped, Unknown: m.unknown, Partial: m.partial || m.noted,
+		Passed: m.passed, PartialPassed: m.noted && !m.partial}
 }
 
 // put adds e, or replaces the entry of its id in its place. An id that starts
@@ -447,6 +451,8 @@ func (m *mapper) recall() {
 func (m *mapper) line(off int64, line []byte) {
 	if line == nil { // perhaps the owner's text
 		m.skipped++
+		m.passed = append(m.passed, off)
+		m.noted = true
 		m.notShown(m.at, tooLongTitle)
 		m.missed("")
 		return
@@ -457,6 +463,7 @@ func (m *mapper) line(off int64, line []byte) {
 	s, kind := decodeStep(line)
 	if kind != lineStep {
 		m.missed(s.Type)
+		m.passed = append(m.passed, off)
 	}
 	switch kind {
 	// One broken line or record of a new kind between agy's steps costs only itself.
@@ -468,11 +475,13 @@ func (m *mapper) line(off int64, line []byte) {
 		m.count(s.Type)
 		m.alien = true
 		if knownType(s.Type) {
+			m.noted = true
 			m.otherFormat(m.at)
 		}
 		return
 	case lineOther:
 		m.count(s.Type)
+		m.noted = true
 		m.otherFormat(s.at())
 		return
 	case lineStep:
@@ -482,7 +491,9 @@ func (m *mapper) line(off int64, line []byte) {
 	id := m.conv + "@" + strconv.FormatInt(off, 10)
 	switch s.Type {
 	case stepUser:
-		m.prompt(id, s)
+		if !m.prompt(id, s) {
+			m.passed = append(m.passed, off)
+		}
 	case stepModel:
 		m.answer(id, s)
 	case stepResult:
@@ -497,6 +508,7 @@ func (m *mapper) line(off int64, line []byte) {
 // have another form from there on.
 func (m *mapper) end() {
 	if m.alien {
+		m.noted = true
 		m.otherFormat(m.at)
 	}
 }
@@ -521,7 +533,6 @@ func (m *mapper) otherFormat(at time.Time) { m.notShown(at, formatTitle) }
 
 // notShown is otherFormat under another title: one notice for a chat.
 func (m *mapper) notShown(at time.Time, title string) {
-	m.partial = true
 	if m.told {
 		return
 	}
@@ -533,17 +544,31 @@ func (m *mapper) notShown(at time.Time, title string) {
 	m.put(e)
 }
 
-func (m *mapper) prompt(id string, s feedStep) {
+// prompt maps the owner's step; false is one with no text to show.
+func (m *mapper) prompt(id string, s feedStep) bool {
 	text := s.ownerText()
 	if strings.TrimSpace(text) == "" { // perhaps only an image: no capture shows one
 		m.count(s.Type)
+		m.noted = true
 		m.otherFormat(s.at())
-		return
+		return false
 	}
 	if e, ok := promptEntry(id, text); ok {
 		e.At = s.at()
 		m.put(e)
 	}
+	return true
+}
+
+// OwnerPart implements sessionfeed.OwnerRecords.
+func (module) OwnerPart(_ sessionfeed.Conversation, rec sessionfeed.Part) (sessionfeed.Part, bool) {
+	content := rec.Get("content")
+	if text, ok := content.Text(); ok && strings.TrimSpace(text) != "" {
+		content = sessionfeed.TextPart(step{Content: text}.ownerText())
+	} else {
+		content = sessionfeed.Part{}
+	}
+	return content, !rec.Get("type").Not(stepUser)
 }
 
 // promptEntry tells the owner's text from the start brief and Watchtower's own
@@ -630,6 +655,7 @@ func (m *mapper) system(id string, s feedStep, firstStep bool) {
 	sender, text, ok := s.message()
 	if !ok { // perhaps a subagent's answer
 		m.count(s.Type)
+		m.partial = true
 		m.otherFormat(s.at())
 		return
 	}

@@ -27,7 +27,7 @@ var ErrShort = errors.New("the transcript is not the one that was read before")
 // no status. It opens only c's own transcript. A conversation with no file yet
 // has no entries; the errors are ReadMainFrom's.
 func ReadMain(ctx context.Context, c Conversation) ([]Entry, error) {
-	res, err := ReadMainFrom(ctx, c, nil)
+	res, err := readMainFrom(ctx, c, nil)
 	if res == nil {
 		return nil, err
 	}
@@ -41,7 +41,27 @@ func ReadMain(ctx context.Context, c Conversation) ([]Entry, error) {
 // or too large) is an error here, where a feed only counts it; ErrPartial comes
 // with the entries that were read, and ErrShort with none. The read ends with
 // ctx.
+//
+// Unlike ReadMain it passes no record over in silence that may be the owner's:
+// one over MaxLineBytes, broken, or in an unknown form is an owner entry with
+// what can be read of it (passedEntries).
 func ReadMainFrom(ctx context.Context, c Conversation, after *Cursor) (*Result, error) {
+	res, err := readMainFrom(ctx, c, after)
+	if res == nil {
+		return nil, err
+	}
+	passed, perr := passedEntries(ctx, c, res.Passed)
+	if perr != nil {
+		return nil, perr
+	}
+	res.Entries = append(res.Entries, passed...)
+	if res.PartialPassed {
+		return res, nil
+	}
+	return res, err
+}
+
+func readMainFrom(ctx context.Context, c Conversation, after *Cursor) (*Result, error) {
 	c.MainOnly = true
 	res, err := readConversation(ctx, c, after)
 	if err != nil || res == nil {
