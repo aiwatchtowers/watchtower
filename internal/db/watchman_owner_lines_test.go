@@ -550,3 +550,52 @@ func TestPruneOwnerLines_CoveredWithoutAGoal(t *testing.T) {
 	ownerDisarm(t, d, "session", 7)
 	assert.EqualValues(t, 1, pruneOwner(t, d, ownerLinesNow))
 }
+
+// What ends the wait for the owner settles the loss, but only when he ended it.
+func TestOwnerLinesGoneSettled(t *testing.T) {
+	gone := ownerLinesNow.Add(500 * time.Millisecond)
+	at, before := wmTime(gone), wmTime(gone.Add(-time.Second))
+	const note = `{"answers":[{"id":"a","labels":[],"other":"Parked for the owner: gone"}]}`
+	for _, tc := range []struct {
+		name string
+		sql  []string
+		want bool
+	}{
+		{"the twin's own note", []string{`INSERT INTO owner_asks (id, project_id, session_id, kind, title, status, answer) VALUES (1, 1, 7, 'question', 'Which?', 'answered', '` + note + `')`}, false},
+		{"an open ask", []string{`INSERT INTO owner_asks (id, project_id, session_id, kind, title, doc_path, status) VALUES (1, 1, 7, 'review', 'Which?', 'docs/plan.md', 'open')`}, false},
+		{"answered", []string{`INSERT INTO owner_asks (id, project_id, session_id, kind, title, doc_path, status, answer) VALUES (1, 1, 7, 'review', 'Which?', 'docs/plan.md', 'answered', '{"verdict":"approved"}')`}, true},
+		{"answered by Watchman's chat", []string{
+			`INSERT INTO owner_asks (id, project_id, session_id, kind, title, doc_path, status, answer) VALUES (1, 1, 7, 'review', 'Which?', 'docs/plan.md', 'answered', '{"verdict":"approved"}')`,
+			`INSERT INTO orchestrator_answers (ask_id, action_id, answered_at) VALUES (1, 1, '` + at + `')`}, false},
+		{"withdrawn", []string{`INSERT INTO owner_asks (id, project_id, session_id, kind, title, doc_path, status) VALUES (1, 1, 7, 'review', 'Which?', 'docs/plan.md', 'withdrawn')`}, false},
+		{"withdrawn, marked done", []string{`INSERT INTO owner_asks (id, project_id, session_id, kind, title, doc_path, status) VALUES (1, 1, 7, 'review', 'Which?', 'docs/plan.md', 'withdrawn')`,
+			`UPDATE watchman_items SET owner_done_at = '` + at + `'`}, true},
+		{"marked done", []string{`UPDATE watchman_items SET owner_done_at = '` + at + `'`}, true},
+		{"superseded", []string{`UPDATE watchman_items SET outcome = 'superseded', owner_done_at = '` + at + `'`}, false},
+		{"queued again", []string{`UPDATE watchman_items SET state = 'queued', owner_done_at = '` + at + `'`}, false},
+		{"left for another reason", []string{`UPDATE watchman_items SET error = '', owner_done_at = '` + at + `'`}, false},
+		{"left for an earlier loss", []string{`UPDATE watchman_items SET decided_at = '` + before + `', owner_done_at = '` + at + `'`}, false},
+		{"of another session", []string{`UPDATE watchman_items SET session_id = 8, owner_done_at = '` + at + `'`}, false},
+		{"a prompt allowed", []string{`UPDATE watchman_items SET kind = 'permission', ref_kind = 'permission'`,
+			`INSERT INTO permission_requests (id, terminal_session_id, workbench_id, tool_name, status, created_at, decided_by) VALUES (1, 7, 1, 'Bash', 'allowed', '` + at + `', 'phone')`}, true},
+		{"a prompt Watchman denied", []string{`UPDATE watchman_items SET kind = 'permission', ref_kind = 'permission'`,
+			`INSERT INTO permission_requests (id, terminal_session_id, workbench_id, tool_name, status, created_at, decided_by) VALUES (1, 7, 1, 'Bash', 'denied', '` + at + `', 'watchman')`}, false},
+		{"a prompt nobody waits for", []string{`UPDATE watchman_items SET kind = 'permission', ref_kind = 'permission'`,
+			`INSERT INTO permission_requests (id, terminal_session_id, workbench_id, tool_name, status, created_at) VALUES (1, 7, 1, 'Bash', 'expired', '` + at + `')`}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := openTestDB(t)
+			wmTestWorkbench(t, d, 1)
+			wmSession(t, d, 7, 1, "claude", nil, false)
+			wmSession(t, d, 8, 1, "claude", nil, false)
+			for _, q := range append([]string{`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, error, created_at, decided_at)
+				VALUES (1, 7, 'ask', 'ask', 1, 'done', 'parked', 'owner_lines_gone', '` + before + `', '` + at + `')`}, tc.sql...) {
+				_, err := d.Exec(q)
+				require.NoError(t, err)
+			}
+			got, err := d.OwnerLinesGoneSettled(context.Background(), 7, gone)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}

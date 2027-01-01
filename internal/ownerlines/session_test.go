@@ -327,6 +327,30 @@ func TestSession_GoneIsSettled(t *testing.T) {
 	})
 }
 
+// The owner's answer to an item left for the loss settles it; a line that may
+// not be his does not.
+func TestSession_GoneIsSettledByAnItem(t *testing.T) {
+	f := newFixture(t, "claude")
+	f.open(convA)
+	f.turn(convA, wait)
+	f.remove(convA)
+	f.open(convB)
+	first := f.gone()
+	f.turn(convB, "<bash-stdout>\nok\n</bash-stdout>\ngo on")
+	read, err := f.read()
+	require.ErrorIs(t, err, ErrGone)
+	require.Len(t, read.Lines, 1)
+	require.Contains(t, read.Lines[0].Text, sessionfeed.DoubtMark)
+
+	f.exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, error, created_at, decided_at)
+		VALUES (1, ?1, 'ask', 'ask', 1, 'done', 'parked', ?2, ?3, ?3)`, sessionID, db.OwnerLinesGone, f.tick().Format(time.RFC3339))
+	f.gone()
+	f.exec(`UPDATE watchman_items SET owner_done_at = ?`, f.tick().Format(time.RFC3339))
+	read, err = f.read()
+	require.NoError(t, err)
+	assert.Equal(t, first, read.GoneAt, "still told")
+}
+
 func TestSession_GoneAndBack(t *testing.T) {
 	both(t, func(t *testing.T, f *fixture) {
 		f.open(convA)
