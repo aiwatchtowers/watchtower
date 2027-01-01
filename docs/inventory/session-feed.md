@@ -47,6 +47,7 @@
 - `internal/sessionfeed/compressed_test.go::TestParseCodex_CompressedRolloutGivesEntries` (Codex: the same dialog from a compressed rollout)
 - `internal/sessionfeed/compressed_test.go::TestParseCodex_QueuedOwnerLine` (Codex: no queued shape)
 - `internal/sessionfeed/silent_test.go::TestFeed02_SilentTurnGivesNoEntry`, `TestFeed02_SilentTurnOfASubagent` (an answer that says nothing is no entry)
+- `internal/sessionagent/feedcache_test.go::TestFeedCacheReadOnEqualsReadWhole` (the hub's cached feed leaves it out too)
 - the conformance cell `feed/silent-turn` (`internal/harness/conformance`, every harness module)
 
 **Locked since:** 2026-10-16

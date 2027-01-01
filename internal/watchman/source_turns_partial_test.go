@@ -265,17 +265,56 @@ func TestTurnSource_RebuiltFeedMovesTheIndexes(t *testing.T) {
 	}
 }
 
-// The cursors of the harnesses whose transcripts only grow keep their form.
-func TestTurnSource_CursorNamesEntriesOnlyOfRebuiltFeeds(t *testing.T) {
+// A mark names its entry for every harness.
+func TestTurnSource_CursorNamesEntries(t *testing.T) {
 	r := newTurnRig(t)
 	c := r.session("claude", "a1", time.Hour, exchange("u1", 0)...)
 	r.run(5)
-	if want := fmt.Sprintf("%d:1|end", c); r.cursor != want {
+	if want := fmt.Sprintf("%d:1:u1|end", c); r.cursor != want {
 		t.Fatalf("cursor %q, want %q", r.cursor, want)
 	}
 	o := r.session("opencode", "ses_1", time.Hour, exchange("u2", 2)...)
 	r.run(5)
-	if want := fmt.Sprintf("%d:1:u2|end|%d:1", o, c); r.cursor != want {
+	if want := fmt.Sprintf("%d:1:u2|end|%d:1:u1", o, c); r.cursor != want {
 		t.Fatalf("cursor %q, want %q", r.cursor, want)
+	}
+}
+
+// A cursor of a version that kept the index alone: the feed now shows fewer
+// entries, so the index says nothing and the session is read again. The marks
+// written then name their entries, so the run after that reads nothing.
+func TestTurnSource_OldMarkWithoutAnEntryReadsTheSessionAgain(t *testing.T) {
+	for _, limit := range []int{1, 2, 50} {
+		t.Run(fmt.Sprintf("limit %d", limit), func(t *testing.T) {
+			r := newTurnRig(t)
+			older := r.session("claude", "a1", time.Hour, append(exchange("u1", 0), exchange("u2", 2)...)...)
+			newer := r.session("claude", "a2", time.Hour, append(exchange("u3", 4), exchange("u4", 6)...)...)
+			r.cursor = fmt.Sprintf("%d:9|end|%d:9", newer, older)
+			r.want("after the update", r.run(limit), "u1", "u2", "u3", "u4")
+			r.want("at rest", r.run(limit))
+
+			r.cursor = fmt.Sprintf("%d:9|%d:9", newer, older)
+			r.run(limit)
+			r.want("at rest after the backfill", r.run(limit))
+		})
+	}
+}
+
+// Two entries with one id, and entries with no id a cursor can hold: each
+// turn is read once and every run ends.
+func TestTurnSource_RepeatedAndUnusableIDs(t *testing.T) {
+	for _, id := range []string{"same", "", "a|b,c"} {
+		for _, limit := range []int{1, 2, 50} {
+			t.Run(fmt.Sprintf("id %q limit %d", id, limit), func(t *testing.T) {
+				r := newTurnRig(t)
+				s := r.session("claude", "a1", time.Hour, exchange("u0", 0)...)
+				r.want("first", r.run(limit), "u0")
+				r.feeds[s] = slices.Concat(exchange("u0", 0), exchange(id, 2), exchange("u1", 4), exchange(id, 6))
+				if got := r.run(limit); len(got) != 3 {
+					t.Fatalf("learned %q, want 3 turns", got)
+				}
+				r.want("at rest", r.run(limit))
+			})
+		}
 	}
 }
