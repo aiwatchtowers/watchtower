@@ -71,7 +71,7 @@ Drag a card to another column to change its status. In lanes a card moves only b
 <!-- learn
 id: board-columns
 title: Name your own Kanban columns
-text: Right-click a Kanban column header to rename it, add a column or give agents a description to follow.
+text: Press **Columns…** above the board to rename or add columns and give agents a description to follow.
 area: development
 level: power
 kind: feature
@@ -79,7 +79,7 @@ since: 0.24.0
 action: nav:projects
 -->
 
-Edit columns on the Kanban's header row; each change saves at once. Right-click a column header, or click the **…** that appears on hover:
+Press **Columns…** above the board: **Project setup** opens on its **Board** section. Each change saves at once. Right-click a column, or click its **…**:
 
 1. **Rename** turns the title into a field. Return saves, Esc cancels.
 2. **Description…** sets the header's tooltip, which agents also read as guidance.
@@ -89,7 +89,7 @@ Edit columns on the Kanban's header row; each change saves at once. Right-click 
 
 A status without columns shows one column under its own name. Renaming it names the status's column. **Add Column** on it makes two: one under the status's name that keeps the cards, and the new one. Deleting the last column brings the status's own back.
 
-The **+** at the end of the row adds a column to any status, and brings back a hidden one with **Show In Review** / **Show Blocked**. A refused change, such as a duplicate title, shows its reason under the row. From the List, the workbench's **⋯** menu has **Edit Columns on the Kanban**.
+The **+** by **Add a column** adds one to any status, and brings back a hidden one with **Show In Review** / **Show Blocked**. A refused change, such as a duplicate title, shows its reason under the rows.
 
 ### Open a target
 

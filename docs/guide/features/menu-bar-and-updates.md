@@ -1,6 +1,6 @@
 # Menu bar and updates
 
-Watchtower lives in the menu bar. The window is optional: the sync daemon keeps working with it closed, and the same icon tells you when a new version is ready. This page covers what the menu shows, what closing and quitting do, and how updates arrive.
+Watchtower lives in the menu bar. The window is optional: the sync daemon keeps working with it closed, and the same icon tells you when a new version is ready.
 
 ## Why use it
 
@@ -29,7 +29,7 @@ Other lines appear only when they apply:
 
 Watchtower checks for a new version at every launch and then every 6 hours while it runs. When it finds one, you get one notification and one **Software Update** window per version, never repeated. The window shows the release notes in full.
 
-The window is held back while a recording or transcription is running, and appears at the next background check after it ends (checks run every 6 hours). **Update to <version> available…** also shows in the menu, and **Update Available** at the bottom of the sidebar; both open the **Software Update** window.
+The window is held back while a recording or transcription is running, and appears at the next background check after it ends. **Update to <version> available…** also shows in the menu, and **Update Available** at the bottom of the sidebar; both open the **Software Update** window.
 
 Installing replaces the app in place and restarts it. Before it swaps anything, it checks that the new app is signed by the same developer as the one you run. A build that is distributed outside the public releases shows "Updates for this build are distributed out of band" instead, and never updates from the public feed.
 
@@ -64,9 +64,10 @@ since: 0.24.0
 action: nav:automations
 -->
 
-- **Sync Now** asks the running daemon to sync immediately. It is greyed out when no daemon runs, and a sync already in progress finishes first.
+- **Sync Now** asks the running daemon to sync immediately. It is greyed out with no daemon or while paused; a sync in progress finishes first.
 - **Pause Sync** stops syncing but keeps the daemon running: the Inbox, the iPhone and every write keep working, and the pause survives a restart. **Resume Sync** takes its place and syncs at once.
 - **Run automation** lists your recipes with their last result; clicking one runs it without opening the window. **Open Automations…** opens the tab.
+- **Hand all running sessions to Watchman** gives them to [Watchman](watchman.md).
 - **New Voice Idea** opens Quick Capture, and starts macOS dictation when it is on. The shortcut is **⌃⌥D** from anywhere.
 - **Voices to label (N)** shows while the queue is not empty. **Review voices** and **Train voices** open the Voices window.
 - **Open Watchtower** brings back the window and the Dock icon. **Settings…** opens Settings without the main window.
@@ -85,7 +86,7 @@ since: 0.24.0
 
 Closing the window leaves the Dock and keeps Watchtower in the menu bar. If Settings or another window is open, the Dock icon stays until it closes too.
 
-**Quit Watchtower** (or ⌘Q) also stops the daemon, so nothing syncs and no tokens are spent until you launch again. If a recording or transcription is running, Watchtower asks first: **Stop & Quit** ends it (audio already captured is kept and offered again at the next launch), **Cancel** lets it finish. If you have unsent ask answers, it asks too, because they live only in memory.
+**Quit Watchtower** (or ⌘Q) also stops the daemon, so nothing syncs and no tokens are spent until you launch again. If a recording or transcription is running, Watchtower asks first: **Stop & Quit** ends it (audio already captured is kept and offered again at the next launch), **Cancel** lets it finish. If you have unsent ask answers, it asks too, because they live only in memory. With workbench sessions running it asks whether to [keep or stop them](workbench/updates-and-quitting.md).
 
 Watchtower registers itself as a login item once per installed copy, so the daemon is already running when you sit down. A login launch opens straight to the menu bar with no window. To stop that, turn Watchtower off in System Settings → General → Login Items; there is no switch in the app, and it will not turn itself back on.
 
