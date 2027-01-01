@@ -1,6 +1,6 @@
 # Voice Dictation
 
-Watchtower has no dictation of its own. One mic button follows the focused text field and starts the dictation built into macOS; macOS records, recognises and types. Guide page: [voice-dictation.md](../guide/features/voice-dictation.md). Design: `docs/superpowers/specs/2026-12-22-macos-dictation-design.md` (it replaces the 2026-08-11 design).
+Watchtower has no dictation of its own. One mic button follows the focused text field and starts the dictation built into macOS; macOS records, recognises and types. Guide page: [voice-dictation.md](../guide/features/voice-dictation.md). Design: [spec](../superpowers/specs/2026-12-22-macos-dictation-design.md).
 
 ## Starting dictation
 
@@ -18,12 +18,12 @@ Watchtower has no dictation of its own. One mic button follows the focused text 
 - State: AppKit's undeclared notifications `_NSTextInputContextDictationDidStartNotification` and `…DidEndNotification`. They come whoever started dictation (the mic, the person's shortcut) and also when macOS ends it by itself. Our own stop counts once its command is sent, so a missed end never blocks the next start.
 - `stop()` does nothing unless macOS listens. It turns the phrase in the field so far into text, then sends the private `_stopDictation:` to the focused text's `NSTextInputContext`. The public `stopDictation:` runs the same code as `startDictation:` and stops nothing. The focus stays in the field.
 - Callers: `ComposedText.commit()` and `commit(then:)` (the buttons and shortcuts that send or save dictated text; a new one calls it too), Return in the chat composer, ⌘↩ in `CommentTextEditor`, Return in any one-line field (`NSControl.textDidEndEditingNotification` with a Return movement), and the mic. A button that only copies passes `keepsDictation: true`.
-- When a macOS drops the command or the notifications, dictation runs on until macOS ends it, as before; nothing crashes.
+- When a macOS drops the command or the notifications, dictation runs on until macOS ends it; nothing crashes.
 - Limits: settings and connection forms, whose Save does not empty the field, do not all call `commit`. What macOS does with words spoken in the instant of the stop is not checked. A send or a second click on the mic in the moment between a start and macOS's "did start" does not stop it. Return while a phrase is still composing belongs to the input method and sends nothing. In a web editor the phrase being spoken at the stop is left to macOS.
 
 ## The mic and the target rule
 
-`DictationMicController` follows the key window and its first responder; `DictationMicPresenter` draws the mic (one `DictationMicPresenter` on `AppState`).
+`DictationMicController` follows the key window and its first responder; `DictationMicPresenter` draws the mic (one on `AppState`).
 
 - `DictationTarget.resolve` takes an editable `NSTextView` (the field editor stands for its `NSTextField`). Secure fields and views marked `DictationExcluded` (the recovery phrase field) get no mic.
 - The mic is a child panel that never becomes key, so it never takes the keyboard; inside a popover it is a view above the content.
@@ -55,14 +55,14 @@ Dictation and input methods leave the last phrase as marked text, which is in th
 
 ## Web editors
 
-The code editor (workbench **Files** pane) and the automation recipe editor are Monaco in a `WKWebView`. `CodeEditorWeb/dictation.js` posts `{type: "editable", on: Bool}` on each change of whether an editable text input has the focus; the message carries no text. `DictationWebView` keeps the flag (cleared on reload, a dead web process and dismantle), and the mic stands in a native 30 pt `DictationStrip` under the editor, so it never covers the page. A read-only editor has no strip. Each open file counts as another field. Pages of the built-in browser and HTML previews get neither script nor strip.
+The code editor (workbench **Files** pane) and the automation recipe editor are Monaco in a `WKWebView` (`Views/Workbench/DictationWebEditor.swift`). `CodeEditorWeb/dictation.js` posts `{type: "editable", on: Bool}` on each change of whether an editable text input has the focus; the message carries no text. `DictationWebView` keeps the flag (cleared on reload, a dead web process and dismantle), and the mic stands in a native 30 pt `DictationStrip` under the editor, so it never covers the page. A read-only editor has no strip. Each open file counts as another field. Pages of the built-in browser and HTML previews get neither script nor strip.
 
 ## Quick Capture
 
 `Views/QuickCapture/QuickCaptureView.swift` (`QuickCaptureViewModel`, owned by the app) is the **New Voice Idea** window, opened from the menu bar item or ⌃⌥D.
 
 - The hotkey is one binding of `GlobalHotKeyCenter` (Carbon `RegisterEventHotKey`), which needs no Accessibility permission. A taken combination is logged and left unregistered.
-- Its editor is an `NSTextView` wrapper (`QuickCaptureEditor`): a SwiftUI `TextEditor` drops a phrase still being composed (see below).
+- Its editor is an `NSTextView` wrapper (`QuickCaptureEditor`): a SwiftUI `TextEditor` drops a phrase still being composed (see above).
 - Dictation starts by itself once per opening, only when the preference is 1.
 - **Save** takes the text as it is at the press; words macOS has not typed yet are lost. The first non-empty line, cut to 80 characters, is the title and the whole text the body (`status='active'`, `source='owner'`, no AI pass). It goes through the tower interface, so it may be queued for the always-on hub.
 - Esc closes only a window with no text; **Discard** always drops it.
