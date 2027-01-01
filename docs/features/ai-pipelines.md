@@ -66,6 +66,7 @@ A call carries a tag: `digest.WithSource(ctx, "digest.channel_batch")`. `digest.
 
 - **Where.** `internal/prompts`: an id, a default text (`Defaults`) and its version (`DefaultVersions`).
 - **Lookup.** `prompts.Resolve(store, id, role)` takes the owner's row for the role, then the row for the id, then the default. A failed read falls back to the default, with an error to log.
+- **Wiring.** Code that builds a pipeline must call its `SetPromptStore`. Without the store a pipeline reads only the defaults and ignores the owner's edits, with no error. `TestPromptStoreWiring_EveryPipelineConstructionIsWired` (`cmd/prompt_store_scan_test.go`) scans for a missing call.
 - **Upgrades.** At seeding a newer default replaces a stored text, unless the owner changed it (`Customized`). `prompts reset` brings the default back.
 - **Additions.** Lines of the agent coach that the owner approved are appended to whatever was found. The text itself is not changed, so default upgrades still arrive. Prompts of `MovedToBuiltin` and the three custom-track prompts take none (`TakesAdditions`).
 - **Moved texts.** Some prompts belong to a built-in automation now, and are edited there (`MovedToBuiltin`).

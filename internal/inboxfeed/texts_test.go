@@ -9,9 +9,8 @@ import (
 	"watchtower/internal/tower/api"
 )
 
-// TestSaveAutomationSummary_SharedCases runs the shared fixture that
-// InboxFeedParityTests.testSaveAutomationSummaryMatchesGo runs through the
-// Swift SaveAutomationProposalSummary.
+// TestSaveAutomationSummary_SharedCases runs the cases of a save_automation
+// summary through Go's builder.
 func TestSaveAutomationSummary_SharedCases(t *testing.T) {
 	b, err := os.ReadFile("testdata/save_automation_summary_cases.json")
 	if err != nil {

@@ -17,7 +17,7 @@ A package's tests take at most 90 s on CI (`COVER_BUDGET` in `scripts/coverage-g
 - The Go Coverage job names every package over it. This is a warning; `COVER_BUDGET_ENFORCE: "1"` in `ci.yml` would make it fail.
 - `go-test-budget.txt` lists the packages allowed more, each with its own limit. Make new tests cheaper instead of raising a number or adding a line, and remove a line when CI says so.
 - Seconds from the shard that also runs `cmd` are scaled down for the crowding there; the log prints both figures.
-- Check locally with `scripts/coverage-gate.sh --budget <file>`. The file is the output of `go test ./...`, or `<package> <seconds>` lines.
+- Check locally with `scripts/coverage-gate.sh --budget <file>`. The file is the output of `go test ./...`, or `<package> <seconds>` lines; other lines are ignored.
 
 ## Swift on the Mac
 
@@ -35,7 +35,7 @@ A package's tests take at most 90 s on CI (`COVER_BUDGET` in `scripts/coverage-g
 
 - `make mobile-build`, `make mobile-test MOBILE_FILTER=<TestClass>`. `make mobile-gen` after editing `WatchtowerMobile/project.yml`.
 - The simulator is `SIM`, default `iPhone 18 Pro`; override it with one your Xcode has.
-- **CI** compiles once with `mobile-build-for-testing`, then runs `mobile-test-without-building` on `MOBILE_TEST_WORKERS` simulator clones and checks the number of tests with `scripts/mobile-test-count.py`. The default is 1, and CI passes 1: on its 3-core runner only one of three clones ran tests.
+- **CI** compiles once with `mobile-build-for-testing`, then runs `mobile-test-without-building` and checks the number of tests with `scripts/mobile-test-count.py`. `MOBILE_TEST_WORKERS` above 1 spreads the classes over that many simulator clones. The default is 1, one stream without clones, and CI passes 1 too: on its 3-core runner only one of three clones ran tests.
 - **Build folder.** The recipes build into `WatchtowerMobile/DerivedData` of the checkout, not `build/`, which `make app` swaps. `MOBILE_DD=<dir>` changes it; `-derivedDataPath` through `MOBILE_XCB_EXTRA` is refused. `mobile-archive` and `testflight` keep Xcode's global DerivedData.
 - **Signing.** Builds are unsigned. Tests are signed to run locally with the test-only `WatchtowerMobile/StoreKitTesting.entitlements`. Device and archive signing come from the gitignored `WatchtowerMobile/Signing.xcconfig`. More: [mobile-companion-build.md](features/mobile-companion-build.md).
 

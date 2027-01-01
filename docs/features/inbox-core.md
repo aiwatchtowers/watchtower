@@ -106,7 +106,7 @@ The daemon fills `disabledFeatures` (`towerDisabledFeatures`, `cmd/sync.go`). It
 
 - `TestInboxFeedCases` runs it; `go test ./internal/inboxfeed/ -run TestInboxFeedCases -update` rewrites the expects.
 - A case marked `"desktop": true` is also a Desktop test scenario: the Swift tests seed its SQL and serve its `expect` through the fake tower (`Tests/Support/FeedCaseTransport`). The Inbox design shots use `desktop_shot_*` cases, so no Swift code builds an Inbox list.
-- `approval_text_cases.json`, `target_button_cases.json` and `save_automation_summary_cases.json` pin the approval text, the target button states and the automation summary (`TestApprovalText_SharedCases`, `TestTargetState_SharedCases`, `TestSaveAutomationSummary_SharedCases`; the Swift twin of the last is `testSaveAutomationSummaryMatchesGo`).
+- `approval_text_cases.json`, `target_button_cases.json` and `save_automation_summary_cases.json` pin the approval text, the target button states and the automation summary (`TestApprovalText_SharedCases`, `TestTargetState_SharedCases`, `TestSaveAutomationSummary_SharedCases`).
 
 ## Speed
 

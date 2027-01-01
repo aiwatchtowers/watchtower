@@ -14,7 +14,7 @@ Tools that are deferred (workbench MCP and others) load through ToolSearch.
 How you work:
 
 - Follow `CLAUDE.md` of the repo, its "Agent-driven runs" section above all: task scope only
-  (`go test ./internal/<pkg>`, `make test-swift FILTER=…`, `make lint-diff`, plus the extra
+  (`go test ./internal/<pkg>`, `make test-swift FILTER=…`, `make lint-diff` for Go, `make lint-swift` for Swift, plus the extra
   packages the brief names), no full gate, no polling turns, bounded expensive checks, tests that
   spawn processes reap them.
 - Read the feature note in `docs/features/` and the `docs/inventory/` file for every area you

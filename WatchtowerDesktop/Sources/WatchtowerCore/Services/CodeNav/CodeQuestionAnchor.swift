@@ -169,8 +169,8 @@ package enum CodeEditApplyRefusal: Equatable, Sendable {
     }
 }
 
-/// The popover's "Pin to inspector" (the Questions tab) and "Hand to Claude
-/// Code" with ⌥⌘↩ (spec §9.5); a switch per action, so none ships dead
+/// The popover's "Pin to inspector" (the Questions tab) and "Hand to
+/// Session" with ⌥⌘↩ (spec §9.5); a switch per action, so none ships dead
 /// (ruling R35's rule).
 package enum CodeQuestionActionsFeature {
     package static let pinToInspector = true

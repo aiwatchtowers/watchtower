@@ -16,6 +16,7 @@ Code: `internal/reactioncmd`, `phaseReactionCommands` in `internal/daemon/daemon
 6. A transient failure that provably proposed nothing (the provider is down) deletes the claim, and the next poll tries again. Exception: a command that the local model fails for the third time is finalized `failed`; a local model that is not available only waits and does not count.
 
 - **First poll of an account** seeds the ledger with the reactions that are already there and dispatches nothing (`slack_accounts.reaction_commands_seeded_at`).
+- **One reaction fires once** (REACT-05). Removing an emoji and placing it again on the same message does nothing, whether its row was seeded, dispatched or failed. To act on that message, use another emoji of the dictionary.
 - **Turned off** (`reaction_commands.enabled`, on by default; the switch is on the built-in's card): no API call at all.
 - **The built-in's copy is unconfirmed or stopped by AUTO-08**: only claiming pauses (`SetDispatchPaused`). Seeding and `slack.reaction_added` go on.
 - `builtin.ReactionDispatch` is shared by the daemon and `watchtower reaction-commands poll`. See [built-in-automations.md](built-in-automations.md).

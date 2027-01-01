@@ -21,8 +21,8 @@ const writesPath = "testdata/inbox_writes.json"
 
 // writeCase is one case of the shared writes fixture: a database seeded
 // from a fresh migrated file, a moment, one inbox.act call and what it must
-// answer and leave in the rows. Swift names the twin writer
-// InboxWritesFixtureTests runs over the same seed (nil: Go only).
+// answer and leave in the rows. Swift names a Desktop writer that is gone;
+// nothing reads it.
 type writeCase struct {
 	Name   string          `json:"name"`
 	Seed   []string        `json:"seed"`
