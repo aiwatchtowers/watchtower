@@ -547,3 +547,38 @@ func TestUpkeep_PrunesOldTakebacks(t *testing.T) {
 	assert.Equal(t, 1, events, "only the live goal's event stays")
 	assert.Contains(t, logs.String(), "1 criterion event(s)")
 }
+
+// The saved owner's lines go after the arming rows of the same pass and wait
+// while a Take back can be undone: at the first pass after the 38 s they go,
+// though that pass also removes the Undo copy.
+func TestUpkeep_PrunesOwnerLines(t *testing.T) {
+	d, database, logs, clk := newUpkeepDaemon(t)
+	d.SetWatchmanAwake((&fakeAwake{}).hold)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	s := upkeepSession(t, database, wb, t.TempDir())
+	armUpkeepSession(t, database, s)
+	saved, err := database.SaveOwnerLines(db.OwnerSession{SessionID: s, WorkbenchID: wb, Title: "acme", FirstSavedAt: clk.wall}, nil,
+		[]db.OwnerLine{{Conv: "c1", EntryID: "e1", At: clk.wall, Text: "do not merge yet"}})
+	require.NoError(t, err)
+	require.True(t, saved)
+	left := func() (n int) {
+		t.Helper()
+		d.phaseWatchmanUpkeep(context.Background())
+		require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM watchman_owner_lines`).Scan(&n))
+		return n
+	}
+	assert.Equal(t, 1, left(), "the session is handed over")
+
+	_, err = database.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-18T01:00:00.000Z' WHERE id = ?`, s)
+	require.NoError(t, err)
+	require.NoError(t, database.WithTx(func(tx *sql.Tx) error {
+		return db.SaveWatchmanTakebackTx(tx, s, db.WatchmanTakeback{Scope: "session", RefID: s, ArmedBy: "desktop", TakenAt: clk.wall})
+	}))
+	clk.advance(db.WatchmanTakebackKeep, db.WatchmanTakebackKeep)
+	assert.Equal(t, 1, left(), "it can still be undone")
+	clk.advance(time.Second, time.Second)
+	assert.Zero(t, left())
+	assert.Contains(t, logs.String(), "owner's lines of 1 session(s)")
+	assert.NotContains(t, logs.String(), "do not merge")
+}
