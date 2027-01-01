@@ -73,7 +73,7 @@ func TestBuildSystemPrompt_NamesRegisteredTools(t *testing.T) {
 
 // search_knowledge anchors hold namespaced channel ids and a channel-day hit
 // has no single ts, so the prompt must say how to build a link from a hit.
-// Swift twin: ChatViewModel.knowledgeLinkRule.
+// Swift twin: ChatPromptRules.knowledgeLinkRule.
 func TestBuildSystemPrompt_KnowledgeHitLinkRule(t *testing.T) {
 	prompt := BuildSystemPrompt("test-ws", "test-ws", "T001", "schema", "")
 

@@ -125,8 +125,8 @@ func (d *PublishDir) Path() string { return d.path }
 // another user's entry, a special file or a hard-linked file refuses; a
 // missing tail is fine (Write creates it).
 //
-// Any non-nil error means deny. Check is point-in-time: it holds only while
-// the child has no tool that creates links or changes its cwd (no Bash).
+// Any non-nil error means deny. Check is point-in-time: a link that
+// an approved Bash command makes later is left to ChildSandbox.
 func (d *PublishDir) Check(p string) error {
 	if p == "" || strings.ContainsRune(p, 0) {
 		return fmt.Errorf("%q: %w", p, ErrOutsidePublishDir)

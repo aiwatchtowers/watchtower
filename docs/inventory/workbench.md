@@ -308,8 +308,8 @@ must be able to undo the whole feature for a folder in one step.
 the code viewer — the owner's own actions there: the Files pane editor's saves
 under the 2026-10-02 rule below (never over a version it has not seen), and the
 FILES tree's create, rename/move and Move to Trash (the sessions panel's FILES
-section, `WorkbenchFilesSection`; see the Code viewer notes in
-`docs/features/workbench.md`). No workbench MCP tool writes a file in the
+section, `WorkbenchFilesSection`; see
+`docs/features/workbench-code-viewer.md`). No workbench MCP tool writes a file in the
 workbench folder: `ask_owner` only resolves and reads its `doc_path`
 (`tools.ResolveWorkbenchDocumentPath`, then a read through `os.OpenRoot` on
 the folder) into the ask's `doc_snapshot`, `get_ask`, `list_asks` and

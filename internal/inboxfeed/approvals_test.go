@@ -56,7 +56,7 @@ func TestNeedsApproval_MoreThanFiftyFallsBackToNative(t *testing.T) {
 	}
 }
 
-// Needs approval's order (InboxFolderEntries.approvals): the built-in
+// Needs approval's order: the built-in
 // upgrade notices, the native cards, the recipe's cards (each half oldest
 // created first, actions before reminders on a tie), then the settled rows.
 func TestNeedsApproval_MixedOrderMatchesSwift(t *testing.T) {

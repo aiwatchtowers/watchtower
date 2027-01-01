@@ -203,8 +203,8 @@ A part has the level of its most critical submodule.
 
 | Submodule | Level | Data | What it does | Read more |
 |---|---|---|---|---|
-| Board and targets | C2 | O | Task tree the owner and the agents share. | [board-and-targets](guide/features/workbench/board-and-targets.md), [workbench](features/workbench.md) |
-| Sessions and terminal | C1 | CO | Agent sessions in terminals that survive an app restart; workchat feed, worktrees, cleanup. | [sessions](guide/features/workbench/sessions.md), [session-chat-feed](features/session-chat-feed.md) |
+| Board and targets | C2 | O | Task tree the owner and the agents share. | [board-and-targets](guide/features/workbench/board-and-targets.md), [workbench-board](features/workbench-board.md) |
+| Sessions and terminal | C1 | CO | Agent sessions in terminals that survive an app restart; workchat feed, worktrees, cleanup. | [sessions](guide/features/workbench/sessions.md), [workbench-session-host](features/workbench-session-host.md), [session-chat-feed](features/session-chat-feed.md) |
 | Asks and comments | C1 | O | Questions, checks and reviews that wait for the owner. | [asks](guide/features/workbench/asks.md) |
 | Spec and plan review | C3 | O | An independent reviewer reads a document before the owner. | [spec-review](guide/features/workbench/spec-review.md), [spec-review](features/spec-review.md) |
 | Diff and branch review | C2 | C | Review of the code an agent changed. | [diff-review](guide/features/workbench/diff-review.md), [diff-reviewer](features/diff-reviewer.md) |
@@ -214,7 +214,7 @@ A part has the level of its most critical submodule.
 | Agent browser | C1 | SM | A browser agents use after the owner grants a site. | [agent-browser](guide/features/workbench/agent-browser.md), [agent-browser](features/agent-browser.md) |
 | Watchman | C1 | OC | Learns how the owner decides, runs sessions handed to it, and works on a goal: starts, checks, restarts and closes its sessions. | [watchman](guide/features/watchman.md), [watchman](features/watchman.md) |
 | Agent analytics and coach | C1 | CT | History, cost and quality of agent sessions; proposals to improve the setup. | [agent-analytics](guide/features/agent-analytics.md), [agent-coach](guide/features/agent-coach.md), [agent-coach](features/agent-coach.md) |
-| Instructions and tuning | C2 | O | Owner rules for agents, methodology, tuning chat, skill pack. | [tuning-session](guide/features/tuning-session.md), [agent-instructions](features/agent-instructions.md) |
+| Instructions and tuning | C2 | O | Owner rules for agents, methodology, tuning chat, skill pack. | [tuning-session](guide/features/tuning-session.md), [tuning-session (note)](features/tuning-session.md), [agent-instructions](features/agent-instructions.md) |
 
 - **Go:** `agentbrowser`, `agentbus`, `agentfiles`, `agentkind`, `agentlog`, `agentlogdb`, `agentreport`, `askanswer`, `asks`, `browserwire`, `coach`, `codeindex`, `codesearch`, `codewalk`, `devpack`, `gitbin`, `gitdir`, `instructions`, `orchestrator`, `peerorigin`, `plantask`, `reviewai`, `reviewdiff`, `reviewmap`, `rollout`, `sessionagent`, `sessioncleanup`, `sessionfeed`, `sessionhost`, `sessionline`, `sessionmsg`, `sessionreport`, `sessionstart`, `sessionstate`, `specreview`, `terminal`, `tuning`, `watchman`, `watchmanact`, `watchmanblock`, `watchmangoal`, `workbenchcheck`, `workbenchdocs`, `workbenchfiles`, `workbenchfolders`, `workbenchgit`, `workbenchmethod`
 - **Swift and others:** Views/Workbench, Watchman, AgentBrowser, Comments; Services/SessionHost, AgentBrowser

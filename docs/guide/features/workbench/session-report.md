@@ -1,6 +1,6 @@
 # Session report and analytics
 
-Watchtower reads what each Claude Code session did: the target it works on, its tasks and pull requests, and what it cost. This page is for anyone running several sessions who wants their progress without opening each terminal.
+Watchtower reads what each agent session did: the target it works on, its tasks and pull requests, and what it cost. This page is for anyone running several sessions who wants their progress without opening each terminal.
 
 ## Why use it
 
@@ -56,7 +56,7 @@ since: 0.24.0
 action: nav:projects
 -->
 
-The **Report** button on a session's strip shows the report of one Claude Code session next to its terminal:
+The **Report** button on a session's strip shows the report of one agent session next to its terminal:
 
 - **On you**: the session's open asks, each with **Open**.
 - **Now**: tasks in progress, in review or blocked.
@@ -98,7 +98,7 @@ The **Analytics** icon in the title row shows where this folder's Claude Code, C
 
 ## When it's empty or wrong
 
-- **"Pick a session" in the Report view.** No Claude Code session is selected, or it is a plain shell, or it was deleted.
+- **"Pick a session" in the Report view.** No agent session is selected, or it is a plain shell, or it was deleted.
 - **"· stale" at the end of the progress line.** The last refresh failed; the line updates again on the next one.
 - **A merged task isn't counted as merged.** The task needs its own branch on the board, and the nearest task above it that has a branch a different one. A branch cut from the feature branch with no commits of its own isn't merged yet.
 - **Pull requests show no details.** Install the GitHub CLI (`gh`); without it only whether a branch is merged is known.
@@ -108,4 +108,4 @@ The **Analytics** icon in the title row shows where this folder's Claude Code, C
 - [Sessions](sessions.md)
 - [Agent analytics](../agent-analytics.md)
 
-For developers: [docs/features/workbench.md](../../../features/workbench.md)
+For developers: [docs/features/workbench-session-report.md](../../../features/workbench-session-report.md)

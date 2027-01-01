@@ -85,7 +85,7 @@ type BuiltinCall struct {
 
 // ActionSink is the gate's view of the agent_actions registry. The
 // implementation binds every row to one session token generated once per
-// `ai session` process (Binding.SessionToken) and passes it to every per-row
+// chat child (Binding.SessionToken) and passes it to every per-row
 // method, so a respawned, resumed or replayed process never claims a row it
 // did not propose (AGENT-05).
 type ActionSink interface {
