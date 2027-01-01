@@ -147,6 +147,12 @@ type Result struct {
 	Passed []int64
 	// PartialPassed: Partial is set for the records in Passed only.
 	PartialPassed bool
+	// Taken are the lines the agent took from its queue that were queued before
+	// the cursor: ReadMainFrom's only.
+	Taken []Taken
+	// queue is what happened to the lines typed in a turn, in file order. A feed
+	// leaves it alone; ReadMainFrom looks at it (readQueue).
+	queue []queueEvent
 	// pastEnd: the transcript has no line end at the offset asked for, so it is
 	// not the one that offset was made in. A feed reads on as before.
 	pastEnd bool

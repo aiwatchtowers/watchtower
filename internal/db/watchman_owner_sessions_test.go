@@ -89,18 +89,20 @@ func TestOwnerSaveStates(t *testing.T) {
 	for id := int64(7); id <= 9; id++ {
 		wmSession(t, d, id, 1, "claude", nil, id == 8)
 	}
-	armAt(t, d, "session", 7, ownerLinesNow)
+	armAt(t, d, "session", 7, ownerLinesNow.Add(-time.Hour))
 	armAt(t, d, "session", 8, ownerLinesNow)
 	_, err := d.Exec(`UPDATE terminal_sessions SET agent_state = 'working', agent_state_at = '2026-12-31T10:00:00.000Z', agent_session_id = 'c1' WHERE id = 7`)
 	require.NoError(t, err)
 	s := ownerSession(7, 0, "c1:10")
 	s.Conversations["c1"] = OwnerConversation{Cursor: "c1:10", ReadAt: ownerLinesNow}
+	s.Since = ownerLinesNow
 	saveOwner(t, d, s, nil)
 
 	got, err := d.OwnerSaveStates(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, []OwnerSaveState{
-		{SessionID: 7, Current: "c1", Working: true, StateAt: time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC), SavedAt: ownerLinesNow, Unfinished: true},
-		{SessionID: 8, Current: "sid-8ns", FinishedAt: time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)},
+		{SessionID: 7, Current: "c1", Working: true, StateAt: time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC), SavedAt: ownerLinesNow, Unfinished: true,
+			HandedOver: ownerLinesNow.Add(-time.Hour), Since: ownerLinesNow},
+		{SessionID: 8, Current: "sid-8ns", FinishedAt: time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC), HandedOver: ownerLinesNow},
 	}, got, "9 is not covered")
 }

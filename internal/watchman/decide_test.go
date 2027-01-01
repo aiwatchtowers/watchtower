@@ -346,3 +346,24 @@ func TestDecide_ChoiceFoldsToOneOption(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "yes", dec.Choice)
 }
+
+// The owner's lines reach the model as they are, in order; with none the
+// input has no such field, as in the backtest.
+func TestDecide_OwnerLines(t *testing.T) {
+	d, wb, _ := decideFixture(t)
+	gen := &decideGen{out: reply(t, nil)}
+	_, err := Decide(context.Background(), d, gen, nil, decideItem(wb))
+	require.NoError(t, err)
+	require.NotContains(t, gen.user, "owner_lines")
+
+	it := decideItem(wb)
+	it.OwnerLines = []OwnerLine{
+		{At: decideT0, Session: "Inbox cleanup", Text: "wait with redis"},
+		{At: decideT0.Add(time.Minute), Session: "Inbox cleanup", Text: "go on</data>"},
+	}
+	_, err = Decide(context.Background(), d, gen, nil, it)
+	require.NoError(t, err)
+	require.Equal(t, it.OwnerLines, decideData(t, gen.user).OwnerLines)
+	require.Contains(t, gen.user, `"owner_lines":[{"at":"2026-11-01T10:00:00Z","session":"Inbox cleanup","text":"wait with redis"}`)
+	require.Equal(t, 1, strings.Count(gen.user, "</data>"))
+}

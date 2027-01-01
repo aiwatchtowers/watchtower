@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/ownerlines"
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
@@ -81,10 +82,6 @@ type OwnerLineSaver interface {
 	SaveDue(ctx context.Context) error
 }
 
-// SetWatchmanOwnerLines wires the saving of the owner's lines. It runs beside
-// the twin worker (startWatchmanTwin). Call it before Run.
-func (d *Daemon) SetWatchmanOwnerLines(s OwnerLineSaver) { d.watchmanLines = s }
-
 // SetWatchmanTwin wires the twin worker (spec 2026-11-16-watchman-design
 // §4) over its own Answerer (its own held-line key; the hub keeps another)
 // and start, the session start of a handover the twin continues. Call it
@@ -95,14 +92,17 @@ func (d *Daemon) SetWatchmanOwnerLines(s OwnerLineSaver) { d.watchmanLines = s }
 // session port the Answerer delivers through (the stall watch; nil = off).
 // checkAgent refuses an agent Watchman may not start (TwinDeps.CheckAgent).
 // activity reads the tool call a session has open (the long-call pass; nil = off).
+// lines reads what the owner wrote in a session, for the decisions; its saving
+// runs beside the twin worker (startWatchmanTwin).
 func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
 	start func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error),
 	stop func(ctx context.Context, sessionID int64, launch uint64) error,
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
 	checkAgent func(ctx context.Context, agent string) error,
 	feed func(ctx context.Context, sessionID int64, n int) ([]string, error),
-	activity watchmangoal.ActivityFunc) {
-	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, checkAgent, feed, activity))
+	activity watchmangoal.ActivityFunc, lines *ownerlines.Reader) {
+	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, checkAgent, feed, activity, lines))
+	d.watchmanLines = lines
 }
 
 // watchmanTwinDeps is SetWatchmanTwin's wiring, apart from the Twin it feeds
@@ -113,7 +113,7 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
 	checkAgent func(ctx context.Context, agent string) error,
 	feed func(ctx context.Context, sessionID int64, n int) ([]string, error),
-	activity watchmangoal.ActivityFunc) watchmanact.TwinDeps {
+	activity watchmangoal.ActivityFunc, lines *ownerlines.Reader) watchmanact.TwinDeps {
 	return watchmanact.TwinDeps{
 		DB:       d.db,
 		Answerer: a,
@@ -152,6 +152,7 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 			return watchmanact.LiveRelevance(d.watchmanTwinGenerator(ctx), prompts.New(d.db, nil))(ctx, in)
 		},
 		WakeRelevance: d.wakeWatchmanRelevance,
+		OwnerLines:    lines,
 	}
 }
 

@@ -41,6 +41,9 @@ var (
 const (
 	sessionLimit = 5 * time.Second
 	saveLimit    = time.Minute
+	// liveLimit is how long a read asks for the live sessions: a host that does
+	// not answer must not use up the read's own time.
+	liveLimit = time.Second
 )
 
 // Source is where a session's conversations are read.
@@ -206,7 +209,14 @@ func (r *Reader) read(ctx context.Context, id int64, stopped bool) (Read, error)
 		if !done {
 			continue
 		}
-		if !read.GoneAt.IsZero() && !settled(read) {
+		if read.GoneAt.IsZero() {
+			return read, nil
+		}
+		over, err := r.settled(ctx, read)
+		switch {
+		case err != nil:
+			return Read{SessionID: id}, unread(id, err)
+		case !over:
 			return read, fmt.Errorf("session %d: %w", id, ErrGone)
 		}
 		return read, nil
@@ -214,10 +224,15 @@ func (r *Reader) read(ctx context.Context, id int64, stopped bool) (Read, error)
 }
 
 // settled reports whether the lost conversation of read stops nothing any
-// more: the owner wrote in the session after it was found gone. His answer to
-// an item that was left to him for it belongs here too.
-func settled(read Read) bool {
-	return slices.ContainsFunc(read.Lines, func(l db.OwnerLine) bool { return l.At.After(read.GoneAt) })
+// more: after it was found gone the owner wrote in the session, or dealt with an
+// item that was left to him for it. A line that may not be his settles nothing.
+func (r *Reader) settled(ctx context.Context, read Read) (bool, error) {
+	if slices.ContainsFunc(read.Lines, func(l db.OwnerLine) bool {
+		return l.At.After(read.GoneAt) && !strings.HasPrefix(l.Text, sessionfeed.DoubtMark)
+	}) {
+		return true, nil
+	}
+	return r.db.OwnerLinesGoneSettled(ctx, read.SessionID, read.GoneAt) //nolint:wrapcheck // names the read
 }
 
 // readOnce is one try of read; done is false when the saved rows changed under
@@ -267,7 +282,7 @@ func (r *Reader) readOnce(ctx context.Context, id int64, stopped bool) (read Rea
 	}
 	s := now.OwnerSession
 	s.Conversations, s.Since, s.ReadTo, s.FirstSavedAt, s.SavedAt = p.convs, now.Since, p.readTo, start, start
-	done, err = r.db.SaveOwnerLines(s, from, p.added)
+	done, err = r.db.SaveOwnerLines(s, from, p.added, p.fixed...)
 	if err != nil || !done {
 		return Read{}, false, err //nolint:wrapcheck // names the write
 	}
@@ -282,6 +297,8 @@ func (r *Reader) mayRun(ctx context.Context, id int64) bool {
 	if r.live == nil {
 		return true
 	}
+	ctx, cancel := context.WithTimeout(ctx, liveLimit)
+	defer cancel()
 	live, err := r.live(ctx)
 	return err != nil || live[id]
 }
@@ -316,6 +333,7 @@ type pass struct {
 	readTo       time.Time
 	convs        map[string]db.OwnerConversation // as saved, then as read
 	lines, added []db.OwnerLine                  // all, and the new ones
+	fixed        []db.OwnerLine                  // saved ones whose text changes, "" = not the owner's
 	current      transcript                      // of the current conversation
 }
 
@@ -408,9 +426,10 @@ func (p *pass) take(conv string, res *sessionfeed.Result, onward bool) {
 			p.readTo = e.At
 		}
 	}
+	upgraded := p.taken(conv, res)
 	for _, l := range Filter(res.Entries, p.now.Since) {
 		l.Conv = conv
-		if !p.has(l) {
+		if !upgraded[l.EntryID] && !p.has(l) && !p.wasQueued(l) {
 			if l.At.IsZero() {
 				l.At = p.start
 			}
@@ -422,6 +441,73 @@ func (p *pass) take(conv string, res *sessionfeed.Result, onward bool) {
 		Cursor: sessionfeed.Cursor{Conv: conv, Offset: res.Offset, Mark: res.Mark}.String(),
 		ReadAt: p.start, Complete: !current || !p.now.Working, Current: current, GoneAt: goneAt, Another: !goneAt.IsZero(),
 	}
+}
+
+// taken puts right the saved lines that waited in the agent's queue when they
+// were read and that the agent took since: one that is the owner's loses its
+// doubt and keeps its place and time, one that is not goes. The ids are those of
+// the entries that are saved with this.
+func (p *pass) taken(conv string, res *sessionfeed.Result) map[string]bool {
+	ids := map[string]bool{}
+	for _, t := range res.Taken {
+		queued := Filter([]sessionfeed.Entry{t.Queued}, time.Time{})
+		if len(queued) == 0 {
+			continue
+		}
+		for i := len(p.lines) - 1; i >= 0; i-- { // one he put back and typed again is there twice: the newest was taken
+			l := p.lines[i]
+			if l.Conv != conv || !isQueued(l) || l.Text != queued[0].Text {
+				continue
+			}
+			text := ""
+			if e := slices.IndexFunc(res.Entries, func(e sessionfeed.Entry) bool { return t.ID != "" && e.ID == t.ID }); e >= 0 {
+				if own := Filter(res.Entries[e:e+1], time.Time{}); len(own) > 0 {
+					text, ids[t.ID] = own[0].Text, true
+				}
+			}
+			p.fix(i, text)
+			break
+		}
+	}
+	return ids
+}
+
+// wasQueued puts right the saved line that is l, read anew from the start after
+// it had waited in the queue.
+func (p *pass) wasQueued(l db.OwnerLine) bool {
+	i := slices.IndexFunc(p.lines, func(o db.OwnerLine) bool {
+		return o.Conv == l.Conv && isQueued(o) && o.At.Equal(l.At) && o.Text == sessionfeed.DoubtMark+l.Text
+	})
+	if i < 0 {
+		return false
+	}
+	p.fix(i, l.Text)
+	return true
+}
+
+// fix gives line i the text, or removes it when that is "".
+func (p *pass) fix(i int, text string) {
+	l := p.lines[i]
+	l.Text = text
+	p.fixed = append(p.fixed, l)
+	p.lines = slices.Clone(p.lines)
+	if text == "" {
+		p.lines = slices.Delete(p.lines, i, i+1)
+		return
+	}
+	p.lines[i] = l
+}
+
+// isQueued reports a line that was read while it waited in the agent's queue,
+// and of which nobody knows yet whose it is.
+func isQueued(l db.OwnerLine) bool {
+	return sessionfeed.IsQueuedID(l.EntryID) && strings.HasPrefix(l.Text, sessionfeed.DoubtMark)
+}
+
+// Same reports whether a and b are one line: the same text at the same time, or
+// one entry, whose text changes when the agent takes it from its queue.
+func Same(a, b db.OwnerLine) bool {
+	return a.At.Equal(b.At) && (a.Text == b.Text || (a.Conv == b.Conv && a.EntryID == b.EntryID))
 }
 
 // isBack reports whether what was read of conv, which was lost, proves that
@@ -436,7 +522,7 @@ func (p *pass) isBack(conv string, rec db.OwnerConversation, res *sessionfeed.Re
 	there := Filter(res.Entries, time.Time{})
 	saved := false
 	for _, l := range p.lines {
-		if l.Conv != conv {
+		if l.Conv != conv || isQueued(l) {
 			continue
 		}
 		saved = true

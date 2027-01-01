@@ -19,8 +19,11 @@ struct SessionWatchmanView: View {
             // Armed with no goal: the plain look at once. Not armed: a session whose goal was reached and given
             // back, whose report stays here; its model shows the plain look itself when it finds no goal.
             if let watchman = vm.watchman, state.goal != nil || state.arming == .none {
-                WatchmanSessionView(vm: vm, center: watchman, projectID: projectID, sessionID: sessionID, state: state)
-                    .id(sessionID)
+                // The pane of a session stays when two goals change places; the view over it is the goal's.
+                let model = WatchmanSessionView.model(watchman, session: sessionID)
+                WatchmanSessionView(vm: vm, center: watchman, projectID: projectID, sessionID: sessionID, state: state,
+                                    model: model)
+                    .id(ObjectIdentifier(model))
             } else {
                 WatchmanLegacyPane(state: state,
                                    openJournal: vm.watchman?.openJournal.map { open in { open(sessionID) } }) {

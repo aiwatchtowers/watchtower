@@ -19,10 +19,11 @@ import (
 // Watchman's check of a call the guard hook stopped and could not judge (spec
 // 2026-12-25-watchman-fewer-handoffs "A review, step by step"). Go gave the
 // call its class and checks it again on every run; the model only answers
-// allow or deny. An allow is a pass for the identical call, once, within
-// GuardPassFor of the answer. A check always ends answered
-// (db.AnswerGuardCheckTx), never parked: the owner is not asked about the
-// command, but hears once when checks keep failing.
+// allow or deny, with what the owner wrote in the session (owner_wait.go). An
+// allow is a pass for the identical call, once, within GuardPassFor of the
+// answer. A check ends answered (db.AnswerGuardCheckTx), not parked: the owner
+// is not asked about the command, but hears once when checks keep failing. Only
+// when a conversation of the session is gone is it his (guardToOwner).
 const (
 	GuardPassFor = db.GuardPassFor
 	// GuardFailuresToTell is how many checks of a session in a row must fail
@@ -70,16 +71,35 @@ func (j *job) guardCheck(ctx context.Context) {
 		j.guardNotChecked(ctx, call.Call, cmp.Or(j.it.Error, guardOutOfTime))
 		return
 	}
-	dec, err := j.t.d.Decide(ctx, watchman.Item{
-		WorkbenchID: j.it.WorkbenchID, ItemID: j.it.ID, SessionID: j.it.SessionID, TargetID: j.it.TargetID, Category: watchman.CategoryPermission,
-		Options: permissionOptions, Situation: guardSituation(j.it.ParkReason, call), DecidedBefore: j.now(),
-	})
+	// A no the owner gives later closes this check (db.DenyGuardStopTx).
+	no, err := j.t.d.DB.OwnerRefusedGuardCall(ctx, j.it.SessionID, j.it.GuardKey)
 	if err != nil {
-		j.dec = &watchman.Decision{Usage: dec.Usage} // only its cost counts
 		j.guardFailed(ctx, call.Call, err)
 		return
 	}
+	if no != nil && j.now().Before(no.Add(GuardPassFor)) {
+		o := j.outcome(OutcomeAnswered)
+		o.Rationale = db.GuardOwnerRefused
+		j.answerGuard(ctx, call.Call, false, o)
+		return
+	}
+	var dec watchman.Decision
+	err = j.decideWaiting(ctx, func(lines []watchman.OwnerLine) (bool, error) {
+		spent := dec.Usage
+		var err error
+		dec, err = j.t.d.Decide(ctx, watchman.Item{
+			WorkbenchID: j.it.WorkbenchID, ItemID: j.it.ID, SessionID: j.it.SessionID, TargetID: j.it.TargetID, Category: watchman.CategoryPermission,
+			Options: permissionOptions, Situation: guardSituation(j.it.ParkReason, call, no), DecidedBefore: j.now(), OwnerLines: lines,
+		})
+		dec.Usage = addUsage(spent, dec.Usage)
+		return false, err
+	})
 	j.dec = &dec
+	if err != nil {
+		j.forgetDecision()
+		j.guardNoDecision(ctx, call, err)
+		return
+	}
 	o := j.outcome(OutcomeAnswered)
 	o.Rationale = strings.TrimSpace(watchman.Redact(o.Rationale))
 	// An allow that sends the step to the owner is none.
@@ -90,11 +110,49 @@ func (j *job) guardCheck(ctx context.Context) {
 	j.answerGuard(ctx, call.Call, allow, o)
 }
 
+// guardNoDecision ends a check that decideWaiting gave no decision for.
+func (j *job) guardNoDecision(ctx context.Context, call GuardCheckedCall, err error) {
+	var gone goneError
+	var again tryAgainError
+	switch {
+	case errors.Is(err, errItemTakenBack):
+		j.release()
+	case errors.As(err, &gone):
+		j.guardToOwner(ctx, call, gone.reason)
+	case errors.As(err, &again):
+		o := j.outcome(OutcomeAnswered)
+		o.Rationale, o.Error = again.reason(), again.errText
+		j.answerGuard(ctx, call.Call, false, o)
+	default:
+		j.guardFailed(ctx, call.Call, err)
+	}
+}
+
+// guardToOwner makes the check the owner's stop, for a conversation of the
+// session that is gone: a card with Allow once, as the hook's own stop gets.
+func (j *job) guardToOwner(ctx context.Context, call GuardCheckedCall, reason string) {
+	o := j.outcome(OutcomeParked)
+	o.ParkReason, o.Error = reason, db.OwnerLinesGone
+	text := j.it.GuardText
+	if call.Tool == "Bash" { // the hook keeps the command alone of one that is the owner's
+		text = call.Call
+	}
+	line := "Watchman: " + guardShownCall(call.Call) + " waits for the owner: a conversation of this session is gone. Continue with other work."
+	j.endGuard(ctx, false, line, func(tx *sql.Tx, now time.Time) (bool, error) {
+		return j.t.d.DB.LeaveGuardCheckTx(tx, j.it.ID, j.lease, text, o, now)
+	})
+}
+
 // guardSituation is a stopped call as the model reads it: why it was stopped,
-// the tool, the folder and, last, so that nothing in it reads as another
-// part, the whole call. The stored text is redacted already.
-func guardSituation(limit string, c GuardCheckedCall) string {
-	lines := []string{guardFact(watchman.HardLimit(limit), c.Word), "Tool: " + onOneLine(c.Tool), "Folder: " + onOneLine(c.Cwd)}
+// when the owner refused this same call (no; nil = he did not), the tool, the
+// folder and, last, so that nothing in it reads as another part, the whole
+// call. The stored text is redacted already.
+func guardSituation(limit string, c GuardCheckedCall, no *time.Time) string {
+	lines := []string{guardFact(watchman.HardLimit(limit), c.Word)}
+	if no != nil {
+		lines = append(lines, "The owner was asked about this same call in this session at "+no.UTC().Format(time.RFC3339)+": the owner did not allow it.")
+	}
+	lines = append(lines, "Tool: "+onOneLine(c.Tool), "Folder: "+onOneLine(c.Cwd))
 	if c.Description != "" {
 		lines = append(lines, "The agent's description of it, which is not run: "+onOneLine(c.Description))
 	}
@@ -196,9 +254,9 @@ func (j *job) endGuard(ctx context.Context, allow bool, line string, write func(
 // tellFailingChecksTx parks one item for the owner when errText is the
 // GuardFailuresToTell-th failure of the session's checks in a row. The next
 // one takes a check that worked and as many failures after it. Learning is no
-// failure.
+// failure, nor is the owner's typing.
 func (j *job) tellFailingChecksTx(tx *sql.Tx, errText string, now time.Time) error {
-	if errText == "" || errText == LearningReason {
+	if errText == "" || errText == LearningReason || errText == db.GuardOwnerWriting {
 		return nil
 	}
 	n, err := j.t.d.DB.GuardChecksFailedTx(tx, j.it.SessionID, LearningReason)
@@ -251,12 +309,17 @@ func lineTyped(delivery string) bool {
 // guardAnswerLine is the line that tells the agent about the answer; call is
 // put on one line and cut to its first characters.
 func guardAnswerLine(allow bool, call, reason string) string {
-	text := []rune(onOneLine(call))
-	call = string(text[:min(len(text), guardLineCall)])
+	call = guardShownCall(call)
 	if allow {
 		return "Watchman: you may run this once within 30 minutes, exactly as before: " + call
 	}
 	return "Watchman: do not run this: " + call + ". " + watchman.Clip(onOneLine(reason), errorTextLimit)
+}
+
+// guardShownCall is a call as its line shows it.
+func guardShownCall(call string) string {
+	text := []rune(onOneLine(call))
+	return string(text[:min(len(text), guardLineCall)])
 }
 
 // guardCallText is the call in a guard item's question, "<limit> — <tool>:

@@ -44,7 +44,8 @@ func ReadMain(ctx context.Context, c Conversation) ([]Entry, error) {
 //
 // Unlike ReadMain it passes no record over in silence that may be the owner's:
 // one over MaxLineBytes, broken, or in an unknown form is an owner entry with
-// what can be read of it (passedEntries).
+// what can be read of it (passedEntries). So is a line typed in a turn that
+// the agent has not taken yet (readQueue).
 func ReadMainFrom(ctx context.Context, c Conversation, after *Cursor) (*Result, error) {
 	res, err := readMainFrom(ctx, c, after)
 	if res == nil {
@@ -54,6 +55,7 @@ func ReadMainFrom(ctx context.Context, c Conversation, after *Cursor) (*Result, 
 	if perr != nil {
 		return nil, perr
 	}
+	res.readQueue()
 	res.Entries = append(res.Entries, passed...)
 	if res.PartialPassed {
 		return res, nil

@@ -71,6 +71,18 @@ type Item struct {
 	// Findings are the spec review's findings of a review_doc item, by key:
 	// what the reply's marks may name.
 	Findings []Finding
+	// OwnerLines is what the owner wrote in the session since its hand-over,
+	// oldest first; nil in the backtest, which has no session. Like
+	// SessionInstructions it never lifts a hard limit (WATCHMAN-01).
+	OwnerLines []OwnerLine
+}
+
+// OwnerLine is one line the owner wrote in the session titled Session, secrets
+// redacted.
+type OwnerLine struct {
+	At      time.Time `json:"at"`
+	Session string    `json:"session"`
+	Text    string    `json:"text"`
 }
 
 // Finding is one keyed finding of a spec review the twin may mark.
@@ -174,6 +186,8 @@ type decideInput struct {
 	SessionInstructions string    `json:"session_instructions"`
 	Instructions        string    `json:"instructions"`
 	Findings            []Finding `json:"findings,omitempty"`
+	// OwnerLines is left out when there are none (watchman.decide v10).
+	OwnerLines []OwnerLine `json:"owner_lines,omitempty"`
 }
 
 type decideReply struct {
@@ -227,7 +241,7 @@ func buildDecideUser(it Item, ps []db.WatchmanPrecedent) (string, error) {
 	in := decideInput{
 		Category: it.Category, Situation: it.ModelSituation(), Options: it.Options,
 		Precedents: make([]decidePrecedent, 0, len(ps)), Profile: it.Profile,
-		SessionInstructions: it.SessionInstructions, Instructions: it.Instructions,
+		SessionInstructions: it.SessionInstructions, Instructions: it.Instructions, OwnerLines: it.OwnerLines,
 	}
 	if it.Category == CategoryReviewDoc {
 		in.Findings = it.Findings

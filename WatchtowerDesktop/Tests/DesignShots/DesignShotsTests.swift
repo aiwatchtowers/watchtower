@@ -370,6 +370,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(SlackFullLiveShotFixtures.shots)
     }
 
+    /// A goal's sessions in the sessions panel alone (mockup watchman-sub-sessions, 1a–1d).
+    func testGoalFoldShotsRender() throws {
+        try renderShots(GoalFoldShotFixtures.shots)
+    }
+
     /// The Watchman spec's mockups (#1824).
     func testWatchmanShotsRender() throws {
         try renderShots(WatchmanShotFixtures.shots)

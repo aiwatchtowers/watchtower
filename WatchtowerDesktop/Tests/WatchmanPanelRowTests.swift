@@ -89,8 +89,8 @@ final class WatchmanPanelRowTests: XCTestCase {
         await show(4)
         var folds = WatchmanPanelFolds()
         folds.toggle(.next, goal: 4)
-        let host = NSHostingView(rootView: WatchmanSidePanel(model: model, actions: .init(), state: .unarmed,
-                                                             folds: folds))
+        model.folds = folds
+        let host = NSHostingView(rootView: WatchmanSidePanel(model: model, actions: .init(), state: .unarmed))
         host.frame = NSRect(x: 0, y: 0, width: 300, height: 400)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

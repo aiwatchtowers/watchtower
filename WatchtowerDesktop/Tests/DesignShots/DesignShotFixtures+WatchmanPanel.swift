@@ -97,8 +97,9 @@ enum WatchmanPanelShotFixtures {
         ))
         await model.load()
         if progress != nil { await model.readProgress() }
+        model.folds = state.folds
         return AnyView(columns { _ in
-            WatchmanSidePanel(model: model, actions: WatchmanSessionActions(), state: .unarmed, folds: state.folds)
+            WatchmanSidePanel(model: model, actions: WatchmanSessionActions(), state: .unarmed)
         })
     }
 

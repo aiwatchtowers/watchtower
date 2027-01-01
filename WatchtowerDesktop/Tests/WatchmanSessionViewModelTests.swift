@@ -143,12 +143,74 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.route, .criterion(1))
     }
 
+    // MARK: - The goal's view goes to another session
+
+    /// The view that left is cancelled in the middle of its Progress read: what that read answers is no error line of
+    /// the goal, and the view that came reads Progress itself once that read is over.
+    func testAProgressReadOfTheViewThatLeftIsDropped() async throws {
+        let recorder = Recorder()
+        recorder.progress = [.failure(.init(line: "cancelled")), .success(try progress())]
+        let model = model(Reads([.success(snapshot())]), recorder)
+        let gate = HeldGate()
+        var between: String?
+        recorder.during = {
+            await gate.pass()
+            recorder.during = { between = model.progressError }
+        }
+        let old = Task { await model.watch() }
+        await untilObserved { model.progressLoading }
+        let reads = Reads([.success(snapshot())])
+        model.move(to: 43, deps: deps(reads, recorder))
+        old.cancel()
+        let new = Task { await model.watch() }
+        while reads.count < 1 { await Task.yield() }
+        for _ in 0..<100 { await Task.yield() } // the view that came is at its own Progress read by now
+        gate.release()
+        await old.value
+        await new.value
+        XCTAssertEqual(model.sessionID, 43)
+        XCTAssertEqual(recorder.progressReads, 2)
+        XCTAssertNil(between)
+        XCTAssertNil(model.progressError)
+        XCTAssertEqual(model.tasks.map(\.targetID), [5, 6])
+    }
+
+    /// A read of the session before the move comes back after it: the goal on screen is not taken away.
+    func testAReadOfTheSessionBeforeTheMoveIsDropped() async throws {
+        let gate = HeldGate()
+        let recorder = Recorder()
+        let reads = Reads([.success(snapshot()), .success(nil)])
+        var slow = deps(reads, recorder)
+        slow.read = { _ in
+            let read = try reads.next()
+            if read == nil { await gate.pass() }
+            return read
+        }
+        let model = WatchmanSessionViewModel(sessionID: 42, deps: slow)
+        await model.load()
+        let reading = Task { await model.load() }
+        while !gate.isHolding { await Task.yield() }
+        model.move(to: 43, deps: deps(Reads([.success(snapshot())]), recorder))
+        gate.release()
+        await reading.value
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.sessionID, 43)
+    }
+
     private func model(
         _ reads: Reads,
         _ recorder: Recorder,
         tick: @escaping @Sendable (Duration) async throws -> Void = { _ in throw CancellationError() }
     ) -> WatchmanSessionViewModel {
-        WatchmanSessionViewModel(sessionID: 42, deps: .init(
+        WatchmanSessionViewModel(sessionID: 42, deps: deps(reads, recorder, tick: tick))
+    }
+
+    private func deps(
+        _ reads: Reads,
+        _ recorder: Recorder,
+        tick: @escaping @Sendable (Duration) async throws -> Void = { _ in throw CancellationError() }
+    ) -> WatchmanSessionViewModel.Deps {
+        .init(
             read: { _ in try reads.next() },
             progress: { _, _, target in
                 recorder.progressReads += 1
@@ -169,7 +231,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             tick: tick,
             now: { [now] in now },
             calendar: utc
-        ))
+        )
     }
 
     private func ready(_ snapshot: WatchmanSessionSnapshot? = nil,

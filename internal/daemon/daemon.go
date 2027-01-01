@@ -140,7 +140,7 @@ type Daemon struct {
 	watchmanJudge       func(ctx context.Context, now time.Time) error // nil = the goal judge is not wired (SetWatchmanJudge)
 	watchmanCheckin     *CheckinDeps                                   // nil = the goal check-in is not wired (SetWatchmanCheckin)
 	watchmanRelWake     chan struct{}                                  // the relevance pass's wake (wakeWatchmanRelevance)
-	watchmanLines       OwnerLineSaver                                 // the owner's lines kept past their sessions (SetWatchmanOwnerLines)
+	watchmanLines       OwnerLineSaver                                 // the owner's lines kept past their sessions (SetWatchmanTwin)
 	watchmanLinesWake   chan struct{}                                  // asks for a save of what is due
 	watchmanLearnWake   chan struct{}                                  // the learner's wake, ticked with watchmanWakeCh (forwardWakes)
 	watchmanLearnCycle  chan struct{}                                  // each cycle's nudge to the learner (nudgeWatchmanLearner)

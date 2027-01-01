@@ -296,6 +296,8 @@ func claudeOwnerPart(rec Part) (Part, bool) {
 			return Part{}, false
 		}
 		return att.Get("prompt"), true
+	case typ == "queue-operation":
+		return rec.Get("content"), !rec.Get("operation").Not("enqueue")
 	case typed && typ != "user":
 		return Part{}, false
 	}

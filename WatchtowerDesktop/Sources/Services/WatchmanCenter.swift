@@ -75,6 +75,9 @@ final class WatchmanCenter {
     /// Every session Watchman has, from the database; nil until its first
     /// read. A failed reread keeps the last one.
     private(set) var armings: [Int64: WatchmanArmedState]?
+    /// The sessions under another one's Watchman view that wait for the owner (`WatchmanArmingQueries.sessionsWaiting`),
+    /// of the same read as `armings`.
+    private(set) var sessionsWaiting: Set<Int64> = []
     /// Live sessions whose goal Watchman reached; their Watchman view stays
     /// on screen with the report (spec D12).
     private(set) var reachedSessions: Set<Int64> = []
@@ -82,8 +85,9 @@ final class WatchmanCenter {
     /// over can work under a reached goal too.
     private(set) var reachedByWatchman: Set<Int64> = []
     /// Called after a read changed who Watchman has or whose goal it reached: the workbench layouts save the
-    /// Watchman views this gives (`WorkbenchesViewModel.keepWatchmanPanes`).
-    @ObservationIgnored var armingChanged: (@MainActor () -> Void)?
+    /// Watchman views this gives (`WorkbenchesViewModel.keepWatchmanPanes`). It gets the `armings` from before that read,
+    /// nil at the first one.
+    @ObservationIgnored var armingChanged: (@MainActor (_ before: [Int64: WatchmanArmedState]?) -> Void)?
     /// The time the strip's "6 h" counts to, moved on once a minute.
     private(set) var now: Date
     /// The bar after a Take back: one at a time, the newest. In memory only:
@@ -186,6 +190,8 @@ final class WatchmanCenter {
     @ObservationIgnored var openJournalItem: ((_ item: Int64) -> Void)?
     /// The open goal chats, one per goal; nil: the view shows no chat.
     @ObservationIgnored var chats: WatchmanChats?
+    /// The models of the Watchman views on screen.
+    let openViews = WatchmanOpenViews()
     /// The goal's fields as the owner left a sheet for Project settings; the
     /// scope's next sheet takes them. In memory only.
     @ObservationIgnored private var leftGoals: [WatchmanArmScope: WatchmanArmSheetModel] = [:]
@@ -222,7 +228,7 @@ final class WatchmanCenter {
     /// its workbench read for the new round.
     @ObservationIgnored private var profileGeneration = 0
 
-    /// `status`, `armings`, `reached`: ones already read (a design shot draws the
+    /// `status`, `armings`, `waiting`, `reached`: ones already read (a design shot draws the
     /// controls on them); the app reads its own.
     init(
         runner: any CLIRunnerProtocol,
@@ -230,6 +236,7 @@ final class WatchmanCenter {
         clock: @escaping () -> Date = { Date() },
         status: WatchmanStatus? = nil,
         armings: [Int64: WatchmanArmedState]? = nil,
+        waiting: Set<Int64> = [],
         reached: Set<Int64> = []
     ) {
         self.runner = runner
@@ -237,6 +244,7 @@ final class WatchmanCenter {
         self.clock = clock
         now = clock()
         self.armings = armings
+        sessionsWaiting = waiting
         reachedSessions = reached
         reachedByWatchman = reached
         lastStatus = status
@@ -1493,9 +1501,11 @@ final class WatchmanCenter {
         let number = armingReads
         let takenBack = Set(takenBackUnder.keys)
         do {
-            let (read, targets, reached, had) = try await armingPool.read { db in
+            let (read, waiting, targets, reached, had) = try await armingPool.read { db in
                 let reached = try WatchmanGoalQueries.reachedSessions(db)
-                return try (WatchmanArmingQueries.armedSessions(db),
+                let armed = try WatchmanArmingQueries.armedSessions(db)
+                let folded = Set(armed.filter { $0.value.umbrella != nil }.keys)
+                return try (armed, WatchmanArmingQueries.sessionsWaiting(db, sessions: folded),
                      WatchmanArmingQueries.armedTargets(db, overFinished: takenBack),
                      reached, WatchmanGoalQueries.hadWatchman(db, among: reached))
             }
@@ -1510,9 +1520,10 @@ final class WatchmanCenter {
             if had != reachedByWatchman { reachedByWatchman = had }
             let before = armings
             if read != before { armings = read }
+            if waiting != sessionsWaiting { sessionsWaiting = waiting }
             // A merged task or a met criterion moves only the button's count: the panes and the status stay as they are.
             let isMoved = before?.mapValues(\.withoutCounts) != read.mapValues(\.withoutCounts)
-            if isMoved || reachedMoved { armingChanged?() }
+            if isMoved || reachedMoved { armingChanged?(before) }
             if isMoved, before != nil { Task { await load() } }
         } catch {
             // Once per outage: the next read is a second away.

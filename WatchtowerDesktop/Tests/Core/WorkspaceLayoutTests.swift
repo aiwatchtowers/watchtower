@@ -856,4 +856,173 @@ final class WorkspaceLayoutTests: XCTestCase {
         let unknown = Data(#"{"primary":{"sessionFuture":{"_0":1}},"dividerFraction":0.5}"#.utf8)
         XCTAssertEqual(WorkspaceLayout.decode(unknown), .default)
     }
+
+    // MARK: - The view follows its goal (spec 2026-12-31-watchman-sub-sessions-view §1)
+
+    /// Session 1 shows the goal's Watchman view, with `primary` and `secondary` on screen.
+    private func held(
+        _ primary: WorkspacePane, _ secondary: WorkspacePane? = nil, expanded: WorkspacePane? = nil, by ids: Set<Int64> = [1]
+    ) -> WorkspaceLayout {
+        var l = WorkspaceLayout.default
+        (l.primary, l.secondary, l.expanded) = (primary, secondary, expanded)
+        l.reconcile(watchmanSessions: ids)
+        return l
+    }
+
+    private func moved(_ layout: WorkspaceLayout, to ids: Set<Int64> = [2], _ moved: [Int64: Int64] = [1: 2]) -> WorkspaceLayout {
+        var l = layout
+        l.reconcile(watchmanSessions: ids, moved: moved)
+        return l
+    }
+
+    func testTheOldUmbrellasViewBecomesTheNewOnes() {
+        for mode: WorkspacePane in [.session(1), .sessionChat(1)] {
+            XCTAssertEqual(moved(held(mode)).slots, [.sessionWatchman(2)])
+            XCTAssertEqual(moved(held(mode, .board)).slots, [.sessionWatchman(2), .board])
+            XCTAssertEqual(moved(held(.files, mode)).slots, [.files, .sessionWatchman(2)])
+        }
+        let expanded = moved(held(.board, .session(1), expanded: .session(1)))
+        XCTAssertEqual(expanded.expanded, .sessionWatchman(2), "the expansion follows")
+        XCTAssertEqual(expanded.slots, [.board, .sessionWatchman(2)], "the split under it stays")
+        let under = moved(held(.board, .session(1), expanded: .board))
+        XCTAssertEqual(under.visiblePanes, [.board])
+        XCTAssertEqual(under.slots, [.board, .sessionWatchman(2)], "a view under an expanded pane follows too")
+        // A layout not saved since the hand-over still names the terminal the view stood in for.
+        var unsaved = WorkspaceLayout.default
+        unsaved.show(.session(1))
+        XCTAssertEqual(moved(unsaved).slots, [.sessionWatchman(2)])
+    }
+
+    func testTheNewUmbrellasPaneBecomesTheView() {
+        for mode: WorkspacePane in [.session(2), .sessionChat(2)] {
+            XCTAssertEqual(moved(held(mode)).slots, [.sessionWatchman(2)])
+            XCTAssertEqual(moved(held(.board, mode)).slots, [.board, .sessionWatchman(2)])
+        }
+    }
+
+    /// The old view beside the new umbrella's own pane: one view, no split, whatever was expanded. Take back then gives
+    /// the new umbrella's pane back.
+    func testBothOnScreenBecomeOneView() {
+        for mode: WorkspacePane in [.session(2), .sessionChat(2)] {
+            for (first, second): (WorkspacePane, WorkspacePane) in [(.session(1), mode), (mode, .session(1))] {
+                for expanded in [nil, first, second] {
+                    var l = moved(held(first, second, expanded: expanded))
+                    XCTAssertEqual(l.visiblePanes, [.sessionWatchman(2)])
+                    XCTAssertFalse(l.isSplit)
+                    XCTAssertNil(l.expanded)
+                    l.reconcile(watchmanSessions: [])
+                    XCTAssertEqual(l.slots, [mode])
+                }
+            }
+        }
+    }
+
+    /// The old umbrella opens in the mode it had before the hand-over, which its pane may have shown without being
+    /// remembered; with both modes on screen it is the remembered one.
+    func testTheOldUmbrellaOpensLaterInTheModeItHad() {
+        for mode: WorkspacePane in [.session(1), .sessionChat(1)] {
+            XCTAssertEqual(moved(held(mode)).pane(forSession: 1), mode)
+            XCTAssertEqual(moved(held(.board, mode)).pane(forSession: 1), mode)
+        }
+        for workchat in [true, false] {
+            var l = WorkspaceLayout.default
+            l.setMode(workchat, sessionID: 1)
+            l.show(.session(1))
+            l.split(with: .sessionChat(1))
+            l.reconcile(watchmanSessions: [1])
+            l = moved(l)
+            XCTAssertEqual(l.slots, [.sessionWatchman(2)])
+            XCTAssertEqual(l.pane(forSession: 1), workchat ? .sessionChat(1) : .session(1))
+            // Opened beside the goal's view, it is a session like any other.
+            l.split(with: l.pane(forSession: 1))
+            XCTAssertEqual(l.slots, [.sessionWatchman(2), workchat ? .sessionChat(1) : .session(1)])
+            XCTAssertFalse(l.isWithWatchman(1))
+            XCTAssertTrue(l.togglesVisibly(sessionID: 1))
+        }
+    }
+
+    /// The view came to a pane that never held the new umbrella: Take back, after a restart too, leaves its session in
+    /// the mode it opens in, and a goal that comes back to the old one gives nothing stale back.
+    func testTakeBackAfterAMove() throws {
+        var l = WorkspaceLayout.decode(try JSONEncoder().encode(moved(held(.board, .session(1)))))
+        l.reconcile(watchmanSessions: [2])
+        XCTAssertEqual(l.slots, [.board, .sessionWatchman(2)])
+        var back = l
+        l.reconcile(watchmanSessions: [])
+        XCTAssertEqual(l.slots, [.board, .session(2)])
+        back.reconcile(watchmanSessions: [1], moved: [2: 1])
+        XCTAssertEqual(back.slots, [.board, .sessionWatchman(1)])
+        back.reconcile(watchmanSessions: [])
+        XCTAssertEqual(back.slots, [.board, .session(1)])
+        XCTAssertTrue(back.handedPanes.isEmpty)
+    }
+
+    /// The umbrella finishes: the sub-session on screen takes the view, the finished one gets its own pane back.
+    func testTheUmbrellaFinishesWithItsSubSessionOnScreen() {
+        for mode: WorkspacePane in [.session(2), .sessionChat(2)] {
+            var l = held(mode)
+            l.reconcile(watchmanSessions: [2])
+            XCTAssertEqual(l.slots, [.sessionWatchman(2)])
+            l = held(.board, mode)
+            l.reconcile(watchmanSessions: [2])
+            XCTAssertEqual(l.slots, [.board, .sessionWatchman(2)])
+            l = held(.session(1), mode)
+            l.reconcile(watchmanSessions: [2])
+            XCTAssertEqual(l.slots, [.session(1), .sessionWatchman(2)])
+        }
+    }
+
+    /// Taken back: the sub-session on screen stays in its own mode.
+    func testTakeBackOfTheUmbrellaKeepsTheSubSessionsPane() {
+        for mode: WorkspacePane in [.session(2), .sessionChat(2)] {
+            for (before, after): (WorkspaceLayout, [WorkspacePane]) in [
+                (held(mode), [mode]), (held(.board, mode), [.board, mode]), (held(.session(1), mode), [.session(1), mode])
+            ] {
+                var l = before
+                l.reconcile(watchmanSessions: [])
+                XCTAssertEqual(l.slots, after)
+            }
+        }
+    }
+
+    /// An older build saved a Watchman view for each session of the goal: a covered one opens in its own mode.
+    func testASubSessionsStoredWatchmanViewOpensInItsOwnMode() throws {
+        for workchat in [true, false] {
+            let mode: WorkspacePane = workchat ? .sessionChat(2) : .session(2)
+            for (primary, secondary, after): (WorkspacePane, WorkspacePane?, [WorkspacePane]) in [
+                (.sessionWatchman(2), nil, [mode]),
+                (.board, .sessionWatchman(2), [.board, mode]),
+                (.sessionWatchman(1), .sessionWatchman(2), [.sessionWatchman(1), mode])
+            ] {
+                var old = WorkspaceLayout.default
+                old.setMode(workchat, sessionID: 2)
+                (old.primary, old.secondary) = (primary, secondary)
+                var l = WorkspaceLayout.decode(try JSONEncoder().encode(old))
+                l.reconcile(watchmanSessions: [1])
+                XCTAssertEqual(l.slots, after)
+            }
+        }
+    }
+
+    /// Two goals move in one reading: each view follows its own goal, also when a session leaves one goal and takes the
+    /// view of the other.
+    func testTwoGoalsMoveInOneReading() {
+        let both = held(.session(1), .session(3), by: [1, 3])
+        XCTAssertEqual(moved(both, to: [2, 4], [1: 2, 3: 4]).slots, [.sessionWatchman(2), .sessionWatchman(4)])
+        XCTAssertEqual(moved(both, to: [1, 3], [1: 3, 3: 1]).slots, [.sessionWatchman(3), .sessionWatchman(1)], "they swap")
+        XCTAssertEqual(moved(both, to: [3, 4], [1: 3, 3: 4]).slots, [.sessionWatchman(3), .sessionWatchman(4)], "a chain")
+        XCTAssertEqual(moved(held(.session(1)), to: [1, 2]).slots, [.sessionWatchman(2)], "1 shows another goal now")
+        // What a session's pane held at the hand-over belongs to the goal it left.
+        var swapped = moved(held(.sessionChat(1), .board, by: [1, 3]), to: [1, 3], [1: 3, 3: 1])
+        XCTAssertTrue(swapped.handedPanes.isEmpty)
+        swapped.reconcile(watchmanSessions: [])
+        XCTAssertEqual(swapped.slots, [.session(3), .board])
+    }
+
+    /// A session's report and review are its own, not the goal's: they stay.
+    func testAMoveLeavesTheOldUmbrellasReportAndReview() {
+        for pane: WorkspacePane in [.sessionReport(1), .changes(1)] {
+            XCTAssertEqual(moved(held(.session(1), pane)).slots, [.sessionWatchman(2), pane])
+        }
+    }
 }
