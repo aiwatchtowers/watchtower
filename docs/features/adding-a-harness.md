@@ -460,7 +460,7 @@ older than the mechanism below.)
    file at the MCP handshake, and Copilot fails a call without it
    (`tools_not_started`). What a CLI
    keeps in a cache of its own counts too: Copilot's tool cache is turned off
-   (`childEnv`, [files-outside-db.md](files-outside-db.md)).
+   (`childEnv`, [files-outside-db-agents.md](files-outside-db-agents.md)).
    `Options.ConnectionTest` marks `ai test`, which runs before a workspace
    exists.
 4. **Failures**: a classifier that types its failures
