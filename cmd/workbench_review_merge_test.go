@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -178,4 +179,108 @@ func TestWorkbenchReview_ApproveTwiceLeavesOneMerge(t *testing.T) {
 	last, err := f.database.WatchmanLatestRound(f.wb, f.s)
 	require.NoError(t, err)
 	assert.Equal(t, second, last.ID, fmt.Sprintf("round %d's merge is superseded at its next pass", first))
+}
+
+// newLeftReviewFx is a session handed to Watchman whose review of main he left to
+// the owner, as parkReview leaves it: the round open, no merge.
+func newLeftReviewFx(t *testing.T, reason string) *parkedMergeFx {
+	t.Helper()
+	f := newParkedMergeFx(t, reason)
+	f.insert(`DELETE FROM watchman_items WHERE id = ?`, f.parked)
+	f.insert(`UPDATE review_rounds SET status = 'open', outcome = '', sent_at = NULL`)
+	f.insert(`UPDATE watchman_items SET outcome = 'parked', park_reason = ?, error = ?, round_id = NULL, target_id = ?, decided_at = '2026-12-31T10:01:00Z'
+		WHERE kind = 'review_code'`, reason, db.ReviewLeftOn("main"), f.target)
+	return f
+}
+
+// A review left to the owner over a session nobody can read: his approval is the
+// one the merge needed.
+func TestWorkbenchReview_ApproveMergesAReviewLeftToHim(t *testing.T) {
+	for name, reason := range map[string]string{"gone": goneReason, "not handed over": notHandedReason} {
+		t.Run(name, func(t *testing.T) {
+			f := newLeftReviewFx(t, reason)
+			round := f.approve()
+			require.Equal(t, []int64{round}, f.queued())
+			it, err := f.database.WatchmanItemByRef("round", round, "merge")
+			require.NoError(t, err)
+			assert.Equal(t, f.s, it.SessionID)
+			assert.Equal(t, f.target, it.TargetID)
+			assert.Equal(t, "main", it.Question)
+			assert.Equal(t, f.head(round), it.ApprovedHead)
+			owners, err := f.database.OwnersApproval(t.Context(), round)
+			require.NoError(t, err)
+			assert.True(t, owners, "the merge step takes the round for the owner's own")
+
+			again := reviewJSON(t, f.wb, "approve", "--round", itoa(round))
+			assert.Equal(t, false, again["sent"])
+			assert.Equal(t, []int64{round}, f.queued(), "approved twice")
+			second := f.approve()
+			assert.Equal(t, []int64{round, second}, f.queued(), "the newer round supersedes the first one's merge")
+		})
+	}
+}
+
+func TestWorkbenchReview_ApproveMergesNoOtherReview(t *testing.T) {
+	const limit = "the diff touches a protected file"
+	// helper makes the session a helper of a working one that is handed over and
+	// works at cwd; folder is its workbench folder, 0 = the home folder.
+	helper := func(f *parkedMergeFx, folder int64, cwd string) {
+		parent := f.insert(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_cwd, workbench_folder_id)
+			VALUES (?, 'claude', 'The export', ?, 'parent', ?, ?, NULLIF(?, 0))`, f.wb, cwd, f.target, cwd, folder)
+		f.insert(`UPDATE terminal_sessions SET parent_session_id = ?, target_inherited = 1 WHERE id = ?`, parent, f.s)
+		f.insert(`DELETE FROM watchman_arming`)
+		require.NoError(f.t, f.database.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: f.target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	}
+	home := func(f *parkedMergeFx) (folder string) {
+		require.NoError(f.t, f.database.QueryRow(`SELECT folder_path FROM projects WHERE id = ?`, f.wb).Scan(&folder))
+		return folder
+	}
+	merge := func(outcome, reason string) func(f *parkedMergeFx) {
+		return func(f *parkedMergeFx) {
+			f.insert(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, question, state, outcome, park_reason, created_at, decided_at)
+				VALUES (?, ?, 'merge', 'round', 900, 'main', 'done', ?, ?, '2026-12-31T11:00:00Z', '2026-12-31T11:00:00Z')`, f.wb, f.s, outcome, reason)
+		}
+	}
+	for name, tc := range map[string]struct {
+		reason string
+		before func(f *parkedMergeFx)
+		queued bool
+	}{
+		"another reason":   {limit, func(*parkedMergeFx) {}, false},
+		"taken back":       {goneReason, func(f *parkedMergeFx) { f.insert(`DELETE FROM watchman_arming`) }, false},
+		"merged since":     {goneReason, merge("merged", ""), false},
+		"merge left since": {goneReason, merge("parked", "the PR was closed"), false},
+		"another branch's": {goneReason, func(f *parkedMergeFx) { f.insert(`UPDATE watchman_items SET error = ?`, db.ReviewLeftOn("feature")) }, false},
+		"a later review": {goneReason, func(f *parkedMergeFx) {
+			f.insert(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, question, state, created_at)
+				VALUES (?, ?, 'review_code', 'round', 900, '', 'queued', '2026-12-31T11:00:00Z')`, f.wb, f.s)
+		}, false},
+		"left for a limit after a parked merge": {limit, func(f *parkedMergeFx) {
+			merge("parked", goneReason)(f)
+			f.insert(`UPDATE watchman_items SET decided_at = '2026-12-31T12:00:00Z' WHERE kind = 'review_code'`)
+		}, false},
+		"its parent works on the branch": {goneReason, func(f *parkedMergeFx) { helper(f, 0, home(f)) }, false},
+		"its parent works on another branch": {goneReason, func(f *parkedMergeFx) {
+			tree := filepath.Join(f.t.TempDir(), "feature")
+			out, err := exec.Command("git", "-C", home(f), "worktree", "add", "-q", tree, "feature").CombinedOutput()
+			require.NoError(f.t, err, string(out))
+			helper(f, 0, tree)
+		}, true},
+		"its parent works in another repository": {goneReason, func(f *parkedMergeFx) {
+			repo := gitBranchRepo(f.t)
+			folder := f.insert(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, ?, 9, 'owner', 'site')`, f.wb, repo)
+			helper(f, folder, repo)
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLeftReviewFx(t, tc.reason)
+			tc.before(f)
+			round := f.approve()
+			if tc.queued {
+				assert.Equal(t, []int64{round}, f.queued())
+				return
+			}
+			assert.Empty(t, f.queued())
+		})
+	}
 }

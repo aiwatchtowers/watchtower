@@ -47,7 +47,7 @@ func quotedTitles(titles []string) string {
 // askedToWait is what a park over a session nobody can read asks of the owner.
 const askedToWait = "check that you did not ask to wait"
 
-// OwnersApprovalSettles reports whether reason parks a merge for a lost
+// OwnersApprovalSettles reports whether reason parks a review or a merge for a lost
 // conversation or a session not handed over (ownerSetLost): his own approval of
 // the branch then lets it go on (db.ApproveReviewRoundOn).
 func OwnersApprovalSettles(reason string) bool {
