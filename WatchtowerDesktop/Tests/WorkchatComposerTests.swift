@@ -138,4 +138,10 @@ final class WorkchatComposerTests: XCTestCase {
         XCTAssertEqual(pasteboard.fileItemCount, 2)
         XCTAssertTrue(pasteboard.advertisedTypes.contains("public.file-url"))
     }
+
+    func testFieldGrowsToFortyPercentOfThePane() {
+        XCTAssertEqual(WorkchatComposer.maxHeight(pane: 0), 120)
+        XCTAssertEqual(WorkchatComposer.maxHeight(pane: 200), 120)
+        XCTAssertEqual(WorkchatComposer.maxHeight(pane: 1000), 400)
+    }
 }
