@@ -41,16 +41,17 @@
 
 | # | Decision | Why |
 |---|---|---|
-| P1 | `watchman_session` also gains `waits_for_owner` (bool, omitted when false) | the phone has no Watchman items, so it cannot compute `M waiting for you`; the rule stays in Go |
+| P1 | `watchman_session` also gains `waits_for_owner` (bool, omitted when false) | the phone has no Watchman items, so it cannot compute `M waiting for you`; the rule stays in Go. With an older Mac app the phone shows no count, as it shows no fold: both fields come in one version |
 | P2 | `M waiting for you` has one fixture too, beside the umbrella's | the Mac computes it from its own database read |
 | P3 | What an approval has read is stored per session and branch (`watchman_owner_reads`) | `review_rounds.branch` is empty for a folder round, and a review's set can change |
-| P4 | A saved row keeps a *stamp* of its transcript files (paths, sizes, modification times). Same stamp = the saved lines are used, no parse. An agent with no transcript files has an empty stamp and is always read | a long transcript would not fit 5 s at every decision, nor the guard hook's own limit |
-| P5 | Approvals made before the update have no stored read, so their lines count from the hand-over. At worst one merge in flight goes to the owner | no guess about what an old review saw |
-| P6 | One owner's line is clipped at 4,000 characters with `… [cut]`, never dropped | a pasted log must not hide the sentence before it |
+| P4 | A saved row keeps the *cursor* of its last read (`sessionfeed.Cursor`: conversation, byte offset, mark). A read parses only what the transcript got after it, in any process. `sessionagent.FeedCache` is not used: it lives in one process's memory, and the guard hook is a new process each time | a working agent's transcript grows at every step; reading it whole would not fit 5 s, nor the hook's 1 s. The cache's reason not to use a cursor (a later result of an earlier call is lost) does not touch the owner's own lines |
+| P5 | Approvals made before the update have no stored read, so their lines count from the hand-over. At worst each branch approved and not yet merged at the update goes to the owner once, one card a branch | no guess about what an old review saw |
+| P6 | A line is saved whole. The review before a merge gets it whole, within its 40,000 characters. Only an ordinary decision shortens a line over 4,000 characters, in the middle: its first and last 2,000 stay, with `… [cut] …` between. A single line over 40,000 is saved as its first and last 20,001 characters: still over the review's limit, so that review goes to the owner | a pasted log must hide neither the sentence before it nor the one after it |
+| P7 | Saved lines are not pruned while any Take back can still be undone (`WatchmanTakebackKeep`, 38 s) | for a closed session they are the only copy |
 
 ## Review Focus
 
-1. **A transcript too long to parse in 5 s:** the decision uses the saved lines when the stamp did not change; the background save has its own 60 s limit. Test in Task 9.
+1. **A long transcript of an agent at work:** a read parses only the bytes after the saved cursor; a whole first parse happens in the daemon's background save, which has its own 60 s limit. Tests in Tasks 9 and 14.
 2. **The owner writes from the phone:** the line counts as the owner's, though Watchtower typed it into the terminal. Test in Task 8.
 3. **A line in the same second as the approval:** it counts as written after it. Test in Task 12.
 4. **The owner drags sessions while a goal is folded:** the hidden rows keep their saved places. Test in Task 4.
@@ -196,19 +197,21 @@ Lanes may run in parallel (at most 3). Tasks 15 (card text on both apps) and 5 o
 
 **Depends on:** none
 
-**Files:** create migration `internal/db/migrations/<next>_watchman_owner_lines.sql`, `internal/db/watchman_owner_lines.go` and its test, `internal/ownerlines/reader.go` (filter only) and its test; modify `internal/db/schema.sql`, `TestAllTablesExist`, the goldens (`-update`). Follow the `add-migration` skill.
+**Files:** create migration `internal/db/migrations/<next>_watchman_owner_lines.sql`, `internal/db/watchman_owner_lines.go` and its test, `internal/ownerlines/reader.go` (filter only) and its test; modify `internal/db/schema.sql`, `TestAllTablesExist`, the goldens (`-update`), `internal/daemon/watchman_upkeep.go` and its test. Follow the `add-migration` skill.
 
 **Interfaces — produces:**
-- Table `watchman_owner_sessions`: `session_id` PK (no foreign key), `workbench_id`, `title`, `target_id`, `parent_session_id`, `goal_targets` (JSON, nearest first), `stamp`, `read_to`, `complete` (0/1), `gone` (0/1), `updated_at`
-- Table `watchman_owner_lines`: `session_id`, `at`, `seq`, `text`; PK (`session_id`, `at`, `seq`)
+- Table `watchman_owner_sessions`: `session_id` PK (no foreign key), `workbench_id`, `title`, `target_id`, `parent_session_id`, `goal_targets` (JSON, nearest first), `cursor`, `read_to`, `complete` (0/1), `gone` (0/1), `updated_at`
+- Table `watchman_owner_lines`: `id` (order of saving), `session_id`, `conv`, `entry_id`, `at`, `text`; unique (`session_id`, `conv`, `entry_id`)
 - Table `watchman_owner_reads`: `round_id`, `workbench_id`, `folder_root`, `branch`, `session_id`, `read_to`; PK (`round_id`, `session_id`)
-- `type db.OwnerLine struct { At time.Time; Seq int; Text string }`, `type db.OwnerSession struct {…}` (the columns)
-- `func (db *DB) SaveOwnerLines(s OwnerSession, lines []OwnerLine) error`, `OwnerSessionSaved(id int64) (*OwnerSession, []OwnerLine, error)`, `SaveOwnerReadsTx(tx *sql.Tx, roundID, workbenchID int64, folderRoot, branch string, readTo map[int64]time.Time) error`, `PruneOwnerLines(ctx) (int64, error)`
+- `type db.OwnerLine struct { Conv, EntryID string; At time.Time; Text string }`, `type db.OwnerSession struct {…}` (the columns)
+- `func (db *DB) SaveOwnerLines(s OwnerSession, from string, lines []OwnerLine) (saved bool, err error)` (lines and cursor in one transaction; false when the stored cursor is no longer `from`, another process having saved first), `OwnerSessionSaved(id int64) (*OwnerSession, []OwnerLine, error)`, `SaveOwnerReadsTx(tx *sql.Tx, roundID, workbenchID int64, folderRoot, branch string, readTo map[int64]time.Time) error`, `PruneOwnerLines(ctx context.Context, now time.Time) (int64, error)`
 - `func ownerlines.Filter(entries []sessionfeed.Entry, since time.Time) []db.OwnerLine`
 
-- [ ] **Step 1:** DB tests: save twice → same rows; a later save keeps earlier lines; the session's delete leaves the rows; prune removes a session with no handed-over goal above its target, keeps one under a live outer goal and another goal's rows, and uses the saved `goal_targets` when the target is deleted.
-- [ ] **Step 2:** Filter tests: an owner's line, one typed by another session, a start prompt alone, a start prompt with the owner's text, a line before `since`, a line sent from the phone (Review Focus 2), a secret is redacted, a 9,000-character paste is clipped (P6), two lines in one second keep their order.
-- [ ] **Step 3:** `go test ./internal/db ./internal/ownerlines` red, implement, regenerate goldens, green.
+**Data:** the migration only creates the three tables; existing sessions are saved by Task 9's first pass. `-- +goose Down` drops them. `PruneOwnerLines` runs in the daemon's upkeep pass (`watchman_upkeep.go`), after `PruneWatchmanArmingAt` and before `PruneWatchmanTakebacks`. It deletes nothing while a `watchman_takebacks` row younger than `WatchmanTakebackKeep` exists (P7); the next pass does it. It removes a session's rows from all three tables.
+
+- [ ] **Step 1:** DB tests: a Take back, a prune, an Undo → the lines of a closed session are still there; the same without an Undo → gone at the first pass after 38 s; two savers from one cursor → the second gets false and no line is doubled or lost; save twice → same rows; a later save keeps earlier lines; the session's delete leaves the rows; prune removes a session with no handed-over goal above its target, keeps one under a live outer goal and another goal's rows, and uses the saved `goal_targets` when the target is deleted.
+- [ ] **Step 2:** Filter tests: an owner's line, one typed by another session, a start prompt alone, a start prompt with the owner's text, a line before `since`, a line sent from the phone (Review Focus 2), a secret is redacted, a 9,000-character paste is saved whole, a line over 40,000 as P6 says, two lines in one second keep their order.
+- [ ] **Step 3:** `go test ./internal/db ./internal/ownerlines` and `go test ./internal/daemon -run Upkeep` red, implement, regenerate goldens, green.
 - [ ] **Step 4:** Commit `feat(watchman): tables for the owner's lines`.
 
 ### Task 9: The reader and the saving
@@ -218,18 +221,19 @@ Lanes may run in parallel (at most 3). Tasks 15 (card text on both apps) and 5 o
 **Files:** modify `internal/ownerlines/reader.go`; create `internal/ownerlines/save.go`; modify `internal/daemon/watchman_twin.go`, `internal/orchestrator/close_unattended.go:23`, `internal/orchestrator/tools_close.go:125`, `internal/watchmanact/close_merged.go`; tests beside each.
 
 **Interfaces — produces:**
-- `func New(d *db.DB, read instructions.FeedReader, stamp func(ctx context.Context, sessionID int64) (string, error), now func() time.Time) *Reader`
+- `type Source func(ctx context.Context, sessionID int64, after *sessionfeed.Cursor) (*sessionfeed.Feed, error)`; `func NewSource(d *db.DB, e harness.Env) Source` — the session's conversations through `sessionagent`, then `sessionfeed.BuildContext(ctx, convs, after, nil)`
+- `func New(d *db.DB, read Source, now func() time.Time) *Reader`
 - `type Read struct { SessionID int64; Title string; Lines []db.OwnerLine; ReadTo time.Time }`
 - `func (r *Reader) Session(ctx context.Context, id int64) (Read, error)` — 5 s limit inside
 - `func (r *Reader) Save(ctx context.Context, id int64) error` — 60 s limit
-- `func (r *Reader) SaveEnded(ctx context.Context) error` — every covered session whose turn ended or that finished since its last save; on the first pass all of them
+- `func (r *Reader) SaveDue(ctx context.Context) error` — every covered session whose turn ended or that finished since its last save, and a working one whose transcript grew by 1 MB or more; on the first pass all of them
 - `var ErrUnread`, `var ErrGone` (`errors.Is`); `ErrGone` = transcript missing and not saved to the end
-- `func Newest(lines []db.OwnerLine) []db.OwnerLine` — 10 lines, 4,000 characters
+- `func Newest(lines []db.OwnerLine) []db.OwnerLine` — 10 lines, 4,000 characters, a long one shortened in the middle (P6)
 
-**Notes:** `read_to` is the newest entry's time in the transcript, of any kind, else the read's start. Same stamp → saved lines, no parse (P4). A session that never ran → empty, no error. A close saves first: `ErrUnread` → `CloseRefusal{Why: "could not save what you wrote in this session"}`; `ErrGone` → the row gets `gone = 1` and the close goes on.
+**Notes:** `read_to` is the newest entry's time in the transcript, of any kind, else the read's start. A read goes on from the saved cursor and returns saved and new lines together, then saves (P4). `Feed.Replaced`, a file shorter than the offset and a cursor whose conversation is gone mean a whole read; lines already saved stay. `Feed.Partial` is `ErrUnread`. A session that never ran → empty, no error. A close saves first: `ErrUnread` → `CloseRefusal{Why: "could not save what you wrote in this session"}`; `ErrGone` → the row gets `gone = 1` and the close goes on.
 
-- [ ] **Step 1:** Reader tests: the read-result table of Part 4, one test a row; a blocked reader ends at 5 s with `ErrUnread`; an unchanged stamp never calls the parser (Review Focus 1); saved lines joined with a longer transcript have no duplicates.
-- [ ] **Step 2:** Save tests: at a turn's end, at the finish, first pass after the update; one session's failure does not stop the others; the twin's loop is not blocked while a save runs.
+- [ ] **Step 1:** Reader tests: the read-result table of Part 4, one test a row; a blocked reader ends at 5 s with `ErrUnread`; `TestSession_ReadsOnlyTheNewBytes`: after a save, the source gets the saved cursor, not nil (Review Focus 1); `TestSession_CursorEqualsWholeRead`: for each agent's transcript fixture, cut after every record, the lines read in two parts equal the lines of one whole read; a compacted or replaced transcript is read whole with no doubled line; `Newest` keeps the end of a long line.
+- [ ] **Step 2:** Save tests: at a turn's end, at the finish, at 1 MB of growth in a running turn, first pass after the update; one session's failure does not stop the others; the twin's loop is not blocked while a save runs.
 - [ ] **Step 3:** Close tests (`close_merged_test.go`, `tools_close` tests): rows "The lines cannot be saved before a close" and "Watchman closed a task's session…".
 - [ ] **Step 4:** `go test ./internal/ownerlines ./internal/watchmanact ./internal/orchestrator ./internal/daemon -run 'Owner|Close|Save'` red, implement, green. Commit `feat(watchman): keep the owner's lines past a closed session`.
 
@@ -267,7 +271,7 @@ Lanes may run in parallel (at most 3). Tasks 15 (card text on both apps) and 5 o
 
 **Depends on:** Task 10
 
-**Files:** create `internal/ownerlines/mergeset.go` and its test; modify `internal/watchmanact/twin_review.go` (`handleReviewCode`, `approveRound`, `parkReview`).
+**Files:** create `internal/ownerlines/mergeset.go` and its test; modify `internal/watchmanact/twin_review.go` (`handleReviewCode`, `approveRound`, `parkReview`), `internal/prompts/defaults.go` (`WatchmanDecide`: the rule below, next version), `internal/prompts/watchman_test.go`.
 
 **Interfaces — produces:**
 - `type Place struct { WorkbenchID, SessionID, TargetID, UmbrellaTarget int64; FolderRoot, Branch string }` (`UmbrellaTarget` ≠ 0: this is that umbrella's own branch)
@@ -275,12 +279,14 @@ Lanes may run in parallel (at most 3). Tasks 15 (card text on both apps) and 5 o
 - `type SetRead struct { Lines []SetLine; ReadTo map[int64]time.Time; Gone []string }`, `type SetLine struct { SessionID int64; Title string; db.OwnerLine }`
 - `func (r *Reader) Unread(ctx context.Context, p Place) (SetRead, error)` — lines no approval of this branch has read; `Gone` are titles
 
+**Prompt rule to add** (the review of code is decided by `WatchmanDecide`): in an item of category `review_code`, when the owner's words in any of `owner_lines` say to wait or not to merge and no later line takes that back, do not approve: `handoff` is `owner_only`, and `rationale` quotes the line and names its session. The prompt's own text on when `owner_only` is allowed names this case as an exception. `handleReviewCode` already leaves such a reply to the owner. Judge the meaning: thanks or a question stops nothing.
+
 **Notes:** the set is Part 4's "One set of sessions" (an umbrella's by the board's subtree, whatever goal). A session with no turn after an approval that covers it is not read. An approved round with no twin item is the owner's own and covers the whole set up to its `sent_at`. `approveRound` writes `SaveOwnerReadsTx` in the approval's transaction. A line counts as read only when `At < ReadTo`'s second or it was in the list the review got.
 
 - [ ] **Step 1:** Set tests: sub-sessions at two levels with the middle one deleted; a closed and a deleted session; helpers; an inner goal live, reached and two deep; a target moved out; a deleted target; a goal not under the umbrella's target.
 - [ ] **Step 2:** Unread tests: a task's own approval does not hide its line from the umbrella; the owner's approval covers all; a session added later; the same second (Review Focus 3).
-- [ ] **Step 3:** Review tests: a line that says wait → no approval, no merge queued; 40,000 characters and one more → left to the owner; the 11th line is in the input; a gone conversation → left at once with its title, no retries, and after the owner's approval the next pass goes on; a new line in any session of the set before the apply drops the approval.
-- [ ] **Step 4:** `go test ./internal/ownerlines ./internal/watchmanact -run 'Set|Unread|Review'` red, implement, green. Commit `feat(watchman): the review before a merge reads every session it covers`.
+- [ ] **Step 3:** Review tests: the prompt holds the rule and the exception; with a fake reply `owner_only`, a line that says wait → left to the owner, no approval, no merge queued; a 9,000-character paste that ends with “do not merge yet” reaches the input whole; then a run on both providers, as the `add-ai-prompt` skill says, with three inputs (wait; wait, then “go on, merge”; thanks); 40,000 characters and one more → left to the owner; the 11th line is in the input; a gone conversation → left at once with its title, no retries, and after the owner's approval the next pass goes on; a new line in any session of the set before the apply drops the approval.
+- [ ] **Step 4:** `go test ./internal/ownerlines ./internal/watchmanact ./internal/prompts -run 'Set|Unread|Review|Watchman'` red, implement, green. Commit `feat(watchman): the review before a merge reads every session it covers`.
 
 ### Task 13: The merge step
 
@@ -307,9 +313,9 @@ Lanes may run in parallel (at most 3). Tasks 15 (card text on both apps) and 5 o
 - `func (db *DB) WithdrawMergePass(itemID int64, reason string, now time.Time) (bool, error)` — the pass becomes the owner's stop
 - `watchmanGuardDeps.ownerWrote func(ctx context.Context, sessionID int64, pr db.GuardPR) (bool, error)`
 
-**Notes:** the hook reads before `TakeMergeGuardPass`, with its own limit of 1 s; the stamp (P4) makes the usual case a file `stat`. A pass the owner gave is taken without the read.
+**Notes:** the hook reads before `TakeMergeGuardPass`, with its own limit of 1 s for the whole set, inside the hook's 5 s. The running agent's transcript has just changed, so each read parses the bytes after the saved cursor (P4), at most about 1 MB a session by `SaveDue`. A session with no save yet can exceed the limit: the agent is refused with “try again in a minute”, and the daemon's pass saves it meanwhile. A pass the owner gave is taken without the read.
 
-- [ ] **Step 1:** Tests: the three rows *The agent runs `gh pr merge` itself…*, *…gave that pass…*, *The lines cannot be read for that merge*; a gone conversation → the owner's stop; a sub-session covered through its parent only → today's stop.
+- [ ] **Step 1:** Tests: the three rows *The agent runs `gh pr merge` itself…*, *…gave that pass…*, *The lines cannot be read for that merge*; a 200 MB transcript with a saved cursor near its end: the source is asked only for the tail, and the pass is given; the same with no save: refused, and given after one `SaveDue`; a gone conversation → the owner's stop; a sub-session covered through its parent only → today's stop.
 - [ ] **Step 2:** `go test ./internal/watchmanact -run GuardMerge` and `go test ./cmd -run 'GuardMerge|WATCHMAN'` red, implement, green. Commit `feat(watchman): no merge pass after the owner wrote`.
 
 ### Task 15: The merge card's reason on both apps
@@ -319,7 +325,7 @@ Lanes may run in parallel (at most 3). Tasks 15 (card text on both apps) and 5 o
 **Files:** modify `WatchtowerCore/Models/WatchmanOwnerMerge.swift`, `WatchtowerCore/Models/OrchestratorMergeCardText.swift`, the interface type of the merge card (`internal/tower/api`, then `make gen-interface`), `WatchtowerMobile/…/Watchman/WatchmanMergeCardView.swift`; tests `Tests/Core/WatchmanJournalQueriesTests+Merges.swift`, `WorkbenchSessionsMergeCardsTests`, `internal/hub/slices/sources/orchestrator_test.go`.
 
 - [ ] **Step 1:** Tests on both apps: `owner_wrote` with a PR → `PR #12 is approved and green. You wrote after the review, so merging into main is yours.`; with a task → `Task Inbox cleanup is approved. You wrote after the review, so merging it into feature/quiet-start is yours:`; no CI keeps `(this repo has no CI)`; no reason and an unknown one → today's text; "Not in … yet" and "Checking…" unchanged; the buttons are today's. Go: the reason reaches the record.
-- [ ] **Step 2:** Red, implement, green: `make test-swift FILTER=WatchmanJournalQueriesTests`, `make mobile-test MOBILE_FILTER=WorkbenchSessionsMergeCardsTests`, `make gen-interface-check`. Shots against 4a, 4b.
+- [ ] **Step 2:** Red, implement, green: `make test-swift FILTER=WatchmanJournalQueriesTests`, `make mobile-test MOBILE_FILTER=WorkbenchSessionsMergeCardsTests`, `make gen-interface-check`. Shots against 4a, 4b, and on both apps against 3d: the Waiting for you card with the reasons `could not read what you wrote in this session` and `the conversation of “<title>” is gone; check that you did not ask to wait`, the long one wrapping and not cut.
 - [ ] **Step 3:** Commit `feat(watchman): the merge card says the owner's line stopped it`.
 
 ### Task 16: The check-in
@@ -341,7 +347,7 @@ Lanes may run in parallel (at most 3). Tasks 15 (card text on both apps) and 5 o
 
 **Depends on:** Tasks 1–16
 
-**Files:** `docs/features/watchman.md`, `workbench.md`, `mobile-companion.md`, `docs/features/README.md`; `docs/inventory/watchman.md` (additive notes to WATCHMAN-01, 04, 10 and its Changelog), `docs/inventory/workbench.md` (PROJ-11); `docs/guide/features/watchman-view.md`, `iphone-watchman.md`, `workbench/sessions.md` (by `docs/guide/WRITING.md`).
+**Files:** `docs/features/watchman.md`, `workbench.md`, `mobile-companion.md`, `go-hub.md` (the `watchman_session` record: `umbrella_session_id`, `waits_for_owner`), `docs/features/README.md`; `docs/inventory/watchman.md` (additive notes to WATCHMAN-01, 04, 10 and its Changelog), `docs/inventory/workbench.md` (PROJ-11); `docs/guide/features/watchman-view.md`, `iphone-watchman.md`, `workbench/sessions.md` (by `docs/guide/WRITING.md`).
 
 - [ ] **Step 1:** Write them from the tasks' done comments. The guide says: how to enter a sub-session, that a line there goes straight to the agent, that any line after the review leaves the merge to the owner, and where Take back is.
 - [ ] **Step 2:** `go test ./docs/guide/...`, `scripts/leak-check.sh origin/main..HEAD`. Commit `docs: Watchman sub-sessions`.
