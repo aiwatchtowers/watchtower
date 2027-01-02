@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/pressly/goose/v3"
 )
@@ -84,25 +85,18 @@ func (db *DB) CheckSchemaDrift() error {
 	if err != nil || len(missing) == 0 {
 		return err
 	}
-	migrations, err := loadMigrations()
+	plan, err := embeddedReplayPlan()
 	if err != nil {
 		return err
 	}
-	if newer, err := db.migratedPastBinary(migrations); err != nil || newer {
+	if newer, err := db.migratedPastBinary(plan.migrations); err != nil || newer {
 		return err
 	}
 
-	creators := map[string]string{}
-	for _, mig := range migrations {
-		for _, name := range mig.creates {
-			creators[name] = mig.file
-		}
-	}
-	replayable := replayableMigrations(migrations)
 	replayed := map[string]bool{}
 	for _, name := range missing {
-		file := creators[name]
-		stmts, ok := replayable[file]
+		file := plan.creators[name]
+		stmts, ok := plan.replayable[file]
 		if !ok || replayed[file] {
 			continue
 		}
@@ -121,10 +115,37 @@ func (db *DB) CheckSchemaDrift() error {
 	}
 	drift := &SchemaDriftError{}
 	for _, name := range still {
-		drift.Missing = append(drift.Missing, MissingTable{Name: name, Migration: creators[name]})
+		drift.Missing = append(drift.Missing, MissingTable{Name: name, Migration: plan.creators[name]})
 	}
 	return drift
 }
+
+// replayPlan is what the embedded migrations say about repairing a missing
+// table. Read-only once built.
+type replayPlan struct {
+	migrations []migration
+	// creators maps a table to the file of the last migration that creates it.
+	creators map[string]string
+	// replayable maps a migration file to its statements (replayableMigrations).
+	replayable map[string][]string
+}
+
+// embeddedReplayPlan is built once per process, on the first missing table:
+// the migrations are part of the binary, and matching every table name
+// against every later migration is the slow part of a check.
+var embeddedReplayPlan = sync.OnceValues(func() (*replayPlan, error) {
+	migrations, err := loadMigrations()
+	if err != nil {
+		return nil, err
+	}
+	creators := map[string]string{}
+	for _, mig := range migrations {
+		for _, name := range mig.creates {
+			creators[name] = mig.file
+		}
+	}
+	return &replayPlan{migrations: migrations, creators: creators, replayable: replayableMigrations(migrations)}, nil
+})
 
 // missingTables returns the declared tables the database does not have.
 func (db *DB) missingTables() ([]string, error) {
