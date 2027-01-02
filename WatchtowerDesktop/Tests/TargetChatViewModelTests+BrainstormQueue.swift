@@ -9,9 +9,10 @@ import XCTest
 extension TargetChatViewModelTests {
     private typealias Rig = BrainstormFixture
 
-    /// A brainstorm with a turn running (call 0), `before` queued behind it, and its text then accepted.
+    /// A brainstorm with a turn running (call 0), `before` queued behind it, and its text then accepted; `message` is
+    /// sent while the end of the brainstorm is being saved.
     private func acceptedWhileWaiting(
-        _ before: [String], _ service: ScriptedAIService
+        _ before: [String], _ service: ScriptedAIService, whileMarkIsSaved message: String? = nil
     ) async throws -> (rig: Rig, chat: TargetChatViewModel) {
         let rig = try Rig()
         addTeardownBlock { @MainActor in rig.cleanUp() }
@@ -24,7 +25,14 @@ extension TargetChatViewModelTests {
         await chat.engine.started()
         for message in before { send(message, in: chat) }
         XCTAssertEqual(chat.engine.waiting.map(\.typed), before)
+        if let message {
+            rig.tower.beforeApply = { [weak self, weak chat] command in
+                guard command == .chatSetBrainstorm else { return }
+                await MainActor.run { if let chat { self?.send(message, in: chat) } }
+            }
+        }
         await chat.approve(text)
+        rig.tower.beforeApply = nil
         XCTAssertEqual(try rig.stored().intent, "New")
         return (rig, chat)
     }
@@ -86,6 +94,20 @@ extension TargetChatViewModelTests {
         XCTAssertEqual(older, .pending)
         XCTAssertEqual(try rig.stored().status, "todo")
         let newer = try await executeCard(2, sending: "after", service, chat)
+        XCTAssertEqual(newer, Self.applied)
+        await rig.settle(chat)
+    }
+
+    /// Sent while the end of the brainstorm is still being saved, it is a message after the text all the same.
+    func testAMessageQueuedWhileTheMarkIsSavedEndsTheWait() async throws {
+        let service = ScriptedAIService()
+        let (rig, chat) = try await acceptedWhileWaiting(["before"], service, whileMarkIsSaved: "during")
+        XCTAssertEqual(chat.engine.waiting.map(\.typed), ["before", "during"])
+        reply("Looking.", to: 0, of: service)
+
+        let older = try await executeCard(1, sending: "before", service, chat)
+        XCTAssertEqual(older, .pending)
+        let newer = try await executeCard(2, sending: "during", service, chat)
         XCTAssertEqual(newer, Self.applied)
         await rig.settle(chat)
     }

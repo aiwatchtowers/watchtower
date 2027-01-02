@@ -565,20 +565,16 @@ final class TargetChatViewModel {
     private func brainstormAccepted() async -> FollowUpEnding {
         refreshBrainstorm()
         guard brainstorm == .open else { return followUpEnding }
-        waitForOwner()
+        waitsForOwner = true
+        lastMessageBeforeText = engine.lastOwnerMessage
         // Again after the write: a message sent during it goes out before this follow-up.
-        defer { waitForOwner() }
+        defer { waitsForOwner = true }
         do {
             try await writeBrainstorm(.accepted)
         } catch {
             NSLog("TargetChat: the end of a brainstorm was not saved: %@", error.localizedDescription)
         }
         return brainstorm == .open ? .wait : .over
-    }
-
-    private func waitForOwner() {
-        waitsForOwner = true
-        lastMessageBeforeText = engine.lastOwnerMessage
     }
 
     /// The ending of any other decision's follow-up.
