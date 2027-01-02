@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"watchtower/internal/harness"
-	"watchtower/internal/peerorigin"
 	"watchtower/internal/rollout"
 )
 
@@ -28,7 +27,7 @@ const unreadNote = "[a message here could not be read whole]"
 // the owner's words.
 const maxPartDepth = 32
 
-// OwnerRecords is optional beside Rollouts and PulledFeed: it tells whether a
+// OwnerRecords is an optional facet of a harness module: it tells whether a
 // record its reader passed over (Result.Passed) may be the owner's. Without
 // it, every such record may be.
 type OwnerRecords interface {
@@ -68,6 +67,15 @@ func (p Part) Not(s string) bool {
 	text, ok := p.Text()
 	return ok && text != s
 }
+
+// Yes reports the value true.
+func (p Part) Yes() bool { return p.v == true }
+
+// Found reports a value that is there and not null.
+func (p Part) Found() bool { return p.v != nil }
+
+// MarshalJSON is the value as JSON.
+func (p Part) MarshalJSON() ([]byte, error) { return json.Marshal(p.v) }
 
 // PassOver notes the record at offset, whose line is raw (nil: over the limit),
 // as one the reader could not read though it may be the owner's. A short blank
@@ -140,10 +148,7 @@ func lineHead(br *bufio.Reader) (head []byte, n int64, err error) {
 }
 
 func ownerPartOf(c Conversation) func(Part) (Part, bool) {
-	if !c.Rollout() && !c.Pulled() {
-		return claudeOwnerPart
-	}
-	if h, err := harness.Lookup(c.Harness); err == nil {
+	if h, err := harness.Lookup(c.writer()); err == nil {
 		if o, ok := harness.As[OwnerRecords](h); ok {
 			return func(rec Part) (Part, bool) { return o.OwnerPart(c, rec) }
 		}
@@ -278,34 +283,6 @@ func ownerTexts(content Part) (c userContent, whole, mayBe bool) {
 		return refusals, true, len(refusals.texts) > 0
 	}
 	return c, whole, true
-}
-
-// claudeOwnerPart is OwnerRecords for Claude Code's transcript, by the rules of
-// handleUser and queuedPromptEntry.
-func claudeOwnerPart(rec Part) (Part, bool) {
-	yes := func(p Part, key string) bool { return p.Get(key).v == true }
-	if yes(rec, "isSidechain") || yes(rec, "isMeta") || yes(rec, "isCompactSummary") || rec.Get("message", "role").Not("user") {
-		return Part{}, false
-	}
-	typ, typed := rec.Get("type").Text()
-	att := rec.Get("attachment")
-	switch {
-	case typ == "attachment", !typed && att.v != nil:
-		kind, known := att.Get("origin", "kind").Text()
-		if att.Get("type").Not("queued_command") || att.Get("commandMode").Not("prompt") || yes(att, "isMeta") || known && kind != "human" {
-			return Part{}, false
-		}
-		return att.Get("prompt"), true
-	case typ == "queue-operation":
-		return rec.Get("content"), !rec.Get("operation").Not("enqueue")
-	case typed && typ != "user":
-		return Part{}, false
-	}
-	origin, err := json.Marshal(rec.Get("origin").v)
-	if err != nil || peerorigin.IsPeer(origin) {
-		return Part{}, err != nil
-	}
-	return rec.Get("message", "content"), true
 }
 
 // timeOf is the time a record of any dialect says, else zero.

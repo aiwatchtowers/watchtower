@@ -3,6 +3,7 @@ package sessionfeed
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,7 +45,10 @@ type Conversation struct {
 
 // Rollout reports that c is read with a harness module's rollout dialect
 // rather than as a Claude Code transcript.
-func (c Conversation) Rollout() bool { return c.Harness != "" && c.Harness != claudeID }
+func (c Conversation) Rollout() bool { return c.writer() != claudeID }
+
+// writer is the harness that wrote Path ("" is Claude Code's).
+func (c Conversation) writer() harness.ID { return cmp.Or(c.Harness, claudeID) }
 
 // known reports ErrNoDialect for a harness whose records this package
 // cannot read: the line readers (LiveOf, TestOutput, FindSubagent) know the
@@ -52,7 +56,7 @@ func (c Conversation) Rollout() bool { return c.Harness != "" && c.Harness != cl
 // LiveRollouts), so any other harness fails
 // instead of being parsed as a rollout.
 func (c Conversation) known() error {
-	if c.Harness == "" || c.Harness == claudeID || c.Harness == codexID {
+	if !c.Rollout() || c.Harness == codexID {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", ErrNoDialect, c.Harness)
