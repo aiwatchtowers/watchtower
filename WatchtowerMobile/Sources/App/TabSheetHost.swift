@@ -138,12 +138,13 @@ private struct TabSheetHost: ViewModifier {
     /// The Automations segment's Run confirmation, here and not on the segment: a fold builds the segment again,
     /// which closed its dialog and cleared the confirmation through the binding (#1538). The system draws the
     /// dialog as a popover over the view that presents it, so it is presented by a clear view behind the tab, as
-    /// wide as the list column in two columns and as the tab otherwise: the dialog opens over the list it asks
-    /// about, not in the middle of both columns. The view takes another width on a fold and is not built again.
+    /// wide as the list where the list is a column (`runConfirmationAnchorWidth`): the dialog opens over the list
+    /// it asks about, not in the middle of both columns. The view takes another width on a fold and is not built
+    /// again.
     @ViewBuilder private var runConfirmationAnchor: some View {
         if tab == .workbench {
             Color.clear
-                .frame(width: env.navigation.columnMode == .columns ? PhoneMetrics.listColumn : nil)
+                .frame(width: runConfirmationAnchorWidth)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .confirmationDialog(
@@ -153,6 +154,19 @@ private struct TabSheetHost: ViewModifier {
                     Button(AutomationRunText.run) { asked.run.submit(asked.automation, sheet: nil) }
                     Button("Cancel", role: .cancel) {}
                 }
+        }
+    }
+
+    /// How wide the list with the Automations segment is drawn at the tab's leading edge (`TabColumns`): the list
+    /// column in two columns and when it is shown over an opened item in `.overlay`; nil where it fills the tab.
+    private var runConfirmationAnchorWidth: CGFloat? {
+        let navigation = env.navigation
+        switch navigation.columnMode {
+        case .columns: return PhoneMetrics.listColumn
+        case .overlay:
+            let overItem = !navigation.workbenchDetailPath.isEmpty && navigation.listOverlay.contains(.workbench)
+            return overItem ? PhoneMetrics.listColumn : nil
+        case .stack: return nil
         }
     }
 
