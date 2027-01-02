@@ -17,8 +17,8 @@ import (
 // What the owner wrote in every session a review's approval lets through to a
 // merge (spec 2026-12-31-watchman-sub-sessions-view, Part 4 "The merge"): read
 // whole before the decision, and again right before its answer is written; the
-// Approve's transaction saves what was read. The times and attempts of a failed read and
-// of a new line are those of every item (owner_lines.go).
+// Approve's transaction saves what was read. The times and attempts of a failed
+// read and of a new line are those of every item (owner_lines.go).
 
 const (
 	// reviewLinesLimit is how many characters of the owner's lines a review

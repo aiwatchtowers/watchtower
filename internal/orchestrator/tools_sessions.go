@@ -408,8 +408,8 @@ func restartSessionTool(deps ToolDeps) *tools.Tool {
 // stopChecked stops the launch a restart replaces, after asking again what the
 // steps since the first checks may have changed: whether a check-in's session
 // works now, whether the call of the card's yes still runs, and last whether
-// the owner took a check-in's session back or wrote in it. A failed stop starts nothing: two
-// sessions would work one worktree.
+// the owner took a check-in's session back or wrote in it. A failed stop starts
+// nothing: two sessions would work one worktree.
 func stopChecked(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, b tools.Binding, run askanswer.LiveRun) error {
 	if err := notWorking(ctx, d, deps, b, a.SessionID); err != nil {
 		return err
