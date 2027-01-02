@@ -67,7 +67,8 @@ type transcripts struct {
 type SourceOption func(*transcripts)
 
 // NoPrograms is for a caller with no time for an agent's CLI (the guard's hook):
-// a transcript that only the CLI could complete is a failed read.
+// a transcript that only the CLI could complete is a failed read. git is still
+// asked for the worktrees.
 func NoPrograms() SourceOption { return func(s *transcripts) { s.noPrograms = true } }
 
 // NewSource reads the agents' own transcripts, under their homes in e.

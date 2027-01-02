@@ -117,6 +117,8 @@ What stops more than needed:
 - While a read before a held line is typed hangs, Watchman's other work waits for it, up to a minute.
 - Two quick `/clear` in a row can read as a lost conversation once.
 - When a prompt's author is not known (a session from before the update, or one the Mac app started without the CLI), the owner's first message stays in doubt.
+- The brief of a tuning session (**Tune** in Analytics) is the app's text, with the workbench's name and figures in it. Nothing knows it, so it reads as the owner's words.
+- An OpenCode log that stays a hole after a good export (full, or behind) is exported at each read. An export longer than the read may take (5 s, 1 s at a merge) leaves the session's item to the owner.
 
 What is not noticed:
 
