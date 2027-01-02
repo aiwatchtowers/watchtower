@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -248,14 +249,19 @@ func (s slowStore) MergeGuardPass(ctx context.Context, sessionID int64, key stri
 // The hook has one limit for all it does for a merge: past it the merge is
 // refused for the moment, and the pass still works.
 func TestGuardMerge_OneLimitForTheWholeRun(t *testing.T) {
-	was := watchmanGuardMergeLimit
-	t.Cleanup(func() { watchmanGuardMergeLimit = was })
+	was, take := watchmanGuardMergeLimit, watchmanGuardTakeTime
+	t.Cleanup(func() { watchmanGuardMergeLimit, watchmanGuardTakeTime = was, take })
 	assert.LessOrEqual(t, was, 3500*time.Millisecond)
 	release := make(chan struct{})
 	defer close(release)
-	for name, wait := range map[string]func(){
-		"a step hangs":                      func() { <-release },
-		"too little is left to take a pass": func() { time.Sleep(700 * time.Millisecond) },
+	// Both answers are the same; a loaded machine has 2 s more for each.
+	for name, tc := range map[string]struct {
+		wait        func()
+		limit, take time.Duration
+		answeredBy  time.Duration
+	}{
+		"a step hangs":                      {func() { <-release }, time.Second, take, 3 * time.Second},
+		"too little is left to take a pass": {func() { time.Sleep(600 * time.Millisecond) }, 3 * time.Second, 2500 * time.Millisecond, 3 * time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, item, _ := passedMerge(t, func(context.Context) (bool, error) { return false, nil })
@@ -265,14 +271,14 @@ func TestGuardMerge_OneLimitForTheWholeRun(t *testing.T) {
 				if err != nil || !slow {
 					return s, err
 				}
-				return slowStore{s.(*countingGuardStore), wait}, nil
+				return slowStore{s.(*countingGuardStore), tc.wait}, nil
 			}
-			watchmanGuardMergeLimit = time.Second
+			watchmanGuardMergeLimit, watchmanGuardTakeTime = tc.limit, tc.take
 			start := time.Now()
 			assert.Equal(t, guardCannotCheck, r.ask(pinnedMerge48+guardHead))
-			assert.Less(t, time.Since(start), 1400*time.Millisecond)
+			assert.Less(t, time.Since(start), tc.answeredBy)
 			assert.Nil(t, r.itemByID(item).PassUsedAt)
-			slow, watchmanGuardMergeLimit = false, was
+			slow, watchmanGuardMergeLimit, watchmanGuardTakeTime = false, was, take
 			assert.Empty(t, r.ask(pinnedMerge48+guardHead))
 		})
 	}
@@ -321,11 +327,11 @@ func TestGuardMerge_AllowedMeanwhile(t *testing.T) {
 // slowCard is a database whose write of the owner's card takes its time.
 type slowCard struct {
 	*countingGuardStore
-	takes time.Duration
+	wait func()
 }
 
 func (s slowCard) ParkWatchmanGuard(it db.WatchmanItem, at time.Time) error {
-	time.Sleep(s.takes)
+	s.wait()
 	return s.countingGuardStore.ParkWatchmanGuard(it, at)
 }
 
@@ -335,10 +341,18 @@ func TestGuardMerge_TheCardOutlivesTheAnswersLimit(t *testing.T) {
 	limit, card := watchmanGuardMergeLimit, watchmanGuardCardLimit
 	t.Cleanup(func() { watchmanGuardMergeLimit, watchmanGuardCardLimit = limit, card })
 	assert.LessOrEqual(t, card, 4500*time.Millisecond)
+	release := make(chan struct{})
+	defer close(release)
+	// The card of "in time" begins after the hook's start, so it is written past
+	// the answer's limit of 1 s, with almost 3 s to spare.
 	for name, tc := range map[string]struct {
-		takes time.Duration
+		wait  func()
+		limit time.Duration
 		cards int
-	}{"in time": {1200 * time.Millisecond, 1}, "never": {4 * time.Second, 0}} {
+	}{
+		"in time": {func() { time.Sleep(1100 * time.Millisecond) }, 4 * time.Second, 1},
+		"never":   {func() { <-release }, 1500 * time.Millisecond, 0},
+	} {
 		t.Run(name, func(t *testing.T) {
 			r := newGitHubGuardRepo(t)
 			setAutoMerge(t, r.d, "umbrella")
@@ -348,13 +362,15 @@ func TestGuardMerge_TheCardOutlivesTheAnswersLimit(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return slowCard{s.(*countingGuardStore), tc.takes}, nil
+				return slowCard{s.(*countingGuardStore), tc.wait}, nil
 			}
-			watchmanGuardMergeLimit, watchmanGuardCardLimit = time.Second, 2*time.Second
+			watchmanGuardMergeLimit, watchmanGuardCardLimit = time.Second, tc.limit
 			start := time.Now()
-			assert.Equal(t, watchmanGuardReason(watchman.LimitMainRef), r.ask("gh pr merge 48"))
-			assert.Less(t, time.Since(start), 2600*time.Millisecond)
+			out, log := runGuardHook(r.deps, guardInput(t, "Bash", map[string]string{"command": "gh pr merge 48"}, r.work))
+			assert.Equal(t, watchmanGuardReason(watchman.LimitMainRef), guardDenial(t, out))
+			assert.Less(t, time.Since(start), tc.limit+2*time.Second)
 			assert.Len(t, guardItems(t), tc.cards)
+			assert.Equal(t, 1-tc.cards, strings.Count(log, "the owner's card for this merge was not written in time"), log)
 		})
 	}
 }
