@@ -77,3 +77,10 @@ func TestWatchmanOwnerLines_ASaveDoesNotBlockTheTwin(t *testing.T) {
 		require.True(t, lines.ended.Load())
 	})
 }
+
+// A daemon wired with no reader of the lines saves none.
+func TestWatchmanOwnerLines_NoReader(t *testing.T) {
+	d, _, _ := newBackfillDaemon(t)
+	d.SetWatchmanTwin(nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	require.NotPanics(t, func() { d.runWatchmanOwnerLines(context.Background()) })
+}

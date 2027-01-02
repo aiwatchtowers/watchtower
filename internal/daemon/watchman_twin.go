@@ -102,7 +102,9 @@ func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Co
 	feed func(ctx context.Context, sessionID int64, n int) ([]string, error),
 	activity watchmangoal.ActivityFunc, lines *ownerlines.Reader) {
 	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, checkAgent, feed, activity, lines))
-	d.watchmanLines = lines
+	if lines != nil { // a nil *Reader in the interface would not be nil
+		d.watchmanLines = lines
+	}
 }
 
 // watchmanTwinDeps is SetWatchmanTwin's wiring, apart from the Twin it feeds
