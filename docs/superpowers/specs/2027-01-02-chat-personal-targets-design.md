@@ -22,7 +22,7 @@ The owner asked the main chat to sort a few dozen personal goals into a tree, an
 
 ## Goals
 
-1. In a full chat the owner can ask to create, nest, move, rename, change, close and delete personal targets. Each change is a card, written only after **Approve**. On the Mac **Approve all** under the reply takes the turn's cards together. The iPhone chat has no Approve all: there each card is approved on its own, or all of them on the Mac. One create card can hold 30 new targets with 30 moves each, so most sorting needs few cards. A card whose arguments pass 4,000 characters (`tools.MaxArgsDisplay`) has no Approve on the iPhone, which cannot show it whole; it is approved on the Mac.
+1. In a full chat the owner can ask to create, nest, move, rename, change, close and delete personal targets. Each change is a card, written only after **Approve**. On the Mac **Approve all** under the reply takes the turn's cards together. The iPhone chat has no Approve all: there each card is approved on its own, or all of them on the Mac. One create card can hold 30 new targets with 30 moves each, so most sorting needs few cards. A card whose arguments, as the card shows them, pass 4,000 characters (`tools.MaxArgsDisplay`) has no Approve on the iPhone, which cannot show it whole; it is approved on the Mac.
 2. The chat's standing context grows by one short line, not by the tools' schemas, wherever the harness loads tools on demand.
 3. The owner sets up and chooses nothing.
 

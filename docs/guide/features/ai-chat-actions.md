@@ -107,12 +107,12 @@ The limits:
 - A chat tied to a workbench sees only that board. Use the main chat.
 - To delete a parent you emptied, approve the moves first.
 - A list over 200 targets is read in parts.
-- A card fails if, while it waited, you edited a field it changes, moved a target it moves, changed the sub-targets of one it deletes, or deleted its target. **Retry** will not help: ask for a new proposal.
+- A card fails if, while it waited, you edited a field it changes, moved a target it moves, changed the sub-targets of one it deletes, or deleted a target it uses. **Retry** will not help: ask for a new proposal.
 - A very long card can be approved only on your Mac.
 
 ### Draft an automation
 
-Describe the routine ("every weekday at 9, summarise the mail that needs a reply"). The assistant drafts a recipe, dry-runs it and shows what it would have done. Then it proposes **Save automation <name>**, with **Show the whole recipe**. Approving saves and confirms it.
+Describe the routine ("every weekday at 9, summarise the mail that needs a reply"). The assistant drafts a recipe, dry-runs it, writing nothing, and shows what it would have done. Then it proposes **Save automation <name>**, with **Show the whole recipe**. Approving saves and confirms it.
 
 A new recipe stays off until you turn it on in the Automations tab. See [Automations](automations.md).
 
@@ -129,7 +129,7 @@ since: 0.24.0
 
 On the Claude provider, the main chat can also use the connectors of your claude.ai account. Reading through one is a step in the reply. A write through one waits for your Approve like every other external tool; the one exception is a private Claude Docs doc the chat made itself.
 
-1. Open **Settings → Profile → claude.ai tools**. The list fills in once a main chat on the Claude provider has started.
+1. Open **Settings → Profile → claude.ai tools**. The list fills in once a main chat on Claude has started.
 2. Turn **Connectors** off to stop them all, or switch one connector off.
 3. For a connector shown **Not connected**, click **Connect on claude.ai** and connect it there.
 
@@ -146,7 +146,7 @@ The card works only while that reply runs, and waits in the Inbox meanwhile. The
 ## When it's empty or wrong
 
 - **The send fails with "sign in again to grant send".** Your Slack workspace was connected before send existed. Click **Reconnect Slack** on the card, approve Slack's page in the browser, then **Retry**. If your workspace has its own Watchtower app, Watchtower opens **Connections → Slack**: connect there (or paste your workspace's connect link), then click **Retry**.
-- **The assistant says it cannot edit Confluence.** The site needs **Allow editing** in its **Confluence** section on **Connections → Jira → Accounts**. If Confluence sync is off, that section says "Confluence sync is turned off"; click its **Enable** button first.
+- **The assistant says it cannot edit Confluence.** The site needs **Allow editing** in its **Confluence** section on **Connections → Jira → Accounts**. If Confluence sync is off, that section says "Confluence sync is turned off"; click its **Enable**.
 - **An archived page.** It can be read but not edited; restore it in Confluence first.
 - **A Confluence card says the edit "may have been saved".** The page moved one version but not to this edit. Ask the assistant to read the page again first.
 - **A connector card says "Chat session ended".** The chat stopped, quit or restarted before the call ran, so nothing was sent. Ask again.
