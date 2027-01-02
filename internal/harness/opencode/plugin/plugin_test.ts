@@ -38,11 +38,14 @@ class Clock {
   // bell has told of every call that ended, so a test can tell from the hooks
   // count, or from the calls, that one was not made.
   async drained() {
+    let hooks: number
     do {
       await this.settled()
+      hooks = this.hooks
       await this.heard()
       await new Promise((r) => setImmediate(r))
-    } while (!this.noHook())
+      // A hook started since may have ended too, its line still unread.
+    } while (!this.noHook() || this.hooks !== hooks)
   }
   // armed resolves once a timer of ms is pending.
   armed(ms: number): Promise<void> {
