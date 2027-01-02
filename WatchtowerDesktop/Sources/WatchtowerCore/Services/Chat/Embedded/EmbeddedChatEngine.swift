@@ -150,6 +150,9 @@ package final class EmbeddedChatEngine {
     /// False: no waiting message may start a turn now, because the surface shows neither the composer nor the queue;
     /// they come back to the composer instead. Nil: they always may. A press and the feed's Retry never ask.
     @ObservationIgnored package var sendsWaiting: (() -> Bool)?
+    /// Words came back to `draft` (a message that did not go, or Edit on a waiting one): a surface whose field is not
+    /// `draft` moves them into its own, in the same step. Not on a quit or a shutdown: the mirror has them then.
+    @ObservationIgnored package var onDraftReturned: (() -> Void)?
     /// The latest failed turn's classified failure (its code survives here,
     /// `TurnOutcome.failed` carries only the text). Set before that turn's
     /// `onTurnFinished`.
@@ -603,6 +606,7 @@ package final class EmbeddedChatEngine {
         guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
         putBack([waiting.remove(at: index)], behind: unstarted)
         syncMirror()
+        tellReturned()
     }
 
     /// Sends the first waiting message, with the follow-ups collected meanwhile. The surface's own check runs now, as
@@ -651,6 +655,11 @@ package final class EmbeddedChatEngine {
         }
         putBack(messages, behind: request ?? unstarted)
         syncMirror()
+        tellReturned()
+    }
+
+    private func tellReturned() {
+        if !isQuitting, !isShutDown { onDraftReturned?() }
     }
 
     /// `messages` go ahead of the composer's words, quotes and files, behind the quotes and files of `unsent` (still in

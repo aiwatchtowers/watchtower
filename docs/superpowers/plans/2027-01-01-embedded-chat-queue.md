@@ -50,6 +50,12 @@
 | A fifth target chat opens while an idle one holds unsent words | That one is not evicted | 3, `testNeverEvictsAContainerWithUnsentWords` |
 | A recording turns private | Its chat's saved text is cleared, engine or not | 3, `testTurnedPrivateClearsTheSavedUnsentText` |
 | A re-key while the old key's legacy default is not moved yet | The default goes once the write under the new key lands | 3, `testARekeyedLegacyDraftGoesOnceTheNewKeyIsWritten` |
+| A review thread's turn is stopped, fails or is refused with messages waiting | The words go to the thread's own draft in the step that returns them, ahead of what is typed there | 4b, `testStoppingAThreadReturnsItsQueueToTheThreadsDraft`, `testAFailedThreadTurnReturnsItsQueueToTheThreadsDraft`, `testARefusedThreadTurnReturnsItsWordsToTheThreadsDraft` |
+| The thread is folded or its review closes with a message waiting | The message goes, as in every closed chat; if the turn fails, the words stay in the chat (the sweep keeps it) until the thread is drawn again | 4b, `testAClosedReviewSendsItsWaitingMessage`, `testAClosedReviewLeavesItsReturnedWordsForTheNextDrawer`, `testAFoldedThreadTakesItsReturnedWordsWhenItIsDrawnAgain` |
+| The review opens again while the earlier one's turn runs | The waiting message goes on the context it was written for; then the thread is read | 4b, `testAReopenedReviewLetsTheEarlierWaitingMessageGo` |
+| A relaunch with a message waiting in a thread | The thread's field has the texts, unsent | 4b, `testARelaunchPutsTheWaitingTextsInTheThreadsDraft` |
+| The result changes while a message waits | It is not answered against the old one: the words return to the field | 4b, `testAWaitingMessageComesBackWhenTheResultChanged` |
+| A re-run drops the item | The thread has no field: its unsent words show above, read only | 4b, `testAnOrphanedThreadShowsItsUnsentWords` |
 | A kill between the stored owner row and the clear | The text shows again as a draft (accepted) | none |
 
 **Known limits.** Files and the quotes' link to a message are lost on a restart, as today for a queued turn. A message waiting for a turn held elsewhere goes only while a view shows the chat, because only the view looks at the lock.
@@ -58,6 +64,7 @@
 
 - `waiting`: the main actor only (composer press, Edit, Remove, drain, return). Settle and Stop race on the main actor: the first one to settle the turn decides; a turn settles once.
 - `chat_queued_drafts` for a key: the engine's `syncMirror()`, and the center's clear when a deleted chat has no engine. One write at a time with each key's latest value; the last one wins. The phone does not write Mac keys.
+- A review thread's draft (`threadDrafts`): the owner's keystrokes, the clear after a send that was taken, and the words the engine returns (Stop, a failed or refused turn, Edit on a waiting row, a relaunch). All on the main actor; returned words go ahead of what is typed, so none replaces another. Of two screens on one thread, the one that drew it or pressed last takes them. Like the typed draft of every embedded chat, they live in memory: a quit after they came back loses them.
 - The conversation's turn lock: the Mac's `ai query`, the hub's phone turn and the Watchman check. The lock decides; the loser writes no rows (CHAT-01, `conversation_busy`) and R7 applies.
 - Conversation rows: the process that holds the lock.
 
@@ -93,8 +100,12 @@ Tasks 1 to 3 share `EmbeddedChatEngine.swift`, so they run one after another. TD
 ### Task 4b: spec review threads
 **Weight:** hard. **Depends on:** Task 4. The thread has its own composer and draft (`threadDrafts`) and calls `engine.send`, so it gets neither the queue nor the screen of Task 4.
 - Files: `SpecReviewModel.swift` (`sendToThread`, `stopThread`), `SpecReviewThreadView.swift`, their tests.
-- The owner's typed message queues; the model's own sends do not. `stopThread` saves and restores `engine.draft` around `stop()`: everything the engine returns (waiting texts, a slot-queued text, in order) must move into the thread's draft, and so must what a failed turn returns.
-- Tests: `testAThreadMessageQueuesWhileTheReviewerAnswers`, `testStoppingAThreadReturnsItsQueueToTheThreadsDraft`, `testAFailedThreadTurnReturnsItsQueueToTheThreadsDraft`.
+- The owner's typed message queues; the model's own sends do not.
+- Each thread has its own conversation, so its own engine, queue and mirror row (`SpecReviewThreadKey.contextID` has the item's key): a returned text cannot reach another thread. Several screens can share that engine (an earlier drawer and the reopened one).
+- The engine calls `onDraftReturned` in the step that puts words back in `draft`, not on a quit or a shutdown. The screen that drew the thread last moves them into `threadDrafts` (`claimThread`, `takeReturnedWords`), so `stopThread` needs no save and restore. Its `sendsWaiting` applies the rules of `sendToThread` at the drain.
+- A conclusion's `concluding` mark ends in the step its turn ends, because the next turn has started before the waiting task runs again.
+- The view follows R10. Esc is Stop while something runs or waits; else it stays the drawer's.
+- Tests: in `SpecReviewThreadQueueTests`, the ones of the table and `testAThreadMessageQueuesWhileTheReviewerAnswers`, `testWaitingWordsComeBackToTheirOwnThread`, `testAMessageBehindAConclusionIsNoConclusion`, `testEditAndRemoveOnAThreadsWaitingMessages`, `testAThreadsFieldSendsWhileTheAssistantReplies`, `testAThreadsFieldOffersNoStopWhileTheReplyIsWrittenDown`, `testAThreadShowsItsWaitingMessages`.
 
 ### Task 5: documents and the gate
 **Weight:** mechanical. **Depends on:** Task 4b.

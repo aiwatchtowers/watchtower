@@ -17,7 +17,7 @@ final class SpecReviewModelTests: XCTestCase {
     private var asks: OwnerAsksViewModel!
     var projectID: Int64 = 0
     /// The AI services' call counts on Observation, for `waitUntil`.
-    private var aiCounters: [CallCountingAI] = []
+    var aiCounters: [CallCountingAI] = []
 
     let snapshot = "# Title\nIntro text\n## Behaviour\nMuting lasts twenty-four hours\n"
 
