@@ -26,7 +26,7 @@ The owner asked the main chat to sort a few dozen personal goals into a tree, an
 2. The chat's standing context grows by one short line, not by the tools' schemas, wherever the harness loads tools on demand.
 3. The owner sets up and chooses nothing.
 
-**Non-goals:** a tool loader of our own; Approve all on the iPhone; reading the personal list from a chat bound to a workbench; a new batch tool; a new card or screen; snoozing or `in_review` from the agent; any change to plain `watchtower mcp` (DEV-01) or to what `mcp --targets` mounts and binds (its one change is the guard on a create's moves, below).
+**Non-goals:** a tool loader of our own; Approve all on the iPhone; reading the personal list from a chat bound to a workbench; a new batch tool; a new card or screen; snoozing or `in_review` from the agent; any change to plain `watchtower mcp` (DEV-01) or to what `mcp --targets` mounts and binds (its changes are the guard on a create's moves, below, and the longer tool descriptions).
 
 **Anti-goal:** a personal target changed without the owner seeing the change; a workbench target changed by these tools (PROJ-01).
 
@@ -54,7 +54,7 @@ Limits, checks and the stored `titles`/`was`/`children` do not change. One thing
 
 ### A chat bound to a workbench
 
-The chat of a workbench's target, automation or ask reads that workbench's board only: `list_targets` and `get_target` never show it a personal target (PROJ-01, ask #2118). This does not change. The tools are mounted there too, and a new personal target can be proposed, but the chat finds no ids to move or change. An id it got another way (the owner typed it, or an applied create returned it) is accepted like in any full chat, and waits for Approve. A board target's id is refused ("is on a workbench board; these tools change personal targets only"). The prompt line tells the chat to send the owner to the main chat for that.
+The chat of a workbench's target, automation or ask reads that workbench's board only: `list_targets` and `get_target` never show it a personal target (PROJ-01, ask #2118). This does not change. The tools are mounted there too, and a new personal target can be proposed, but the chat finds no ids to move or change. An id it got another way (the owner typed it, or an applied create returned it) is accepted like in any full chat, and waits for Approve. A board target's id is refused ("is on a workbench board; these tools change personal targets only"). The tool descriptions tell the chat to send the owner to the main chat for that.
 
 ### Approval and trust
 
@@ -66,7 +66,14 @@ A chat row has the chat's own surface and context, so `tools.TargetsGroupRow` do
 
 One line in `mainWriteTools` (`internal/chat/actions_contract.go`), after `create_target`, so it reaches all four blocks:
 
-> - create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets (brief, limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. A chat tied to a workbench sees only its board there, so send the owner to the main chat to reorganise personal targets. Delete an emptied parent only after its moves are applied. Always needs the owner's approval.
+> - create_target — propose a new task or reminder (a task with a due date).
+> - create_personal_targets, update_personal_target, delete_personal_target — reorganise the owner's tasks.
+
+The main prompt has a limit of 40,000 characters (`PromptBudgetChars`, pinned by `TestBuildSystemPrompt_Budget`) and 82 were free, so the line only names the tools. The rules for their use are in the tool descriptions, which Claude and Codex load only when they look the tools up:
+
+> create_personal_targets and update_personal_target: Read the list with list_targets (brief, limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. In a chat tied to a workbench list_targets shows only its board: send the owner to the main chat to reorganise personal targets.
+>
+> delete_personal_target: Delete an emptied parent only after its moves are applied.
 
 **In a target's chat** the task itself and its vertical line still change only through `watchtower-action` blocks. The closing line of that block (`targetCoexistence`), right after the tool list, says so already; it gains one sentence, in this chat only: "Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways."
 
@@ -101,7 +108,7 @@ Personal targets (`targets` with no workbench) are written by: the owner in the 
 | F6b | A target's chat proposes one change both as a block and as a card, and both are approved | The later block wins; a sub-target is doubled. Not prevented, only told not to | the added sentence is asserted in `TestActionsContract_ListsEveryWriteToolOfTheSurface` (target only) |
 | F6c | The owner has 200 targets with long notes (Latin or Cyrillic titles) | The brief list, as the MCP server sends it, stays under 60,000 bytes, so the harness does not cut it | new `TestListTargetsBriefAnswerStaysSmall` in `internal/mcp` |
 | F7 | A stray `execute` trust row exists for a chat | Still pending, nothing written | `TestPersonalTargets_ProposeWritesNoTargetEvenWithExecuteTrust`, extended to every chat surface |
-| F8 | One turn proposes moving the sub-targets out of a parent and deleting that parent | Whichever is approved second fails on its stored value; the agent proposes it again | existing `children` guard; the prompt line gives the order |
+| F8 | One turn proposes moving the sub-targets out of a parent and deleting that parent | Whichever is approved second fails on its stored value; the agent proposes it again | existing `children` guard; the description of `delete_personal_target` gives the order |
 
 ## Goals, tasks and tests
 

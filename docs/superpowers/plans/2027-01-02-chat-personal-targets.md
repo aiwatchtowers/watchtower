@@ -150,14 +150,15 @@ Expected: PASS and no new lint issue. If the `-update` diff holds anything but `
 - [ ] **Step 1: Extend `TestActionsContract_ListsEveryWriteToolOfTheSurface`.**
 
 ```go
-const personalLine = "- create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board)"
+const personalLine = "- create_personal_targets, update_personal_target, delete_personal_target — reorganise the owner's tasks."
 const coexistence = "Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways."
 for _, s := range []string{"main", "target", "automation_editor", "inbox_tuning"} {
 	assert.Contains(t, ActionsContract(s), personalLine, s)
-	assert.Contains(t, ActionsContract(s), "list_targets (brief, limit 200) first; if it returns 200", s)
 	assert.Equal(t, s == "target", strings.Contains(ActionsContract(s), coexistence), s)
 }
 ```
+
+Add `TestPersonalTargets_DescriptionsCarryTheRules` in `internal/tools`: the create and update descriptions contain "list_targets (brief, limit 200) first; if it returns 200" and "send the owner to the main chat"; the delete description contains "Delete an emptied parent only after its moves are applied."
 
 - [ ] **Step 2: Add `testPersonalTargetSteps` to `ChatToolCatalogTests`**, calling the catalog as the neighbouring tests do, with args `{}` and with args `not json`: `create_personal_targets` → "Proposing new targets", `update_personal_target` → "Proposing a target change", `delete_personal_target` → "Proposing to delete a target". The icons are `text.badge.plus`, `square.and.pencil` and `trash`.
 
@@ -166,10 +167,11 @@ for _, s := range []string{"main", "target", "automation_editor", "inbox_tuning"
 Run: `go test ./internal/chat -run TestActionsContract 2>&1 | tail -20` and `make test-swift FILTER=ChatToolCatalogTests`
 Expected: FAIL on the missing line and on the labels.
 
-- [ ] **Step 4: Implement.** In `mainWriteTools`, directly after `create_target`, in Go and in Swift, exactly:
+- [ ] **Step 4: Implement.** Append to the descriptions in `internal/tools/personal_targets.go`, exactly: to `create_personal_targets` and `update_personal_target` "Read the list with list_targets (brief, limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. In a chat tied to a workbench list_targets shows only its board: send the owner to the main chat to reorganise personal targets." (one shared constant), to `delete_personal_target` "Delete an emptied parent only after its moves are applied." In `mainWriteTools`, in Go and in Swift, the `create_target` line and a new one after it are exactly (the prompt limit of 40,000 characters leaves no room for more):
 
 ```
-- create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets (brief, limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. A chat tied to a workbench sees only its board there, so send the owner to the main chat to reorganise personal targets. Delete an emptied parent only after its moves are applied. Always needs the owner's approval.
+- create_target — propose a new task or reminder (a task with a due date).
+- create_personal_targets, update_personal_target, delete_personal_target — reorganise the owner's tasks.
 ```
 
 Add to `targetCoexistence`, in Go and in Swift, one sentence exactly: `Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways.` It goes directly after the first sentence (the one that ends "(TASK ACTIONS above).") and before "Anything else the owner asks for", so "them" means this task and its vertical line.
