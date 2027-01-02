@@ -2094,12 +2094,3 @@ final class WorkbenchesViewModel {
         resyncErrors[projectID] = nil
     }
 }
-
-/// Why a board column edit could not run its CLI call.
-enum WorkbenchBoardColumnsError: LocalizedError {
-    case cliUnavailable
-
-    var errorDescription: String? {
-        "The watchtower command-line tool is not available."
-    }
-}
