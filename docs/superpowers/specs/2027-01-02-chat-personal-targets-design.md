@@ -14,6 +14,7 @@
 | A create fails when a target in its `move_ids` was moved after the proposal, for the chats and for an outside agent on `mcp --targets` alike | the author, after review round 1 |
 | TGT-BRIEF-01 is amended too: its text says every chat creates top-level tasks only, and a target's chat may only create outside its vertical line | the owner, ask #3600 ("yes, all four chats") |
 | The prompt asks for `limit` 200 and for a word to the owner when the list is full: `list_targets` gives 50 by default, 200 at most, and no sign that it was cut | the author, after plan review round 1 |
+| `list_targets` gets an optional `brief`: whole records of 200 targets (notes, sub-items) can pass the size at which Claude Code cuts a tool answer, about 25,000 tokens | the author, after plan review round 2 |
 
 ## Why
 
@@ -65,7 +66,7 @@ A chat row has the chat's own surface and context, so `tools.TargetsGroupRow` do
 
 One line in `mainWriteTools` (`internal/chat/actions_contract.go`), after `create_target`, so it reaches all four blocks:
 
-> - create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets (limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. A chat tied to a workbench sees only its board there, so send the owner to the main chat to reorganise personal targets. Delete an emptied parent only after its moves are applied. Always needs the owner's approval.
+> - create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets (brief, limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. A chat tied to a workbench sees only its board there, so send the owner to the main chat to reorganise personal targets. Delete an emptied parent only after its moves are applied. Always needs the owner's approval.
 
 **In a target's chat** the task itself and its vertical line still change only through `watchtower-action` blocks. The closing line of that block (`targetCoexistence`), right after the tool list, says so already; it gains one sentence, in this chat only: "Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways."
 
@@ -76,6 +77,10 @@ The Swift twin `AgentToolsContract.swift` gets the same bytes. The four contract
 ### Desktop and iPhone
 
 The cards, their text and their titles exist on both sides (`ActionSummaryLines`, `approvaltext_targets.go`). Only these change: the step labels and icons in `ChatToolCatalog+Actions.swift` for the three tools ("Proposing new targets", "Proposing a target change", "Proposing to delete a target"), and the comments that say "`mcp --targets` only".
+
+### A brief list
+
+`list_targets` takes `brief: true`. Each row then has only `id`, `text` (cut to 100 characters, the last one "…"), `parent_id`, `status`, `priority` and `due_date`; an empty parent or date is left out. Filters, order, limits and workbench scoping are the same code. Without `brief` the answer does not change. 200 brief rows stay under 60,000 bytes even when every title is cut Cyrillic text; a test pins this. The agent opens one target with `get_target` when it needs the rest. It is a read: it writes nothing, and a failure in it leaves nothing behind.
 
 ## Writers of the same rows, and who wins
 
@@ -94,6 +99,7 @@ Personal targets (`targets` with no workbench) are written by: the owner in the 
 | F6 | The agent names a workbench target | Refused at the proposal, no row | new chat case in `TestPersonalTargets_RefuseWorkbenchTargets` |
 | F6a | A chat bound to a workbench tries to reorganise | `list_targets` gives the board only; a board id is refused; a plain create is accepted | new `TestPersonalTargets_InAChatBoundToAWorkbench` |
 | F6b | A target's chat proposes one change both as a block and as a card, and both are approved | The later block wins; a sub-target is doubled. Not prevented, only told not to | the added sentence is asserted in `TestActionsContract_ListsEveryWriteToolOfTheSurface` (target only) |
+| F6c | The owner has 200 targets with long notes | The brief list stays under 60,000 bytes, so the harness does not cut it | new `TestListTargets_BriefStaysSmall` |
 | F7 | A stray `execute` trust row exists for a chat | Still pending, nothing written | `TestPersonalTargets_ProposeWritesNoTargetEvenWithExecuteTrust`, extended to every chat surface |
 | F8 | One turn proposes moving the sub-targets out of a parent and deleting that parent | Whichever is approved second fails on its stored value; the agent proposes it again | existing `children` guard; the prompt line gives the order |
 

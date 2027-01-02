@@ -34,7 +34,7 @@ The first four lines are pinned in Task 1, the last in Task 2.
 
 ## Order
 
-Task 1 and Task 2 depend on nothing and touch different files, but they run one after the other in this worktree: Task 2 is too small to pay for a second worktree and its Swift build. Task 3 is last. One branch, one PR into main.
+Task 1 is first, because Task 2's prompt line names the `brief` argument it adds. Task 3 is last. One branch, one PR into main.
 
 ---
 
@@ -48,11 +48,12 @@ Task 1 and Task 2 depend on nothing and touch different files, but they run one 
 - Modify: `internal/tools/targets.go:106-111` (stale comment "Never on the target chat"; `create_target` still makes top-level tasks only)
 - Modify: `internal/inboxfeed/approvaltext_targets.go:8` (comment "`mcp --targets` only")
 - Modify: `cmd/actions_registry_test.go` (`pinTargetsSurface`), `cmd/testdata/tool_schemas.golden.json` (by `-update`)
-- Test: `internal/tools/personal_targets_test.go`
+- Modify: `internal/tools/targets_read.go` (`list_targets` `brief`)
+- Test: `internal/tools/personal_targets_test.go`, `internal/tools/targets_read_test.go`
 
 **Interfaces:**
 - Consumes: `AllChatSurfaces() []string`, `TrustSurfaces(*Tool) []string`, `idKey(int64) string`, `d.GetTargetByID(int)`, `d.GetTargetByIDTx(tx, int64)`, `errTargetChangedMsg`.
-- Produces: stored arg `was_parents` (`map[string]int64`, target id → parent id, 0 = top level). Tasks 2 and 3 use only the surfaces.
+- Produces: stored arg `was_parents` (`map[string]int64`, target id → parent id, 0 = top level). Also `list_targets` with `brief: true`, which Task 2's prompt line names.
 
 - [ ] **Step 1: Give the fixture a binding.** Add `proposeAs(t, b Binding, tool, args string) int64` and `refusedAs(t, b Binding, tool, args, want string)`; `propose` and `refused` call them with `targetsBinding()`. Add `chatBinding(surface string) Binding` = `Binding{Surface: surface, ConversationID: 1, ContextType: surface, ContextID: "1"}`; if a foreign key needs the conversation, seed one.
 
@@ -94,9 +95,13 @@ Keep its `AccessWrite` and `AlwaysAsk` assertions. In `pinTargetsSurface` make t
 
 - [ ] **Step 5: Extend `TestPersonalTargets_StoredDisplayKeysAreWatchtowers`:** a forged `"was_parents":{"1":999}` is replaced by the real parents.
 
+- [ ] **Step 5a: Write the brief list tests** in `targets_read_test.go`:
+  - `TestListTargets_BriefStaysSmall` (F6c): 200 targets, each with a parent, a due date, a 300-character Cyrillic text, a long intent and notes. `{"brief":true,"limit":200}` returns 200 rows whose `json.Marshal` is under 60,000 bytes; a text has 100 characters with "…" last; a row's keys are exactly `id`, `text`, `parent_id`, `status`, `priority`, `due_date`.
+  - `TestListTargets_BriefKeepsFiltersAndScope`: with personal and workbench targets, `brief` returns the same ids in the same order as the full list, for a personal binding, a workbench binding and a `priority` filter; with no match it returns `[]`.
+
 - [ ] **Step 6: Run and see them fail.**
 
-Run: `go test ./internal/tools -run 'PersonalTarget' 2>&1 | tail -40`
+Run: `go test ./internal/tools -run 'PersonalTarget|ListTargets_Brief' 2>&1 | tail -40`
 Expected: FAIL — the surfaces differ, chat proposals are refused, and `moved` ends `applied`.
 
 - [ ] **Step 7: Implement.**
@@ -106,17 +111,19 @@ Expected: FAIL — the surfaces differ, chat proposals are refused, and `moved` 
   - `func checkMoveParents(d *db.DB, tx *sql.Tx, a storedCreatePersonalTargets) error`, called in `executeCreatePersonalTargets` after the `len(done) > 0` return and before `insertPersonalItems`. A nil map returns nil (a row from before this change). A target that no longer exists is skipped, so `MovePersonalTargetTx` gives its present error. A parent that differs returns a `*ValidationError` with the text `items[<i>].move_ids: the target changed since the proposal (target <id>); ask for a new proposal`. The last words matter: the stored parents never change, so **Retry** on that card fails again until the target is back under its old parent.
   - Comments: the file header names the chats as well as `mcp --targets`, and says `was_parents` is a guard; correct the two other comments listed under Files.
 
+- [ ] **Step 7a: Implement `brief`.** Add `Brief bool` (`json:"brief,omitempty"`, schema text "only id, text (cut), parent_id, status, priority, due_date: for long lists") to `listTargetsArgs`. After the query, map the rows to a new `briefTarget` struct. The query does not change, and without `brief` the tool returns what it returns today.
+
 - [ ] **Step 8: Run the touched packages.**
 
 ```bash
 go test ./cmd -run TestToolSchemasUnchanged -update
-git diff --stat cmd/testdata   # one file; the only change in it is was_parents
+git diff --stat cmd/testdata   # one file; the only changes in it are was_parents and brief
 go test ./internal/tools ./internal/mcp ./internal/inboxfeed ./internal/automations ./internal/watchmangoal ./internal/aoh/journal
 go test ./cmd -run 'Agent0|TargetsMode|BuildToolRegistry|ToolSchemas|Surface|Dev0|MCPChat|ActionsWriter|Automations'
 make lint-diff
 ```
 
-Expected: PASS and no new lint issue. If the `-update` diff holds anything but `was_parents`, stop and find out why.
+Expected: PASS and no new lint issue. If the `-update` diff holds anything but `was_parents` and `brief`, stop and find out why.
 
 - [ ] **Step 9: Commit** — `feat(tools): personal target tools on every full chat; a create guards its moves (#4308)`
 
@@ -125,7 +132,7 @@ Expected: PASS and no new lint issue. If the `-update` diff holds anything but `
 ### Task 2: Prompt line, Swift twin, step labels
 
 **Weight:** mechanical
-**Depends on:** none
+**Depends on:** Task 1
 
 **Files:**
 - Modify: `internal/chat/actions_contract.go` (`mainWriteTools`, `targetCoexistence`)
@@ -136,7 +143,7 @@ Expected: PASS and no new lint issue. If the `-update` diff holds anything but `
 - Test: `internal/chat/actions_contract_pin_test.go`, `WatchtowerDesktop/Tests/Core/ChatToolCatalogTests.swift`
 
 **Interfaces:**
-- Consumes: nothing from Task 1 but the tool names.
+- Consumes: from Task 1 the tool names and the `brief` argument of `list_targets`.
 - Produces: the prompt text Task 3 measures.
 
 - [ ] **Step 1: Extend `TestActionsContract_ListsEveryWriteToolOfTheSurface`.**
@@ -146,7 +153,7 @@ const personalLine = "- create_personal_targets, update_personal_target, delete_
 const coexistence = "Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways."
 for _, s := range []string{"main", "target", "automation_editor", "inbox_tuning"} {
 	assert.Contains(t, ActionsContract(s), personalLine, s)
-	assert.Contains(t, ActionsContract(s), "list_targets (limit 200) first; if it returns 200", s)
+	assert.Contains(t, ActionsContract(s), "list_targets (brief, limit 200) first; if it returns 200", s)
 	assert.Equal(t, s == "target", strings.Contains(ActionsContract(s), coexistence), s)
 }
 ```
@@ -161,7 +168,7 @@ Expected: FAIL on the missing line and on the labels.
 - [ ] **Step 4: Implement.** In `mainWriteTools`, directly after `create_target`, in Go and in Swift, exactly:
 
 ```
-- create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets (limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. A chat tied to a workbench sees only its board there, so send the owner to the main chat to reorganise personal targets. Delete an emptied parent only after its moves are applied. Always needs the owner's approval.
+- create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets (brief, limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. A chat tied to a workbench sees only its board there, so send the owner to the main chat to reorganise personal targets. Delete an emptied parent only after its moves are applied. Always needs the owner's approval.
 ```
 
 Add to `targetCoexistence`, in Go and in Swift, one sentence exactly: `Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways.` It goes directly after the first sentence (the one that ends "(TASK ACTIONS above).") and before "Anything else the owner asks for", so "them" means this task and its vertical line.
