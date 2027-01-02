@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -16,7 +17,10 @@ import (
 	"watchtower/internal/agentfiles"
 	"watchtower/internal/chat"
 	"watchtower/internal/db"
+	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/sessionstart"
+	"watchtower/internal/watchmanact"
 )
 
 const (
@@ -281,4 +285,51 @@ func TestWatchmanCheckin_TakenBackAfterThePrompt(t *testing.T) {
 	_, lines, err := f.d.OwnerSessionSaved(session)
 	require.NoError(t, err)
 	assert.Len(t, lines, 1, "the new line is not read")
+}
+
+// beginPort writes a start's row and launches nothing.
+type beginPort struct{ d *db.DB }
+
+func (p beginPort) Start(ctx context.Context, r handlers.StartRequest) (handlers.StartResult, error) {
+	return sessionstart.Begin(ctx, sessionstart.Deps{DB: p.d}, r)
+}
+
+func (beginPort) StopLaunch(context.Context, int64, uint64) error { return nil }
+
+// The first prompt of a session Watchman started, by the drive or a check-in, is
+// not the owner's line, in doubt neither; the same words typed later are his.
+func TestWatchmanStarts_TheirPromptIsNoLineOfTheOwner(t *testing.T) {
+	f := newCheckinOwnerEnv(t)
+	start, _, startIn := watchmanStarts(beginPort{f.d})
+	prompt := fmt.Sprintf("Work on target #%d", f.goal)
+	for name, begin := range map[string]func() (int64, error){
+		"a start": func() (int64, error) { return start(t.Context(), f.wb, f.goal, prompt) },
+		"a start at a place": func() (int64, error) {
+			return startIn(t.Context(), watchmanact.StartPlace{WorkbenchID: f.wb, TargetID: f.goal, Brief: prompt})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, err := begin()
+			require.NoError(t, err)
+			now := time.Now().UTC()
+			require.NoError(t, f.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: id, ArmedAt: now.Add(-time.Hour), ArmedBy: "drive"}))
+			_, err = f.d.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ? WHERE id = ?`, now.Format("2006-01-02T15:04:05.000Z"), id)
+			require.NoError(t, err)
+			s, err := f.d.GetTerminalSession(id)
+			require.NoError(t, err)
+			read := func() (texts []string) {
+				t.Helper()
+				got, err := ownerLinesReader(f.d, nil).Session(t.Context(), id)
+				require.NoError(t, err)
+				for _, l := range got.Lines {
+					texts = append(texts, l.Text)
+				}
+				return texts
+			}
+			f.writes(t, s.AgentSessionID.String, prompt, now)
+			assert.Empty(t, read())
+			f.writes(t, s.AgentSessionID.String, prompt, now.Add(time.Second))
+			assert.Equal(t, []string{prompt}, read())
+		})
+	}
 }
