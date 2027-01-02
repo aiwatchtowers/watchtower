@@ -1,7 +1,7 @@
 # Secretary Memory — Design Spec
 
 > Date: 2026-07-15. Branch: `feature/secretary-memory`.
-> Background: `docs/specs/memory-design-notes.md` (concept brainstorm) and `docs/specs/memory-data-audit.md` (live-data audit that settled episode sources and economics). This spec covers **Phases 0–2** in implementable detail; Phases 3–4 are outlined as follow-ups and get their own specs.
+> Background: `docs/superpowers/specs/memory-design-notes.md` (concept brainstorm) and a data audit, since removed (live-data audit that settled episode sources and economics). This spec covers **Phases 0–2** in implementable detail; Phases 3–4 are outlined as follow-ups and get their own specs.
 
 ## Context
 

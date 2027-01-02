@@ -350,7 +350,7 @@ func TestProjectTargets_PriorityOnCreateUpdateAndBoard(t *testing.T) {
 	require.ErrorAs(t, err, &verr)
 }
 
-// I4 (docs/superpowers/sdd/2026-09-29-projects-poc/final-review.md): a
+// I4 (final review of the projects POC): a
 // text/intent-only update must never reset a leaf's progress. Before the
 // fix, applyTargetText rewrote the whole row through db.UpdateTarget, which
 // re-derives progress from status on every call — a rename would have

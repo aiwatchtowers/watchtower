@@ -429,7 +429,7 @@ rows.
 DEV-06's scoping is a guardrail on Watchtower's own tools only: the agent runs
 as the owner with a shell, so Claude Code's own permission prompt is the real
 boundary. A workbench session also mounts the full read tool set plain
-`watchtower mcp` does (`workbench.md`, "v1 limits and notes").
+`watchtower mcp` does (`workbench.md`, "Limits").
 That read set includes the owner's DMs, transcripts, memory and writing
 style, and the session's agent also holds Bash and WebFetch, so a prompt
 injection in the folder could read them and send them off the machine. This

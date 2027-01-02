@@ -629,7 +629,7 @@ final class WorkchatModel {
     }
 
     /// How long before `deliveredAt` a submitted line's echo may be dated:
-    /// `deliveredAt` is set after `submitPrompt` returns, so the real echo
+    /// `deliveredAt` is set after `deliver` returns, so the real echo
     /// can be stamped a moment earlier.
     static let echoLead: TimeInterval = 2
 

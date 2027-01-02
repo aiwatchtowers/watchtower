@@ -1,8 +1,8 @@
 import Foundation
 import GRDB
 
-/// Reads and the one write of `inbox_items` the Desktop does: the Inbox's Messages
-/// list and badge, a message card's `read_at`, and resolving a recap's
+/// Reads of `inbox_items` the Desktop does: the Inbox's Messages
+/// list and badge, and resolving a recap's
 /// `[inbox#id]` ref back to its item (`CatchUpViewModel`).
 package enum InboxQueries {
 

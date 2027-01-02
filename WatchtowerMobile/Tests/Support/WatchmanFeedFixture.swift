@@ -29,18 +29,21 @@ enum WatchmanFeedFixture {
         pr: Int,
         base: String = "main",
         branch: String = "feature/billing",
+        title: String = "Billing",
         hasCI: Bool = true,
         notLanded: String = "",
         ask: String = "",
         prURL: String? = nil,
-        settleHeld: Bool = false
+        settleHeld: Bool = false,
+        reason: String? = nil
     ) -> String {
-        let url = (prURL.map { #","pr_url":"\#($0)""# } ?? "") + (settleHeld ? #","settle_held":true"# : "")
+        let extra = (prURL.map { #","pr_url":"\#($0)""# } ?? "") + (settleHeld ? #","settle_held":true"# : "")
+            + (reason.map { #","reason":"\#($0)""# } ?? "")
         return #"""
         {"id":"g\#(item)","at":"\#(at)","kind":"merge","sort_key":"\#(at)",
         "merge":{"item_id":\#(item),"session_id":57,"target_id":3,"since":"\#(at)",
-        "card":{"pr":\#(pr),"base":"\#(base)","branch":"\#(branch)","title":"Billing","has_ci":\#(hasCI),
-        "not_landed_at":"\#(notLanded)"\#(url)},"ask":"\#(ask)"}}
+        "card":{"pr":\#(pr),"base":"\#(base)","branch":"\#(branch)","title":"\#(title)","has_ci":\#(hasCI),
+        "not_landed_at":"\#(notLanded)"\#(extra)},"ask":"\#(ask)"}}
         """#
     }
 }

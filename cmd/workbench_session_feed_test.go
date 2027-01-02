@@ -114,12 +114,13 @@ func TestSessionFeedJSON_PinnedKeys(t *testing.T) {
 				"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}}}}),
 		feedUser("u2", "Ask #9 answered (Q: A) — read it with get_ask 9 using the skill."),
 		feedUser("u3", "<task-notification>\n<task-id>t1</task-id>\n<tool-use-id>toolu_9</tool-use-id>\n<status>completed</status>\n<summary>Background command \"CI\" completed (exit code 2)</summary>\n</task-notification>"),
+		feedUser("u4", "[Message from #7 “API work” · acme-api — another agent of this workbench, not the owner]\nplease run the tests"),
 	)
 	got := fx.feedJSON(t)
 	assert.Equal(t, []string{"activity", "cursor", "entries", "live", "live_ok", "session_id", "skipped", "subagents", "transcript_dirs", "unknown_records"}, feedKeys(got))
 	assert.Equal(t, map[string]any{"conv-1": fx.dir}, got["transcript_dirs"])
 	entries := got["entries"].([]any)
-	require.Len(t, entries, 5)
+	require.Len(t, entries, 6)
 	assert.Equal(t, []string{"at", "conversation", "id", "kind", "text"}, feedKeys(entries[0].(map[string]any)))
 	ask := entries[3].(map[string]any)
 	assert.Equal(t, []string{"ask_id", "at", "conversation", "id", "kind", "text"}, feedKeys(ask))
@@ -134,6 +135,14 @@ func TestSessionFeedJSON_PinnedKeys(t *testing.T) {
 	assert.EqualValues(t, 2, task["exit_code"])
 	for i, e := range entries[:4] {
 		assert.NotContains(t, e.(map[string]any), "task", "entry %d is not a task notification", i)
+	}
+	msg := entries[5].(map[string]any)
+	assert.Equal(t, []string{"at", "conversation", "id", "kind", "peer", "text"}, feedKeys(msg))
+	assert.Equal(t, "peer", msg["kind"])
+	assert.Equal(t, map[string]any{"direction": "in", "kind": "message", "session_id": float64(7), "title": "API work",
+		"folder": "acme-api", "worktree": "", "error": ""}, msg["peer"])
+	for i, e := range entries[:5] {
+		assert.NotContains(t, e.(map[string]any), "peer", "entry %d is not another session's message", i)
 	}
 	sub := entries[2].(map[string]any)
 	assert.Equal(t, []string{"agent_id", "description", "status", "tool_use_id", "type"}, feedKeys(sub["subagent"].(map[string]any)))

@@ -15,7 +15,7 @@ import (
 )
 
 // TestGuideLearnJSONKeys pins the `guide learn --json` contract the Desktop
-// decodes (plan 2026-10-25-home-learn.md, Contracts).
+// decodes.
 func TestGuideLearnJSONKeys(t *testing.T) {
 	cat := learn.Catalog{
 		Cards:   []learn.Card{{ID: "a", Replaces: []string{}, Action: "hotkey:help", HotkeyLabel: "⌘/"}},

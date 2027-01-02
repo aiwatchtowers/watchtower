@@ -8,9 +8,9 @@ Hand a task over while you are away from your desk, and tell at a glance which s
 
 ## How it works
 
-A Watchman session wears a shield, and its purple colour never stands alone. A workbench lists these sessions in a **With Watchman** block above the other sections (below **Asks**), with the goal, a count like **1 of 4 tasks** and the time.
+A Watchman session wears a shield, and its purple colour never stands alone. A workbench lists these sessions in a **With Watchman** block above the other sections (below **Asks**), one row per goal, with a count like **1 of 4 tasks** and the time. A line such as **2 sessions** under it opens the goal's [other sessions](watchman-sub-sessions.md), which keep their workchat; you can write there.
 
-A session handed over with a goal shows the goal, **Chat with Watchman** and **Latest in the journal**. **Progress** and the criteria are one tap away. **Progress** shows what each task does now and what each criterion waits for. Its times stop while your Mac is asleep. Changes Watchman proposes there are cards with **Approve** and **Reject**. **OK** and **Correct…** on a decision send your judgement; the first one wins, wherever it was made.
+The goal's row opens a screen with the goal, **Chat with Watchman** and **Latest in the journal**. **Progress** and the criteria are one tap away. **Progress** shows what each task does now and what each criterion waits for. Its times stop while your Mac is asleep. Changes Watchman proposes there are cards with **Approve** and **Reject**. **OK** and **Correct…** on a decision send your judgement; the first one wins, wherever it was made.
 
 Your Mac types a correction only into the live session, never starting one or using the clipboard, and only while the phone may type. Until it reports, the phone says "Saved. Your tower sends it to the session when it can." A failed one reads **Not sent — …** with the reason; press **Retry** in the journal on your Mac. One the session did not confirm may have been sent: look at its terminal on your Mac.
 
@@ -38,7 +38,7 @@ The phone needs **Start sessions from this phone** on, and your Mac must allow i
 <!-- learn: none -->
 A session you can hand over shows a shield in its header, and **Hand to Watchman** in **⋯**. It asks for a goal, **Done when** lines and, if the project has not chosen, who approves the design, spec and plan and who merges: you or Watchman. It needs your Mac on and the phone allowed to answer permission prompts.
 
-Once handed over, **⋯** on the session and in the Watchman chat has **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** and **Take back**; a session handed over without a goal has the same entries, except **Instruction…**, behind the shield in the toolbar. A reached goal shows **Finish**, **New goal…** and **Progress**.
+Once handed over, **⋯** on the session and in the Watchman chat has **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** and **Take back**; a session handed over without a goal has the same entries, except **Instruction…**, behind the shield in the toolbar. A session Watchman has through its parent or target has neither **Instruction…** nor **Take back**. A reached goal shows **Finish**, **New goal…** and **Progress**.
 
 ### Talk to Watchman
 <!-- learn

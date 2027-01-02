@@ -32,9 +32,8 @@ var (
 // anything else is StatusFailed, input above MaxDownload StatusTooLarge.
 //
 // There is deliberately no undeclared single-byte-charset guess here (a
-// windows-1251/koi8-r/koi8-u attempt was tried across three review rounds —
-// see docs/backlog/2026-09-27-review-low-priority-pr3-confluence-go.md's
-// "cp1251/KOI8 detection withdrawn" entry — and every version regressed:
+// windows-1251/koi8-r/koi8-u attempt was tried across three review rounds
+// and withdrawn, because every version regressed:
 // case-based word rules rejected real prose too eagerly or not eagerly
 // enough, and letter-frequency scoring accepted Greek/Hebrew/short-CJK
 // mojibake and, worse, turned an almost-entirely-valid UTF-8 file carrying
@@ -224,8 +223,7 @@ var html5MetaUTF16Labels = map[string]bool{
 // mojibake. This is the same "a document that explicitly declares a charset
 // is trusted over any guess" rule the whole declared-charset path exists to
 // implement (matching browser behavior), so it is deliberately not
-// special-cased further; see docs/backlog and the PR description for the
-// record of this trade-off.
+// special-cased further.
 const replacementShareMax = 0.10
 
 // tooManyReplacementRunes reports whether text carries enough U+FFFD runes

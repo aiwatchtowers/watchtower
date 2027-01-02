@@ -3,7 +3,7 @@ What Watchman does by itself on a session or target you handed to it, from an ap
 
 ## Why use it
 <!-- learn: none -->
-Watchman carries handed-over work to the end and stops where only you can decide.
+Watchman carries work to the end and stops where only you can decide.
 
 ## How it works
 <!-- learn: none -->
@@ -11,7 +11,7 @@ Watchman carries handed-over work to the end and stops where only you can decide
 <!-- learn
 id: watchman-setup-goal
 title: Give Watchman a goal per workbench
-text: Write the **Goal** in **Project setup…**, in a workbench's **…** menu; sessions you hand it follow it.
+text: Write the **Goal** in **Project Setup…**, in a workbench's **…** menu; sessions you hand it follow it.
 area: development
 level: power
 kind: feature
@@ -20,7 +20,7 @@ replaces: [watchman-project-goal]
 changed: The goal moved from Settings to the workbench's own **Project setup**.
 -->
 
-The **Goal** in **Project setup…** (the workbench's **…** menu) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it; an empty goal clears it. **Reload** shows a goal changed elsewhere in place of your text; if the workbench was merged or deleted, your text stays only until the page refreshes, so copy it first. A failed save keeps your text. Merging two workbenches keeps both goals; if the joined text passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+The **Goal** in **Project Setup…** (the workbench's **…** menu) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it; an empty goal clears it. **Reload** shows a goal changed elsewhere in place of your text; if the workbench was merged or deleted, your text stays only until the page refreshes, so copy it first. A failed save keeps your text. Merging two workbenches keeps both goals; if the joined text passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
 
 ### Who merges
 <!-- learn
@@ -56,7 +56,7 @@ kind: feature
 since: 0.29.11
 -->
 
-When merging is Watchman's, it merges a session's pull request after approving its review, but only when the branch is exactly what it reviewed, the checks are green and nobody pushed since. A commit pushed after the approval cancels that merge; the new head needs a fresh review, which Watchman does not start by itself. If the agent has not opened a pull request 30 min after the approval, Watchman opens it. When the agent runs the merge itself, Watchman lets it through only with **Watchman merges everything**, green checks and no conflicts.
+When merging is Watchman's, it merges a session's pull request after approving its review, but only when the branch is exactly what it reviewed, the checks are green and nobody pushed since. If you [wrote in one of its sessions](watchman-sub-sessions.md) since, the merge is yours. A commit pushed after the approval cancels it; the new head is reviewed when the agent finishes again. With no pull request 30 min after the approval, Watchman opens it. When the agent runs the merge itself, Watchman lets it through only with **Watchman merges everything**, green checks and no conflicts.
 
 Unless you merge everything yourself, a task branch under an umbrella branch is merged into the umbrella by the agent, locally, and the umbrella is pushed. Watchman only checks that it is there (a squash or rebase counts), and after 30 min asks the agent to do it. The umbrella goes into main only once every task is done (until then its card reads **Waits for the last task**) and only on a head Watchman approved; otherwise Watchman starts a session that brings the umbrella up to date, then reviews it.
 
@@ -100,7 +100,7 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 
 ## Using it
 <!-- learn: none -->
-1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their strip. It reviews, merges and starts tasks; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman-blocked.md#what-stays-yours)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or a session's or target's instruction.
+1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their strip. It reviews, merges and starts tasks; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman-blocked.md#what-stays-yours)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the **Goal** or an instruction.
 2. Read **Inbox → Watchman**: merges, closed tasks and finished targets.
 3. Press **Take back** any time. Also take back a handed-over target that covers the session, or Watchman keeps working.
 4. On the iPhone, **Hand to Watchman** (session **⋯**) asks for a goal and **Done when** lines; **⋯** in the Watchman chat then has **Take back** and the rest. See [iPhone: Watchman](iphone-watchman.md).

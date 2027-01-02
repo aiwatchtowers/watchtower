@@ -54,15 +54,16 @@ package struct OrchestratorMergeCardText: Equatable, Sendable {
             }
             return
         }
+        let why = WatchmanMergeReason.sentence(card.reason, isTask: card.pr == 0, base: base)
         switch card.pr {
         case let pr where pr > 0:
             let green = card.hasCI ? "approved and green" : approved
-            self.init(line: "PR #\(pr) is \(green). Merging into \(base) is yours on this project.",
+            self.init(line: "PR #\(pr) is \(green). \(why ?? "Merging into \(base) is yours on this project.")",
                       command: nil, buttons: [.openPR(pr), .iMergedIt])
         case 0:
             let command = card.base.isEmpty || card.branch.isEmpty
                 ? nil : Self.command(base: card.base, branch: card.branch)
-            self.init(line: "Task \(card.title) is \(approved). Merging it into \(base) is yours:",
+            self.init(line: "Task \(card.title) is \(approved). \(why ?? "Merging it into \(base) is yours:")",
                       command: command, buttons: command == nil ? [.iMergedIt] : [.copy, .iMergedIt])
         default:
             // `pr = -1`: the PR is unknown — the PR form's second sentence, I merged it only.

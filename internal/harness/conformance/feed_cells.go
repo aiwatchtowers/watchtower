@@ -17,7 +17,8 @@ import (
 // with the session feed (internal/sessionfeed, the reader the workbench's
 // chat view and the phone use), and the variants a live transcript goes
 // through: the writer caught mid-line, a record kind the reader does not
-// know, a format version it cannot read.
+// know, a turn the agent ends with nothing to say, a format version it
+// cannot read.
 
 // unknownRecord is a record no transcript dialect knows.
 const unknownRecord = `{"type":"x-conformance-unknown","payload":{"note":"a record kind no reader knows"}}`
@@ -27,12 +28,13 @@ const unknownRecord = `{"type":"x-conformance-unknown","payload":{"note":"a reco
 
 // feedCells: cell feed/transcript (the transcript reads into the entries
 // feed/entries.golden.json pins, the cursor at its end),
-// feed/truncated-last-line, feed/unknown-record and feed/format-version.
+// feed/truncated-last-line, feed/unknown-record, feed/silent-turn and
+// feed/format-version.
 func feedCells(h harness.Harness, fx Fixtures, tmp string) ([]cell, []golden) {
 	raw, missing := readFixture(fx, "feed/transcript.jsonl")
 	if missing != "" {
 		var out []cell
-		for _, id := range []string{"feed/transcript", "feed/truncated-last-line", "feed/unknown-record"} {
+		for _, id := range []string{"feed/transcript", "feed/truncated-last-line", "feed/unknown-record", "feed/silent-turn"} {
 			out = append(out, cell{id: id, status: missing})
 		}
 		return append(out, formatVersionCell()), nil
@@ -63,7 +65,8 @@ func feedCells(h harness.Harness, fx Fixtures, tmp string) ([]cell, []golden) {
 	}
 	cells = append(cells,
 		truncatedCell(read, raw, want),
-		unknownRecordCell(read, raw, want))
+		unknownRecordCell(read, raw, want),
+		silentTurnCell(h, read, raw, want))
 	if _, ok := harness.As[sessionfeed.PulledFeed](h); ok {
 		return append(cells, pulledCells(h, fx, dir, read, raw, want)...), gs
 	}
@@ -257,6 +260,57 @@ func unknownRecordCell(read feedReader, raw []byte, want *sessionfeed.Feed) cell
 	default:
 		c.status = statusPass
 	}
+	return c
+}
+
+// silentTurnCell: an answer that says nothing is no chat line: with the last
+// answer's text blank, or one of the module's own stand-ins for an empty
+// reply (harness.SilentReplier), the feed is the transcript's without that
+// answer, and the cursor still passes the record.
+func silentTurnCell(h harness.Harness, read feedReader, raw []byte, want *sessionfeed.Feed) cell {
+	c := cell{id: "feed/silent-turn"}
+	if want == nil {
+		c.status = "feed/transcript does not pass"
+		return c
+	}
+	answer := want.Entries[len(want.Entries)-1]
+	last := lastLine(raw)
+	said, err := json.Marshal(answer.Text)
+	if err != nil {
+		c.status = err.Error()
+		return c
+	}
+	if answer.Kind != sessionfeed.KindAgent || bytes.Count(last, said) != 1 {
+		c.status = "the recorded transcript does not end with an answer whose text its last record holds once"
+		return c
+	}
+	silent := []string{"", " \n"}
+	if s, ok := harness.As[harness.SilentReplier](h); ok {
+		silent = append(silent, s.SilentReplies()...)
+	}
+	without := &sessionfeed.Feed{Entries: want.Entries[:len(want.Entries)-1], Subagents: want.Subagents}
+	start := len(bytes.TrimRight(raw, "\n")) - len(last)
+	for i, text := range silent {
+		quoted, err := json.Marshal(text)
+		if err != nil {
+			c.status = err.Error()
+			return c
+		}
+		body := slices.Concat(raw[:start], bytes.Replace(last, said, quoted, 1), []byte("\n"))
+		f, err := read(fmt.Sprintf("silent-%d.jsonl", i), body, nil)
+		switch {
+		case err != nil:
+			c.status = fmt.Sprintf("the feed fails on the silent answer %q: %v", text, err)
+		case !bytes.Equal(entriesJSON(f), entriesJSON(without)):
+			c.status = fmt.Sprintf("the silent answer %q changes the entries", text)
+		case f.Cursor.Offset != int64(len(body)):
+			c.status = fmt.Sprintf("the silent answer %q stops the cursor at byte %d of %d", text, f.Cursor.Offset, len(body))
+		default:
+			continue
+		}
+		return c
+	}
+	c.status = statusPass
 	return c
 }
 

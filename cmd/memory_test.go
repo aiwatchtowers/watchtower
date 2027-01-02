@@ -351,7 +351,7 @@ func TestCLI_MemoryDigestCompare_Disabled(t *testing.T) {
 	setupMemoryTestEnv(t, false)
 	outPath := filepath.Join(t.TempDir(), "report.md")
 	require.NoError(t, memoryDigestCompareCmd.Flags().Set("out", outPath))
-	t.Cleanup(func() { _ = memoryDigestCompareCmd.Flags().Set("out", "docs/specs/memory-digest-compare-report.md") })
+	t.Cleanup(func() { _ = memoryDigestCompareCmd.Flags().Set("out", "memory-digest-compare-report.md") })
 
 	var buf bytes.Buffer
 	memoryDigestCompareCmd.SetOut(&buf)
@@ -409,7 +409,7 @@ func TestCLI_MemoryDigestCompare_RunsAndWritesReport(t *testing.T) {
 
 	outPath := filepath.Join(t.TempDir(), "report.md")
 	require.NoError(t, memoryDigestCompareCmd.Flags().Set("out", outPath))
-	t.Cleanup(func() { _ = memoryDigestCompareCmd.Flags().Set("out", "docs/specs/memory-digest-compare-report.md") })
+	t.Cleanup(func() { _ = memoryDigestCompareCmd.Flags().Set("out", "memory-digest-compare-report.md") })
 
 	var buf bytes.Buffer
 	memoryDigestCompareCmd.SetOut(&buf)

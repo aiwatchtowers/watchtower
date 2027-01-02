@@ -81,7 +81,7 @@ Read first: the `protected` documents of the modules, their contracts in `docs/i
 | C code or cgo | `MEMORY-SAFETY-AND-BINARY.md` |
 | workflows, scripts, packaging | `SUPPLY-CHAIN-AND-RELEASE.md` |
 
-Take from these files what to look for. Their steps, output formats and commands are for another skill. Risks accepted in section 8 of `docs/security-audit-2026-07-31.md` are not findings.
+Take from these files what to look for. Their steps, output formats and commands are for another skill. Risks accepted in `docs/security/accepted-risks.md` are not findings.
 
 Also read the module's `.entitlements`, `.plist`, `.jxa`, `.storekit` and C files: no unit lists them, so find them with Glob.
 

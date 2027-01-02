@@ -2,7 +2,7 @@ import Foundation
 import WatchtowerInterface
 import XCTest
 
-/// The Mac folder list's texts, pinned to today's `InboxFolderEntries.row`.
+/// The Mac folder list's texts.
 final class InboxMacFolderRowsTests: XCTestCase {
     /// 2026-11-16T12:00:00Z.
     private let now = Date(timeIntervalSince1970: 1_794_830_400)

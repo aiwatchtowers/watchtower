@@ -1,68 +1,77 @@
-# Inbox cards with a layout — blocks, living cards, the Look step and Task buttons (Inbox builder A, 2026-11-08)
+# Inbox cards with a layout
 
-Board #918 under the inbox builder umbrella (#1400). Spec `docs/superpowers/specs/2026-11-03-inbox-builder-a-blocks-look-design.md`, plan `docs/superpowers/plans/2026-11-03-inbox-builder-a-blocks-look.md`, umbrella `docs/superpowers/specs/2026-11-02-inbox-builder-design.md`; mockups `docs/design/mockups/inbox-builder/a-*.html`. Owner decisions: asks #961 (the AUTO-* changes), #445 (owner Dry run, `target` action kind), #451 (STRIP-01 narrowing, landed by sub-project B), #486 (the step picker's Changed row). User guide: `docs/guide/features/automations-card-look.md` and the Task button in `docs/guide/features/automations-inbox-buttons.md`. Sub-project B (folders, the Inbox menu, Needs approval, Waiting for me) has its own note, [inbox-folders.md](inbox-folders.md).
+An automation's Inbox card can carry a layout made of blocks (headings, lists, tables, buttons) instead of Markdown. A card can also be **living**: one card that each run rewrites. This note covers the block document, the script calls, living cards, the press address, the Task button and the editor's **Look** step. Design: [2026-11-03-inbox-builder-a-blocks-look-design.md](../superpowers/specs/2026-11-03-inbox-builder-a-blocks-look-design.md). User guide: [automations-card-look.md](../guide/features/automations-card-look.md) and [automations-inbox-buttons.md](../guide/features/automations-inbox-buttons.md). Folders and the Needs approval and Waiting for me cards are in [inbox-folders.md](inbox-folders.md); the feed that serves cards is in [inbox-core.md](inbox-core.md).
 
 ## The block document
 
-- Go leaf package `internal/automations/blocks`: `Validate` + canonical form, `PlainText`, `ContentHash`, `FlattenActions`, `ActionHash`, `ValidateAction` (the one action grammar for card and block actions; permission checks through `Options.AllowKind`, so the leaf never imports `automations`). Limits in `limits.go`.
-- Stored form `{"v": 1, "blocks": [...]}`, Go's canonical bytes (defaults written out, fixed key order, no unknown key). Go writes only `v: 1`; a reader meeting a higher `v` shows the plain text and "This card needs a newer Watchtower".
-- v1 blocks: `heading`, `text`, `list`, `table`, `person`, `metrics`, `link`, `actions`. Flat (no nesting). `tone` is `neutral|info|success|warning|danger|accent`, mapped only through `Tone.artifact` (Kit `Tone.swift`); the script computes tone per row, there is no condition language.
-- Caps: 40 blocks, 500 list + table rows in all (200 per list, 100 per table), 50 actions in the flattened list (card actions included), `MaxBlocksBytes` 128 KB canonical, 16 KB per `text` block. Every refusal is a `ValidationError` naming the path (`output.inbox(): blocks[2].rows[0] has 4 cells; the table has 3 columns`); messages pinned by the shared fixture.
-- Row `ref {kind, id}`: kinds `inbox_item`, `track`, `idea`, `reminder`, `action`; `action` and `reminder` only from a built-in (`origin = 'builtin'`). A checks the shape only; what a ref does is B's.
-- Shared fixture `internal/automations/blocks/testdata/blocks_cases.json` (one writer: Go; `go test ./internal/automations/blocks -update` rewrites its computed fields): valid cases (canonical form, plain text, flattened count, content hash), invalid cases (exact message), unsupported documents. Read by the Go tests, the Kit's `ArtifactBlocksTests` and the Desktop's `ArtifactFixtureParityTests`. Swift-only hand samples for shots and decoder tests: `WatchtowerKit/Tests/Fixtures/artifact_samples.json`.
+- The Go package `internal/automations/blocks` validates a document and gives its canonical form, plain text, content hash and flattened action list. It never imports `automations`: permission checks come in through `Options.AllowKind`. `ValidateAction` is the one grammar for card actions and block actions.
+- Stored form: `{"v": 1, "blocks": [...]}` in Go's canonical bytes (defaults written out, fixed key order, no unknown key). Go writes only version 1. A reader that meets a higher version shows the plain text and "This card needs a newer Watchtower".
+- Blocks: `heading`, `text`, `list`, `table`, `person`, `metrics`, `link`, `actions`. They do not nest.
+- `tone` is one of `neutral`, `info`, `success`, `warning`, `danger`, `accent`. The script computes it per row; there is no condition language.
+- **Caps** (`limits.go`): 40 blocks; 500 list and table rows in all, 200 per list, 100 per table; 50 actions in the flattened list, the card's own included; 128 KB canonical (`MaxBlocksBytes`); 16 KB per `text` block. A refusal is a `ValidationError` that names the path, for example `output.inbox(): blocks[2].rows[0] has 4 cells; the table has 3 columns`.
+- A list row may have a `ref {kind, id}`: `inbox_item`, `track`, `idea`, and, only from a built-in automation, `reminder` and `action`. `plan_item` exists only in the hub's own projection, never in a script. This package checks the shape only; what a ref does is in [inbox-folders.md](inbox-folders.md).
 
-## SDK and recipe
+**Dual path.** `internal/automations/blocks/testdata/blocks_cases.json` pins Go and Swift to the same canonical form, plain text, action order, hash and messages. Go alone writes it (`go test ./internal/automations/blocks -update`). `ArtifactBlocksTests` (Kit) and `ArtifactFixtureParityTests` (Desktop) read it. Samples for Swift only are in `WatchtowerKit/Tests/Fixtures/artifact_samples.json`.
 
-- `output.inbox({title, body? | blocks?, key?, folder?, priority?, link?, actions?})` (`sdk_output.go`, `sdk_output_card.go`, `sdk_output_living.go`): `body` and `blocks` are exclusive; with blocks, `body` = `blocks.PlainText` (capped at `MaxOutputBodyBytes`, 64 KB), so every body reader (Home, search, notification text, copy) works without knowing blocks.
-- `folder` is a field hook, not A's: `RegisterInboxField(name, InboxFieldFunc)`; B registers `folder` through `DefaultModules`. Without a hook it is refused.
-- `artifacts: feed | living` (frontmatter, default `feed`): in `approval_hash` only when `living`, so every existing hash is byte-identical. `living` needs `outputs: [inbox]` and `concurrency: 1` — the one rule function `serialRunReasons` (AUTO-05). With `living`, every `output.inbox` needs `key` (1–200 chars, no control characters); without it `key` is refused. `validate --json` `fields.artifacts`.
-- `output.remove({key})`: living only, buffered and committed only with `succeeded` (AUTO-04); within a run the later write of a key wins; removing a missing key is a no-op; a dry run journals it `dry_run`.
-- `MaxOutputsPerRun` (50) is unchanged.
-- The `create-automation` skill (`internal/skills/shipped/create-automation.md`) carries "Cards with a layout", "Living cards" and "Designing the look" (never name blocks to the owner; call `draft_automation` after every look change; prefer a look the script computes).
+## Script calls and the recipe
 
-## Storage — migration 00182
+- `output.inbox({title, body? | blocks?, key?, folder?, priority?, link?, actions?})`. `body` and `blocks` exclude each other. With blocks, `body` is filled with their plain text (up to 64 KB), so search, Home, notifications and copy work without knowing blocks.
+- Another module adds a field through `RegisterInboxField`; `folder` comes that way from `DefaultModules`. A field with no hook is refused.
+- `artifacts: feed | living` in the frontmatter, `feed` by default. Only `living` enters `approval_hash`, so the hash of every other recipe does not change.
+- `living` needs `outputs: [inbox]` and `concurrency: 1` (`serialRunReasons`, AUTO-05). Each `output.inbox` then needs a `key` of 1 to 200 characters without control characters. In a feed recipe `key` is refused.
+- `output.remove({key})` works for living cards only. Like every output it is buffered and lands only when the run succeeds (AUTO-04). The later write of a key in a run wins; removing a missing key does nothing; a dry run only journals it.
+- A run makes at most 50 outputs (`MaxOutputsPerRun`), so a run writes at most 50 living cards.
+- The shipped `create-automation` skill teaches this to the authoring chat: it never names blocks to the owner and calls `draft_automation` after every change of the look.
 
-Columns on `automation_outputs` (no new table, no rebuild): `blocks_json` (`''` = markdown body), `output_key` (NULL = feed), `content_hash`, `written_at`, `changed_at` (both backfilled to `created_at`). Indexes `idx_automation_outputs_key` (unique, partial on `output_key IS NOT NULL`) and `idx_automation_outputs_changed (kind, changed_at)`.
+## Living cards
 
-**Living rule** (`commitRunTx`, in the run's one finish transaction): a new key inserts; an existing key keeps `id`/`created_at` and takes the new content, `run_id` and `written_at`. Only when `content_hash` differs it also moves `changed_at` and clears `read_at`, `done_at`, `dismissed_at` and the press (`pressed_*`). A same-hash rewrite moves only `written_at`, so it is never news: not in the unread count, not in Home, not in any notice. Readers order by `changed_at`; a living card's source line is "Updated … ago" from `written_at` (`InboxCardTexts`).
+`automation_outputs` holds `blocks_json` (`''` means Markdown), `output_key` (NULL means a feed card), `content_hash`, `written_at` and `changed_at`. A partial unique index covers the key.
 
-**Read-state writers** mark only the drawn version. They are Go's only (`db.MarkOutputReadTx`/`MarkOutputDoneTx`/`DismissOutputTx`, `internal/db/inbox_writes.go`), serving `inbox.act` for the phone and the Mac; the Swift writers were deleted in #1170 Task 12, and `internal/inboxfeed/testdata/inbox_writes.json` pins the rows they write ([inbox-core.md](inbox-core.md) "Writes"). Each adds `content_hash = ?` to its `WHERE` and returns `false` on no change; `inbox.act` then answers `already` for a repeat on the same version, `changed` for another version or a card closed otherwise, and `not_found` for a gone card, and the client re-reads, never clears optimistically.
+- **The rule** (`commitRunTx`, in the run's one finish transaction): a new key inserts a row. An existing key keeps its `id` and `created_at` and takes the new content, `run_id` and `written_at`.
+- **Only a different `content_hash` is news.** It moves `changed_at` and clears the read, done, dismissed and pressed state. A rewrite with the same hash moves only `written_at`: no unread count, no Home entry, no notice.
+- Readers order by `changed_at`. The line "Updated … ago" comes from `written_at`.
+- **Owner marks apply to the version on screen.** Go is the only writer (`db.MarkOutputReadTx`, `MarkOutputDoneTx`, `DismissOutputTx`, behind `inbox.act` for the Mac and the phone). Each has `content_hash = ?` in its `WHERE`. `inbox.act` answers `already` for a repeat on the same version, `changed` for another version or a card closed in another way, and `not_found` for a removed card. The client then reads again and never clears the card on its own. `internal/inboxfeed/testdata/inbox_writes.json` pins the rows.
 
-## Press address and Reply on a changed card
+## Pressing a button on a card that may change
 
-- Every action of a card has one index in the **flattened action list**: the card's own `actions` (0…3), then each block action in document order. Go `blocks.FlattenActions` / `db.FlattenStoredInboxActions` and Swift `ArtifactDocument.flattenedActions(cardActions:)` are pinned to the same order by the fixture. Still one press per card (`pressed_at`).
-- `automations reply --output <id> --action <index> --content-hash <hash>`: a stale hash is refused with `ErrOutputChanged` ("This card changed — look again"), nothing queued. Without the flag the press works as before.
-- The reply run's payload carries the checked `content_hash`; the executor (`executor_run.go`) ends a reply run `cancelled` before its script when the card changed or was removed in between ("The card changed after the button was pressed; nothing ran. …").
+- A button's address is its index in the **flattened action list**: the card's own actions first, then block actions in document order. Go (`blocks.FlattenActions`, `db.FlattenStoredInboxActions`) and Swift (`ArtifactDocument.flattenedActions(cardActions:)`) must keep the same order; the fixture pins it.
+- A card takes one press (`pressed_at`), until its content changes.
+- `automations reply --output <id> --action <index> --content-hash <hash>` refuses an old version with `ErrOutputChanged` ("This card changed — look again") and queues nothing. Without the flag the version is not checked.
+- The reply run carries the checked hash. If the card changed or was removed before the script starts, the executor ends the run `cancelled` and runs nothing.
 
-## The `target` action — a Task button
+## The Task button
 
-- Recipe: `{label, target: {title (≤ 200), intent? (≤ 1000), parent? (target id)}}`; needs `outputs: [target]` (`PermissionDenied` otherwise); `data` refused. Stored as `db.InboxAction{Kind: db.InboxActionTarget}`.
-- Press (Desktop): `actions propose --tool create_target --surface inbox --context-type automation_output --context-id <output id>:<flattened index>:<action hash> --args … --json`, never `--approve`. `<action hash>` = `blocks.ActionHash` (16 hex chars), so a living rewrite that changes the button, or moves another action to its index, finds no proposal and draws idle.
-- Registry: `create_target` gains the `inbox` surface (never trusted, never auto-executed) and `parent_id`, accepted on `inbox` only through `Tool.ValidateBinding` (`parent_id is only for an Inbox card's button` elsewhere; TGT-BRIEF-01 unchanged). The parent must exist, be personal and open at propose and again at apply.
-- Exactly one task per proposal (AGENT-05, migration 00181): partial unique `idx_targets_action_source` + `db.CreateTargetForAction` (insert-or-return), and one open proposal per button `idx_agent_actions_open_context`; a propose while the button's task still exists is refused. Refusals map to `db.ErrButtonHasOpenProposal` / `db.ErrButtonTaskExists` / "A newer proposal for this button is open (#N)" and exit **3**; the Desktop reads exit 3 as "state moved" and re-reads, any other non-zero exit is the propose-error banner.
-- Button states (`ArtifactTargetButton`, from `InboxTargetButton` — the feed action's `detail`/`note`/`until`, or the approval's `target`/`target_note`/`target_until` — with `TargetButtonStateResolver` adding the Mac's own state only): idle, **Waiting for approval** (opens the approval card, `ActionStripViewModel.openProposal`), **Creating task…**, stuck **Didn't finish** + **Try again** (`approved`/`executing` 2 minutes after `decided_at` with no live process of ours: `actions apply` or `actions apply --force` on the same row), **Task created** (opens the task), failed + **Try again**, propose error. No sweep moves stuck rows. The approval card shows because B narrowed STRIP-01 to leave out only inbox `apply_track_action` rows.
+A `target` action proposes a task, which the owner approves in the approval card.
 
-## Desktop
+- Recipe: `{label, target: {title, intent?, parent?}}` with a title up to 200 and an intent up to 1000 characters. It needs `outputs: [target]`; `data` is refused.
+- **The press** of both apps goes through `inbox.act` in the hub; `pressTarget` (`internal/inboxfeed`) records one pending `create_target` proposal and never approves it. `actions propose --tool create_target --surface inbox` does the same from the CLI; the Desktop uses it only in tests, through `InboxTargetPress`, which must build the same arguments and context id as `pressTarget`.
+- The context id is `<output id>:<flattened index>:<action hash>` (`blocks.ActionHash`). When a rewrite changes the button or moves another one to its index, the new button finds no proposal and is idle.
+- `create_target` on the `inbox` surface is never trusted and never runs by itself. `parent_id` is accepted only there (`Tool.ValidateBinding`). The parent must exist, be personal and be open, both at the proposal and at the apply.
+- **One task per proposal** (AGENT-05): the partial unique index `idx_targets_action_source` with `db.CreateTargetForAction` (insert or return), and one open proposal per button (`idx_agent_actions_open_context`). While the button's task exists, a new proposal is refused.
+- A refusal because the button already has a proposal or a task is not an error: `inbox.act` answers `already` and the client reads again. The CLI ends with code **3** for the same cases.
+- **States** (`ArtifactTargetButtonState`): idle, waiting for approval, creating, stuck, created, failed, propose error. A proposal is stuck when it is still `approved` or `executing` 2 minutes after `decided_at` and nothing works on it. Nothing sweeps such rows; **Try again** runs `actions apply` (with `--force` when needed) on the same row.
 
-- Model in the Kit's `WatchtowerDesign` (`ArtifactBlocks.swift`, `ArtifactActionHash.swift`): `ArtifactDocument.decode` → `.none | .document | .unsupported(version:) | .unreadable`, `flattenedActions(cardActions:)`, `refs`. Foundation-only so the phone (F) decodes the same JSON.
-- Renderer `WatchtowerDesktop/Sources/DesignKit/Artifacts/`: `ArtifactView(document:cardActions:mode:)`, kit parts only; `ArtifactEnvironment` injects `markdown`, `avatar` (local `users` table, else initials — no network), `onAction` (the flattened index), `targetButtonState`, `isActionEnabled` and B's `refHooks` (`isOpen`, `nativeActions`, `nativeKinds`). `.preview` mode draws every button disabled ("Buttons work in the Inbox").
-- Inbox: `InboxArtifactCard` / `InboxReadingPane` draw blocks, else the markdown body, else the plain text with the unsupported/unreadable line.
-- Look step: the draft column's step picker `AutomationEditorStep` (**What it collects · Look · When it runs**, per editor key in `AutomationEditorCenter`; `AppState.openAutomationEditor(_:step:)` is B's entry). `AutomationLookPreviewModel` (pure) picks the newest of the chat's cached `draft_automation` result and the owner's **Dry run** for the exact text on screen and yields `AutomationLookPaneContent` (`noInboxOutput`, `empty`, `running`, `failed`, `noCard`, `preview`, `stale`, `stopped`); `AutomationLookPane` draws it. The owner's Dry run is `watchtower automations preview --stdin --json [--slug S] [--workbench N] [--builtin ID]` (`AutomationsCLI.preview`, `AutomationEditorCenter.runPreview`; **Stop** terminates it): the `draft_automation` evaluation, nothing written, refused under every agent marker (AUTO-06/AUTO-12). `DraftOutput` carries `blocks`, `key`, `content_hash` and `actions`.
-- AI-step warning: `validate --json` `adds_llm` (more `llm(` call sites than the confirmed text by `automations.LLMCallSites`, or a new `llm:` permission; any for a new recipe) → the footer line `AutomationDraftFooter.aiStepLine` on every step. **Save Look** is the ordinary save.
+## Drawing
 
-## Contract with sub-project B
+- The model is Foundation-only, in the Kit's `WatchtowerDesign` (`ArtifactBlocks.swift`, `ArtifactActionHash.swift`), so the Mac and the phone decode the same JSON. `ArtifactDocument.decode` gives no document, a document, an unsupported version or an unreadable one.
+- **Mac:** `ArtifactView` in `WatchtowerDesktop/Sources/DesignKit/Artifacts/`. `ArtifactEnvironment` injects Markdown, avatars, presses, button states and the ref hooks. `InboxArtifactCard` draws the blocks, else the Markdown body, else the plain text with the unsupported or unreadable line.
+- **Phone:** `PhoneArtifactView` in `WatchtowerMobile/Sources/DesignSystem/Artifacts/` draws the same document from phone parts.
+- **No image URL anywhere in a card.** Avatars come from the local `users` table, else initials, with no network call.
+- In preview mode every button is disabled ("Buttons work in the Inbox").
 
-A ships, B builds on: the `folder` field hook; the row `ref` and `ArtifactDocument.refs`; `ArtifactRefHooks`; `output.remove` (B's `needs-approval` keys `action:<id>` / `reminder:<id>`); `openAutomationEditor(_:step:)`; ordering by `changed_at` and "Updated …" from `written_at`.
+## The Look step in the editor
 
-## v1 limits
+- The draft column has the steps **What it collects**, **Look** and **When it runs** (`AutomationEditorStep`, kept per editor in `AutomationEditorCenter`). `AppState.openAutomationEditor(_:step:)` opens one directly.
+- `AutomationLookPreviewModel` shows the newest result for the exact text on screen: the chat's cached `draft_automation` result or the owner's own **Dry run**.
+- The owner's Dry run is `watchtower automations preview --stdin --json`. It runs the same evaluation as `draft_automation`, writes nothing, and is refused under every agent marker (AUTO-06, AUTO-12). **Stop** ends the process.
+- **Warning about an AI step:** `validate --json` returns `adds_llm` when the text has more `llm(` call sites than the confirmed text, or a new `llm:` permission. A new recipe counts any of them. The footer then shows `AutomationDraftFooter.aiStepLine` on every step.
 
-- Blocks are flat; no chart block, no template language, no hand-editing in the preview.
-- No image URLs anywhere in a card; avatars come only from the local `users` table.
-- At most 50 outputs per run (`MaxOutputsPerRun`), so a living automation keeps at most 50 keys per run; raising it is sub-project D's.
-- No version history of a living card.
-- A built-in's primitive (`brief.compose`, `plan.compose`) does nothing in a dry run, so its part previews as a placeholder; the built-ins move to blocks in sub-project C.
-- No `blocks_json` in any mobile slice; the phone renderer is sub-project F.
+## Limits
 
-## Inventory
+- No nesting, chart block, template language or editing by hand in the preview.
+- A living card keeps no earlier versions.
+- A primitive that calls the model (`brief.compose`, `plan.compose`) does nothing in a dry run, so its part is missing in the preview. Read primitives do run.
 
-AUTO-02, AUTO-04, AUTO-05, AUTO-06, AUTO-12 in `docs/inventory/automations.md`; AGENT-05 in `docs/inventory/agent-actions.md`; Changelog lines in `docs/inventory/targets.md`; STRIP-01 in `docs/inventory/reaction-commands.md` (B).
+## Contracts
+
+AUTO-02, AUTO-04, AUTO-05, AUTO-06 and AUTO-12 in `docs/inventory/automations.md`, AGENT-05 in `docs/inventory/agent-actions.md`, STRIP-01 in `docs/inventory/reaction-commands.md` (the action strip shows a Task button's proposal), and `docs/inventory/targets.md`.
