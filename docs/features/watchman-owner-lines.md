@@ -66,7 +66,7 @@ One approval lets the work of several sessions through. So a review that can end
 
 "Worked on the branch" goes by its name, in the session's worktrees or an approval that read the session; `main` and `master` tell nothing. A restart by Watchman or from the chat writes `terminal_sessions.restarted_from` (`linkRestartTx`); **Start the agent again** on the Mac starts a new session with no link. The column is no foreign key and is saved with the lines, so it still leads on when a session of the chain was deleted.
 
-**The review** (`review_owner_lines.go`) gives the model every line of the set, up to 40,000 characters, and reads it again before the approval. The approval's own transaction stores how far each session was read. These leave the review to the owner:
+**The review** (`review_owner_lines.go`) gives the model every line of the set, up to 40,000 characters, and reads it again before the approval or the request for changes. The approval's own transaction stores how far each session was read. These leave the review to the owner:
 
 | The card says | When |
 |---|---|
@@ -102,7 +102,7 @@ The prompt carries `owner_lines` of each session, or `owner_lines_unread`. Six a
 
 - Refused with `could not read what the owner wrote in this session; report it`, or `the owner wrote in this session since this check-in began; leave it`. A refusal does not count in the turn's budget.
 - What the turn had read is in `orchestrator_turns.grants` as `owner_lines:7=3,12=0,15=unread`, counted from a time before the read, so a line written in between is seen as new. A rerun of the slot renews it.
-- A stop and a close ask again right before they act. A finished session whose transcript is gone may be closed.
+- A stop, a restart and a close ask again right before they act; a close also after its save, which may be the first to read a line. A finished session whose transcript is gone may be closed.
 - A new line of the owner makes a slot not quiet. The owner's own Retry or Regenerate has no gate.
 
 ## Limits
