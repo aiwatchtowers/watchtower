@@ -34,6 +34,7 @@ func TestUnread_AsksOnceForTheSet(t *testing.T) {
 	git, err := exec.LookPath("git")
 	require.NoError(t, err)
 	f := threeAtWork(t)
+	require.NoError(t, exec.Command(git, "init", "-q", f.folder).Run())
 	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho \"$*\" >> '"+calls+"'\nexec '"+git+"' \"$@\"\n"), 0o755)) // #nosec G306 -- run by the test
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

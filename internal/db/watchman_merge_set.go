@@ -16,19 +16,23 @@ import (
 // itself (spec 2026-12-31-watchman-sub-sessions-view, Part 4 "The merge").
 
 // MergeSetOf is a branch: of session SessionID (0 = none), of the targets that
-// carry it (UmbrellaTargets, none for a task's branch), or both.
+// carry it (UmbrellaTargets, none for a task's branch), or both. RunnerID is
+// another session of it, the one that runs its merge (0 = none).
 type MergeSetOf struct {
-	WorkbenchID, SessionID int64
-	UmbrellaTargets        []int64
-	Branch                 string
+	WorkbenchID, SessionID, RunnerID int64
+	UmbrellaTargets                  []int64
+	Branch                           string
 }
 
 // WatchmanMergeSet lists the sessions whose work lands with the branch of, by
-// id, finished, closed, deleted and deleting ones too: its session; every
-// session on a target that carries it or under one, whatever goal it has; the
-// sessions started to fix or merge the branch; the helpers whose approved work
-// waits for one of these; and of each of them its sub-sessions, and the session
-// Watchman restarted as it. A deleted one is known by its saved row.
+// id, finished, closed, deleted and deleting ones too: its session and the one
+// that runs the merge; every session on a target that carries it or under one,
+// whatever goal it has; the sessions started to fix or merge the branch; the
+// helpers whose approved work waits for one of these; and of each of them its
+// sub-sessions, the sessions above it that worked on the branch too
+// (branchWorkers) with theirs, and the session Watchman restarted as it or that
+// it was restarted from. A deleted one is known by its saved row, and no more by
+// its branches: one above counts then.
 func WatchmanMergeSet(ctx context.Context, db *DB, of MergeSetOf) ([]int64, error) {
 	ids, err := db.watchmanMergeSet(ctx, of)
 	if err != nil {
@@ -53,7 +57,19 @@ func (db *DB) watchmanMergeSet(ctx context.Context, of MergeSetOf) ([]int64, err
 		return nil, err
 	}
 	for _, p := range replaced {
-		links[p[0]] = append(links[p[0]], p[1])
+		links[p[0]], links[p[1]] = append(links[p[0]], p[1]), append(links[p[1]], p[0])
+	}
+	workers, err := db.branchWorkers(ctx, of)
+	if err != nil {
+		return nil, err
+	}
+	for id := range places {
+		for seen, above := map[int64]bool{id: true}, places[id].parent; workers != nil && above != 0 && !seen[above]; above = places[above].parent {
+			seen[above] = true
+			if workers[above] || !places[above].live {
+				links[id] = append(links[id], above)
+			}
+		}
 	}
 	waiting, err := db.WaitingHelperMerges(ctx)
 	if err != nil {
@@ -65,7 +81,7 @@ func (db *DB) watchmanMergeSet(ctx context.Context, of MergeSetOf) ([]int64, err
 		}
 	}
 
-	todo := []int64{of.SessionID}
+	todo := []int64{of.SessionID, of.RunnerID}
 	if of.Branch != "" {
 		fixes, err := ownerPairs(ctx, db, `SELECT s.session_id, 0 FROM watchman_starts s JOIN watchman_items i ON i.id = s.item_id
 			WHERE s.cause = '`+WatchmanStartFix+`' AND s.session_id <> 0 AND i.kind = 'merge' AND i.workbench_id = ? AND TRIM(i.question) = ?`,
@@ -105,11 +121,31 @@ func (db *DB) watchmanMergeSet(ctx context.Context, of MergeSetOf) ([]int64, err
 	return slices.Sorted(maps.Keys(in)), nil
 }
 
-// mergeSetPlace is where a session stands. unreadable: the goals saved with it
-// do not parse.
+// branchWorkers are the sessions known to have worked on the branch: seen on it,
+// or read by an approval of it. By the name alone, as TargetsCarrying. nil for no
+// branch, and for main and master: all work lands there (BranchTargets).
+func (db *DB) branchWorkers(ctx context.Context, of MergeSetOf) (map[int64]bool, error) {
+	branch := strings.TrimSpace(of.Branch)
+	if branch == "" || branch == "main" || branch == "master" {
+		return nil, nil
+	}
+	seen, err := ownerPairs(ctx, db, `SELECT session_id, 0 FROM terminal_session_worktrees WHERE branch = ?1
+		UNION SELECT session_id, 0 FROM watchman_owner_reads WHERE workbench_id = ?2 AND branch = ?1`, branch, of.WorkbenchID)
+	if err != nil {
+		return nil, err
+	}
+	workers := map[int64]bool{}
+	for _, s := range seen {
+		workers[s[0]] = true
+	}
+	return workers, nil
+}
+
+// mergeSetPlace is where a session stands. live: it has its row. unreadable: the
+// goals saved with it do not parse.
 type mergeSetPlace struct {
 	ownerPlace
-	unreadable bool
+	live, unreadable bool
 }
 
 // onUmbrella reports whether the session is on target umbrella or under it, by
@@ -186,6 +222,7 @@ func (db *DB) mergeSetPlaces(ctx context.Context, workbenchID int64) (map[int64]
 	out := saved
 	for id, now := range live {
 		p := saved[id]
+		p.live = true
 		if now.target != 0 {
 			p.target = now.target
 		}

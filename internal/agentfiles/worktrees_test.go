@@ -2,6 +2,7 @@ package agentfiles
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -30,6 +31,11 @@ func TestWorktreeRoots_OneListForARead(t *testing.T) {
 	assert.Len(t, WorktreeRoots(ctx, repo), 1)
 	add()
 	assert.Len(t, WorktreeRoots(ctx, repo), 1, "git is asked once")
+	// Nor does a failure of git's.
+	late := filepath.Join(t.TempDir(), "late")
+	assert.Empty(t, WorktreeRoots(ctx, late))
+	require.NoError(t, os.Symlink(repo, late))
+	assert.NotEmpty(t, WorktreeRoots(ctx, late), "asked again")
 	assert.Len(t, WorktreeRoots(WithOneWorktreeList(ctx), repo), 2, "another read asks anew")
 	assert.Len(t, WorktreeRoots(context.Background(), repo), 2)
 	assert.Empty(t, WorktreeRoots(ctx, t.TempDir()), "another folder")

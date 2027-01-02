@@ -963,3 +963,30 @@ func TestMergeOwnerWrote_AStopWhileItReads(t *testing.T) {
 		assert.Len(t, e.toldToMerge(), 1)
 	})
 }
+
+// The approved session is a helper whose parent, on the same branch, is over: a
+// line in the parent or in another helper of his stops the merge too.
+func TestMergeOwnerWrote_InTheParentOfAHelper(t *testing.T) {
+	for name, where := range map[string]func(lead, other int64) int64{
+		"the parent":     func(lead, _ int64) int64 { return lead },
+		"another helper": func(_, other int64) int64 { return other },
+	} {
+		t.Run(name, func(t *testing.T) {
+			newWroteEnv(t, func(t *testing.T, e *wroteEnv) {
+				lead := e.addSession("claude", e.target, 0)
+				other := e.addSession("claude", e.target, lead)
+				e.exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, lead, e.session)
+				e.exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, '/tmp/acme', ?, '2026-12-31T09:00:00.000Z')`, lead, e.full(e.itemID).Question)
+				e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: lead, ArmedAt: time.Now(), ArmedBy: "cli"}))
+				time.Sleep(time.Second)
+				e.s.converse(lead, "lead-1")
+				e.s.converse(other, "other-1")
+				e.exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), lead)
+				e.approve(false)
+				e.s.writes(where(lead, other), "do not merge yet")
+				e.run()
+				e.wantWrote()
+			})
+		})
+	}
+}

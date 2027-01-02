@@ -92,6 +92,9 @@ type GuardCall struct {
 	// MergePR is the pull request of a merge Watchman checks by its state on
 	// GitHub, with no model; nil for any other call.
 	MergePR *GuardPR
+	// PassKeys are the keys a pass of the owner's for the call may have, when Key
+	// is none of them (a merge's check).
+	PassKeys []string
 }
 
 // GuardPR is the pull request of a stopped merge (merge_pr). Moved: the head
@@ -331,7 +334,11 @@ func (db *DB) QueueGuardCheck(c GuardCall, now time.Time) (id int64, inserted bo
 	}
 	err = db.WithTx(func(tx *sql.Tx) error {
 		var pass int64
-		err := tx.QueryRow(guardPassSQL(1), c.SessionID, c.Key, GuardByOwner, wmTime(now)).Scan(&pass)
+		args := []any{c.SessionID, c.Key}
+		for _, k := range c.PassKeys {
+			args = append(args, k)
+		}
+		err := tx.QueryRow(guardPassSQL(1+len(c.PassKeys)), append(args, GuardByOwner, wmTime(now))...).Scan(&pass)
 		if err == nil {
 			return ErrOwnersPassWaits
 		}

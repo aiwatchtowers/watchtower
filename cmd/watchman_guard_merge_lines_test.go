@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/agentfiles"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionfeed"
+	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
 
@@ -201,4 +202,88 @@ func TestGuardMerge_ReadsTheTranscript(t *testing.T) {
 	pass()
 	says("u2", "wait, do not merge it yet")
 	assert.Equal(t, mergeWrote, r.ask(pinnedMerge48+guardHead))
+}
+
+// slowStore is a database whose read of Watchman's pass takes its time.
+type slowStore struct {
+	*countingGuardStore
+	wait func()
+}
+
+func (s slowStore) MergeGuardPass(ctx context.Context, sessionID int64, key string, now time.Time) (int64, db.GuardPR, error) {
+	s.wait()
+	return s.countingGuardStore.MergeGuardPass(ctx, sessionID, key, now)
+}
+
+// The hook has one limit for all it does for a merge: past it the merge is
+// refused for the moment, and the pass still works.
+func TestGuardMerge_OneLimitForTheWholeRun(t *testing.T) {
+	was := watchmanGuardMergeLimit
+	t.Cleanup(func() { watchmanGuardMergeLimit = was })
+	assert.LessOrEqual(t, was, 3500*time.Millisecond)
+	release := make(chan struct{})
+	defer close(release)
+	for name, wait := range map[string]func(){
+		"a step hangs":                      func() { <-release },
+		"too little is left to take a pass": func() { time.Sleep(700 * time.Millisecond) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, item, _ := passedMerge(t, func(context.Context) (bool, error) { return false, nil })
+			open, slow := r.deps.open, true
+			r.deps.open = func() (watchmanGuardStore, error) {
+				s, err := open()
+				if err != nil || !slow {
+					return s, err
+				}
+				return slowStore{s.(*countingGuardStore), wait}, nil
+			}
+			watchmanGuardMergeLimit = time.Second
+			start := time.Now()
+			assert.Equal(t, guardCannotCheck, r.ask(pinnedMerge48+guardHead))
+			assert.Less(t, time.Since(start), 1400*time.Millisecond)
+			assert.Nil(t, r.itemByID(item).PassUsedAt)
+			slow, watchmanGuardMergeLimit = false, was
+			assert.Empty(t, r.ask(pinnedMerge48+guardHead))
+		})
+	}
+}
+
+// A panic in a step of the merge is a refusal.
+func TestGuardMerge_PanicInAStep(t *testing.T) {
+	r, item, _ := passedMerge(t, func(context.Context) (bool, error) { return false, nil })
+	open := r.deps.open
+	r.deps.open = func() (watchmanGuardStore, error) {
+		s, err := open()
+		if err != nil {
+			return nil, err
+		}
+		return slowStore{s.(*countingGuardStore), func() { panic("disk") }}, nil
+	}
+	assert.Equal(t, watchmanGuardReason(watchman.LimitUnreadable), r.ask(pinnedMerge48+guardHead))
+	assert.Nil(t, r.itemByID(item).PassUsedAt)
+}
+
+// He allows the merge between the hook's look for his pass and the check: the
+// call runs on his yes, and no check is queued beside it.
+func TestGuardMerge_AllowedMeanwhile(t *testing.T) {
+	r, item, _ := passedMerge(t, func(context.Context) (bool, error) { return true, nil })
+	run := pinnedMerge48 + guardHead
+	require.Equal(t, mergeWrote, r.ask(run))
+	items := len(guardItems(t))
+	open, once := r.deps.open, true
+	r.deps.open = func() (watchmanGuardStore, error) {
+		s, err := open()
+		if err != nil {
+			return nil, err
+		}
+		return slowStore{s.(*countingGuardStore), func() {
+			if once {
+				once = false
+				r.allowOnce(item)
+			}
+		}}, nil
+	}
+	assert.Empty(t, r.ask(run))
+	assert.NotNil(t, r.itemByID(item).PassUsedAt)
+	assert.Len(t, guardItems(t), items)
 }

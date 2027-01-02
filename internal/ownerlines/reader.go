@@ -162,7 +162,8 @@ func (r *Reader) within(ctx context.Context, limit time.Duration, id int64, stop
 // inTime runs f, which reads session id, beside the caller until ctx ends: a
 // disk that does not answer does not see ctx. One f at a time runs for a
 // session, so a disk that hangs holds one goroutine and not one for each try:
-// the next waits until it returned.
+// the next waits until it returned. A panic in f is its error: no recover of the
+// caller's would see it.
 func inTime[T any](ctx context.Context, r *Reader, id int64, f func() T) (T, error) {
 	var none T
 	ended := make(chan struct{})
@@ -182,18 +183,28 @@ func inTime[T any](ctx context.Context, r *Reader, id int64, f func() T) (T, err
 			return none, fmt.Errorf("%w: %w", errBusy, ctx.Err())
 		}
 	}
-	done := make(chan T, 1)
+	type result struct {
+		v   T
+		err error
+	}
+	done := make(chan result, 1)
 	go func() {
-		v := f()
-		r.mu.Lock()
-		delete(r.busy, id)
-		r.mu.Unlock()
-		close(ended)
-		done <- v
+		var res result
+		defer func() {
+			if p := recover(); p != nil {
+				res = result{err: fmt.Errorf("panic: %v", p)}
+			}
+			r.mu.Lock()
+			delete(r.busy, id)
+			r.mu.Unlock()
+			close(ended)
+			done <- res
+		}()
+		res.v = f()
 	}()
 	select {
-	case v := <-done:
-		return v, nil
+	case res := <-done:
+		return res.v, res.err
 	case <-ctx.Done():
 		return none, ctx.Err()
 	}

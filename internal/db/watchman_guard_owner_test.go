@@ -324,6 +324,9 @@ func TestQueueGuardCheck_NotBesideTheOwnersPass(t *testing.T) {
 	require.NoError(t, queue(1, "other", now), "another call")
 	require.NoError(t, queue(1, "k", now.Add(GuardPassFor)), "the pass ran out")
 
+	_, _, err := d.QueueGuardCheck(GuardCall{WorkbenchID: 1, SessionID: 1, Key: "a merge's check", PassKeys: []string{"x", "k"}, Text: "x"}, now)
+	require.ErrorIs(t, err, ErrOwnersPassWaits, "the pass has another key than the check")
+
 	d = ownerStopDB(t)
 	stop = ownerStop(t, d, 1, "k", now, nil)
 	allowStop(t, d, stop, "k", now)

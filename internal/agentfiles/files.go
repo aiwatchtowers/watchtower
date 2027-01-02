@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,8 +207,8 @@ func WorktreeRoots(ctx context.Context, folder string) []string {
 	if ok {
 		return roots
 	}
-	roots, answered := listWorktrees(ctx, folder)
-	if answered {
+	roots, err := listWorktrees(ctx, folder)
+	if err == nil { // after a failure the next one asks again
 		known.mu.Lock()
 		known.roots[folder] = roots
 		known.mu.Unlock()
@@ -215,14 +216,13 @@ func WorktreeRoots(ctx context.Context, folder string) []string {
 	return roots
 }
 
-// listWorktrees is WorktreeRoots from git; answered is false when git had no time
-// to say.
-func listWorktrees(ctx context.Context, folder string) (roots []string, answered bool) {
+// listWorktrees is WorktreeRoots from git.
+func listWorktrees(ctx context.Context, folder string) (roots []string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, worktreeListTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "git", "-C", folder, "worktree", "list", "--porcelain").Output()
 	if err != nil {
-		return nil, ctx.Err() == nil
+		return nil, fmt.Errorf("git worktree list: %w", err)
 	}
 	self := Resolved(folder)
 	sc := bufio.NewScanner(bytes.NewReader(out))
@@ -231,7 +231,7 @@ func listWorktrees(ctx context.Context, folder string) (roots []string, answered
 			roots = append(roots, p)
 		}
 	}
-	return roots, true
+	return roots, nil
 }
 
 // Resolved cleans a path and follows symlinks when it exists (git reports

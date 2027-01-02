@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -46,6 +47,11 @@ const (
 	// passes has no such limit.
 	watchmanGuardCheckBytes = 64 << 10
 )
+
+// watchmanGuardMergeLimit is the time from the hook's start to its answer on a
+// merge, all its steps together: an agent gives the hook 5 s, and one it kills
+// refuses nothing. A var for tests.
+var watchmanGuardMergeLimit = 3500 * time.Millisecond
 
 // What the agent reads instead of a call of class review (spec
 // 2026-12-25-watchman-fewer-handoffs "What the agent reads", "When something
@@ -258,18 +264,48 @@ func readGuardStore(store watchmanGuardStore, rowID int64) (r watchmanGuardRead)
 type watchmanGuardRun struct {
 	stdout, stderr io.Writer
 	h              harness.Harness
-	armed, denied  bool
+	start          time.Time
+	armed          bool
+
+	mu     sync.Mutex // a merge is answered beside the run (answerMerge)
+	denied bool
+	over   bool // the run was answered without that one: it prints nothing more
 }
 
 func (g *watchmanGuardRun) deny(reason string) {
-	if !g.denied {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.denied && !g.over {
 		g.denied = true
 		writeToolDenial(g.stdout, g.h, reason)
 	}
 }
 
+// denyOver is deny with the run's last word.
+func (g *watchmanGuardRun) denyOver(reason string) {
+	g.deny(reason)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.over = true
+}
+
+func (g *watchmanGuardRun) isDenied() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.denied
+}
+
 func (g *watchmanGuardRun) warn(format string, args ...any) {
-	fmt.Fprintf(g.stderr, "watchtower: watchman guard: "+format+"\n", args...)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.over {
+		fmt.Fprintf(g.stderr, "watchtower: watchman guard: "+format+"\n", args...)
+	}
+}
+
+// left is what is left of watchmanGuardMergeLimit.
+func (g *watchmanGuardRun) left() time.Duration {
+	return watchmanGuardMergeLimit - time.Since(g.start)
 }
 
 // runWatchmanGuard is the PreToolUse hook. Its stdout is the agent's
@@ -291,7 +327,7 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 	if !ok || err != nil {
 		return
 	}
-	g := &watchmanGuardRun{stdout: stdout, stderr: stderr, h: h}
+	g := &watchmanGuardRun{stdout: stdout, stderr: stderr, h: h, start: time.Now()}
 	defer func() {
 		if p := recover(); p != nil && g.armed {
 			g.deny(watchmanGuardReason(watchman.LimitUnreadable))
@@ -379,16 +415,53 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 	if stop.verdict.Class == watchman.ClassPass {
 		stop.readPlainPush()
 	}
-	if stop.verdict.Class != watchman.ClassPass {
+	switch {
+	case stop.verdict.Class == watchman.ClassPass:
+	case stop.verdict.Class == watchman.ClassOwner && slices.Contains(stop.verdict.Limits, watchman.LimitMainRef):
+		stop.answerMerge()
+	default:
 		stop.answer()
 	}
+}
+
+// answerMerge is answer within watchmanGuardMergeLimit: past it the call is
+// refused for the moment, whatever step of it hangs. The process then ends with
+// that step. It is for every call that main_ref stops, as only the steps tell a
+// merge from a push.
+func (s guardStop) answerMerge() {
+	type end struct{ panicked any }
+	ended := make(chan end, 1)
+	go func() {
+		defer func() { ended <- end{recover()} }()
+		s.answer()
+	}()
+	over := time.NewTimer(s.run.left())
+	defer over.Stop()
+	select {
+	case e := <-ended:
+		if e.panicked != nil {
+			panic(e.panicked) // the run's own recover refuses the call
+		}
+	case <-over.C:
+		s.run.denyOver(guardCannotCheck)
+	}
+}
+
+// lateToTake refuses a call that has no time left to take a pass: taken after
+// the refusal it would be spent for nothing. Only a merge's run has an end.
+func (s guardStop) lateToTake() bool {
+	if s.verdict.Class != watchman.ClassOwner || !slices.Contains(s.verdict.Limits, watchman.LimitMainRef) || s.run.left() > watchmanGuardBusy {
+		return false
+	}
+	s.run.deny(guardCannotCheck)
+	return true
 }
 
 // endDialog ends the terminal dialog (#3700) of a call the guard denied: the
 // call never runs, so no result of it comes, and the state hook of the same
 // call may already have opened one. Without the database the turn's end does.
 func (s guardStop) endDialog() {
-	if !s.run.denied || s.read.err != nil || !s.in.OpensTerminalDialog() {
+	if !s.run.isDenied() || s.read.err != nil || !s.in.OpensTerminalDialog() {
 		return
 	}
 	if err := s.read.store.EndTerminalDialog(terminalDialogOf(s.session, s.read.session.WorkbenchID, s.in, s.deps.now())); err != nil {
@@ -574,7 +647,10 @@ func (s guardStop) answer() {
 			s.run.warn("the owner's pass was not read: %v", err)
 			s.run.deny(guardPassUnread)
 		}
-		keys := ownersPassKeys(s.in.ToolName, s.in.Cwd, s.in.WholeInput())
+		keys := s.ownersKeys()
+		if s.lateToTake() {
+			return
+		}
 		state, err := s.read.store.TakeGuardPass(s.session, keys, db.GuardByOwner, s.deps.now())
 		if err != nil {
 			unread(err)
@@ -593,6 +669,9 @@ func (s guardStop) answer() {
 			return
 		}
 		if push != "" && watchmanact.PushStandsAlone(s.ask, s.read.extra) {
+			if s.lateToTake() {
+				return
+			}
 			if again, err := s.read.store.RetakePushPass(s.session, keys, push, s.deps.now()); err != nil {
 				unread(err)
 				return
@@ -676,6 +755,9 @@ func (s guardStop) mergeByWatchman(pr *db.GuardPR) bool {
 		}
 	}
 	if pass != 0 {
+		if s.lateToTake() {
+			return true
+		}
 		state, err := s.read.store.TakeMergeGuardPass(context.Background(), s.read.session.WorkbenchID, s.session, s.read.session.TargetID,
 			mergeGuardKey(s.command), s.deps.now())
 		switch {
@@ -690,7 +772,7 @@ func (s guardStop) mergeByWatchman(pr *db.GuardPR) bool {
 		}
 	}
 	c := s.item()
-	c.Key, c.MergePR = mergeCheckKey(pr), pr
+	c.Key, c.PassKeys, c.MergePR = mergeCheckKey(pr), s.ownersKeys(), pr
 	if c.Text, err = s.stopText(); err != nil {
 		s.run.warn("the check was not queued: %v", err)
 		s.run.deny(guardCannotCheck)
@@ -698,6 +780,13 @@ func (s guardStop) mergeByWatchman(pr *db.GuardPR) bool {
 	}
 	id, inserted, err := s.read.store.QueueGuardCheck(c, s.deps.now())
 	switch {
+	case errors.Is(err, db.ErrOwnersPassWaits): // he allowed the merge meanwhile
+		if s.lateToTake() {
+			return true
+		}
+		if state, err := s.read.store.TakeGuardPass(s.session, c.PassKeys, db.GuardByOwner, s.deps.now()); err != nil || !state.Passed {
+			s.run.deny(guardPassUnread)
+		}
 	case errors.Is(err, db.ErrTooManyChecks):
 		s.run.deny(guardTooManyChecks)
 	case err != nil:
@@ -887,6 +976,11 @@ func (s guardStop) checked() watchmanact.GuardCheckedCall {
 		c.Call, c.Description = s.command, toolDescription(s.in.ToolInput)
 	}
 	return c
+}
+
+// ownersKeys are ownersPassKeys of the call.
+func (s guardStop) ownersKeys() []string {
+	return ownersPassKeys(s.in.ToolName, s.in.Cwd, s.in.WholeInput())
 }
 
 func (s guardStop) key() string { return guardKey(s.in.ToolName, s.in.Cwd, s.in.WholeInput()) }

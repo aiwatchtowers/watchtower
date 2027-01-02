@@ -114,14 +114,20 @@ func (db *DB) NewestApproval(ctx context.Context, workbenchID int64, branch stri
 // MergeSettledAt is the last moment, for the whole branch of pr, before which
 // the owner's lines do not count at its merge: its last merge that landed in
 // pr.Folder, or his last yes to a merge of it, whichever is later; zero = neither. What
-// each approval has read is OwnerApprovals'.
+// each approval has read is OwnerApprovals'. A merge counts from Watchman's call of
+// it or, called by another, from its time on GitHub where that is stored, else from
+// when it was queued: never from when it was found landed, as a line before that
+// may have come after the merge.
 func (db *DB) MergeSettledAt(ctx context.Context, workbenchID int64, pr GuardPR) (time.Time, error) {
 	home, err := db.homeFolderOrZero(ctx, workbenchID)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("reading the home folder of workbench %d: %w", workbenchID, err)
 	}
 	branch := strings.TrimSpace(pr.Branch)
-	rows, err := db.QueryContext(ctx, `SELECT wi.kind, wi.error, CASE wi.kind WHEN 'merge' THEN wi.decided_at ELSE wi.pass_until END FROM watchman_items wi
+	rows, err := db.QueryContext(ctx, `SELECT wi.kind, wi.error, CASE wi.kind WHEN 'merge' THEN wi.decided_at ELSE wi.pass_until END,
+			wi.created_at, COALESCE((SELECT s.merged_at FROM workbench_pr_states s WHERE s.project_id = wi.workbench_id AND s.state = 'merged'
+				AND s.workbench_folder_id = :folder AND wi.choice LIKE 'PR #' || s.pr_number || ' into %' ORDER BY s.merged_at LIMIT 1), '')
+		FROM watchman_items wi
 		WHERE wi.workbench_id = :wb AND (
 			(wi.kind = 'merge' AND wi.outcome = 'merged' AND :branch != '' AND TRIM(wi.question) = :branch AND `+watchmanMergeFolderSQL+` = :folder)
 			OR (wi.kind = 'guard' AND wi.pass_by = '`+GuardByOwner+`' AND CASE WHEN json_valid(wi.merge_pr)
@@ -135,9 +141,9 @@ func (db *DB) MergeSettledAt(ctx context.Context, workbenchID int64, pr GuardPR)
 	defer rows.Close()
 	var last time.Time
 	for rows.Next() {
-		var kind, errText string
+		var kind, errText, queued, merged string
 		var raw sql.NullString
-		if err := rows.Scan(&kind, &errText, &raw); err != nil {
+		if err := rows.Scan(&kind, &errText, &raw, &queued, &merged); err != nil {
 			return time.Time{}, fmt.Errorf("reading the last merge of pull request #%d: %w", pr.Number, err)
 		}
 		at, err := wmParseNullTime(raw)
@@ -149,10 +155,18 @@ func (db *DB) MergeSettledAt(ctx context.Context, workbenchID int64, pr GuardPR)
 		}
 		if kind == "guard" {
 			*at = at.Add(-GuardPassFor)
-		} else if _, called, ok := strings.Cut(errText, " at "); ok && strings.HasPrefix(errText, WatchmanMergeCallPrefix) {
-			// Found landed some time after the call: a line in between may have
-			// come after the merge.
-			if t, err := time.Parse(time.RFC3339, called); err == nil && t.Before(*at) {
+		} else {
+			since := cmp.Or(merged, queued)
+			if _, called, ok := strings.Cut(errText, " at "); ok && strings.HasPrefix(errText, WatchmanMergeCallPrefix) {
+				since = called
+			}
+			t, err := time.Parse(time.RFC3339, since)
+			if err != nil {
+				if t, err = time.Parse(time.RFC3339, queued); err != nil {
+					return time.Time{}, fmt.Errorf("reading the last merge of pull request #%d: %w", pr.Number, err)
+				}
+			}
+			if t.Before(*at) {
 				*at = t
 			}
 		}

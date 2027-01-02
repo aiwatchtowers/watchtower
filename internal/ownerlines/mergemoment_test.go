@@ -40,7 +40,7 @@ func (f *fixture) wantWrote(want bool, p Place, runner int64, msg string) {
 func (f *fixture) landed(ref int64, branch, errText string, folder any) {
 	f.t.Helper()
 	f.exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, question, state, outcome, choice, error, workbench_folder_id, created_at, decided_at)
-		VALUES (1, 'merge', 'round', ?, ?, 'done', 'merged', 'PR #40 into main', ?, ?, '2026-12-31T10:00:00Z', ?)`, ref, branch, errText, folder, f.clock.Format(time.RFC3339))
+		VALUES (1, 'merge', 'round', ?, ?, 'done', 'merged', 'PR #40 into main', ?, ?, ?, ?)`, ref, branch, errText, folder, f.clock.Format(time.RFC3339), f.clock.Format(time.RFC3339))
 }
 
 // allowed records the owner's yes to the merge of pr now.
@@ -126,6 +126,73 @@ func TestSinceMergeMoment_Sessions(t *testing.T) {
 
 	f.say(7, convA, wait)
 	f.wantWrote(true, umbrellaPlace, 8, "the umbrella's pull request")
+}
+
+// The session that runs the merge and the one of the newest approval are not the
+// same: a line in a sub-session of either stops it.
+func TestSinceMergeMoment_SetsOfBothSessions(t *testing.T) {
+	approvedBy := func(id int64) Place {
+		p := taskPlace
+		p.SessionID = id
+		return p
+	}
+	t.Run("a sub-session was approved last", func(t *testing.T) {
+		f := setFixture(t, "claude")
+		f.openIn(7, convA)
+		f.place(8, 3, 7)
+		f.place(9, 3, 7)
+		f.say(9, convC, wait)
+		f.wantWrote(true, approvedBy(7), 7, "its own approval")
+		f.wantWrote(true, approvedBy(8), 7, "the sub-session's")
+		f.wantWrote(true, approvedBy(7), 8, "the sub-session runs it")
+	})
+	t.Run("an older session was approved last", func(t *testing.T) {
+		f := setFixture(t, "claude")
+		f.openIn(7, convA)
+		f.place(5, 3, 0)
+		f.place(9, 3, 7)
+		f.say(9, convC, wait)
+		f.wantWrote(true, approvedBy(5), 7, "a sub-session of the one that runs it")
+		f.wantWrote(true, approvedBy(7), 5, "of the approved one")
+	})
+}
+
+// A panic in a read is a failed read, and the next read of the session is not
+// held up by it.
+func TestSession_PanicInTheRead(t *testing.T) {
+	f := setFixture(t, "claude")
+	f.say(7, convA, wait)
+	f.src.fail = func(context.Context, string) error { panic("disk") }
+	_, err := f.read()
+	require.ErrorIs(t, err, ErrUnread)
+	_, err = f.wrote(taskPlace, 7)
+	require.ErrorIs(t, err, ErrUnread)
+	f.src.fail = nil
+	assert.Equal(t, []string{wait}, f.lines())
+}
+
+// A merge somebody else made is found some time later: a line in between is not
+// hidden by it.
+func TestSinceMergeMoment_FoundLater(t *testing.T) {
+	for name, known := range map[string]bool{"its own time is stored": true, "it is not": false} {
+		t.Run(name, func(t *testing.T) {
+			f := setFixture(t, "claude")
+			f.say(7, convA, "start")
+			merged := f.tick()
+			if known {
+				f.exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) SELECT 1, ?, 0, 'owner', 'acme'
+					WHERE NOT EXISTS (SELECT 1 FROM workbench_folders)`, f.folder)
+				f.exec(`INSERT INTO workbench_pr_states (project_id, workbench_folder_id, ref, state, pr_number, merged_at, checked_at)
+					SELECT 1, id, 'pr:40', 'merged', 40, ?, ? FROM workbench_folders WHERE workbench_id = 1`, merged.Format(time.RFC3339), merged.Format(time.RFC3339))
+			}
+			f.exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, question, state, outcome, choice, created_at, decided_at)
+				VALUES (1, 'merge', 'round', 1, ?, 'done', 'merged', 'PR #40 into main', ?, ?)`, taskBranch, merged.Add(-time.Hour).Format(time.RFC3339), merged.Add(time.Hour).Format(time.RFC3339))
+			f.wantWrote(!known, taskPlace, 7, "a line before the merge")
+			f.tick()
+			f.say(7, convA, wait)
+			f.wantWrote(true, taskPlace, 7, "a line after it, before it was found")
+		})
+	}
 }
 
 // Only the owner's approval settles a session nobody can read: not a line in it

@@ -42,7 +42,7 @@ func (e *LostError) Error() string {
 }
 
 // SinceMergeMoment reports whether the owner wrote, in a session of p's set or
-// in session runner, which runs the merge of p.PR, since the last of: the
+// of that of session runner, which runs the merge of p.PR, since the last of: the
 // session's hand-over, the last approval of the branch that read the session,
 // the last merge of the branch that landed, his last yes to a merge of it. It
 // reads as Unread does, within ctx. An ErrUnread says nothing; with a LostError
@@ -71,7 +71,14 @@ func (r *Reader) SinceMergeMoment(ctx context.Context, p Place, runner int64) (w
 // MergeSet lists the sessions whose owner's lines count before p's branch is
 // merged (db.WatchmanMergeSet), by id.
 func (r *Reader) MergeSet(ctx context.Context, p Place) ([]int64, error) {
-	return db.WatchmanMergeSet(ctx, r.db, db.MergeSetOf{WorkbenchID: p.WorkbenchID, SessionID: p.SessionID, UmbrellaTargets: p.UmbrellaTargets, Branch: p.Branch}) //nolint:wrapcheck // names the read
+	return r.mergeSet(ctx, p, 0)
+}
+
+// mergeSet is MergeSet with session runner (0 = none), which runs the merge: it
+// need not be p's, and what stands around it lands too.
+func (r *Reader) mergeSet(ctx context.Context, p Place, runner int64) ([]int64, error) {
+	return db.WatchmanMergeSet(ctx, r.db, db.MergeSetOf{WorkbenchID: p.WorkbenchID, SessionID: p.SessionID, RunnerID: runner, //nolint:wrapcheck // names the read
+		UmbrellaTargets: p.UmbrellaTargets, Branch: p.Branch})
 }
 
 // SetLine is an owner's line with the session he wrote it in.
@@ -116,7 +123,7 @@ func (r *Reader) Unread(ctx context.Context, p Place) (SetRead, error) {
 	return r.unreadBy(ctx, p, p.SessionID)
 }
 
-// unreadBy is Unread of p's set and session runner.
+// unreadBy is Unread of p's set and of that of session runner (mergeSet).
 func (r *Reader) unreadBy(ctx context.Context, p Place, runner int64) (SetRead, error) {
 	ctx, cancel := context.WithTimeout(ctx, setLimit)
 	defer cancel()
@@ -137,7 +144,7 @@ func (r *Reader) unreadBy(ctx context.Context, p Place, runner int64) (SetRead, 
 // ones and a folder's worktrees, is asked once.
 func (r *Reader) readSet(ctx context.Context, p Place, runner int64) (SetRead, error) {
 	ctx = agentfiles.WithOneWorktreeList(withOneLiveAnswer(ctx))
-	ids, err := r.MergeSet(ctx, p)
+	ids, err := r.mergeSet(ctx, p, runner)
 	if err != nil {
 		return SetRead{}, unread(p.SessionID, err)
 	}
