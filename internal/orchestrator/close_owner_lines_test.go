@@ -97,6 +97,32 @@ func TestCloseUnattended_OwnerLinesNotSavedAfterTheStop(t *testing.T) {
 	fx.untouched(fx.in)
 }
 
+// The save right before the stop may be the first to read a line: a check-in
+// then leaves the session and its agent. The close after a merge asks for the
+// coverage only, and the owner's own close asks nothing.
+func TestCloseSession_ALineReadByTheSaveBeforeTheStop(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.fake.stopExits = true
+	wrote := false
+	fx.fake.saveLines = func(context.Context, int64) error { wrote = true; return nil }
+	fx.owner.Wrote = func(context.Context, int64, time.Time) (bool, error) { return wrote, nil }
+	rc, err := fx.propose(context.Background(), "close_session", map[string]any{"session_id": fx.in})
+	require.NoError(t, err)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, fmt.Sprintf("#%d was not stopped: %s", fx.in, ownerWroteText))
+	assert.Empty(t, fx.fake.stops)
+	fx.untouched(fx.in)
+	assert.Equal(t, "applied", fx.closeOn(fx.in).Status, "the owner's own close")
+
+	goal := newGoalFx(t)
+	still, back := takeable()
+	goal.fake.saveLines = func(context.Context, int64) error { back(); return nil }
+	noted := 0
+	require.Error(t, goal.unattended(&noted, still))
+	assert.Empty(t, goal.fake.stops, "taken back during the save")
+	goal.untouched(goal.in)
+}
+
 // A close cut by the daemon's stop is not a refusal to tell the owner of.
 func TestCloseUnattended_OwnerLinesSaveCut(t *testing.T) {
 	fx := newGoalFx(t)

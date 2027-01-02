@@ -160,6 +160,11 @@ func closeSession(ctx context.Context, d *db.DB, deps ToolDeps, by closeBy, id i
 		return res, false, wordedf("#%d was not stopped: %w", id, err)
 	}
 	if live {
+		if by.unattended { // the save may be the first to read a line of his
+			if err := by.still(ctx); err != nil {
+				return res, false, tools.Permanent(fmt.Errorf("#%d was not stopped: %w", id, err))
+			}
+		}
 		if err := deps.Stop(ctx, id, run.Run); err != nil {
 			if errors.Is(err, watchmanact.ErrRunChanged) {
 				return res, false, refusedf("#%d did not stop; nothing was cleaned: it was restarted meanwhile", id)
