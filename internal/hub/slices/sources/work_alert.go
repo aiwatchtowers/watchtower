@@ -498,8 +498,7 @@ func (s *workAlertSource) read(ctx context.Context, tx *sql.Tx, live Liveness, h
 }
 
 // reachedGoals is the goals of the published workbenches reached within
-// WorkAlertLifetime, each with the last active of the shown sessions bound
-// to its target or below it.
+// WorkAlertLifetime, each with the session it opens (goalsWithSession).
 func reachedGoals(ctx context.Context, tx *sql.Tx, names map[int64]string, shown []alertSession, now time.Time) ([]alertGoal, error) {
 	return goalsWithSession(ctx, tx, names, shown, now, `SELECT target_id, reached_at, '' FROM watchman_goals
 			WHERE reached_at IS NOT NULL AND datetime(reached_at) >= datetime(?)`)
@@ -508,7 +507,7 @@ func reachedGoals(ctx context.Context, tx *sql.Tx, names map[int64]string, shown
 // checkinGoals is the goals of the published workbenches whose last check-in
 // landed within WorkAlertLifetime, each with the report text (the reply
 // checkin_reply_id names; a deleted chat leaves no row, so no alert) and the
-// last active of the shown sessions bound to the goal or below it.
+// session it opens (goalsWithSession).
 func checkinGoals(ctx context.Context, tx *sql.Tx, names map[int64]string, shown []alertSession, now time.Time) ([]alertGoal, error) {
 	return goalsWithSession(ctx, tx, names, shown, now, `SELECT g.target_id, g.checkin_at, CASE WHEN `+db.ChatNotLiveSlack+` THEN m.text ELSE '' END FROM watchman_goals g
 			JOIN chat_messages m ON m.id = g.checkin_reply_id
@@ -517,12 +516,18 @@ func checkinGoals(ctx context.Context, tx *sql.Tx, names map[int64]string, shown
 }
 
 // goalsWithSession reads the goals base selects (goal, stamp, text; one
-// placeholder, the oldest stamp kept) with their newest shown session that
-// shows that goal (watchmangoal.ShownGoalTarget): a session under a child
-// goal shows the child's chat, so a parent goal's alert never opens it and
-// names no session when none of its own is shown (#3048).
+// placeholder, the oldest stamp kept) with the session the alert opens, one of
+// the shown sessions that show that goal (watchmangoal.ShownGoalTarget): a
+// session under a child goal shows the child's chat, so a parent goal's alert
+// never opens it and names no session when none of its own is shown (#3048).
+// It is the goal's umbrella (goalUmbrella), which shows the goal's report, else
+// the newest one.
 func goalsWithSession(ctx context.Context, tx *sql.Tx, names map[int64]string, shown []alertSession, now time.Time, base string) ([]alertGoal, error) {
 	all, err := goalAlertCandidates(ctx, tx, names, now, base)
+	if err != nil || len(all) == 0 {
+		return nil, err
+	}
+	armings, err := db.WatchmanSessionArmings(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -531,31 +536,84 @@ func goalsWithSession(ctx context.Context, tx *sql.Tx, names map[int64]string, s
 		titles[s.id] = s.title
 	}
 	var out []alertGoal
-	for _, c := range all {
-		if n := len(out); n == 0 || out[n-1].targetID != c.goal.targetID {
-			out = append(out, c.goal)
+	for len(all) > 0 {
+		goal := all[0].goal
+		n := 1
+		for n < len(all) && all[n].goal.targetID == goal.targetID {
+			n++
 		}
-		last := &out[len(out)-1]
-		title, ok := titles[c.session.Int64]
-		if !ok || !c.session.Valid || !c.target.Valid || last.sessionID != nil {
-			continue
+		var own []goalAlertCandidate // newest first
+		for _, c := range all[:n] {
+			if !c.session.Valid || !c.target.Valid {
+				continue
+			}
+			shows, err := watchmangoal.ShownGoalTarget(ctx, tx, c.session.Int64, c.target.Int64)
+			if err != nil {
+				return nil, err
+			}
+			if shows == goal.targetID {
+				own = append(own, c)
+			}
 		}
-		goal, err := watchmangoal.ShownGoalTarget(ctx, tx, c.session.Int64, c.target.Int64)
-		if err != nil {
-			return nil, err
+		all = all[n:]
+		opens := goalUmbrella(own, armings)
+		if _, ok := titles[opens]; !ok {
+			opens = 0
+			for _, c := range own {
+				if _, ok := titles[c.session.Int64]; ok {
+					opens = c.session.Int64
+					break
+				}
+			}
 		}
-		if goal == c.goal.targetID {
-			last.sessionID, last.title = int64Ptr(c.session.Int64), title
+		if opens != 0 {
+			goal.sessionID, goal.title = int64Ptr(opens), titles[opens]
 		}
+		out = append(out, goal)
 	}
 	return out, nil
+}
+
+// goalUmbrella is db.WatchmanUmbrellas' umbrella among the sessions that show one
+// goal, 0 = none: of those Watchman covers, as the watchman_session slice has it.
+// Reaching a goal releases them all, so a reached goal with none covered takes
+// any of its sessions, by the same order.
+func goalUmbrella(own []goalAlertCandidate, armings map[int64]db.WatchmanSessionArming) int64 {
+	var covered, all []db.UmbrellaCandidate
+	for _, c := range own {
+		if c.finished || c.bench != c.goal.workbenchID {
+			continue
+		}
+		u := db.UmbrellaCandidate{SessionID: c.session.Int64, GoalTarget: c.goal.targetID, TargetID: c.target.Int64, ParentID: c.parent}
+		if a, ok := armings[u.SessionID]; ok {
+			u.OwnRow = a.OwnRow()
+			covered = append(covered, u)
+		}
+		if c.reached {
+			all = append(all, u)
+		}
+	}
+	list := covered
+	if len(list) == 0 {
+		list = all
+	}
+	if len(list) == 0 {
+		return 0
+	}
+	if umbrella, under := db.WatchmanUmbrellas(list)[list[0].SessionID]; under {
+		return umbrella
+	}
+	return list[0].SessionID
 }
 
 // goalAlertCandidate is one (goal, session under it) row goalsWithSession
 // chooses from.
 type goalAlertCandidate struct {
 	goal            alertGoal
+	reached         bool // the goal is
 	session, target sql.NullInt64
+	parent, bench   int64 // of the session, 0 = none
+	finished        bool
 }
 
 // goalAlertCandidates reads every row before goalsWithSession queries the
@@ -563,7 +621,10 @@ type goalAlertCandidate struct {
 func goalAlertCandidates(ctx context.Context, tx *sql.Tx, names map[int64]string, now time.Time, base string) ([]goalAlertCandidate, error) {
 	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE reached(goal, at, text) AS (`+base+`),
 		down(goal, id) AS (SELECT goal, goal FROM reached UNION SELECT d.goal, t.id FROM targets t JOIN down d ON t.parent_id = d.id)
-		SELECT r.goal, r.at, r.text, g.project_id, s.id, s.target_id FROM reached r JOIN targets g ON g.id = r.goal AND g.project_id IS NOT NULL
+		SELECT r.goal, r.at, r.text, g.project_id, s.id, s.target_id,
+			COALESCE(s.parent_session_id, 0), COALESCE(s.project_id, 0), s.finished_at IS NOT NULL,
+			EXISTS (SELECT 1 FROM watchman_goals wg WHERE wg.target_id = r.goal AND wg.reached_at IS NOT NULL)
+		FROM reached r JOIN targets g ON g.id = r.goal AND g.project_id IS NOT NULL
 		LEFT JOIN down d ON d.goal = r.goal
 		LEFT JOIN terminal_sessions s ON s.target_id = d.id AND s.`+db.NotDeletingSQL+`
 		ORDER BY r.goal, s.last_active_at DESC, s.id DESC`, now.Add(-WorkAlertLifetime).UTC().Format(time.RFC3339))
@@ -575,7 +636,8 @@ func goalAlertCandidates(ctx context.Context, tx *sql.Tx, names map[int64]string
 	for rows.Next() {
 		var c goalAlertCandidate
 		var at string
-		if err := rows.Scan(&c.goal.targetID, &at, &c.goal.text, &c.goal.workbenchID, &c.session, &c.target); err != nil {
+		if err := rows.Scan(&c.goal.targetID, &at, &c.goal.text, &c.goal.workbenchID, &c.session, &c.target,
+			&c.parent, &c.bench, &c.finished, &c.reached); err != nil {
 			return nil, fmt.Errorf("reading the goals' alerts: %w", err)
 		}
 		reached := parseDate(at)
