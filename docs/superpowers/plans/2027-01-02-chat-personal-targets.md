@@ -14,7 +14,7 @@
 
 - The tools are `create_personal_targets`, `update_personal_target`, `delete_personal_target`; their surfaces are exactly `append(AllChatSurfaces(), TargetsSurface)`. Never on `watchman`, `reaction`, `automation`, `inbox`, `project`.
 - All three stay `AlwaysAsk`. No trust level can apply them without Approve.
-- Two contracts change: AGENT-08 (owner permission, in the conversation) and TGT-BRIEF-01 (ask #3600). **No task starts before ask #3600 is answered.** The plan is written for "yes, all four chats"; on "no" the plan is revised first, as the spec's section "TGT-BRIEF-01 after the change" says.
+- Two contracts change: AGENT-08 (owner permission, in the conversation) and TGT-BRIEF-01 (ask #3600). The owner answered "yes, all four chats". Change only what the spec's sections on them say.
 - If another contract's text becomes untrue, or its guard test fails, stop: that needs a new owner decision.
 - The guard tests the spec lists under "Stay green, unedited" are not edited.
 - The standing Claude context of a chat grows by at most 300 tokens; above that the merge is blocked.

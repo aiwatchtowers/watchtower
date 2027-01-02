@@ -12,7 +12,7 @@
 | No snooze and no `in_review` from a chat: the tools' limits stay as they are on `--targets`. Snooze is the owner's own gesture (ask #1311); `in_review` is a workbench status | the author, inherited |
 | A chat bound to a workbench does not see the personal list, so it cannot reorganise it | the author; follows PROJ-01 and ask #2118 |
 | A create fails when a target in its `move_ids` was moved after the proposal, for the chats and for an outside agent on `mcp --targets` alike | the author, after review round 1 |
-| TGT-BRIEF-01 is amended too: its text says every chat creates top-level tasks only, and a target's chat may only create outside its vertical line | the owner, ask #3600 (open; the text below is for "yes, all four chats") |
+| TGT-BRIEF-01 is amended too: its text says every chat creates top-level tasks only, and a target's chat may only create outside its vertical line | the owner, ask #3600 ("yes, all four chats") |
 | The prompt asks for `limit` 200 and for a word to the owner when the list is full: `list_targets` gives 50 by default, 200 at most, and no sign that it was cut | the author, after plan review round 1 |
 
 ## Why
@@ -128,15 +128,13 @@ Title: "Personal target tools only propose". Changed sentences: the three tools 
 
 ## TGT-BRIEF-01 after the change
 
-Needs the owner's answer to ask #3600; nothing is built on the target chat before it. Three changes in `docs/inventory/targets.md`, axes 1 and 2 untouched:
+The owner allowed it in ask #3600. Three changes in `docs/inventory/targets.md`, axes 1 and 2 untouched:
 
 - Axis 3: outside the vertical line a target's chat may also propose changing, moving or deleting a personal target, only when the owner asks, only through the three personal target tools, and always as a card that waits for Approve (they are `AlwaysAsk`, so the trust setting does not apply). Never through an action block. `TargetTreeScope` and the apply-time check of blocks do not change.
 - The last sentence of the mechanism ("so every chat still creates top-level tasks only") becomes: `create_target` makes top-level tasks only in every chat; `create_personal_targets` may nest.
 - A changelog entry names ask #3600 and this spec.
 
 Its guard tests stay green, unedited: they pin the blocks, the mandate wording and the closing sentence of the target block, and all three stay. The system prompt's MANDATE section stays true as it is ("propose it with the write tools").
-
-If the owner says no: the tools go on `main`, `automation_editor`, `inbox_tuning` and `targets`; the target block gets neither the tool line nor the added sentence; only the second change above is made.
 
 ## Docs
 
