@@ -17,6 +17,8 @@ struct WatchmanSessionView: View {
     @State private var model: WatchmanSessionViewModel
     @State private var chat: WatchmanChat?
     @State private var chatFailed = false
+    /// Names this view's follow among those of the other views over the model.
+    @State private var token = UUID()
 
     /// `model`: the one of `sessionID` now (`WatchmanSessionView.model`). Its identity has to be the view's (`.id`), or a
     /// view on screen keeps the model it had before a move.
@@ -94,7 +96,7 @@ struct WatchmanSessionView: View {
             opened.appeared()
             chat = opened
             chatFailed = false
-            model.follow = { [weak opened] in await opened?.follow() }
+            model.follow(opened, by: token) { [weak opened] in await opened?.follow() }
             await opened.follow()
         } catch {
             NSLog("WatchmanSessionView: opening the chat of target %lld: %@", target, error.localizedDescription)
@@ -105,8 +107,7 @@ struct WatchmanSessionView: View {
     private func closeChat() {
         chat?.disappeared()
         chat = nil
-        // After a move the model is the next view's, and so is its follow.
-        if model.sessionID == sessionID { model.follow = nil }
+        model.unfollow(by: token)
     }
 
     // MARK: - Where rows lead
