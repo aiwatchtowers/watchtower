@@ -61,10 +61,10 @@ One approval lets the work of several sessions through. So a review that can end
 | a restart of a session in the set, and what it was restarted from | the whole chain, with the sub-sessions of each |
 | a session above one in the set | when it, or one of its restarts, worked on the branch or its row is gone; then with all its sub-sessions |
 | a helper whose approved work waits for a session in the set; a session started to fix the branch's merge | yes |
-| the targets that carry an umbrella branch | every session on them and under them |
+| a target that carries the branch, an umbrella's or a task's own (none for the default branch) | every session on it and under it |
 | the same branch, no other tie | only while Watchman covers the session |
 
-"Worked on the branch" goes by its name, in the session's worktrees or an approval that read the session; `main` and `master` tell nothing. Every restart writes `terminal_sessions.restarted_from` (`linkRestartTx`). It is no foreign key and is saved with the lines, so it still leads on when a session of the chain was deleted.
+"Worked on the branch" goes by its name, in the session's worktrees or an approval that read the session; `main` and `master` tell nothing. A restart by Watchman or from the chat writes `terminal_sessions.restarted_from` (`linkRestartTx`); **Start the agent again** on the Mac starts a new session with no link. The column is no foreign key and is saved with the lines, so it still leads on when a session of the chain was deleted.
 
 **The review** (`review_owner_lines.go`) gives the model every line of the set, up to 40,000 characters, and reads it again before the approval. The approval's own transaction stores how far each session was read. These leave the review to the owner:
 
@@ -93,7 +93,7 @@ Under `auto_merge: all` an agent's `gh pr merge` can run on a pass of Watchman (
 - **From when a line counts**: this merge may have no approval, so a line counts when it is newer than the latest of four moments: the hand-over of its session, the last approval of the branch that read the session, the last merge of the branch that landed, and the owner's last yes to a merge of it.
 - **The daemon** looks after the GitHub reads, right before it gives the pass. A line makes the merge the owner's stop, and the agent reads `Watchman: the merge of pull request #N waits for the owner: the owner wrote in this session after the last review. Continue with other work.` A session that is gone or not handed over does the same, with the words of the table above; only the owner's approval settles it, and what came after that approval too while the pull request's head is the one he approved. A failed read is tried again each minute, three times in all; then the agent is told to try again.
 - **The hook** looks once more before the pass is taken. A line, or a session that is gone or not handed over, turns the unused pass into the owner's stop (`WithdrawMergePass`). A failed read leaves the pass, and the agent reads `Watchman: could not read what the owner wrote in this session; try again in a minute.`
-- **The owner's own pass** (**Allow once** on that stop) is taken first and without a read: that one merge runs, whatever he wrote.
+- **The owner's own pass** (**Allow once** on that stop) is taken first and without a read: that one merge runs, whatever he wrote. A commit pushed after his yes makes another merge, which Watchman checks itself: his yes is one of the four moments, so only a line after it stops that one.
 - **The hook's time**: an agent ends a hook after 5 s, and a hook that is ended refuses nothing. So the read gets 1 s and the whole answer 3.5 s; past that the call is refused with `Watchman cannot check this now. Try again in a minute, or do it another way.` A call already refused has until 4.5 s to write the owner's card. No pass is taken with half a second or less left.
 
 ## In a check-in
@@ -122,7 +122,7 @@ What is not noticed:
 - An agent that merges a helper's branch into its own branch itself does not see what the owner wrote to the helper. Watchman sees it before the whole goes further.
 - An agent that merged in the branch of a session with no tie of the table: that session is not looked at.
 - A session tied by the branch alone is not looked at when it is not handed over (the old one after **Start the agent again** on the Mac can be such a session), nor once it is deleted.
-- A pull request whose branch has another name than the local one: for the agent's own merge only the session that runs it, its sub-sessions and its restarts are looked at.
+- A pull request whose branch has another name than the local one: for the agent's own merge only the session that runs it, its sub-sessions and its restarts are looked at. Approvals of the local branch are not found either, so a line they have read still stops the merge, until his **Allow once**.
 - A line written during the last look before the agent's own merge, about 1.5 s.
 - An answer that was already being decided at a Take back is still given (WATCHMAN-04), and a line written after the Take back does not hold it.
 - A restart from the chat made before the update that brings this is not followed.

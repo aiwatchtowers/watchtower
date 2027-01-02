@@ -59,7 +59,9 @@ Write anything in one of the sessions whose work goes into the merge. The card i
 - **To merge**, do it yourself: press **Open PR**, or copy the command on a task's card. It stays yours for this review, even if you change **Who merges**.
 - **If you asked for changes**, let the agent finish them. Watchman reviews again with your line read, and after its approval it merges as **Who merges** says.
 
-When an agent runs the merge itself, your line stops that too. The agent reads that the merge waits for you, and the stopped command is in **Inbox → Watchman**. Press **Allow**, then **Allow once**, to let that one merge through, whatever you wrote.
+When an agent runs the merge itself, your line stops that too. The agent reads that the merge waits for you, and the stopped command is in **Inbox → Watchman**. Press **Allow** to let that one merge through, whatever you wrote. The agent has 30 minutes to run it; if a new commit came before you pressed, you are asked again.
+
+A conversation that **is gone** or a session that **is not handed to Watchman** stops the agent's merge the same way. For this card press **Allow**: **Approve** alone does not start the agent's merge.
 
 Write "do not merge yet" before the review, and Watchman leaves the review to you.
 
@@ -68,7 +70,7 @@ Write "do not merge yet" before the review, and Watchman leaves the review to yo
 
 Watchman leaves the review to you when it can't know whether you asked to wait. Open the session's [Review](workbench/diff-review.md) and press **Approve**: that says you know what you wrote in all these sessions.
 
-After **is gone** or **is not handed to Watchman**, your approval lets the branch go on, and Watchman merges as **Who merges** says. After any other reason, merge it yourself.
+After **is gone** or **is not handed to Watchman**, your approval lets the branch go on, and Watchman does its own merge as **Who merges** says. After any other reason, merge it yourself. A merge the agent runs itself waits for **Allow** on its card.
 
 ## When it's empty or wrong
 <!-- learn: none -->
