@@ -381,6 +381,32 @@ final class AutomationDraftSaveTests: XCTestCase {
                        "\(Self.waiting)\ntyped")
     }
 
+    /// The old composer is emptied and the panel switched in one step: nothing can be typed into it in between.
+    func testThePanelSwitchesAsTheWordsAreTaken() async throws {
+        let pool = try XCTUnwrap(self.pool)
+        let center = EmbeddedChatCenter(draftMirror: WordsMirror()) { spec, gate in
+            EmbeddedChatEngine(spec: spec, store: DatabaseEmbeddedChatStore(dbPool: pool,
+                                                                            conversationID: spec.key.conversationID ?? 0),
+                               aiService: ScriptedAIService(), gate: gate)
+        }
+        let draft = try insertDraft()
+        let engine = center.engine(for: chatSpec("automation_draft", "d1", draft))
+        engine.draft = "typed"
+        let model = makeViewModel()
+        model.embeddedChats = center
+        var switched = false
+        let taken = expectation(description: "the words were taken")
+        withObservationTracking { _ = engine.draft } onChange: {
+            Task { @MainActor in
+                XCTAssertTrue(switched, "the panel still shows the emptied composer")
+                taken.fulfill()
+            }
+        }
+        await model.draftSaved(contextID: "d1", conversationID: draft, automationID: 7) { switched = true }
+        await fulfillment(of: [taken])
+        XCTAssertEqual(engine.draft, "")
+    }
+
     /// The move was refused: the words stay with their chat.
     func testWaitingWordsStayWithAChatThatCouldNotMove() async throws {
         let saved = try await saveMidReply()

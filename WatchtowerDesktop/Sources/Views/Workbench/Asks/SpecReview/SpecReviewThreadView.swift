@@ -38,6 +38,8 @@ struct SpecReviewThreadContent {
     /// The owner's and the assistant's finished messages on disk, for the
     /// folded line of a thread not loaded in this screen yet.
     var persistedMessageCount = 0
+    /// A dropped item's thread holds unsent words its draft here does not have yet: a saved queue, or a chat not drawn.
+    var hasUnsentWords = false
     /// The owner's message waits for a free slot (3 embedded turns at once).
     var isQueued = false
     /// The owner's messages sent while the assistant replies, oldest first: one goes after each complete reply.
@@ -69,6 +71,12 @@ struct SpecReviewThreadContent {
             }
         }.count
         return entries.isEmpty ? persistedMessageCount : loaded
+    }
+
+    /// Whether a thread that is not open has its line, the way to open it: with messages, and on a dropped item (no
+    /// **Discuss** button there) with words that were not sent. `draft` is the thread's own.
+    func showsFoldedLine(draft: String) -> Bool {
+        messageCount > 0 || (isOrphaned && (hasUnsentWords || !draft.isEmpty))
     }
 }
 
@@ -150,7 +158,7 @@ struct SpecReviewCardThreadSection: View {
                     )
                     .onAppear { threads.shown(key) }
                     .onDisappear { threads.hidden(key) }
-                } else if content.messageCount > 0 || (content.isOrphaned && !threads.draft(key).isEmpty) {
+                } else if content.showsFoldedLine(draft: threads.draft(key)) {
                     SpecReviewThreadFoldedLine(count: content.messageCount) { visibility = .shown }
                 }
             }

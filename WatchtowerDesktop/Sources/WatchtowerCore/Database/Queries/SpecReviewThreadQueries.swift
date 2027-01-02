@@ -33,23 +33,25 @@ package enum SpecReviewThreadQueries {
     /// title, oldest first. A screen finds the threads on items a re-run
     /// dropped this way, marked or not. `drafted` (conversation keys) are
     /// listed without a message too: they hold words that were not sent.
+    /// `hasSavedQueue`: the thread has saved unsent ones.
     package static func chainThreads(
         _ db: Database, workbenchID: Int64, rootAskID: Int64, drafted: [String] = []
-    ) throws -> [(itemKey: String, title: String)] {
+    ) throws -> [(itemKey: String, title: String, hasSavedQueue: Bool)] {
         let prefix = SpecReviewThreadKey.contextID(workbenchID: workbenchID, rootAskID: rootAskID, itemKey: "")
         let rows = try Row.fetchAll(db, sql: """
-            SELECT c.context_id AS context_id, c.title AS title FROM chat_conversations c
+            SELECT c.context_id AS context_id, c.title AS title, q.surface_key IS NOT NULL AS has_saved_queue
+            FROM chat_conversations c
+            LEFT JOIN chat_queued_drafts q ON q.surface_key = c.context_type || '.' || c.context_id || '.' || c.id
             WHERE c.context_type = ? AND substr(c.context_id, 1, length(?)) = ?
               AND (c.context_id IN (\(databaseQuestionMarks(count: drafted.count)))
                    OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.conversation_id = c.id
                               AND m.role IN ('user', 'assistant') AND m.status = 'complete')
-                   OR EXISTS (SELECT 1 FROM chat_queued_drafts q
-                              WHERE q.surface_key = c.context_type || '.' || c.context_id || '.' || c.id))
+                   OR q.surface_key IS NOT NULL)
             ORDER BY c.id
             """, arguments: StatementArguments([SpecReviewThreadKey.contextType, prefix, prefix] + drafted))
         return rows.map { row in
             let contextID: String = row["context_id"]
-            return (String(contextID.dropFirst(prefix.count)), row["title"] ?? "")
+            return (String(contextID.dropFirst(prefix.count)), row["title"] ?? "", row["has_saved_queue"])
         }
     }
 

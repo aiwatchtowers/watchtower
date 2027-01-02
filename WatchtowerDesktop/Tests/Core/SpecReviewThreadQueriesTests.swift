@@ -286,6 +286,7 @@ final class SpecReviewThreadQueriesTests: XCTestCase {
                           arguments: ["spec_review_thread.1:7:da:empty.\(empty)"])
             let saved = try SpecReviewThreadQueries.chainThreads(d, workbenchID: 1, rootAskID: 7)
             XCTAssertEqual(saved.map(\.itemKey), ["ag:old", "th:gone", "da:empty"], "a saved queue counts too")
+            XCTAssertEqual(saved.map(\.hasSavedQueue), [false, false, true])
         }
     }
 }

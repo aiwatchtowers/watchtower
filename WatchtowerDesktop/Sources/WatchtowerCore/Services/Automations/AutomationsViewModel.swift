@@ -748,9 +748,11 @@ package final class AutomationsViewModel {
             lastError = "Saved, but the draft's chat could not move to the automation: \(error.localizedDescription)"
             lastErrorIsRead = false
         }
-        // After the move, so words typed while it ran go along.
+        let home = moved || released == nil ? conversationID : await automationChat(automationID)
+        // The turn waited for may have drafted again.
+        await removeDraftCache(conversationID)
+        // Last, with no await before `opened`: words typed until the panel switches go along.
         if let released {
-            let home = moved ? conversationID : await automationChat(automationID)
             let target = home.map {
                 EmbeddedChatKey(contextType: "automation", contextID: String(automationID), conversationID: $0)
             }
@@ -758,8 +760,6 @@ package final class AutomationsViewModel {
                 movedChats[automationID, default: 0] += 1
             }
         }
-        // The turn waited for may have drafted again.
-        await removeDraftCache(conversationID)
         opened()
         if let route { await routeSaved(automationID, route, reread: false) }
     }

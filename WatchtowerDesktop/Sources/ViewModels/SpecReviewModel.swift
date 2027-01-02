@@ -103,6 +103,8 @@ final class SpecReviewModel {
     /// Threads along the review chain whose item a re-run dropped, marked or
     /// not: readable under "From the previous run".
     private(set) var orphanThreads: [SpecReviewOrphanThread] = []
+    /// The items whose thread has saved unsent messages that no chat has taken into its draft yet.
+    private(set) var savedThreadQueues: Set<String> = []
     /// The current result's chapters as thread items (`hd:…`, heading), in
     /// order; hashed once when the result's chapters change.
     private(set) var chapterThreads: [(key: String, heading: String)] = []
@@ -1383,6 +1385,7 @@ extension SpecReviewModel {
               threadCenter?.isRemoved(workbenchID: context.workbenchID) != true else { return nil }
         let spec = SpecReviewThreadSurface.spec(context: context, conversationID: conversationID, dbPool: dbPool)
         let chat = chats.engine(for: spec)
+        savedThreadQueues.remove(key)
         threadCenter?.noteInstalled(thread: context.contextID, turns: context.turns, result: state.fetchedFor,
                                     chat: chat, in: chats)
         claimDrawnThread(key)
@@ -1431,7 +1434,8 @@ extension SpecReviewModel {
     func loadThreads() async {
         let workbenchID = ask.projectID
         let root = rootAskID
-        let drafted = threadDrafts.keys.map(threadContextID)
+        let held = loadedThreadChats.filter { Self.holdsUnsentWords($0.value) }.keys
+        let drafted = Set(threadDrafts.keys).union(held).map(threadContextID)
         do {
             let chain = try await dbPool.read { db in
                 try SpecReviewThreadQueries.chainThreads(db, workbenchID: workbenchID, rootAskID: root, drafted: drafted)
@@ -1441,6 +1445,8 @@ extension SpecReviewModel {
                 SpecReviewOrphanThread(key: $0.itemKey, title: SpecReviewOrphanThread.itemTitle($0.title))
             }
             if found != orphanThreads { orphanThreads = found }
+            let saved = Set(chain.filter(\.hasSavedQueue).map(\.itemKey))
+            if saved != savedThreadQueues { savedThreadQueues = saved }
         } catch {
             lastError = "Could not read the discussions: \(error.localizedDescription)"
         }
@@ -1466,10 +1472,21 @@ extension SpecReviewModel {
         refreshStaleThreads()
     }
 
+    /// Words of `key`'s thread that are not in its draft here: a chat the app holds answers for itself (it took the
+    /// saved queue), else the saved queue does.
+    private func hasUnsentWords(_ key: String) -> Bool {
+        loadedThreadChats[key].map(Self.holdsUnsentWords) ?? savedThreadQueues.contains(key)
+    }
+
+    private static func holdsUnsentWords(_ chat: EmbeddedChatEngine) -> Bool {
+        !chat.draft.isEmpty || !chat.waiting.isEmpty
+    }
+
     /// What `key`'s thread shows.
     func threadContent(_ key: String) -> SpecReviewThreadContent {
         var content = SpecReviewThreadContent()
         content.isOrphaned = isOrphanedItem(key)
+        content.hasUnsentWords = content.isOrphaned && hasUnsentWords(key)
         content.persistedMessageCount = threadMessageCounts[key] ?? 0
         content.isOpen = isThreadOpen(key)
         content.isWorkbenchGone = threadCenter?.isRemoved(workbenchID: ask.projectID) ?? false

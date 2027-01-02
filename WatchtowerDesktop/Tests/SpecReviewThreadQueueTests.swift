@@ -693,10 +693,13 @@ extension SpecReviewModelTests {
         let earlier = try await reopened(ai, threads)
         let key = try XCTUnwrap(earlier.threadEngine(Self.key)).spec.key
         mirror.save("waited", for: key)
-        try await pool.write { d in
-            try d.execute(sql: "INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'waited', 0)",
-                          arguments: [key.description])
+        func saveQueue() async throws {
+            try await pool.write { d in
+                try d.execute(sql: "INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'waited', 0)",
+                              arguments: [key.description])
+            }
         }
+        try await saveQueue()
         try setRow(status: "done", result: kindsResultJSON().replacingOccurrences(of: "\"ag:2\"", with: "\"ag:3\""))
 
         let relaunched = try questions()
@@ -706,10 +709,56 @@ extension SpecReviewModelTests {
         await model.load()
         XCTAssertEqual(model.orphanThreads.map(\.key), [Self.key])
         guard !model.orphanThreads.isEmpty else { return }
+        XCTAssertNil(model.threadEngine(Self.key), "no chat before it opens")
+        try assertFoldedLine(model, "a way to open it")
+
+        // The words were sent or cleared elsewhere, then saved again.
+        try await pool.write { try $0.execute(sql: "DELETE FROM chat_queued_drafts") }
+        await model.loadThreads()
+        XCTAssertFalse(foldedLineShows(model))
+        try await saveQueue()
+        await model.loadThreads()
+        try assertFoldedLine(model, "back")
+
         model.openThread(Self.key)
         model.threadShown(Self.key)
         await waitUntil { model.threadStates[Self.key]?.preparing == nil && model.threadEngine(Self.key) != nil }
         XCTAssertEqual(model.threadDrafts[Self.key], "waited")
+        XCTAssertTrue(foldedLineShows(model), "folded again, the words are its draft")
+        model.setThreadDraft(Self.key, "")
+        XCTAssertFalse(foldedLineShows(model), "nothing left to show")
+    }
+
+    private func foldedLineShows(_ model: SpecReviewModel) -> Bool {
+        model.threadContent(Self.key).showsFoldedLine(draft: model.threadDrafts[Self.key] ?? "")
+    }
+
+    /// The value and what the section draws.
+    private func assertFoldedLine(_ model: SpecReviewModel, _ why: String, line: UInt = #line) throws {
+        XCTAssertTrue(foldedLineShows(model), why, line: line)
+        let section = SpecReviewCardThreadSection(key: Self.key, visibility: .constant(.auto))
+            .environment(\.specReviewThreads, try XCTUnwrap(model.threads))
+        XCTAssertNoThrow(try section.inspect().find(SpecReviewThreadFoldedLine.self), why, line: line)
+    }
+
+    /// Words that came back to a chat no screen drew are in no draft and no saved row: the dropped item is listed by them.
+    func testReturnedWordsInAnUndrawnChatListTheDroppedItem() async throws {
+        let ai = ScriptedAIService()
+        let threads = try questions()
+        defer { threads.stop() }
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "done", result: kindsResultJSON())
+        let earlier = try await reopened(ai, threads)
+        let chat = try XCTUnwrap(earlier.threadEngine(Self.key))
+        earlier.threadHidden(Self.key)
+        earlier.hideThread(Self.key)
+        chat.draft = "returned"
+        try setRow(status: "done", result: kindsResultJSON().replacingOccurrences(of: "\"ag:2\"", with: "\"ag:3\""))
+
+        let model = try await makeThreadModel(ai, threads: threads)
+        await model.load()
+        XCTAssertEqual(model.orphanThreads.map(\.key), [Self.key])
+        XCTAssertTrue(foldedLineShows(model))
     }
 
     /// A draft goes with its approved review. One sent back for changes keeps the words for the next round, and a
