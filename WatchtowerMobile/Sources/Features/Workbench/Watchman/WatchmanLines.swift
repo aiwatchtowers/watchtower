@@ -249,7 +249,8 @@ struct WatchmanToastView: View {
     }
 }
 
-/// The shield button of a workchat whose session is armed without a goal: the Watchman menu.
+/// The shield button of a workchat whose session Watchman has, though it does not show the goal itself (it has no goal,
+/// or it is under an umbrella): the Watchman menu.
 struct WatchmanMenu: View {
     let model: WatchmanSessionViewModel
     let open: (WatchmanRoute) -> Void

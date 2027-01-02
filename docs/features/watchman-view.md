@@ -1,6 +1,6 @@
 # Watchman — the session's Watchman view on the Mac
 
-One session of a goal, the umbrella, shows `WatchmanSessionView` in place of its terminal (`SessionWatchmanView`): the side panel with the goal and its tasks, and the goal's chat. The goal's other sessions keep their own terminal and Workchat, and the owner can write there ([watchman-owner-lines.md](watchman-owner-lines.md)). A session with no goal keeps the plain `WatchmanLegacyPane`.
+One session of a goal, the umbrella, shows `WatchmanSessionView` in place of its terminal (`SessionWatchmanView`): the side panel with the goal and its tasks, and the goal's chat. The goal's other sessions keep their own terminal and Workchat, and the owner can write there ([watchman-owner-lines.md](watchman-owner-lines.md)). So does a session handed over with no goal; the plain `WatchmanLegacyPane` is only what a view left open shows when there is no goal to read.
 
 Overview: [watchman.md](watchman.md). Guide: [watchman-view.md](../guide/features/watchman-view.md). The chat: [watchman-chat.md](watchman-chat.md). Specs: `docs/superpowers/specs/2026-12-09-watchman-mode-design.md`, `2026-12-25-watchman-fewer-handoffs-design.md` part 2, `2026-12-29-watchman-manager-design.md` part 5, `2026-12-31-watchman-sub-sessions-view-design.md` parts 1 to 3.
 

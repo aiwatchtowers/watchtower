@@ -238,8 +238,8 @@ struct SessionRowActions {
     /// A workbench agent session's Open in Terminal (false) / Open in
     /// Workchat (true), #711; nil = no menu items.
     var openIn: ((TerminalSession, Bool) -> Void)?
-    /// Watchman has the session: it opens in its Watchman view only, so it
-    /// gets no Open in items.
+    /// The session shows its goal's Watchman view: it opens there only, so it
+    /// gets no Open in items. The goal's other sessions get them.
     var isWithWatchman: (TerminalSession) -> Bool = { _ in false }
     /// A workbench agent session's Session Target ▸ (board #1352): the
     /// chosen target, nil = None; nil closure = no submenu.
