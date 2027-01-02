@@ -132,6 +132,35 @@ func TestSession_FirstPromptWithItsHash(t *testing.T) {
 	}
 }
 
+// A first read that found no turn yet leaves the first prompt to the next one.
+func TestSession_FirstPromptAfterAReadOfMetadata(t *testing.T) {
+	const prompt = "add the filters, do not merge"
+	for name, tc := range map[string]struct {
+		hash string
+		want []string
+	}{"its hash is known": {prompt, []string{}}, "no hash": {"", marked(prompt)}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "claude")
+			f.startedBy("an agent")
+			if tc.hash != "" {
+				f.startedWith(tc.hash)
+			}
+			f.open(convA)
+			f.append(convA, "{\"type\":\"summary\",\"summary\":\"x\"}\n")
+			require.Empty(t, f.lines())
+			f.append(convA, "{\"type\":\"summary\",\"summary\":\"y\"}\n")
+			require.Empty(t, f.lines(), "still no turn")
+			f.turn(convA, prompt)
+			assert.Equal(t, tc.want, f.lines())
+			f.turn(convA, prompt)
+			want := append(tc.want, prompt)
+			assert.Equal(t, want, f.lines(), "the same words typed again")
+			f.handOver(handedOver.Add(-time.Minute))
+			assert.Equal(t, want, f.lines(), "read anew")
+		})
+	}
+}
+
 // Any other first text is not known to be the prompt: in doubt, never dropped.
 func TestSession_FirstLineWithAnotherHash(t *testing.T) {
 	both(t, func(t *testing.T, f *fixture) {

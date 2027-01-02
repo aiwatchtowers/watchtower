@@ -41,6 +41,9 @@ type OwnerConversation struct {
 	// Another: the cursor is of another transcript that stands in the lost
 	// one's place; GoneAt stays.
 	Another bool `json:"another,omitempty"`
+	// Begun: its first prompt, or something that comes after one, was read, so
+	// no later entry can be that prompt.
+	Begun bool `json:"begun,omitempty"`
 }
 
 // OwnerSession is what is kept of a session beside its owner's lines.
@@ -58,7 +61,8 @@ type OwnerSession struct {
 
 // equal reports whether c and o say the same; times compare as moments.
 func (c OwnerConversation) equal(o OwnerConversation) bool {
-	return c.Cursor == o.Cursor && c.Complete == o.Complete && c.Current == o.Current && c.Another == o.Another && c.ReadAt.Equal(o.ReadAt) && c.GoneAt.Equal(o.GoneAt)
+	return c.Cursor == o.Cursor && c.Complete == o.Complete && c.Current == o.Current && c.Another == o.Another && c.Begun == o.Begun &&
+		c.ReadAt.Equal(o.ReadAt) && c.GoneAt.Equal(o.GoneAt)
 }
 
 // wmOptTime is wmNanoTime, "" for the zero time; wmParseOptTime reads it.

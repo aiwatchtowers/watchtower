@@ -484,8 +484,10 @@ func (p *pass) take(conv string, res *sessionfeed.Result, onward bool) {
 	}
 	upgraded := p.taken(conv, res)
 	lines := Filter(res.Entries, p.now.Since)
-	if !onward || !p.readSince.IsZero() { // read from its start
+	begun := rec.Begun && onward && p.readSince.IsZero() // false when read from its start
+	if !begun {
 		lines = p.judgeFirst(conv, res.Entries, lines)
+		begun = slices.ContainsFunc(res.Entries, func(e sessionfeed.Entry) bool { return !beforeFirstPrompt(e.Kind) })
 	}
 	for _, l := range lines {
 		l.Conv = conv
@@ -500,12 +502,14 @@ func (p *pass) take(conv string, res *sessionfeed.Result, onward bool) {
 	p.convs[conv] = db.OwnerConversation{
 		Cursor: sessionfeed.Cursor{Conv: conv, Offset: res.Offset, Mark: res.Mark}.String(),
 		ReadAt: p.start, Complete: !current || !p.now.Working, Current: current, GoneAt: goneAt, Another: !goneAt.IsZero(),
+		Begun: begun,
 	}
 }
 
 // firstPrompt is the id of the entry that may be the prompt the session was
 // started with by somebody else, "" = none: the one that opens the session's
-// first conversation, of which entries is the start, under the owner's name. A
+// first conversation, of which entries is the start or what came after a read
+// that found no turn, under the owner's name. A
 // conversation after a /clear has none, and neither has a restart that goes on in
 // the same one. theirs: it is that prompt, by the hash the start kept.
 func (p *pass) firstPrompt(conv string, entries []sessionfeed.Entry) (id string, theirs bool) {
@@ -519,20 +523,26 @@ func (p *pass) firstPrompt(conv string, entries []sessionfeed.Entry) (id string,
 		}
 	}
 	for _, e := range entries {
-		switch e.Kind {
-		case sessionfeed.KindOwner:
-			// One that waits in the queue has another id once it is taken: it
-			// stays in doubt.
-			return e.ID, e.HasPromptHash(p.now.StartPromptHash) && !sessionfeed.IsQueuedID(e.ID)
-		case sessionfeed.KindBrief, sessionfeed.KindEvent, sessionfeed.KindSeparator: // may come before it
-		default:
+		if beforeFirstPrompt(e.Kind) {
+			continue
+		}
+		if e.Kind != sessionfeed.KindOwner {
 			return "", false // a prompt known to be another's, or a turn that it began
 		}
+		// One that waits in the queue has another id once it is taken: it
+		// stays in doubt.
+		return e.ID, e.HasPromptHash(p.now.StartPromptHash) && !sessionfeed.IsQueuedID(e.ID)
 	}
 	return "", false
 }
 
-// judgeFirst is lines, those of entries, the start of conv, without the prompt
+// beforeFirstPrompt reports a kind that may come before a conversation's first
+// prompt; any other is that prompt or comes after it.
+func beforeFirstPrompt(k sessionfeed.Kind) bool {
+	return k == sessionfeed.KindBrief || k == sessionfeed.KindEvent || k == sessionfeed.KindSeparator
+}
+
+// judgeFirst is lines, those of entries (see firstPrompt), without the prompt
 // somebody else started the session with. A first line that is not known to be
 // that prompt may be words the owner typed first: it is never dropped, only put
 // behind sessionfeed.DoubtMark.
