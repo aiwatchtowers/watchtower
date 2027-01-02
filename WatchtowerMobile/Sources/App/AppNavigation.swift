@@ -62,7 +62,7 @@ final class AppNavigation {
             // The pushes and the sheet first: a start form that closed with its workbench lets its run go too.
             if !localPushes.isEmpty || sheet[.workbench] != nil { pruneLocalPushes() }
             forgetClosedWorkbench()
-            closeCoveredConfirmation(over: oldValue)
+            closeConfirmationOffScreen()
         }
     }
 
@@ -115,7 +115,24 @@ final class AppNavigation {
     /// Dropped with its workbench (`forgetClosedWorkbench`, so a reopened one shows no old line), when the hub's
     /// session is replaced (`forgetAutomationRuns`: the run holds that session's replica and writer) and on a hub
     /// switch (`resetStacks`).
-    @ObservationIgnored private(set) var automationRuns: [Int64: AutomationRunModel] = [:]
+    @ObservationIgnored private(set) var automationRuns: [Int64: AutomationRunModel] = [:] {
+        didSet {
+            // A dropped run's confirmation goes with it. Written only then: the segment adds its run in a body.
+            if let confirmingRun, automationRuns[confirmingRun.workbenchID] !== confirmingRun { self.confirmingRun = nil }
+        }
+    }
+
+    /// The run whose Run confirmation the Workbench tab's host presents above the columns (`TabSheetHost`): the
+    /// segment's own dialog would be closed by a fold, which builds the segment again, and SwiftUI then resets the
+    /// dialog's binding (#1538). Whether a confirmation is up, and for which automation, stays the run's
+    /// `flow.confirming`; this only names the run for the host to watch, `automationRuns` not being observed. Set
+    /// when a tap asks first (`presentConfirmation`), cleared once the run is dropped.
+    private(set) var confirmingRun: AutomationRunModel?
+
+    /// `run` asks first: the Workbench tab's host presents its confirmation.
+    func presentConfirmation(of run: AutomationRunModel) {
+        if confirmingRun !== run { confirmingRun = run }
+    }
 
     /// `workbenchID`'s run, made by `make` the first time.
     func automationRun(_ workbenchID: Int64, make: () -> AutomationRunModel) -> AutomationRunModel {
@@ -158,13 +175,19 @@ final class AppNavigation {
 
     /// The tabs whose list is shown over the opened item in `.overlay` (iPhone Duo spec §1): "Show list" adds the
     /// tab, the backdrop and `open` remove it. Nothing persists it.
-    var listOverlay: Set<AppTab> = []
+    var listOverlay: Set<AppTab> = [] {
+        didSet { if listOverlay != oldValue { closeConfirmationOffScreen() } }
+    }
 
     /// The layout the tabs are drawn in, measured once above the tab view (`measuresColumnMode`, its one writer), so
     /// it follows the window whichever tab is selected; `.stack` until it measured. An alert tap reads it: in two
     /// columns it keeps the Workbench's list column.
     var columnMode: ColumnMode = .stack {
-        didSet { if columnMode != oldValue { layoutRevision += 1 } }
+        didSet {
+            guard columnMode != oldValue else { return }
+            layoutRevision += 1
+            closeConfirmationOffScreen()
+        }
     }
     /// Bumped on every change of `columnMode`: a board built again compares it with the one it last showed in
     /// (`BoardMemory.revision`), so a fold and back (columns → overlay → columns, or through the one stack) still
@@ -179,7 +202,8 @@ final class AppNavigation {
     var workbenchSegments: [Int64: WorkbenchView.Segment] = [:] {
         didSet {
             // Leaving Automations closes its Run confirmation: left set, it would come back with the segment (final
-            // review F4). A fold builds the segment again without a write here, so it keeps the dialog.
+            // review F4). A fold builds the segment again without a write here, and the dialog is the tab host's
+            // (`confirmingRun`), so it keeps the dialog.
             for (id, run) in automationRuns where oldValue[id] == .automations && workbenchSegments[id] != .automations {
                 run.flow.confirming = nil
             }
@@ -224,13 +248,23 @@ final class AppNavigation {
         }
     }
 
-    /// A push over the opened workbench in one stack (a row's link, the close queue's next session) covers its
-    /// Automations segment: its Run confirmation closes, or it would come back over the list on Back (final review
-    /// round 3). A fold writes no path, so it keeps the dialog; in two columns the list stays beside the detail.
-    private func closeCoveredConfirmation(over old: [WorkbenchScreen]) {
-        guard columnMode == .stack, workbenchPath.count > max(old.count, 1),
-              case let .workbench(route)? = workbenchPath.first else { return }
-        automationRuns[route.id]?.flow.confirming = nil
+    /// The opened workbench's Automations segment went off screen under a screen above it on the path: its Run
+    /// confirmation closes. Called on each write of what decides that (the path, the layout, the list over the
+    /// detail). A push in one stack (a row's link, the close queue's next session) covers the segment, and the
+    /// dialog would come back over the list on Back (final review round 3). A fold out of two columns with a
+    /// screen open beside the list leaves that screen over the workbench (one stack) or alone (`.overlay`), and in
+    /// `.overlay` the list goes when Show list is closed: the dialog is the tab host's (`confirmingRun`), which
+    /// none of these builds again, so it would stay up over that screen (#1538). In two columns the list stays
+    /// beside the detail, and with the workbench alone on the path the segment is on screen in every layout: a
+    /// fold then keeps the dialog.
+    private func closeConfirmationOffScreen() {
+        guard workbenchPath.count > 1, case let .workbench(route)? = workbenchPath.first else { return }
+        let covered = switch columnMode {
+        case .columns: false
+        case .stack: true
+        case .overlay: !listOverlay.contains(.workbench)
+        }
+        if covered { automationRuns[route.id]?.flow.confirming = nil }
     }
 
     /// Drops every Automations run, and a start form one of them has open: the hub's session was replaced under the

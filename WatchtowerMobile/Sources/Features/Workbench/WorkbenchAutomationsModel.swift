@@ -281,9 +281,9 @@ struct AutomationRunFlow {
 }
 
 /// One workbench's Automations run (`AutomationRunFlow`) and what sends it, kept in `AppNavigation.automationRuns`
-/// rather than the segment's `@State` (iPhone Duo spec §7, A3): its start form is presented from the tab's host
-/// (`TabSheet.startForm`), so a fold that builds the segment again keeps the sheet, and its Run and close still reach
-/// this run. All on the main actor.
+/// rather than the segment's `@State` (iPhone Duo spec §7, A3): its start form and its confirmation are presented
+/// from the tab's host (`TabSheet.startForm`, `AppNavigation.confirmingRun`), so a fold that builds the segment again
+/// keeps the sheet or the dialog, and its Run and close still reach this run. All on the main actor.
 @MainActor
 @Observable
 final class AutomationRunModel {
@@ -294,6 +294,8 @@ final class AutomationRunModel {
     @ObservationIgnored private let device: () -> String?
     /// Presents the start form on the tab the segment is on (`AppNavigation.present`).
     @ObservationIgnored var presentForm: (StartFormSheetModel) -> Void = { _ in }
+    /// Has the tab's host present the confirmation (`AppNavigation.presentConfirmation`).
+    @ObservationIgnored var presentConfirmation: () -> Void = {}
 
     init(workbenchID: Int64, replica: WorkbenchReplicaModel, writer: BoardWriter, device: @escaping () -> String?) {
         self.workbenchID = workbenchID
@@ -307,7 +309,7 @@ final class AutomationRunModel {
     /// A row's Run.
     func tap(_ automation: WorkbenchAutomation) {
         send(flow.tap(automation, notAllowed: AutomationRunText.notAllowed(host)))
-        presentOpenForm()
+        presentOpen()
     }
 
     /// The confirmation's or the sheet's Run: sent only when the automation is still what was presented; a changed
@@ -322,10 +324,12 @@ final class AutomationRunModel {
     /// The sheet or dialog finished closing: a waiting re-route presents now.
     func closed() {
         send(flow.dismissed(notAllowed: AutomationRunText.notAllowed(host)))
-        presentOpenForm()
+        presentOpen()
     }
 
-    private func presentOpenForm() {
+    /// What the flow has up goes to the tab's host: the confirmation or the start form.
+    private func presentOpen() {
+        if flow.confirming != nil { presentConfirmation() }
         if let form = flow.form { presentForm(form) }
     }
 

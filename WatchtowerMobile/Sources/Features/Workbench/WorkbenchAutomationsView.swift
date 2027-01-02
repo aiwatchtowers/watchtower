@@ -38,25 +38,15 @@ struct WorkbenchAutomationsView: View {
             .padding(.bottom, Spacing.large)
         }
         .background(Color(.systemBackground))
-        .confirmationDialog(
-            run.flow.confirming.map { AutomationRunText.confirmTitle($0.name) } ?? "",
-            isPresented: Binding(get: { run.flow.confirming != nil }, set: { shown in
-                guard !shown else { return }
-                run.flow.confirming = nil
-                run.closed()
-            }),
-            titleVisibility: .visible,
-            presenting: run.flow.confirming
-        ) { automation in
-            Button(AutomationRunText.run) { run.submit(automation, sheet: nil) }
-            Button("Cancel", role: .cancel) {}
-        }
-        // A fold builds the segment again and keeps the dialog: it closes only once the segment is left
-        // (`AppNavigation.workbenchSegments`) or the run is dropped with its workbench (final review F4).
+        // No dialog here: the Run confirmation is the Workbench tab host's (`TabSheetHost`). A fold builds this
+        // segment again, and SwiftUI closes a dialog of a view it builds again and resets its binding, which
+        // cleared the confirmation (#1538). On the host it closes once the segment is left or covered
+        // (`AppNavigation.workbenchSegments`, `closeConfirmationOffScreen`) or the run is dropped with its workbench.
     }
 
-    /// This workbench's run, kept by the navigation (`AppNavigation.automationRuns`); its start form opens on the
-    /// Workbench tab's host (`TabSheet.startForm`), so a fold keeps it.
+    /// This workbench's run, kept by the navigation (`AppNavigation.automationRuns`); its start form and its
+    /// confirmation open on the Workbench tab's host (`TabSheet.startForm`, `AppNavigation.confirmingRun`), so a
+    /// fold keeps them.
     private var run: AutomationRunModel {
         Self.run(workbenchID, replica: replica, writer: writer, env: env)
     }
@@ -69,6 +59,10 @@ struct WorkbenchAutomationsView: View {
             run.presentForm = { [weak run, weak navigation] form in
                 guard let run, let navigation else { return }
                 navigation.present(.startForm(form, .automations(run)), in: .workbench)
+            }
+            run.presentConfirmation = { [weak run, weak navigation] in
+                guard let run, let navigation else { return }
+                navigation.presentConfirmation(of: run)
             }
             return run
         }
