@@ -58,6 +58,8 @@ func TestSinceMergeMoment_EachMoment(t *testing.T) {
 	other.Number, other.Branch = 49, "task/other"
 	anotherRepo := pr48
 	anotherRepo.Repo = "acme/y"
+	anotherHost, sameHost := pr48, pr48
+	anotherHost.Host, sameHost.Host = "git.example.com", "GitHub.com"
 	sameBranch := db.GuardPR{Repo: "Acme/X", Number: 47, Branch: taskBranch}
 	for name, c := range map[string]struct {
 		moment func(f *fixture)
@@ -78,6 +80,8 @@ func TestSinceMergeMoment_EachMoment(t *testing.T) {
 		"his yes, another PR of the branch": {func(f *fixture) { f.allowed(1, "owner", sameBranch) }, true},
 		"his yes to another PR":             {func(f *fixture) { f.allowed(1, "owner", other) }, false},
 		"his yes in another repository":     {func(f *fixture) { f.allowed(1, "owner", anotherRepo) }, false},
+		"his yes on another host":           {func(f *fixture) { f.allowed(1, "owner", anotherHost) }, false},
+		"his yes with the host named":       {func(f *fixture) { f.allowed(1, "owner", sameHost) }, true},
 		"Watchman's pass":                   {func(f *fixture) { f.allowed(1, "watchman", pr48) }, false},
 	} {
 		t.Run(name, func(t *testing.T) {

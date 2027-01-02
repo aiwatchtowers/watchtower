@@ -132,9 +132,10 @@ func (db *DB) MergeSettledAt(ctx context.Context, workbenchID int64, pr GuardPR)
 			(wi.kind = 'merge' AND wi.outcome = 'merged' AND :branch != '' AND TRIM(wi.question) = :branch AND `+watchmanMergeFolderSQL+` = :folder)
 			OR (wi.kind = 'guard' AND wi.pass_by = '`+GuardByOwner+`' AND CASE WHEN json_valid(wi.merge_pr)
 				THEN json_extract(wi.merge_pr, '$.repo') = :repo COLLATE NOCASE
+					AND COALESCE(NULLIF(json_extract(wi.merge_pr, '$.host'), ''), 'github.com') = :host COLLATE NOCASE
 					AND (json_extract(wi.merge_pr, '$.number') = :number OR (:branch != '' AND json_extract(wi.merge_pr, '$.branch') = :branch)) END))`,
 		sql.Named("wb", workbenchID), sql.Named("branch", branch), sql.Named("home", home), sql.Named("folder", cmp.Or(pr.Folder, home)),
-		sql.Named("repo", pr.Repo), sql.Named("number", pr.Number))
+		sql.Named("repo", pr.Repo), sql.Named("host", cmp.Or(pr.Host, "github.com")), sql.Named("number", pr.Number))
 	if err != nil {
 		return time.Time{}, fmt.Errorf("reading the last merge of pull request #%d: %w", pr.Number, err)
 	}
