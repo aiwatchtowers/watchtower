@@ -339,7 +339,8 @@ final class DuoFinalFixTests: XCTestCase {
     /// column, where the segment's own dialog opened, not in the middle of the tab: the popover's source is the
     /// host's anchor, as wide as the list. Two columns, and the inner display's portrait with the list shown.
     func testTheRunConfirmationOpensOverTheListColumn() async throws {
-        for size in [DuoLayoutTests.inner, DuoLayoutTests.innerPortrait] {
+        let layouts: [(size: CGSize, mode: ColumnMode)] = [(DuoLayoutTests.inner, .columns), (DuoLayoutTests.innerPortrait, .overlay)]
+        for (size, mode) in layouts {
             let root = try await WorkbenchHostedDemo.root(self)
             let host = HostedStack(RootTabView(), env: root.env, linking: root.linking, size: size)
             defer { host.close() }
@@ -347,17 +348,16 @@ final class DuoFinalFixTests: XCTestCase {
             navigation.tab = .workbench
             navigation.workbenchSegments[DemoSeed.acmeID] = .automations
             navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(10)]
-            try await DuoLayoutTests.turn(host, "the layout is measured at \(size)") { navigation.columnMode != .stack }
-            if navigation.columnMode == .overlay { navigation.listOverlay.insert(.workbench) }
+            try await DuoLayoutTests.turn(host, "the layout at \(size) is \(mode)") { navigation.columnMode == mode }
+            if mode == .overlay { navigation.listOverlay.insert(.workbench) }
             try await DuoLayoutTests.turn(host, "the Automations segment shows") { navigation.automationRuns[DemoSeed.acmeID] != nil }
             let run = try XCTUnwrap(navigation.automationRuns[DemoSeed.acmeID])
             let release = try XCTUnwrap(root.env.workbenchReplica.snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
             run.tap(release)
-            try await DuoLayoutTests.turn(host, "the confirmation is presented") { Self.confirmationShown(release, host) }
-
-            let anchor = try XCTUnwrap(Self.confirmationAnchor(host))
-            XCTAssertEqual(anchor.minX, 0, accuracy: 1, "\(navigation.columnMode): the anchor starts at the list's edge")
-            XCTAssertEqual(anchor.maxX, PhoneMetrics.listColumn, accuracy: 1, "\(navigation.columnMode): as wide as the list")
+            try await DuoLayoutTests.turn(host, "\(mode): the confirmation points at the list, as wide as it") {
+                guard Self.confirmationShown(release, host), let anchor = Self.confirmationAnchor(host) else { return false }
+                return abs(anchor.minX) <= 1 && abs(anchor.maxX - PhoneMetrics.listColumn) <= 1
+            }
         }
     }
 

@@ -158,7 +158,8 @@ private struct TabSheetHost: ViewModifier {
     }
 
     /// How wide the list with the Automations segment is drawn at the tab's leading edge (`TabColumns`): the list
-    /// column in two columns and when it is shown over an opened item in `.overlay`; nil where it fills the tab.
+    /// column in two columns and when it is shown over an opened item in `.overlay`; nil where it fills the tab or
+    /// is off screen (no confirmation is up then).
     private var runConfirmationAnchorWidth: CGFloat? {
         let navigation = env.navigation
         switch navigation.columnMode {
