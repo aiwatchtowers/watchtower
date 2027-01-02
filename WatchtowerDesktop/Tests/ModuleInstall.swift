@@ -72,10 +72,13 @@ struct ModuleInstall {
         await app.modules.outputsChanged(try await pool.read { try ModuleStateQueries.withOutput($0) })
     }
 
+    /// Without the poll, whose first round reads the tab's lists whenever it
+    /// gets its turn: a test reads them itself, so it knows what they hold.
     func addWorkbenches() throws -> WorkbenchesViewModel {
         app.initWorkbenches(
             dbPool: pool, cliRunner: FakeCLIRunner(), notifier: RecordingWorkbenchNotifier(),
             sessionNotifier: RecordingSessionNotifier())
+        app.workbenchNotificationCenter?.stop()
         return try XCTUnwrap(app.workbenchesViewModel)
     }
 

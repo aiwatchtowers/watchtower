@@ -213,7 +213,7 @@ final class ModuleTabsTests: XCTestCase {
         let install = try await ready()
         let modules = install.app.modules
         // The tab was never opened: its list is not read yet.
-        _ = try install.addWorkbenches()
+        let vm = try install.addWorkbenches()
         let words = "Delete the terminals in this tab first. They have no other place."
         let first = try await install.addTerminal().id
         let blocked = await modules.removalDependents(.workbench)
@@ -233,6 +233,27 @@ final class ModuleTabsTests: XCTestCase {
         try await install.pool.write { try $0.execute(sql: "DELETE FROM terminal_sessions WHERE id = ?", arguments: [second]) }
         let done = await modules.remove(.workbench, withDependents: false, asked: asked)
         XCTAssertEqual(done, .removed)
+        XCTAssertFalse(install.isVisible(.workbench))
+        XCTAssertFalse(vm.listWasRead, "nothing but the database was asked")
+    }
+
+    /// The tab's list still holds a terminal that another process deleted:
+    /// after the list's next read, which the poll brings, the tab is not in
+    /// the menu.
+    func testRemovedWorkbenchLeavesTheMenuOnceItsListDropsATerminalDeletedElsewhere() async throws {
+        let install = try await ready()
+        let vm = try install.addWorkbenches()
+        let terminal = try await install.addTerminal().id
+        await vm.reload()
+        XCTAssertEqual(vm.standaloneSessions.map(\.id), [terminal], "the tab lists it")
+
+        try await install.pool.write { try $0.execute(sql: "DELETE FROM terminal_sessions WHERE id = ?", arguments: [terminal]) }
+        let asked = await install.app.modules.removalDependents(.workbench)
+        let done = await install.app.modules.remove(.workbench, withDependents: false, asked: asked)
+        XCTAssertEqual(done, .removed, "Remove asks the database")
+
+        let read = await vm.reload()
+        XCTAssertTrue(read)
         XCTAssertFalse(install.isVisible(.workbench))
     }
 
