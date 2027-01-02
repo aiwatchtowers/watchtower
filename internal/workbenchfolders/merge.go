@@ -137,6 +137,10 @@ var mergeTables = []mergeTable{
 	{table: "watchman_profile", column: "workbench_id", op: opDedupe},
 	{table: "watchman_cursors", column: "workbench_id", op: opDrop},
 	{table: "watchman_backtests", column: "workbench_id", op: opMove},
+	// What the owner wrote and what the approvals had read (00290): the keys have
+	// no workbench_id, so no clash; the lines are keyed by session.
+	{table: "watchman_owner_sessions", column: "workbench_id", op: opMove},
+	{table: "watchman_owner_reads", column: "workbench_id", op: opMove},
 	// The Now paragraph is rebuilt from the merged state: B's is dropped (00225).
 	{table: "orchestrator_now", column: "workbench_id", op: opDrop},
 	// The project's settings (00223): the stricter of the two was written onto
