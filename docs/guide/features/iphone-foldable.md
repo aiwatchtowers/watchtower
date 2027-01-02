@@ -10,7 +10,7 @@ You go through the morning's asks on the train. Unfolded, you tap one card after
 
 The layout follows the width of the screen, not the phone model. The outer display and every other iPhone keep one screen at a time. The inner display in landscape shows the list and the opened item side by side in **Inbox**, **Chats** and **Workbench**. In portrait the opened item fills the screen and the list slides over it when you ask.
 
-Folding or unfolding keeps what you have open: the card, chat or session, a half-written message, and an open form such as a reply or a new target.
+Folding or unfolding keeps what you have open: the card, chat or session, a half-written message, an open form such as a reply or a new target, and an automation's **Run … on the tower?** question. If a session covers the **Automations** list after the fold, the question closes and nothing runs.
 
 ## Using it
 

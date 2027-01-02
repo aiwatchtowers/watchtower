@@ -7,7 +7,8 @@ import WatchtowerKit
 /// its text. A case carries what the sheet needs; one that edits a model object (`StartFormSheet`,
 /// `WatchmanGoalSheet`) holds that object, so it outlives the screen that moved. The sheets' callbacks act through
 /// `AppNavigation` (the path, a local push), never through `@State` of the screen that opened them. A sheet that only
-/// shows something stays where it is and closes with its screen (`DuoSheetGuardTests.displayOnlyPresenters`).
+/// shows something stays where it is and closes with its screen (`DuoSheetGuardTests.displayOnlyPresenters`). The
+/// host also presents the Automations segment's Run confirmation (`AppNavigation.confirmingRun`), which is no sheet.
 enum TabSheet: Identifiable {
     /// New target, or a sub-target of `parentID`.
     case newTarget(workbenchID: Int64, parentID: Int64?)
@@ -131,6 +132,66 @@ private struct TabSheetHost: ViewModifier {
             .onChange(of: cardGone, initial: true) { _, gone in
                 if gone { env.navigation.dismissSheet(in: tab) }
             }
+            .background(alignment: .leading) { runConfirmationAnchor }
+    }
+
+    /// The Automations segment's Run confirmation, here and not on the segment: a fold builds the segment again,
+    /// which closed its dialog and cleared the confirmation through the binding (#1538). The system draws the
+    /// dialog as a popover over the view that presents it, so it is presented by a clear view behind the tab, as
+    /// wide as the list where the list is a column (`runConfirmationAnchorWidth`): the dialog opens over the list
+    /// it asks about, not in the middle of both columns. The view takes another width on a fold and is not built
+    /// again.
+    @ViewBuilder private var runConfirmationAnchor: some View {
+        if tab == .workbench {
+            Color.clear
+                .frame(width: runConfirmationAnchorWidth)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .confirmationDialog(
+                    runConfirmation.map { AutomationRunText.confirmTitle($0.automation.name) } ?? "",
+                    isPresented: runConfirmationShown, titleVisibility: .visible, presenting: runConfirmation
+                ) { asked in
+                    Button(AutomationRunText.run) { asked.run.submit(asked.automation, sheet: nil) }
+                    Button("Cancel", role: .cancel) {}
+                }
+        }
+    }
+
+    /// How wide the list with the Automations segment is drawn at the tab's leading edge (`TabColumns`): the list
+    /// column in two columns and when it is shown over an opened item in `.overlay`; nil where it fills the tab or
+    /// is off screen (no confirmation is up then).
+    private var runConfirmationAnchorWidth: CGFloat? {
+        let navigation = env.navigation
+        switch navigation.columnMode {
+        case .columns: return PhoneMetrics.listColumn
+        case .overlay:
+            let overItem = !navigation.workbenchDetailPath.isEmpty && navigation.listOverlay.contains(.workbench)
+            return overItem ? PhoneMetrics.listColumn : nil
+        case .stack: return nil
+        }
+    }
+
+    /// The Run confirmation up on this tab: the run the navigation names (`confirmingRun`, the Workbench tab's
+    /// only) and the automation it asks about.
+    private var runConfirmation: (run: AutomationRunModel, automation: WorkbenchAutomation)? {
+        guard tab == .workbench, let run = env.navigation.confirmingRun, let automation = run.flow.confirming else { return nil }
+        return (run, automation)
+    }
+
+    /// Closed by the owner (Cancel, a tap outside, Run), the confirmation goes from its run, which may then present
+    /// the re-route it waited for. The close is of the run this body read: one that comes late, after that run was
+    /// dropped and another asked, leaves the other's confirmation alone.
+    private var runConfirmationShown: Binding<Bool> {
+        let navigation = env.navigation
+        let asking = tab == .workbench ? navigation.confirmingRun : nil
+        return Binding(
+            get: { runConfirmation != nil },
+            set: { shown in
+                guard !shown, let run = asking, navigation.confirmingRun === run else { return }
+                run.flow.confirming = nil
+                run.closed()
+            }
+        )
     }
 
     /// Whether the sheet open on the tab belongs to an Inbox card that is gone.

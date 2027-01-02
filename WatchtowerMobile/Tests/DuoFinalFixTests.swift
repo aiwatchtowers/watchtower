@@ -271,7 +271,9 @@ final class DuoFinalFixTests: XCTestCase {
         XCTAssertEqual(model.form?.goal, "typed-goal", "the draft is kept")
     }
 
-    /// Item 3: a fold keeps the Run confirmation up; only leaving the segment closes it.
+    /// Item 3: a fold keeps the Run confirmation up; only leaving the segment closes it. Looked at once the fold
+    /// has built the columns again and for a while after (`assertConfirmationStays`): SwiftUI closes a dialog of a
+    /// view it builds again some turns later, after a check made right at the resize has passed (#1538).
     func testAFoldKeepsTheRunConfirmation() async throws {
         let root = try await WorkbenchHostedDemo.root(self)
         let host = HostedStack(RootTabView(), env: root.env, linking: root.linking, size: DuoLayoutTests.phone)
@@ -285,13 +287,127 @@ final class DuoFinalFixTests: XCTestCase {
         let release = try XCTUnwrap(root.env.workbenchReplica.snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
         run.tap(release)
         XCTAssertEqual(run.flow.confirming, release)
-        _ = host.pump { false }
+        try await DuoLayoutTests.turn(host, "the confirmation is presented") { Self.confirmationShown(release, host) }
 
         host.resize(to: DuoLayoutTests.inner)
-        try await DuoLayoutTests.turn(host, "two columns") { navigation.columnMode == .columns }
-        _ = host.pump { false }
+        try await DuoLayoutTests.turn(host, "two columns") {
+            navigation.columnMode == .columns && DuoLayoutTests.detailStack(host) != nil
+        }
         XCTAssertTrue(navigation.automationRuns[DemoSeed.acmeID] === run, "the same run")
-        XCTAssertEqual(run.flow.confirming, release, "the confirmation is still up after the fold")
+        try await assertConfirmationStays(release, run: run, host, "after the fold")
+        XCTAssertEqual(
+            try XCTUnwrap(Self.confirmationAnchor(host)).maxX, PhoneMetrics.listColumn, accuracy: 1,
+            "the dialog already up points at the list column after the fold")
+
+        host.resize(to: DuoLayoutTests.phone)
+        try await DuoLayoutTests.turn(host, "one stack") {
+            navigation.columnMode == .stack && DuoLayoutTests.detailStack(host) == nil
+        }
+        XCTAssertTrue(navigation.automationRuns[DemoSeed.acmeID] === run, "the same run after the unfold")
+        try await assertConfirmationStays(release, run: run, host, "after the unfold")
+        XCTAssertEqual(Self.pendingRuns(root.env), 0, "a fold runs nothing")
+    }
+
+    /// The automation runs waiting in the outbox.
+    private static func pendingRuns(_ env: AppEnvironment) -> Int {
+        ((try? env.activeSession.store.pendingActions()) ?? []).filter { $0.action.kind == .automationRun }.count
+    }
+
+    private static func confirmationShown(_ automation: WorkbenchAutomation, _ host: HostedStack) -> Bool {
+        AutomationRunModelTests.confirmationShown(automation, host)
+    }
+
+    /// The Run confirmation of `automation` is on screen and stays there: the run still holds it and its dialog is
+    /// presented, before every turn of a second of the run loop (`AutomationRunModelTests.hold`). A dialog that a
+    /// rebuild closes goes some turns after the rebuild, so the wait is what lets the check see it.
+    private func assertConfirmationStays(
+        _ automation: WorkbenchAutomation, run: AutomationRunModel, _ host: HostedStack, _ when: String, line: UInt = #line
+    ) async throws {
+        try await DuoLayoutTests.turn(host, "the confirmation is presented \(when)", line: line) {
+            Self.confirmationShown(automation, host)
+        }
+        let stayed = await AutomationRunModelTests.hold(
+            host, for: 1,
+            "the confirmation closed \(when): confirming \(run.flow.confirming?.name ?? "nil"), presented "
+                + "\(DuoFoldStateTests.presented(host).map { String(describing: type(of: $0)) })",
+            line: line
+        ) { run.flow.confirming == automation && Self.confirmationShown(automation, host) }
+        if !stayed { throw CancellationError() }
+    }
+
+    /// #1538: where the list is a column beside or over an opened session, the host's confirmation opens over that
+    /// column, where the segment's own dialog opened, not in the middle of the tab: the popover's source is the
+    /// host's anchor, as wide as the list. Two columns, and the inner display's portrait with the list shown.
+    func testTheRunConfirmationOpensOverTheListColumn() async throws {
+        let layouts: [(size: CGSize, mode: ColumnMode)] = [(DuoLayoutTests.inner, .columns), (DuoLayoutTests.innerPortrait, .overlay)]
+        for (size, mode) in layouts {
+            let root = try await WorkbenchHostedDemo.root(self)
+            let host = HostedStack(RootTabView(), env: root.env, linking: root.linking, size: size)
+            defer { host.close() }
+            let navigation = root.env.navigation
+            navigation.tab = .workbench
+            navigation.workbenchSegments[DemoSeed.acmeID] = .automations
+            navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(10)]
+            try await DuoLayoutTests.turn(host, "the layout at \(size) is \(mode)") { navigation.columnMode == mode }
+            if mode == .overlay { navigation.listOverlay.insert(.workbench) }
+            try await DuoLayoutTests.turn(host, "the Automations segment shows") { navigation.automationRuns[DemoSeed.acmeID] != nil }
+            let run = try XCTUnwrap(navigation.automationRuns[DemoSeed.acmeID])
+            let release = try XCTUnwrap(root.env.workbenchReplica.snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
+            run.tap(release)
+            try await DuoLayoutTests.turn(host, "\(mode): the confirmation points at the list, as wide as it") {
+                guard Self.confirmationShown(release, host), let anchor = Self.confirmationAnchor(host) else { return false }
+                return abs(anchor.minX) <= 1 && abs(anchor.maxX - PhoneMetrics.listColumn) <= 1
+            }
+        }
+    }
+
+    /// What the presented confirmation's popover points at, in the window.
+    private static func confirmationAnchor(_ host: HostedStack) -> CGRect? {
+        guard let popover = AutomationRunModelTests.confirmation(in: host)?.popoverPresentationController,
+              let source = popover.sourceView else { return nil }
+        return source.convert(popover.sourceRect, to: host.window)
+    }
+
+    /// #1538: the confirmation is the tab host's, which a fold does not build again, so a fold that covers the
+    /// Automations segment closes it as a push does: out of two columns with a session beside the list, one stack
+    /// shows the session over the workbench, and the inner display's portrait shows it alone until Show list.
+    func testAFoldThatCoversAutomationsClosesTheRunConfirmation() async throws {
+        let env = try await WorkbenchHostedDemo.root(self).env
+        let navigation = env.navigation
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+        navigation.workbenchSegments[DemoSeed.acmeID] = .automations
+        let release = try XCTUnwrap(env.workbenchReplica.snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
+        let run = WorkbenchAutomationsView.run(DemoSeed.acmeID, replica: env.workbenchReplica, writer: env.boardWriter, env: env)
+        navigation.columnMode = .columns
+        navigation.workbenchPath.append(DuoLayoutTests.session(10))
+
+        run.tap(release)
+        navigation.columnMode = .stack
+        XCTAssertNil(run.flow.confirming, "one stack: the session covers the segment")
+
+        navigation.columnMode = .columns
+        run.tap(release)
+        navigation.columnMode = .overlay
+        XCTAssertNil(run.flow.confirming, "portrait: the list is off screen")
+
+        navigation.columnMode = .columns
+        run.tap(release)
+        navigation.listOverlay.insert(.workbench)
+        navigation.columnMode = .overlay
+        XCTAssertEqual(run.flow.confirming, release, "portrait with the list shown over the session keeps it")
+        navigation.columnMode = .columns
+        XCTAssertEqual(run.flow.confirming, release, "and back in two columns")
+        navigation.columnMode = .overlay
+        navigation.listOverlay.remove(.workbench)
+        XCTAssertNil(run.flow.confirming, "the list closed over the session: the segment is off screen")
+
+        navigation.columnMode = .columns
+        run.tap(release)
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+        navigation.columnMode = .overlay
+        navigation.columnMode = .stack
+        XCTAssertEqual(run.flow.confirming, release, "the workbench alone on the path: the segment is on screen")
+        XCTAssertTrue(navigation.confirmingRun === run)
     }
 
     /// Round 3 item 2: a push over the workbench in one stack (here the close queue's next session) covers the
