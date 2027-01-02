@@ -5,9 +5,9 @@ import (
 	"strings"
 )
 
-// The personal-target tools of `watchtower mcp --targets` (internal/tools):
-// their cards name every target as "#id text" from the stored args' titles,
-// one line per change, never clipped (Swift
+// The personal-target tools of the full chats and `watchtower mcp --targets`
+// (internal/tools): their cards name every target as "#id text" from the
+// stored args' titles, one line per change, never clipped (Swift
 // ChatAgentAction.personalTargetTools, approvedAsShownTools).
 const (
 	toolCreatePersonalTargets = "create_personal_targets"

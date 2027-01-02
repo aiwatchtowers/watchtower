@@ -22,6 +22,7 @@ Every in-app chat with tools works like a workbench session. It has one shared s
 - Two chats are `.draftOnly`: the Setup assistant and a session decision's Discuss chat (`SessionDecisionDiscussSurface`).
 - **A turn that reads a folder on a provider without the chat gate** (Codex, OpenCode, agy, Copilot) drops the tool mode: `ChatSurfaceSpec.turnToolMode` in Swift, `folderDropsChatTools` in Go for a routed turn, which adds a note to the prompt (`toolsDroppedNote`).
 - The target chat keeps its task-action blocks for its own target and creates any other work item through a card: `chat.ActionsContract("target")` is `main`'s block plus one line.
+- **Known limit:** that line only tells the model not to use the personal target tools on the task or its vertical line. Task blocks do not compare old values: if one change is proposed both ways and the owner approves both, a block approved after the card writes over it, and a sub-target is created twice.
 - **Quick Connections** mount on every `--tools chat` run (`quickConnectionsOn`), except on narrow surfaces and for Inbox Tune on the local agent loop. The per-tool allowlist and the organization policy still apply ([quick-connections.md](quick-connections.md)).
 
 - **Assistant skills:** every enabled skill is listed on every surface in `SkillsCatalog.chatContextTypes` (main, meeting, target, track, idea); a surface not listed there gets none. A skill file cannot pick its surfaces: unknown frontmatter keys, the old `persona` among them, are ignored.
@@ -41,6 +42,7 @@ Every in-app chat with tools works like a workbench session. It has one shared s
 - **No workbench:** the workbench tools take a required `workbench_id`, found with `list_workbenches`. `admitProposal` pins the id into the stored arguments and Apply checks it again. `Registry.ListFor` hides a tool that cannot work without a binding.
 - **Bound:** the argument is optional and must equal the bound workbench.
 - A bound chat sees that workbench's targets, as its sessions do: the read tools with `seesChatWorkbench` (`list_targets`, `get_target`, `search_knowledge`, `get_knowledge_document`).
+- A bound chat can still propose personal targets (AGENT-08), but `list_targets` shows it the board only, so it finds no personal ids to move. An id it got another way works, after **Approve**.
 - `get_ask` in a chat reads the answer and never marks it delivered (AGENT-06, DEV-06).
 
 ## Where a chat works

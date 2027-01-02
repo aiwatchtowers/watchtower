@@ -60,6 +60,20 @@ final class ChatToolCatalogTests: XCTestCase {
         XCTAssertEqual(ChatToolCatalog.label(name: "create_jira_issue", args: "{}"), "Proposed: Create a Jira issue")
     }
 
+    func testPersonalTargetSteps() {
+        let expected = [
+            "create_personal_targets": ("Proposing new targets", "text.badge.plus"),
+            "update_personal_target": ("Proposing a target change", "square.and.pencil"),
+            "delete_personal_target": ("Proposing to delete a target", "trash")
+        ]
+        for (name, step) in expected {
+            for args in ["{}", "not json"] {
+                XCTAssertEqual(ChatToolCatalog.label(name: name, args: args), step.0, "\(name) \(args)")
+            }
+            XCTAssertEqual(ChatToolCatalog.icon(name: name), step.1, name)
+        }
+    }
+
     func testExternalAndUnknownTools() {
         XCTAssertEqual(ChatToolCatalog.label(name: "confluence:search_pages", args: "{}"), "Used confluence: search pages")
         XCTAssertEqual(ChatToolCatalog.label(name: "brand_new_tool", args: "{}"), "Used brand new tool")

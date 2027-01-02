@@ -69,7 +69,8 @@ const InboxSurface = "inbox"
 // TargetsSurface is `watchtower mcp --targets` (spec
 // 2026-12-20-personal-target-hierarchy): an external agent's proposals to
 // change the owner's personal targets. Like the inbox it is no trust place:
-// its tools are AlwaysAsk and every proposal waits for the owner's Approve.
+// its tools (the full chats offer them too) are AlwaysAsk and every proposal
+// waits for the owner's Approve.
 const TargetsSurface = "targets"
 
 // TargetsContextType is the context type of every `watchtower mcp --targets`

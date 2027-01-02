@@ -33,7 +33,16 @@ extension ChatToolCatalog {
         case "remind_me":
             return arg("remind_at").map { "Setting a reminder for \($0)" } ?? "Setting a reminder"
         default:
-            return linearActionLabel(name: name, arg: arg)
+            return personalTargetActionLabel(name: name) ?? linearActionLabel(name: name, arg: arg)
+        }
+    }
+
+    private static func personalTargetActionLabel(name: String) -> String? {
+        switch name {
+        case "create_personal_targets": return "Proposing new targets"
+        case "update_personal_target": return "Proposing a target change"
+        case "delete_personal_target": return "Proposing to delete a target"
+        default: return nil
         }
     }
 
@@ -73,6 +82,15 @@ extension ChatToolCatalog {
         case "create_track": return "binoculars"
         case "dismiss_tracks": return "archivebox"
         case "remind_me": return "alarm"
+        default: return personalTargetActionIcon(name: name)
+        }
+    }
+
+    private static func personalTargetActionIcon(name: String) -> String? {
+        switch name {
+        case "create_personal_targets": return "text.badge.plus"
+        case "update_personal_target": return "square.and.pencil"
+        case "delete_personal_target": return "trash"
         default: return nil
         }
     }

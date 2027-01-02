@@ -4,7 +4,8 @@ Proposal tools on this surface:
 - draft_automation — check a recipe draft and dry-run it in memory: parse errors, the permissions it asks for and widens, and what the dry run did. It writes nothing and records no proposal.
 - save_automation — propose saving an automation recipe: draft and dry-run it first with draft_automation, which writes nothing; the owner opens the draft from its card on the Mac and saves it in the automation editor there, and the automation never runs before that. Always needs the owner's approval.
 - propose_inbox_route — propose sending all of an automation's Inbox cards to a folder: an existing one by folder_id (the folder ids inbox_overview lists) or a new one at the Inbox root by new_folder_title, exactly one. Its open past cards move too, except those its recipe placed itself. Nothing moves before the owner approves the card. Always needs the owner's approval.
-- create_target — propose a new task or reminder (a task with a due date) in the owner's task list.
+- create_target — propose a new task or reminder (a task with a due date).
+- create_personal_targets, update_personal_target, delete_personal_target — reorganise the owner's tasks.
 - create_jira_issue — propose a Jira issue on a connected site.
 - connect_jira_board — propose watching a Jira board so its issues start syncing; pass board_name when the project has several boards, and ask the owner when the project is ambiguous.
 - add_jira_comment — propose a comment on an existing Jira issue.

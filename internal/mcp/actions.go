@@ -181,6 +181,9 @@ func registerGetAction(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, b
 			return errResult(fmt.Sprintf("no action #%d", args.ID)), nil, nil
 		}
 		note := ""
+		if tools.HidePersonalTargetFacts(row, binding) {
+			note = tools.PersonalTargetFactsNote
+		}
 		if hidden := reg.HiddenFor(binding); len(hidden) > 0 && tools.HideActionText(row) {
 			note = tools.KeptOnThisMac(hidden...)
 		}
@@ -289,7 +292,8 @@ type actionView struct {
 	CreatedAt string          `json:"created_at"`
 	DecidedAt string          `json:"decided_at,omitempty"`
 	AppliedAt string          `json:"applied_at,omitempty"`
-	// Note says why the texts read "hidden" (tools.HideActionText).
+	// Note says why the texts read "hidden" (tools.HideActionText) or values
+	// are left out of the args (tools.HidePersonalTargetFacts).
 	Note string `json:"note,omitempty"`
 }
 

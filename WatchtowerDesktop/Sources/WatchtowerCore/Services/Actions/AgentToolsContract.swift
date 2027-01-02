@@ -85,7 +85,8 @@ package enum AgentToolsContract {
     /// chats list beside draft_automation. Every chat surface carries main's
     /// set (spec 2026-12-03-chat-workbench-parity-design §1, D1).
     private static let mainWriteTools = [
-        "- create_target — propose a new task or reminder (a task with a due date) in the owner's task list.",
+        "- create_target — propose a new task or reminder (a task with a due date).",
+        "- create_personal_targets, update_personal_target, delete_personal_target — reorganise the owner's tasks.",
         "- create_jira_issue — propose a Jira issue on a connected site.",
         "- connect_jira_board — propose watching a Jira board so its issues start syncing; pass board_name when "
             + "the project has several boards, and ask the owner when the project is ambiguous."
@@ -233,7 +234,9 @@ package enum AgentToolsContract {
     /// The target block's end: the block grammar keeps this task's vertical line (TGT-BRIEF-01); since ask #2094
     /// the target chat has main's whole set for everything else.
     private static let targetCoexistence = "Changes to THIS task and its vertical line still go through "
-        + "`watchtower-action` blocks (TASK ACTIONS above). Anything else the owner asks for — another task, a Jira or "
+        + "`watchtower-action` blocks (TASK ACTIONS above). Never use create_personal_targets, update_personal_target or "
+        + "delete_personal_target for them, and never propose one change both ways. "
+        + "Anything else the owner asks for — another task, a Jira or "
         + "Linear issue, a Slack message, a track or an idea — goes through the write tools above: each is a proposal "
         + "the owner approves on its card, or runs at once when the owner pre-approved the tool."
 
