@@ -162,6 +162,54 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         } while !rest.isOver()
     }
 
+    /// The display's frames as they come, counted: SwiftUI's own animations run on them.
+    @MainActor private final class FrameCount: NSObject {
+        private(set) var count = 0
+        private var link: CADisplayLink?
+
+        override init() {
+            super.init()
+            let link = CADisplayLink(target: self, selector: #selector(tick))
+            link.add(to: .main, forMode: .default)
+            self.link = link
+        }
+
+        @objc private func tick() { count += 1 }
+
+        /// The link holds its target until then.
+        func stop() {
+            link?.invalidate()
+            link = nil
+        }
+    }
+
+    /// The frames of the display nothing may move for to be still.
+    private static let stillFrames = 12
+
+    /// Waits until `label`, the feed's offset and its content's size have all stayed as they are for `stillFrames`
+    /// frames of the display, with no work of the feed due. A tap on the steps is animated (`withAnimation`), on the
+    /// display's frames and not on the feed's own time: `FeedRest` does not see it, and on a busy runner its first
+    /// frame came late enough for the fold to be still under way after `land`.
+    private func waitUntilStill(_ label: String, in scroll: UIScrollView, line: UInt = #line) throws {
+        let frames = FrameCount()
+        defer { frames.stop() }
+        let deadline = Date().addingTimeInterval(20)
+        func look() -> [CGRect?] {
+            [frame(label, in: scroll), CGRect(origin: scroll.contentOffset, size: scroll.contentSize)]
+        }
+        var last = look()
+        var since = frames.count
+        while frames.count - since < Self.stillFrames {
+            guard Date() < deadline else {
+                XCTFail("\(label) never came to rest: \(last) after \(frames.count) frames, work due \(FeedWorkDue.any)", line: line)
+                throw CancellationError()
+            }
+            turn()
+            let now = look()
+            if now != last || FeedWorkDue.any { (last, since) = (now, frames.count) }
+        }
+    }
+
     /// The reader's finger, which UIKit tells only of a real touch.
     private var isDragging = false
     private func replaceDragging() throws {
@@ -782,6 +830,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
             let offset = scroll.contentOffset.y
             XCTAssertTrue(WorkbenchHostedDemo.activate(label))
             land {}
+            try waitUntilStill(line, in: scroll)
             XCTAssertGreaterThan(abs(scroll.contentOffset.y - offset), 100, "the bench: the steps \(state)")
             XCTAssertEqual(try XCTUnwrap(frame(line, in: scroll)).minY, before.minY, accuracy: 2, state)
         }
