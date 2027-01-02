@@ -495,7 +495,7 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	case dec.Choice == ReviewApprove:
 		j.approveRound(ctx, round, place)
 	default:
-		if j.placeStill(ctx, round, place) {
+		if j.placeStill(ctx, round, place) && j.ownerSetQuiet(ctx, round, place) {
 			j.sendChanges(ctx, round)
 		}
 	}

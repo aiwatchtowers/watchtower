@@ -439,6 +439,79 @@ func TestMergeReview_ALineBeforeTheApproval(t *testing.T) {
 	})
 }
 
+// A line that comes while Watchman decides to ask for changes keeps them from
+// the agent, and so does a read that fails by then.
+func TestMergeReview_ALineBeforeTheChanges(t *testing.T) {
+	quiet := func(e *setEnv) {
+		e.t.Helper()
+		assert.Empty(e.t, e.lines())
+		for _, r := range e.rounds() {
+			assert.Equal(e.t, "open", r.Status)
+		}
+	}
+	t.Run("a line", func(t *testing.T) {
+		newSetEnv(t, func(t *testing.T, e *setEnv) {
+			var wrote time.Time
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				if wrote.IsZero() {
+					wrote = time.Now()
+					e.writes(e.docs, "wait")
+				}
+				return reviewDecision(ReviewChanges), nil
+			}
+			id := e.review()
+			e.wantQueued(id, 0, "", wrote.Add(time.Minute))
+			quiet(e)
+			time.Sleep(time.Minute)
+			require.Equal(t, 1, e.run())
+			assert.Equal(t, []string{"wait"}, e.ownerTexts(1))
+			wantOutcome(t, e.item(id), OutcomeChanges)
+		})
+	})
+	t.Run("unread by then", func(t *testing.T) {
+		newSetEnv(t, func(t *testing.T, e *setEnv) {
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				e.turned(e.docs)
+				e.l.before = func(string, int) error { return errors.New("disk") }
+				return reviewDecision(ReviewChanges), nil
+			}
+			id := e.review()
+			e.wantQueued(id, 1, reasonOwnerUnread, time.Now().Add(30*time.Second))
+			quiet(e)
+		})
+	})
+}
+
+// A queued line that the agent takes during the decision loses its doubt mark
+// and is no new line.
+func TestMergeReview_AQueuedLineTakenMeanwhile(t *testing.T) {
+	for _, choice := range []string{ReviewApprove, ReviewChanges} {
+		t.Run(choice, func(t *testing.T) {
+			newSetEnv(t, func(t *testing.T, e *setEnv) {
+				conv, at := e.convs[e.docs], time.Now()
+				now := func(id, text string) {
+					e.l.mu.Lock()
+					e.l.entries[conv] = []sessionfeed.Entry{{ID: id, Kind: sessionfeed.KindOwner, At: at, Text: text}}
+					e.l.mu.Unlock()
+					e.turned(e.docs)
+				}
+				now("Q12", sessionfeed.DoubtMark+"mention the export")
+				e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+					now("u1", "mention the export")
+					return reviewDecision(choice), nil
+				}
+				id := e.review()
+				want := OutcomeApproved
+				if choice == ReviewChanges {
+					want = OutcomeChanges
+				}
+				assert.Equal(t, []string{sessionfeed.DoubtMark + "mention the export"}, e.ownerTexts(0))
+				wantOutcome(t, e.item(id), want)
+			})
+		})
+	}
+}
+
 // A helper's approval, which queues no merge, notes what it read too.
 func TestMergeReview_AHelpersApprovalIsNoted(t *testing.T) {
 	newSetEnv(t, func(t *testing.T, e *setEnv) {
