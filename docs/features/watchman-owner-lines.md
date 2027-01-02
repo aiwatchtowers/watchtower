@@ -25,7 +25,7 @@ Transcripts go away: a close, a cleanup, a `/clear`. So the daemon saves the lin
 
 - **A close saves first**: a check-in's or the chat's `close_session` and the close after a merge. When that fails the session stays, with `could not save what you wrote in this session`.
 - **A missing transcript** is no loss when it was saved to its end, or when the agent never started that conversation. Otherwise the session reads as gone. A later line of the owner in that session settles it, and so does what he does with the item left to him; for a review or a merge only his approval does.
-- **The prune** (`PruneOwnerLines`, in the upkeep) keeps the rows while the session is covered or a handed-over goal stands over it, and for as long as a Take back can be undone.
+- **The prune** (`PruneOwnerLines`, in the upkeep) keeps the rows while the session is covered or a handed-over goal stands over it, and for as long as a Take back can be undone. What the owner's own approval had read covers every session of its branch, so that row stays longer: while any session of the workbench is kept by the same rule.
 
 | Table | Holds | Writers |
 |---|---|---|

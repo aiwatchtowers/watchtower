@@ -400,12 +400,16 @@ func (db *DB) OwnerApprovals(ctx context.Context, workbenchID int64, folderRoot,
 	return read, owner, nil
 }
 
+// twinsApprovalSQL is true when Watchman approved the round with this id.
+func twinsApprovalSQL(round string) string {
+	return `EXISTS (SELECT 1 FROM watchman_items review WHERE review.kind = 'review_code' AND review.outcome <> 'owner_first' AND review.round_id = ` + round + `)`
+}
+
 // OwnersApproval reports whether the approval of round is the owner's own, by
 // OwnerApprovals' rule.
 func (db *DB) OwnersApproval(ctx context.Context, round int64) (bool, error) {
 	var twins bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_items WHERE kind = 'review_code' AND outcome <> 'owner_first' AND round_id = ?)`,
-		round).Scan(&twins); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT `+twinsApprovalSQL("?"), round).Scan(&twins); err != nil {
 		return false, fmt.Errorf("reading who approved review round %d: %w", round, err)
 	}
 	return !twins, nil

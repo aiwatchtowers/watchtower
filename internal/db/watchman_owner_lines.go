@@ -290,7 +290,9 @@ func SaveOwnerReadsTx(tx *sql.Tx, roundID, workbenchID int64, folderRoot, branch
 
 // PruneOwnerLines removes the saved rows, in all three tables, of every
 // session Watchman has no use for any more (ownerKeep); n is how many
-// sessions went. While a Take back can still be undone it removes nothing:
+// sessions went. What an approval of the owner's own had read covers every
+// session of its branch: it stays while Watchman has any session of the
+// workbench. While a Take back can still be undone it removes nothing:
 // for a closed session the rows are the only copy. A session whose saved row
 // cannot be read stays and is logged; it does not stop the others.
 func (db *DB) PruneOwnerLines(ctx context.Context, now time.Time) (n int64, err error) {
@@ -302,23 +304,32 @@ func (db *DB) PruneOwnerLines(ctx context.Context, now time.Time) (n int64, err 
 func (db *DB) pruneOwnerLines(ctx context.Context, now time.Time, between func()) (n int64, err error) {
 	// Found with no write lock held, then again in the transaction that
 	// deletes: a hand-over or a Take back in between counts.
-	ids, unreadable, err := ownerSessionsToPrune(ctx, db, now)
+	ids, _, unreadable, err := ownerSessionsToPrune(ctx, db, now)
 	for _, id := range slices.Sorted(maps.Keys(unreadable)) { // the error's type only: its text may quote the row
 		log.Printf("watchman: the saved owner's lines of session %d are kept, its goals cannot be read: %T", id, unreadable[id])
 	}
 	if err == nil && len(ids) > 0 {
 		between()
 		err = db.WithTx(func(tx *sql.Tx) error {
-			if ids, _, err = ownerSessionsToPrune(ctx, tx, now); err != nil || len(ids) == 0 {
+			var inUse []int64
+			if ids, inUse, _, err = ownerSessionsToPrune(ctx, tx, now); err != nil || len(ids) == 0 {
 				return err
 			}
 			list, err := json.Marshal(ids)
 			if err != nil {
 				return err
 			}
+			benches, err := json.Marshal(inUse)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM watchman_owner_reads WHERE session_id IN (SELECT value FROM json_each(?))
+				AND NOT (workbench_id IN (SELECT value FROM json_each(?)) AND NOT `+twinsApprovalSQL("watchman_owner_reads.round_id")+`)`,
+				string(list), string(benches)); err != nil {
+				return err
+			}
 			for _, del := range []string{
 				`DELETE FROM watchman_owner_lines WHERE session_id IN (SELECT value FROM json_each(?))`,
-				`DELETE FROM watchman_owner_reads WHERE session_id IN (SELECT value FROM json_each(?))`,
 				`DELETE FROM watchman_owner_sessions WHERE session_id IN (SELECT value FROM json_each(?))`,
 			} {
 				if _, err := tx.ExecContext(ctx, del, string(list)); err != nil {
@@ -334,33 +345,75 @@ func (db *DB) pruneOwnerLines(ctx context.Context, now time.Time, between func()
 	return int64(len(ids)), nil
 }
 
-// ownerSessionsToPrune lists the sessions to prune, and the saved ones whose
-// row cannot be read, which stay, with the error.
-func ownerSessionsToPrune(ctx context.Context, q Querier, now time.Time) (ids []int64, unreadable map[int64]error, err error) {
+// ownerSessionsToPrune lists the sessions to prune, the workbenches with a
+// session that stays (inUse; their reads by the owner's own approvals stay, and
+// a session with only such reads is not listed), and the saved sessions whose row
+// cannot be read, which stay, with the error.
+func ownerSessionsToPrune(ctx context.Context, q Querier, now time.Time) (ids, inUse []int64, unreadable map[int64]error, err error) {
 	var undoable bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_takebacks WHERE taken_at >= ?)`,
 		wmNanoTime(now.Add(-WatchmanTakebackKeep))).Scan(&undoable); err != nil || undoable {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	saved, err := ownerLinks(ctx, q, `SELECT session_id, 0 FROM watchman_owner_sessions
 		UNION SELECT session_id, 0 FROM watchman_owner_lines UNION SELECT session_id, 0 FROM watchman_owner_reads`)
 	if err != nil || len(saved) == 0 {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	k, err := newOwnerKeep(ctx, q)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, id := range slices.Sorted(maps.Keys(saved)) {
 		keep, err := k.session(id)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if !keep {
 			ids = append(ids, id)
 		}
 	}
-	return ids, k.unreadable, nil
+	if len(ids) == 0 {
+		return nil, nil, k.unreadable, nil
+	}
+	if inUse, err = k.workbenches(); err != nil {
+		return nil, nil, nil, err
+	}
+	benches, err := json.Marshal(inUse)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	// The sessions with a row that goes.
+	goes, err := ownerLinks(ctx, q, `SELECT session_id, 0 FROM watchman_owner_sessions UNION SELECT session_id, 0 FROM watchman_owner_lines
+		UNION SELECT session_id, 0 FROM watchman_owner_reads r WHERE r.workbench_id NOT IN (SELECT value FROM json_each(?)) OR `+twinsApprovalSQL("r.round_id"), string(benches))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return slices.DeleteFunc(ids, func(id int64) bool { _, ok := goes[id]; return !ok }), inUse, k.unreadable, nil
+}
+
+// workbenches lists those with a session, saved or there, that stays; never nil,
+// as JSON's null would be a row to json_each.
+func (k *ownerKeep) workbenches() ([]int64, error) {
+	of, err := ownerLinks(k.ctx, k.q, `SELECT session_id, workbench_id FROM watchman_owner_sessions
+		UNION ALL SELECT id, project_id FROM terminal_sessions WHERE `+NotDeletingSQL)
+	if err != nil {
+		return nil, err
+	}
+	in := map[int64]bool{}
+	for id, bench := range of {
+		if in[bench] {
+			continue
+		}
+		keep, err := k.session(id)
+		if err != nil {
+			return nil, err
+		}
+		if keep {
+			in[bench] = true
+		}
+	}
+	return slices.AppendSeq([]int64{}, maps.Keys(in)), nil
 }
 
 // ownerPlace is where a session stands: its target, its parent and, from a
@@ -483,8 +536,8 @@ func (k *ownerKeep) above(target int64) (bool, error) {
 }
 
 // ownerLinks reads a query's rows of two ids.
-func ownerLinks(ctx context.Context, q Querier, query string) (map[int64]int64, error) {
-	rows, err := q.QueryContext(ctx, query)
+func ownerLinks(ctx context.Context, q Querier, query string, args ...any) (map[int64]int64, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
