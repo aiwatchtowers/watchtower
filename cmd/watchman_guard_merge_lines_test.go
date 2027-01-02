@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,9 +110,10 @@ func TestGuardMerge_LinesUnreadAtThePass(t *testing.T) {
 		"it does hang": func() (bool, error) { <-release; return false, nil },
 	} {
 		t.Run(name, func(t *testing.T) {
-			bad := true
+			var bad atomic.Bool // a hanging read outlives its run
+			bad.Store(true)
 			r, item, _ := passedMerge(t, func(context.Context) (bool, error) {
-				if bad {
+				if bad.Load() {
 					return fail()
 				}
 				return false, nil
@@ -122,7 +124,7 @@ func TestGuardMerge_LinesUnreadAtThePass(t *testing.T) {
 			assert.Less(t, time.Since(start), 4*time.Second)
 			assert.Equal(t, db.GuardByWatchman, r.itemByID(item).PassBy)
 			assert.Len(t, guardItems(t), items, "nothing is queued")
-			bad = false
+			bad.Store(false)
 			assert.Empty(t, r.ask(pinnedMerge48+guardHead))
 		})
 	}
