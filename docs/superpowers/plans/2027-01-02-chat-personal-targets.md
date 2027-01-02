@@ -8,13 +8,14 @@
 
 **Tech Stack:** Go 1.26 (`internal/tools`, `internal/chat`, `cmd`), Swift (`WatchtowerCore`, `ChatWire`).
 
-**Spec:** docs/superpowers/specs/2027-01-02-chat-personal-targets-design.md (approved, ask #3597)
+**Spec:** docs/superpowers/specs/2027-01-02-chat-personal-targets-design.md (approved, ask #3597; amended after plan review round 1)
 
 ## Global Constraints
 
 - The tools are `create_personal_targets`, `update_personal_target`, `delete_personal_target`; their surfaces are exactly `append(AllChatSurfaces(), TargetsSurface)`. Never on `watchman`, `reaction`, `automation`, `inbox`, `project`.
 - All three stay `AlwaysAsk`. No trust level can apply them without Approve.
-- AGENT-08 is the only contract that may change (owner permission, in the conversation). If another contract or guard test fails, stop: that needs a new owner decision.
+- Two contracts change: AGENT-08 (owner permission, in the conversation) and TGT-BRIEF-01 (ask #3600). **No task starts before ask #3600 is answered.** The plan is written for "yes, all four chats"; on "no" the plan is revised first, as the spec's section "TGT-BRIEF-01 after the change" says.
+- If another contract's text becomes untrue, or its guard test fails, stop: that needs a new owner decision.
 - The guard tests the spec lists under "Stay green, unedited" are not edited.
 - The standing Claude context of a chat grows by at most 300 tokens; above that the merge is blocked.
 - The repository is public: neutral sample data only ("Offer letter", "acme").
@@ -44,7 +45,7 @@ Task 1 and Task 2 depend on nothing and touch different files, but they run one 
 
 **Files:**
 - Modify: `internal/tools/personal_targets.go` (header comment, `Surfaces` of the three tools, create's args, `NormalizeBound`, `executeCreatePersonalTargets`)
-- Modify: `internal/tools/targets.go:115` (stale comment "Never on the target chat")
+- Modify: `internal/tools/targets.go:106-111` (stale comment "Never on the target chat"; `create_target` still makes top-level tasks only)
 - Modify: `internal/inboxfeed/approvaltext_targets.go:8` (comment "`mcp --targets` only")
 - Modify: `cmd/actions_registry_test.go` (`pinTargetsSurface`), `cmd/testdata/tool_schemas.golden.json` (by `-update`)
 - Test: `internal/tools/personal_targets_test.go`
@@ -80,7 +81,7 @@ Keep its `AccessWrite` and `AlwaysAsk` assertions. In `pinTargetsSurface` make t
   - In `TestPersonalTargets_RefuseWorkbenchTargets` (F6): run the existing five refusals for `targetsBinding()` and for `chatBinding("main")`.
   - In `TestPersonalTargets_ProposeWritesNoTargetEvenWithExecuteTrust` (F7): loop over every chat surface and `targets`; the trust row is written on that surface; the context assertions compare with the binding used.
 
-- [ ] **Step 4: Write `TestPersonalTargets_CreateLosesToTheOwnersMove` (F4a)** with these subtests. "Fails whole" means: status `failed`, `row.Error` contains both `the target changed since the proposal` and the target's id, the count of targets is unchanged, no parent is changed by the apply.
+- [ ] **Step 4: Write `TestPersonalTargets_CreateLosesToTheOwnersMove` (F4a)** with these subtests. "Fails whole" means: status `failed`, `row.Error` contains `the target changed since the proposal`, the target's id and `ask for a new proposal`, the count of targets is unchanged, no parent is changed by the apply.
 
 | Subtest | Setup after the proposal | Expected |
 |---|---|---|
@@ -102,7 +103,7 @@ Expected: FAIL — the surfaces differ, chat proposals are refused, and `moved` 
   - The three tools: `Surfaces: append(AllChatSurfaces(), TargetsSurface)`.
   - `createPersonalTargetsArgs` gains `WasParents any` with tag `json:"was_parents,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`; `storedCreatePersonalTargets` gains `WasParents map[string]int64` with tag `json:"was_parents,omitempty"`.
   - `NormalizeBound` of create fills it for every `move_ids` target, in the loop that fills the titles.
-  - `func checkMoveParents(d *db.DB, tx *sql.Tx, a storedCreatePersonalTargets) error`, called in `executeCreatePersonalTargets` after the `len(done) > 0` return and before `insertPersonalItems`. A nil map returns nil (a row from before this change). A target that no longer exists is skipped, so `MovePersonalTargetTx` gives its present error. A parent that differs returns a `*ValidationError` with the text `items[<i>].move_ids: the target changed since the proposal (target <id>)`.
+  - `func checkMoveParents(d *db.DB, tx *sql.Tx, a storedCreatePersonalTargets) error`, called in `executeCreatePersonalTargets` after the `len(done) > 0` return and before `insertPersonalItems`. A nil map returns nil (a row from before this change). A target that no longer exists is skipped, so `MovePersonalTargetTx` gives its present error. A parent that differs returns a `*ValidationError` with the text `items[<i>].move_ids: the target changed since the proposal (target <id>); ask for a new proposal`. The last words matter: the stored parents never change, so **Retry** on that card fails again until the target is back under its old parent.
   - Comments: the file header names the chats as well as `mcp --targets`, and says `was_parents` is a guard; correct the two other comments listed under Files.
 
 - [ ] **Step 8: Run the touched packages.**
@@ -145,6 +146,7 @@ const personalLine = "- create_personal_targets, update_personal_target, delete_
 const coexistence = "Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways."
 for _, s := range []string{"main", "target", "automation_editor", "inbox_tuning"} {
 	assert.Contains(t, ActionsContract(s), personalLine, s)
+	assert.Contains(t, ActionsContract(s), "list_targets (limit 200) first; if it returns 200", s)
 	assert.Equal(t, s == "target", strings.Contains(ActionsContract(s), coexistence), s)
 }
 ```
@@ -159,7 +161,7 @@ Expected: FAIL on the missing line and on the labels.
 - [ ] **Step 4: Implement.** In `mainWriteTools`, directly after `create_target`, in Go and in Swift, exactly:
 
 ```
-- create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets first; a chat tied to a workbench sees only its board there, so send the owner to the main chat to reorganise personal targets. Delete an emptied parent only after its moves are applied. Always needs the owner's approval.
+- create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets (limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. A chat tied to a workbench sees only its board there, so send the owner to the main chat to reorganise personal targets. Delete an emptied parent only after its moves are applied. Always needs the owner's approval.
 ```
 
 Add to `targetCoexistence`, in Go and in Swift, one sentence exactly: `Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways.` It goes directly after the first sentence (the one that ends "(TASK ACTIONS above).") and before "Anything else the owner asks for", so "them" means this task and its vertical line.
@@ -184,14 +186,15 @@ Expected: PASS, no new lint issue.
 
 ---
 
-### Task 3: AGENT-08, notes, guide, context measurement
+### Task 3: AGENT-08, TGT-BRIEF-01, notes, guide, context measurement
 
 **Weight:** mechanical
 **Depends on:** Task 1, Task 2
 
 **Files:**
 - Modify: `docs/inventory/agent-actions.md` (AGENT-08 and the changelog), and its line in `docs/inventory/README.md` if that names the old title
-- Modify: `docs/features/agent-actions.md:31-33`, `docs/features/chat-workbench-parity.md:15`; `docs/features/mcp-server.md` and `docs/features/README.md` only where a statement is now untrue
+- Modify: `docs/inventory/targets.md` (TGT-BRIEF-01 and the changelog)
+- Modify: `docs/features/agent-actions.md:31-33`, `docs/features/target-brief-chat.md` where untrue, `docs/features/chat-workbench-parity.md:15`; `docs/features/mcp-server.md` and `docs/features/README.md` only where a statement is now untrue
 - Modify: `docs/guide/features/ai-chat-actions.md`, `docs/guide/features/targets.md`
 
 **Interfaces:**
@@ -200,21 +203,25 @@ Expected: PASS, no new lint issue.
 
 - [ ] **Step 1: Rewrite AGENT-08** as the spec's section "AGENT-08 after the change" says: title "Personal target tools only propose"; the five surfaces; a chat row is an ordinary chat proposal and is in no `--targets` group; `was_parents`. Keep every sentence about the `mcp --targets` server that is still true. Update the guard names (the renamed test, `TestAgent08_PersonalTargetsFromAChatWaitForApprove`, `TestPersonalTargets_CreateLosesToTheOwnersMove`). Add a changelog entry at the file's end: the date, board #4308, the owner's permission in the conversation, asks #3594 and #3597, and the two guards amended. The 2026-12-20 spec is history: do not edit it.
 
-- [ ] **Step 2: Update the feature notes.** `agent-actions.md`: the tools are on the four full chats too, and `was_parents` guards a create. `chat-workbench-parity.md`: a bound chat can propose personal targets but lists only its board. State the known limit from F6b: a target chat's task blocks do not compare old values.
+- [ ] **Step 2: Amend TGT-BRIEF-01** in `docs/inventory/targets.md` with the three changes of the spec's section "TGT-BRIEF-01 after the change", and nothing else in that contract. Its guard tests are not edited. Run the one that pins the prompt: `make test-swift FILTER=TargetChatViewModelTests`, expected PASS.
 
-- [ ] **Step 3: Update the guide**, following `docs/guide/WRITING.md`. In `ai-chat-actions.md` add under "Using it" a section "### Organise your targets" with a learn card (`id: actions-personal-targets`, `area: assistant`, `level: next`, `kind: feature`, `action: nav:chat`, `since:` = the next release as neighbouring new cards write it): one real request ("put my hiring targets under one parent"), the card, **Approve**, and the two limits (a chat tied to a workbench sees only its board; delete an emptied parent after the move is applied). In `targets.md` add one sentence that links there. Each page stays under 8,192 bytes without its cards; shorten nearby text if needed.
+- [ ] **Step 3: Update the feature notes.** `agent-actions.md`: the tools are on the four full chats too, and `was_parents` guards a create. `chat-workbench-parity.md`: a bound chat can propose personal targets but lists only its board. State the known limit from F6b: a target chat's task blocks do not compare old values. Correct `target-brief-chat.md` if a sentence there says this chat cannot change other targets.
 
-- [ ] **Step 4: Check the documents.**
+- [ ] **Step 4: Update the guide**, following `docs/guide/WRITING.md`. In `ai-chat-actions.md` add under "Using it" a section "### Organise your targets" with a learn card (`id: actions-personal-targets`, `area: assistant`, `level: next`, `kind: feature`, `action: nav:chat`, `since:` = the next release as neighbouring new cards write it): one real request ("put my hiring targets under one parent"), the card, **Approve**, and the limits: a chat tied to a workbench sees only its board; delete an emptied parent after the move is applied; a list over 200 targets is read in parts; if you moved a target while the card waited, the card fails and **Retry** will not help, so ask the chat for a new proposal. The learn card is required: WRITING.md says a new user-facing capability brings its card in the same PR.
 
-Run: `go test ./docs/... ./internal/connectplay` and `bash scripts/leak-check.sh`
+In `targets.md` replace "It never touches siblings or unrelated targets, and never acts between your messages." with: "It changes siblings or unrelated targets only if you ask, and each such change waits for your **Approve**. It never acts between your messages." Add one sentence that links to the new section. Each page stays under 8,192 bytes without its cards; shorten nearby text if needed.
+
+- [ ] **Step 5: Check the documents.**
+
+Run: `go test ./docs/... ./internal/connectplay` and, after the commit, `bash scripts/leak-check.sh origin/main..HEAD`
 Expected: PASS.
 
-- [ ] **Step 5: Measure the context (the controller runs this, not the implementer).** Build the finished CLI into the scratchpad. With the same temporary database, config and one-word Claude prompt as before the work, compare the chat MCP server of the old binary with the new one. Measure both on the same day, because the harness itself may have changed. Also compare the two `internal/chat/testdata/system_prompt_main.golden` versions (`git show origin/main:…`) as system prompts, because the one-word prompt does not carry them. The sum of both growths must be ≤ 300 tokens; above it the merge is blocked and the line is shortened through the owner.
+- [ ] **Step 6: Measure the context (the controller runs this, not the implementer).** Build the finished CLI into the scratchpad. With the same temporary database, config and one-word Claude prompt as before the work, compare the chat MCP server of the old binary with the new one. Measure both on the same day, because the harness itself may have changed. Also compare the two `internal/chat/testdata/system_prompt_main.golden` versions (`git show origin/main:…`) as system prompts, because the one-word prompt does not carry them. The sum of both growths must be ≤ 300 tokens; above it the merge is blocked and the line is shortened through the owner.
 
-- [ ] **Step 6: Commit** — `docs: AGENT-08, notes and guide for personal targets from the chat (#4308)`
+- [ ] **Step 7: Commit** — `docs: AGENT-08, TGT-BRIEF-01, notes and guide for personal targets from the chat (#4308)`
 
 ---
 
 ## Gate and merge (controller)
 
-Once, after the last review: `make test`, `make test-swift`, `make lint-all`, `go test ./cmd/... -timeout 20m`, every other job of `.github/workflows/*.yml` that runs locally, and `scripts/leak-check.sh`. `ChatWire` changes reach the phone, so `make mobile-test` too. Name in the PR each job that cannot run locally. Then one PR into main with the token figures; merge on green CI.
+Once, after the last review: `make test`, `make test-swift`, `make lint-all`, `go test ./cmd/... -timeout 20m`, every other job of `.github/workflows/*.yml` that runs locally, and `scripts/leak-check.sh origin/main..HEAD`. `ChatWire` changes reach the phone, so `make mobile-test` too. Name in the PR each job that cannot run locally. Then one PR into main with the token figures; merge on green CI.

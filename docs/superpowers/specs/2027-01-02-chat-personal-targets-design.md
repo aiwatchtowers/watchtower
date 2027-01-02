@@ -12,6 +12,8 @@
 | No snooze and no `in_review` from a chat: the tools' limits stay as they are on `--targets`. Snooze is the owner's own gesture (ask #1311); `in_review` is a workbench status | the author, inherited |
 | A chat bound to a workbench does not see the personal list, so it cannot reorganise it | the author; follows PROJ-01 and ask #2118 |
 | A create fails when a target in its `move_ids` was moved after the proposal, for the chats and for an outside agent on `mcp --targets` alike | the author, after review round 1 |
+| TGT-BRIEF-01 is amended too: its text says every chat creates top-level tasks only, and a target's chat may only create outside its vertical line | the owner, ask #3600 (open; the text below is for "yes, all four chats") |
+| The prompt asks for `limit` 200 and for a word to the owner when the list is full: `list_targets` gives 50 by default, 200 at most, and no sign that it was cut | the author, after plan review round 1 |
 
 ## Why
 
@@ -63,7 +65,7 @@ A chat row has the chat's own surface and context, so `tools.TargetsGroupRow` do
 
 One line in `mainWriteTools` (`internal/chat/actions_contract.go`), after `create_target`, so it reaches all four blocks:
 
-> - create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets first; a chat tied to a workbench sees only its board there, so send the owner to the main chat to reorganise personal targets. Delete an emptied parent only after its moves are applied. Always needs the owner's approval.
+> - create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets (limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. A chat tied to a workbench sees only its board there, so send the owner to the main chat to reorganise personal targets. Delete an emptied parent only after its moves are applied. Always needs the owner's approval.
 
 **In a target's chat** the task itself and its vertical line still change only through `watchtower-action` blocks. The closing line of that block (`targetCoexistence`), right after the tool list, says so already; it gains one sentence, in this chat only: "Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways."
 
@@ -124,9 +126,21 @@ Personal targets (`targets` with no workbench) are written by: the owner in the 
 
 Title: "Personal target tools only propose". Changed sentences: the three tools are on `targets` **and on every full chat** (`tools.AllChatSurfaces()`), and on no other surface; they stay `AlwaysAsk`, so no trust level, grant or chat binding applies one without the owner's Approve. All that it says of the `mcp --targets` process (its exact set, its binding, its flags, its group) stays. A changelog entry names this spec and the owner's permission.
 
+## TGT-BRIEF-01 after the change
+
+Needs the owner's answer to ask #3600; nothing is built on the target chat before it. Three changes in `docs/inventory/targets.md`, axes 1 and 2 untouched:
+
+- Axis 3: outside the vertical line a target's chat may also propose changing, moving or deleting a personal target, only when the owner asks, only through the three personal target tools, and always as a card that waits for Approve (they are `AlwaysAsk`, so the trust setting does not apply). Never through an action block. `TargetTreeScope` and the apply-time check of blocks do not change.
+- The last sentence of the mechanism ("so every chat still creates top-level tasks only") becomes: `create_target` makes top-level tasks only in every chat; `create_personal_targets` may nest.
+- A changelog entry names ask #3600 and this spec.
+
+Its guard tests stay green, unedited: they pin the blocks, the mandate wording and the closing sentence of the target block, and all three stay. The system prompt's MANDATE section stays true as it is ("propose it with the write tools").
+
+If the owner says no: the tools go on `main`, `automation_editor`, `inbox_tuning` and `targets`; the target block gets neither the tool line nor the added sentence; only the second change above is made.
+
 ## Docs
 
-`docs/inventory/agent-actions.md` (AGENT-08), `docs/features/agent-actions.md`, `docs/features/chat-workbench-parity.md`, and the guide pages `ai-chat-actions.md` and `targets.md`. The 2026-12-20 spec is history and is not edited.
+`docs/inventory/agent-actions.md` (AGENT-08), `docs/inventory/targets.md` (TGT-BRIEF-01), `docs/features/agent-actions.md`, `docs/features/chat-workbench-parity.md`, and the guide pages `ai-chat-actions.md` and `targets.md`. The 2026-12-20 spec is history and is not edited.
 
 ## Plan outline
 
