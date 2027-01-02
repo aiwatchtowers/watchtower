@@ -87,8 +87,10 @@ func (o CheckinOwner) allowsOn(ctx context.Context, d *db.DB, tool string, sessi
 	return nil
 }
 
+// sessionFinished fails for a session being deleted: a check-in may not act on
+// one (closeScope), so nothing is said of it here.
 func sessionFinished(ctx context.Context, d *db.DB, session int64) (finished bool, err error) {
-	err = d.QueryRowContext(ctx, `SELECT finished_at IS NOT NULL FROM terminal_sessions WHERE id = ?`, session).Scan(&finished)
+	err = d.QueryRowContext(ctx, `SELECT finished_at IS NOT NULL FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, session).Scan(&finished)
 	if err != nil {
 		return false, fmt.Errorf("reading whether session #%d finished: %w", session, err)
 	}
