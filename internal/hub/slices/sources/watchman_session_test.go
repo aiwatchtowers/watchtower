@@ -231,9 +231,10 @@ func TestWatchmanSession_Umbrella(t *testing.T) {
 			if err := json.Unmarshal(it.Payload, &keys); err != nil {
 				t.Fatal(err)
 			}
-			got, has := keys["umbrella_session_id"]
-			if u := umbrellas[id]; has != (u != 0) || (has && got != float64(u)) {
-				t.Errorf("%s: session %d has umbrella %v (there: %v), want %d", when, id, got, has, u)
+			// 0 is sent too: a record without the key is one of an older Mac,
+			// which knows no umbrellas.
+			if got, has := keys["umbrella_session_id"]; !has || got != float64(umbrellas[id]) {
+				t.Errorf("%s: session %d has umbrella %v (there: %v), want %d", when, id, got, has, umbrellas[id])
 			}
 			waits, has := keys["waits_for_owner"]
 			if w := slices.Contains(waiting, id); has != w || (has && waits != true) {
