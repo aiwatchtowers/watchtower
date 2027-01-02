@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentfiles"
 	"watchtower/internal/db"
 )
 
@@ -32,6 +35,21 @@ func newPromptChain(t *testing.T) *promptChain {
 	ghAnswers(t, &c.head)
 	_, err := c.d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, c.sid, c.id)
 	require.NoError(t, err)
+	// A merge is Watchman's only when the guard has read what the owner wrote in
+	// the session: here a transcript with no line of his, for each conversation.
+	dir := filepath.Join(agentsClaudeDir(), "projects", agentfiles.Slug(c.work))
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	rows, err := c.d.Query(`SELECT agent_session_id FROM terminal_session_agent_sessions WHERE terminal_session_id = ?1
+		UNION SELECT agent_session_id FROM terminal_sessions WHERE id = ?1`, c.id)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var conv string
+		require.NoError(t, rows.Scan(&conv))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, conv+".jsonl"), []byte(`{"type":"assistant","uuid":"a1","timestamp":"2026-12-31T10:00:00.000Z",`+
+			`"message":{"role":"assistant","content":[{"type":"text","text":"On it."}]}}`+"\n"), 0o600))
+	}
+	require.NoError(t, rows.Err())
 	fastPermissionPoll(t)
 	return c
 }
