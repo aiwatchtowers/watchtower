@@ -298,8 +298,8 @@ type Handlers struct {
 	lines     lineState
 	// releaseHooks clears this set's hooks on the Answerer (ReleaseAnswerer).
 	releaseHooks func()
-	// chatWG tracks the chat work run after an answer (chatAsync).
-	chatWG sync.WaitGroup
+	// chatWork tracks the chat work run after an answer (chatAsync).
+	chatWork chatWork
 	// tuneMu guards the Tune kinds' state for the hub's life: each
 	// conversation's turn lock (tune_turn runs one at a time per chat) and
 	// the conversation each tune_start client key was answered with.
