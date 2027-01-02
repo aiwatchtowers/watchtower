@@ -12,6 +12,7 @@ Your company's configuration profile sets the value, and the app follows it unti
 - Whether the iPhone syncs, syncs only the Workbench, or does not sync.
 - Which Quick Connections the chat and automations may use.
 - Whether automations may run shell commands.
+- Whether AI may run in the background.
 - Which AI provider Watchtower uses (and so which coding agent a workbench session can start), and whether the chat may use claude.ai tools.
 - Whether you may let data you keep on this Mac go to Claude or Codex while the [local model is unavailable](ai-providers-and-cost.md#when-the-local-model-is-unavailable).
 - Whether a revoked account's data is deleted, and how long the notice before it is.

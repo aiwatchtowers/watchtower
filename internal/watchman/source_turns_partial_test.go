@@ -265,17 +265,103 @@ func TestTurnSource_RebuiltFeedMovesTheIndexes(t *testing.T) {
 	}
 }
 
-// The cursors of the harnesses whose transcripts only grow keep their form.
-func TestTurnSource_CursorNamesEntriesOnlyOfRebuiltFeeds(t *testing.T) {
+// A mark names its entry for every harness.
+func TestTurnSource_CursorNamesEntries(t *testing.T) {
 	r := newTurnRig(t)
 	c := r.session("claude", "a1", time.Hour, exchange("u1", 0)...)
 	r.run(5)
-	if want := fmt.Sprintf("%d:1|end", c); r.cursor != want {
+	if want := fmt.Sprintf("%d:1:u1|end", c); r.cursor != want {
 		t.Fatalf("cursor %q, want %q", r.cursor, want)
 	}
 	o := r.session("opencode", "ses_1", time.Hour, exchange("u2", 2)...)
 	r.run(5)
-	if want := fmt.Sprintf("%d:1:u2|end|%d:1", o, c); r.cursor != want {
+	if want := fmt.Sprintf("%d:1:u2|end|%d:1:u1", o, c); r.cursor != want {
 		t.Fatalf("cursor %q, want %q", r.cursor, want)
+	}
+}
+
+// A cursor of a version that kept the index alone: the feed now shows fewer
+// entries, so the index says nothing and the session is read again. The marks
+// written then name their entries, so the run after that reads nothing.
+func TestTurnSource_OldMarkWithoutAnEntryReadsTheSessionAgain(t *testing.T) {
+	for _, limit := range []int{1, 2, 50} {
+		t.Run(fmt.Sprintf("limit %d", limit), func(t *testing.T) {
+			r := newTurnRig(t)
+			older := r.session("claude", "a1", time.Hour, append(exchange("u1", 0), exchange("u2", 2)...)...)
+			newer := r.session("claude", "a2", time.Hour, append(exchange("u3", 4), exchange("u4", 6)...)...)
+			r.cursor = fmt.Sprintf("%d:9|end|%d:9", newer, older)
+			r.want("after the update", r.run(limit), "u1", "u2", "u3", "u4")
+			r.want("at rest", r.run(limit))
+
+			r.cursor = fmt.Sprintf("%d:9|%d:9", newer, older)
+			r.run(limit)
+			r.want("at rest after the backfill", r.run(limit))
+		})
+	}
+}
+
+// Two entries with one id, and entries with no id a cursor can hold: each
+// turn is read once and every run ends.
+func TestTurnSource_RepeatedAndUnusableIDs(t *testing.T) {
+	for _, id := range []string{"same", "", "a|b,c"} {
+		for _, limit := range []int{1, 2, 50} {
+			t.Run(fmt.Sprintf("id %q limit %d", id, limit), func(t *testing.T) {
+				r := newTurnRig(t)
+				s := r.session("claude", "a1", time.Hour, exchange("u0", 0)...)
+				r.want("first", r.run(limit), "u0")
+				r.feeds[s] = slices.Concat(exchange("u0", 0), exchange(id, 2), exchange("u1", 4), exchange(id, 6))
+				if got := r.run(limit); len(got) != 3 {
+					t.Fatalf("learned %q, want 3 turns", got)
+				}
+				r.want("at rest", r.run(limit))
+			})
+		}
+	}
+}
+
+// A session read again (an old mark) labels only the turns the learner does
+// not know: a learned one keeps its category, a refused one is not counted
+// again.
+func TestTurnSource_ReadAgainLabelsOnlyNewTurns(t *testing.T) {
+	r := newTurnRig(t)
+	s := r.session("claude", "a1", time.Hour, append(exchange("u1", 0), exchange("u2", 2)...)...)
+	src := TurnSource(func(rs db.RecentWorkbenchSession) ([]sessionfeed.Entry, error) { return r.feeds[rs.ID], nil }).(turnSource)
+	src.now = func() time.Time { return r.now }
+	learn := func(l *fakeLabeler) LearnStats {
+		t.Helper()
+		st, err := Learn(context.Background(), r.d, r.wb, LearnOptions{Sources: []Source{src}, Labeler: l, BatchSize: 1, Now: src.now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	// The first turn offered (the newest) is learned, the other one refused.
+	first := &fakeLabeler{reply: func(_ int, items []LabelItem) ([]Label, error) {
+		if strings.Contains(items[0].Choice, "u2") {
+			return repeatLabels("tests", wmBool(true), wmBool(false), len(items)), nil
+		}
+		return repeatLabels("no such category", nil, nil, len(items)), nil
+	}}
+	if st := learn(first); st.Written != 1 || st.Unlabelled != 1 {
+		t.Fatalf("first: %+v", st)
+	}
+
+	tx, err := r.d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.SetWatchmanCursor(tx, r.wb, "turn", fmt.Sprintf("%d:9|end", s)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	r.feeds[s] = append(r.feeds[s], exchange("u3", 4)...)
+	again := &fakeLabeler{label: "finish"}
+	if st := learn(again); st.Written != 1 || st.Unlabelled != 0 {
+		t.Fatalf("read again: %+v", st)
+	}
+	if len(again.got) != 1 || !strings.Contains(again.got[0].Choice, "u3") {
+		t.Fatalf("labelled %+v, want the new turn alone", again.got)
 	}
 }

@@ -81,6 +81,7 @@ failure/rate-limit pass
 feed/cursor-resume pass
 feed/format-version pass
 feed/seq-gap unsupported: agy has no export to fetch a lost record from: its transcript is the only source
+feed/silent-turn pass
 feed/transcript pass
 feed/truncated-last-line pass
 feed/unknown-record pass

@@ -87,3 +87,6 @@ WatchtowerDesktop/Sources/CodeEditorWeb/textmate/
 
 # scripts/coverage-gate.sh SHARD=K/N hands internal/db profiles to --merge here.
 /coverage-out/
+
+# Reports of `watchtower memory digest-compare` and `retrieve-compare` (live data)
+memory-*-compare-report.md

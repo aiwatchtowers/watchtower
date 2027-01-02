@@ -138,6 +138,31 @@ func TestOrchestratorFeedSlice_MergeCardCarriesPRURL(t *testing.T) {
 	}
 }
 
+// TestOrchestratorFeedSlice_MergeCardSaysWhy: why a merge waits for the owner
+// goes out as its one word; a card without one carries no key, so an older
+// phone reads what it read before.
+func TestOrchestratorFeedSlice_MergeCardSaysWhy(t *testing.T) {
+	fx := newOrchFx(t)
+	fx.merge(fx.session(), orchNow.Add(-time.Hour))
+	card := func() map[string]any {
+		_, p := record(t, OrchestratorFeed(fx.d, fx.opts()))
+		for _, e := range p["entries"].([]any) {
+			if merge, ok := e.(map[string]any)["merge"].(map[string]any); ok {
+				return merge["card"].(map[string]any)
+			}
+		}
+		t.Fatalf("no merge card: %v", p)
+		return nil
+	}
+	if why, ok := card()["reason"]; ok {
+		t.Fatalf("reason %v of a merge the setting leaves to the owner", why)
+	}
+	exec(t, fx.d, `UPDATE watchman_items SET owner_merge_card = json_set(owner_merge_card, '$.reason', ?) WHERE kind = 'merge'`, db.OwnerMergeWrote)
+	if why := card()["reason"]; why != "owner_wrote" {
+		t.Fatalf("reason %v", why)
+	}
+}
+
 // orchPublisher is a hub's state, relay and publisher over sources; each
 // publisher() call is a new start over the same state and relay.
 func orchPublisher(t *testing.T, sources ...hubslices.Source) (*state.Store, *memfake.Fake, func() *hubslices.Publisher) {

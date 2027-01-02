@@ -3,7 +3,6 @@ package sessionfeed
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,10 +44,15 @@ type Conversation struct {
 
 // Rollout reports that c is read with a harness module's rollout dialect
 // rather than as a Claude Code transcript.
-func (c Conversation) Rollout() bool { return c.writer() != claudeID }
+func (c Conversation) Rollout() bool { return c.harnessID() != claudeID }
 
-// writer is the harness that wrote Path ("" is Claude Code's).
-func (c Conversation) writer() harness.ID { return cmp.Or(c.Harness, claudeID) }
+// harnessID is c's harness; a conversation that names none is Claude Code's.
+func (c Conversation) harnessID() harness.ID {
+	if c.Harness == "" {
+		return claudeID
+	}
+	return c.Harness
+}
 
 // known reports ErrNoDialect for a harness whose records this package
 // cannot read: the line readers (LiveOf, TestOutput, FindSubagent) know the
@@ -446,15 +450,23 @@ func fillAskAnswers(entries []Entry, asks AskLookup) {
 }
 
 // readConversation reads c from after (nil = from its start): a PulledFeed's
-// by its module, any other from its file.
+// by its module, any other from its file. Answers that say nothing are left
+// out (withoutSilent).
 func readConversation(ctx context.Context, c Conversation, after *Cursor) (*Result, error) {
+	var (
+		res *Result
+		err error
+	)
 	if p, ok := pulledOf(c); ok {
-		return p.ReadConversation(ctx, c, after)
+		res, err = p.ReadConversation(ctx, c, after)
+	} else {
+		var start int64
+		if after != nil {
+			start = after.Offset
+		}
+		res, err = parseFile(ctx, c, start)
 	}
-	if after != nil {
-		return parseFile(ctx, c, after.Offset)
-	}
-	return parseFile(ctx, c, 0)
+	return withoutSilent(c.harnessID(), res), err
 }
 
 // parseFile parses a conversation's transcript from byte offset start. A

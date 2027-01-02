@@ -46,7 +46,8 @@ type HygieneReport struct {
 // Hygiene runs the daily retention pass: on a CloudKit transport it deletes
 // every mailbox record older than ActionMaxAge (server time) that no longer
 // has work — a phone action already decided, a control, the hub's own
-// records, anything nobody here can open — and then prunes the ledger. The
+// records, anything nobody here can open; never one at a phone's device
+// record name (atDeviceName) — and then prunes the ledger. The
 // stamp is written only after a run without errors, so a failed one is
 // retried at the next call.
 func (p *Processor) Hygiene(ctx context.Context) (HygieneReport, error) {

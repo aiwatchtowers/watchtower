@@ -189,6 +189,30 @@ final class ChatComposerPhoneTests: XCTestCase {
         XCTAssertEqual(view.selectedRange, NSRange(location: 8, length: 0))
     }
 
+    /// List items, an outside tail and undo edit the text storage, which posts no change notification: past the six-line
+    /// limit they still scroll to the caret (#1508).
+    func testStorageEditsPastTheLimitKeepTheCaretInView() throws {
+        let box = Box()
+        let view = try host(box)
+        view.becomeFirstResponder()
+        func caretShows() -> Bool {
+            guard let end = view.selectedTextRange?.end else { return false }
+            let caret = view.caretRect(for: end)
+            return view.isScrollEnabled && caret.minY >= view.bounds.minY - 1 && caret.maxY <= view.bounds.maxY + 1
+        }
+        view.insertText("- a")
+        for item in 2...10 {
+            view.insertText("\n")
+            if item > 6 { XCTAssertTrue(pump(until: caretShows), "Return, line \(item)") } else { pump() }
+            view.insertText("a")
+            pump()
+        }
+        box.text += "\nadded\nfrom\noutside"
+        XCTAssertTrue(pump { view.text.hasSuffix("outside") && caretShows() }, "an outside tail")
+        view.undoManager?.undo()
+        XCTAssertTrue(pump { !view.text.hasSuffix("outside") && caretShows() }, "its undo")
+    }
+
     /// The picker opens on the `@` before the caret; Return still continues the list (Send stays on the button).
     func testPhoneReturnContinuesListWithPickerOpen() throws {
         let box = Box()

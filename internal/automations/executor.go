@@ -554,7 +554,7 @@ func (e *Executor) liveRuns() []int64 {
 // slot run the owner cancelled is ended in its row while its Execute still
 // runs. Another process's runs (a CLI command's built-in run) are not
 // here: one the owner cancels while its effect is in flight can still be
-// settled under it, as an owner's --force can (docs/features/always-on-hub.md).
+// settled under it, as an owner's --force can (docs/features/always-on-hub-effects.md).
 var processLive = liveSet{runs: map[*db.DB]map[int64]int{}}
 
 // liveSet counts live run ids per database.

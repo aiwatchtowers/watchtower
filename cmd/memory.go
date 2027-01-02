@@ -159,9 +159,9 @@ func init() {
 	memoryMigrateSlackIDsCmd.Flags().Bool("dry-run", false, "print what would be rewritten without writing")
 	memorySeedCmd.Flags().Bool("dry-run", false, "print what would be CREATED without writing (alias stitches and skips are not previewed)")
 	memoryDigestCompareCmd.Flags().Duration("since", 7*24*time.Hour, "compare legacy channel digests written within this lookback")
-	memoryDigestCompareCmd.Flags().String("out", "docs/specs/memory-digest-compare-report.md", "path to write the markdown compare report")
+	memoryDigestCompareCmd.Flags().String("out", "memory-digest-compare-report.md", "path to write the markdown compare report")
 	memoryRetrieveCompareCmd.Flags().Duration("since", 24*time.Hour, "briefing surface: compare notable revisions since this lookback")
-	memoryRetrieveCompareCmd.Flags().String("out", "docs/specs/memory-retrieve-compare-report.md", "path to write the markdown compare report")
+	memoryRetrieveCompareCmd.Flags().String("out", "memory-retrieve-compare-report.md", "path to write the markdown compare report")
 	memoryRetrieveCompareCmd.Flags().StringSlice("surface", []string{"recall", "briefing", "meeting_prep"}, "which surfaces to compare (recall, briefing, meeting_prep)")
 }
 

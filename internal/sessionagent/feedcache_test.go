@@ -194,6 +194,9 @@ func TestFeedCacheReadOnEqualsReadWhole(t *testing.T) {
 		{"owner", a(r.userRecord("u1", "please add a flag"))},
 		{"agent starts", a(r.agentRecord("m1", textBlock("Looking")))},
 		{"agent grows", a(r.agentRecord("m1", textBlock("Looking at the code")))},
+		{"agent says nothing", a(r.agentRecord("q1", textBlock("No response requested.")))},
+		{"agent says nothing again", a(r.agentRecord("q2", textBlock("No response requested.")))},
+		{"the silent answer grows into a text", a(r.agentRecord("q2", textBlock("No response requested. But look at this")))},
 		{"calls", a(r.agentRecord("m2",
 			callBlock("agent1", "Agent", obj{"subagent_type": "Explore", "description": "look around"}),
 			callBlock("agent2", "Agent", obj{"description": "second"}),
@@ -241,6 +244,7 @@ func TestFeedCacheReadOnEqualsReadWhole(t *testing.T) {
 		{"second conversation, no file", func() { r.use("conv-b") }},
 		{"second conversation, empty", b("")},
 		{"second conversation, nothing shown", b(`{"type":"mode"}` + "\n")},
+		{"second conversation starts with a silent answer", b(r.agentRecord("q3", textBlock("No response requested.")))},
 		{"second conversation speaks", b(r.userRecord("v1", "a new chat"))},
 		{"an id of the first conversation", b(r.agentRecord("m1", textBlock("other text")))},
 		{"a call id of the first conversation", b(r.userRecord("v2", []obj{resultBlock("agent1", "not this one", false)}))},
@@ -260,12 +264,15 @@ func TestFeedCacheReadOnEqualsReadWhole(t *testing.T) {
 	// The fixture shows what it is for.
 	es, _ := r.read()
 	assert.Equal(t, "Looking at the code, done", entryByID(es, "m1").Text)
+	assert.Nil(t, entryByID(es, "q1"), "a silent answer is not shown")
+	assert.Nil(t, entryByID(es, "q3"), "a silent answer is not shown")
+	assert.Equal(t, "No response requested. But look at this", entryByID(es, "q2").Text)
 	assert.Equal(t, "the second report", entryByID(es, "agent1").Subagent.ParentReport)
 	assert.Equal(t, "no such session", entryByID(es, "send2").Peer.Error)
 	assert.Equal(t, int64(12), entryByID(es, "start1").Peer.SessionID)
 	assert.Equal(t, "Found three things.", entryByID(es, "u12").Task.Result)
 	assert.Equal(t, "Which colour?", entryByID(es, "u13").Title)
-	assert.False(t, entryByID(es, "conv-b:sep").At.IsZero())
+	assert.Equal(t, entryByID(es, "v1").At, entryByID(es, "conv-b:sep").At, "the separator has the time of the first entry shown")
 }
 
 func TestFeedCacheReadOnEqualsReadWholeForARollout(t *testing.T) {

@@ -307,4 +307,69 @@ extension WatchmanJournalQueriesTests {
         XCTAssertEqual(card(pr: -1).line, "Merging into main is yours on this project.")
         XCTAssertEqual(card(pr: -1).buttons, [.iMergedIt])
     }
+
+    /// Go's stored card with why the merge is the owner's; `reason` nil = a card from before the field.
+    private func stored(
+        pr: Int, base: String, title: String, reason: String?, hasCI: Bool = true, notLanded: Bool = false, ask: String = ""
+    ) throws -> OrchestratorMergeCardText {
+        var fields: [String: Any] = ["pr": pr, "base": base, "branch": "task/inbox-cleanup", "title": title, "has_ci": hasCI]
+        fields["reason"] = reason
+        if notLanded { fields["not_landed_at"] = "2026-12-10T11:00:00Z" }
+        let json = try XCTUnwrap(String(bytes: JSONSerialization.data(withJSONObject: fields), encoding: .utf8))
+        return OrchestratorMergeCardText(WatchmanOwnerMerge(
+            itemID: 50, sessionID: 62, targetID: 0, workbenchID: 1, folder: "", since: .distantPast,
+            card: try XCTUnwrap(WatchmanOwnerMerge.Card.parse(json)), ask: ask))
+    }
+
+    /// The owner wrote after the review: the card says that is why the merge is his, with today's buttons.
+    func testMergeCardSaysTheOwnerWrote() throws {
+        let pr = try stored(pr: 12, base: "main", title: "Quiet start", reason: "owner_wrote")
+        XCTAssertEqual(pr.line, "PR #12 is approved and green. You wrote after the review, so merging into main is yours.")
+        XCTAssertEqual(pr.buttons, [.openPR(12), .iMergedIt])
+        XCTAssertNil(pr.command)
+
+        let task = try stored(pr: 0, base: "feature/quiet-start", title: "Inbox cleanup", reason: "owner_wrote")
+        XCTAssertEqual(
+            task.line,
+            "Task Inbox cleanup is approved. You wrote after the review, so merging it into feature/quiet-start is yours:")
+        XCTAssertEqual(
+            task.command,
+            "git switch feature/quiet-start && git pull --ff-only && git merge task/inbox-cleanup && git push")
+        XCTAssertEqual(task.buttons, [.copy, .iMergedIt])
+
+        XCTAssertEqual(
+            try stored(pr: 12, base: "main", title: "T", reason: "owner_wrote", hasCI: false).line,
+            "PR #12 is approved (this repo has no CI). You wrote after the review, so merging into main is yours.")
+        XCTAssertEqual(
+            try stored(pr: 0, base: "main", title: "T", reason: "owner_wrote", hasCI: false).line,
+            "Task T is approved (this repo has no CI). You wrote after the review, so merging it into main is yours:")
+    }
+
+    /// No reason, or one this app does not know: today's text. "Not in … yet" and "Checking…" never name it.
+    func testMergeCardKeepsItsTextWithoutAKnownReason() throws {
+        for reason in [nil, "", "later_reason"] {
+            XCTAssertEqual(try stored(pr: 12, base: "main", title: "T", reason: reason).line,
+                           "PR #12 is approved and green. Merging into main is yours on this project.")
+            XCTAssertEqual(try stored(pr: 0, base: "main", title: "T", reason: reason).line,
+                           "Task T is approved. Merging it into main is yours:")
+        }
+        for pr in [0, 12] {
+            let missing = try stored(pr: pr, base: "main", title: "T", reason: "owner_wrote", notLanded: true)
+            XCTAssertEqual(missing.line, "Not in main yet. Watchman could not see this merge. Settle it on your word?")
+            XCTAssertEqual(missing.buttons, pr == 0 ? [.settleAnyway, .checkAgain] : [.openPR(12), .iMergedIt])
+            let checking = try stored(pr: pr, base: "main", title: "T", reason: "owner_wrote", ask: "check")
+            XCTAssertEqual(checking.line, "Checking…")
+            XCTAssertEqual(checking.buttons, [])
+        }
+    }
+
+    /// Only a string is a reason: `null` or another type is none, and the rest of the card still reads.
+    func testReasonOfAnotherTypeIsNoReason() throws {
+        for reason in ["null", "5", "true", #"{"kind":"owner_wrote"}"#, #"["owner_wrote"]"#] {
+            let json = #"{"pr":12,"base":"main","branch":"b","title":"T","has_ci":true,"reason":"# + reason + "}"
+            let card = try XCTUnwrap(WatchmanOwnerMerge.Card.parse(json), reason)
+            XCTAssertEqual(card.reason, "", reason)
+            XCTAssertEqual(card.pr, 12, reason)
+        }
+    }
 }

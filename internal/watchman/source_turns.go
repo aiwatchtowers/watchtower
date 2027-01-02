@@ -7,13 +7,13 @@ import (
 	"log"
 	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"watchtower/internal/db"
-	"watchtower/internal/harness"
 	"watchtower/internal/instructions"
 	"watchtower/internal/logredact"
 	"watchtower/internal/sessionfeed"
@@ -59,8 +59,11 @@ type turnSource struct {
 func (turnSource) Name() string { return "turn" }
 
 // turnPos addresses an owner entry: session id, then entry index in its feed.
-// key is its entry id where the harness reads its chats itself: such a feed
-// can come back rebuilt, with the same entries at other indexes.
+// key is its entry id ("#<index>" for an entry with none a cursor can hold):
+// the same entries can come back at other indexes, in a feed its harness
+// rebuilt or after an update that shows fewer of them. Only a mark that names
+// no entry has no key: its idx is 0 or less, or it was written by a version
+// that kept the index alone.
 type turnPos struct {
 	sid int64
 	idx int
@@ -78,19 +81,29 @@ func (p turnPos) String() string {
 // turnFeed is one session's owner turns.
 type turnFeed struct {
 	items   []turnItem
-	at      map[string]int // entry id -> index, for a feed that can be rebuilt
+	at      map[string][]int // key -> indexes, ascending: an id can repeat
 	partial bool
 }
 
-// index is where p's entry is now, or gone when the feed no longer has it.
+// index is where p's entry is now, or gone when the feed no longer has it or
+// p is an old mark with the index alone, which may have moved. Of entries
+// with one id it is p's own index, else the nearest before it, else the first.
 func (f turnFeed) index(p turnPos, gone int) int {
 	if p.key == "" {
+		if p.idx > 0 {
+			return gone
+		}
 		return p.idx
 	}
-	if i, ok := f.at[p.key]; ok {
-		return i
+	is := f.at[p.key]
+	if len(is) == 0 {
+		return gone
 	}
-	return gone
+	n, found := slices.BinarySearch(is, p.idx)
+	if !found && n > 0 {
+		n--
+	}
+	return is[n]
 }
 
 // last is the feed's last owner turn, or the place before its first entry.
@@ -106,7 +119,27 @@ type turnItem struct {
 	p   db.WatchmanPrecedent
 }
 
-// Next returns owner turns newer than the cursor's hi mark first (oldest of
+// Next returns the turns at cursor (turnsAt) the learner does not know yet. A
+// session read again offers its learned and refused turns once more: they keep
+// what they have and cost no labelling. So a batch can be empty while the
+// cursor moves.
+func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, cursor string, limit int) ([]db.WatchmanPrecedent, string, bool, error) {
+	offered, next, done, err := s.turnsAt(ctx, d, workbenchID, cursor, limit)
+	if err != nil || len(offered) == 0 {
+		return offered, next, done, err
+	}
+	keys := make([]string, len(offered))
+	for i, p := range offered {
+		keys[i] = p.SourceKey
+	}
+	known, err := d.WatchmanKnownKeys(workbenchID, s.Name(), keys)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("watchman turn source: %w", err)
+	}
+	return slices.DeleteFunc(offered, func(p db.WatchmanPrecedent) bool { return known[p.SourceKey] }), next, done, nil
+}
+
+// turnsAt returns owner turns newer than the cursor's hi mark first (oldest of
 // them first, so hi moves without gaps), then older than its lo mark,
 // newest first. The cursor is "<hi sid>:<hi idx>|<lo sid>:<lo idx>"; the lo
 // mark is "end" (turnBackfillDone) once the backfill has drained, so a done
@@ -114,10 +147,11 @@ type turnItem struct {
 // tracks: a third part "|<sid>:<idx>,…" marks, per session below hi still
 // active within turnReadGrace, the last turn read, so a new owner turn in an
 // older session that is still running is read too (a session idle past the
-// grace leaves the list once read to its end). A mark of a feed that can be
-// rebuilt is "<sid>:<idx>:<entry id>", and the id counts: after it nothing is
-// skipped or read twice when the indexes moved, and when the id is gone the
-// session is read again (a turn is stored once, by its entry id).
+// grace leaves the list once read to its end). A mark of a turn is
+// "<sid>:<idx>:<entry id>", and the id counts: after it nothing is skipped or
+// read twice when the indexes moved, and when the id is gone, or an older
+// version wrote none, the session is read again (a turn is stored once, by its
+// entry id).
 // A turn that turns up before the marked entry later is not read.
 //
 // A session read in part never stops the others and never holds learning
@@ -125,7 +159,7 @@ type turnItem struct {
 // run until it is idle past turnReadGrace, then it is given up as an
 // unreadable one is. Given up, it is still read once a run while it is the
 // workbench's newest session with turns or marks.
-func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, cursor string, limit int) ([]db.WatchmanPrecedent, string, bool, error) {
+func (s turnSource) turnsAt(ctx context.Context, d *db.DB, workbenchID int64, cursor string, limit int) ([]db.WatchmanPrecedent, string, bool, error) {
 	hi, lo, loDone, has, marks, err := parseTurnCursor(cursor)
 	if err != nil {
 		return nil, "", false, err
@@ -385,17 +419,15 @@ func (s turnSource) turnsOf(rs db.RecentWorkbenchSession) (turnFeed, error) {
 	if err != nil {
 		return turnFeed{}, logredact.Errorf("watchman turns of session %d: %s", rs.ID, logredact.Text(err.Error()))
 	}
-	var at map[string]int
-	if (sessionfeed.Conversation{Harness: harness.ID(rs.Kind)}).Pulled() {
-		at = map[string]int{}
-	}
+	at := map[string][]int{}
 	var items []turnItem
 	agentText, conv := "", ""
 	for i, e := range entries {
-		pos := turnPos{sid: rs.ID, idx: i}
-		if at != nil && e.ID != "" && !strings.ContainsAny(e.ID, "|,") {
-			at[e.ID], pos.key = i, e.ID
+		pos := turnPos{sid: rs.ID, idx: i, key: e.ID}
+		if e.ID == "" || strings.ContainsAny(e.ID, "|,") {
+			pos.key = "#" + strconv.Itoa(i)
 		}
+		at[pos.key] = append(at[pos.key], i)
 		if e.Conversation != conv {
 			agentText, conv = "", e.Conversation
 		}

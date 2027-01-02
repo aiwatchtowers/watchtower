@@ -10,7 +10,7 @@ A session stops whenever it needs you; Watchman can answer instead.
 <!-- learn
 id: watchman-setup-learning
 title: See how well a stand-in would decide
-text: Press **Start learning** in **Project setup…**, in a workbench's **…** menu, to test it on your choices.
+text: Press **Start learning** in **Project Setup…**, in a workbench's **…** menu, to test it on your choices.
 area: development
 level: power
 kind: feature
@@ -81,7 +81,7 @@ kind: tip
 since: 0.37.1
 -->
 
-**Watchman** on a session's strip hands it over (a shield in a split), on a target's panel every session under it, later ones too, and **Hand all running sessions to Watchman** in the menu bar, all with a goal, merging and approvers chosen. Until **Take back**, Watchman answers their asks, spec reviews and Claude Code permission prompts (not reviews with questions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first); with a goal, the [Watchman view](watchman-view.md) replaces the terminal.
+**Watchman** on a session's strip hands it over (a shield in a split), on a target's panel every session under it, later ones too, and **Hand all running sessions to Watchman** in the menu bar, all with a goal, merging and approvers chosen. Until **Take back**, Watchman answers their asks, spec reviews and Claude Code permission prompts (not reviews with questions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first); with a goal, the [Watchman view](watchman-view.md) replaces one session's terminal; the others keep theirs.
 
 The sheet drafts the goal and **Done when** list; edit, drag or remove lines. **Hand over** needs a goal and a line, and asks [who approves](#who-approves) and who merges if never chosen. An optional instruction works within its limits. The armed button's menu edits them (**Goal and criteria…**, **Instruction…**). **Reload** replaces your text with a goal changed elsewhere.
 
@@ -93,7 +93,7 @@ A stopped agent is nudged after 3 min, at most 3 times, then waits for you or is
 
 **Take back** (**Undo** for 8 s) stops new decisions; one under way finishes. If its target is handed over too, only the direct one ends. [Sub-sessions](watchman-view.md#sub-sessions) go with it.
 
-The first hand-over starts the workbench's learning (estimated on the sheet). Until it ends, questions wait for it or for you; permission prompts come to you. It warns when main is unprotected on GitHub (**Accept for this repository** ends that), a git guard is missing or a folder lacks Watchman's guard (Repair, restart the session). Pushing to main, releases, messages to people and your own limits stay yours: a guard stops the agent and you press **Allow** or **Don't allow…**.
+The first hand-over starts the workbench's learning (estimated on the sheet). Until it ends, questions wait for it or for you; permission prompts come to you. It warns when main is unprotected on GitHub (**Accept for this repository** ends that), a git guard is missing or a folder lacks Watchman's guard (Repair, restart the session). Pushing to main, releases, messages to people and your own limits stay yours: the guard stops the agent; you press **Allow** or **Don't allow…**.
 
 ### Who approves
 <!-- learn
@@ -121,7 +121,7 @@ replaces: [watchman-first-report]
 changed: By default, reports now come every 30 minutes when something changed, not every two hours.
 -->
 
-A handed-over session's Watchman view (iPhone: session screen) reports what moved, what is stuck and what Watchman did. With reports on, the first comes 5 min after a goal's hand-over (later sessions keep its schedule), or sooner when the session stops. In a goal's first report Watchman may rewrite the goal and **Done when**, showing old and new; ask in the chat to restore. It nudges, restarts, starts tasks too. Then every 30 min if something changed; set 15 min to 6 h, or off, under **Progress report** in **Project Setup…** or `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A later change to the goal or instruction is a card you approve. If it needs you, it asks; your answer speeds the next. Away, your phone alerts you ([iPhone alerts](iphone-alerts.md)). They stop at a reached goal or Take back.
+The Watchman view (iPhone: session screen) reports what moved, what is stuck and what Watchman did. With reports on, the first comes 5 min after a goal's hand-over (later sessions keep its schedule), or sooner when the session stops. In a goal's first report Watchman may rewrite the goal and **Done when**, showing old and new; ask in the chat to restore. It nudges, restarts, starts tasks too. Then every 30 min if something changed; set 15 min to 6 h, or off, under **Progress report** in **Project Setup…** or `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A later change to the goal or instruction is a card you approve. If it needs you, it asks; your answer speeds the next. Away, your phone alerts you ([iPhone alerts](iphone-alerts.md)). They stop at a reached goal or Take back.
 
 ### Read the night's journal
 <!-- learn
@@ -151,7 +151,7 @@ replaces: [watchman-tab-feedback]
 changed: The buttons are back in the Inbox's **Watchman** entry.
 -->
 
-**OK** keeps and teaches it. **Correct…** asks what you would have decided and types it into the session; an ended one gets a new session on its target (not handed over). "Not sent — …" has **Retry**. Unconfirmed, it may have been sent: check the terminal. On the iPhone both are on decision lines in a session's [Watchman chat](watchman-view.md).
+**OK** keeps and teaches it. **Correct…** asks what you would have decided and types it into the session; an ended one gets a new session on its target (not handed over). "Not sent — …" has **Retry**. Unconfirmed: look in the terminal first. On the iPhone both are on decision lines in a session's [Watchman chat](watchman-view.md).
 
 ## When it's empty or wrong
 

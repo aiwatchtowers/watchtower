@@ -108,7 +108,7 @@ func ModelAttemptUsage(a providerrouting.Attempt, o providerrouting.Outcome) Mod
 	for _, c := range o.Calls {
 		// The budget debits fresh input plus output, as the unrouted path
 		// does; cache reads and writes stay in the leaf ledger only
-		// (docs/features/automations.md#budgets).
+		// (docs/features/automations-runs.md#budgets).
 		in := c.Input
 		// Non-estimated leaf facts include authoritative reported zeros and
 		// children that never started. Only a leaf that reported nothing at

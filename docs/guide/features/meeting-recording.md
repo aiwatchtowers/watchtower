@@ -174,14 +174,14 @@ An imported voice only suggests a name until you confirm it. Turn the whole feat
 
 ## When it's empty or wrong
 
-- **No Record button:** the event is more than 10 minutes away or over, or the Mac is below macOS 14.4.
+- **No Record button:** the event is more than 10 minutes away or over. Greyed out: a recording runs, or macOS is below 14.4.
 - **"No speech recognized":** the note says whether call audio was missing. Check the output device.
 - **Only your voice in the transcript:** call audio was not captured. The **No call audio** warning fires during the call.
 - **Different people share one "Speaker N":** lower **Diarization threshold** (0.3 to 0.9) in **Settings → Meetings**.
-- **Transcription or recap failed:** the audio is kept. Use **Retry** on the failed pill, **Re-transcribe** under the transcript, or **Generate recap** on the Recap tab.
+- **Transcription or recap failed:** the audio is kept. **Retry** on the failed pill, **Re-transcribe** under the transcript, or **Generate recap** on the Recap tab.
 - **"Recap is waiting…":** it needs the local model, or your OK for Claude or Codex.
-- **The app quit mid-recording:** at the next launch the pill offers **Transcribe recovered recording** (the end may be missing); or dismiss it.
-- **"Speaker names were updated — regenerate the recap?":** names changed after the recap. To update it, click **Regenerate**.
+- **The app quit mid-recording:** at next launch the pill offers **Transcribe recovered recording** (the end may be missing); or dismiss it.
+- **"Speaker names were updated — regenerate the recap?":** names changed after the recap. Click **Regenerate**.
 
 More: [Recording or transcript problems](../troubleshooting/recording-or-transcript-problems.md).
 

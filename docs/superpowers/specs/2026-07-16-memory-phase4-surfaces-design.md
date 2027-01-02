@@ -1,7 +1,7 @@
 # Secretary Memory Phase 4 — Surfaces: Design Spec
 
 > Date: 2026-07-16. Branch: `feature/memory-phase4` (stacked on `feature/memory-phase3`; merges into `feature/secretary-memory`, PR #36 draft).
-> Background: `docs/specs/memory-design-notes.md` (the surface concepts were designed in the original brainstorm: working-memory injection, revision journal in briefings, lazy in-context questions, the arguing secretary via inbox, reflection), `docs/superpowers/specs/2026-07-15-memory-phase3-semantic-tier-design.md` (beliefs/map this phase surfaces), `docs/inventory/memory.md` (MEM-01..08), `docs/inventory/inbox-pulse.md` + `dashboard.md` (INBOX/DASH contracts this phase must not break).
+> Background: `docs/superpowers/specs/memory-design-notes.md` (the surface concepts were designed in the original brainstorm: working-memory injection, revision journal in briefings, lazy in-context questions, the arguing secretary via inbox, reflection), `docs/superpowers/specs/2026-07-15-memory-phase3-semantic-tier-design.md` (beliefs/map this phase surfaces), `docs/inventory/memory.md` (MEM-01..08), `docs/inventory/inbox-pulse.md` + `dashboard.md` (INBOX/DASH contracts this phase must not break).
 
 ## Context
 
@@ -81,7 +81,7 @@ Go: migration (dispute_pending + chat floor), evidence-grammar extension, ingest
 
 ## Validation (→ final-validation-task Section 2)
 
-Staged-disagreement drill: tell the secretary in Discuss something contradicting an existing belief → next consolidation: owner evidence lands (chat ref), belief updates per rank math; force the reverse (secretary's evidence against owner statement) → dispute situation appears on the dashboard with working links; briefing next morning carries the revision line; reflection produces a sane weekly note. Full protocol written into `docs/specs/memory-final-validation-task.md` Section 2 when this phase lands.
+Staged-disagreement drill: tell the secretary in Discuss something contradicting an existing belief → next consolidation: owner evidence lands (chat ref), belief updates per rank math; force the reverse (secretary's evidence against owner statement) → dispute situation appears on the dashboard with working links; briefing next morning carries the revision line; reflection produces a sane weekly note. Full protocol written into `docs/superpowers/specs/memory-final-validation-task.md` Section 2 when this phase lands.
 
 ## Open questions (documented defaults, not blockers)
 

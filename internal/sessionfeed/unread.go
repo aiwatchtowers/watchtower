@@ -148,7 +148,7 @@ func lineHead(br *bufio.Reader) (head []byte, n int64, err error) {
 }
 
 func ownerPartOf(c Conversation) func(Part) (Part, bool) {
-	if h, err := harness.Lookup(c.writer()); err == nil {
+	if h, err := harness.Lookup(c.harnessID()); err == nil {
 		if o, ok := harness.As[OwnerRecords](h); ok {
 			return func(rec Part) (Part, bool) { return o.OwnerPart(c, rec) }
 		}
