@@ -10,7 +10,7 @@
 | Approach A: the harness's own tool search, no loader of ours | the owner, ask #3594 |
 | The tools go on all four full chats, not on main alone (house rule: a tool on main is on every full chat) | the author, for the owner to confirm in this review |
 | No snooze and no `in_review` from a chat: the tools' limits stay as they are on `--targets`. Snooze is the owner's own gesture (ask #1311); `in_review` is a workbench status | the author, inherited |
-| A chat bound to a workbench does not see the personal list, so it cannot reorganise it | the author; follows PROJ-01 and ask #2118 |
+| A chat bound to a workbench does not see the personal list, so it has nothing to reorganise from; an id it got another way still works, after Approve | the author; follows PROJ-01 and ask #2118 |
 | A create fails when a target in its `move_ids` was moved after the proposal, for the chats and for an outside agent on `mcp --targets` alike | the author, after review round 1 |
 | TGT-BRIEF-01 is amended too: its text says every chat creates top-level tasks only, and a target's chat may only create outside its vertical line | the owner, ask #3600 ("yes, all four chats") |
 | The prompt asks for `limit` 200 and for a word to the owner when the list is full: `list_targets` gives 50 by default, 200 at most, and no sign that it was cut | the author, after plan review round 1 |
@@ -54,7 +54,7 @@ Limits, checks and the stored `titles`/`was`/`children` do not change. One thing
 
 ### A chat bound to a workbench
 
-The chat of a workbench's target, automation or ask reads that workbench's board only: `list_targets` and `get_target` never show it a personal target (PROJ-01, ask #2118). This does not change. The tools are mounted there too, and a new personal target can be proposed, but there are no ids to move or change. A board target's id is refused ("is on a workbench board; these tools change personal targets only"). The prompt line tells the chat to send the owner to the main chat for that.
+The chat of a workbench's target, automation or ask reads that workbench's board only: `list_targets` and `get_target` never show it a personal target (PROJ-01, ask #2118). This does not change. The tools are mounted there too, and a new personal target can be proposed, but the chat finds no ids to move or change. An id it got another way (the owner typed it, or an applied create returned it) is accepted like in any full chat, and waits for Approve. A board target's id is refused ("is on a workbench board; these tools change personal targets only"). The prompt line tells the chat to send the owner to the main chat for that.
 
 ### Approval and trust
 
@@ -80,7 +80,7 @@ The cards, their text and their titles exist on both sides (`ActionSummaryLines`
 
 ### A brief list
 
-`list_targets` takes `brief: true`. Each row then has only `id`, `text` (cut to 60 characters, the last one "…"), `parent_id`, `status`, `priority` and `due_date`; an empty parent or date is left out. Filters, order, limits and workbench scoping are the same code. Without `brief` the answer does not change. The size that counts is the text the MCP server sends, which is indented JSON. With cut Cyrillic titles, five-digit ids, status `in_progress` and a due date with a time, 200 rows are about 55,400 bytes there; a test on the MCP answer pins a limit of 60,000. The agent opens one target with `get_target` when it needs the rest. It is a read: it writes nothing, and a failure in it leaves nothing behind.
+`list_targets` takes `brief: true`. Each row then has only `id`, `text` (cut to 60 characters, the last one "…"), `parent_id`, `status`, `priority` and `due_date`; an empty parent or date is left out. Filters, order, limits and workbench scoping are the same code. Without `brief` the answer does not change. The size that counts is the text the MCP server sends, which is indented JSON. With cut Cyrillic titles, five-digit ids, status `in_progress` and a due date with a time, 200 rows are about 55,400 bytes there; a test on the MCP answer pins a limit of 60,000. Titles in a script of three bytes a character reach about 67,200 bytes; the harness limit is in tokens, so 60,000 is a margin and not an exact edge. The agent opens one target with `get_target` when it needs the rest. It is a read: it writes nothing, and a failure in it leaves nothing behind.
 
 ## Writers of the same rows, and who wins
 
@@ -99,7 +99,7 @@ Personal targets (`targets` with no workbench) are written by: the owner in the 
 | F6 | The agent names a workbench target | Refused at the proposal, no row | new chat case in `TestPersonalTargets_RefuseWorkbenchTargets` |
 | F6a | A chat bound to a workbench tries to reorganise | `list_targets` gives the board only; a board id is refused; a plain create is accepted | new `TestPersonalTargets_InAChatBoundToAWorkbench` |
 | F6b | A target's chat proposes one change both as a block and as a card, and both are approved | The later block wins; a sub-target is doubled. Not prevented, only told not to | the added sentence is asserted in `TestActionsContract_ListsEveryWriteToolOfTheSurface` (target only) |
-| F6c | The owner has 200 targets with long notes | The brief list, as the MCP server sends it, stays under 60,000 bytes, so the harness does not cut it | new `TestListTargetsBriefAnswerStaysSmall` in `internal/mcp` |
+| F6c | The owner has 200 targets with long notes (Latin or Cyrillic titles) | The brief list, as the MCP server sends it, stays under 60,000 bytes, so the harness does not cut it | new `TestListTargetsBriefAnswerStaysSmall` in `internal/mcp` |
 | F7 | A stray `execute` trust row exists for a chat | Still pending, nothing written | `TestPersonalTargets_ProposeWritesNoTargetEvenWithExecuteTrust`, extended to every chat surface |
 | F8 | One turn proposes moving the sub-targets out of a parent and deleting that parent | Whichever is approved second fails on its stored value; the agent proposes it again | existing `children` guard; the prompt line gives the order |
 

@@ -288,7 +288,8 @@ func buildToolRegistryFor(cfg *config.Config, database *db.DB, bigChat bool) *to
 	regTools = append(regTools, tools.NewApplyTrackAction())
 	// The personal target tools (specs 2026-12-20-personal-target-hierarchy,
 	// 2027-01-02-chat-personal-targets): every full chat and the targets
-	// surface, which `watchtower mcp --targets` mounts; AlwaysAsk, so every proposal waits for the owner's Approve.
+	// surface, which `watchtower mcp --targets` mounts; AlwaysAsk, so every
+	// proposal waits for the owner's Approve.
 	regTools = append(regTools, tools.NewCreatePersonalTargets(), tools.NewUpdatePersonalTarget(), tools.NewDeletePersonalTarget())
 	// The workbench tools (spec 2026-10-02 A1): mounted by `mcp --workbench
 	// N`, which applies them directly under Binding.DirectApply (DEV-06), and
