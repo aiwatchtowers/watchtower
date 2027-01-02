@@ -54,7 +54,7 @@ struct SessionRowModel: Equatable, Identifiable {
 
     /// `asOf`: the Mac's data's time while it is asleep; a live session's
     /// time then reads "as of …" instead of counting on. `withWatchman`:
-    /// Watchman has it, as in the list's own block.
+    /// Watchman has it and it is not under an umbrella: the one session of its goal with the shield.
     init(_ session: TerminalSessionState, now: Date, asOf: Date? = nil, withWatchman: Bool = false) {
         let since = session.live ? session.stateAt : session.lastActiveAt
         let stateCaption = session.isStartInFlight ? "Starting" : session.stateCaption
